@@ -78,6 +78,7 @@ use flui_rendering::pipeline::PipelineCell;
 use super::controller::{
     self, ComposingState, SessionWrite, TextEditingController, WeakController,
 };
+use super::edit_history::Replacement;
 use super::editable_text::{
     EditObserver, FieldCommands, TextChanged, admitted, bounds_from_rect, obscure,
 };
@@ -181,6 +182,21 @@ impl Doc {
                 .as_ref()
                 .map(|(range, _)| (range.clone(), self.origin.as_str())),
         )
+    }
+
+    /// What a session that opened on this document put in place of what in the committed text, once
+    /// `after` is its working copy and composes nothing. A composition that ends stood in place of
+    /// its origin; `None` where the session took out more than was composed.
+    fn replacement(&self, after: &Self, replaced: &Replaced) -> Option<Replacement> {
+        let Some((composed, _)) = &self.composing else {
+            return Some(replaced.whole());
+        };
+        let beside = self.text.as_str().len() - composed.len();
+        let inserted = after.text.as_str().len().checked_sub(beside)?;
+        Some(Replacement {
+            removed: self.origin.len(),
+            inserted,
+        })
     }
 
     /// A ledger for a session opening on this document.
@@ -723,12 +739,13 @@ impl EditableTextStore {
                     ..
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
+                let replacement = original.replacement(&doc, &replaced);
                 doc.text = replaced.apply(&original.text, doc.text);
                 let written = if doc == original {
                     drop(doc);
                     None
                 } else {
-                    self.write_back(&controller, generation, doc, breaks, &original)
+                    self.write_back(&controller, generation, doc, replacement, breaks, &original)
                 };
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
@@ -758,6 +775,7 @@ impl EditableTextStore {
         controller: &TextEditingController,
         generation: EditGeneration,
         mut doc: Doc,
+        replacement: Option<Replacement>,
         breaks: bool,
         original: &Doc,
     ) -> Option<Written> {
@@ -791,6 +809,7 @@ impl EditableTextStore {
                 caret_hidden,
                 origin,
             }),
+            replacement,
         };
         let orphans = controller.write_session(generation, write)?;
         self.orphans.borrow_mut().append(orphans);

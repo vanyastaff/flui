@@ -18,7 +18,7 @@ use flui_foundation::panic::{PanicRecovery, commit_into};
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_interaction::text_input::EditGeneration;
 
-use super::edit_history::EditHistory;
+use super::edit_history::{EditHistory, Replacement};
 use super::editing_text::{
     EditingSnapshot, EditingText, InsertPlaceholderError, MARK_LEN, Orphans, Placeholder,
     PlaceholderContent, PlaceholderId,
@@ -72,6 +72,10 @@ impl ControllerInner {
     /// replace of the value, so a placeholder of `range` whose character `with` hands back stays.
     fn write(&mut self, range: Range<usize>, with: &str) {
         let caret = range.start + with.len();
+        self.replacement = Some(Replacement {
+            removed: range.len(),
+            inserted: with.len(),
+        });
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
     }
@@ -132,7 +136,7 @@ impl Selection {
         }
     }
 
-    pub(super) const fn is_collapsed(self) -> bool {
+    const fn is_collapsed(self) -> bool {
         self.anchor == self.caret
     }
 
@@ -175,6 +179,8 @@ pub(super) struct ControllerInner {
     pub(super) revision: u64,
     /// What undo and redo put back.
     history: EditHistory,
+    /// What the write under way put in place of what, for the history.
+    replacement: Option<Replacement>,
     /// What the write under way let go of, for the call that made it to drop.
     orphans: Orphans,
 }
@@ -183,14 +189,19 @@ impl ControllerInner {
     /// Runs `write`, which stores an edit, a move or a session's result, between what the history
     /// has to hear of it: what was selected before, and the committed text after. A composition
     /// is not told until it ends.
-    fn written<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R {
+    fn told<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R {
         if self.composing.is_none() {
             self.history.selected(self.selection);
         }
+        self.replacement = None;
         let result = write(self);
         if self.composing.is_none() {
-            self.history
-                .committed(&self.text, self.selection, &mut self.orphans);
+            self.history.committed(
+                &self.text,
+                self.selection,
+                self.replacement,
+                &mut self.orphans,
+            );
         }
         result
     }
@@ -216,6 +227,8 @@ pub(super) struct SessionWrite {
     pub(super) text: EditingSnapshot,
     pub(super) selection: Selection,
     pub(super) composing: Option<ComposingState>,
+    /// What the session put in place of what in the committed text, once nothing is composed.
+    pub(super) replacement: Option<Replacement>,
 }
 
 /// The in-progress IME composition: its byte range into
@@ -487,6 +500,7 @@ impl TextEditingController {
                 composing: None,
                 generation: EditGeneration::FIRST,
                 revision: 0,
+                replacement: None,
                 orphans: Orphans::default(),
             })),
             notifier: Rc::new(ChangeNotifier::new()),
@@ -1294,16 +1308,18 @@ impl TextEditingController {
             text,
             selection,
             composing,
+            replacement,
         } = write;
         let mut inner = self.inner.borrow_mut();
         inner.revision = inner.revision.wrapping_add(1);
         if !inner.generation.admits(generation) {
             return None;
         }
-        inner.written(|inner| {
+        inner.told(|inner| {
             inner.hold(text);
             inner.selection = selection;
             inner.composing = composing;
+            inner.replacement = replacement;
         });
         Some(std::mem::take(&mut inner.orphans))
     }
@@ -1328,7 +1344,7 @@ impl TextEditingController {
     fn app_edit(&self, edit: impl FnOnce(&mut ControllerInner) -> bool) {
         let mut recovery = PanicRecovery::new();
         let changed = commit_into(&self.inner, &mut recovery, |inner, outbox| {
-            let changed = inner.written(edit);
+            let changed = inner.told(edit);
             if changed {
                 inner.generation.advance();
                 inner.revision = inner.revision.wrapping_add(1);
@@ -1512,6 +1528,7 @@ mod tests {
                 caret_hidden,
                 origin: String::new(),
             }),
+            replacement: None,
         };
         assert!(controller.write_session(generation, write).is_some());
     }

@@ -869,6 +869,124 @@ fn undoing_a_deleted_chip_restores_its_id() {
     }
 }
 
+/// What a keyboard types or erases a character at a time goes on with the step before it, a letter
+/// it composed included. A word it puts in place of a word is a step of its own though one letter
+/// tells the two apart, and so is a text assistive technology sets.
+#[test]
+fn a_platforms_replacement_is_a_step_of_its_own() {
+    /// One lock that puts `text` in place of the UTF-16 units `range`.
+    fn put(field: &Field, range: Range<usize>, text: &'static str) {
+        field.edit(move |session| {
+            session.replace(units(range), text).expect("in range");
+        });
+    }
+    /// The letters of "wel", each in a lock of its own.
+    fn wel(field: &Field) {
+        for (at, letter) in ["w", "e", "l"].into_iter().enumerate() {
+            put(field, at..at, letter);
+        }
+    }
+    type Case = (
+        &'static str,
+        &'static str,
+        fn(&mut Field),
+        &'static [&'static str],
+    );
+    let cases: &[Case] = &[
+        ("letters", "", |field| wel(field), &["wel", ""]),
+        (
+            "erased",
+            "abc",
+            |field| {
+                put(field, 2..3, "");
+                put(field, 1..2, "");
+            },
+            &["a", "abc"],
+        ),
+        (
+            "a letter composed",
+            "",
+            |field| {
+                put(field, 0..0, "a");
+                field.edit(|session| {
+                    session.replace(units(1..1), "\u{B4}").expect("in range");
+                    let composed = Some(composing(1..2));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(1..2), "\u{E9}").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["a\u{E9}", ""],
+        ),
+        (
+            "a letter put in by a correction",
+            "",
+            |field| {
+                wel(field);
+                put(field, 0..3, "well");
+            },
+            &["well", "wel", ""],
+        ),
+        (
+            "a letter taken out by one, then one erased",
+            "helllo",
+            |field| {
+                put(field, 0..6, "hello");
+                put(field, 4..5, "");
+            },
+            &["hell", "hello", "helllo"],
+        ),
+        (
+            "a correction in two writes of one lock",
+            "",
+            |field| {
+                wel(field);
+                field.edit(|session| {
+                    session.replace(units(0..3), "").expect("in range");
+                    session.replace(units(0..0), "well").expect("in range");
+                });
+            },
+            &["well", "wel", ""],
+        ),
+        (
+            "a word composed again",
+            "",
+            |field| {
+                wel(field);
+                field.edit(|session| {
+                    let word = Some(composing(0..3));
+                    session.set_composition(word).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(0..3), "well").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["well", "wel", ""],
+        ),
+        (
+            "set by assistive technology",
+            "",
+            |field| {
+                wel(field);
+                field.set_by_assistive_technology("well");
+            },
+            &["well", "wel", ""],
+        ),
+    ];
+    for (name, text, edit, steps) in cases {
+        let mut field = Field::new(text);
+        edit(&mut field);
+        let mut undone = vec![field.controller.text()];
+        while field.controller.undo() {
+            undone.push(field.controller.text());
+        }
+        assert_eq!(undone, *steps, "{name}");
+    }
+}
+
 /// Chips deleted one after another are steps of their own: each undo brings one back.
 #[test]
 fn a_deleted_chip_is_a_step_of_its_own() {

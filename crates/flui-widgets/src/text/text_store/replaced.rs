@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::text::edit_history::Replacement;
 use crate::text::editing_text::EditingSnapshot;
 
 /// One stretch of the value a lock opened with, and what stands in its place.
@@ -58,6 +59,19 @@ impl Replaced {
             written: start..moved(end),
         };
         self.0.splice(first..past, [stretch]);
+    }
+
+    /// How long the stretches were, all together, and what stands in their place.
+    pub(super) fn whole(&self) -> Replacement {
+        let mut whole = Replacement {
+            removed: 0,
+            inserted: 0,
+        };
+        for stretch in &self.0 {
+            whole.removed += stretch.original.len();
+            whole.inserted += stretch.written.len();
+        }
+        whole
     }
 
     /// `original`, the value the lock opened with, once each stretch replaced its place in it by
