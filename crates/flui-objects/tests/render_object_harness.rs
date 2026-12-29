@@ -205,6 +205,8 @@ mod icon;
 mod image_paint;
 #[path = "harness/inline_children.rs"]
 mod inline_children;
+#[path = "harness/item_effect.rs"]
+mod item_effect;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
 #[path = "harness/lazy_demand.rs"]
@@ -17619,6 +17621,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    item_effect,
     inline_children,
     layout_geometry,
     lazy_demand,
@@ -20537,6 +20540,58 @@ fn family_layout_geometry() {
     );
 }
 
+#[test]
+fn family_item_effect() {
+    run_family(
+        "item_effect",
+        &[
+            (
+                "a_sliver_without_an_effect_shows_its_items_as_laid_out",
+                item_effect::harness_a_sliver_without_an_effect_shows_its_items_as_laid_out,
+            ),
+            (
+                "item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader",
+                item_effect::harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader,
+            ),
+            (
+                "item_effect_is_hit_through_its_transform",
+                item_effect::harness_item_effect_is_hit_through_its_transform,
+            ),
+            (
+                "item_effect_leaves_a_stuck_header_in_place_over_its_rows",
+                item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
+            ),
+            (
+                "item_effect_leaves_the_scroll_extent_unchanged",
+                item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
+            ),
+            (
+                "item_effect_past_the_edge_of_short_content_is_clipped",
+                item_effect::harness_item_effect_past_the_edge_of_short_content_is_clipped,
+            ),
+            (
+                "item_effect_reads_the_place_of_an_item_in_the_viewport",
+                item_effect::harness_item_effect_reads_the_place_of_an_item_in_the_viewport,
+            ),
+            (
+                "item_effect_scales_an_item_at_the_viewport_edge",
+                item_effect::harness_item_effect_scales_an_item_at_the_viewport_edge,
+            ),
+            (
+                "item_effect_shows_a_sliding_item_where_the_slide_has_it",
+                item_effect::harness_item_effect_shows_a_sliding_item_where_the_slide_has_it,
+            ),
+            (
+                "item_effect_that_shows_the_same_lays_nothing_out",
+                item_effect::harness_item_effect_that_shows_the_same_lays_nothing_out,
+            ),
+            (
+                "item_effect_with_a_non_finite_transform_hides_the_item",
+                item_effect::harness_item_effect_with_a_non_finite_transform_hides_the_item,
+            ),
+        ],
+    );
+}
 #[test]
 fn family_image_paint() {
     run_family(

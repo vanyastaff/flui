@@ -147,6 +147,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             smallvec![0.0_f64; child_count];
         let mut child_paint_extents: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
             smallvec![0.0_f64; child_count];
+        let mut child_overflows = false;
         let mut child_clip_corrections: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
             smallvec![0.0_f64; child_count];
 
@@ -189,6 +190,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
                 return Ok(SliverGeometry::scroll_offset_correction(correction));
             }
 
+            child_overflows |= child_geometry.has_visual_overflow;
             let child_paint_offset = layout_offset + child_geometry.paint_origin;
             child_paint_offsets[index] = child_paint_offset;
             child_paint_extents[index] = child_geometry.paint_extent;
@@ -271,7 +273,8 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             .with_pinned_extent(0.0)
             .with_cache_extent(cache_extent)
             .with_visual_overflow(
-                scroll_offset > constraints.remaining_paint_extent
+                child_overflows
+                    || scroll_offset > constraints.remaining_paint_extent
                     || constraints.scroll_offset > 0.0,
             ))
     }
