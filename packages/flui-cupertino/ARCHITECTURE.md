@@ -152,7 +152,8 @@ selected state; FLUI gives it the tab role material's `NavigationBar`
 destinations have, because AccessKit, which every host publishes through,
 offers no action on a node with a selected state outside a selection-item
 role. A tab's activation (UI Automation's `Select`, AT-SPI's `select_child`) is
-AccessKit's click, which reaches the item's tap. An item without `on_tap` stays
+AccessKit's click, which reaches the item's tap. With `on_tap` an item also takes the
+focus, which Flutter's does not, and Enter or Space selects it. An item without `on_tap` stays
 enabled and still lists `select`: UI Automation offers the selection-item
 pattern by role and state, whatever the node handles, and the agent lists what
 it offers. Its activation is refused as an action the item does not take.

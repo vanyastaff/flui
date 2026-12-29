@@ -1074,6 +1074,10 @@ fn a_gesture_with_two_contacts_taps_under_each_of_them() {
             .build(),
     );
     assert_eq!([taps[0].get(), taps[1].get()], [1, 1]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
     t.finish();
 }
 

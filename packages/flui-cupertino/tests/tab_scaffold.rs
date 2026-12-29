@@ -124,6 +124,14 @@ pub fn tapping_a_tab_item_switches_the_active_tab() {
         1,
         "tapping the second tab item must advance the controller to index 1"
     );
+
+    // Tab stops at each item, and Enter and Space select the one it stands on.
+    let mut selected = Vec::new();
+    for key in ["Enter", " "] {
+        t.press_keys(&["Tab", key]);
+        selected.push(controller.index());
+    }
+    assert_eq!(selected, [0, 1], "the keys select as a tap does");
     t.finish();
 }
 
