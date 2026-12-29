@@ -206,6 +206,10 @@ fn a_taken_drop_is_read_until_it_is_concluded() {
     ));
     drops.update_feedback(next, accepts(TransferActions::COPY));
     assert_eq!(drops.answer(&View::Window), Some(TransferActions::COPY));
+
+    // A target that concludes the drag over it hears nothing more of it.
+    assert_eq!(drops.conclude(next), None);
+    assert!(drops.leave(|_| true).is_none());
 }
 
 #[test]
