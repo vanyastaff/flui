@@ -742,3 +742,36 @@ fn a_trace_holds_a_wait_where_it_was_made() {
         [wait, tap]
     );
 }
+
+/// A model that lets the app go ends its trace, and one that stops waiting for that is let go too,
+/// though the app does not answer the stop of the trace's recording: the calls behind it are made.
+#[test]
+fn a_close_nobody_waits_for_does_not_hold_up_the_calls_after_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (stopping, stops) = mpsc::channel();
+    let hangs = app(move |name, params| match name {
+        "recording.stop" => {
+            let _ = stopping.send(());
+            Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "let go"))
+        }
+        _ => answer(name, params),
+    });
+    let mut client = Client::start(traces_in(dir.path()), vec![hangs, shop()]);
+    client.call("element_tap", tap());
+    let close = json!({ "name": "session_close", "arguments": {} });
+    let close = client.send("tools/call", &close);
+    stops.recv_timeout(LIMIT).expect("the trace is ended");
+    let cancelled_at = Instant::now();
+    client.write(cancelled(close));
+    let tapped = client.call("element_tap", tap());
+    assert_eq!(tapped["isError"], false, "{tapped}");
+    // The app has fifteen seconds to answer a call somebody waits for.
+    assert!(cancelled_at.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        listed(dir.path()),
+        ["mcp-1.flui-trace", "mcp-2.flui-trace"],
+        "the next call has a trace of its own"
+    );
+    let kept = leave(client);
+    assert_eq!(kept.len(), 2, "each trace ended");
+}

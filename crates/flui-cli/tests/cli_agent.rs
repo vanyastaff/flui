@@ -741,6 +741,10 @@ fn the_flags_of_mcp_say_which_tools_it_lists() {
     for tool in ["app_reload", "perf_start", "element_tap"] {
         assert!(more.contains(&tool.to_owned()), "{tool}: {more:?}");
     }
+    let path = "dialog_answer_path".to_owned();
+    assert!(!more.contains(&path), "{more:?}");
+    let allowed = listed(&["--caps", "control", "--allow", "files"]);
+    assert!(allowed.contains(&path), "{allowed:?}");
     assert_eq!(listed(&["--tools", "window_snapshot"]), ["window_snapshot"]);
     let read_only = listed(&["--read-only"]);
     assert!(
@@ -758,6 +762,8 @@ fn the_flags_of_mcp_say_which_tools_it_lists() {
             &["--caps", "everything"][..],
             "[possible values: control, input",
         ),
+        (&["--allow", "files"][..], "of the `control` group"),
+        (&["--allow", "os"][..], "[possible values: files]"),
         (&["--idle-timeout", "0s"][..], "`never`"),
         (&["--keep-text"][..], "--traces <DIR>"),
         (
