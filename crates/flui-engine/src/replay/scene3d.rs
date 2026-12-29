@@ -16,6 +16,7 @@ mod dfg;
 mod environments;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
+mod card_batches;
 mod cards;
 mod frame_data;
 mod instances;
@@ -174,7 +175,7 @@ impl GpuReplay {
                     card_surfaces,
                     cards,
                 },
-            ) => ResolvedImage::Pooled(self.render_card_scene3d_to_transient(
+            ) => ResolvedImage::Pooled(self.render_card_scene3d(
                 group,
                 card_surfaces,
                 cards,

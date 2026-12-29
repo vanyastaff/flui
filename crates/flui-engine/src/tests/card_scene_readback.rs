@@ -501,3 +501,61 @@ fn text_on_a_near_tilted_card_is_as_sharp_as_flat_text() {
         );
     }
 }
+
+/// Cards that draw in one call each keep their place, their opacity, the part of the picture they
+/// show and their sides: the frame is the one their copies of the picture draw one by one.
+///
+/// Red-check: start every run at the first card of its pass, or join cards of one side to those of
+/// two.
+/// ```diff
+/// src/replay/scene3d/card_batches.rs
+/// -                .map(|at| region.offset + u64::from(at) * CARD_INSTANCE_SIZE);
+/// +                .map(|at| region.offset + u64::from(at - run.instances.start) * CARD_INSTANCE_SIZE);
+/// ```
+/// ```diff
+/// src/replay/scene3d/card_batches.rs
+/// -            Some(run) if run.group == group && run.double_sided == double_sided => {
+/// +            Some(run) if run.group == group => {
+/// ```
+#[test]
+fn cards_of_one_picture_draw_what_cards_of_its_copies_draw() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let picture = || {
+        let texels = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255; 4],
+        ];
+        Image::from_rgba8(2, 2, texels.concat())
+    };
+    let cards = |shared: Option<&Image>| {
+        let place = |x, turn| Matrix4::translation(x, 0.0, 0.0) * Matrix4::rotation_y(turn);
+        let rows = [
+            (place(-60.0, 0.3), 1.0, false),
+            (place(-30.0, -0.4), 0.5, false),
+            // Turned away: the first shows nothing, the second its back.
+            (place(0.0, 2.8), 1.0, false),
+            (place(30.0, 2.8), 1.0, true),
+            (place(60.0, 0.0), 0.4, true),
+        ];
+        rows.into_iter()
+            .fold(CardScene3d::new(), |scene, (at, opacity, double_sided)| {
+                let picture = shared.cloned().unwrap_or_else(picture);
+                let mut card = Card3d::from_image(picture, 26.0, 40.0, at);
+                card.opacity = opacity;
+                card.double_sided = double_sided;
+                scene.with_card(card)
+            })
+    };
+    let together = boxed(&renderer, &cards(Some(&picture())));
+    let apart = boxed(&renderer, &cards(None));
+    assert!(together == apart, "the two frames differ");
+    // The middle of each card, at two pixels a unit, 80 units to the middle of the box.
+    let shows = [40, 100, 160, 220, 280].map(|x| pixel_at(&together, 2 * BOX.0, x, 110));
+    let lit =
+        shows.map(|[red, green, blue, _]| u32::from(red) + u32::from(green) + u32::from(blue) > 0);
+    assert_eq!(lit, [true, true, false, true, true], "{shows:?}");
+}
