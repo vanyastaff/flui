@@ -9,7 +9,7 @@ use crate::verdict::Verdict;
 
 vocabulary! {
     /// A rule an audit applies.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[cfg_attr(
         feature = "serde",
         derive(serde::Serialize, serde::Deserialize),
@@ -176,4 +176,51 @@ impl AuditReport {
         }
         self
     }
+}
+
+/// `detail` without what a control's place and size change: `#` stands for each number, its sign and its
+/// fraction included, and for each colour, `…` for the sides a content stands past, and that a target is
+/// clipped is left out. The texts a finding quotes stay, since they say which control it is.
+#[must_use]
+pub fn without_measures(detail: &str) -> String {
+    // The words the rules write (`flui-semantics::audit`, `flui-rendering::audit`).
+    let mut detail = detail.to_owned();
+    if let Some(from) = detail.find(", clipped from its ")
+        && let Some(lasts) = detail[from..].find(" bounds")
+    {
+        detail.replace_range(from..from + lasts + " bounds".len(), "");
+    }
+    const PAST: &str = " standing up to ";
+    if let Some(from) = detail.find(PAST)
+        && let Some(lasts) = detail[from..].find(" edge, child ")
+    {
+        detail.replace_range(from + PAST.len()..from + lasts, "…");
+    }
+    let mut plain = String::with_capacity(detail.len());
+    let mut rest = detail.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c == '#' && rest.clone().take(6).filter(char::is_ascii_hexdigit).count() == 6 {
+            plain.push('#');
+            rest.nth(5);
+            continue;
+        }
+        let is_a_sign = c == '-'
+            && !plain.ends_with(char::is_alphanumeric)
+            && rest.peek().is_some_and(char::is_ascii_digit);
+        if !c.is_ascii_digit() && !is_a_sign {
+            plain.push(c);
+            continue;
+        }
+        plain.push('#');
+        loop {
+            while rest.next_if(char::is_ascii_digit).is_some() {}
+            // A point ends a sentence where no digit follows it.
+            let mut ahead = rest.clone();
+            if ahead.next() != Some('.') || !ahead.next().is_some_and(|c| c.is_ascii_digit()) {
+                break;
+            }
+            rest.next();
+        }
+    }
+    plain
 }
