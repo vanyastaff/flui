@@ -586,10 +586,11 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
     scene.t.finish();
 }
 
-/// A press held on a command is the press of that command: it runs when the toolbar is built again
-/// with the same commands, and never runs the command another build put in its place.
+/// A press held on a command runs it when the toolbar is built again with the same labels and
+/// intents, and nothing when another label or another intent takes its place.
 ///
-/// Red-check: keep the buttons whatever they offer; make a new toolbar of every build.
+/// Red-check: keep the buttons whatever they offer; make a new toolbar of every build; tell
+/// commands by their labels alone, or by their intents alone.
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
 /// -    #[view(key)]
@@ -605,6 +606,16 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
 /// -                    .collect::<Vec<(String, TypeId)>>(),
 /// -            ),
 /// +                    .collect::<Vec<(String, TypeId)>>()); flui_foundation::UniqueKey::new() },
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
+/// +                    .map(|item| (item.label().to_owned(), TypeId::of::<()>()))
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
+/// +                    .map(|item| (String::new(), item.intent_type()))
 /// ```
 pub(crate) fn a_press_held_on_a_command_runs_no_other() {
     let offering = |command: GestureCommand| {
@@ -622,6 +633,8 @@ pub(crate) fn a_press_held_on_a_command_runs_no_other() {
             &["whisper"][..],
         ),
         ("another command", GestureCommand::new("Shout", Shout), &[]),
+        ("another intent", GestureCommand::new("Whisper", Shout), &[]),
+        ("another label", GestureCommand::new("Murmur", Whisper), &[]),
     ] {
         let mut scene = Scene::app_handles();
         scene.rebuild(whisper());

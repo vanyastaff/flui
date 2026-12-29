@@ -239,9 +239,11 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
     }
 }
 
-/// The look over the commands it offers. Other commands are another toolbar:
-/// a press held on a button ends with the button, so it never runs the
-/// command that took the button's place, whatever look drew it.
+/// The look over the commands it offers. Commands of other labels or intents are
+/// another toolbar: a press held on a button ends with the button, so it does not
+/// run the command that took its place, whatever look drew it. Two commands of one
+/// label and one intent type are one command, as in a rebuilt menu, whatever value
+/// their intents hold.
 #[derive(Clone, StatelessView)]
 struct OfferedLook {
     /// The label and the intent of each command, in order.
