@@ -102,7 +102,9 @@ struct InstanceIn {
     @location(7) model_col3: vec4<f32>,
     // w = how much of `occlusion_tex` is applied
     @location(8) normal_col0: vec4<f32>,
+    // w = how alpha is read: 0 as it is, 1 against the cutoff, 2 not at all
     @location(9) normal_col1: vec4<f32>,
+    // w = the cutoff
     @location(10) normal_col2: vec4<f32>,
     @location(11) base_color: vec4<f32>,
     // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
@@ -112,7 +114,8 @@ struct InstanceIn {
 }
 
 struct VertexOut {
-    @builtin(position) clip_pos: vec4<f32>,
+    // The light of a cut-out is drawn where its depth is the one its coverage was drawn with.
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) world_tangent: vec4<f32>,
@@ -120,7 +123,8 @@ struct VertexOut {
     @location(4) @interpolate(flat) base_color: vec4<f32>,
     @location(5) @interpolate(flat) pbr_params: vec4<f32>,
     @location(6) @interpolate(flat) emissive: vec4<f32>,
-    @location(7) @interpolate(flat) occlusion_strength: f32,
+    // x = how much of `occlusion_tex` is applied, y = how alpha is read, z = the cutoff
+    @location(7) @interpolate(flat) factors: vec3<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -306,7 +310,7 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     out.base_color = instance.base_color;
     out.pbr_params = instance.pbr_params;
     out.emissive = instance.emissive;
-    out.occlusion_strength = instance.normal_col0.w;
+    out.factors = vec3<f32>(instance.normal_col0.w, instance.normal_col1.w, instance.normal_col2.w);
     return out;
 }
 
@@ -314,12 +318,13 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
 // The five texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
 fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
-    let raw_base = textureSample(base_color_tex, mat_sampler, in.uv);
+    let base_sample = textureSample(base_color_tex, mat_sampler, in.uv);
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
     let glow_sample = textureSample(emissive_tex, mat_sampler, in.uv);
     let open_sample = textureSample(occlusion_tex, mat_sampler, in.uv);
 
+    let raw_base = vec4<f32>(base_sample.rgb, select(base_sample.a, 1.0, in.factors.y > 1.5));
     // `pbr_params.w` encodes base texture format:
     //   0.0 = no base texture (white 1.0 linear)
     //   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
@@ -331,7 +336,8 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;
-    let alpha = clamp(in.base_color.a * raw_tex.a, 0.0, 1.0);
+    // A cut-out covers a sample or does not, and its shape is drawn by who calls.
+    let alpha = select(clamp(in.base_color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
         discard;
     }
@@ -430,7 +436,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let env_spec = env_reflected * fr;
     let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
     // A point in a crease sees less of the surroundings, and of a lamp as much as any.
-    let open = 1.0 + in.occlusion_strength * (open_sample.r - 1.0);
+    let open = 1.0 + in.factors.x * (open_sample.r - 1.0);
     radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 
     let out_mode = scene_u.camera_pos.w;
@@ -451,6 +457,56 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     return shadePremultiplied(in, is_front);
+}
+
+// The share of the pixel a cut-out covers, one where its alpha is at least the cutoff: a ramp a
+// pixel wide about the place where it is. Where the alpha changes by more in a pixel than from the
+// cutoff to nothing or to that of a full texel, `whole`, the ramp ends there, so an empty texel
+// covers nothing and a full one all of a pixel. It takes derivatives, so it is called before any
+// branch.
+fn cutoutCoverage(alpha: f32, cutoff: f32, whole: f32) -> f32 {
+    let change = length(vec2<f32>(dpdx(alpha), dpdy(alpha)));
+    let ramp = min(change, 2.0 * min(cutoff, whole - cutoff));
+    let there = select(0.0, 1.0, alpha >= cutoff);
+    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4);
+}
+
+// The alpha of a cut-out before it is compared.
+fn cutoutAlpha(in: VertexOut) -> f32 {
+    return in.base_color.a * textureSample(base_color_tex, mat_sampler, in.uv).a;
+}
+
+// The samples of a pixel a cut-out covers, as the alpha the device turns into them.
+@fragment
+fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
+    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z, in.base_color.a);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, coverage);
+}
+
+// The light of a cut-out, where its depth stands. Another surface may lie at that depth in its
+// holes, which the coverage tells apart.
+@fragment
+fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let coverage = cutoutCoverage(cutoutAlpha(in), in.factors.z, in.base_color.a);
+    let shaded = shadePremultiplied(in, is_front);
+    if (coverage <= 0.0) {
+        discard;
+    }
+    return shaded;
+}
+
+// A cut-out at one sample: a pixel is covered or not.
+@fragment
+fn fs_cutout(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let alpha = cutoutAlpha(in);
+    let shaded = shadePremultiplied(in, is_front);
+    if (alpha < in.factors.z) {
+        discard;
+    }
+    return shaded;
 }
 
 // Both targets blend alike: `rgb` adds, `a` multiplies by what the source leaves

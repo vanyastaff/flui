@@ -36,6 +36,11 @@ impl ClearColor {
         Self::of(background, true)
     }
 
+    /// Whether it leaves what lies behind the target to be seen.
+    pub(crate) fn shows_what_is_behind(self) -> bool {
+        self.0[3] < 1.0
+    }
+
     /// The colour, premultiplied.
     pub(crate) const fn rgba(self) -> [f32; 4] {
         self.0

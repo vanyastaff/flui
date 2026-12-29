@@ -113,6 +113,7 @@ pub mod input;
 pub mod input_recording;
 pub mod inspect;
 pub mod launch;
+pub mod layout;
 pub mod locator;
 pub mod log;
 pub mod method;

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 use flui_objects::RenderParagraph;
-use flui_painting::typography::{Hyphens, TextAlign, TextOverflow, TextSpan, TextStyle};
+use flui_painting::typography::{Hyphens, TextAlign, TextOverflow, TextSpan, TextStyle, TextWrap};
 use flui_protocol::audit::AuditRule;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
@@ -55,7 +55,7 @@ fn page(text: impl IntoView, width: f64, height: f64) -> Constrain {
 /// label is the whole text under each. Given room, each shows all of it.
 #[test]
 fn a_text_shows_the_part_its_overflow_names() {
-    let name = |overflow| Text::new(NAME).wrap(false).overflow(overflow);
+    let name = |overflow| Text::new(NAME).wrap(TextWrap::NoWrap).overflow(overflow);
     for overflow in EVERY {
         let mut t = Tester::mount(page(name(overflow), 1_000.0, 100.0));
         let (whole, text, _) = shown(&mut t);
@@ -105,7 +105,7 @@ fn a_text_shows_the_part_its_overflow_names() {
 /// kept to.
 #[test]
 fn an_ellipsis_keeps_the_lines_its_box_is_high_for() {
-    let mut t = Tester::mount(page(Text::new(NAME).wrap(false), 1_000.0, 100.0));
+    let mut t = Tester::mount(page(Text::new(NAME).wrap(TextWrap::NoWrap), 1_000.0, 100.0));
     let (line, ..) = shown(&mut t);
     let (width, height) = (line.width / 4.0, line.height * 2.5);
     let mut lines = |text: Text| {
@@ -136,7 +136,7 @@ fn the_keyboard_stops_at_the_links_a_cut_text_shows() {
             .with_child(TextSpan::new(" and a long run of words before the "))
             .with_child(TextSpan::new("last").with_link("app://last"));
         Text::rich(spans)
-            .wrap(false)
+            .wrap(TextWrap::NoWrap)
             .overflow(overflow)
             .on_link(move |_ctx, link| {
                 record.borrow_mut().insert(link.to_string());

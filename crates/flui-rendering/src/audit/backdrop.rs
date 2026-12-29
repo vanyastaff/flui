@@ -20,14 +20,16 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::ShortSort as _;
-use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{Chunk, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion};
 use flui_painting::paint::{BlendMode, ClipOp, Paint, PaintStyle};
 use flui_painting::styling::Color;
-use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, GlyphFill, ShapedParagraph};
+use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, GlyphFill, ShapedParagraph, ShapedRun};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::ContrastUnknown;
+use crate::pipeline::popup_placement;
 
 /// Rectangles closer than this, in logical pixels, are the same edge: a fill that covers a
 /// text up to rounding still covers it, and two that only touch do not overlap.
@@ -108,28 +110,8 @@ pub(super) fn painted_texts(
     version: &SceneVersion,
     frame: SceneNodeId,
 ) -> Option<Vec<PaintedText>> {
-    let node = version.node(frame)?;
-    // `PipelineOwner::paint_frame` pushes the frame's first effect: an offset at a ratio of 1, a
-    // scale to the device pixels it was painted at otherwise. Left out, the frame's geometry
-    // stays in logical pixels whatever ratio the pipeline holds now.
-    let device_scale = node
-        .content()
-        .effect_layers()
-        .next()
-        .filter(|(_, layer)| matches!(layer, Layer::Offset(_) | Layer::Transform(_)))
-        .map(|(entry, _)| EntryAddress { node: frame, entry });
-    let root = Scope {
-        transform: Matrix4::IDENTITY,
-        clip: Clip::everywhere(),
-        effect: Effect::Resolved,
-    };
-    let mut walk = Walk {
-        version,
-        device_scale,
-        paints: Vec::new(),
-        texts: Vec::new(),
-    };
-    walk.run(frame, root);
+    let mut walk = Walk::over(version, frame)?;
+    walk.run(frame, Scope::window());
     let Walk {
         paints, mut texts, ..
     } = walk;
@@ -142,6 +124,57 @@ pub(super) fn painted_texts(
         }
     }
     Some(texts)
+}
+
+/// What one render object draws itself, in the logical pixels the frame was laid out in, whole
+/// where a clip leaves a part of it. A shadow and a blurred shape are no part of it: they run out
+/// past the thing they are cast by. Neither is what is drawn in no colour.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Drawn {
+    /// The box of its shapes and pictures.
+    shapes: Option<Rect<f64>>,
+    /// The box of its lines of text, as wide as the letters on them.
+    lines: Option<Rect<f64>>,
+    /// From the capitals to the baseline of its text ([`ShapedParagraph::letters`]), where its faces
+    /// tell a capital's height.
+    pub(crate) letters: Option<Rect<f64>>,
+    /// Whether it paints over all that a clip leaves, whose bounds no command tells.
+    pub(crate) floods: bool,
+}
+
+impl Drawn {
+    /// Whether it draws text.
+    pub(crate) fn is_text(&self) -> bool {
+        self.lines.is_some()
+    }
+
+    /// The box of what it draws: of its text where it has one, whose underlines and highlights are
+    /// a part of it.
+    pub(crate) fn rect(&self) -> Option<Rect<f64>> {
+        self.lines.or(self.shapes)
+    }
+}
+
+/// What each render object of the frame `frame` of `version` draws, popups included; an object that
+/// draws nothing is not there. `None` when `version` holds no node `frame`.
+pub(crate) fn drawn_by_each(
+    version: &SceneVersion,
+    frame: SceneNodeId,
+) -> Option<FxHashMap<RenderId, Drawn>> {
+    let mut walk = Walk::over(version, frame)?;
+    walk.reads = Reads::Drawings;
+    walk.run(frame, Scope::window());
+    let mut drawn = walk.drawn;
+    drawn.retain(|_, drawn| drawn.floods || drawn.rect().is_some());
+    Some(drawn)
+}
+
+/// `rect` and `other` together, a missing one aside.
+fn joined(rect: Option<Rect<f64>>, other: Option<Rect<f64>>) -> Option<Rect<f64>> {
+    match (rect, other) {
+        (Some(rect), Some(other)) => Some(rect.union(&other)),
+        (one, other) => one.or(other),
+    }
 }
 
 /// The translucent solid fills among `after` that cover the whole of `rect`, in paint order;
@@ -338,6 +371,17 @@ struct Scope {
     effect: Effect,
 }
 
+impl Scope {
+    /// The window's own: nothing moved, clipped or changed.
+    fn window() -> Self {
+        Self {
+            transform: Matrix4::IDENTITY,
+            clip: Clip::everywhere(),
+            effect: Effect::Resolved,
+        }
+    }
+}
+
 /// What one paint did, as the backdrop read sees it.
 #[derive(Debug)]
 struct Painted {
@@ -389,6 +433,16 @@ enum Visit {
     },
 }
 
+/// What a walk is for: what the other reads is not worked out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    /// The texts of the window and what is painted behind them. A popup's have no backdrop to read,
+    /// being on another surface.
+    Backdrops,
+    /// What each render object draws, popups included.
+    Drawings,
+}
+
 struct Walk<'v> {
     version: &'v SceneVersion,
     /// The frame's own layer that scales it to device pixels, which the walk leaves out.
@@ -396,6 +450,79 @@ struct Walk<'v> {
     /// Every paint so far, in paint order.
     paints: Vec<Painted>,
     texts: Vec<PaintedText>,
+    /// What each render object draws.
+    drawn: FxHashMap<RenderId, Drawn>,
+    /// Whose commands are read.
+    owner: Option<RenderId>,
+    /// What it is walked for.
+    reads: Reads,
+}
+
+impl<'v> Walk<'v> {
+    /// A walk over the frame `frame` of `version`; `None` when it holds no such node.
+    fn over(version: &'v SceneVersion, frame: SceneNodeId) -> Option<Self> {
+        // `PipelineOwner::paint_frame` pushes the frame's first effect: an offset at a ratio of 1,
+        // a scale to the device pixels it was painted at otherwise. Left out, the frame's geometry
+        // stays in logical pixels whatever ratio the pipeline holds now.
+        let device_scale = version
+            .node(frame)?
+            .content()
+            .effect_layers()
+            .next()
+            .filter(|(_, layer)| matches!(layer, Layer::Offset(_) | Layer::Transform(_)))
+            .map(|(entry, _)| EntryAddress { node: frame, entry });
+        Some(Self {
+            version,
+            device_scale,
+            paints: Vec::new(),
+            texts: Vec::new(),
+            drawn: FxHashMap::default(),
+            owner: None,
+            reads: Reads::Backdrops,
+        })
+    }
+}
+
+impl Walk<'_> {
+    /// Keeps `rect` as a part of what the object whose commands are read draws.
+    fn drew(&mut self, rect: Rect<f64>) {
+        if self.reads == Reads::Drawings
+            && let Some(owner) = self.owner
+            && rect.is_finite()
+            && !rect.is_empty()
+        {
+            let drawn = self.drawn.entry(owner).or_default();
+            drawn.shapes = joined(drawn.shapes, Some(rect));
+        }
+    }
+
+    /// Keeps the text `paragraph` as [`Self::drew`] keeps a shape; a blank one draws nothing.
+    fn wrote(&mut self, paragraph: &ShapedParagraph, offset: Offset, transform: &Matrix4) {
+        let lines = text_box(paragraph, offset);
+        let Some(owner) = self.owner.filter(|_| !paragraph.text().trim().is_empty()) else {
+            return;
+        };
+        let (lines, letters) = match paragraph.letters() {
+            // A text laid out wider than its words stands where its alignment puts them.
+            Some(letters) => (
+                Rect::from_ltrb(
+                    letters.left + offset.dx,
+                    lines.top(),
+                    letters.right + offset.dx,
+                    lines.bottom(),
+                ),
+                letters.rect().map(|rect| rect.translate_offset(offset)),
+            ),
+            None => (lines, None),
+        };
+        let place = |rect: Rect<f64>| {
+            let rect = transform.transform_rect(&rect);
+            (rect.is_finite() && !rect.is_empty()).then_some(rect)
+        };
+        let drawn = self.drawn.entry(owner).or_default();
+        drawn.lines = joined(drawn.lines, place(lines));
+        drawn.letters = joined(drawn.letters, letters.and_then(place));
+    }
 }
 
 impl Walk<'_> {
@@ -564,6 +691,13 @@ impl Walk<'_> {
             }
             // The subtree is drawn on a mesh of a scene, not in this space: what it paints has
             // no backdrop here to read (ADR-0438), and a popup's on another surface (ADR-0536 §5).
+            Layer::Popup(_) if self.reads == Reads::Drawings => {
+                // Its page stands where its corner is, with nothing else of what is around it.
+                return Some(Scope {
+                    transform: popup_placement(&inner.transform)?,
+                    ..Scope::window()
+                });
+            }
             Layer::MeshSurface(_) | Layer::Popup(_) => return None,
             Layer::Follower(_) => {
                 let transform = self.version.follower_transform(at)?;
@@ -579,6 +713,7 @@ impl Walk<'_> {
         reason = "one arm per draw op, naming every op so a new one is decided here"
     )]
     fn chunk(&mut self, chunk: &Chunk, scope: &Scope) {
+        self.owner = Some(chunk.owner());
         let mut current = scope.clone();
         // A save inside the list is closed by its restore; a list that leaves one open ends
         // with it, as the replay does.
@@ -691,36 +826,39 @@ impl Walk<'_> {
                     radius,
                     paint,
                 } => {
-                    let reach = radius.abs() + reach(paint);
-                    let local = Rect::from_ltrb(
-                        center.x - reach,
-                        center.y - reach,
-                        center.x + reach,
-                        center.y + reach,
+                    let around = Rect::from_ltrb(
+                        center.x - radius.abs(),
+                        center.y - radius.abs(),
+                        center.x + radius.abs(),
+                        center.y + radius.abs(),
                     );
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    self.paint_shape(&transform, around, paint, &current);
                 }
                 DrawOp::Oval { rect, paint } | DrawOp::Arc { rect, paint, .. } => {
-                    let reach = reach(paint);
-                    self.paint_other(
-                        Some(transform.transform_rect(&rect.inflate(reach, reach))),
-                        &current,
-                    );
+                    self.paint_shape(&transform, *rect, paint, &current);
                 }
                 DrawOp::Line { p1, p2, paint } => {
                     // A line is stroked whatever the style.
-                    let reach = paint.stroke_width.abs() + blur_reach(paint);
-                    let local = Rect::from_points(*p1, *p2).inflate(reach, reach);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    let width = paint.stroke_width.abs();
+                    let line = Rect::from_points(*p1, *p2);
+                    if draws_ink(paint) {
+                        let ink = line.inflate(width / 2.0, width / 2.0);
+                        self.drew(transform.transform_rect(&ink));
+                    }
+                    let reach = width + blur_reach(paint);
+                    self.push(
+                        Some(transform.transform_rect(&line.inflate(reach, reach))),
+                        Mark::Other(ContrastUnknown::UnresolvedBackdrop),
+                        &current,
+                    );
                 }
                 DrawOp::Path { path, paint } => {
-                    let reach = reach(paint);
-                    let local = command
-                        .payload(*path)
-                        .compute_bounds()
-                        .inflate(reach, reach);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    let bounds = command.payload(*path).compute_bounds();
+                    self.paint_shape(&transform, bounds, paint, &current);
                 }
+                // The ring keeps what it draws and what it may touch in one, and only that asks for ink.
+                DrawOp::DRRect { paint, .. }
+                    if self.reads == Reads::Drawings && !draws_ink(paint) => {}
                 DrawOp::DRRect { rrects, paint } => {
                     let rrects = command.payload(*rrects);
                     let reach = reach(paint);
@@ -734,6 +872,11 @@ impl Walk<'_> {
                 }
                 DrawOp::Border { band } => {
                     let band = command.payload(*band);
+                    if self.reads == Reads::Drawings
+                        && band.colors.iter().all(Color::is_transparent)
+                    {
+                        continue;
+                    }
                     self.paint_ring(&transform, band.outer.rect, band.hole(), 0.0, &current);
                 }
                 DrawOp::Shadow {
@@ -761,6 +904,7 @@ impl Walk<'_> {
                     self.paint_blurred(&transform, cast, spread, &current);
                 }
                 DrawOp::Image { dst, .. }
+                | DrawOp::NativeView { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
                 | DrawOp::ImageFiltered { dst, .. }
                 | DrawOp::Spatial { dst, .. } => {
@@ -806,8 +950,17 @@ impl Walk<'_> {
                     );
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
+                DrawOp::ImageRegion { region, .. } => {
+                    let dst = command.payload(*region).dst;
+                    self.drew(transform.transform_rect(&dst));
+                    self.push(
+                        None,
+                        Mark::Other(ContrastUnknown::UnresolvedBackdrop),
+                        &current,
+                    );
+                }
                 // Its sprites land where their own transforms put them: anywhere its clip leaves.
-                DrawOp::ImageRegion { .. } | DrawOp::Atlas { .. } => {
+                DrawOp::Atlas { .. } => {
                     self.paint_other(None, &current);
                 }
             }
@@ -817,10 +970,8 @@ impl Walk<'_> {
     /// `shape` drawn with `paint`: a sharp fill surely covers it, and a stroke or a blur leaves no
     /// one colour as far as it reaches.
     fn fill(&mut self, transform: &Matrix4, shape: &RRect, paint: &Paint, current: &Scope) {
-        let reach = reach(paint);
-        if reach > 0.0 {
-            let around = shape.rect.inflate(reach, reach);
-            self.paint_other(Some(transform.transform_rect(&around)), current);
+        if reach(paint) > 0.0 {
+            self.paint_shape(transform, shape.rect, paint, current);
             return;
         }
         let color = solid(paint);
@@ -828,6 +979,7 @@ impl Walk<'_> {
             return;
         }
         let region = Region::of_rrect(transform, shape);
+        self.drew(region.may);
         let sure = current.clip.sure.within(&region.sure);
         let unresolved_shape = current.clip.unresolved_shape || !region.exact;
         self.push(
@@ -842,6 +994,11 @@ impl Walk<'_> {
         if color.is_some_and(|color| color.is_transparent()) {
             return;
         }
+        if self.reads == Reads::Drawings
+            && let Some(owner) = self.owner
+        {
+            self.drawn.entry(owner).or_default().floods = true;
+        }
         let mark = solid_mark(
             color,
             current.clip.sure.clone(),
@@ -851,8 +1008,36 @@ impl Walk<'_> {
         self.push(None, mark, current);
     }
 
+    /// The shape in the box `local` drawn with `paint`, which leaves no one colour as far as it
+    /// may reach.
+    fn paint_shape(
+        &mut self,
+        transform: &Matrix4,
+        local: Rect<f64>,
+        paint: &Paint,
+        current: &Scope,
+    ) {
+        if draws_ink(paint) {
+            // A stroke stands half inside its shape.
+            let half = match paint.style {
+                PaintStyle::Stroke => paint.stroke_width.abs() / 2.0,
+                PaintStyle::Fill => 0.0,
+            };
+            self.drew(transform.transform_rect(&local.inflate(half, half)));
+        }
+        let reach = reach(paint);
+        self.push(
+            Some(transform.transform_rect(&local.inflate(reach, reach))),
+            Mark::Other(ContrastUnknown::UnresolvedBackdrop),
+            current,
+        );
+    }
+
     /// A paint that does not resolve to one colour, touching `may` (`None`: anywhere).
     fn paint_other(&mut self, may: Option<Rect<f64>>, current: &Scope) {
+        if let Some(may) = may {
+            self.drew(may);
+        }
         self.push(
             may,
             Mark::Other(ContrastUnknown::UnresolvedBackdrop),
@@ -926,13 +1111,20 @@ impl Walk<'_> {
         current: &Scope,
     ) {
         let extent = DamageExtent::Bounded(silhouette.expand(spread));
-        self.paint_other(extent.transformed(transform).covering_rect(), current);
+        self.push(
+            extent.transformed(transform).covering_rect(),
+            Mark::Other(ContrastUnknown::UnresolvedBackdrop),
+            current,
+        );
     }
 
     /// Keeps a paint touching `may` (`None`: anywhere) under `current`: inside its clip, or
     /// anywhere its clip leaves under a spreading effect or when its extent is not finite. A
     /// paint nothing of which shows is not kept.
     fn push(&mut self, may: Option<Rect<f64>>, mark: Mark, current: &Scope) {
+        if self.reads == Reads::Drawings {
+            return;
+        }
         let may = match may {
             Some(may) if may.is_finite() && current.effect != Effect::Spread => Some(may),
             _ => current.clip.may,
@@ -957,6 +1149,14 @@ impl Walk<'_> {
         transform: &Matrix4,
         current: &Scope,
     ) {
+        if self.reads == Reads::Drawings {
+            let color = |run: ShapedRun<'_>| run.fill().unwrap_or(fill).color();
+            let is_seen = |run| color(run).is_none_or(|color| !color.is_transparent());
+            if paragraph.runs().any(is_seen) {
+                self.wrote(paragraph, offset, transform);
+            }
+            return;
+        }
         let bounds = transform.transform_rect(&text_box(paragraph, offset));
         if !bounds.is_finite() {
             self.paint_other(None, current);
@@ -1063,6 +1263,11 @@ fn blur_reach(paint: &Paint) -> f64 {
     paint
         .mask_filter
         .map_or(0.0, |filter| SHADOW_SPREAD_PER_SIGMA * filter.sigma().abs())
+}
+
+/// Whether `paint` draws a shape a person sees the edges of: in a colour, and not as a blur.
+fn draws_ink(paint: &Paint) -> bool {
+    (paint.shader.is_some() || !paint.color.is_transparent()) && blur_reach(paint) == 0.0
 }
 
 /// The colour `paint` fills with when it is one solid colour composited source-over.

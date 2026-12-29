@@ -304,9 +304,10 @@ const fn kind_index(run: &DrawRun) -> usize {
     }
 }
 
-/// Whether every draw of `run` composites source-over in the pass its
-/// neighbours share: another blend may take a pass
-/// of its own, and the run it joined would follow it there.
+/// Whether every draw of `run` stays in the pass its
+/// neighbours share: another blend than source-over may take a pass
+/// of its own, and the run it joined would follow it there. A quad over a texture made outside
+/// is recorded only where it takes none.
 fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
     match run {
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {

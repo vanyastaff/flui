@@ -134,6 +134,9 @@ mod stored_version;
 #[path = "menu.rs"]
 mod menu;
 
+#[path = "native_views.rs"]
+mod native_views;
+
 #[path = "way_back.rs"]
 mod way_back;
 

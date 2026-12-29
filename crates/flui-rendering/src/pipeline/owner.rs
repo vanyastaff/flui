@@ -26,6 +26,7 @@ mod invalidation;
 mod layout;
 mod layout_inputs;
 mod leader_watch;
+mod native_view_parts;
 mod paint;
 mod paint_panic;
 mod paint_poison;
@@ -57,6 +58,7 @@ pub use leader_watch::{AppliedScene, LeaderGeometry, LeaderWatch};
 pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
 pub use pass::FramePass;
 pub use placement::PresentedPlacement;
+pub(crate) use placement::popup_placement;
 pub use popups::PopupRoot;
 pub use presented::{PresentedKind, PresentedNode};
 pub use relocation::{

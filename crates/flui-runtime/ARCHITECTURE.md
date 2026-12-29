@@ -673,7 +673,9 @@ The popups follow the acknowledged tree just before that refresh (`follow_popups
 at a later settlement: each shows the page the tree holds for it, and what it had open over a page it lost
 ends before the new one shows (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`,
 `a_page_that_takes_a_popup_over_ends_the_press_on_the_last`).
-Between the layout of a frame and its paint `show_popups` asks the window for each popup whose page was laid
+Between the layout of a frame and its paint `show_laid_out` asks the window for each native view whose node
+has an area for the first time (ADR-0577 §5, `a_view_is_made_at_its_size_and_shown_once_ready` of
+`flui-widgets`) and for each popup whose page was laid
 out or stands elsewhere since it was asked last (ADR-0536 §3), at the point the tree puts the page's corner
 (`a_menu_at_the_window_edge_opens_past_it`). A minimized window is asked for nothing: the page rebuilds as
 the window comes back, and that frame asks (`a_popup_opened_while_minimized_is_shown_on_return`).
@@ -1657,6 +1659,13 @@ Pinned by `src/ui_runtime/tests/agent_inspect.rs`; the text of a handle by
 render object or view that panics while the tree is read (`kind`, `inspect`) answers
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
+
+**Where an element stands.** `layout.explain` (`agent_layout.rs`, ADR-0582) reads the committed layout
+and the version the scene last applied through `flui-rendering`'s `PipelineOwner::standing`, and
+writes the answer for the wire: distances to a hundredth of a pixel, a render object as its name, its
+kind, its measures and its creation site. A measure is an allow-list of value kinds (`measure`), so a
+text a render object describes itself with is in no answer; pinned by
+`a_wide_text_stands_where_its_letters_are` in `flui-testing`.
 
 **Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,

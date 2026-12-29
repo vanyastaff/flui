@@ -512,6 +512,21 @@ impl PresentationDispatcher {
         core.deliver(RuntimeWork::Popup(self.address, id, event), effects)
     }
 
+    /// Deliver what became of native view `id` of this presentation's window
+    /// (`UiRuntime::handle_native_view`), in order with already accepted input and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn native_view(
+        &self,
+        id: flui_foundation::NativeViewId,
+        event: flui_platform::native_view::NativeViewEvent,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::NativeView(self.address, id, event), effects)
+    }
+
     /// Deliver what the user did in the system's menu bar with the menus of
     /// this presentation's window (`UiRuntime::handle_menu_bar`), in order with
     /// already accepted input and frames.

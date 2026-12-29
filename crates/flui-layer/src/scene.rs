@@ -13,6 +13,7 @@ mod holders;
 mod id;
 mod inspect;
 mod marks;
+mod native_views;
 mod owner;
 mod pending;
 mod popups;
@@ -30,7 +31,9 @@ pub use footprint::RedrawScratch;
 // Its one reader outside `geometry` is the reference differ, which is test support.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) use geometry::ToSurface;
+pub use geometry::{ClipEdges, GridStep};
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
+pub use native_views::{DrawnView, ShownViews};
 pub use owner::{
     Applied, MovedFollowers, Placement, Reclaimed, ReleasedContents, SceneError, SceneOp,
     SceneOwner, ScenePublication, SceneWriter, SurfaceKey,

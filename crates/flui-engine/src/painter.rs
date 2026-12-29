@@ -18,7 +18,7 @@ use crate::{
         DrawBatcher, FillRoute, GlyphDraw, GlyphInk, ParagraphDrawn, RecordTarget, SegmentPool,
         for_each_lasting_tiles,
     },
-    record::command_ir::{DrawItem, DrawSegment, ScissorRect},
+    record::command_ir::{DrawItem, DrawSegment, Onto, ScissorRect},
     record::compositor::LayerCompositor,
     record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
@@ -145,6 +145,9 @@ pub struct FramePainter {
     /// transform and opacity layer is opened at its value then. `TrackTime::REST`, every
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
+
+    /// The native views the frame shows (ADR-0577).
+    native_views: native_views::NativeViews,
 
     /// The order of the stripes the frame's display has, for its text to take (ADR-0528);
     /// `None` for one without, and for every frame no display shows.
@@ -636,6 +639,7 @@ impl FramePainter {
             suppressed_layer_depth: 0,
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
+            native_views: native_views::NativeViews::default(),
             stripes: None,
             memory_pass_deferred: false,
             draw_memory_closed: false,
@@ -940,10 +944,14 @@ impl FramePainter {
         }
         if self.replay_resources.frame_graph().joins_composites() {
             if partial_rects.is_empty() {
-                share_all(items, PixelBox::of_size(self.size), &mut self.segment_pool);
+                let on = Onto {
+                    pixels: PixelBox::of_size(self.size),
+                    sources: self.blends,
+                };
+                share_all(items, on, &mut self.segment_pool);
             } else {
                 let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
-                share_targets(items, rects, &mut self.segment_pool);
+                share_targets(items, rects, self.blends, &mut self.segment_pool);
             }
         }
         self.segment_pool.join_runs(items);
@@ -1883,6 +1891,7 @@ mod image_filter;
 mod layer;
 mod mask_blur;
 mod mesh_surface;
+pub(crate) mod native_views;
 mod opacity_elision;
 pub(crate) mod overlay_marks;
 pub(crate) mod poisoned;

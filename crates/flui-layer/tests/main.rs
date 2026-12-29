@@ -31,6 +31,8 @@ mod follower;
 mod inspect;
 #[path = "leader_placement.rs"]
 mod leader_placement;
+#[path = "native_views.rs"]
+mod native_views;
 #[path = "pending_log.rs"]
 mod pending_log;
 

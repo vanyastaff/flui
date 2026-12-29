@@ -37,7 +37,7 @@ macro_rules! wgsl_source {
 }
 
 /// The plain WGSL `build.rs` composed from the WESL module at `$path` under
-/// `src/shaders/` (`"effects/mode"` is `effects/mode.wgsl`), stripped the same
+/// `src/shaders/` (`"effects/resample"` is `effects/resample.wgsl`), stripped the same
 /// way.
 ///
 /// Only the modules `build.rs` lists in `WESL_ENTRIES` exist; any other path
@@ -755,12 +755,10 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     COLOR_CHAIN = composed_wgsl!("effects/color_chain");
     /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
     COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
-    /// Per-pixel sRGB gamma transfer function (`filters::gamma`).
-    GAMMA = composed_wgsl!("effects/gamma");
-    /// Per-pixel `ColorFilter::Mode` (`filters::mode`).
-    MODE = composed_wgsl!("effects/mode");
     /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
+    /// The same of cut-outs, whose alpha it reads (`scene3d`).
+    SCENE3D_SHADOW_CUTOUT = wgsl_source!("scene3d/shadow_cutout.wgsl");
     /// Cook-Torrance GGX PBR microfacet shader (`scene3d`).
     SCENE3D_PBR = assembly![
         image_sample_in_group!(1),

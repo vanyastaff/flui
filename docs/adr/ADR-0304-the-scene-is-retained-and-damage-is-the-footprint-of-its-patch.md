@@ -778,9 +778,9 @@ the same way. A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
 damage and its texture updates into the survivor (`executor/sender.rs`), and one the
 executor does not show (`NotShown`, a render error or panic) leaves the slot owing a full redraw
-(`owe_full(RESET)`), which its next frame draws with the updates it applied. A platform view is damaged on every frame it is drawn, because the platform gives
-no signal when its content changes; a per-view frame signal that damages it the way a texture
-frame does is a follow-up, not part of this decision. The performance overlay is versioned
+(`owe_full(RESET)`), which its next frame draws with the updates it applied. A new frame of a
+native view's own content damages nothing: the system composes it under the surface, and the scene
+holds the hole it shows through (ADR-0577 §1). The performance overlay is versioned
 content: the runtime publishes its readout as one chunk at a node of its own and records it
 again only when the readout changes (`the_overlay_records_its_readout_only_when_it_changes`), so
 a frame whose numbers hold still damages nothing.

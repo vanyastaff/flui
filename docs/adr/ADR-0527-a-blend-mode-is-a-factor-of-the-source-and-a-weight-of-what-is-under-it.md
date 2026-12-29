@@ -168,8 +168,8 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Bad, because a layer whose composite nothing cuts, under a mode one source draws exactly (`Src`, `DstIn`), is blended by
   two: 24 of them cost 11% more on a UHD 770 and 3% more on an RTX 3070 Ti. Under `Multiply` 24
   layers cost 13% more than with a copy each on the UHD, and 15% less on the RTX.
-- Good, because an image under `Multiply` draws in the pass of its neighbours, a layer under it is composited with no copy
-  and through its clip's slot, and both draw onto a target that is only a view.
+- Good, because an image or a layer under `Multiply` draws in the pass of its neighbours (ADR-0429 §4), with no copy
+  and through its clip's slot, onto a target that is only a view.
 - Bad, because a fill by an image shader or a program under `Multiply` keeps the copy: a program's module is validated once
   for every pipeline of it, and the second source needs a module of its own.
 - Bad, because a gradient under `Plus`, whose edge always has a coverage of its own, still takes passes of its own.
@@ -183,6 +183,9 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - Neutral, because a float target clamps nothing: `Screen` of a source up to 1.0 over a brighter destination keeps the part
   above 1.0, which the shader cut, and a transparent source leaves a highlight as it was. A source above 1.0 leaves white.
   `Multiply` by white leaves a highlight as it was with two sources, and cuts it to 1.0 through the copy.
+- Neutral, because a layer under `Plus` in a pass of four samples is added to each sample, clamped there and
+  averaged after, as images are: over an edge that half covers a pixel 0.5 gives 0.75, where a pass past the resolve gave
+  1.0. The other modes are linear in what is under them, so the average is the same.
 
 ### Confirmation
 

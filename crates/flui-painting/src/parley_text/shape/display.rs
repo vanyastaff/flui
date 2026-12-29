@@ -199,6 +199,7 @@ impl ParagraphLayout {
         for shown in self.shown_lines() {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
+            painting.line = shown.baseline;
             let across = shown.start - start;
             let each = ends.is_some() || shown.hidden.is_some() || shown.hyphen.is_some();
             placed.clear();
@@ -313,6 +314,8 @@ struct Painting {
     coords: SmallVec<[i16; INLINE_COORDS]>,
     ink: InkBounds,
     rows: RunRows,
+    /// The baseline of the line being collected.
+    line: f32,
 }
 
 impl Painting {
@@ -397,6 +400,7 @@ impl Painting {
             synthesis,
             fill,
             baseline,
+            raised: self.line - baseline,
             glyphs: range32(glyph_start, self.glyphs.len()),
         });
     }

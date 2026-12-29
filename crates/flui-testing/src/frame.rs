@@ -48,7 +48,8 @@ use flui_rendering::testing::frame as reads;
 pub(crate) use flui_rendering::testing::frame::scene_commands;
 pub use flui_rendering::testing::frame::{DrawList, RenderGeometry, ShownCommand};
 
-pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
+pub(crate) use self::capture::CapturedImage;
+pub use self::capture::{CaptureHeader, CapturedRenderer, FrameCapture, NotComparable};
 #[cfg(not(target_arch = "wasm32"))]
 pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::layers::LayerOutline;
@@ -56,6 +57,7 @@ pub use self::recompute::Recomputation;
 use crate::FrameReport;
 use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
 pub use crate::seam::{Divergence, Divergences, Seam};
+pub use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
 
 /// One presented frame of a [`Headless`] connection, lent by [`Tester::frame`]: nothing acts or
 /// pumps while it lives, so every read through it reads the same frame.

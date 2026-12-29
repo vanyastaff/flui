@@ -6,6 +6,7 @@ use flui_foundation::geometry::Size;
 use flui_rendering::constraints::BoxConstraints;
 use flui_view::dev_reload::{CodeVersion, LayoutEpoch, ReloadEvent, Revision};
 
+#[cfg(not(target_os = "ios"))]
 use flui_foundation::sync::CrossThreadMutex;
 
 use super::*;
