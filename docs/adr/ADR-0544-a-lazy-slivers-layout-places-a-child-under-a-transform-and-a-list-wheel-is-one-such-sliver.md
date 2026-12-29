@@ -37,8 +37,8 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1, the wheel sliver of §2 and the wheel widget of §3 are built. The effects of the
-other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2, the wheel widget of §3 and the item effects of §5 are built. What
+they were built on:
 
 | Fact | Evidence |
 |---|---|
@@ -571,7 +571,7 @@ opacity. It needs nothing beyond §1:
 
 ```rust
 // flui-objects, sliver/item_effect.rs
-pub trait ItemEffect: Debug {
+pub trait ItemEffect: Any + Debug {
     fn appearance(&self, progress: ItemProgress) -> ItemAppearance;
     fn should_relayout(&self, old: &dyn ItemEffect) -> bool;
 }
@@ -579,9 +579,9 @@ pub trait ItemEffect: Debug {
 #[non_exhaustive] pub struct ItemAppearance { pub transform: Option<Matrix4>, pub opacity: Option<f32> }
 ```
 
-1. **Where it runs.** As the last step of the one function that decides what a lazy sliver shows
-   (`sliver/band_parts.rs`: band, pinned, sticky, effect), over the placed rows. A transform is
-   passed to `place_child_under` about the item's box, an opacity to its part. No hook, no context
+1. **Where it runs.** Where a lazy sliver shows the rows it placed, after their placement track (of the two lists
+   with a sticky row, the band step of `sliver/band_parts.rs`). A transform is
+   passed to `place_child_under` about the centre of the item's box, an opacity to its part. No hook, no context
    method and no record is added for it. The pinned and the stuck header are not asked.
 2. **Progress reads layout alone:** the untransformed item in the viewport's paint window, so an
    effect that shrinks an item does not feed its own input. CSS defines a view timeline the same way
@@ -590,7 +590,7 @@ pub trait ItemEffect: Debug {
    Wear's [`transformedHeight`](https://developer.android.com/training/wearables/compose/lists), is a sliver
    of its own, as the wheel is.
 4. **Refusal.** A transform that is not finite hides its item and nothing else (§1.6). An opacity
-   outside 0 to 1 is clamped, one that is not a number is 1. At 0 the item is not painted and is still
+   outside 0 to 1 is clamped, one that is not a number is 1. At 0 nothing of the item is seen, and it is still
    laid out, hit and published: a row that fades out at the edge is the next one a screen reader asks for.
 5. **Its cost is stated on the trait.** A scale or a shift is a matrix. An opacity between 0 and 1 is
    a group for that item. A tilt with a perspective row is an offscreen for that item (ADR-0437 §2).
@@ -730,7 +730,7 @@ and those of this record: `harness_wheel_lays_out_its_window_whatever_the_item_c
 `harness_wheel_magnifies_its_centre_item_evenly_on_both_axes`,
 `harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does`,
 `harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geometry` (the item of §2.4 through each
-degree among them). `harness_a_sliver_without_an_effect_maps_its_children_as_before` and the
+degree among them). `harness_a_sliver_without_an_effect_shows_its_items_as_laid_out` and the
 `harness_item_effect_*` rows hold §5.
 
 In `flui-native`: `an_android_wheel_packet_of_a_whole_detent_is_notched`, and a fraction of one is not.

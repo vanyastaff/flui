@@ -113,7 +113,7 @@
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | done |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | done |
 | RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | done |
-| RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
+| RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | done |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | done; the runs on hardware GPUs are a row of `platform-parity.toml` |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | done |
 | RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
@@ -517,8 +517,7 @@ joining the field's group in RC15). Whoever lands second rebases.
   `harness_item_effect_leaves_the_scroll_extent_unchanged`,
   `harness_item_effect_with_a_non_finite_transform_hides_the_item`,
   `harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows`,
-  `harness_the_fixed_extent_list_and_the_grid_without_an_effect_paint_and_hit_as_before`,
-  `harness_a_sliver_without_an_effect_maps_its_children_as_before`; widget test
+  `harness_a_sliver_without_an_effect_shows_its_items_as_laid_out`; widget test
   `scrolling_a_list_with_an_item_effect_rebuilds_nothing`.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-view` and `flui-widgets`.
 - **Depends:** RC31, RC38; not at the same time as RC24 **Size:** M
