@@ -76,8 +76,9 @@ fn outlines(t: &mut Tester) -> Vec<Color> {
 }
 
 /// Red-check: rebuild the checkbox from its controller's listener on every
-/// state change, and the press, the release and the leave each build; return
-/// no source from the painter's `repaint`, and the outline stays idle.
+/// state change, and the press, the release and the leave each build. The
+/// painter's own subscription is not what this pins: the well's ink repaints the
+/// same layer on a hover.
 pub fn hovering_and_pressing_a_checkbox_repaints_without_building() {
     let (attach, detach) = well_painter_builds();
     let mut t = mount(themed(unchecked(), by_state));
@@ -184,8 +185,9 @@ pub fn a_checkbox_removed_while_pressed_resolves_nothing() {
 /// What the build alone changes reaches the painter, which keeps its source:
 /// the theme, the error flag, the selected colours and the value.
 ///
-/// Red-check: store the record in the build's commit without notifying, and
-/// the scene keeps the old outline.
+/// Red-check: store the record in the build's commit without notifying, or
+/// return no source from the painter's `repaint`, and the scene keeps the old
+/// outline.
 pub fn a_checkbox_changed_with_no_state_change_repaints() {
     let mut t = mount(themed(unchecked(), |_| IDLE));
     assert_eq!(outlines(&mut t), [IDLE]);
