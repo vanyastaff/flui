@@ -257,6 +257,8 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         ("window.dialog", FixedSize),
         // At most `Environment::MAX_LOCALES` languages of `MAX_LOCALE_LEN` bytes.
         ("window.environment", FixedSize),
+        // The driver's own answer, of trees it has read: nothing of it goes over the wire to an app.
+        ("window.layout_shifts", Unbounded),
         ("window.list", FixedSize),
         ("window.log", Parameter("max_entries")),
         ("window.placement", FixedSize),

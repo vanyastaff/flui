@@ -1321,6 +1321,288 @@ fn where_an_element_stands_is_said_when_nothing_is_wrong() {
     assert!(few.contains(" more gaps\n") && few.len() < 700, "{few}");
 }
 
+/// A window that an app shows and cannot read.
+const COVERED: &str = "w9";
+
+/// An app of the `windows`, whose two buttons stand one of the `gaps` apart at each read, and that has
+/// settled or not. It is gone once they are read out.
+fn buttons(
+    windows: &'static [&'static str],
+    settled: bool,
+    gaps: Vec<i32>,
+) -> impl FnMut(&str, &Value) -> Reply + Send + 'static {
+    let mut gaps = gaps.into_iter();
+    move |name: &str, params: &Value| {
+        let button = |id: &str, name: &str, y: i32| {
+            json!({
+                "depth": 0, "id": id, "role": "button", "native_role": "button",
+                "window": params["window"], "name": name,
+                "surface_rect": { "x": 8, "y": y, "width": 100, "height": 40 },
+            })
+        };
+        match name {
+            _ if params["window"] == COVERED => {
+                Reply::Error(ErrorObject::new(ErrorCode::Platform, "it cannot be read"))
+            }
+            "window.list" => Reply::Result(json!({ "windows": windows })),
+            "wait.settled" if gaps.len() > 0 => Reply::Result(json!({
+                "end": if settled { "satisfied" } else { "unsatisfied" }, "frames": 1,
+                "observation": { "revision": 8, "count": 0, "matched": [] },
+            })),
+            "window.snapshot" => gaps.next().map_or(Reply::Close, |gap| {
+                Reply::Result(json!({
+                    "nodes": [button("e2", "Save", 8), button("e3", "Cancel", 48 + gap)],
+                    "truncated": false,
+                }))
+            }),
+            _ if gaps.len() > 0 => read(),
+            _ => Reply::Close,
+        }
+    }
+}
+
+/// [`buttons`] in `run`.
+fn two_buttons_in(
+    windows: &'static [&'static str],
+    run: Epoch,
+    settled: bool,
+    gaps: Vec<i32>,
+) -> ScriptedAgent {
+    let mut capabilities = Capabilities::default();
+    capabilities.methods = METHODS.iter().map(|row| row.name.to_owned()).collect();
+    let script = buttons(windows, settled, gaps);
+    ScriptedAgent::start_run(run, 1, capabilities, Box::new(script))
+        .expect("the stand-in binds its endpoint")
+}
+
+fn two_buttons(run: Epoch, settled: bool, gaps: impl Into<Vec<i32>>) -> ScriptedAgent {
+    two_buttons_in(&["w1"], run, settled, gaps.into())
+}
+
+/// What `window_layout_shifts` answers a call with `arguments`.
+fn moved(client: &mut Client, arguments: Value) -> String {
+    text_of(&client.call("window_layout_shifts", arguments)).to_owned()
+}
+
+/// A model asks what its edit moved, and is told so of the app that replaced the one it edited: against
+/// the layout the server read before the reload, and for as often as it asks.
+#[test]
+fn what_an_edit_moved_is_told_after_the_reload() {
+    let agents = vec![
+        two_buttons(run(1), true, [6]),
+        two_buttons(run(1), true, [8]),
+        two_buttons(run(2), true, [12; 4]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    assert_eq!(
+        moved(&mut client, json!({})),
+        "kept as l1, the first of this window: make the change, then ask with it as `from`"
+    );
+    client.call("app_reload", json!({}));
+    let since_the_reload = "1 differing element in a window of 2\n  \
+                            down from the one above +4 (8 -> 12): button \"Cancel\"\n\
+                            since l2, from before the last reload; kept as l3\n\
+                            the app was started anew between the two: where it shows another screen than \
+                            the one that was edited, go back to that and ask again";
+    assert_eq!(moved(&mut client, json!({})), since_the_reload);
+    assert_eq!(
+        moved(&mut client, json!({})),
+        since_the_reload,
+        "asked again"
+    );
+    assert_eq!(
+        moved(&mut client, json!({ "from": "l3" })),
+        "nothing moved: each element has the box, the role and the name it had\nsince l3; kept as l3"
+    );
+    let error = client.refused("window_layout_shifts", json!({ "from": "l9" }));
+    assert_eq!(error["code"], "invalid_argument");
+    let said = error["message"].as_str().expect("a message");
+    assert!(said.ends_with("the last first: l3, l2, l1"), "{said}");
+    let earlier = moved(&mut client, json!({ "from": "l1" }));
+    assert!(earlier.contains("+6 (6 -> 12)"), "{earlier}");
+}
+
+/// With no reload the last answer is what the next is compared with, and a window that has not settled
+/// is read as it is and said to be.
+#[test]
+fn a_window_that_never_rests_is_compared_and_said_to_move() {
+    let agents = vec![
+        two_buttons(run(1), false, [8]),
+        two_buttons(run(1), true, [9, 10]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    moved(&mut client, json!({}));
+    for (since, unsettled) in [
+        ("since l1; kept as l2", true),
+        ("since l2; kept as l3", false),
+    ] {
+        let text = moved(&mut client, json!({}));
+        assert!(text.contains(since), "{text}");
+        assert_eq!(text.contains("had not settled"), unsettled, "{text}");
+    }
+}
+
+/// Each window is read before a reload, one that cannot be aside, and compared with itself.
+#[test]
+fn a_reload_keeps_every_window_and_whether_it_rested() {
+    let windows: &[&str] = &[COVERED, "w1", "w2"];
+    let agents = vec![
+        two_buttons_in(windows, run(1), false, vec![8, 20]),
+        two_buttons_in(windows, run(1), true, vec![9, 21]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    for (window, by) in [("w1@0001", "+1 (8 -> 9)"), ("w2@0001", "+1 (20 -> 21)")] {
+        let text = moved(&mut client, json!({ "window": window }));
+        assert!(text.contains(by), "{window}: {text}");
+        assert!(text.contains("had not settled"), "{window}: {text}");
+        assert!(
+            !text.contains("started anew"),
+            "the run is the same: {text}"
+        );
+    }
+}
+
+/// An app in `run` 1 that never answers, and the word that it was asked.
+fn hangs() -> (ScriptedAgent, Receiver<()>) {
+    let (asked, was_asked) = mpsc::channel();
+    let agent = process_by(1, run(1), move |_, _| {
+        let _ = asked.send(());
+        Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "withdrawn"))
+    });
+    (agent, was_asked)
+}
+
+/// An app that hangs is reloaded all the same, soon. The layout from before an earlier reload is named and
+/// not passed off as the one from before this, and no connection of the model's was lost by it.
+#[test]
+fn an_app_that_hangs_holds_up_no_reload_and_is_said_not_to_be_read() {
+    let agents = vec![
+        two_buttons(run(1), true, [8]),
+        hangs().0,
+        two_buttons(run(1), true, [8; 3]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    let asked = Instant::now();
+    client.call("app_reload", json!({}));
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let result = client.call("window_layout_shifts", json!({}));
+    assert_eq!(result["_meta"], Value::Null, "{result}");
+    assert_eq!(
+        text_of(&result),
+        "the window was not read before the last reload, so nothing is compared; l1 is from before \
+         that: ask with it as `from` for all that moved since; now kept as l2"
+    );
+    for (from, answer) in [
+        (json!({}), "since l2; kept as l2"),
+        (json!({ "from": "l1" }), "since l1; kept as l2"),
+    ] {
+        let text = moved(&mut client, from);
+        assert!(text.contains(answer), "{text}");
+    }
+}
+
+/// A reload that is cancelled while the layouts are read is none, so the ones from before the last stay.
+#[test]
+fn a_cancelled_reload_leaves_the_layouts_from_before_the_last() {
+    let (hangs, was_asked) = hangs();
+    let agents = vec![
+        two_buttons(run(1), true, [8]),
+        hangs,
+        two_buttons(run(1), true, [12]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    let id = client.send(
+        "tools/call",
+        &json!({ "name": "app_reload", "arguments": {} }),
+    );
+    was_asked.recv_timeout(LIMIT).expect("the layouts are read");
+    client.write(cancelled(id));
+    let text = moved(&mut client, json!({}));
+    assert!(
+        text.contains("since l1, from before the last reload; kept as l2"),
+        "{text}"
+    );
+}
+
+/// The oldest answer goes first, so a server that runs for days holds a bounded number, and the layout
+/// from before the reload stays, however often a model asks.
+#[test]
+fn a_bounded_number_of_layouts_is_kept() {
+    let agents = vec![
+        two_buttons(run(1), true, [100]),
+        two_buttons(run(1), true, (0..30).collect::<Vec<_>>()),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    for _ in 0..17 {
+        let text = moved(&mut client, json!({}));
+        assert!(
+            text.contains("since l1, from before the last reload"),
+            "{text}"
+        );
+    }
+    let error = client.refused("window_layout_shifts", json!({ "from": "l2" }));
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    let text = moved(&mut client, json!({ "from": "l3" }));
+    assert!(text.contains("since l3; kept as l19"), "{text}");
+}
+
+/// An answer names no layout that keeping the layout of now has just pushed out.
+#[test]
+fn a_layout_pushed_out_is_not_offered() {
+    let agents = vec![
+        two_buttons_in(&["w1", "w2"], run(1), true, (0..16).collect()),
+        two_buttons(run(1), true, [100]),
+        two_buttons_in(&["w1", "w2"], run(1), true, vec![100]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    let first = moved(&mut client, json!({ "window": "w2@0001" }));
+    assert!(first.starts_with("kept as l1,"), "{first}");
+    for _ in 0..15 {
+        moved(&mut client, json!({ "window": "w1@0001" }));
+    }
+    client.call("app_reload", json!({}));
+    assert_eq!(
+        moved(&mut client, json!({ "window": "w2@0001" })),
+        "the window was not read before the last reload, so nothing is compared; now kept as l18"
+    );
+}
+
+/// Another app that is launched is not compared with the one before it.
+#[test]
+fn a_launched_app_is_compared_with_nothing() {
+    let mut client = Client::start(everything(), vec![two_buttons(run(1), true, [8])]);
+    moved(&mut client, json!({}));
+    client.call("session_close", json!({}));
+    client
+        .launches
+        .lock()
+        .push_back(Ok(app(buttons(&["w1"], true, vec![12]))));
+    let launched = client.call("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(launched["isError"], false, "{launched}");
+    let text = moved(&mut client, json!({}));
+    assert!(
+        text.starts_with("kept as l2, the first of this window"),
+        "{text}"
+    );
+}
+
+/// Without the tool that compares them no layout is read: a reload asks nothing of the app.
+#[test]
+fn a_reload_reads_no_layout_nobody_can_ask_for() {
+    let grant = Grant {
+        tiers: vec![Tier::Control],
+        ..Grant::default()
+    };
+    let mut client = Client::start(grant, vec![two_buttons(run(1), true, [8])]);
+    client.call("app_reload", json!({}));
+    assert_eq!(client.role(0), None, "nobody dialed");
+}
+
 /// What does not fit leaves whole lines out. Entries that are alike are one line where they last ran,
 /// so the third of these ran before the second too: no number of a line that is written has the rest
 /// after it, and the part is read again from its start.
@@ -1554,9 +1836,15 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
         let schema = row.answer_schema();
-        let holds = ["Node", "NodeInTree", "TrailEntry", "LayoutPart"]
-            .iter()
-            .any(|part| schema["$defs"][part].is_object());
+        let holds = [
+            "Node",
+            "NodeInTree",
+            "TrailEntry",
+            "LayoutPart",
+            "PinnedElement",
+        ]
+        .iter()
+        .any(|part| schema["$defs"][part].is_object());
         assert_eq!(row.is_lines(), holds, "{}", row.name);
         assert_eq!(row.text(&Value::Null, None, 100), None, "{}", row.name);
     }
