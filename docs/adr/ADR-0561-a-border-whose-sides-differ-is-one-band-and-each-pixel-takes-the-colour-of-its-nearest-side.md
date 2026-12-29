@@ -1,4 +1,4 @@
-# ADR-0559: A border whose sides differ is one band, and each pixel takes the colour of its nearest side
+# ADR-0561: A border whose sides differ is one band, and each pixel takes the colour of its nearest side
 
 - **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-28

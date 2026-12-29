@@ -1814,7 +1814,7 @@ ring too, its two shapes the box's moved per side with each round corner grown o
 shrunk by the sides beside it (`ResolvedBorder::outer_edge`, `inner_edge`), as Flutter's
 `paintNonUniformBorder` does. Sides of different colours under a radius, or that meet in a corner,
 and the sides of a circle's border that differ at all, are one `DrawOp::Border`, whose `BorderBand`
-holds the outer edge, the widths and the four colours (ADR-0559). A circle's band is not on the
+holds the outer edge, the widths and the four colours (ADR-0561). A circle's band is not on the
 grid: the engine draws a circle where it stands (ADR-0425 §4), so a fitted band would leave its fill
 off centre. Any other border is a rectangle for each side. A table's interior lines are lines parallel to an axis with butt caps at the
 resolved width, which the engine fits like a rectangle; a stroked path is never fitted.
