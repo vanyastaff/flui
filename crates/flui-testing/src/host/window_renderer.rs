@@ -34,6 +34,9 @@ impl fmt::Debug for OpenRenderer {
     }
 }
 
+/// What a renderer that kept nothing has to draw.
+const WHOLE: DamageRegion = DamageRegion::Full(FullReason::FirstFrame);
+
 /// A window's renderer and the rule of what it is asked to draw.
 pub(super) struct WindowRenderer {
     open: OpenRenderer,
@@ -155,6 +158,19 @@ impl WindowRenderer {
             .map_err(|error| error.to_string())?;
         DrawnImage::of(opened.as_ref())
     }
+
+    /// What a renderer opened for it records to draw `version` whole, at the size of the
+    /// window's.
+    pub(super) fn record_from_nothing(&self, version: &SceneVersion) -> Result<String, String> {
+        if self.last.is_none() {
+            return Err("the window has presented no frame".to_owned());
+        }
+        (self.open.0)(self.surface.size)
+            .and_then(|mut opened| {
+                opened.present_recorded(WindowFrame::new(version, WHOLE, &self.textures))
+            })
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// A renderer opened now, with `version` drawn whole.
@@ -165,8 +181,8 @@ fn whole(
     textures: &TextureUpdates,
 ) -> Result<(Box<dyn Present>, RasterCounters), RasterizeError> {
     let mut opened = (open.0)(size)?;
-    let full = DamageRegion::Full(FullReason::FirstFrame);
-    let counters = opened.present(WindowFrame::new(version, full, textures))?;
+
+    let counters = opened.present(WindowFrame::new(version, WHOLE, textures))?;
     Ok((opened, counters))
 }
 

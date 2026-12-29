@@ -406,8 +406,12 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_cutout_rays.rs"]
+mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_layout.rs"]
+mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
@@ -2043,6 +2047,14 @@ fn decoration_contract() {
             (
                 "a_decorations_gradient_paints_over_an_opaque_paint",
                 decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
+            ),
+            (
+                "a_fill_becomes_a_gradient_without_going_out",
+                decoration_unit::a_fill_becomes_a_gradient_without_going_out,
+            ),
+            (
+                "decorations_of_the_same_parts_blend_evenly",
+                decoration_unit::decorations_of_the_same_parts_blend_evenly,
             ),
         ],
     );

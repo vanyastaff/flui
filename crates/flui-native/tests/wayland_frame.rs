@@ -27,9 +27,7 @@ mod cases {
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::{Rect, Size};
-    use flui_native::testing::wayland::{
-        client_frame_report, compositor_report, last_input_serial, present, run_for,
-    };
+    use flui_native::testing::wayland::{client_frame_report, compositor_report, present, run_for};
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::input::pointer::PointerEvent;
     use flui_platform::input::regions::{InputRegion, InputRegionKind};
@@ -276,13 +274,14 @@ mod cases {
     }
 
     /// Turn the loop until the window has asked the compositor for `request`
-    /// (a move or a resize) with the press's `serial`.
-    fn asked(opened: &Opened, request: &'static str, serial: u32) {
+    /// (a move or a resize). It names the press by its serial: Weston starts the grab
+    /// only for that one, so the window that then follows the pointer shows
+    /// it. The last input the seats reported may be a later one, since
+    /// the press can bring the keyboard to the window.
+    fn asked(opened: &Opened, request: &'static str) {
         opened.turn_until(request, |opened| {
-            client_frame_report(opened.window.as_ref())
-                .expect("a Wayland window")
-                .requests
-                .contains(&(request, serial))
+            let report = client_frame_report(opened.window.as_ref()).expect("a Wayland window");
+            report.requests.iter().any(|(asked, _)| *asked == request)
         });
     }
 
@@ -446,11 +445,10 @@ mod cases {
         opened.turn(Duration::from_millis(100));
         mouse.press(1);
         opened.turn(Duration::from_millis(100));
-        let pressed = last_input_serial(&opened.platform).expect("the press is input");
         // Weston moves the window only once it has the move request, so a
         // first step waits for the bar to follow it: on a slow run the
         // pointer would otherwise go ahead of a grab that has not begun.
-        asked(&opened, "move", pressed);
+        asked(&opened, "move");
         mouse.move_to((grab.0 + 1, grab.1));
         let started = watch_bar(&opened, &screen, |found| found == Some((left + 1, top)));
         assert_eq!(
@@ -471,12 +469,6 @@ mod cases {
             Some((left + 80, top + 50)),
             "the window follows the drag of its title bar"
         );
-        let report = client_frame_report(opened.window.as_ref()).expect("a Wayland window");
-        assert!(
-            report.requests.contains(&("move", pressed)),
-            "a move with the press's serial {pressed}: {:?}",
-            report.requests
-        );
 
         // A drag on the margin past the content's lower right corner.
         let (left, top) = (left + 80, top + 50);
@@ -488,9 +480,8 @@ mod cases {
         opened.turn(Duration::from_millis(100));
         mouse.press(1);
         opened.turn(Duration::from_millis(100));
-        let pressed = last_input_serial(&opened.platform).expect("the press is input");
         // As for the move: a first step waits for the size to follow it.
-        asked(&opened, "resize", pressed);
+        asked(&opened, "resize");
         mouse.move_to((corner.0 + 1, corner.1));
         opened.turn_until("the resize to take its first step", |opened| {
             let size = opened.window.state().content_size.get();
@@ -506,12 +497,6 @@ mod cases {
             (size.width - (CONTENT.0 + 60.0)).abs() <= 1.0
                 && (size.height - (CONTENT.1 + 40.0)).abs() <= 1.0
         });
-        let report = client_frame_report(opened.window.as_ref()).expect("a Wayland window");
-        assert!(
-            report.requests.contains(&("resize", pressed)),
-            "a resize with the press's serial {pressed}: {:?}",
-            report.requests
-        );
         opened.window.close_for_cleanup();
         opened.turn(Duration::from_millis(50));
     }
@@ -683,19 +668,12 @@ mod cases {
         opened.turn(Duration::from_millis(100));
         mouse.press(1);
         opened.turn(Duration::from_millis(100));
-        let pressed = last_input_serial(&opened.platform).expect("the press is input");
         for step in 1..=10 {
             mouse.move_to((grab.0 + 8 * step, grab.1 + 5 * step));
             opened.turn(Duration::from_millis(30));
         }
         mouse.release(1);
         opened.turn(Duration::from_millis(100));
-        let report = client_frame_report(opened.window.as_ref()).expect("a Wayland window");
-        assert!(
-            report.requests.contains(&("move", pressed)),
-            "a move with the press's serial {pressed}: {:?}",
-            report.requests
-        );
         let (left, top) = content_origin(&opened, &mouse);
         assert_eq!(
             (left, top),
