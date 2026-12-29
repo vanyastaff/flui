@@ -730,7 +730,8 @@ cargo run -p red-checks -- --list            # name them and run none
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. A break of a small crate takes about six seconds. The `red-checks` job of
+tracked files too. Each break builds, incrementally, only the binary that holds its test: about six
+seconds in a small crate, thirteen in `flui-rendering`. The `red-checks` job of
 `weekly.yml` runs them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
