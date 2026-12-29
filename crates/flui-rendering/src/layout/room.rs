@@ -108,6 +108,12 @@ impl Room {
         self.width.asks().is_some() || self.height.asks().is_some()
     }
 
+    /// Whether the room leaves the box one size.
+    #[must_use]
+    pub fn is_tight(&self) -> bool {
+        self.width.is_tight() && self.height.is_tight()
+    }
+
     /// Whether the room leaves the box no choice along `axis`.
     #[must_use]
     pub fn is_tight_along(&self, axis: Axis) -> bool {

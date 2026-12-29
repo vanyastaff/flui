@@ -168,7 +168,8 @@ holds the regions of both, and each keeps its opacity and its clip in a quad of 
 It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
 no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
 where the later one does or read the target. A layer is left alone that holds items besides one
-segment, has a filter, is cut by a mask, is mixed by another mode, or draws past its bounds inside the
+segment, has a filter, is cut by a mask, is mixed by another mode, holds a program that masks it (one
+that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
 At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
 two such full targets each is drawn by a segment of its own. The pattern that

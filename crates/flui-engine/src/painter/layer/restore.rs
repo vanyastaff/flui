@@ -1,0 +1,273 @@
+//! Closing a compositing layer: its content goes into a target of its own, or
+//! into its parent where the layer changes nothing of it.
+
+use flui_foundation::geometry::Rect;
+use flui_painting::paint::BlendMode;
+
+use super::super::{
+    FramePainter,
+    bounds::{OffscreenLayer, offscreen_layer},
+    opacity_elision::{OpacityGroup, try_elide_opacity_segment, weigh_letters_by_tint},
+};
+use crate::record::{
+    command_ir::{DrawItem, DrawSegment, PendingOpacityLayer, RecordError},
+    compositor::{ClosedLayer, LayerComposite, ParentRecording},
+};
+
+/// What a layer recorded: its items, then the segment open when it closed.
+pub(in crate::painter) struct LayerContent {
+    items: Vec<DrawItem>,
+    last: Box<DrawSegment>,
+}
+
+impl LayerContent {
+    /// The one item of a layer that holds nothing else, a segment with no error.
+    fn only_item(&self) -> Option<&DrawItem> {
+        match self.items.as_slice() {
+            [item] if self.last.is_empty() && self.last.recording_result().is_ok() => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Makes the one finished segment of a layer that holds nothing else its last one, and
+    /// answers the empty one it replaces.
+    ///
+    /// A group in this one that took no target left its draws so: they are this group's own, and
+    /// fades one in another take no target either.
+    fn open_only_segment(&mut self) -> Option<Box<DrawSegment>> {
+        let Some(DrawItem::Segment(_)) = self.only_item() else {
+            return None;
+        };
+        let Some(DrawItem::Segment(only)) = self.items.pop() else {
+            unreachable!("BUG: the only item is a segment");
+        };
+        Some(std::mem::replace(&mut self.last, only.into_boxed()))
+    }
+
+    /// Takes the one group of a layer that holds nothing else, where that group filters the same
+    /// `bounds` and changes nothing else: the filters of both then run in one pass.
+    fn take_only_filtered_group(&mut self, bounds: Rect<f64>) -> Option<PendingOpacityLayer> {
+        let Some(DrawItem::OpacityLayer(group)) = self.only_item() else {
+            return None;
+        };
+        let filters_alone = !group.filters.is_empty()
+            && (1.0 - group.opacity).abs() <= f32::EPSILON
+            && group.blend == BlendMode::SrcOver
+            && group.composite_clip.is_none()
+            && group.bounds == bounds;
+        if !filters_alone {
+            return None;
+        }
+        let Some(DrawItem::OpacityLayer(group)) = self.items.pop() else {
+            unreachable!("BUG: the only item is a group");
+        };
+        Some(group)
+    }
+}
+
+impl FramePainter {
+    /// Close the current compositing layer and composite or splice its recorded
+    /// content onto the parent.
+    pub(crate) fn restore_layer(&mut self) {
+        if !self.count_restore() {
+            return;
+        }
+        // The region of the layer still open: what it may show is asked of the layers around it
+        // and of itself.
+        let region = self.closing_region();
+        let has_content = !self.current_segment.is_empty() || !self.draw_order.is_empty();
+        let Some((parent, closed)) = self.compositor.pop_layer(has_content) else {
+            return;
+        };
+        self.state.end_clip_group();
+        let content = self.return_to(parent);
+        let mut budget = content.last.budget.clone();
+        let region = region.unwrap_or_else(|error| {
+            budget.record_error(error);
+            Rect::ZERO
+        });
+        match closed {
+            ClosedLayer::Composited(composite) => self.composite_layer(content, composite, region),
+            ClosedLayer::Filtered { spec, clip } => {
+                self.finish_current_segment();
+                self.queue_image_filter(spec, content.last, content.items, clip);
+            }
+            ClosedLayer::Spliced => {
+                self.finish_current_segment();
+                self.splice_layer_content(content);
+            }
+            ClosedLayer::Dropped => self.discard(content),
+        }
+        self.current_segment.budget.adopt_error_from(&budget);
+    }
+
+    /// Counts a restore, and answers whether it closes a layer the painter opened: not one it
+    /// suppressed, whose count it takes back, nor one that is open around what records now.
+    fn count_restore(&mut self) -> bool {
+        let floor = self.compositor.floor();
+        if self.suppressed_layer_depth > floor.suppressed {
+            self.suppressed_layer_depth -= 1;
+            return false;
+        }
+        if self.suppressed_layer_depth != 0 || self.compositor.depth() <= floor.depth {
+            // A list with more restores than saves: closing a layer the walk
+            // opened around it would composite its siblings in the wrong
+            // layer (ADR-0463 §1).
+            tracing::warn!(
+                depth = self.compositor.depth(),
+                floor = floor.depth,
+                "FramePainter::restore_layer: no layer open above the floor"
+            );
+            return false;
+        }
+        true
+    }
+
+    /// The device region of the innermost open layer: its own, or what can show in it.
+    fn closing_region(&self) -> Result<Rect<f64>, RecordError> {
+        self.compositor.peek_layer_bounds().map_or_else(
+            || self.filter_desired_output(),
+            |b| {
+                Ok(Rect::from_ltrb(
+                    f64::from(b[0]),
+                    f64::from(b[1]),
+                    f64::from(b[0] + b[2]),
+                    f64::from(b[1] + b[3]),
+                ))
+            },
+        )
+    }
+
+    /// Goes on with the recording a layer set aside, and answers what the layer recorded.
+    pub(in crate::painter) fn return_to(&mut self, parent: ParentRecording) -> LayerContent {
+        LayerContent {
+            items: std::mem::replace(&mut self.draw_order, parent.draw_order),
+            last: std::mem::replace(&mut self.current_segment, parent.segment),
+        }
+    }
+
+    /// Gives back what a layer recorded without drawing it.
+    pub(in crate::painter) fn discard(&mut self, content: LayerContent) {
+        self.segment_pool.recycle_draw_items(content.items);
+        self.segment_pool.park_segment(content.last);
+    }
+
+    /// Draws `content` as one picture of `region`: spliced into the parent where each draw can
+    /// carry what the composite does, in a target of its own where not.
+    fn composite_layer(
+        &mut self,
+        mut content: LayerContent,
+        composite: LayerComposite,
+        region: Rect<f64>,
+    ) {
+        if let Some(empty) = content.open_only_segment() {
+            self.segment_pool.park_segment(empty);
+        }
+        weigh_letters_by_tint(&mut content.last, &mut content.items, &composite.filters);
+        let clip_bounds = self.clip_bounds();
+        if region.width() <= 0.0 || region.height() <= 0.0 {
+            tracing::trace!(
+                bounds = ?region,
+                "FramePainter::restore_layer: empty region, layer dropped"
+            );
+            self.discard(content);
+            return;
+        }
+        let group = OpacityGroup {
+            composite: composite.group,
+            filters: &composite.filters,
+            composite_clip: composite.clip.as_ref(),
+            offscreen_items: &content.items,
+            composite_bounds: region,
+            clip_bounds,
+            parent_scissor: self.state.current_scissor(),
+        };
+        if try_elide_opacity_segment(&mut content.last, group) {
+            if composite.group.alpha() > 0.0 && !content.last.is_empty() {
+                self.finish_current_segment();
+                self.splice_layer_content(content);
+            } else {
+                self.discard(content);
+            }
+            tracing::trace!(
+                opacity = composite.group.alpha(),
+                "FramePainter::restore_layer: elided disjoint SrcOver OpacityLayer"
+            );
+            return;
+        }
+        let boxes = offscreen_layer(
+            region,
+            composite.group,
+            &composite.filters,
+            &content.last,
+            &content.items,
+        );
+        if boxes.bounds.width() <= 0.0 || boxes.bounds.height() <= 0.0 {
+            tracing::trace!(
+                bounds = ?boxes.bounds,
+                "FramePainter::restore_layer: empty content bounds, layer dropped"
+            );
+            self.discard(content);
+            return;
+        }
+        let pending = self.pending_layer(content, composite, &boxes);
+        tracing::trace!(
+            "FramePainter::restore_layer: queued OpacityLayer \
+             (opacity={:.3}, blend={:?}, filters={:?}, bounds={:?})",
+            pending.opacity,
+            pending.blend,
+            pending.filters,
+            pending.bounds
+        );
+        self.note_composited_layer_bounds(region);
+        self.recording()
+            .target
+            .push_apart(DrawItem::OpacityLayer(pending));
+    }
+
+    /// The layer to queue for a target of its own, in the boxes `boxes`.
+    fn pending_layer(
+        &mut self,
+        mut content: LayerContent,
+        composite: LayerComposite,
+        boxes: &OffscreenLayer,
+    ) -> PendingOpacityLayer {
+        let joined = if composite.filters.is_empty() {
+            None
+        } else {
+            content.take_only_filtered_group(boxes.bounds)
+        };
+        let (items, final_segment, filters) = if let Some(mut inner) = joined {
+            self.discard(content);
+            inner.filters.extend(composite.filters);
+            (inner.items, inner.final_segment, inner.filters)
+        } else {
+            (content.items, content.last.seal_boxed(), composite.filters)
+        };
+        PendingOpacityLayer {
+            items,
+            final_segment,
+            opacity: composite.group.alpha() as f32,
+            bounds: boxes.bounds,
+            content: boxes.content,
+            blend: composite.group.blend(),
+            filters,
+            composite_clip: composite.clip,
+            shown_as: None,
+            shared: None,
+            stage: None,
+        }
+    }
+
+    /// Splice a layer's content into its parent's draw order, for a layer
+    /// that composites nothing of its own: its items, then its last segment.
+    fn splice_layer_content(&mut self, content: LayerContent) {
+        self.recording().target.extend(content.items);
+        if content.last.is_empty() {
+            self.segment_pool.park_segment(content.last);
+        } else {
+            let sealed = content.last.seal_boxed();
+            self.draw_order.push(DrawItem::Segment(sealed));
+        }
+    }
+}

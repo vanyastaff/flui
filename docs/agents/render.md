@@ -16,6 +16,7 @@ that needs a decision no accepted ADR makes does not land ahead of that ADR.
 |------|-----|-----|
 | A render object that lays its one child out in its own constraints, at its origin, and its view | a `#[derive(RenderConfig)]` struct whose `Render::Children` is `Through`, and a `ConfiguredView` (ADR-0521; `RenderOpacity` and `Opacity`) | a `RenderBox` or a `RenderSliver` with setters that answer an impact, or a twin for the other protocol; [the wrappers left](../gaps.md#accepted-adr-sections-not-built-yet) move by ADR-0521 §8 |
 | A box that gives its one child another room or place | the same with `Children = One<BoxProtocol>` and one `BoxLayout` body, which answers every question about its size too (`RenderPadding`, `RenderAlign`); `One<BoxProtocol, Kept>` where a hook reads where the child lies, the hook `present` where it is shown elsewhere (`RenderFittedBox`) | a `RenderBox` with a layout, a dry layout, a dry baseline and four intrinsics; [the boxes left](../gaps.md#accepted-adr-sections-not-built-yet) move by ADR-0521 §8 |
+| A box whose size depends on the frames before, or whose layout starts a motion | `#[remembers(M)]` on the configuration, `Cx::memory` and `Cx::remember`, and `Cx::propose` to an `Rc` that `Decides` once the layout of the frame has ended (`RenderAnimatedSize`) | a field a layout writes, and a controller driven from `perform_layout` |
 
 ## Rules a reader holds
 

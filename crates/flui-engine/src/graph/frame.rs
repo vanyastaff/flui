@@ -597,12 +597,22 @@ impl FrameGraphBuilder<'_> {
         segment: &mut SealedSegment,
         context: LowerContext,
     ) {
-        self.hold_layers(segment, context.attachment);
+        let mut held = SmallVec::<[TextureHandle; 8]>::new();
         // Of any other backing the composite is laid out on its own.
-        if !self.frame.joins_composites() || context.backing != Some(context.size) {
-            return;
+        if self.frame.joins_composites() && context.backing == Some(context.size) {
+            self.show_panes(items, segment, &mut held);
         }
-        let plans = &mut self.frame.plans;
+        self.hold_until_drawn(segment, held, context.attachment);
+    }
+
+    /// The part of [`Self::show_beneath`] that is of the panes. Adds the textures they show to `held`.
+    fn show_panes(
+        &mut self,
+        items: &[DrawItem],
+        segment: &mut SealedSegment,
+        held: &mut SmallVec<[TextureHandle; 8]>,
+    ) {
+        let plans = &self.frame.plans;
         let mut reads_what_is_drawn = false;
         let panes = (items.iter().rev())
             .filter(
@@ -625,16 +635,26 @@ impl FrameGraphBuilder<'_> {
         let taken = segment.show_beneath(beneath);
         for op in panes.take(taken) {
             if let Some(StageId(stage)) = op.stage
-                && let StagePlan::Backdrop { shows, .. } = &mut plans[stage as usize]
+                && let StagePlan::Backdrop { shows, .. } = &mut self.frame.plans[stage as usize]
+                && let Some(shown) = shows.take()
             {
-                *shows = None;
+                let run = &self.frame.backdrops[shown.run as usize];
+                let texture = self.frame.filtered(run).texture;
+                if !held.contains(&texture) {
+                    held.push(texture);
+                }
             }
         }
     }
 
-    /// Declares the read that keeps the texture of each layer `segment` draws its own until then.
-    fn hold_layers(&mut self, segment: &SealedSegment, attachment: TextureHandle) {
-        let mut textures = SmallVec::<[TextureHandle; 8]>::new();
+    /// Declares the read that keeps `textures`, and that of each layer `segment` draws, from being drawn over until
+    /// it is.
+    fn hold_until_drawn(
+        &mut self,
+        segment: &SealedSegment,
+        mut textures: SmallVec<[TextureHandle; 8]>,
+        attachment: TextureHandle,
+    ) {
         for image in &*segment.external_images {
             if let ExternalSource::Layer(layer, _) = image.texture
                 && let Some(Some(shown)) = self.frame.shown_layers.get(layer.0 as usize)
@@ -646,7 +666,7 @@ impl FrameGraphBuilder<'_> {
         if !textures.is_empty() {
             self.frame
                 .graph
-                .add_pass("Layers In A Segment", PassKind::Composite, |pass| {
+                .add_pass("Textures Of A Segment", PassKind::Composite, |pass| {
                     for texture in textures {
                         pass.read(texture);
                     }

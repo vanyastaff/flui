@@ -28,7 +28,7 @@ use crate::storage::{RemovedNode, RenderNode};
 use crate::traits::RenderObject;
 
 use super::removed_nodes::RemovedNodes;
-use super::{InsertedRenderObject, LeaderWatch, LeaderWatches, PipelineOwner};
+use super::{InsertedRenderObject, LeaderWatch, LeaderWatches, PipelineOwner, drafts};
 
 /// Owner-local shared handle to one presentation's [`PipelineOwner`].
 ///
@@ -79,6 +79,8 @@ struct PipelineSlot {
     leader_watches: Rc<LeaderWatches>,
     /// Whether [`PipelineCell::inspect_render`] is walking the tree.
     inspecting: Cell<bool>,
+    /// Whether [`PipelineCell::run_frame`] is handing the drafts of its layout over.
+    handing_over: Cell<bool>,
     /// The presentation's one store of its ratio, shared with the owner and
     /// handed to the presentation's vsync driver: the cell answers it without
     /// borrowing the owner, so a reader during a frame sees the
@@ -97,6 +99,7 @@ impl PipelineCell {
             leader_watches,
             layout_available: Cell::new(true),
             inspecting: Cell::new(false),
+            handing_over: Cell::new(false),
             device_pixel_ratio,
         }))
     }
@@ -569,7 +572,7 @@ impl PipelineCell {
     }
 
     /// Runs one frame of the owner: layout of whatever is dirty,
-    /// paint and semantics
+    /// the drafts that layout left ([`Cx`](crate::layout::Cx)), paint and semantics
     /// ([`PipelineOwner::run_frame`]). The owner stays in this cell
     /// on every exit: success, error, and a panic that unwinds out of a phase
     /// (a `tracing` subscriber, a visual-update callback), which resumes only
@@ -584,25 +587,42 @@ impl PipelineCell {
     /// # Panics
     ///
     /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
-    /// is live. A panic from user code inside the frame continues after the
+    /// is live, or when called by whoever decides on a proposal of this frame's
+    /// layout. A panic from user code inside the frame continues after the
     /// owner is back in place.
     pub fn run_frame(
         &self,
         writer: &mut flui_layer::SceneWriter<'_>,
     ) -> Result<bool, flui_foundation::TreeError<crate::error::RenderError>> {
-        self.with_mut(|owner| owner.run_frame(writer))
+        self.refuse_while_handing_over();
+        self.with_mut(PipelineOwner::lay_out_frame)?;
+        {
+            self.0.handing_over.set(true);
+            let _handing_over = ClearOnDrop(&self.0.handing_over);
+            drafts::hand_over(&mut Checkouts(self));
+        }
+        self.with_mut(|owner| owner.present_frame(writer))
     }
 
-    /// Reports the version the patch of the last frame was applied as
+    /// A layout from inside a [`Decides`](crate::layout::Decides) would replace the drafts being
+    /// handed over.
+    fn refuse_while_handing_over(&self) {
+        assert!(
+            !self.0.handing_over.get(),
+            "BUG: a frame was started by whoever decides on what the layout of this frame proposed"
+        );
+    }
+
+    /// Reports that the patch of the last frame was applied to `scene`
     /// ([`PipelineOwner::scene_applied`]).
     ///
     /// # Panics
     ///
     /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
     /// is live.
-    pub fn scene_applied(&self, version: &flui_layer::SceneVersion) {
+    pub fn scene_applied(&self, scene: &flui_layer::SceneOwner) {
         // Announced once the owner is back in its slot: that runs code the pipeline does not own.
-        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(version)) {
+        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
             applied.announce();
         }
     }
@@ -632,6 +652,7 @@ impl PipelineCell {
     /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
     /// is live.
     pub fn run_layout(&self) -> Result<(), flui_foundation::TreeError<crate::error::RenderError>> {
+        self.refuse_while_handing_over();
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
@@ -651,6 +672,20 @@ impl PipelineCell {
     /// [`LocalRenderInvalidationHandle`]: crate::pipeline::LocalRenderInvalidationHandle
     pub fn note_layout_marks(&self, noted: &mut crate::pipeline::NotedLayouts) -> bool {
         self.with(|owner| owner.local_dirty.note_layout_marks(noted))
+    }
+
+    /// Runs `build`, which builds what the layout before it asked for, so that no layout it asks for
+    /// counts as asked from outside.
+    ///
+    /// A node that asks for its own layout in every frame is stopped after a few of them, unless
+    /// something else asks for layouts too (ADR-0521 §7). What is built for the room such a node gave
+    /// is its own doing. A frame driver leaves this out where a build waited before the first layout
+    /// of the frame.
+    pub fn answering_layout<R>(&self, build: impl FnOnce() -> R) -> R {
+        let is_asked = self.with_mut(|owner| owner.scheduler.take_asked_from_outside());
+        let built = build();
+        self.with_mut(|owner| owner.scheduler.restore_asked_from_outside(is_asked));
+        built
     }
 
     /// Reports the semantics diagnostics the last frames queued to `tracing`
@@ -726,6 +761,15 @@ impl PipelineCell {
     #[must_use]
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Lends the owner by one checkout for each step.
+struct Checkouts<'a>(&'a PipelineCell);
+
+impl drafts::Lend for Checkouts<'_> {
+    fn lend<R>(&mut self, step: impl FnOnce(&mut PipelineOwner) -> R) -> R {
+        self.0.with_mut(step)
     }
 }
 

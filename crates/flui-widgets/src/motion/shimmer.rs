@@ -6,18 +6,18 @@
 //! the whole shimmer, translated by the skeleton's offset from it, which the
 //! paint walk reports from the shimmer's paint anchor. Every skeleton thus
 //! shows its window of the same band, and no offscreen group is needed
-//! around them. The shimmer is a repaint boundary, so its ticks repaint the
+//! around them. The raster side moves the band while the clock runs at its own
+//! rate ([`RepeatingMotion`]), and the tree draws no frame for it; where the
+//! tree moves it, the shimmer is a repaint boundary, so its ticks repaint the
 //! skeletons and nothing outside it.
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{
-    Animation, AnimationController, ConstantAnimation, DrivenController, MotionPolicy,
-    ProxyAnimation, RepeatMode,
-};
+use flui_animation::{Animation, ConstantAnimation, MotionPolicy, ProxyAnimation};
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Size;
+use flui_layer::RepeatTrack;
 use flui_objects::{RenderPaintAnchor, RenderSkeleton, ShimmerBand};
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
@@ -30,10 +30,9 @@ use flui_view::{
     impl_render_view,
 };
 
-use crate::{Column, Semantics, SizedBox, TickerMode};
+use crate::{Column, MotionScope, RepeatingMotion, Semantics, SizedBox, TickerMode};
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_view::environment::MediaQuery;
-use flui_view::environment::VsyncScope;
 
 /// A skeleton's colour when none is given: a light neutral grey.
 const DEFAULT_BASE: Color = Color::rgb(224, 224, 224);
@@ -51,7 +50,7 @@ const DEFAULT_HIGHLIGHT: Color = Color::rgb(245, 245, 245);
 /// The band holds still, and every skeleton paints its flat base colour,
 /// while [`enabled`](Self::enabled) is `false`, under a disabled
 /// [`TickerMode`], under reduced motion, and without an ambient
-/// [`VsyncScope`] to drive it.
+/// [`flui_view::environment::VsyncScope`] to drive it.
 ///
 /// Assistive technology sees one progress indicator labelled
 /// [`label`](Self::label) ("Loading" by default) in place of the subtree:
@@ -135,6 +134,11 @@ impl Shimmer {
         self
     }
 
+    /// Whether there is a sweep to run: a band that crosses in no time shows none.
+    fn sweeps(&self) -> bool {
+        self.enabled && !self.period.is_zero()
+    }
+
     /// What assistive technology announces for the loading region.
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
@@ -154,53 +158,25 @@ impl std::fmt::Debug for Shimmer {
     }
 }
 
-/// The repeating phase a [`Shimmer`] publishes, and whether it runs.
+/// The repeating sweep a [`Shimmer`] publishes.
+#[derive(Debug)]
 pub struct ShimmerState {
-    controller: DrivenController,
-    phase: Rc<dyn Animation<f64>>,
-    enabled: bool,
-}
-
-impl std::fmt::Debug for ShimmerState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShimmerState")
-            .field("phase", &self.phase.value())
-            .field("enabled", &self.enabled)
-            .finish_non_exhaustive()
-    }
+    sweep: RepeatingMotion,
 }
 
 impl StatefulView for Shimmer {
     type State = ShimmerState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        let controller = AnimationController::builder(self.period)
-            .debug_label("Shimmer")
-            .build_on(None);
-        let phase: Rc<dyn Animation<f64>> = Rc::new(controller.controller().clone());
-        ShimmerState {
-            controller,
-            phase,
-            enabled: self.enabled,
-        }
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let sweep = RepeatingMotion::new("Shimmer", some_time(self.period), ctx.rebuild_handle());
+        sweep.run(self.sweeps());
+        ShimmerState { sweep }
     }
 }
 
-impl ShimmerState {
-    /// Repeat while enabled, stop otherwise: a disabled shimmer asks for no
-    /// frames.
-    fn sync_run(&self) {
-        let controller = self.controller.controller();
-        if !self.enabled {
-            if let Err(error) = controller.stop() {
-                tracing::warn!(%error, "shimmer could not stop its sweep");
-            }
-        } else if !controller.is_animating()
-            && let Err(error) = controller.repeat(RepeatMode::Restart)
-        {
-            tracing::warn!(%error, "shimmer refused to repeat its sweep");
-        }
-    }
+/// `period`, or the shortest there is in place of none, which nothing sweeps by.
+fn some_time(period: Duration) -> Duration {
+    period.max(Duration::from_nanos(1))
 }
 
 impl ViewState<Shimmer> for ShimmerState {
@@ -209,28 +185,19 @@ impl ViewState<Shimmer> for ShimmerState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Err(error) = self.controller.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
-            tracing::error!(%error, "shimmer lost its frame registry");
-        }
-        self.sync_run();
+        self.sweep.follow(&MotionScope::of(ctx));
     }
 
-    fn did_update_view(&mut self, old: &Shimmer, new: &Shimmer) {
-        self.enabled = new.enabled;
-        if old.period != new.period {
-            let controller = self.controller.controller();
-            controller.set_duration(new.period);
-            // A running repeat keeps the period it started with.
-            if let Err(error) = controller.stop() {
-                tracing::warn!(%error, "shimmer could not stop its sweep");
-            }
+    fn did_update_view(&mut self, _old: &Shimmer, new: &Shimmer) {
+        if new.sweeps() {
+            self.sweep.set_period(new.period);
         }
-        self.sync_run();
+        self.sweep.run(new.sweeps());
     }
 
     fn build(&self, view: &Shimmer, ctx: &dyn BuildContext) -> impl IntoView {
-        let sweeping = self.enabled
-            && self.controller.is_bound()
+        let sweeping = view.sweeps()
+            && self.sweep.is_driven()
             && TickerMode::is_enabled(ctx)
             && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
         Semantics::new()
@@ -240,7 +207,8 @@ impl ViewState<Shimmer> for ShimmerState {
             .child(ShimmerScope {
                 phase: ShimmerPhase {
                     band: sweeping.then_some(view.band),
-                    phase: Rc::clone(&self.phase),
+                    track: self.sweep.track().filter(|_| sweeping),
+                    phase: Rc::clone(self.sweep.phase()),
                 },
                 child: PaintAnchorView {
                     child: view.child.clone(),
@@ -250,15 +218,17 @@ impl ViewState<Shimmer> for ShimmerState {
     }
 
     fn dispose(&mut self) {
-        self.controller.dispose();
+        self.sweep.dispose();
     }
 }
 
 /// What a [`Shimmer`] hands its skeletons: the band (`None` while it holds
-/// still) and the phase, `0..1` once per sweep.
+/// still), the track the raster side moves it by, and the phase the tree does where there is none,
+/// both `0..1` once per sweep.
 #[derive(Clone)]
 struct ShimmerPhase {
     band: Option<ShimmerBand>,
+    track: Option<RepeatTrack>,
     phase: Rc<dyn Animation<f64>>,
 }
 
@@ -296,7 +266,9 @@ impl InheritedView for ShimmerScope {
     }
 
     fn update_should_notify(&self, old: &Self) -> bool {
-        self.phase.band != old.phase.band || !Rc::ptr_eq(&self.phase.phase, &old.phase.phase)
+        self.phase.band != old.phase.band
+            || self.phase.track != old.phase.track
+            || !Rc::ptr_eq(&self.phase.phase, &old.phase.phase)
     }
 }
 
@@ -439,6 +411,7 @@ pub struct SkeletonState {
     phase: ProxyAnimation<f64>,
     source: Option<Rc<dyn Animation<f64>>>,
     band: Option<ShimmerBand>,
+    track: Option<RepeatTrack>,
 }
 
 impl std::fmt::Debug for SkeletonState {
@@ -457,6 +430,7 @@ impl StatefulView for Skeleton {
             phase: ProxyAnimation::new(still()),
             source: None,
             band: None,
+            track: None,
         }
     }
 }
@@ -476,6 +450,7 @@ impl ViewState<Skeleton> for SkeletonState {
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         let shimmer = ShimmerScope::maybe_of(ctx);
         self.band = shimmer.as_ref().and_then(|shimmer| shimmer.band);
+        self.track = shimmer.as_ref().and_then(|shimmer| shimmer.track);
         let source = shimmer.map(|shimmer| shimmer.phase);
         let same = match (&self.source, &source) {
             (Some(held), Some(next)) => Rc::ptr_eq(held, next),
@@ -495,6 +470,7 @@ impl ViewState<Skeleton> for SkeletonState {
             corner_radius,
             width_factor,
             band: self.band,
+            track: self.track,
             phase: self.phase.clone(),
         };
         let line = |width_factor: f64| {
@@ -537,6 +513,7 @@ struct SkeletonBox {
     corner_radius: f64,
     width_factor: f64,
     band: Option<ShimmerBand>,
+    track: Option<RepeatTrack>,
     phase: ProxyAnimation<f64>,
 }
 
@@ -557,6 +534,7 @@ impl RenderView for SkeletonBox {
         let mut node = RenderSkeleton::new(self.base, self.band, self.phase.clone());
         let _ = node.set_corner_radius(self.corner_radius);
         let _ = node.set_width_factor(self.width_factor);
+        let _ = node.set_sweep(self.track);
         node
     }
 
@@ -569,6 +547,7 @@ impl RenderView for SkeletonBox {
             | render_object.set_corner_radius(self.corner_radius)
             | render_object.set_width_factor(self.width_factor)
             | render_object.set_band(self.band)
+            | render_object.set_sweep(self.track)
     }
 }
 

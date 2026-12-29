@@ -216,7 +216,8 @@ fn partner(items: &mut [DrawItem]) -> Option<usize> {
                 is_apart
             }
             DrawItem::Segment(segment) => {
-                (layer.quads()).all(|quad| segment.is_apart_from(pixels_of(quad.bounds)))
+                !segment.holds_a_mask()
+                    && (layer.quads()).all(|quad| segment.is_apart_from(pixels_of(quad.bounds)))
             }
             _ => false,
         };
@@ -230,7 +231,8 @@ fn partner(items: &mut [DrawItem]) -> Option<usize> {
 /// Whether `layer` may draw with others: it is composited over what is there from its content alone,
 /// which is one segment, by a quad the segment after it can draw, and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
-/// show in a neighbour, save what lies outside `pixels`, which no target holds.
+/// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
+/// target.
 fn may_share(layer: &PendingOpacityLayer, pixels: PixelBox) -> bool {
     let is_masked = |clip: &GroupClip| clip.chain.cut_over(layer.bounds).0 == ClipForm::Mask;
     let own = pixels_of(layer.bounds);
@@ -238,6 +240,7 @@ fn may_share(layer: &PendingOpacityLayer, pixels: PixelBox) -> bool {
     layer.blend == BlendMode::SrcOver
         && layer.filters.is_empty()
         && layer.items.is_empty()
+        && !segment.holds_a_mask()
         && !layer.composite_clip.as_ref().is_some_and(is_masked)
         && segment.runs.iter().all(|run| {
             let ink = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
