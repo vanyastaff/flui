@@ -125,6 +125,10 @@ pub(super) fn mapped(matrix: &Matrix4, rect: Rect<f64>) -> Reach {
     if !matrix.m.iter().all(|value| value.is_finite()) {
         return Reach::NonFinite;
     }
+    // Exactly: a residue the renderer divides by is a camera to it, however small.
+    if matrix.has_perspective_row() {
+        return Reach::Unbounded;
+    }
     // Most steps of a chain are placements and offsets: a translation maps a
     // rect to the same rect moved, which is what the general map computes
     // for it, corner for corner.
@@ -141,7 +145,7 @@ pub(super) fn mapped(matrix: &Matrix4, rect: Rect<f64>) -> Reach {
         .covering_rect()
     {
         Some(rect) => Reach::rect(rect),
-        // A projective map past the camera has no bound.
+        // A map with no perspective loses a bound only past the range of an `f64`.
         None => Reach::Unbounded,
     }
 }

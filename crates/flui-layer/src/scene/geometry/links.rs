@@ -5,6 +5,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_painting::paint::ImageFilter;
 use smallvec::SmallVec;
 
+use super::camera::{Camera, FLAT_GRID};
 use super::followers::Unresolved;
 use super::reach::{Reach, mapped, translated};
 use crate::damage::sweep::Sweep;
@@ -112,6 +113,35 @@ impl<'v> Links<'v> {
     pub(super) fn push_resolved(&mut self, map: Matrix4) {
         self.steps.push(Link::Resolved(self.resolved.len()));
         self.resolved.push(map);
+    }
+
+    /// Whether a step of it has a perspective.
+    pub(super) fn has_camera(&self) -> bool {
+        self.steps.iter().any(|link| {
+            matches!(self.map(link), Some(Map::Matrix(layer)) if layer.has_perspective_row())
+        })
+    }
+
+    /// Takes `ctm`, the map from the space around `link`, a step of this chain, to the surface, and
+    /// `carried`, the device pixels its moving translations carry, into the space inside it.
+    ///
+    /// A step with a perspective leaves the map as it is and answers its camera: what is inside is
+    /// drawn flat in the pixels around it, on a grid of its own ([`FLAT_GRID`]).
+    pub(super) fn enter(
+        &self,
+        link: &Link<'v>,
+        ctm: &mut Matrix4,
+        carried: &mut f64,
+    ) -> Option<Camera> {
+        match self.map(link)? {
+            Map::Matrix(layer) if layer.has_perspective_row() => {
+                let around = std::mem::replace(carried, FLAT_GRID);
+                return Some(Camera::of(ctm, &layer, around));
+            }
+            map => map.after(ctm),
+        }
+        *carried += link.carried();
+        None
     }
 
     /// The map `link`, a step of this chain, applies; `None` for a step that
@@ -224,7 +254,7 @@ pub(super) fn layer_links<'v>(
                 }
             }
         }
-        (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform),
+        (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform.flattened()),
         (Layer::Follower(_), _) => out.push(Link::Hidden),
         _ => {
             let offset = layer.local_translation();
