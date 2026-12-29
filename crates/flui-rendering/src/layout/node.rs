@@ -558,7 +558,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     /// The hit test misses outside the size but for the hooks that reach past it (ADR-0440):
-    /// [`Hooks::hit_area`](super::Hooks::hit_area),
+    /// [`Hooks::hit_area`](super::Hooks::hit_area), [`Hooks::transform`](super::Hooks::transform),
     /// [`Hooks::bounds_no_hits`](super::Hooks::bounds_no_hits) and
     /// [`Hooks::asks_child_outside_size`](super::Hooks::asks_child_outside_size).
     fn hit_test_stays_in_size(&self) -> bool {

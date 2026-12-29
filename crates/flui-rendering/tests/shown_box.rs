@@ -446,8 +446,23 @@ impl BoxLayout for Trips {
 /// where it lies, reported once and asked no more, and the box beside it is drawn. Another
 /// configuration is asked again, and one that is shown nowhere is no filled box any more.
 ///
-/// Red-check, in `src/pipeline/owner`: call `skip_paint` in `paint/node.rs` without `catch`, or
-/// ask it of a poisoned node in `placement.rs`, or its matrix in `hit_test.rs`.
+/// Red-check: let the panic out of the walk, or ask a filled box again whether it is painted or
+/// through which matrix it is hit.
+/// ```diff
+/// src/pipeline/owner/paint/node.rs
+/// -        match flui_foundation::panic::catch(|| render_node.skip_paint()) {
+/// +        match Ok::<bool, flui_foundation::panic::CaughtPanic>(render_node.skip_paint()) {
+/// ```
+/// ```diff
+/// src/pipeline/owner/placement.rs
+/// -        !self.paint_poison.contains(id) && node.skip_paint()
+/// +        (self.paint_poison.contains(id) || true) && node.skip_paint()
+/// ```
+/// ```diff
+/// src/pipeline/owner/hit_test.rs
+/// -        let hit_transform = (!hole)
+/// +        let hit_transform = true
+/// ```
 #[test]
 fn a_matrix_that_panics_leaves_a_filled_box() {
     let trips = box_node(Mounted::new(Trips {
@@ -519,7 +534,12 @@ fn a_matrix_that_panics_leaves_a_filled_box() {
 
 /// A box that owes a layout is not asked how it is shown: the answer is one at a laid out size.
 ///
-/// Red-check: ask `skips_paint` first in `paint_enters` of `src/pipeline/owner/placement.rs`.
+/// Red-check: ask before the gate.
+/// ```diff
+/// src/pipeline/owner/placement.rs
+/// -        !(node.needs_layout()
+/// +        !(self.skips_paint(id, node) || node.needs_layout()
+/// ```
 #[test]
 fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
     let trips = Trips {

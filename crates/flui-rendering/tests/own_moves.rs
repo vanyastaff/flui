@@ -206,8 +206,20 @@ const AROUND: [(&str, Around); 9] = [
 /// clips, in the boxes and coordinates, and in what a paint anchor above a node reads, that node
 /// painted by the frame or alone.
 ///
-/// Red-check, each in `PaintSite::inside` of `src/pipeline/owner/paint.rs`: leave the move out of
-/// `origin`, of `anchor`, or of `space` (the leaf below a boundary, painted alone).
+/// Red-check: leave the move out of the origin, of the anchor, or of the space, which the leaf below
+/// a boundary is painted alone in.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -            inside.origin = self.origin + by;
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -            inside.anchor = self.anchor.map(|frame| frame.moved(-by));
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -            inside.space = self.space - by;
+/// ```
 #[test]
 fn an_own_move_shows_what_a_transform_layer_does() {
     for (name, around) in AROUND {
@@ -308,7 +320,7 @@ fn a_move_that_is_not_finite_is_none() {
         shows(&run, &reads)
     };
     let still = shown(Offset::ZERO);
-    for by in [f64::NAN, f64::INFINITY] {
+    for by in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(shown(Offset::new(by, 0.0)), still, "{by} along x");
         assert_eq!(shown(Offset::new(0.0, by)), still, "{by} along y");
     }
