@@ -235,9 +235,10 @@ fn a_repeating_decorated_box_keeps_its_place_and_its_child_as_the_clock_changes_
         assert_eq!(boxes.len(), 1, "one child");
         boxes[0].0.render
     };
+    // Within what it moves in two frames, where it is fastest.
     let near = |(by_track, is): (bool, f64), wanted: (bool, f64)| {
         assert!(
-            by_track == wanted.0 && (is - wanted.1).abs() < 0.7,
+            by_track == wanted.0 && (is - wanted.1).abs() < 1.1,
             "{by_track}, {is}"
         );
     };
@@ -252,13 +253,12 @@ fn a_repeating_decorated_box_keeps_its_place_and_its_child_as_the_clock_changes_
     driver.tick_all(&clock.frame(Duration::from_millis(500)));
     t.pump();
     near(shown(&mut t), (false, 20.0));
-    driver.tick_all(&clock.frame(Duration::from_secs(1)));
-    t.pump();
-    near(shown(&mut t), (false, 10.0));
 
     assert!(driver.set_real_time(true), "a frame is owed");
     driver.tick_all(&clock.frame(Duration::ZERO));
     t.pump();
+    near(shown(&mut t), (true, 20.0));
+    t.pump_for(Duration::from_millis(500));
     near(shown(&mut t), (true, 10.0));
     assert_eq!(child(&mut t), first, "the child stays mounted");
     t.finish_unchecked("a glow breathes for as long as it is mounted");

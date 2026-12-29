@@ -8,7 +8,7 @@ use flui::painting::styling::{
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
-use crate::pages::stage;
+use crate::pages::{motion, stage};
 
 shows!(RepeatingDecoratedBox);
 
@@ -47,17 +47,23 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A rim of colors turns around a card",
             build: || {
-                let rim = RepeatingDecoratedBox::new(rim(0.0), rim(TAU), Duration::from_secs(4));
-                stage::left(rim.child(Padding::all(2.0).child(face(18.0))))
+                motion::on_demand(|animating| {
+                    let rim =
+                        RepeatingDecoratedBox::new(rim(0.0), rim(TAU), Duration::from_secs(4));
+                    let card = rim.child(Padding::all(2.0).child(face(18.0)));
+                    stage::left(TickerMode::new(card).enabled(animating))
+                })
             },
         },
         Story {
             name: "A glow breathes behind a card",
             build: || {
-                let glow =
-                    RepeatingDecoratedBox::new(glow(4.0), glow(20.0), Duration::from_secs(3));
-                let card = glow.there_and_back().child(face(18.0));
-                stage::left(Padding::all(40.0).child(card))
+                motion::on_demand(|animating| {
+                    let glow =
+                        RepeatingDecoratedBox::new(glow(4.0), glow(20.0), Duration::from_secs(3));
+                    let card = glow.there_and_back().child(face(18.0));
+                    stage::left(TickerMode::new(Padding::all(40.0).child(card)).enabled(animating))
+                })
             },
         },
     ],

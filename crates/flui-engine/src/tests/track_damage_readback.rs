@@ -781,13 +781,20 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
             .try_sent(to.clone(), START, curve(1.0, 0.0))
             .expect("a fade")
     };
-    let turned = sent(&plain, &lit)
+    // Half of its way is over at the start.
+    let (zero, whole) = (TrackTime::ZERO, Duration::from_millis(10));
+    let there = CubicBezierTrack::try_new(CubicBezier::LINEAR, zero, whole, 1.0, 0.0);
+    let turned = DecorationTrack::still(plain.clone())
+        .try_sent(lit.clone(), zero, there.expect("a curve track"))
+        .expect("a fade")
         .try_sent(
             plain.clone().set_box_shadow(Some(vec![shadow(-40.0)])),
             START,
             curve(1.0, 0.0),
         )
         .expect("a fade");
+    let midway = turned.decoration_at(START);
+    assert!(midway.border.is_some() && midway.gradient.is_some());
     let boxes = [
         (turned, Rect::from_xywh(150.0, 100.0, 160.0, 120.0)),
         (

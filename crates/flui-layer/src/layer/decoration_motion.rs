@@ -86,6 +86,8 @@ impl DecorationMotionLayer {
             f64::max(most, width + self.ratio.get().recip())
         });
 
+        // The least blur reaches further than none, and a shadow may be on its way to one.
+        let least = BlurSigma::from_blur_radius(f64::MIN_POSITIVE).map_or(0.0, BlurSigma::reach);
         let (mut spread, mut blur) = (0.0, 0.0);
         let (mut before, mut past) = (Offset::<f64>::ZERO, Offset::<f64>::ZERO);
         let shadows = || self.track.ends().filter_map(|end| end.box_shadow.as_ref());
@@ -102,9 +104,7 @@ impl DecorationMotionLayer {
             before = Offset::new(before.dx.min(dx), before.dy.min(dy));
             past = Offset::new(past.dx.max(dx), past.dy.max(dy));
             spread = f64::max(spread, shadow.spread_radius);
-            // The least blur reaches further than none, and a shadow may be on its way to one.
-            let least = BlurSigma::from_blur_radius(f64::MIN_POSITIVE);
-            blur = f64::max(blur, sigma.reach()).max(least.map_or(0.0, BlurSigma::reach));
+            blur = f64::max(blur, sigma.reach()).max(least);
         }
         let shadow = self.rect.expand(spread + blur);
         let shadow = shadow

@@ -72,7 +72,7 @@ impl AnimatedDecoratedBox {
 
     /// Paints the decoration over the child instead of behind it.
     #[must_use]
-    pub fn foreground(mut self) -> Self {
+    pub const fn foreground(mut self) -> Self {
         self.position = DecorationPosition::Foreground;
         self
     }
