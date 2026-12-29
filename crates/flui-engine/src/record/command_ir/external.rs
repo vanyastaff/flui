@@ -42,6 +42,20 @@ pub(crate) struct ShownBackdrop {
     pub(crate) output: Rect<f64>,
 }
 
+impl ShownBackdrop {
+    /// The whole pixels whose centres the read writes, which a pass of four samples covers as one
+    /// of a single sample does.
+    pub(crate) fn pixels(self) -> Rect<f64> {
+        let first_from = |edge: f64| (edge - 0.5).ceil();
+        Rect::from_ltrb(
+            first_from(self.output.left()),
+            first_from(self.output.top()),
+            first_from(self.output.right()),
+            first_from(self.output.bottom()),
+        )
+    }
+}
+
 impl SealedSegment {
     /// Takes back the panes [`Self::show_beneath`] gave the segment when its frame was lowered
     /// before.
@@ -73,7 +87,7 @@ impl SealedSegment {
             let Some((instance, form)) = segment.pane(op, shown) else {
                 break;
             };
-            let ink = PixelBox::of(shown.output).rounded_out();
+            let ink = PixelBox::of(shown.pixels());
             let image = ExternalImage {
                 texture: ExternalSource::Backdrop(shown),
                 instance,
@@ -118,13 +132,13 @@ impl DrawSegment {
         if op.blend != BlendMode::SrcOver {
             return None;
         }
-        let (form, slot) = op.clip.chain.cut_over(shown.output);
+        let (form, slot) = op.clip.chain.cut_over(shown.pixels());
         let clip = match (form, slot) {
             (ClipForm::Mask, _) => return None,
             (_, Some(slot)) => self.clip_table.intern(slot)?,
             (_, None) => 0,
         };
-        let instance = TextureInstance::new(shown.output, [0.0; 4], [1.0; 4])
+        let instance = TextureInstance::new(shown.pixels(), [0.0; 4], [1.0; 4])
             .with_read(TexelRead::WHOLE.blended(op.blend))
             .with_clip_id(clip);
         Some((instance, form))

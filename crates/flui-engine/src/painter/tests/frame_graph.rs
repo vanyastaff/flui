@@ -75,9 +75,15 @@ pub(super) fn lowered_onto(
     draw(&mut painter);
     painter.finish_current_segment();
     let mut items = std::mem::take(&mut painter.draw_order);
+    lower_onto(size, &mut painter, &mut items);
+    (painter, items)
+}
+
+/// Lowers `items` onto the frame graph of `painter`, for an attachment of `size`.
+pub(super) fn lower_onto(size: (u32, u32), painter: &mut FramePainter, items: &mut [DrawItem]) {
     painter
         .lower_frame_for_test(
-            &mut items,
+            items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
                 size,
@@ -87,7 +93,6 @@ pub(super) fn lowered_onto(
             8192,
         )
         .expect("the frame lowering compiles");
-    (painter, items)
 }
 
 /// A filter of [`chain`] over a rectangle at `origin`.

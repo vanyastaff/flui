@@ -578,6 +578,9 @@ impl FrameGraphBuilder<'_> {
             let DrawItem::Backdrop(op) = item else {
                 return None;
             };
+            if op.ends_a_rect {
+                return None;
+            }
             let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
                 return None;
             };
