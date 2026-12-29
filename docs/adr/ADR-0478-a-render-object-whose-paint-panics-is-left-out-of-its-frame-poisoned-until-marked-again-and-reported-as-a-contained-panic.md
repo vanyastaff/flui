@@ -112,7 +112,8 @@ and costs nothing on a frame without a panic.
 ### §1. The catch and what the frame draws
 
 - **Form.** One `flui_foundation::panic::catch` per node wraps `paint_raw`, `paint_effects` and
-  `own_effect_layers`; its `CaughtPanic` keeps the text, and the
+  `own_effect_layers`, and one `skip_paint`, which can ask a transform for its matrix; its
+  `CaughtPanic` keeps the text, and the
   `#[expect(clippy::disallowed_methods)]` at the two catch sites goes.
 - **Recorder.** On a panic the walk takes the node's effects, which are plain values of the
   framework, and calls `FragmentRecorder::abandon`, which hands back what the node recorded. What of
@@ -211,7 +212,8 @@ and costs nothing on a frame without a panic.
 - **Pointer.** The node's descendants leave input regions and the presented walk through the
   node's empty order, and hit testing, whose walk reads no paint order, through `PaintPoison`:
   the walk hands the node's hit test no child. The node stays hittable: its slot is in its
-  parent's order, it drew its fill, and its hit test is its own code, which did not fail.
+  parent's order, it drew its fill, and its hit test is its own code, which did not fail. The fill
+  lies where the node does, so the walk asks no `hit_test_transform` of it.
 - **Semantics.** The semantics walk visits no child of a node in `PaintPoison`, beside its
   placement and `visits_child_for_semantics` skips (`presents_children` and `present_child` in
   `semantics.rs`); the node keeps its own semantics node. A node that enters or
@@ -344,6 +346,7 @@ PaintPanic {
 | A layer update whose first target panics, beside a second target | the boundary repainted once; the first target filled and its subtree out, its `paint_effects` run once; the second target's effects current, its flag clear, its next update applied; one report, site `LayerUpdate` | `a_layer_update_panic_repaints_the_boundary_without_the_node` |
 | A node three boundaries deep that the pass serves twice (a take-back) | recorder and composer balanced; its paint run once in the pass; the next frame equals one of the tree with the node's subtree replaced by its fill | `a_contained_panic_leaves_the_walk_balanced` |
 | A pointer over the hole | hits the node, none of its descendants | `a_hole_hits_only_its_node` |
+| The matrix a box is shown through panics as `skip_paint` asks it | the box filled where it lies and hit there, one report, the sibling drawn; whole again once the matrix is, and gone once it is collapsed | `a_matrix_that_panics_leaves_a_filled_box` |
 | The accessibility tree over the hole | the node's semantics node, none of its descendants; restored in the frame that paints the node again | `a_hole_leaves_its_subtree_out_of_semantics` |
 | A paint-poisoned node's parent offers new constraints | the node is laid out, not served a stand-in | `a_paint_poisoned_node_still_lays_out` |
 | 100 nodes panic in one frame | 16 reports, the last with `unreported` 84 | `paint_panic_reports_are_bounded_per_take` |
