@@ -102,7 +102,7 @@ pub(super) fn transform_layer(transform: PaintTransform, origin: Offset) -> Tran
 /// here) and the per-child [`FragmentOp::PushTransform`](crate::context::FragmentOp::PushTransform) op (`RenderFlow`
 /// and any other Variable-arity node giving each child its own paint-time
 /// transform). The result is `T(offset)·M·T(−offset)`.
-pub(super) fn conjugate(
+pub(in crate::pipeline::owner) fn conjugate(
     matrix: flui_foundation::geometry::Matrix4,
     origin: Offset,
 ) -> flui_foundation::geometry::Matrix4 {

@@ -1117,13 +1117,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. The controller has no converter to state a unit, so [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md), which decides rest for an `AnimatedValue` and the scroll physics, leaves it out, and no record decides its rest.
 - The entry closes when a record decides the controller's rest, with a test of it.
 
-### A frame resolves the followers its patch did not move
-
-> **Environments:** all · **Who it hurts:** Apps that show many followers (menus, tooltips and handles held to what they stand by) while anything on the screen moves in every frame · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- After every apply `PipelineOwner` resolves each follower of the scene for its hit tests (`crates/flui-rendering/src/pipeline/owner/paint/records.rs`), though the patch moved none.
-- The entry closes when a frame resolves for hit tests the followers its patch moved, and a scenario of an effect that turns beside followers holds two sizes with `Baselines::hold_scaling`.
-
 ### A bound above a 3D card is every pixel its clips show
 
 > **Environments:** all · **Who it hurts:** Apps that slide or fade a page, a dialog or a group that holds a `Transform3d`: that frame repaints all the clips around it show · **Parity:** [Quality bar](platform-parity.md#quality-bar)

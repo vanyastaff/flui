@@ -362,6 +362,7 @@ impl PipelineOwner {
         // that republishes the parent naming them.
         evict_records(&mut self.boundary_records, members, |id, record| {
             self.follower_boundaries.remove(&id);
+            self.follower_places.forget(&record.followers);
             self.orphans.push(record.into_orphan());
         });
 

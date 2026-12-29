@@ -25,7 +25,7 @@ use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
 use super::popups::{Changes, Popups};
 use super::table::{Table, TableCost};
-use super::version::{NodeRecord, SceneVersion, VersionInner};
+use super::version::{Address, EntryAddress, NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
 use crate::layer::Effect;
 
@@ -195,6 +195,9 @@ pub struct SceneOwner {
     surface: Option<SurfaceKey>,
     /// The last applied patch's damage against the version before it.
     patch_damage: DamageRegion,
+    /// The version the last patch was applied to; `None` before the first, and after one
+    /// that was refused.
+    patched: Option<SceneVersionId>,
     /// The operation whose footprint the next apply drops: a planted defect
     /// for the property test.
     #[cfg(feature = "testing")]
@@ -280,6 +283,7 @@ impl SceneOwner {
             scratch: Scratch::default(),
             surface: None,
             patch_damage: DamageRegion::Full(FullReason::FirstFrame),
+            patched: None,
             #[cfg(feature = "testing")]
             planted: None,
             #[cfg(feature = "testing")]
@@ -340,6 +344,17 @@ impl SceneOwner {
     #[must_use]
     pub fn current(&self) -> &SceneVersion {
         &self.current
+    }
+
+    /// The followers the last applied patch moved, for a reader that holds where they stood in
+    /// the version before it.
+    #[must_use]
+    pub fn moved_followers(&self) -> MovedFollowers<'_> {
+        MovedFollowers {
+            since: self.patched,
+            lineage: self.lineage,
+            moved: self.scratch.damage.moved_followers(),
+        }
     }
 
     /// Opens a patch: clears the operation buffer, spends the ids minted for
@@ -687,6 +702,8 @@ impl SceneOwner {
         let share = !self.unshared;
         #[cfg(not(feature = "testing"))]
         let share = true;
+        // A patch refused, or unwound, halfway leaves the scratch of neither version.
+        self.patched = None;
         let mut ops = std::mem::take(&mut self.ops);
         let built = Patch::build(
             &self.current,
@@ -786,6 +803,7 @@ impl SceneOwner {
         next.return_spares(&mut self.scratch.spares);
         let next = self.scratch.spares.version(next);
         let replaced = std::mem::replace(&mut self.current, next);
+        self.patched = Some(replaced.id());
         // The contents this patch replaced live on in the log until a
         // completion releases them. The version before waits among the
         // retiring ones until no other holder reads it, so its nodes can be
@@ -806,6 +824,55 @@ impl SceneOwner {
         released.versions.extend(evicted);
         Ok(Applied { id, released })
     }
+}
+
+/// The followers of an owner's current version that stand elsewhere than in the version its last
+/// patch was applied to, or may be shown there and not here
+/// ([`SceneOwner::moved_followers`]).
+///
+/// It leaves out a follower with no counterpart before the patch: one a boundary published anew
+/// holds for the first time.
+#[derive(Debug, Clone, Copy)]
+pub struct MovedFollowers<'o> {
+    since: Option<SceneVersionId>,
+    lineage: Lineage,
+    /// Ascending by the entry after the patch.
+    moved: &'o [(Address, Address)],
+}
+
+impl MovedFollowers<'_> {
+    /// The version the patch was applied to, `None` when no patch was, or the last was refused.
+    #[must_use]
+    pub fn since(&self) -> Option<SceneVersionId> {
+        self.since
+    }
+
+    /// Whether the patch moved none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.moved.is_empty()
+    }
+
+    /// Whether the follower at `at`, in the current version, is one of them.
+    #[must_use]
+    pub fn holds(&self, at: EntryAddress) -> bool {
+        at.node.lineage() == self.lineage
+            && self
+                .moved
+                .binary_search_by_key(
+                    &place(Address {
+                        node: at.node.key(),
+                        entry: at.entry,
+                    }),
+                    |(_, after)| place(*after),
+                )
+                .is_ok()
+    }
+}
+
+/// Where `at` stands among the followers of one version, as [`MovedFollowers`] orders them.
+fn place(at: Address) -> (u64, EntryIndex) {
+    (at.node.table_key(), at.entry)
 }
 
 /// Buffers one patch against the owner's current version.

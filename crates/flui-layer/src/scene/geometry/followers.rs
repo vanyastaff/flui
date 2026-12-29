@@ -14,7 +14,7 @@ use crate::layer::Layer;
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::scene::content::{BoundaryContent, EntryIndex};
 use crate::scene::id::NodeKey;
-use crate::scene::version::{Address, LeaderPlacement};
+use crate::scene::version::{Address, LeaderPlacement, VersionInner};
 use crate::track::TrackTime;
 use crate::{LayerLink, LeaderClip};
 
@@ -45,10 +45,10 @@ pub(crate) struct Unattached;
 pub(crate) struct Watch<'v> {
     /// Every resolution, nested ones included.
     pub(crate) resolutions: Cell<u64>,
-    /// Whether the patch touched or placed a node.
-    pub(crate) changed: &'v dyn Fn(NodeKey) -> bool,
+    /// Whether the patch changed an entry of the version, or anything on the way from it to the root.
+    pub(crate) changed: &'v dyn Fn(&VersionInner, Address) -> bool,
     /// Whether a resolution met a follower under [`LeaderClip::Hide`] with a
-    /// changed node on its leader's branch: a clip there can show or hide it,
+    /// change on its leader's branch: a clip there can show or hide it,
     /// and with it every follower whose chain passes through it, with no
     /// transform changed.
     pub(crate) hiding_changed: Cell<bool>,
@@ -124,7 +124,7 @@ impl<'v> Geometry<'v> {
         };
         if let Some(watch) = self.watch
             && follower.leader_clip() == LeaderClip::Hide
-            && self.path_up(leader_at.node).any(watch.changed)
+            && (watch.changed)(self.version, leader_at)
         {
             watch.hiding_changed.set(true);
         }

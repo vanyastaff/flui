@@ -227,6 +227,10 @@ pub struct ProbeReport {
     /// key: [`FrameReport::counters`] leaves it out, and a scenario of
     /// watches asserts it.
     pub leaders_read: u64,
+    /// Followers whose place the pipeline read off an applied scene, to test hits where they are
+    /// drawn: those the scene moved or a boundary painted again, and no other.
+    /// No baseline key either.
+    pub followers_read: u64,
 }
 
 impl std::ops::AddAssign for ProbeReport {
@@ -235,6 +239,7 @@ impl std::ops::AddAssign for ProbeReport {
         self.hit_test_nodes_visited += rhs.hit_test_nodes_visited;
         self.paragraphs_shaped += rhs.paragraphs_shaped;
         self.leaders_read += rhs.leaders_read;
+        self.followers_read += rhs.followers_read;
     }
 }
 
@@ -321,6 +326,7 @@ mod tests {
         first.pipeline.nodes_laid_out = 1;
         first.probes.hit_test_nodes_visited = 1;
         first.probes.leaders_read = 3;
+        first.probes.followers_read = 5;
         first.scene = scene(1);
         let mut second = FrameReport::default();
         second.build.elements_built = 5;
@@ -334,6 +340,7 @@ mod tests {
         second.pipeline.nodes_laid_out = 2;
         second.probes.hit_test_nodes_visited = 2;
         second.probes.leaders_read = 4;
+        second.probes.followers_read = 6;
         second.scene = scene(2);
         first += &second;
         assert_eq!(first.build.elements_built, 9);
@@ -342,6 +349,7 @@ mod tests {
         assert_eq!(first.build.elements_unmounted, 6);
         assert_eq!(first.probes.hit_test_nodes_visited, 3);
         assert_eq!(first.probes.leaders_read, 7);
+        assert_eq!(first.probes.followers_read, 11);
         assert_eq!(
             first.build.by_reason,
             [
@@ -396,6 +404,7 @@ mod tests {
             hit_test_nodes_visited: 15,
             paragraphs_shaped: 16,
             leaders_read: 0,
+            followers_read: 0,
         };
         report.scene = SceneReport {
             damage_rects: 17,
@@ -450,6 +459,7 @@ mod tests {
                 hit_test_nodes_visited: 1,
                 paragraphs_shaped: 1,
                 leaders_read: 0,
+                followers_read: 0,
             },
             ..FrameReport::default()
         };

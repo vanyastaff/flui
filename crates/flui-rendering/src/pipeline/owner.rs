@@ -14,6 +14,7 @@ mod construction;
 mod counters;
 mod dirty_marks;
 mod eviction;
+mod follower_places;
 mod geometry;
 mod hit_query;
 mod hit_slop;
@@ -68,7 +69,6 @@ pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::geometry::Matrix4;
 use flui_foundation::{RenderId, SlotSet};
 
 use flui_semantics::SemanticsOwner;
@@ -293,18 +293,9 @@ pub struct PipelineOwner {
     /// announces each named route.
     semantics_route_change_sink: Option<flui_semantics::platform::RouteChangeSink>,
 
-    /// Composite-resolved transforms for `Layer::Follower` render nodes,
-    /// keyed by `RenderId` (flui-rendering ARCHITECTURE.md, follower hit-testing), resolved
-    /// against each applied scene version (`scene_applied`) through
-    /// `SceneVersion::follower_transform`, the resolution the engine's walk
-    /// draws by. Present ⟹ the follower is visible this frame under the
-    /// resolved transform; absent ⟹ either not a follower, or a hidden one
-    /// (see `last_hidden_follower_ids`). Consulted generically by the
-    /// hit-test walk (`hit_test.rs`) so a visually-displaced
-    /// `RenderFollowerLayer` hit-tests at its RESOLVED on-screen position,
-    /// not its plain tree-relative position — cached from the last
-    /// composite, one frame stale by design.
-    last_follower_transforms: FxHashMap<RenderId, Matrix4>,
+    /// Where the last applied scene shows each follower: the hit-test walk, the presented
+    /// placements and the input regions read it, one frame stale by design.
+    pub(crate) follower_places: follower_places::FollowerPlaces,
 
     /// The children each parent painted, in the order it painted them, for a parent that
     /// does not paint every child first to last, as of the last paint that reached it: a
@@ -389,19 +380,6 @@ pub struct PipelineOwner {
     /// on the strength of a flag (ADR-0304 §2).
     unrecorded_paint: bool,
 
-    /// `RenderId`s of `Layer::Follower` nodes correlated during the last
-    /// paint phase that resolved to `None` (unlinked with
-    /// `show_when_unlinked == false`, a leader clipped out under
-    /// `LeaderClip::Hide`, or a degenerate chain) — the follower hit-test side table's companion to
-    /// `last_follower_transforms`. The hit-test walk must distinguish "not a
-    /// follower" (fall through to normal traversal) from "a follower that
-    /// is currently hidden" (skip the subtree entirely, mirroring
-    /// `SceneVersion::follower_transform -> None -> don't descend` on the render
-    /// path); `last_follower_transforms`'s absence alone conflates both
-    /// cases, so this set carries follower identity independent of
-    /// resolution outcome.
-    last_hidden_follower_ids: FxHashSet<RenderId>,
-
     /// Device pixel ratio threaded into every paint pass (text shaping
     /// and hairline snapping are DPR-dependent); 1.0 until set. The
     /// presentation's one store of its ratio (ADR-0415 §3): the
@@ -464,14 +442,8 @@ impl std::fmt::Debug for PipelineOwner {
             )
             .field("boundary_records", &self.boundary_records.len())
             .field("scene_staged", &self.staged_scene.is_some())
-            .field(
-                "follower_transform_count",
-                &self.last_follower_transforms.len(),
-            )
-            .field(
-                "hidden_follower_count",
-                &self.last_hidden_follower_ids.len(),
-            )
+            .field("followers_shown", &self.follower_places.counts().0)
+            .field("followers_hidden", &self.follower_places.counts().1)
             .field("has_semantics_owner", &self.semantics_owner.is_some())
             .finish_non_exhaustive()
     }

@@ -9,6 +9,7 @@ use flui_foundation::geometry::{RRect, Rect};
 use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
+use super::changes::{Changes, ReplacedEffects, replaced_beside_links};
 use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
 use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, Watch, map_out_spread};
 use super::holders::Feature;
@@ -79,6 +80,7 @@ pub(crate) struct DamageScratch {
     bounds: BoundsRefit,
     pairs: FollowerPairs,
     unmoved: UnmovedScratch,
+    replaced: ReplacedEffects,
     content: ContentScratch,
     closures: Closures,
 }
@@ -166,10 +168,17 @@ pub(crate) fn patch_damage(
         bounds,
         pairs,
         unmoved,
+        replaced,
         content,
         closures,
     } = scratch;
-    moved_followers(base, next, facts, &mut cost, pairs, unmoved, moved);
+    moved.clear();
+    if next.holders.of(Feature::Follower).next().is_some()
+        && !(facts.share && replaced_beside_links(base, next, facts))
+    {
+        let changes = Changes::new(base, next, facts, replaced);
+        moved_followers(base, next, &changes, &mut cost, pairs, unmoved, moved);
+    }
     bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
@@ -510,7 +519,7 @@ pub(crate) fn texture_damage(
 }
 
 /// The followers of `next` whose transform differs from their pair's in
-/// `base`, as `(before, after)` addresses, into `moved`. A follower is paired
+/// `base`, as `(before, after)` addresses, into `moved`, ascending by the address after. A follower is paired
 /// with the one of the same rank on the same link in the same node.
 ///
 /// A follower that hides when its leader's branch clips its anchor counts as
@@ -523,17 +532,14 @@ pub(crate) fn texture_damage(
 fn moved_followers(
     base: &VersionInner,
     next: &VersionInner,
-    facts: &PatchFacts<'_>,
+    changes: &Changes<'_>,
     cost: &mut FootprintCost,
     pairs: &mut FollowerPairs,
     unmoved: &mut UnmovedScratch,
     moved: &mut Vec<(Address, Address)>,
 ) {
-    moved.clear();
-    if next.holders.of(Feature::Follower).next().is_none() {
-        return;
-    }
-    let changed = |key: NodeKey| facts.touched.contains(key) || facts.placed.contains(key);
+    let facts = changes.facts;
+    let changed = |version: &VersionInner, at: Address| changes.above(version, at);
     let watch = Watch {
         resolutions: Cell::new(0),
         changed: &changed,
@@ -549,7 +555,7 @@ fn moved_followers(
         facts.touched.as_slice(),
         &mut cost.pairing_reads,
     );
-    let mut unmoved = Unmoved::new(base, next, facts, unmoved);
+    let mut unmoved = Unmoved::new(base, next, changes, unmoved);
     for node in next.holders.of(Feature::Follower) {
         let content = next.record(node).map(NodeRecord::content);
         for (_, entry) in content.into_iter().flat_map(|content| content.followers()) {
@@ -563,11 +569,19 @@ fn moved_followers(
             watch.hiding_changed.set(false);
             let then = old.resolve(before, 0);
             let now = new.resolve(after, 0);
-            if then != now || watch.hiding_changed.get() {
+            // One the root does not reach stands where its own nodes put it, and nowhere
+            // on the surface.
+            let shown = |geometry: Geometry<'_>, at: Address| geometry.is_attached(at.node);
+            if then != now || watch.hiding_changed.get() || shown(old, before) != shown(new, after)
+            {
                 moved.push((before, after));
             }
         }
     }
+    debug_assert!(
+        moved.is_sorted_by_key(|(_, after)| (after.node.table_key(), after.entry)),
+        "BUG: the nodes that hold a follower are read ascending, and so are their entries"
+    );
     cost.followers_resolved = cost
         .followers_resolved
         .saturating_add(watch.resolutions.get());

@@ -1716,21 +1716,25 @@ today.
 
 ### A follower hit-tests at its last composited position
 
-**Rule.** `PipelineOwner` keeps `last_follower_transforms: FxHashMap<RenderId, Matrix4>` and
-`last_hidden_follower_ids`, per-frame byproducts of the scene the owner last applied.
+**Rule.** `PipelineOwner` keeps where each follower of the scene it last applied stands (`FollowerPlaces`,
+`src/pipeline/owner/follower_places.rs`): under a transform, or nowhere.
 Each boundary's `BoundaryRecord` (and the frame node's record) lists the `Layer::Follower`
 effects its content holds with their render ids and the origin they paint at. In
-`scene_applied`, each follower's transform is read from the applied `SceneVersion`
-(`follower_transform`), the same resolution the GPU path uses; a follower that resolves to `None`
+`scene_applied`, the transform of each follower the patch moved (`SceneOwner::moved_followers`), and of each in a
+boundary painted since, is read from the applied `SceneVersion` (`follower_transform`), the same
+resolution the GPU path uses, and the others keep theirs
+(`a_frame_places_the_followers_it_moved_and_no_other`); a version applied to another than the last
+one read places every follower (`a_version_the_pipeline_did_not_read_places_every_follower`), and a
+debug build resolves those kept as well and compares; a follower that resolves to `None`
 (unlinked with `show_when_unlinked == false`, its leader's anchor clipped out under
 `LeaderClip::Hide`, or a degenerate chain) is recorded as hidden. The hit-test walk, gated on the
-tables being non-empty, pushes the transform's inverse on the result's transform stack and maps
+table being non-empty, pushes the transform's inverse on the result's transform stack and maps
 the position through it for a follower's subtree, and skips a hidden follower's subtree.
 `RenderFollowerLayer`'s hit test stays a plain structural forward; `hit_test_transform`'s
 signature is unchanged (`harness_follower_layer_hit_tests_under_a_scaled_leader`,
 `harness_follower_layer_hides_with_a_clipped_leader`). The subtree under a follower is recorded
 with its accumulated paint origin `o` baked in and the engine applies the resolved transform `M`
-outside it, while the walk has already subtracted `o`; the side table therefore stores
+outside it, while the walk has already subtracted `o`; the table therefore stores
 `T(-o)·M·T(o)`, the mapping paint applies
 (`harness_follower_layer_hit_tests_where_its_offset_content_paints`).
 
@@ -1943,7 +1947,7 @@ change or a window move, which need not composite a frame. Pinned by the widgets
 `a_degenerate_transform_drops_the_region_with_a_diagnostic`,
 `a_region_crossing_the_perspective_horizon_is_dropped`) and `harness_input_regions`.
 
-**Followers.** A follower's composite-resolved transform (`last_follower_transforms`, the placement
+**Followers.** A follower's composite-resolved transform (`FollowerPlaces`, the placement
 paint and hit-testing apply) is composed at the follower, and a follower resolved to hidden
 contributes nothing (`harness_input_regions_follow_a_follower_to_its_resolved_position`).
 Slivers report in their paint coordinates at their absolute paint size

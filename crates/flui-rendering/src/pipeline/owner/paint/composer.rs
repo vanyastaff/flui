@@ -19,7 +19,7 @@ use super::{
     kept_chunks::PreviousChunks,
     own_reach::OwnReach,
     reach::Reach,
-    records::{BoundaryRecord, FrameRecord, Placed, Refreshed, StagedScene},
+    records::{BoundaryRecord, FrameRecord, Placed, RecordedFollowers, Refreshed, StagedScene},
     scratch::{ComposerScratch, EffectSlotPool},
 };
 use crate::context::{AbandonedRecording, FragmentOp, FragmentScope};
@@ -92,7 +92,10 @@ impl BoundaryBuild {
             content: self.builder.finish_shared(),
             placed,
             effect_slots,
-            followers: self.followers,
+            followers: RecordedFollowers {
+                entries: self.followers,
+                placed: false,
+            },
             children: self.children,
             reach,
             reach_stale: false,
@@ -769,7 +772,10 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             node,
             root,
             root_is_boundary,
-            followers: build.followers,
+            followers: RecordedFollowers {
+                entries: build.followers,
+                placed: false,
+            },
             children: build.children,
             content,
         });

@@ -514,6 +514,18 @@ fn scene_patch_damage() {
                 d::a_follower_whose_leader_leaves_damages_both_places,
             ),
             (
+                "an_effect_replaced_beside_followers_moves_none",
+                d::an_effect_replaced_beside_followers_moves_none,
+            ),
+            (
+                "an_effect_replaced_over_a_nested_leader_moves_its_follower",
+                d::an_effect_replaced_over_a_nested_leader_moves_its_follower,
+            ),
+            (
+                "a_boundary_slotted_or_left_out_moves_its_followers",
+                d::a_boundary_slotted_or_left_out_moves_its_followers,
+            ),
+            (
                 "a_patch_off_every_chain_resolves_no_follower",
                 d::a_patch_off_every_chain_resolves_no_follower,
             ),

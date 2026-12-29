@@ -12,10 +12,11 @@ use flui_layer::Effect;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
     ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
-    LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer,
-    Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
-    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    EntryAddress, FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink,
+    LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer,
+    PictureLayer, Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
+    ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over,
+    resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
@@ -589,6 +590,177 @@ pub(crate) fn a_clip_on_the_leaders_branch_that_hides_its_follower_damages_it() 
         covered(&damage, covering(100.0, 100.0, 120.0, 120.0)),
         "the hidden follower's pixels: {damage:?}"
     );
+}
+
+/// An effect that turns moves no follower that stands beside it in the content, though it hides
+/// with its leader's clips and the patch names the boundary of both; a clip replaced over the
+/// leader hides it, and only then is the place it stood in damaged. As much with every follower
+/// resolved as with those passed over.
+pub(crate) fn an_effect_replaced_beside_followers_moves_none() {
+    // A child boundary in the effect may hold a follower or a leader, so the followers are then
+    // passed over one by one.
+    for (unshared, holds_slot) in [(false, false), (false, true), (true, false), (true, true)] {
+        let link = LayerLink::new();
+        let mut owner = SceneOwner::new();
+        if unshared {
+            owner.force_unshared_damage();
+        }
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let turned = |by: f64| Effect::from(TransformLayer::moving(Matrix4::rotation_z(by)));
+        let clipped = |left: f64| {
+            Effect::from(ClipRectLayer::new(
+                Rect::from_xywh(left, 0.0, 50.0, 50.0),
+                Clip::HardEdge,
+            ))
+        };
+        let square = Rect::from_xywh(0.0, 0.0, 20.0, 20.0);
+        let mut content = BoundaryContent::builder();
+        let turning = content.push_effect(turned(0.0), RenderId::new(1), 0);
+        content.chunk(chunk(1, version, Rect::from_xywh(300.0, 0.0, 20.0, 20.0)));
+        if holds_slot {
+            let node = writer.mint_node();
+            let mut held = BoundaryContent::builder();
+            held.chunk(chunk(5, version, Rect::from_xywh(330.0, 0.0, 20.0, 20.0)));
+            writer.push(publish(node, held.finish()));
+            content.slot(node);
+        }
+        content.pop_effect();
+        let clip = content.push_effect(clipped(0.0), RenderId::new(2), 0);
+        let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
+        content.push_effect(leader, RenderId::new(3), 0);
+        content.pop_effect();
+        content.pop_effect();
+        content.push_effect(
+            FollowerLayer::new(link).with_leader_clip(LeaderClip::Hide),
+            RenderId::new(4),
+            0,
+        );
+        content.chunk(chunk(4, version, square));
+        content.pop_effect();
+        let content = Arc::new(content.finish());
+        let shown = |content: &Arc<BoundaryContent>| SceneOp::Publish {
+            node: root,
+            content: Arc::clone(content),
+        };
+        writer.push(shown(&content));
+        owner.apply(SURFACE).expect("a pair and a spinner");
+        let follower = covering(0.0, 0.0, 20.0, 20.0);
+
+        let resolved = owner.followers_resolved();
+        let mut writer = owner.writer();
+        let content = writer
+            .with_effects(&content, [(turning, turned(0.5))])
+            .expect("the turn");
+        writer.push(shown(&content));
+        owner.apply(SURFACE).expect("the spinner turns");
+        let damage = rects(owner.patch_damage());
+        assert!(
+            !damage
+                .iter()
+                .any(|rect| rect.left() < 20 && rect.top() < 20),
+            "nothing over the follower or its leader changed: {damage:?}"
+        );
+        assert!(owner.moved_followers().is_empty());
+        if !unshared {
+            assert_eq!(owner.followers_resolved(), resolved, "passed over");
+        }
+
+        let mut writer = owner.writer();
+        let content = writer
+            .with_effects(&content, [(clip, clipped(100.0))])
+            .expect("the clip");
+        writer.push(shown(&content));
+        owner.apply(SURFACE).expect("the clip leaves the leader");
+        let damage = rects(owner.patch_damage());
+        assert!(covered(&damage, follower), "it is hidden: {damage:?}");
+        assert!(!owner.moved_followers().is_empty());
+    }
+}
+
+/// An effect that turns over a child boundary moves the follower of a leader in there, though its
+/// own content holds neither of the two.
+pub(crate) fn an_effect_replaced_over_a_nested_leader_moves_its_follower() {
+    let link = LayerLink::new();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (led, following) = (writer.mint_node(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
+    content.push_effect(leader, RenderId::new(1), 0);
+    writer.push(publish(led, content.finish()));
+    let mut content = BoundaryContent::builder();
+    content.push_effect(FollowerLayer::new(link), RenderId::new(2), 0);
+    content.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+    writer.push(publish(following, content.finish()));
+    let moved = |x: f64| Effect::from(TransformLayer::moving(Matrix4::translation(x, 0.0, 0.0)));
+    let mut content = BoundaryContent::builder();
+    let over = content.push_effect(moved(0.0), RenderId::new(3), 0);
+    content.slot(led);
+    content.pop_effect();
+    content.slot(following);
+    let content = Arc::new(content.finish());
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::clone(&content),
+    });
+    owner.apply(SURFACE).expect("a leader in a boundary");
+
+    let mut writer = owner.writer();
+    let content = writer
+        .with_effects(&content, [(over, moved(100.0))])
+        .expect("the move");
+    writer.push(SceneOp::Publish {
+        node: root,
+        content,
+    });
+    owner.apply(SURFACE).expect("the leader's boundary moves");
+    let damage = rects(owner.patch_damage());
+    for at in [
+        covering(0.0, 0.0, 20.0, 20.0),
+        covering(100.0, 0.0, 120.0, 20.0),
+    ] {
+        assert!(covered(&damage, at), "{at:?} in {damage:?}");
+    }
+    assert!(!owner.moved_followers().is_empty());
+}
+
+/// A pair in one boundary stands the same against each other whatever holds the boundary, but
+/// shows on the surface only while the root reaches it: a patch that slots the boundary, or leaves
+/// it out, moves its follower.
+pub(crate) fn a_boundary_slotted_or_left_out_moves_its_followers() {
+    let link = LayerLink::new();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let pair = writer.mint_node();
+    let mut content = BoundaryContent::builder();
+    let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
+    content.push_effect(leader, RenderId::new(1), 0);
+    content.pop_effect();
+    let entry = content.push_effect(FollowerLayer::new(link), RenderId::new(2), 0);
+    writer.push(publish(pair, content.finish()));
+    writer.push(publish(root, BoundaryContent::builder().finish()));
+    owner.apply(SURFACE).expect("a pair no slot reaches");
+
+    let follower = EntryAddress { node: pair, entry };
+    for slotted in [true, false] {
+        let mut top = BoundaryContent::builder();
+        if slotted {
+            top.slot(pair);
+        }
+        owner.writer().push(publish(root, top.finish()));
+        owner.apply(SURFACE).expect("the root is recorded anew");
+        let shown = owner.current().follower_transform(follower).is_some();
+        assert_eq!(
+            (shown, owner.moved_followers().holds(follower)),
+            (slotted, true),
+            "slotted: {slotted}"
+        );
+    }
 }
 
 /// A follower under `LeaderClip::Hide` that a clip on its leader's branch
@@ -2273,7 +2445,7 @@ fn bake(tree: &StampedTree, from: LayerId, baked: &mut StampedTree, to: LayerId)
 /// meets, by the effects the differ found. The differ answers one rect, which
 /// closes over every effect its bounding box meets, so the patch's region is
 /// compared the same way: its bounds, closed over the same effects.
-fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool {
+pub(crate) fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool {
     match (patch, diff) {
         (_, DamageRegion::Unchanged) | (DamageRegion::Full(_), _) => true,
         (_, DamageRegion::Full(_)) | (DamageRegion::Unchanged, DamageRegion::Region(_)) => false,
