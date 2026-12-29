@@ -9,6 +9,9 @@ use flui_interaction::{
     ids::{InputSurface, PointerId},
 };
 
+use flui_platform::input::pointer::{ScrollEvent, ScrollPhase};
+use smallvec::SmallVec;
+
 use crate::input_tap::HeldInputRow;
 
 /// Most pointer events one presentation retains while it has no committed
@@ -117,6 +120,14 @@ struct QueueCounters {
     dropped_sequences: usize,
 }
 
+/// Whether `scroll` begins a sequence, so that nothing before it says who takes it.
+pub(crate) fn begins_scroll(scroll: &ScrollEvent) -> bool {
+    matches!(
+        scroll.phase,
+        Some(ScrollPhase::Began | ScrollPhase::MomentumBegan)
+    )
+}
+
 /// Presentation-local pointer events waiting for a committed render tree.
 ///
 /// Appends are amortized O(1). Coalescing, supersession, and safe eviction
@@ -204,6 +215,24 @@ impl HeldPointerQueue {
         has_active_contact_sequence: bool,
     ) {
         self.append_recorded(surface, event, has_active_contact_sequence, None, 0);
+    }
+
+    /// The scrolls of `pointer` over the window itself that wait, from the last one that began a
+    /// sequence on: what the next packet of it goes on with once they are dispatched.
+    pub(crate) fn waiting_scrolls(&self, pointer: PointerId) -> SmallVec<[PointerEvent; 4]> {
+        let mut waiting = SmallVec::new();
+        for held in &self.events {
+            if let PointerEvent::Scroll(scroll) = &held.event
+                && held.surface == InputSurface::Window
+                && scroll.pointer.id == pointer
+            {
+                if begins_scroll(scroll) {
+                    waiting.clear();
+                }
+                waiting.push(held.event.clone());
+            }
+        }
+        waiting
     }
 
     /// How far the window's input journal had come before the first event that

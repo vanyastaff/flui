@@ -103,7 +103,7 @@ let turn = ui.turn(now);
 
 **Whose a pointer is.** `input` answers `Yes` when something of the interface takes the pointer where it is: the
 render tree's own answer, so a label or a button does and a translucent region does not. The
-answer of a press holds for its contact until the end, and that of a pinch for the pinch, so a drag that leaves a
+answer of a press holds for its contact until the end, and that of a pinch or a swipe for it, so a drag that leaves a
 slider still moves it, and a turn of the scene does not stop where it passes under a panel. A wheel is asked
 anew each time, except that the list it turns keeps it until it rests. Before the first picture and while the
 interface is hidden a press is the application's. An application that gives its scene
@@ -375,6 +375,7 @@ it is the first thing an engine's author meets.
   `a_dropped_last_frame_of_a_track_is_drawn_again_at_rest`.
 - Input: `a_contact_is_whose_it_began_on`, `two_contacts_are_answered_for_apart`, `a_hover_is_whose_it_is_over`,
   `a_hidden_interface_takes_no_press`, `a_mouse_released_elsewhere_hovers_again`, `a_pinch_is_whose_it_began_on`,
+  `a_swipe_is_whose_it_began_on`, `a_wheel_heard_later_keeps_what_follows_it`,
   `a_wheel_is_of_what_it_turns`, `a_press_before_the_first_picture_is_not_heard_later`.
 - Painter: `a_fault_is_drawn_over_whole_and_the_texture_stays_lent`,
   `a_resize_that_faults_keeps_the_old_texture`, `what_a_frame_left_out_is_drawn_at_rest`,

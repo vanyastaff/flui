@@ -1,7 +1,7 @@
 //! Whose a pointer is: the interface's, or the application's under it.
 
 use flui_interaction::events::{
-    PanZoomPhase, PointerEvent, PointerEventExt as _, PointerId, PointerKind,
+    PanZoomPhase, PointerEvent, PointerEventExt as _, PointerId, PointerKind, TouchpadSwipePhase,
 };
 use smallvec::SmallVec;
 
@@ -9,12 +9,13 @@ use smallvec::SmallVec;
 /// forgotten.
 const CONTACTS: usize = 32;
 
-/// What of a pointer goes on from event to event. A pinch of a trackpad is apart from a press of the
+/// What of a pointer goes on from event to event. A pinch and a swipe of a touchpad are apart from a press of the
 /// same pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Course {
     Contact,
     PanZoom,
+    Swipe,
 }
 
 /// Where an event is in its [`Course`].
@@ -62,6 +63,14 @@ impl Landings {
                 match gesture.phase {
                     PanZoomPhase::Start => Step::Begins,
                     PanZoomPhase::End | PanZoomPhase::Cancelled => Step::Ends,
+                    _ => Step::GoesOn,
+                },
+            ),
+            PointerEvent::TouchpadSwipe(swipe) => (
+                Course::Swipe,
+                match swipe.phase {
+                    TouchpadSwipePhase::Start => Step::Begins,
+                    TouchpadSwipePhase::End | TouchpadSwipePhase::Cancelled => Step::Ends,
                     _ => Step::GoesOn,
                 },
             ),

@@ -3,6 +3,7 @@
 use super::UiRuntime;
 use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
+use crate::held_input::begins_scroll;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
@@ -400,8 +401,8 @@ impl UiRuntime {
 
     /// Whether something in `presentation_id`'s window takes a pointer where `event` is, as the
     /// window was laid out last: `false` over what lets the pointer through to whatever the host
-    /// shows under the window, before the first frame, and for an event with no place. A scroll goes
-    /// on being taken where the pointer left what scrolls. It
+    /// shows under the window, before the first frame, and for an event with no place. A scroll goes on
+    /// being taken where the pointer left what scrolls. It
     /// delivers nothing, and reads each motion track where the event's own hit test will.
     #[must_use]
     pub fn takes_pointer_event(
@@ -409,19 +410,36 @@ impl UiRuntime {
         presentation_id: PresentationId,
         event: &PointerEvent,
     ) -> bool {
-        use flui_interaction::events::PointerEventExt as _;
-        let (Some(presentation), Some(position)) =
-            (self.presentations.get(presentation_id), event.position())
-        else {
+        let Some(presentation) = self.presentations.get(presentation_id) else {
             return false;
         };
-        if let PointerEvent::Scroll(scroll) = event
-            && presentation
-                .gestures()
-                .is_scroll_claimed(InputSurface::Window, scroll)
-        {
-            return true;
+        if let PointerEvent::Scroll(scroll) = event {
+            let claimed = || {
+                let gestures = presentation.gestures();
+                gestures.is_scroll_claimed(InputSurface::Window, scroll)
+            };
+            // One held for the frame that is not drawn yet will claim what follows it.
+            let waiting = || {
+                let goes_on = !begins_scroll(scroll);
+                let held = goes_on.then(|| {
+                    let queue = presentation.held_pointer_input().borrow();
+                    queue.waiting_scrolls(scroll.pointer.id)
+                });
+                (held.into_iter().flatten()).any(|held| Self::is_taken_at(presentation, &held))
+            };
+            if claimed() || waiting() {
+                return true;
+            }
         }
+        Self::is_taken_at(presentation, event)
+    }
+
+    /// Whether something in `presentation`'s tree takes a pointer at the place and time of `event`.
+    fn is_taken_at(presentation: &PresentationState, event: &PointerEvent) -> bool {
+        use flui_interaction::events::PointerEventExt as _;
+        let Some(position) = event.position() else {
+            return false;
+        };
         let kind = event
             .pointer_kind()
             .unwrap_or(flui_interaction::events::PointerKind::Unknown);

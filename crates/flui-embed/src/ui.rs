@@ -45,8 +45,9 @@ pub enum EmbedError {
 /// Whether an input is the interface's.
 ///
 /// A key is, when the shortcut or the focused widget it reached handled it. A pointer is, when
-/// something of the interface takes it where it is, and so is the rest of a contact or a pinch
-/// that began there; a wheel is, for as long as what it scrolls goes on taking it. Over a place
+/// something of the interface takes it where it is, and so is the rest of a contact, a pinch or a
+/// swipe
+/// that began there; a wheel is, until it rests, once something of the interface scrolled. Over a place
 /// that shows nothing, or that lets pointers through, a pointer is the application's, and a contact
 /// stays that until it is lifted. Of everything else the interface does not say, and the answer is
 /// [`No`](Self::No).

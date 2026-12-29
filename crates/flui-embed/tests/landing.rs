@@ -1,6 +1,7 @@
 //! Whose a pointer is, the interface's or the application's under it.
 
 use std::cell::Cell;
+use std::num::NonZeroU8;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -8,8 +9,9 @@ use flui_embed::InputHandled::{self, No, Yes};
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{
     PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerButtons, PointerEvent, PointerId,
-    PointerKind, PointerPosition, PointerSource, make_cancel_event_for_id, make_down_event_for_id,
-    make_move_event_for_id, make_scroll_event, make_up_event_for_id,
+    PointerKind, PointerPosition, PointerSource, SwipeOffset, TouchpadSwipeEvent,
+    TouchpadSwipePhase, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
+    make_scroll_event, make_up_event_for_id,
 };
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::styling::Color;
@@ -19,7 +21,7 @@ use flui_widgets::{
     ColoredBox, Listener, Positioned, SingleChildScrollView, SizedBox, Stack, Text,
 };
 
-use crate::support::{Application, Panel};
+use crate::support::{Application, FRAME, Panel, draw};
 
 /// On the panel, which is 100 pixels wide and high in the corner.
 const ON: Offset<f64> = Offset::new(50.0, 50.0);
@@ -202,4 +204,47 @@ fn a_press_before_the_first_picture_is_not_heard_later() {
     assert_eq!(heard(&mut app, down(1, ON)), Yes);
     app.settle();
     assert_eq!(panel.presses.get(), 1);
+}
+
+/// So is one that waits for a frame that is not drawn yet, and what follows it.
+#[test]
+fn a_wheel_heard_later_keeps_what_follows_it() {
+    let long = ColoredBox::new(Color::RED).child(SizedBox::new(100.0, 1000.0));
+    let list = SizedBox::new(100.0, 100.0).child(SingleChildScrollView::new().child(long));
+    let panel = Panel::default();
+    let mut app = Application::new(Stack::new((
+        Positioned::new(list).left(0.0).top(0.0),
+        Positioned::new(panel.clone()).left(0.0).top(200.0),
+    )));
+    app.settle();
+    panel.toggle();
+    let undrawn = app.turn_after(FRAME).frame.expect("the panel widens");
+    let wheel = |at| make_scroll_event(at, Offset::new(0.0, 20.0)).expect("a place");
+    let off = Offset::new(350.0, 100.0);
+    assert_eq!(heard(&mut app, wheel(off)), No);
+    assert_eq!(heard(&mut app, wheel(ON)), Yes);
+    assert_eq!(heard(&mut app, wheel(off)), Yes, "the list will turn on");
+    draw(undrawn);
+    app.settle();
+}
+
+/// A swipe of a touchpad belongs to whichever it began on.
+#[test]
+fn a_swipe_is_whose_it_began_on() {
+    let mut app = Application::new(Panel::default());
+    app.settle();
+    for (began, went, whose) in [(ON, OFF, Yes), (OFF, ON, No)] {
+        for (at, phase) in [
+            (began, TouchpadSwipePhase::Start),
+            (went, TouchpadSwipePhase::Update(SwipeOffset::ZERO)),
+            (went, TouchpadSwipePhase::End),
+        ] {
+            let pointer = PointerSource::new(finger(9), PointerKind::Trackpad);
+            let at = PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("a place");
+            let fingers = NonZeroU8::new(3).expect("three");
+            let swipe =
+                TouchpadSwipeEvent::new(pointer, EventTime::from_nanos(0), at, fingers, phase);
+            assert_eq!(heard(&mut app, PointerEvent::TouchpadSwipe(swipe)), whose);
+        }
+    }
 }
