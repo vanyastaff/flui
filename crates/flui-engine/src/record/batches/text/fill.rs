@@ -12,7 +12,7 @@ use crate::record::batches::gradients::{
     HeaderRamp, PackedGeometry, PlacedHeader, PlacedRamp, packed_geometry, place_header,
 };
 use crate::record::command_ir::DrawSegment;
-use crate::record::instancing::GlyphInstance;
+use crate::record::instancing::PlacedGlyphInstance;
 use crate::record::ramps::Ramps;
 
 /// What the glyphs of one run are drawn in.
@@ -56,7 +56,7 @@ impl RunFill {
     }
 
     /// `quad`, not mapped by an affine yet, in the run's fill: it has the run's colour already.
-    pub(super) fn fill(&self, quad: GlyphInstance) -> GlyphInstance {
+    pub(super) fn fill(&self, quad: PlacedGlyphInstance) -> PlacedGlyphInstance {
         let Some(QuadGradient { header, space }) = self.gradient else {
             return quad;
         };

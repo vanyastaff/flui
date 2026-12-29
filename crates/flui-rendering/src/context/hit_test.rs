@@ -63,7 +63,8 @@ use crate::{
 ///   `None` when the child is tested at its laid-out offset, which the walk subtracts.
 /// - `transform`: the forward (paint-direction) transform of the scopes open around the call,
 ///   `None` outside of any. The walk pushes its inverse for the duration of the child's test, so
-///   it reaches `HitTestEntry.transform`. A sliver opens no scope.
+///   it reaches `HitTestEntry.transform`. A sliver opens no scope: the transform its layout placed
+///   a child under is committed with the child's offset, and the walk reads it there.
 ///
 /// Answers whether the child's subtree was hit.
 pub(crate) type HitTestChildCallback<'a, P> =

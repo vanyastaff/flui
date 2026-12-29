@@ -6,7 +6,7 @@ use flui_foundation::geometry::{Point, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{Paint, Path},
+    paint::{BlurStyle, MaskFilter, Paint, Path},
     styling::Color,
 };
 
@@ -221,4 +221,229 @@ fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
         red(&blurred, 48, 64) < 250,
         "precondition: the shadow is visible below the rectangle"
     );
+}
+
+/// Levels of 255 a pixel of [`blurred`] may differ from the exact coverage: the mask, the
+/// first blur and the tile round to 8 bits each, and the reference counts 256 samples a pixel.
+const CLOSE: f64 = 4.0;
+/// The levels a turn adds: the box a pixel is given lies along the axes of the path, which is up to
+/// 6% of the pixel off (ADR-0512 §4).
+const TURNED: f64 = 0.06 * 255.0;
+
+/// The red channel of the closed polygon `points`, moved from the middle of [`star`] to the origin and
+/// drawn there by `place` through a blur of the `filter`'s style and its sigma on the device, white on
+/// black.
+fn blurred(
+    points: &[(f64, f64)],
+    place: Place,
+    filter: (BlurStyle, f64),
+    anti_alias: bool,
+) -> Vec<u8> {
+    let (style, sigma) = filter;
+    let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
+    let mut canvas = Canvas::new();
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
+    canvas.draw_rect(whole, &Paint::fill(Color::BLACK));
+    canvas.translate(48.3, 45.7);
+    canvas.rotate(place.turn);
+    canvas.scale(place.scale.0, place.scale.1);
+    let blur = MaskFilter::blur(style, sigma / place.scale.1).expect("a blur");
+    let paint = Paint::fill(Color::WHITE)
+        .with_mask_filter(blur)
+        .with_anti_alias(anti_alias);
+    let centred: Vec<_> = points.iter().map(|(x, y)| (x - 48.3, y - 45.7)).collect();
+    canvas.draw_path(&polygon_path(&centred), &paint);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), (SIDE, SIDE))
+        .expect("render the blurred star")
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[0])
+        .collect()
+}
+
+/// A turn and the scale before it, whose sides are as long as each other.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    turn: f64,
+    scale: (f64, f64),
+}
+
+/// The levels of [`blurred`]: the share of each pixel `points` cover, at 16 by 16 samples,
+/// blurred by a normalized Gaussian of `sigma` out to three sigma.
+fn blurred_coverage(points: &[(f64, f64)], place: Place, sigma: f64) -> Vec<f64> {
+    let (sin, cos) = place.turn.sin_cos();
+    let corners: Vec<_> = points
+        .iter()
+        .map(|(x, y)| {
+            let (x, y) = ((x - 48.3) * place.scale.0, (y - 45.7) * place.scale.1);
+            (48.3 + x * cos - y * sin, 45.7 + x * sin + y * cos)
+        })
+        .collect();
+    let side = SIDE as usize;
+    let mask: Vec<f64> = (0..side * side)
+        .map(|at| {
+            let (x, y) = ((at % side) as f64, (at / side) as f64);
+            let inside = (0..256).filter(|sample| {
+                let [across, down] =
+                    [sample % 16, sample / 16].map(|n| (f64::from(n) + 0.5) / 16.0);
+                contains(&corners, x + across, y + down)
+            });
+            inside.count() as f64 / 256.0
+        })
+        .collect();
+    let radius = (3.0 * sigma).ceil() as i64;
+    let weight = |tap: i64| (-((tap * tap) as f64) / (2.0 * sigma * sigma)).exp();
+    let total: f64 = (-radius..=radius).map(weight).sum();
+    let spread = |source: &[f64], step: usize| -> Vec<f64> {
+        (0..source.len())
+            .map(|at| {
+                let taps = -radius..=radius;
+                let read = |tap: i64| at.checked_add_signed((tap * step as i64) as isize);
+                taps.filter_map(|tap| Some(weight(tap) * source.get(read(tap)?)?))
+                    .sum::<f64>()
+                    / total
+            })
+            .collect()
+    };
+    let covered = spread(&spread(&mask, 1), side);
+    covered.into_iter().map(|share| 255.0 * share).collect()
+}
+
+/// The largest difference between `drawn` and `expected`.
+fn furthest(drawn: &[u8], expected: &[f64]) -> f64 {
+    assert_eq!(drawn.len(), expected.len());
+    let apart = drawn.iter().zip(expected);
+    apart
+        .map(|(drawn, expected)| (f64::from(*drawn) - expected).abs())
+        .fold(0.0, f64::max)
+}
+
+/// A path under a blur narrower than a pixel is the exact coverage of its silhouette, blurred:
+/// its edges do not show the pixel grid, upright, turned, scaled and mirrored.
+///
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the mask of triangles,
+/// whose texel is all or nothing, is over fifty levels off.
+#[test]
+fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let places = [
+        (0.0, (1.0, 1.0)),
+        (0.4, (1.0, 1.0)),
+        (-1.1, (1.7, 1.7)),
+        (0.3, (-0.6, 0.6)),
+    ];
+    for (turn, scale) in places {
+        let place = Place { turn, scale };
+        for sigma in [0.3, 0.7, 2.0] {
+            let drawn = blurred(&star(), place, (BlurStyle::Normal, sigma), true);
+            let expected = blurred_coverage(&star(), place, sigma);
+            let off = furthest(&drawn, &expected);
+            let bound = if turn == 0.0 { CLOSE } else { CLOSE + TURNED };
+            assert!(
+                off <= bound,
+                "{place:?} at sigma {sigma}: {off:.1} levels off"
+            );
+            assert!(
+                expected.iter().any(|level| *level > 200.0),
+                "{place:?} shows"
+            );
+        }
+    }
+}
+
+/// The styles that mix the blur with the silhouette mix it with the exact coverage: an edge they
+/// keep sharp does not show the pixel grid either.
+///
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the solid style is over a
+/// hundred levels off.
+#[test]
+fn a_blur_style_mixes_with_the_exact_coverage() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let place = Place {
+        turn: 0.0,
+        scale: (1.0, 1.0),
+    };
+    let sigma = 0.7;
+    /// The level of a pixel, from its sharp and its blurred coverage.
+    type Mix = fn(f64, f64) -> f64;
+    // A blur this narrow leaves the coverage itself.
+    let sharp = blurred_coverage(&star(), place, 0.01);
+    let soft = blurred_coverage(&star(), place, sigma);
+    let styles = [
+        (
+            BlurStyle::Solid,
+            (|sharp, soft| sharp + soft * (1.0 - sharp)) as Mix,
+        ),
+        (BlurStyle::Outer, |sharp, soft| soft * (1.0 - sharp)),
+        (BlurStyle::Inner, |sharp, soft| soft * sharp),
+    ];
+    for (style, mix) in styles {
+        let drawn = blurred(&star(), place, (style, sigma), true);
+        let expected: Vec<_> = sharp
+            .iter()
+            .zip(&soft)
+            .map(|(sharp, soft)| 255.0 * mix(sharp / 255.0, soft / 255.0))
+            .collect();
+        let off = furthest(&drawn, &expected);
+        assert!(off <= CLOSE, "{style:?}: {off:.1} levels off");
+        assert!(
+            expected.iter().any(|level| *level > 60.0),
+            "{style:?} shows"
+        );
+    }
+}
+
+/// A paint without anti-aliasing keeps the mask of whole pixels: under a blur too narrow to reach
+/// a neighbour each pixel is the star or is not.
+///
+/// Red-check: leave the tiles of a paint without anti-aliasing smooth in `PathCache::tiles`.
+#[test]
+fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let place = Place {
+        turn: 0.4,
+        scale: (1.0, 1.0),
+    };
+    let between = |anti_alias| {
+        let drawn = blurred(&star(), place, (BlurStyle::Normal, 0.1), anti_alias);
+        assert!(drawn.contains(&255), "the star is drawn");
+        drawn
+            .iter()
+            .filter(|level| !matches!(level, 0 | 255))
+            .count()
+    };
+    assert_eq!(between(false), 0);
+    assert!(between(true) > 60, "its smooth self has an edge");
+}
+
+/// A blur wide enough to make the texel of its mask two pixels wide has tiles cut for that texel:
+/// a box whose sides split texels keeps its width.
+///
+/// Red-check: cut the tiles for a device pixel in `DrawBatcher::tiled_silhouette`, and the middle
+/// of the box is ten levels too bright.
+#[test]
+fn a_mask_of_wide_texels_holds_the_share_of_each_the_path_covers() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let upright = Place {
+        turn: 0.0,
+        scale: (1.0, 1.0),
+    };
+    // The mask starts at an even pixel, 26 left of the target.
+    let corners = [(40.5, 20.5), (55.5, 20.5), (55.5, 75.5), (40.5, 75.5)];
+    let sigma = 8.2;
+    let drawn = blurred(&corners, upright, (BlurStyle::Normal, sigma), true);
+    let off = furthest(&drawn, &blurred_coverage(&corners, upright, sigma));
+    assert!(off <= CLOSE, "{off:.1} levels off");
 }

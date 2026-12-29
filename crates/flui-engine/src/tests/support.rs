@@ -43,6 +43,13 @@ impl Numbers {
     }
 }
 
+/// `count` lines of one word each, shaped alone.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_lines(count: usize) -> Arc<ShapedParagraph> {
+    let text = TextSpan::new("line\n".repeat(count));
+    shaped_paragraph(&FontCollection::new(), text)
+}
+
 /// `text` laid out left to right without a width limit over `fonts` and
 /// shaped as the public paint records it: the paragraph a scene hands the
 /// engine.
@@ -847,6 +854,19 @@ pub(crate) fn straight_srgb(
     ramp.into()
         .in_color_space(flui_painting::styling::GradientColorSpace::Srgb)
         .in_alpha(flui_painting::styling::GradientAlpha::Straight)
+}
+
+/// A triangle around every frame a test draws: a clip by it cuts nothing and leaves whatever is cut
+/// beside it to a coverage mask, since a path has no slot.
+#[cfg(feature = "testing")]
+pub(crate) fn path_around() -> flui_painting::paint::Path {
+    let corner = flui_foundation::geometry::Point::new;
+    let mut path = flui_painting::paint::Path::new();
+    path.move_to(corner(-900.0, -900.0));
+    path.line_to(corner(3000.0, -900.0));
+    path.line_to(corner(-900.0, 3000.0));
+    path.close();
+    path
 }
 
 #[cfg(test)]

@@ -20,3 +20,17 @@ fn programUv(in: VertexOutput) -> vec2<f32> {
 fn withVertexColor(in: VertexOutput, color: vec4<f32>) -> vec4<f32> {
     return color;
 }
+
+// Triangles are their own coverage.
+fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+    if (flui_host.flags.z != 0u) {
+        return 1.0;
+    }
+    return ellipticalRoundedBoxCoverage(
+        centered,
+        derivatives,
+        flui_host.bounds.zw * 0.5,
+        flui_host.corner_radii,
+        flui_host.corner_radii_y,
+    );
+}

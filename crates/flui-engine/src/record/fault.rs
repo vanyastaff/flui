@@ -102,6 +102,7 @@ pub(crate) fn error_scope(error: &Error) -> ErrorScope {
         | Error::Gpu { .. }
         | Error::GpuFaultPersists { .. }
         | Error::GpuErrorHandlerReplaced
+        | Error::HostDeviceLimits { .. }
         | Error::SurfaceLost
         | Error::DeviceLost
         | Error::Timeout

@@ -2,7 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-28: §4 names the paints under which a path made as one shape is that shape;
+- **Revised:** 2026-12-28: a fill without anti-aliasing is tiles of whole pixels (§2, §4);
+  2026-12-28: §4 names the paints under which a path made as one shape is that shape;
   2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4); the
   pages of §3 are shelves the meshes of ADR-0466 use too, and a long buffer is a page of its own.
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
@@ -18,6 +19,8 @@
   for §4 only, and only for a gradient over a path among what it lists as drawn as before
 - **Superseded-by:** [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
   for §4 only, and only for the modes a fill is tiles under: `PipelineKey::for_tiles` has a key for more of them
+- **Superseded-by:** [ADR-0555](ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md)
+  for §4 only, and only for an image over a path among what it lists as drawn as before
 - **Related:** [ADR-0466](ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md)
   (the batch, the instance and the cache entry a fill's tiles reuse),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
@@ -112,7 +115,7 @@ transform from tile space, with the anchor's place, and the colour.
 `TileBinner::bin` (`record/path_tiles.rs`) lists for each tile the pieces within its reach, half a
 unit and a sixty-fourth past its sides, and the winding of the reach's top left corner
 (`TileVertex`, 16 bytes; a piece is one `Rgba32Float` texel). A stretch of cells with no piece that
-the fill covers is one quad. The fragment stage of `shaders/path_tiles.wgsl` adds to that winding
+the fill covers is one quad. The fragment stage of `shaders/include/path_coverage.wgsl` adds to that winding
 the signed area each listed piece cuts from the pixel's box, which is the mean winding over the box,
 and applies the fill rule to it: its magnitude clamped to one, or its distance from the nearest
 even number.
@@ -127,6 +130,15 @@ pixel stays within an eighth of its share, and the fill is drawn from triangles.
 
 Where a contour crosses itself or another inside one pixel the mean winding is not the mean of the
 rule, and that pixel is off by up to its whole.
+
+A path without anti-aliasing has tiles of its own entry, whose vertices say that its pixels are whole
+(`HARD`, the last bit of the first word). The same sum is taken over a box 1/64 of the pixel's, and the
+pixel is the fill's where the box is half covered or more: a point, in effect, but wider than the 1/256 of a
+pixel a rasterizer places a tile's corners to, so the tiles along a side answer alike. The box stands
+1/64 of a pixel right of the centre and 0.3 of that below it, on no line through two centres, so of two such
+paths that meet along a line through centres one has each pixel, and neither a gap nor a darker line is
+left. In a pass at four samples every tile a pixel touches answers for that one point, which its reach
+holds, so the pixel stays whole.
 
 ### §3 The tiles of the cache lie in pages the ledger admits
 
@@ -146,8 +158,9 @@ again each frame.
 
 ### §4 Which fills are tiles, and how a pass draws them
 
-`DrawBatcher::draw_path` draws a fill as tiles when its paint is a solid colour, anti-aliased, does
-not set `Paint::shares_edges`, and blends in a mode `PipelineKey::for_tiles` has a key for. The
+`DrawBatcher::draw_path` draws a fill as tiles when its paint is a solid colour, does
+not set `Paint::shares_edges` or asks for no anti-aliasing, and blends in a mode
+`PipelineKey::for_tiles` has a key for. The
 coverage of a tile is in its colour, so those are the modes in which a pixel the fill does not cover
 keeps what it held (`CoverageClass::Absorbing`), and on a device with two blend sources each mode of
 ADR-0527 §1 but `Plus`. A path made as a rectangle, an oval or a rounded shape is drawn as that shape
@@ -166,10 +179,15 @@ The tiles refuse:
   bounded by it;
 - a fill with no area.
 
-What is refused, an image over a path, a masked or aliased fill and a fill in another mode are drawn as
-before. A stroke is the tiles of its outline (ADR-0520), and a gradient colours tiles (ADR-0522).
+What is refused, a masked fill and a fill in another mode are drawn as
+before. A stroke is the tiles of its outline (ADR-0520); a gradient (ADR-0522), an image and a program
+(ADR-0555) colour tiles.
 
-A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles`, in a run of its
+A path without anti-aliasing stays tiles in a frame ADR-0515 draws from triangles, whose four samples would
+soften it (`PathGeometry::HardTiles`). A stroke of it thinner than a pixel would miss pixels at its own
+width, so it is drawn a pixel wide and as much fainter, by the rule ADR-0454 §5 has for triangles.
+
+A fill's batch is a `ResidentMeshBatch` whose `geometry` is `PathGeometry::Tiles` or `HardTiles`, in a run of its
 own kind, `DrawRun::PathTiles`. That kind draws no tessellated edge
 (`DrawSegment::run_draws_tessellated_edges`), so it opens no four-sample pass, and a pass bounded
 to the rects of its edges (ADR-0482) draws the tiles at one sample over the target. In a pass that
@@ -228,6 +246,10 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   `a_turned_and_stretched_fill_stays_within_an_eighth_of_its_share` does under four transforms,
   and compares the fill with the one drawn from triangles;
   `a_leaned_fill_is_tiles_up_to_thirty_degrees` holds §2's bound and the route past it.
+- `a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws`,
+  `of_two_hard_paths_that_meet_through_centres_one_has_the_pixel` and
+  `a_hard_stroke_thinner_than_a_pixel_has_no_gaps` (`src/tests/hard_tiles_readback.rs`) hold what a paint
+  without anti-aliasing draws.
 - `one_set_of_tiles_serves_a_fill_moved_turned_and_zoomed` and
   `fills_that_differ_by_their_place_are_one_set_of_tiles_and_one_draw` (the same file) count the
   entries, the draws and the uploaded bytes; `a_shape_has_one_set_of_tiles_wherever_it_starts`
@@ -328,7 +350,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
 The measurements are of one run on each adapter, of a bench that drew the tiles without the
 engine's clip and blend assemblies; it is not in the repository. The engine's own frames are
 counted by `tests/perf.rs`, and [gaps](../gaps.md#a-path-as-tiles-what-is-left) lists what
-the route does not do yet: images over a path and its shadow, the modes outside §4, small
+the route does not do yet: the modes outside §4, small
 crowded shapes, one draw for fills of different shapes, the pixel's own box under a turn and a
 lean, the memory of covered cells, and the runs owed on other backends. Option 7 decides whether
-`lyon` goes once shaded paths and shadows are tiles.
+`lyon` leaves the engine.

@@ -103,6 +103,9 @@ lyon_tessellation = { version = "1.0.23" }
 # Math for GPU rendering — GPU uploads and serialization need the optional integrations here.
 glam = { workspace = true, features = ["bytemuck", "serde"] }
 
+# A border's four colours as half floats in one instance.
+half = { workspace = true }
+
 # === Utilities ===
 smallvec = { workspace = true }
 thiserror = { workspace = true }
@@ -212,6 +215,8 @@ proc-macro2 = { workspace = true }
 # Checkout-only: versionless, so Cargo drops it from the published manifest.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 flui-testing = { path = "../flui-testing" }
+# Random commands to the raster executor, `tests/raster_model.rs`.
+proptest = { workspace = true }
 
 # The window `tests/window_present.rs` presents to, on an X server of its own: its connection is
 # libxcb's, loaded at run time, since a driver makes its surface from the raw one.
@@ -225,10 +230,10 @@ log = "0.4"
 
 # Executes the device-rebuild backoff test in the wasm VM, where its clock is
 # `performance.now()` (`executor::device_health`). Pinned
-# exactly like flui-foundation / flui-app: 0.3.77 pairs with the locked
-# wasm-bindgen 0.2.127; an unpinned `"0.3"` would bump the workspace lock.
+# exactly, as flui-foundation says: the release that pairs with the locked
+# wasm-bindgen; an unpinned `"0.3"` would bump the workspace lock.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "=0.3.77"
+wasm-bindgen-test = "=0.3.81"
 
 [[test]]
 name = "module_hierarchy"

@@ -40,7 +40,7 @@ fn rows() -> SliverToBoxAdapter {
         (1..=12)
             .map(|row| {
                 SizedBox::height(ROW)
-                    .child(Padding::symmetric(16.0, 6.0).child(Text::new(format!("Row {row}"))))
+                    .child(Padding::symmetric(16.0, 5.0).child(Text::new(format!("Row {row}"))))
                     .boxed()
             })
             .collect::<Vec<BoxedView>>(),

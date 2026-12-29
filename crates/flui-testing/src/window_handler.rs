@@ -25,6 +25,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::PopupId;
+use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
@@ -53,6 +54,10 @@ pub enum HandlerCall {
     Popup(PopupId, PopupEvent),
     /// [`WindowHandler::popup_surface_changed`], with the popup and the change.
     PopupSurfaceChanged(PopupId, PopupSurfaceChange),
+    /// [`WindowHandler::menu_bar`], with what the user did there.
+    MenuBar(MenuBarEvent),
+    /// [`WindowHandler::is_menu_entry_enabled`], with the entry asked about.
+    MenuEntryAsked(MenuEntryId),
     /// [`WindowHandler::back_requested`].
     BackRequested,
     /// [`WindowHandler::location_requested`], with the target location.
@@ -73,26 +78,30 @@ impl HandlerCall {
 /// (input has no equality of its own), and the surface of a popup by whether it came or went.
 impl PartialEq for HandlerCall {
     fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Input(a), Self::Input(b)) => {
-                std::mem::discriminant(a) == std::mem::discriminant(b)
+        let same_kind = |a: &PlatformInput, b: &PlatformInput| {
+            std::mem::discriminant(a) == std::mem::discriminant(b)
+        };
+        // By `self` alone, so that a call added has to say how it compares.
+        match self {
+            Self::Input(a) => matches!(other, Self::Input(b) if same_kind(a, b)),
+            Self::PopupInput(id, a) => {
+                matches!(other, Self::PopupInput(of, b) if id == of && same_kind(a, b))
             }
-            (Self::PopupInput(id, a), Self::PopupInput(of, b)) => {
-                id == of && std::mem::discriminant(a) == std::mem::discriminant(b)
+            Self::FrameRequested(a) => matches!(other, Self::FrameRequested(b) if a == b),
+            Self::SurfaceChanged(a) => matches!(other, Self::SurfaceChanged(b) if a == b),
+            Self::Popup(id, a) => matches!(other, Self::Popup(of, b) if id == of && a == b),
+            Self::PopupSurfaceChanged(id, a) => {
+                let kind = std::mem::discriminant(a);
+                matches!(other, Self::PopupSurfaceChanged(of, b)
+                    if id == of && kind == std::mem::discriminant(b))
             }
-            (Self::FrameRequested(a), Self::FrameRequested(b)) => a == b,
-            (Self::SurfaceChanged(a), Self::SurfaceChanged(b)) => a == b,
-            (Self::Popup(id, event), Self::Popup(of, other)) => (id, event) == (of, other),
-            (Self::PopupSurfaceChanged(id, a), Self::PopupSurfaceChanged(of, b)) => {
-                id == of && std::mem::discriminant(a) == std::mem::discriminant(b)
+            Self::MenuBar(a) => matches!(other, Self::MenuBar(b) if a == b),
+            Self::MenuEntryAsked(a) => matches!(other, Self::MenuEntryAsked(b) if a == b),
+            Self::LocationRequested(a) => matches!(other, Self::LocationRequested(b) if a == b),
+            Self::BackGesture(a) => matches!(other, Self::BackGesture(b) if a == b),
+            Self::StateChanged | Self::CloseRequested | Self::Closed | Self::BackRequested => {
+                std::mem::discriminant(self) == std::mem::discriminant(other)
             }
-            (Self::LocationRequested(a), Self::LocationRequested(b)) => a == b,
-            (Self::BackGesture(a), Self::BackGesture(b)) => a == b,
-            (Self::StateChanged, Self::StateChanged)
-            | (Self::CloseRequested, Self::CloseRequested)
-            | (Self::Closed, Self::Closed)
-            | (Self::BackRequested, Self::BackRequested) => true,
-            _ => false,
         }
     }
 }
@@ -113,11 +122,14 @@ struct Reactions {
     popup_input: Option<Reaction<(PopupId, PlatformInput), DispatchEventResult>>,
     popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
     popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
+    menu_bar: Option<Reaction<MenuBarEvent, ()>>,
+    menu_entry: Option<Reaction<MenuEntryId, bool>>,
 }
 
 /// A [`WindowHandler`] that records its calls and answers as told: by
 /// default an input is [`DispatchEventResult::default`] (not taken), a close
-/// request is [`CloseDecision::Close`], and the other methods do nothing.
+/// request is [`CloseDecision::Close`], an entry of its menus can not be chosen,
+/// and the other methods do nothing.
 #[derive(Default)]
 pub struct RecordingWindowHandler {
     calls: RefCell<Vec<HandlerCall>>,
@@ -231,6 +243,30 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().back_requested = Some(Rc::new(move |()| reaction()));
     }
 
+    /// Run `reaction` on each later platform history location request.
+    pub fn react_to_location_request(&self, reaction: impl Fn(String) + 'static) {
+        self.reactions.borrow_mut().location_requested = Some(Rc::new(reaction));
+    }
+
+    /// Run `reaction` on each later predictive-back gesture event.
+    pub fn react_to_back_gesture(
+        &self,
+        reaction: impl Fn(flui_platform::BackGestureEvent) + 'static,
+    ) {
+        self.reactions.borrow_mut().back_gesture = Some(Rc::new(reaction));
+    }
+
+    /// Run `reaction` on each later event of the system's menu bar.
+    pub fn react_to_menu_bar(&self, reaction: impl Fn(MenuBarEvent) + 'static) {
+        self.reactions.borrow_mut().menu_bar = Some(Rc::new(reaction));
+    }
+
+    /// Answer each later question about an entry of the window's menus with
+    /// `reaction`.
+    pub fn react_to_menu_entry(&self, reaction: impl Fn(MenuEntryId) -> bool + 'static) {
+        self.reactions.borrow_mut().menu_entry = Some(Rc::new(reaction));
+    }
+
     /// Run `reaction` on each later report of a popup.
     pub fn react_to_popup(&self, reaction: impl Fn(PopupId, PopupEvent) + 'static) {
         self.reactions.borrow_mut().popup = Some(Rc::new(move |(id, event)| reaction(id, event)));
@@ -322,6 +358,21 @@ impl WindowHandler for RecordingWindowHandler {
         {
             reaction((id, event));
         }
+    }
+
+    fn menu_bar(&self, event: MenuBarEvent) {
+        if let Some(reaction) =
+            self.record(HandlerCall::MenuBar(event), |reactions| &reactions.menu_bar)
+        {
+            reaction(event);
+        }
+    }
+
+    fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool {
+        let reaction = self.record(HandlerCall::MenuEntryAsked(id), |reactions| {
+            &reactions.menu_entry
+        });
+        reaction.is_some_and(|reaction| reaction(id))
     }
 
     fn back_requested(&self) {

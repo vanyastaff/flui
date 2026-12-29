@@ -31,7 +31,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 15] = [
+const KINDS: [DrawRun; 16] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Arc(0..0),
@@ -46,6 +46,7 @@ const KINDS: [DrawRun; 15] = [
     DrawRun::ExternalImage(0..0),
     DrawRun::ShaderFill(0..0),
     DrawRun::Glyph(0..0),
+    DrawRun::PlacedGlyph(0..0),
     DrawRun::GradientGlyph(0..0),
 ];
 
@@ -58,10 +59,10 @@ enum Compare {
     /// Edges included, but for the pixels a side of a tile splits: there the
     /// tile without the pixel's centre gives its samples the box of its own
     /// nearest point, at most 0.4 of a pixel away, and it has at most half
-    /// the samples (`path_tiles.wgsl`).
+    /// the samples (`include/path_coverage.wgsl`).
     Tiles,
-    /// The interior only: an image quad's edge takes the sample mask's
-    /// coverage in a four-sample pass.
+    /// The interior only, of a glyph: its outermost pixels may differ where the pass has four
+    /// samples.
     Interior,
 }
 
@@ -158,12 +159,12 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
                 .flat_map(|i| [(i * 16) as u8, 96, 255 - (i as u8), 255])
                 .collect::<Vec<u8>>();
             painter.draw_image(&Image::from_rgba8(16, 16, texels), area, BlendMode::SrcOver);
-            ("cached_image", Compare::Interior)
+            ("cached_image", Compare::Whole)
         }
         DrawRun::ExternalImage(_) => {
             register_external(painter);
             painter.draw_texture(EXTERNAL, area, None, FilterQuality::None, 1.0);
-            ("external_image", Compare::Interior)
+            ("external_image", Compare::Whole)
         }
         // Its pass has one sample, so a path beside it takes another.
         DrawRun::ShaderFill(_) => {
@@ -183,6 +184,14 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             let text = paragraph(&fonts, "MW", style);
             painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
             ("glyph", Compare::Interior)
+        }
+        DrawRun::PlacedGlyph(_) => {
+            let fonts = flui_painting::FontCollection::new();
+            let style = flui_painting::typography::TextStyle::new().with_font_size(24.0);
+            let text = paragraph(&fonts, "MW", style);
+            painter.scale(1.0, OFF_GRID_SCALE_Y);
+            painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
+            ("placed_glyph", Compare::Interior)
         }
         DrawRun::GradientGlyph(_) => {
             let fonts = flui_painting::FontCollection::new();
@@ -614,14 +623,14 @@ fn recorded_glyphs(
     text: &flui_painting::ShapedParagraph,
     at: Point<f64>,
     clip: Option<Rect<f64>>,
-) -> Vec<crate::record::instancing::GlyphInstance> {
+) -> Vec<crate::record::instancing::PlacedGlyphInstance> {
     painter.begin_frame().expect("the frame begins");
     if let Some(clip) = clip {
         painter.clip_rect(clip, flui_painting::paint::Clip::HardEdge);
     }
     painter.scale(1.0, OFF_GRID_SCALE_Y);
     painter.draw_paragraph(text, at, Color::BLACK);
-    let glyphs = painter.current_glyph_instances().to_vec();
+    let glyphs = painter.current_glyphs();
     painter.finish_frame();
     glyphs
 }
@@ -1290,23 +1299,15 @@ fn a_scene_and_a_path_of_one_size_draw_through_one_colour() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::{
         SpatialPlacement,
-        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d},
+        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
     };
 
     let Some((device, queue)) = crate::tests::support::try_test_device_and_queue("one colour")
     else {
         return;
     };
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).with_clip_planes(0.1, 10.0);
     let quad = MeshInstance3d::new(
         Mesh3d::quad(1.0, 1.0),
         PbrMaterial::from_color(Color::RED, 0.5),

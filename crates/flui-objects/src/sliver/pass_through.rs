@@ -4,17 +4,12 @@
 //! its child's geometry as its own and finds hits where the child was laid out,
 //! so what it adds (a paint effect, a hit gate, semantics, a narrower cross
 //! axis) stays in its own file beside one copy of the
-//! childless rule. `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`,
+//! childless rule. `RenderSliverConstrainedCrossAxis`,
 //! `RenderSliverClip`, `RenderDecoratedSliver` and `RenderSliverLayoutBuilder`
 //! call both from their `perform_layout` and `hit_test`. A pass-through sliver written as its
 //! configuration takes them from `flui_rendering::layout::Through` instead (`RenderOpacity`,
+//! `RenderAnimatedOpacity`,
 //! `RenderIgnorePointer`).
-//!
-//! `RenderSliverOffstage` calls the layout rule only. Its hit test forwards the
-//! position it was given to the child instead of calling [`hit_test_child`]:
-//! the layout-offset walk derives the child's position from the child's paint
-//! offset and, in a reversed axis, from both paint extents, which can differ
-//! from the forwarded position by a rounding.
 
 use flui_foundation::Single;
 use flui_rendering::{
@@ -42,8 +37,7 @@ pub(crate) fn lay_out_child(
 }
 
 /// Hit-tests the child at the offset its layout committed. Without a child
-/// the walk finds nothing to visit and this is a miss. `RenderSliverOffstage`
-/// does not call it (see the module documentation).
+/// the walk finds nothing to visit and this is a miss.
 pub(crate) fn hit_test_child(
     ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
 ) -> bool {

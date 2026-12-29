@@ -139,7 +139,7 @@ versioned header (ADR-0215 §3).
      and a sequence of raw input that asks for its path have no place in a scenario, and are comments.
    - A command that succeeded and a check that held become statements. A check is asserted: a wait
      by the matcher that asks the same or by its recorded condition and its end, a wait for the app to
-     settle or for frames by its end, an accessibility audit by its verdict. Any other call that
+     settle or for frames by its end, an audit of the screen by its verdict. Any other call that
      repeats (ADR-0421 §4) is left out, since the test reads what it asserts, and so is the reading of
      the tree an act was asked for with (`snapshot`).
    - Anything else is a `// not generated:` comment with its reason, counted in the file's header:

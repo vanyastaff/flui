@@ -20,8 +20,8 @@
   reader confirms it.
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms it.
-  [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §4's kernel (one device pixel added for a paragraph
-  and for each moving translation on a chain) and its stored bound under a scale below 1, and §9's
+  [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §4's kernel (one device pixel added
+  for each moving translation on a chain) and its stored bound under a scale below 1, and §9's
   bits of `RasterKey` only.
   [ADR-0511](ADR-0511-a-glyph-page-is-made-of-tiles-that-fill-once-and-empty-whole.md) for §9's clause
   that a font-source switch advances `ResourceEpoch` only: each source has an epoch, which a reset of
@@ -594,7 +594,7 @@ leader watches and follower hit-test placement read the applied version. The run
 `PipelineOwner::scene_applied`, which reads off it each follower's transform for hit-testing and
 input regions (`SceneVersion::follower_transform`, the resolution the engine draws by) and the
 geometry of the watched leaders the patch may have moved (`WatchedLeaders`, which compares the
-version with the one before it; `leader_size`, `leader_origin`, and `leader_placement`, the map
+version with the one before it; `leader`, `leader_origin`, and `leader_placement`, the map
 onto the surface and the clips on its chain); the runtime then probes the overlay
 style (`SceneVersion::find_annotation`) and collects the input regions. A device-pixel-ratio
 change re-records every chunk,

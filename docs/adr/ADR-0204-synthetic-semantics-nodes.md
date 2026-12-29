@@ -4,7 +4,7 @@
 - **Superseded-by:** [ADR-0223](ADR-0223-authored-semantics-regions.md), §1 identity authority and authored-region action routing
 - **Superseded-by:** [ADR-0320](ADR-0320-packed-keys-reserve-their-top-bit-and-synthetic-semantics-ids-set-it.md) for §1's id range (`1..2^32`) and its never-reissued release policy
 - **Superseded-by:** [ADR-0487](ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md) for §1's run identity keyed by text: a run keeps its identity through an edit
-- **Superseded-by:** [ADR-0548](ADR-0548-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md) for the context's sentence that an `AccessibilityNodeId` is a packed `RenderId` only: a render-backed one is the packed `SlotName` of the render object
+- **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md) for the context's sentence that an `AccessibilityNodeId` is a packed `RenderId` only: a render-backed one is the packed `SlotName` of the render object
 - **Date:** 2026-10-12
 - **Amended by:** [ADR-0214](ADR-0214-selection-area-text-runs.md) (§2: text runs for static text
   inside a `SelectionArea`); amended 2026-10-31 (§5: route changes)

@@ -66,13 +66,19 @@ and the anchor point is what a follower is attached to.
 keeps the same rule over a hand-built tree as its oracle.
 With `L` the product of the leader's chain from the common ancestor (exclusive) down to
 the leader, and `F` the same for the follower's parent, the result is
-`F⁻¹ · L · translate(FollowerLayer::linked_offset(leader_size))`. A chain layer contributes the map its
+`F⁻¹ · L · translate(FollowerLayer::linked_offset(leader))`. A chain layer contributes the map its
 matrix makes of the plane (`Transform`, by `Matrix4::flattened`, as the renderer draws it, ADR-0437),
 its own resolved transform (a nested `Follower`), or its
 `Layer::local_translation`. `None` means nothing is painted or hit there: unlinked with
 `show_when_unlinked == false`, a singular or non-finite transform on either chain, a hidden nested
 follower, more than `MAX_FOLLOWER_NESTING` followers on the chains (a debug build warns once per
 resolution), or §2.
+
+The follower's anchor and offset are read within one part of the leader, `LeaderPart`: its whole
+rectangle, by default, or the caret at the start or at the end of the place in a text it stands over
+(`LeaderParts`, ADR-0553 §3). At a caret they are stated for left-to-right text and mirrored in
+right-to-left text; a leader without parts is read whole. `FollowerLayer::anchor_point` gives the
+leader's anchor point for §1 and §2 and for the oracle alike.
 
 §2 `FollowerLayer` carries `#[non_exhaustive] enum LeaderClip { Escape, Hide }`, default `Escape`.
 Under `Hide` the leader's anchor point is mapped up the leader's chain, and the follower resolves
@@ -97,7 +103,9 @@ closed. Clips at or above the common ancestor already clip the follower and are 
 `a_singular_transform_on_a_chain_resolves_to_nothing`,
 `followers_nested_past_the_limit_resolve_to_nothing`, `a_cycle_through_leaders_resolves_to_nothing`,
 `hide_follows_the_anchor_through_the_leader_clip`,
-`a_clip_at_the_common_ancestor_is_not_consulted`), the `render_object_harness` rows
+`a_clip_at_the_common_ancestor_is_not_consulted`,
+`a_follower_stands_past_the_end_of_its_leaders_range`,
+`an_end_of_a_leader_without_parts_is_the_whole_leader`, `hide_tests_the_end_a_follower_hangs_from`), the `render_object_harness` rows
 `harness_follower_layer_hit_tests_under_a_scaled_leader` and
 `harness_follower_layer_hides_with_a_clipped_leader`, and the engine readback row
 `followers_take_the_leaders_scale`.

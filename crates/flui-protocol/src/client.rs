@@ -19,7 +19,7 @@ use crate::tree::WindowId;
 use crate::wait::{Condition, WaitOutcome};
 
 mod end;
-pub use end::{EndChecks, SETTLE_LIMIT};
+pub use end::{EndChecks, ExpectedFinding, SETTLE_LIMIT};
 
 /// How long an expectation holds out on a connection that was told no other limit.
 pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);

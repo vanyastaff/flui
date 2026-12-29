@@ -14,6 +14,7 @@ mod clip_layer_readback;
 mod coverage_blend_readback;
 mod cut_corner_readback;
 mod damage_readback;
+mod decoration_edge_readback;
 mod filter_damage_readback;
 mod frame_fault_readback;
 mod gradient_blend_readback;
@@ -77,9 +78,12 @@ mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod gradient_tiles_readback;
 #[cfg(feature = "testing")]
+mod hard_tiles_readback;
+#[cfg(feature = "testing")]
 mod hdr_readback;
 #[cfg(feature = "testing")]
 mod image_range_readback;
+mod image_sides_readback;
 #[cfg(feature = "testing")]
 mod in_place_retained_readback;
 #[cfg(feature = "testing")]
@@ -113,6 +117,8 @@ mod sample_pass_readback;
 #[cfg(feature = "testing")]
 mod scene3d_composite_readback;
 #[cfg(feature = "testing")]
+mod scene3d_images_readback;
+#[cfg(feature = "testing")]
 mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
 mod scene3d_readback;
@@ -122,6 +128,8 @@ mod sdf_line_readback;
 mod sdf_shader_cost;
 #[cfg(feature = "testing")]
 mod shader_fill_readback;
+#[cfg(feature = "testing")]
+mod shader_tiles_readback;
 #[cfg(feature = "testing")]
 mod shape_shadow_readback;
 #[cfg(feature = "testing")]

@@ -76,6 +76,21 @@ fn segment_bounds(segment: &DrawSegment, reach: Reach) -> ContentBounds {
     ContentBounds::Bounded(rect_of([held.left, held.top, held.right, held.bottom]))
 }
 
+#[cfg(all(test, feature = "testing"))]
+impl super::FramePainter {
+    /// The pixels each draw of the open segment may change, `[left, top, right, bottom]`.
+    pub(crate) fn drawn_ink(&self) -> Vec<[f32; 4]> {
+        let segment = &self.current_segment;
+        let mut boxes = Vec::new();
+        for run in &segment.runs {
+            segment
+                .visit_boxes(&run.kind, Reach::Ink, &mut |ink, _| boxes.push(ink))
+                .expect("the box of a draw is known");
+        }
+        boxes
+    }
+}
+
 fn box_to_bounds(ltrb: [f32; 4]) -> ContentBounds {
     rect_to_bounds(rect_of(ltrb))
 }

@@ -33,7 +33,7 @@ gesture at a time (ADR-0410).
 `Tester::semantics_action` and
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
-shown by the accessibility rules it names: a finding, or a rule that did not run, fails it.
+shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
 `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -140,7 +140,7 @@ API, while a `pub(crate)` seam is reachable *only* from a lib test. Two things a
   zero.
 
 Three versions must agree or the runner refuses to start: the locked `wasm-bindgen`,
-`wasm-bindgen-test` (pinned `=0.3.77` in flui-foundation — the unpinned `"0.3"` resolves to 0.3.78
+`wasm-bindgen-test` (pinned exactly in flui-foundation: an unpinned `"0.3"` resolves to its newest release
 and would bump the workspace lock as a side effect of adding a dev-dependency), and
 `wasm-bindgen-cli`, whose version is the one `wasm-bindgen` the lock resolves: the step reads it
 from `cargo metadata`, and the step fails
@@ -699,6 +699,42 @@ the change. `const fn` bodies are not mutated.
 
 These runs are not a CI gate.
 
+## A break a test names
+
+A mutation run tries every small change of a file. A test can also name the one break it was
+written against, as a diff in its comment, and a machine tries that one:
+
+```rust
+/// A kept image in memory is charged its pixels and the encoded bytes its key keeps alive.
+///
+/// Red-check: charge only the pixels.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        SourceKey::Memory(encoded) => encoded.bytes().len(),
+/// +        SourceKey::Memory(_) => 0,
+/// ```
+#[test]
+fn an_image_in_memory_is_charged_its_encoded_bytes() {
+```
+
+The first line is the file, from the root of the test's package. The lines without a sign and those
+with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
+places apart. A comment may hold several diffs, each tried alone. The function under the comment is
+a test, or a case that a test of the package runs from its table.
+
+```bash
+cargo run -p red-checks                      # each break; fails when a test does not notice its own
+cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
+cargo run -p red-checks -- --list            # name them and run none
+```
+
+The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
+that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
+tracked files too. A break of a small crate takes about six seconds. The `red-checks` job of
+`weekly.yml` runs them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+alone, which builds nothing: code that moved away from a break fails it, and the same change writes
+what breaks the test now.
+
 ### A change's own lines
 
 Before the review of a change, and again before the review of each fix, `tools/preflight.sh`
@@ -1218,6 +1254,7 @@ The constitution requires `///` doc comments on every public item and `//!` over
   Linux does not compile), the doctest stays beside a twin that compiles and differs only in the
   refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
+  Each says [where its cases have to get](#where-random-cases-have-to-get).
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
 
@@ -1468,6 +1505,80 @@ reproduces it: the same seed takes the same steps only while the application sta
 
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
+
+### The order threads meet in
+
+`flui_foundation::testing::schedules::Schedules` runs a scenario of several threads many times, and
+in each run they meet in another order. The threads take turns: one executes at a time, and before
+each operation of `flui_foundation::sync` (a lock, a condition variable, an atomic, a started or
+joined thread, a `crossing()`) a seeded choice says which goes on. A failure names its seed:
+
+```text
+the threads met in an order that fails (`Schedules::only(22)`): no thread can go on:
+`scenario` waits for a notification, `flui-raster` ended
+```
+
+`Schedules::only(22)` in place of `Schedules::new(400)` runs that order again.
+
+- No time passes in a run. A wait with a timeout ends by its notification alone, so a lost wake-up
+  that the timeout hides in the application fails here. A deadline of zero is over at once, which is
+  how a scenario gives up on a thread at an arbitrary moment.
+- A thread that blocks on something else (a channel's `recv`, a sleep) stops the run, which fails
+  after a minute. A channel's `try_send` and `try_recv` are fine beside a `crossing()`.
+- A panic of a started thread fails the run, unless the scenario joins the thread and so has it in
+  hand.
+- It samples the orders and proves nothing about the others, and it does not see an atomic whose
+  `Ordering` is too weak. `Explored::orders` says how many orders differed: assert it, since a
+  scenario whose threads never meet passes too.
+- Break the rule the test holds and see it fail before you trust it: a scenario that never reaches
+  the state in question passes as well. Then run it once with some ten thousand orders.
+
+The raster executor against its owner is explored in `crates/flui-engine/tests/raster_schedules.rs`.
+Beside the named races, `crates/flui-engine/tests/raster_model.rs` sends the executor random commands and
+checks what its owner reads against a model of the promise. The owner cannot see the thread's steps, so the
+model keeps every state the thread may be in, lets each of them step, and drops those a reading contradicts;
+a run fails when none is left. `proptest` cuts the commands down to the few that matter.
+
+### Where random cases have to get
+
+A property holds of every case that never gets near the state in question, so a test over random or
+explored cases can pass and check nothing. `flui_foundation::testing::goals::Goals` holds the states
+the cases have to come to, and fails the test at its end for each one they missed:
+
+```text
+the cases of the test at crates/flui-view/tests/persist.rs:545:17 passed without what they are for:
+- a document loaded: 0 of 1
+- the codec panicked: 0 of 1
+```
+
+- Give a goal to each outcome the assertions tell apart: each arm of a `match` on a result, each side
+  of an "accepted or refused", each order of two threads the scenario is about.
+- Mark it by what the case shows (a status, a value returned), not by what the generator drew.
+- `proptest!` draws other cases in each run, so a goal met by one case in a hundred fails a run now
+  and then. Ask for `u64::MAX` times once to read the counts, and steer the generator until each goal
+  is met some twenty times in the default run.
+- The `Goals` outlives the cases, so the test is a function of its own with the closure form
+  `proptest!(|(case in cases())| { … })` inside. One order under `Schedules::only` may miss goals the
+  whole sample meets; its own failure is reported first.
+- A missed goal is a generator to steer, or a state that cannot be: then the goal goes, and the
+  assertion that waited for it too.
+
+### Random widget trees
+
+`crates/flui-widgets/tests/random_trees.rs` edits a random tree of nineteen kinds of widgets for ten
+frames and mounts the same tree afresh beside it after each. The two windows must be the same at
+every seam of a frame, from the views built to the commands drawn, and an item keeps its state while
+it stands at its place or goes elsewhere by a `GlobalKey`. A failure prints the seed, the edits and the
+tree, and is run again by its seed:
+
+```bash
+FLUI_RANDOM_TREES=260..261 cargo nextest run -p flui-widgets --all-features -E 'test(a_tree_under_edits)'
+```
+
+A pull request runs sixty trees, in about two seconds; `weekly.yml` runs 20,000 that no run has seen. What
+one of them finds is kept as a test of the crate that owns the line, without widgets where it can be, and
+not as a seed: the model grows, and the seed becomes another tree. A new widget, or a new way a widget
+builds its children, is a `Kind` of the model.
 
 ### Accessibility
 
@@ -1760,6 +1871,14 @@ shadows and a translucent cube composited by weighted blended order-independent 
 at 4x MSAA (`scene3d_pbr_wboit`). A paint claim is an assertion over the draw list or a
 readback oracle first; a golden catches a change of any pixel those leave unread.
 
+The same target holds a sheet for each primitive (`tests/golden/matrix.rs`, `matrix_<primitive>`):
+rectangles of three corner kinds, circles, ovals, arcs, rings, paths, lines with points, meshes,
+images, text and shadows. A row of a sheet is one attribute of the paint. Its sixteen cells are
+the four clips (none, a rectangle, a rounded one, a path) under the four transforms (moved by
+parts of a pixel, stretched, turned, sheared), as Flutter's `CanvasCompareTester` crosses them,
+and each cell has to hold something drawn. A sheet that moves names the primitive whose draw
+changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet there.
+
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
 a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
 `HeadlessRenderer`, at the window's size in device pixels, and holds it against
@@ -1773,6 +1892,21 @@ the renderer `Goldens::renderer` gives. A golden's name and the held frame are c
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
+
+An author runs them by `flui test` and sets no variable:
+
+```sh
+flui test --bless     # takes the pictures that are missing or differ, and prints what it took
+flui test             # verifies them; on a machine without the named adapter it says which it did not verify
+flui test --goldens   # as above, and an unverified picture fails the run: CI
+```
+
+The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on. It takes one that
+draws in software where the machine has one (lavapipe on Linux, WARP on Windows), because its
+frames do not depend on a graphics card, and a later run picks the adapter the record names among
+those the machine has. `flui test` fixes lavapipe's thread count and vector width, which are part
+of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame.
+
 The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
 change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
 writes each screen there on any adapter, to look at a change before the golden is taken. The
@@ -1847,6 +1981,7 @@ cargo deny --workspace --locked check advisories              # same job: RustSe
 cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden -E 'not (group(nested-cargo) | group(trybuild) | binary(perf) | binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui-engine::golden) | binary_id(flui::golden) | (binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)))' --partition count:1/2   # test job, workspace-1 (workspace-2 runs count:2/2); ci.yml has its flui-native, Wayland, GPU and link steps
 cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
 cargo test --workspace --locked --doc --no-fail-fast --features flui/testing,flui/material,flui/cupertino
+cargo kani -p flui-foundation                                 # weekly.yml: the proofs of the frame arena, two minutes; `cargo install --locked --version 0.69.0 kani-verifier && cargo kani setup` once
 cargo +nightly miri test -p flui-foundation --lib             # miri job: every unit test of the
 cargo +nightly miri test -p flui-log --lib                    # two base crates, and the render-node
 cargo +nightly miri test -p flui-rendering --lib storage::    # arena; ci.yml's `miri` job lists the rest
@@ -1964,10 +2099,11 @@ and caches none of it, and a format's key space holds more than a hundred.
 
 A scheduled `weekly.yml` workflow (Mondays, or manually via
 `workflow_dispatch`) builds and tests against a fresh `cargo update`, which
-moves every dependency to its newest compatible version at least 7 days old
+moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, and checks the workspace on nightly. It is not a merge gate: a red run on main keeps the
+desktop, tries [the breaks that tests name](#a-break-a-test-names), proves the frame arena with Kani, and checks the workspace on
+nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on

@@ -143,8 +143,7 @@ BASELINES.hold("label_change_kept", &cost);
 
 Удаляется: `widgets.rs` и `widgets/` (`LaidOut`, `Harness`, пробы), пять типов сценариев из
 `replay.rs`, `A11yQuery`, `control_cost.rs`, `tester::FRAME`, `Expectation`, свой цикл ожидания в
-`Tester`, копия удержанных клавиш `held_keys`. Тесты самого хоста из `crates/flui-testing/tests`
-становятся модульными тестами кита, потому что `HeadlessHost` закрыт.
+`Tester`, копия удержанных клавиш `held_keys`.
 
 Киты слоёв (правило «один кит на слой» остаётся): `flui_rendering::testing` держит `RenderTester`
 и стратегии ограничений и размеров; `flui_view::testing` получает `Recorder<V>` вместо `ProbeRoot`,
@@ -248,7 +247,7 @@ ADR-0400 оставил открытыми эти формы; каждая ре�
   который просто не перешёл, и счётчик использований перестаёт значить прогресс. Сейчас это
   чтения рендера по имени типа у `LaidOut` (их место — типизированные чтения `Frame`) и
   `LaidOut::pump_report` (его место — `Frame::report` и `measure`, счёт которых один). Сам
-  `LaidOut`, `Harness`, `PointerScript`, `A11yQuery`, пробы, стоки, публичный `HeadlessHost` и
+  `LaidOut`, `Harness`, `PointerScript`, `A11yQuery`, пробы, стоки и
   типы драйвера ждут каждый своей замены; их список с недостающим — в `docs/gaps.md`. Внутри
   `flui-testing` устаревшие методы зовут закрытый `render_ids_named`, так что ни одно тело
   крейта не носит `#[expect(deprecated)]`. Аналог — `@Deprecated` во `flutter_test`, который

@@ -39,6 +39,7 @@ mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
 mod pointer_vocabulary;
+mod random_trees;
 mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;
@@ -73,6 +74,7 @@ mod animated_rest;
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+mod back_order;
 #[path = "back_root.rs"]
 mod back_root;
 #[expect(
@@ -143,8 +145,12 @@ mod editable_text_lines;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "editing_value.rs"]
+mod editing_value;
 #[path = "equal_views.rs"]
 mod equal_views;
+#[path = "field_chips.rs"]
+mod field_chips;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
@@ -215,6 +221,13 @@ mod localizations;
 mod media_query_fields;
 #[path = "menu_anchor.rs"]
 mod menu_anchor;
+#[path = "menu_bar.rs"]
+mod menu_bar;
+mod menu_bar_system;
+#[path = "menu_entries.rs"]
+mod menu_entries;
+#[path = "menu_page_actions.rs"]
+mod menu_page_actions;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]
@@ -358,6 +371,8 @@ mod stack_positioned;
 mod sticky_rows;
 #[path = "stream_builder.rs"]
 mod stream_builder;
+#[path = "submenus.rs"]
+mod submenus;
 mod swipe_actions;
 #[expect(
     deprecated,
@@ -377,6 +392,7 @@ mod tap_region;
 )]
 #[path = "text.rs"]
 mod text;
+mod text_anchor;
 #[path = "text_field.rs"]
 mod text_field;
 #[path = "text_field_widget.rs"]

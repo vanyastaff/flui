@@ -10,6 +10,7 @@ use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{RenderGrid, TrackSize};
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentDirectional};
+use flui_protocol::audit::AuditRule;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_testing::scenario::tree::nodes_below_window;
@@ -140,6 +141,10 @@ fn a_grid_updates_its_render_object_when_its_configuration_changes() {
     let clipped = clip_layers(&mut t);
     t.replace_root(mounted(TextDirection::Ltr, overflowing(Clip::None)));
     assert_eq!(clip_layers(&mut t) + 1, clipped);
+    t.expect_finding(
+        AuditRule::ContentOverflow,
+        "the last grid overflows on purpose",
+    );
     t.finish();
 }
 

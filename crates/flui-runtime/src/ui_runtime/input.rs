@@ -242,6 +242,22 @@ fn pointer_pressed(event: &PointerEvent) -> bool {
     )
 }
 
+/// Whether `event` presses, lets go or loses a press, scrolls or zooms, which a held modifier
+/// may go with.
+fn goes_with_a_key(event: &PointerEvent) -> bool {
+    matches!(
+        event,
+        PointerEvent::Down(_)
+            | PointerEvent::ButtonChange(_)
+            | PointerEvent::Up(_)
+            | PointerEvent::Cancel(_)
+            | PointerEvent::Scroll(_)
+            | PointerEvent::PanZoom(_)
+            | PointerEvent::TouchpadSwipe(_)
+            | PointerEvent::SmartZoom(_)
+    )
+}
+
 /// Whether `input` is a discrete act of the user: a key going down (not its
 /// repeat) or a pointer button pressed. Only these try a dropped frame before
 /// its backoff ends.
@@ -654,10 +670,16 @@ impl UiRuntime {
                 Applied::default()
             }
             PlatformInput::Pointer(pointer_event) => {
+                // Here and not as it is routed: a held one is routed after
+                // the keys that follow it.
+                if goes_with_a_key(&pointer_event) {
+                    presentation.focus_manager().interrupt_tap();
+                }
                 let should_hold_pointer = presentation.frame_commit_state()
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
                 if should_hold_pointer {
+                    presentation.hold_input(!self.holds_input(presentation));
                     let pointer_id =
                         flui_interaction::events::PointerEventExt::pointer_id(&pointer_event);
                     let has_active_contact_sequence =
@@ -692,10 +714,14 @@ impl UiRuntime {
                 }
             }
             PlatformInput::PointerFrame(frame) => {
+                if frame.events().iter().any(goes_with_a_key) {
+                    presentation.focus_manager().interrupt_tap();
+                }
                 let should_hold_pointer = presentation.frame_commit_state()
                     != FrameCommitState::Committed
                     || !presentation.held_pointer_input().borrow().is_empty();
                 if should_hold_pointer {
+                    presentation.hold_input(!self.holds_input(presentation));
                     // Without a committed tree the events wait one by one,
                     // each with its own row: what is held is replayed in
                     // order once the tree commits.
@@ -745,6 +771,10 @@ impl UiRuntime {
                 }
             }
             PlatformInput::Keyboard(keyboard_event) => {
+                // A key let go during a drag was held for the drag.
+                if presentation.gestures().active_pointer_count() > 0 {
+                    presentation.focus_manager().interrupt_tap();
+                }
                 let clock = presentation.clock();
                 clock.stamp_input_epoch(clock.now());
                 let mut handled = false;
@@ -785,12 +815,14 @@ impl UiRuntime {
                 let drag_drop_kind = drag_drop_kind(&drag_drop_event);
                 let committed = presentation.frame_commit_state() == FrameCommitState::Committed;
                 // The tree a hit test would read is not on screen: an enter or a move waits for
-                // the commit of the frame that shows it, as pointer input does, while a drop and
+                // that tree's commit, as pointer input does, while a drop and
                 // a leave the OS already acted on are delivered now (ADR-0211 §16, ADR-0305 §4).
                 let drag_drop_event = if committed {
                     drag_drop_event
                 } else {
+                    let first = !self.holds_input(presentation);
                     let Some(now) = self.drag.hold(presentation.id(), drag_drop_event) else {
+                        presentation.hold_input(first);
                         tracing::trace!(
                             drag_drop_kind,
                             "drag-and-drop input held for the frame that shows the tree"
@@ -863,7 +895,10 @@ impl UiRuntime {
         let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
-        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
+        let shown = presentation
+            .renderer()
+            .hit_test_with_popups(&mut result, position, query);
+        match shown {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.absorb(FirstPanic::from(payload));
@@ -874,13 +909,15 @@ impl UiRuntime {
         }
     }
 
-    /// Move the OS drag hovers `presentation` held for a commit, by the rule that held them:
-    /// only while the presentation is `Committed` (ADR-0211 §16). Requests a frame once
-    /// something was delivered, since a receiver may restyle.
+    /// Whether `presentation` holds input for a commit: pointer events, or the hover of an OS drag.
+    pub(super) fn holds_input(&self, presentation: &PresentationState) -> bool {
+        !presentation.held_pointer_input().borrow().is_empty()
+            || self.drag.held_count(presentation.id()) > 0
+    }
+
+    /// Move the OS drag hovers `presentation` held for a commit it has had (ADR-0211 §16).
+    /// Requests a frame once something was delivered, since a receiver may restyle.
     pub(super) fn release_committed_held_drags(&self, presentation: &PresentationState) {
-        if presentation.frame_commit_state() != FrameCommitState::Committed {
-            return;
-        }
         let has_held = self.drag.held_count(presentation.id()) > 0;
         let has_resting = self.drag.resting_offer_count(presentation.id()) > 0;
         if !has_held && !has_resting {

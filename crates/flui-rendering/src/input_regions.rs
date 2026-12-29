@@ -7,7 +7,8 @@
 //! [`PipelineOwner::input_regions`](crate::pipeline::PipelineOwner::input_regions) walks the
 //! laid-out tree and maps each rectangle into window-logical coordinates:
 //!
-//! - through the committed paint transform (`RenderObject::apply_paint_transform`), taking
+//! - through the step of each ancestor to its child (its paint transform, the child's offset and
+//!   the transform its layout placed the child under), taking
 //!   the axis-aligned bounding box under a rotation, skew or perspective;
 //! - intersected with every ancestor's approximate paint clip and with the window, and
 //!   dropped when nothing is left;

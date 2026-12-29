@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::testing::goals::Goals;
 use flui_layer::{
     BoundaryContent, Bounds, Chunk, ClipRectLayer, ContentVersion, DamageRect, DamageRegion,
     Effect, Entry, FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
@@ -115,8 +116,9 @@ fn afresh(model: &Model, version: &SceneVersion) -> (SceneOwner, Vec<SceneNodeId
 /// stored bounds and kernel are those of an owner that published the same
 /// scene in one patch.
 pub(crate) fn stored_bounds_are_a_function_of_the_version() {
-    let mut drew_back = 0_u32;
-    let mut gone = 0_usize;
+    let goals = Goals::new();
+    let drew_back = goals.must("a boundary drew back");
+    let gone = goals.must("a boundary was retired");
     for case in 0..4_000_u64 {
         let seed = 0x3C6E_F372_FE94_F82B ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let mut rng = Rng(seed);
@@ -140,14 +142,12 @@ pub(crate) fn stored_bounds_are_a_function_of_the_version() {
                 );
                 let was = before.node(node).map(|node| node.subtree_bounds().bounds);
                 if let (Some(Bounds::Finite(was)), Bounds::Finite(is)) = (was, stored.bounds) {
-                    drew_back += u32::from(was != is && was.contains_rect(&is));
+                    drew_back.reach_if(was != is && was.contains_rect(&is));
                 }
             }
         }
-        gone += model.gone.iter().filter(|gone| **gone).count();
+        gone.reach_if(model.gone.contains(&true));
     }
-    assert!(drew_back > 0, "no boundary ever drew back");
-    assert!(gone > 0, "no boundary was ever retired");
 }
 
 /// Rows of a list under the effects `over`, the outermost first, 20 pixels

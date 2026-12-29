@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::panic::FirstPanic;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -161,18 +162,20 @@ impl<R: Routable> Drop for BuildingPages<'_, R> {
     }
 }
 
-const OWN_TYPE: &str = "BUG: a Router's entries hold values of its own route type";
+pub(super) const OWN_TYPE: &str = "BUG: a Router's entries hold values of its own route type";
 
 impl<R: Routable> RouterShared<R> {
     /// The runs an entry for `route` placed above `below` is held by, one for
     /// each `#[nest]` variant on the way down the value: those of `held`, the
     /// run of `below` while `route` is the same variants with the same
     /// printed prefixes, and new runs, added to `started`, from there on.
+    /// From the depth `starts` on they are new in any case.
     pub(super) fn runs_for(
         &self,
         route: &R,
         below: Option<&RouterEntry<R>>,
         held: &[RunKey],
+        starts: Option<usize>,
         started: &mut StartedRuns,
     ) -> RunPath {
         let mut runs = RunPath::new();
@@ -183,9 +186,11 @@ impl<R: Routable> RouterShared<R> {
         while let Some(child) = value.child() {
             let depth = runs.len();
             let theirs = below.and_then(|below| below.runs.get(depth).copied());
-            let continued = match held.get(depth) {
-                Some(&run) => theirs == Some(run),
-                None => under.is_some_and(|under| value.continues(under)),
+            let continued = if let Some(&run) = held.get(depth) {
+                theirs == Some(run)
+            } else {
+                let apart = starts.is_some_and(|starts| depth + 1 >= starts);
+                !apart && under.is_some_and(|under| value.continues(under))
             };
             under = under.filter(|_| continued).and_then(NestedValue::child);
             let run = held.get(depth).copied().or(theirs.filter(|_| continued));
@@ -231,25 +236,30 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Update the route value of kept entries in place (for example when only
-    /// `#[query]` fields changed), bumping their revisions and scheduling page
-    /// rebuilds on the navigators that show them without remounting.
-    pub(super) fn update_in_place(&self, updates: Vec<(usize, Rc<R>)>) {
+    /// Update the route value of kept entries in place (matched by [`EntryKey`]
+    /// when only `#[query]` fields changed), bumping their revisions and
+    /// scheduling page rebuilds on the outer navigator and every enclosing
+    /// shell `Outlet` navigator without remounting.
+    pub(super) fn update_in_place(&self, updates: Vec<(EntryKey, Rc<R>)>) {
         if updates.is_empty() {
             return;
         }
-        let mut levels: SmallVec<[Option<RunKey>; 2]> = SmallVec::new();
+        let mut levels: SmallVec<[Option<RunKey>; 3]> = SmallVec::new();
         let mut within: SmallVec<[RunKey; 4]> = SmallVec::new();
         let retired = {
             let mut stack = self.stack.borrow_mut();
             let mut retired = Vec::with_capacity(updates.len());
-            for (index, next_route) in updates {
-                if let Some(entry) = stack.get_mut(index) {
+            for (key, next_route) in updates {
+                if let Some(entry) = stack.iter_mut().find(|entry| entry.key == key) {
                     let prev = std::mem::replace(&mut entry.route, next_route);
                     entry.revision = entry.revision.wrapping_add(1);
-                    let level = entry.runs.last().copied();
-                    if !levels.contains(&level) {
-                        levels.push(level);
+                    if !levels.contains(&None) {
+                        levels.push(None);
+                    }
+                    for &run in &entry.runs {
+                        if !levels.contains(&Some(run)) {
+                            levels.push(Some(run));
+                        }
                     }
                     retired.push(prev);
                     for &run in &entry.runs {
@@ -868,7 +878,16 @@ impl<R: Routable> RouterShared<R> {
                 }
                 // The scope of a page that leaves may move the stack, and the
                 // navigator with it: what stays is read at each pop.
-                navigator.pop_until(|id| self.stays(id));
+                let mut first = FirstPanic::new();
+                if first
+                    .contain(|| navigator.pop_until(|id| self.stays(id)))
+                    .is_none()
+                {
+                    // A page under the one that failed leaves as the next edit
+                    // ends this one, which looks for pages alone.
+                    self.dismiss_popups(navigator, &mut first);
+                }
+                first.resume();
                 continue;
             }
             let added = &desired[common..];
@@ -905,7 +924,9 @@ impl<R: Routable> RouterShared<R> {
                 // go before any page does.
                 dismissed = true;
                 let covered = navigator.current();
-                navigator.pop_until(|id| self.pages.borrow().contains_key(&id));
+                let mut first = FirstPanic::new();
+                self.dismiss_popups(navigator, &mut first);
+                first.resume();
                 moved |= navigator.current() != covered;
                 continue;
             }
@@ -1199,7 +1220,8 @@ impl<R: Routable> RouterShared<R> {
         };
         for (level, &run) in top.runs.iter().enumerate().rev() {
             if let Some(inner) = self.outlet_of(run)
-                && self.shown_on(&inner).len() > 1
+                && (self.shown_on(&inner).len() > 1
+                    || inner.current().is_some_and(|id| inner.pops_internally(id)))
             {
                 return PopTarget::Inner(inner);
             }

@@ -53,6 +53,8 @@
 //! }
 //! ```
 
+// A struct with only public fields is open, or says why it is closed (ADR-0556).
+#![warn(clippy::exhaustive_structs)]
 #![cfg_attr(
     test,
     allow(
@@ -110,7 +112,7 @@ pub use context::{
     BoxHitTestContext, BoxLayoutContext, FragmentRecorder, HitTestContext, LayoutContext,
     PaintContext, PaintFragment, SliverHitTestContext, SliverLayoutContext,
 };
-pub use error::{RenderError, RenderResult, SemanticsError, error_fill};
+pub use error::{NonFinitePlacement, RenderError, RenderResult, SemanticsError, error_fill};
 pub use parent_data::ParentData;
 pub use pipeline::{
     LayoutPremise, PaintPanic, PaintPanicSite, PipelineCell, PipelineOwner, TakenPaintPanics,

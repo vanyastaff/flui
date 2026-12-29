@@ -794,6 +794,7 @@ mod tests {
     use super::*;
     use flui_objects::{RenderAnimatedOpacity, RenderConstrainedBox};
     use flui_protocol::wire::Role;
+    use flui_rendering::layout::Mounted;
     use flui_sdk::widgets::Text;
     use flui_testing::fixture::Constrain;
     use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
@@ -810,10 +811,9 @@ mod tests {
         );
         let additional = unconstrained
             .frame()
-            .read::<RenderConstrainedBox, _>(
-                &find::role(Role::Button),
-                RenderConstrainedBox::additional_constraints,
-            )
+            .read::<Mounted<RenderConstrainedBox>, _>(&find::role(Role::Button), |node| {
+                node.configuration().additional_constraints()
+            })
             .expect("button constrained box");
         assert!(
             !additional.has_bounded_width() && !additional.has_bounded_height(),
@@ -832,10 +832,9 @@ mod tests {
         t.pump_for(Duration::from_millis(200));
         let pressed_alpha = t
             .frame()
-            .read::<RenderAnimatedOpacity, _>(
-                &find::role(Role::Button),
-                RenderAnimatedOpacity::opacity,
-            )
+            .read::<Mounted<RenderAnimatedOpacity>, _>(&find::role(Role::Button), |fade| {
+                fade.configuration().opacity()
+            })
             .expect("button fade");
         assert!(
             pressed_alpha < 0.9,
@@ -850,10 +849,9 @@ mod tests {
         t.replace_root(CupertinoButton::filled(Text::new("Pay")).on_pressed(|_| {}));
         let reenabled_alpha = t
             .frame()
-            .read::<RenderAnimatedOpacity, _>(
-                &find::role(Role::Button),
-                RenderAnimatedOpacity::opacity,
-            )
+            .read::<Mounted<RenderAnimatedOpacity>, _>(&find::role(Role::Button), |fade| {
+                fade.configuration().opacity()
+            })
             .expect("button fade");
         assert!(
             (reenabled_alpha - 1.0).abs() < 1e-6,

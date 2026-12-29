@@ -9,9 +9,9 @@ use flui_foundation::CreationSite;
 use flui_platform::input::keyboard::NamedKey;
 use flui_semantics::SemanticsRole;
 use flui_view::element::ElementKind;
-use flui_view::handler::Handler;
+use flui_view::handler::{Handler, RefCallback, ref_callback};
 use flui_view::prelude::*;
-use flui_view::{BoxedView, EventContext};
+use flui_view::{BoxedView, EventContext, EventOutcome};
 
 use crate::navigator::lifecycle::Terminal;
 use crate::{
@@ -36,8 +36,6 @@ pub enum LinkMode {
     Go,
 }
 
-type RefusedHook = Rc<dyn Fn(&mut EventContext<'_>, &RouterError)>;
-
 /// A typed navigation link that activates a [`Router<R>`] with a concrete `R`
 /// value on tap, semantic click, or keyboard Enter/Select, exposing link
 /// semantics (`SemanticsRole::Link` + `Semantics::url`).
@@ -46,17 +44,19 @@ type RefusedHook = Rc<dyn Fn(&mut EventContext<'_>, &RouterError)>;
 /// untrusted strings cannot redirect to external origins (`Dioxus#4134`).
 pub struct RouteLink<R: Routable> {
     to: Terminal<R>,
+    trail_handler: Terminal<Rc<Handler<R>>>,
     child: BoxedView,
     mode: LinkMode,
-    on_refused: Option<RefusedHook>,
+    on_refused: Option<RefCallback<RouterError>>,
     site: CreationSite,
 }
 
 impl<R: Routable> Drop for RouteLink<R> {
     fn drop(&mut self) {
         let to = self.to.withdraw();
+        let trail_handler = self.trail_handler.withdraw();
         let on_refused = Terminal::new(self.on_refused.take());
-        drop((to, on_refused));
+        drop((to, trail_handler, on_refused));
     }
 }
 
@@ -64,6 +64,7 @@ impl<R: Routable> Clone for RouteLink<R> {
     fn clone(&self) -> Self {
         Self {
             to: Terminal::new((*self.to).clone()),
+            trail_handler: Terminal::new(Rc::clone(&self.trail_handler)),
             child: self.child.clone(),
             mode: self.mode,
             on_refused: self.on_refused.clone(),
@@ -87,8 +88,10 @@ impl<R: Routable> RouteLink<R> {
     #[must_use]
     #[track_caller]
     pub fn new(to: R, child: impl IntoView) -> Self {
+        let trail_handler = Rc::new(Handler::new(to.clone()));
         Self {
             to: Terminal::new(to),
+            trail_handler: Terminal::new(trail_handler),
             child: child.into_view().boxed(),
             mode: LinkMode::Push,
             on_refused: None,
@@ -121,15 +124,14 @@ impl<R: Routable> RouteLink<R> {
 
     /// Observe a refusal (such as `RouterError::Refused` or
     /// `RouterError::Blocked`) if the router refuses this link's navigation.
+    /// Receives `&mut EventContext<'_>` so the callback may mutate signals.
     #[must_use]
     #[track_caller]
-    pub fn on_refused(mut self, hook: impl Fn(&RouterError) + 'static) -> Self {
-        let handler = Handler::new(hook);
-        self.on_refused = Some(Rc::new(
-            move |ctx: &mut EventContext<'_>, err: &RouterError| {
-                handler.enter(ctx)(err);
-            },
-        ));
+    pub fn on_refused<O: EventOutcome>(
+        mut self,
+        hook: impl Fn(&mut EventContext<'_>, &RouterError) -> O + 'static,
+    ) -> Self {
+        self.on_refused = Some(ref_callback(hook));
         self
     }
 
@@ -205,16 +207,19 @@ impl Action<ActivationPressIntent> for DeclineActivation {
 impl<R: Routable> StatelessView for RouteLink<R> {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let router = Router::<R>::of(ctx).ok();
-        let to = (*self.to).clone();
+        let trail_handler = Rc::clone(&self.trail_handler);
         let mode = self.mode;
         let on_refused = self.on_refused.clone();
-        let tap_label = to.to_path().to_string();
+        let tap_label = self.to.to_path().to_string();
 
         let activate: Rc<dyn Fn(&mut EventContext<'_>)> =
             Rc::new(move |ctx: &mut EventContext<'_>| {
                 let Some(router) = &router else {
                     return;
                 };
+                // Record the link's creation site under the application's route
+                // type `R` in the development-agent trail (ADR-0496 §1-§2).
+                let to = trail_handler.enter(ctx);
                 let result = match mode {
                     LinkMode::Push => router.push(to.clone()),
                     LinkMode::Replace => router.replace(to.clone()),

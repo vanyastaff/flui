@@ -13,7 +13,7 @@ use flui_rendering::{
         BoxLayoutContext,
     },
     parent_data::{FlexFit, FlexParentData},
-    traits::{RenderBox, TextBaseline},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 
 /// Direction of the flex layout.
@@ -986,6 +986,10 @@ impl RenderBox for RenderFlex {
         self.reported_baselines = reported_baselines;
 
         Ok(flex_sizes.size)
+    }
+
+    fn content_fit(&self, _size: Size) -> ContentFit {
+        ContentFit::HoldsChildren
     }
 
     fn compute_dry_layout(

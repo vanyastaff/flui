@@ -673,6 +673,7 @@ fn join(known: &mut WindowHolds, held: WindowHolds) {
     known.recordings.extend(held.recordings);
     known.subscriptions.extend(held.subscriptions);
     known.build_status |= held.build_status;
+    known.dialogs |= held.dialogs;
 }
 
 fn is_empty(held: &Holds) -> bool {

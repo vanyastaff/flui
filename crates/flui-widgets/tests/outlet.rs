@@ -16,10 +16,6 @@
 //! pop itself. A remounted `Outlet` takes its run over; a second `Outlet`
 //! for one run, one of another child type and one under no shell show
 //! nothing.
-//!
-//! The deep link and the system Back run on a `HeadlessHost`: the first
-//! claims the first frame, which `Tester::mount` presents with a second, and
-//! the tester has no verb for a system Back yet.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -29,9 +25,8 @@ use std::time::Duration;
 
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{ChangeNotifier, Listenable, ValueListenable, ValueNotifier};
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::log_capture;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::GlobalKey;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
@@ -445,18 +440,6 @@ fn open_laid_out(stack: Vec<AppRoute>, layout: u8) -> (Tester, Rc<Seen>, Rc<Valu
     (t, seen, rebuild)
 }
 
-/// A host showing a Router opened on `stack`.
-fn open_on_host(stack: Vec<AppRoute>) -> (HeadlessHost, Rc<Seen>) {
-    let seen = Rc::new(Seen::default());
-    let router = Router::new(AppRoute::Home, pages(&seen)).restore(Restore::new(stack));
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-    host.attach(&router).expect("a fresh window");
-    for _ in 0..10 {
-        let _ = host.pump(FRAME);
-    }
-    (host, seen)
-}
-
 /// A popup that shows a square.
 fn popup() -> PopupRoute<()> {
     PopupRoute::new(|_ctx, _animation, _secondary| SizedBox::new(10.0, 10.0).boxed())
@@ -556,9 +539,9 @@ fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
     let seen = Rc::new(Seen::default());
     let router =
         Router::from_location("/settings/privacy", pages(&seen)).expect("a location that parses");
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
-    host.attach(&router).expect("a fresh window");
-    let _ = host.pump(FRAME);
+    let window = TestWindow::new(WindowSpec::new(200, 200));
+    // One frame: the window has no agent, which would take a second.
+    let t = Tester::mount_unobserved(router, window);
     assert_eq!(seen.outer_pages(), 2);
     assert_eq!(seen.inner_pages(), 2);
     assert!(seen.built(&SettingsRoute::Index));
@@ -571,6 +554,7 @@ fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
             settings(SettingsRoute::Privacy)
         ]
     );
+    t.finish();
 }
 
 #[test]
@@ -652,19 +636,13 @@ fn a_router_pop_takes_a_popup_on_the_outlets_navigator_first() {
 
 #[test]
 fn back_pops_the_run_top_entry() {
-    let (mut host, seen) = open_on_host(vec![
+    let (mut t, seen, _) = open(vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
         settings(SettingsRoute::Privacy),
     ]);
-    let window = host.primary_window();
-    let settle = |host: &mut HeadlessHost| {
-        for _ in 0..10 {
-            let _ = host.pump(FRAME);
-        }
-    };
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(
         seen.stack(),
         [AppRoute::Home, settings(SettingsRoute::Index)]
@@ -672,8 +650,8 @@ fn back_pops_the_run_top_entry() {
     assert_eq!(seen.outer_pages(), 2, "the shell stays");
     assert_eq!(seen.inner_pages(), 1);
     // The run's last entry leaves with its shell.
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(seen.stack(), [AppRoute::Home]);
     assert_eq!(seen.outer_pages(), 1);
 }
@@ -1518,6 +1496,112 @@ fn go_cut_short(seen: &Rc<Seen>, t: &mut Tester) {
     let note = SettingsRoute::Note { fuse: Fuse(1) };
     assert_eq!(router.stack().last(), Some(&settings(note.clone())));
     assert!(!seen.built(&note));
+}
+
+/// A popup whose code panics with `failure`, if there is one, as it is
+/// dismissed.
+fn popup_that(failure: Option<&'static str>) -> PopupRoute<()> {
+    PopupRoute::new(move |_ctx, _animation, _secondary| {
+        PopScope::new(SizedBox::new(10.0, 10.0))
+            .on_pop_invoked(move |_ctx, _| {
+                if let Some(failure) = failure {
+                    std::panic::panic_any(failure);
+                }
+            })
+            .boxed()
+    })
+}
+
+#[test]
+fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
+    // The failure of each popup, the lowest first: those above the page inside
+    // the run, and those above its shell.
+    type Popups = &'static [Option<&'static str>];
+    const TOP_FAILS: Popups = &[None, Some("first")];
+    const TWO_FAIL: Popups = &[None, Some("second"), Some("first")];
+    let edits: [(&str, Popups, Popups, usize, Edit); 6] = [
+        ("go", TOP_FAILS, &[], 2, |router| {
+            let _ = router.go("/settings/security");
+        }),
+        ("go, two fail", TWO_FAIL, &[], 2, |router| {
+            let _ = router.go("/settings/security");
+        }),
+        // The page the entry left stays until the next edit ends this one.
+        ("go to a page below", TWO_FAIL, &[], 2, |router| {
+            let _ = router.go("/settings");
+        }),
+        ("replace", TOP_FAILS, &[], 2, |router| {
+            let _ = router.replace(settings(SettingsRoute::Security));
+        }),
+        ("push", &[], TWO_FAIL, 2, |router| {
+            let _ = router.push(settings(SettingsRoute::Security));
+        }),
+        ("go, outside", &[], TOP_FAILS, 2, |router| {
+            let _ = router.go("/login");
+        }),
+    ];
+    for (name, inside, above, left, edit) in edits {
+        let (mut t, seen, _) = open(vec![
+            AppRoute::Home,
+            settings(SettingsRoute::Index),
+            settings(SettingsRoute::Privacy),
+        ]);
+        let (outer, inner) = (seen.outer(), seen.inner());
+        for &failure in inside {
+            drop(inner.push(popup_that(failure)));
+        }
+        for &failure in above {
+            drop(outer.push(popup_that(failure)));
+        }
+        settle(&mut t);
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| edit(&router)));
+        let failure = gone.expect_err("the panic reaches the caller");
+        assert_eq!(failure.downcast_ref(), Some(&"first"), "{name}");
+        settle(&mut t);
+        assert_eq!(outer.route_ids().len(), 2, "{name}: home and the shell");
+        assert_eq!(inner.route_ids().len(), left, "{name}: the pages alone");
+    }
+}
+
+#[test]
+fn a_go_takes_the_popups_under_a_page_that_leaves_though_they_fail() {
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let (inner, router) = (seen.inner(), seen.router());
+    // The upper one shows another before it fails.
+    drop(inner.push(popup_that(None)));
+    let shows = inner.clone();
+    drop(inner.push(PopupRoute::<()>::new(
+        move |_ctx, _animation, _secondary| {
+            let shows = shows.clone();
+            PopScope::new(SizedBox::new(10.0, 10.0))
+                .on_pop_invoked(move |_ctx, _| {
+                    drop(shows.push(popup_that(None)));
+                    fails();
+                })
+                .boxed()
+        },
+    )));
+    settle(&mut t);
+    assert_eq!(router.push(settings(SettingsRoute::Privacy)), Ok(()));
+    settle(&mut t);
+    assert_eq!(
+        inner.route_ids().len(),
+        4,
+        "a push keeps its level's popups"
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+    )]
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/settings")));
+    assert!(gone.is_err(), "the panic reaches the caller");
+    settle(&mut t);
+    assert_eq!(inner.route_ids().len(), 1, "the page the entry shows");
 }
 
 #[test]

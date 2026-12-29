@@ -31,6 +31,7 @@
 //! The rules that are not visible in the types live in the crate's
 //! `ARCHITECTURE.md`; the cross-crate ones in ADR-0203, ADR-0205 and ADR-0206.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(
     test,
     allow(

@@ -47,7 +47,7 @@ use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
 pub use image_filter::ImageFilterLayer;
-pub use leader::LeaderLayer;
+pub use leader::{LeaderLayer, LeaderPart, LeaderParts};
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
@@ -56,7 +56,7 @@ pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
 
-use crate::track::{BlurTrack, CornerTrack, MotionTrack, TrackTime, TransformTrack};
+use crate::track::{BlurTrack, ClipTrack, ColorTrack, MotionTrack, TrackTime, TransformTrack};
 
 /// One compositor primitive.
 ///
@@ -161,22 +161,29 @@ impl Layer {
     }
 
     /// The first time from which the track this layer states rests, or `None` for a layer that
-    /// states none. The one list of the layers that move on a track: what asks when a scene
-    /// rests and what tells a render object that its motion did both read it.
+    /// states none and for a clip that does not cut. The one list of the layers that move on a
+    /// track: what asks when a scene rests and what tells a render object that its motion did both
+    /// read it.
     #[must_use]
     pub fn track_settles_at(&self) -> Option<TrackTime> {
         match self {
             Layer::Transform(layer) => layer.track().map(TransformTrack::settles_at),
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
+            Layer::ColorFilter(layer) => layer.track().map(ColorTrack::settles_at),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
-            Layer::ClipRRect(layer) => layer.track().map(CornerTrack::settles_at),
-            Layer::ClipSuperellipse(layer) => layer.track().map(CornerTrack::settles_at),
-            Layer::Picture(_)
+            Layer::ClipRRect(layer) if layer.is_clipping() => {
+                layer.track().map(ClipTrack::settles_at)
+            }
+            Layer::ClipSuperellipse(layer) if layer.is_clipping() => {
+                layer.track().map(ClipTrack::settles_at)
+            }
+            Layer::ClipRRect(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::Picture(_)
             | Layer::Offset(_)
             | Layer::ClipRect(_)
             | Layer::ClipPath(_)
-            | Layer::ColorFilter(_)
             | Layer::ShaderMask(_)
             | Layer::Leader(_)
             | Layer::Follower(_)

@@ -99,8 +99,9 @@ impl FaultReach {
     }
 }
 
-/// One device's record of the errors its frames raised, written only by the
-/// handler [`FrameErrors::install`] gives the device.
+/// One context's record of the errors its frames raised on a device, written only by the
+/// handler [`FrameErrors::install`] gives the device or, on a device an application lent, by its
+/// watch ([`FrameErrors::unattached`]).
 #[derive(Debug)]
 pub(crate) struct FrameErrors {
     /// ADR-0323 §2's `handle`: wgpu calls the device's handler on whichever
@@ -159,14 +160,23 @@ impl FrameErrors {
     /// [`Self::displaced`]: a second domain on a device shares the first's
     /// record instead (`DeviceDomain::sharing_errors`).
     pub(crate) fn install(device: &wgpu::Device) -> Arc<Self> {
-        let errors = Arc::new(Self {
-            state: CrossThreadMutex::new(ErrorState::default()),
-            reach: FaultReach::of(device.adapter_info().backend),
-        });
+        let errors = Self::unattached(device);
         let handler = Handler(Arc::clone(&errors));
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
             let _kept = handler.0.record(&error);
         }));
+        errors
+    }
+
+    /// The record of one context's errors on a `device` whose handler is the
+    /// application's: what the device's watch takes for this context
+    /// ([`DeviceWatch::takes`](crate::device::watch::DeviceWatch::takes)) is
+    /// written here.
+    pub(crate) fn unattached(device: &wgpu::Device) -> Arc<Self> {
+        let errors = Arc::new(Self {
+            state: CrossThreadMutex::new(ErrorState::default()),
+            reach: FaultReach::of(device.adapter_info().backend),
+        });
         if errors.reach() == FaultReach::Unobserved {
             tracing::info!(
                 target: "flui.gpu",
@@ -240,11 +250,26 @@ impl FrameErrors {
     /// The uncaptured-error handler: wgpu calls it from inside its own calls,
     /// on the thread that raised `error`. Answers whether a window open on
     /// that thread took it.
-    fn record(&self, error: &wgpu::Error) -> bool {
+    pub(crate) fn record(&self, error: &wgpu::Error) -> bool {
         RAISED_HERE.set(RAISED_HERE.get().wrapping_add(1));
         #[cfg(all(test, feature = "testing"))]
         self.state.lock().log.push(error.to_string());
         self.keep(error)
+    }
+
+    /// Has the window open on the calling thread close with a fault, for a
+    /// submission the device refused whose error reached no handler of the
+    /// engine's. A fault the window has already names the cause better.
+    pub(crate) fn note_refused_submission(&self) {
+        let thread = std::thread::current().id();
+        if let Some(window) = self.state.lock().open.as_mut()
+            && window.thread == thread
+        {
+            window.first.get_or_insert_with(|| CapturedFault {
+                fault: GpuFault::Validation,
+                message: "the device refused the frame's submission".to_owned(),
+            });
+        }
     }
 
     /// Keeps `error` in the window open on the calling thread: the first by

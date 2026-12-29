@@ -35,6 +35,7 @@ use flui_painting::{
 };
 
 mod holder;
+mod matrix;
 
 use holder::{hold, hold_rgba, renderer_or_skip};
 
@@ -693,7 +694,7 @@ fn paths_strokes_and_dashes_scene() -> Scene {
     canvas.draw_rrect(inset_box, &Paint::fill(Color::WHITE));
     canvas.draw_box_shadow(
         inset_box,
-        BoxShadowSide::Inset { spread: 0.0 },
+        BoxShadowSide::inset(0.0),
         Offset::new(2.0, 2.0),
         BlurSigma::try_new(3.0).expect("finite positive sigma"),
         Color::rgba(0, 0, 0, 120),
@@ -885,10 +886,7 @@ fn oklab_gradients() {
 fn damaged_partial_repaint_frames() -> (Scene, Scene) {
     const SIDE: u32 = 128;
     let mut owner = SceneOwner::new();
-    let surface = SurfaceKey {
-        size: (SIDE, SIDE),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIDE, SIDE), SurfaceGeneration::ZERO);
 
     let make_chunk = |owner_id: usize, writer: &mut flui_layer::SceneWriter<'_>, color: Color| {
         let mut c = Canvas::new();
@@ -986,10 +984,7 @@ fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 fn damage_overlay_frames() -> (Scene, Scene, flui_layer::DamageRegion) {
     const SIDE: u32 = 64;
     let mut owner = SceneOwner::new();
-    let surface = SurfaceKey {
-        size: (SIDE, SIDE),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIDE, SIDE), SurfaceGeneration::ZERO);
 
     let make_rect_chunk = |owner_id: usize,
                            writer: &mut flui_layer::SceneWriter<'_>,
@@ -1147,10 +1142,7 @@ fn recorded_overlay() {
     };
     const SIDE: u32 = 64;
     let mut owner = SceneOwner::new();
-    let surface = SurfaceKey {
-        size: (SIDE, SIDE),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIDE, SIDE), SurfaceGeneration::ZERO);
 
     let (left_tile, right_tile) = {
         let mut writer = owner.writer();
@@ -1391,7 +1383,7 @@ macro_rules! variant_names {
 variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
     ClipRect, ClipRRect, ClipRSuperellipse, ClipPath, Line, Rect, RRect, RSuperellipse, Circle,
     Oval, Path, Paragraph, ParagraphShadow, Image, ImageRegion, ImageRepeat, ImageNineSlice,
-    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Points, Vertices, Color, Paint,
+    ImageFiltered, Texture, Shadow, BoxShadow, Arc, DRRect, Border, Points, Vertices, Color, Paint,
     Atlas, Spatial, SaveLayer, RestoreLayer, Save, Restore,
 );
 
@@ -1402,9 +1394,10 @@ variant_names!(Layer, LAYERS, layer_tag:
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
-/// registered external texture, and a `MeshSurface` diverts its subtree
+/// registered external texture, a `Border` is held pixel by pixel to the definition of its band by
+/// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, and a `MeshSurface` diverts its subtree
 /// into a 3D mesh material and a `Popup` its own onto another surface.
-const UNCOVERED_DRAW_OPS: &[&str] = &["Texture"];
+const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "Border"];
 const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup"];
 
 /// The golden scenes together draw every variant of `DrawOp` and `Layer`

@@ -512,6 +512,40 @@ impl PresentationDispatcher {
         core.deliver(RuntimeWork::Popup(self.address, id, event), effects)
     }
 
+    /// Deliver what the user did in the system's menu bar with the menus of
+    /// this presentation's window (`UiRuntime::handle_menu_bar`), in order with
+    /// already accepted input and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn menu_bar(
+        &self,
+        event: flui_platform::menu::MenuBarEvent,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::MenuBar(self.address, event), effects)
+    }
+
+    /// Whether entry `id` of the menus this presentation's window has in the
+    /// system's bar can be chosen now (`UiRuntime::is_menu_entry_enabled`). A
+    /// question that has to wait behind work already running is answered no
+    /// and forgotten.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn is_menu_entry_enabled(
+        &self,
+        id: flui_platform::menu::MenuEntryId,
+        effects: &dyn OwnerEffects,
+    ) -> Result<bool, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        let answer = Rc::new(Cell::new(false));
+        let asked = RuntimeWork::MenuEntry(self.address, id, Rc::downgrade(&answer));
+        core.deliver(asked, effects)?;
+        Ok(answer.get())
+    }
+
     /// Fence new presentation work immediately and close after already accepted work.
     ///
     /// # Errors

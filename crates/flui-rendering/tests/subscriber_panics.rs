@@ -53,7 +53,7 @@ fn layout_survives(subscriber: PanicsOnSpan) {
         let mut owner = flui_rendering::pipeline::PipelineOwner::new(
             flui_rendering::TextContextHandle::standalone(),
         );
-        let root = owner.set_root_render_object(Box::new(RenderPadding::all(1.0)));
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
         owner
             .insert_child_render_object(root, Box::new(RenderColoredBox::red(10.0, 10.0)))
             .expect("the child attaches");

@@ -298,7 +298,8 @@ configuration, as the first window does.
   not on `Idle`. `FrameCommitState` becomes committed only when a `Painted`
   revision receives `Presented` or `NoPresent`; both verdicts acknowledge every
   revision through the current one. A deferred painted frame, `Errored`,
-  `SurfaceStale`, `DeviceLost`, `Failed`, `Refused` and `NotShown` (ADR-0335) remain uncommitted.
+  `SurfaceStale`, `DeviceLost`, `Failed`, `Refused`, `NotShown` (ADR-0335) and `Skipped` remain
+  uncommitted.
   `Idle` neither
   advances nor acknowledges a revision.
 - Submit verdicts have distinct retry effects. `SurfaceStale` retains input telemetry, arms a
@@ -307,7 +308,8 @@ configuration, as the first window does.
   telemetry and paints the tree again after that backoff, unless a pending frame shows the tree
   or the device was given up; `Refused` drains telemetry and waits for the window's next change
   (ADR-0334). `NotShown` publishes the withheld version again (ADR-0304 §7) at the display rate
-  for its budget and after that backoff past it (ADR-0335). `Presented` drains telemetry and commits; `NoPresent` commits without draining
+  for its budget and after that backoff past it (ADR-0335). `Skipped`, a frame its host dropped
+  undrawn, publishes its version again at once and is never paced. `Presented` drains telemetry and commits; `NoPresent` commits without draining
   pending input epochs because no backend present occurred. A segment failure waits out the
   dropped-frame backoff (a text failure that waits for input arms nothing) and repaints only by
   the exact Tail/Scene rule above.
@@ -370,12 +372,13 @@ benchmarks showed no statistically supported regression above 5%.
   a presentation is `Uncommitted`, or while an earlier pointer event is already
   held for that presentation, `UiRuntime` queues pointer events before hit
   testing, input-epoch stamping, or gesture dispatch. The queue replays only
-  after a `Painted` frame is committed by `Presented` or `NoPresent`, through
+  after a `Painted` frame of the tree the input was held at, or of a later one, is
+  committed by `Presented` or `NoPresent` (ADR-0305 §4), through
   the same dispatch path live pointer input uses. This is the local analogue
   of Flutter's event-locking queue, but applied to FLUI's frame-commit state:
   Flutter may surface a mixed retained tree after a partial frame failure,
-  whereas FLUI treats "not committed to the screen" as not eligible for new
-  pointer hit tests.
+  whereas FLUI holds new pointer input until the screen has caught up with the
+  tree it came to.
 
 **Not covered by these local repairs:**
 

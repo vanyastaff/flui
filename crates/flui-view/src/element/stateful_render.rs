@@ -150,14 +150,11 @@ where
                     failure.resume();
                 }
             }
-            Some(render_id) => render_custody::push(
-                render_id,
-                core,
-                owner,
-                |ctx, render_object: &mut V::RenderObject| {
-                    state.update_render_object(core.view(), ctx, render_object)
-                },
-            ),
+            Some(render_id) => {
+                render_custody::push_lent(render_id, core, owner, |apply| {
+                    state.lend_update(core.view(), apply);
+                });
+            }
         }
 
         // One handle on the shared view serves `provide` and `children`, taken before

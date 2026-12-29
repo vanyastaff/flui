@@ -6,7 +6,7 @@ use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 
 use super::content::{BoundaryContent, EntryIndex, LinkRole};
@@ -44,6 +44,10 @@ pub struct LeaderPlacement {
 
 /// Where an entry sits: its boundary's node and its index in that content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "an entry stands at one index of one node"
+)]
 pub struct EntryAddress {
     /// The boundary.
     pub node: SceneNodeId,
@@ -483,7 +487,8 @@ impl SceneVersion {
     /// The version that last changed what the surface of `popup` shows, `None` where the root
     /// reaches no layer of it. The damage a patch answers is of the window's surface alone: a
     /// popup's is drawn again where this is another version than the one it was drawn from, as
-    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it.
+    /// well as for a track ([`Self::popup_moved`]) and a new image of a texture on it
+    /// ([`Self::popup_draws`]).
     #[must_use]
     pub fn popup_changed(&self, popup: PopupId) -> Option<SceneVersionId> {
         self.0.popups.changed(popup)
@@ -500,6 +505,18 @@ impl SceneVersion {
     #[must_use]
     pub fn popup_moved(&self, popup: PopupId, from: TrackTime, to: TrackTime) -> bool {
         super::popups::page_moved(&self.0, popup, (from, to))
+    }
+
+    /// Whether the surface of `popup` shows one of `textures`, so a new image of it draws the page
+    /// again: neither [`Self::popup_changed`] nor [`Self::texture_damage`] says so. It costs the
+    /// users of `textures`, each by the depth of its node, and nothing without a popup.
+    #[must_use]
+    pub fn popup_draws(
+        &self,
+        popup: PopupId,
+        textures: impl IntoIterator<Item = TextureId>,
+    ) -> bool {
+        super::popups::page_draws(&self.0, popup, textures)
     }
 
     /// The transform the renderer applies at the follower entry `at` so its
@@ -561,19 +578,18 @@ impl SceneVersion {
         Geometry::shown(&self.0).leader_placement(link)
     }
 
-    /// The size of the leader publishing `link` that a follower resolves
-    /// against, the last attached one, as [`LayerTree::leaders`]' leader
-    /// answers over `Self::flatten`'s tree; `None` without one.
+    /// The leader publishing `link` that a follower resolves against, the last attached one, as
+    /// [`LayerTree::leaders`]' leader answers over `Self::flatten`'s tree; `None` without one.
     ///
     /// [`LayerTree::leaders`]: crate::LayerTree::leaders
     #[must_use]
-    pub fn leader_size(&self, link: LayerLink) -> Option<Size<f64>> {
+    pub fn leader(&self, link: LayerLink) -> Option<&crate::LeaderLayer> {
         let geometry = Geometry::shown(&self.0);
         self.leaders(link)
             .filter(|at| geometry.is_attached(at.node.key()))
             .filter_map(
                 |at| match self.node(at.node)?.content().effect_layer(at.entry) {
-                    Some(crate::Layer::Leader(leader)) => Some(leader.size()),
+                    Some(crate::Layer::Leader(leader)) => Some(leader),
                     _ => None,
                 },
             )

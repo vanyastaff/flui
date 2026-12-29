@@ -14,9 +14,12 @@ use smallvec::SmallVec;
 
 use crate::record::{
     clip_chain::ClipForm,
-    command_ir::{DrawItem, DrawRun, DrawSegment, ImageFilterPass, SealedSegment, spans_within},
+    command_ir::{
+        DrawItem, DrawRun, DrawSegment, ImageFilterPass, ScissorRegion, SealedSegment, spans_within,
+    },
+    glyph_quad::{GlyphQuad, MappedQuad, UPRIGHT},
     ink::{PixelBox, transform_quad_aabb},
-    instancing::{GlyphInstance, RectInstance},
+    instancing::RectInstance,
     opaque_place::OpaquePlace,
 };
 
@@ -219,12 +222,14 @@ fn painted_opaque(rect: &RectInstance) -> Option<PixelBox> {
 }
 
 /// The whole pixels a glyph is drawn on texel for texel; `None` for one that is not.
-fn on_the_grid(glyph: &GlyphInstance) -> Option<PixelBox> {
-    let [left, top, width, height] = glyph.dst_rect;
-    let [x, y, _] = glyph.origin;
+fn on_the_grid(glyph: &impl GlyphQuad) -> Option<PixelBox> {
+    let MappedQuad {
+        rect: [left, top, width, height],
+        linear,
+        origin: [x, y],
+    } = glyph.quad();
     let (left, top) = (left + x, top + y);
-    let on_the_grid =
-        glyph.transform == [1.0, 0.0, 0.0, 1.0] && left.fract() == 0.0 && top.fract() == 0.0;
+    let on_the_grid = linear == UPRIGHT && left.fract() == 0.0 && top.fract() == 0.0;
     on_the_grid.then_some(PixelBox {
         left,
         top,
@@ -233,7 +238,62 @@ fn on_the_grid(glyph: &GlyphInstance) -> Option<PixelBox> {
     })
 }
 
+/// The ground glyphs are drawn on, for [`settle`].
+struct Ground<'a> {
+    order: SubpixelOrder,
+    target: PixelBox,
+    place: &'a OpaquePlace,
+    /// Whether what is drawn later mixes the channels of the pixels of a box.
+    is_mixed: &'a dyn Fn(PixelBox) -> bool,
+}
+
+/// Has each of the `glyphs` in `range` that lies on opaque ground, whole on it and under nothing
+/// that mixes its channels, take stripes; whether one does.
+fn settle<T: GlyphQuad>(
+    glyphs: &mut [T],
+    scissors: &[ScissorRegion],
+    range: std::ops::Range<usize>,
+    ground: &Ground<'_>,
+) -> bool {
+    let mut takes_stripes = false;
+    for (piece, region) in spans_within(scissors, range) {
+        for glyph in &mut glyphs[piece] {
+            let Some(striped) = glyph
+                .page()
+                .and_then(|page| page.in_stripes(Some(ground.order)))
+            else {
+                continue;
+            };
+            let Some(drawn) = on_the_grid(glyph)
+                .map(|on| on.within(region.scissor).cut_to(ground.target))
+                .filter(|drawn| !drawn.is_empty())
+            else {
+                continue;
+            };
+            if ground.place.holds(drawn) && !(ground.is_mixed)(drawn) {
+                glyph.set_page(striped);
+                takes_stripes = true;
+            }
+        }
+    }
+    takes_stripes
+}
+
 impl DrawSegment {
+    /// Gives each letter drawn in one colour `rgb`, its alpha kept.
+    pub(crate) fn colour_letters(&mut self, rgb: [f32; 3]) {
+        fn colour<T: GlyphQuad>(glyphs: &mut [T], [r, g, b]: [f32; 3]) {
+            for glyph in glyphs
+                .iter_mut()
+                .filter(|glyph| glyph.is_in_its_own_colour())
+            {
+                glyph.recolor(|[.., alpha]| [r, g, b, alpha]);
+            }
+        }
+        colour(&mut self.glyph_batch.instances, rgb);
+        colour(&mut self.placed_glyph_batch.instances, rgb);
+    }
+
     /// Has each glyph of the segment whose part on `target` lies in `place` and under nothing of
     /// `mixed` take stripes of `order`, and leaves in `place` what the segment's draws make of
     /// it.
@@ -247,7 +307,7 @@ impl DrawSegment {
         let own_mixed: SmallVec<[(usize, PixelBox); 2]> = self.mixing_runs().collect();
         for index in 0..self.runs.len() {
             let recorded = &self.runs[index];
-            let (kind, form) = (recorded.kind.clone(), recorded.clip.form());
+            let (kind, form) = (recorded.kind.clone(), recorded.form);
             match &kind {
                 DrawRun::Rect(range) => {
                     // A mask leaves a part of the box that nothing here tells.
@@ -268,28 +328,26 @@ impl DrawSegment {
                         }
                     }
                 }
-                DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
-                    for (piece, region) in spans_within(&self.glyph_scissors, range.clone()) {
-                        for glyph in &mut self.glyph_batch.instances[piece] {
-                            let Some(striped) =
-                                glyph.page().and_then(|page| page.in_stripes(Some(order)))
-                            else {
-                                continue;
-                            };
-                            let Some(drawn) = on_the_grid(glyph)
-                                .map(|on| on.within(region.scissor).cut_to(target))
-                                .filter(|drawn| !drawn.is_empty())
-                            else {
-                                continue;
-                            };
-                            let later = own_mixed.iter().filter(|(at, _)| *at > index);
-                            let mut readers = mixed.iter().chain(later.map(|(_, reached)| reached));
-                            if place.holds(drawn) && !readers.any(|under| under.meets(drawn)) {
-                                glyph.set_page(striped);
-                                self.takes_stripes = true;
-                            }
-                        }
-                    }
+                run if run.is_of_glyphs() => {
+                    let is_mixed = |drawn: PixelBox| {
+                        let later = own_mixed.iter().filter(|(at, _)| *at > index);
+                        let mut readers = mixed.iter().chain(later.map(|(_, reached)| reached));
+                        readers.any(|under| under.meets(drawn))
+                    };
+                    let ground = Ground {
+                        order,
+                        target,
+                        place,
+                        is_mixed: &is_mixed,
+                    };
+                    let range = run.range();
+                    self.takes_stripes |= if matches!(run, DrawRun::Glyph(_)) {
+                        let glyphs = &mut self.glyph_batch.instances;
+                        settle(glyphs, &self.glyph_scissors, range, &ground)
+                    } else {
+                        let glyphs = &mut self.placed_glyph_batch.instances;
+                        settle(glyphs, &self.placed_glyph_scissors, range, &ground)
+                    };
                 }
                 _ if self.lowers_alpha(&kind) => {
                     place.cut(self.ink_of(&kind));
@@ -347,6 +405,7 @@ impl DrawSegment {
             | DrawRun::Shadow(_)
             | DrawRun::ExternalImage(_)
             | DrawRun::Glyph(_)
+            | DrawRun::PlacedGlyph(_)
             | DrawRun::GradientGlyph(_) => false,
         }
     }
@@ -355,6 +414,8 @@ impl DrawSegment {
 #[cfg(test)]
 mod tests {
     use bytemuck::Zeroable as _;
+
+    use crate::record::instancing::PlacedGlyphInstance;
 
     use super::*;
 
@@ -419,32 +480,32 @@ mod tests {
 
     #[test]
     fn a_glyph_is_on_the_grid_by_all_of_its_place() {
-        let glyph = GlyphInstance {
+        let glyph = PlacedGlyphInstance {
             dst_rect: [3.0, 4.5, 8.0, 9.0],
             transform: [1.0, 0.0, 0.0, 1.0],
             origin: [20.0, 30.5, 0.0],
-            ..GlyphInstance::zeroed()
+            ..PlacedGlyphInstance::zeroed()
         };
         let drawn = PixelBox::from([23.0, 35.0, 31.0, 44.0]);
         assert_eq!(on_the_grid(&glyph), Some(drawn));
         for (what, other) in [
             (
                 "between columns",
-                GlyphInstance {
+                PlacedGlyphInstance {
                     origin: [20.25, 30.5, 0.0],
                     ..glyph
                 },
             ),
             (
                 "between rows",
-                GlyphInstance {
+                PlacedGlyphInstance {
                     origin: [20.0, 30.0, 0.0],
                     ..glyph
                 },
             ),
             (
                 "scaled",
-                GlyphInstance {
+                PlacedGlyphInstance {
                     transform: [2.0, 0.0, 0.0, 2.0],
                     ..glyph
                 },

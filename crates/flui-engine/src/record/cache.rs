@@ -4,8 +4,10 @@
 //!
 //! A `ChunkRecording` is the slice of the segment one chunk appended: every
 //! arena's new elements, with each range, offset and index made relative to
-//! where the chunk began, runs that carry no clip chain, and every glyph the
-//! chunk placed, none culled by the scissor it was captured under. Splicing
+//! where the chunk began, runs that carry no clip chain, and the glyphs the
+//! chunk placed, not culled by the scissor it was captured under but by a
+//! window around the target, which text that reaches past it is cut by
+//! (`CaptureWindow`, ADR-0562). Splicing
 //! it (`DrawSegment::splice`) rebases them onto the segment as it stands,
 //! applies the state the chunk is entered under (ADR-0306 §2): each region
 //! takes the entry scissor, the entry SDF clip fills the instances, the runs
@@ -28,6 +30,8 @@
 //! eviction leaves every recording that does not name what went.
 //! The scissor and clip are not in the key, so one recording serves a chunk
 //! scrolled under a fixed clip and a chunk drawn under two clips.
+//! A recording that left glyphs out serves only where its window holds the
+//! pixels the chunk can change (`Kept`).
 //!
 //! [`Generation`]: crate::resources::generation::Generation
 
@@ -36,6 +40,7 @@ mod capture;
 mod key;
 mod splice;
 mod tail;
+mod window;
 
 pub(crate) use self::admission::Admission;
 pub(crate) use self::capture::{ChunkRecording, SegmentMark};
@@ -43,6 +48,7 @@ pub(crate) use self::key::{
     AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
 };
 pub(crate) use self::splice::SpliceAmbient;
+pub(crate) use self::window::CaptureWindow;
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
@@ -52,10 +58,24 @@ use flui_layer::{BoundaryContent, ContentVersion, Lineage, SceneNodeId, SceneVer
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::record::command_ir::ScissorRect;
+use crate::record::pixel_shift::PixelOrigin;
 use crate::record::tallied_map::TalliedMap;
 use crate::resources::glyph_atlas::FontSource;
 use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 use crate::resources::recency::{EntryId, RecencyList};
+
+/// What the cache holds of a chunk drawn at one place ([`RecordingCache::kept`]).
+#[derive(Debug)]
+pub(crate) enum Kept<'a> {
+    /// No recording.
+    Nothing,
+    /// A recording of all that shows there.
+    Here(&'a ChunkRecording),
+    /// A recording whose window does not reach all that shows there. `drawn` says whether this
+    /// frame drew it already: the chunk then stands at two places, and one recording serves one.
+    Elsewhere { drawn: bool },
+}
 
 /// The lineage of the scene version each target of a painter last drew.
 ///
@@ -297,7 +317,31 @@ impl RecordingCache {
             .find(|&place| recency.get(place).key == *key)
     }
 
+    /// The recording `key` names for a chunk at `origin` that can change `shown`. One that shows
+    /// there is stamped as rastered this frame.
+    pub(crate) fn kept(
+        &mut self,
+        key: &RecordingKey,
+        shown: ScissorRect,
+        origin: PixelOrigin,
+    ) -> Kept<'_> {
+        let Some(place) = self.place(key) else {
+            return Kept::Nothing;
+        };
+        let frame = self.frame;
+        let entry = self.recency.get(place);
+        if !entry.recording.shows(shown, origin) {
+            return Kept::Elsewhere {
+                drawn: entry.last_rastered == frame,
+            };
+        }
+        let entry = self.recency.touch(place);
+        entry.last_rastered = frame;
+        Kept::Here(&entry.recording)
+    }
+
     /// The recording `key` names, stamped as rastered this frame.
+    #[cfg(test)]
     pub(crate) fn get(&mut self, key: &RecordingKey) -> Option<&ChunkRecording> {
         let place = self.place(key)?;
         let entry = self.recency.touch(place);
@@ -837,6 +881,7 @@ mod tests {
             radial_gradients: Vec::new(),
             sweep_gradients: Vec::new(),
             glyphs: Vec::new(),
+            placed_glyphs: Vec::new(),
             stops: Vec::new(),
             mesh_vertices: Vec::new(),
             mesh_indices: Vec::new(),
@@ -851,6 +896,7 @@ mod tests {
             resident_mesh_batches: Vec::new(),
             grown_resident_batch: None,
             glyph_scissors: Vec::new(),
+            placed_glyph_scissors: Vec::new(),
             rect_scissors: Vec::new(),
             elliptical_rect_scissors: Vec::new(),
             arc_scissors: Vec::new(),
@@ -863,6 +909,7 @@ mod tests {
             clip: ClipSlot::NONE,
             cut: None,
             origin: PixelOrigin::from_bounded(0.0, 0.0),
+            window: None,
             farthest: 0.0,
             glyph_placements: GlyphPlacements::default(),
             glyph_extent: None,
@@ -916,6 +963,50 @@ mod tests {
             ),
         ] {
             assert_eq!(RasterKey::from_ctm(&at_rest(ctm)).is_some(), kept, "{row}");
+        }
+    }
+
+    /// A move by whole device pixels keeps the key of a settled transform at a ratio with no
+    /// finite binary form, on the grid and, sheared, off it, where the last bits of the composed
+    /// translation differ from place to place.
+    #[test]
+    fn a_whole_move_at_a_fractional_ratio_keeps_the_key() {
+        for sheared in [false, true] {
+            let key = |device: u32| {
+                let mut ctm = at_rest(Matrix4::scaling(1.1, 1.1, 1.0));
+                if sheared {
+                    let mut shear = Matrix4::IDENTITY;
+                    shear.m[4] = 0.5;
+                    ctm.concat(
+                        &glam::DMat4::from_cols_array(&shear.m),
+                        flui_layer::Motion::AtRest,
+                    );
+                }
+                for y in [100.3, -f64::from(device) / 1.1, 7.0 * 16.0] {
+                    ctm.concat(
+                        &glam::DMat4::from_translation(glam::dvec3(0.0, y, 0.0)),
+                        flui_layer::Motion::AtRest,
+                    );
+                }
+                (
+                    ctm.draw().w_axis.y.rem_euclid(1.0),
+                    RasterKey::from_ctm(&ctm),
+                )
+            };
+            let (first, settled) = key(0);
+            let mut composed_differ = false;
+            for device in 1..200 {
+                // Sheared, a move along y moves x as well, by half of it.
+                let (composed, moved) = key(2 * device);
+                composed_differ |= composed.to_bits() != first.to_bits();
+                assert_eq!(
+                    moved.map(|key| key.0),
+                    settled.map(|key| key.0),
+                    "sheared {sheared}: moved by {} pixels",
+                    2 * device
+                );
+            }
+            assert!(composed_differ, "sheared {sheared}: precondition");
         }
     }
 
@@ -974,16 +1065,13 @@ mod tests {
         assert_eq!(origin(-0.5, 2.25), (-1, 2));
         assert_eq!(origin(-0.0, 7.999), (0, 7));
         assert_eq!(origin(-8_388_606.5, 8_388_607.0), (-8_388_607, 8_388_607));
+        // What a sum of rounded numbers leaves below a whole pixel is that pixel.
         for tiny in [
             -(2.0_f64.powi(-60)),
             -(2.0_f64.powi(-54)),
             -f64::MIN_POSITIVE,
         ] {
-            let (key, origin) = split(tiny, 0.0);
-            let fraction = f64::from_bits(key.fraction[0]);
-            assert!((0.0..1.0).contains(&fraction), "{tiny}: {fraction}");
-            assert_eq!(origin.pixels(), (-1, 0), "{tiny}");
-            assert_ne!(key, split(0.0, 0.0).0, "{tiny}");
+            assert_eq!(split(tiny, 0.0), split(0.0, 0.0), "{tiny}");
         }
     }
 
@@ -1326,10 +1414,7 @@ mod tests {
     /// untouched.
     #[test]
     fn repainted_chunks_removed_slots_and_retired_nodes_evict_within_one_lineage() {
-        let surface = SurfaceKey {
-            size: (64, 64),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
         let mut owner = SceneOwner::new();
         let root = owner.current().root();
         let (kept_node, gone_node): (SceneNodeId, SceneNodeId);
@@ -1588,10 +1673,7 @@ mod tests {
     #[test]
     fn retirements_since_the_last_check_evict_every_retired_node() {
         const LEAVES: usize = 600;
-        let surface = SurfaceKey {
-            size: (64, 64),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
         let mut owner = SceneOwner::new();
         let root = owner.current().root();
         let (nodes, leaves, versions, contents) = {

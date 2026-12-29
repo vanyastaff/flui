@@ -519,12 +519,8 @@ impl ViewState<InputDecorator> for InputDecoratorState {
             )
             .unwrap_or_else(BorderSide::none);
 
-        // The 4dp top radius rounds the FILL only (`decoration_rrect` in
-        // `flui-painting`'s ``) — the non-uniform
-        // bottom-only border below paints a straight, unrounded line
-        // regardless of `border_radius` (`paint_border`'s non-uniform path
-        // ignores the rrect), exactly matching `UnderlineInputBorder`'s own
-        // rendering: a rounded fill, a straight underline stroke.
+        // The 4dp radius is of the top corners, so the underline below the square bottom ones is
+        // a straight line, as `UnderlineInputBorder` draws it under a rounded fill.
         let box_decoration = BoxDecoration::new()
             .set_color(Some(blended_fill))
             .set_border_radius(Some(BorderRadius::top(Radius::circular(4.0))))

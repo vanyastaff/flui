@@ -28,7 +28,7 @@
 pub(crate) mod awaited_result;
 // `pub(crate)` only so `crate::__test_access` can re-export the items the
 // integration tests still reach (ADR-0083 §4); nothing here is public.
-mod anchored_page;
+pub(crate) mod anchored_page;
 pub(crate) mod back_gesture;
 pub(crate) mod back_root;
 pub(crate) mod binding;
@@ -39,6 +39,7 @@ mod hero_controller_scope;
 pub(crate) mod hero_flight;
 mod hero_tags;
 mod history;
+mod inherited_theme;
 pub(crate) mod lifecycle;
 pub(crate) mod local_history;
 pub(crate) mod maybe_pop;
@@ -66,6 +67,7 @@ pub use binding::RouteBindingSlot;
 pub use hero::{Hero, HeroMode};
 pub use hero_controller::{FlightDirection, HeroController};
 pub use hero_controller_scope::HeroControllerScope;
+pub use inherited_theme::{CapturedThemes, InheritedTheme, InheritedThemeCapture};
 pub use maybe_pop::{MaybePopped, RefusedPop};
 pub(crate) use navigator::{Navigator, NavigatorHandle, WeakNavigatorHandle};
 pub(crate) use observer::NavigatorObserver;

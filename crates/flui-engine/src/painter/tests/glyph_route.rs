@@ -11,7 +11,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{FontCollection, ShapedParagraph};
 
-use crate::record::instancing::GlyphInstance;
+use crate::record::instancing::PlacedGlyphInstance;
 use crate::tests::support::shaped_paragraph;
 
 /// "Glyph" shaped at `size` logical pixels.
@@ -23,7 +23,7 @@ pub(super) fn paragraph(size: f64) -> Arc<ShapedParagraph> {
 }
 
 /// Whether an instance was placed by a linear part rather than on the grid.
-fn is_field(instance: &GlyphInstance) -> bool {
+fn is_field(instance: &PlacedGlyphInstance) -> bool {
     instance.atlas[2] == 3.0 && instance.transform != [1.0, 0.0, 0.0, 1.0]
 }
 
@@ -33,9 +33,9 @@ fn recorded(
     size: f64,
     position: Point<f64>,
     set_up: impl FnOnce(&mut FramePainter),
-) -> Vec<GlyphInstance> {
+) -> Vec<PlacedGlyphInstance> {
     record_frame(&paragraph(size), position, set_up, |painter| {
-        painter.current_glyph_instances().to_vec()
+        painter.current_glyphs()
     })
 }
 
@@ -150,4 +150,127 @@ fn a_field_glyph_outside_the_scissor_records_no_instance() {
         "every mapped quad misses the scissor, so none is recorded, got {}",
         outside.len()
     );
+}
+
+/// Under a scissor that cuts a paragraph of many lines, the glyphs recorded are the ones of the
+/// whole paragraph the scissor holds a pixel of, whatever the transform: the runs asked for reach
+/// every row the scissor shows, a letter many lines tall among them.
+///
+/// Red-check: let `InkReach::add` keep the smaller reach, or `Shown::of` map the scissor by the
+/// transform instead of its inverse.
+#[test]
+fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
+    use crate::record::batches::{field_quad_bounds, outside_scissor};
+
+    let style = TextStyle::new().with_font_size(10.0);
+    let lines = "jump\n".repeat(30);
+    let text = TextSpan::styled(lines.clone(), style)
+        .with_child(TextSpan::styled(
+            "Ag\n",
+            TextStyle::new().with_font_size(90.0),
+        ))
+        .with_child(TextSpan::new(lines));
+    let paragraph = shaped_paragraph(&FontCollection::new(), text);
+    let middle = paragraph.size().height / 2.0;
+    let around = |x: f64, y: f64| Matrix4::translation(x, y, 0.0);
+    let scaling = |x: f64, y: f64| Matrix4::scaling(x, y, 1.0);
+    let rows = [
+        ("at rest, the top", around(4.3, 0.4)),
+        ("at rest, the middle", around(4.3, 60.0 - middle)),
+        (
+            "at rest, above the tall letters",
+            around(4.3, 60.0 - middle + 90.0),
+        ),
+        (
+            "at rest, below the tall letters",
+            around(4.3, 60.0 - middle - 90.0),
+        ),
+        (
+            "at 2x",
+            around(4.0, 60.0 - 2.0 * middle) * scaling(2.0, 2.0),
+        ),
+        ("stretched", around(4.0, 60.0 - middle) * scaling(3.0, 1.0)),
+        (
+            "mirrored",
+            around(100.0, 60.0 + middle) * scaling(-1.0, -1.0),
+        ),
+        (
+            "turned a quarter",
+            around(60.0 + middle, 10.0) * Matrix4::rotation_z(std::f64::consts::FRAC_PI_2),
+        ),
+        (
+            "turned a little",
+            around(60.0 + middle * 0.3_f64.sin(), 60.0 - middle * 0.3_f64.cos())
+                * Matrix4::rotation_z(0.3),
+        ),
+    ];
+    let placed = |glyphs: &[PlacedGlyphInstance]| {
+        let place = |glyph: &PlacedGlyphInstance| (glyph.dst_rect, glyph.transform, glyph.origin);
+        glyphs.iter().map(place).collect::<Vec<_>>()
+    };
+    let scissor = crate::pixel_space::RootRect::new(20, 30, 64, 40);
+    for (row, transform) in rows {
+        let layer = TransformLayer::at_rest(transform);
+        let draw = |cut: bool| {
+            record_frame(
+                &paragraph,
+                Point::new(1.5, 0.0),
+                |painter| {
+                    // The target cuts what no clip does, so the whole is drawn under a wide one.
+                    let wide = Rect::from_xywh(-1e6, -1e6, 2e6, 2e6);
+                    let clip = if cut { scissor.bounds() } else { wide };
+                    painter.clip_rect(clip, Clip::HardEdge);
+                    painter.open_transform_layer(&layer);
+                },
+                |painter| painter.current_glyphs(),
+            )
+        };
+        let whole = draw(false);
+        let shown = whole
+            .iter()
+            .filter(|glyph| {
+                let origin = [glyph.origin[0], glyph.origin[1]];
+                let (x, y, width, height) =
+                    field_quad_bounds(glyph.transform, origin, glyph.dst_rect)
+                        .expect("a finite glyph");
+                !outside_scissor(Some(scissor), x, y, width, height)
+            })
+            .copied()
+            .collect::<Vec<PlacedGlyphInstance>>();
+        assert!(
+            !shown.is_empty() && shown.len() < whole.len() / 2,
+            "{row}: precondition: the scissor shows {} of {} glyphs",
+            shown.len(),
+            whole.len()
+        );
+        assert_eq!(placed(&draw(true)), placed(&shown), "{row}");
+    }
+}
+
+/// A letter keeps a colour of a wide gamut (ADR-0470), its channels outside `0.0..=1.0` with it.
+///
+/// Red-check: let `GlyphInstance::set_color` take every colour for a narrow one.
+#[test]
+fn a_letter_keeps_a_colour_of_a_wide_gamut() {
+    let wide = Color::display_p3(1.0, 0.0, 0.0, 0.5);
+    let style = TextStyle::new().with_font_size(16.0).with_color(wide);
+    let word = TextSpan::styled("lyph", style.clone());
+    let text = TextSpan::styled("G", style.with_color(Color::BLACK)).with_child(word);
+    let text = shaped_paragraph(&FontCollection::new(), text);
+    let letters = record_frame(
+        &text,
+        Point::new(4.0, 4.0),
+        |_| {},
+        |painter| painter.current_letters().to_vec(),
+    );
+    assert_eq!(letters.len(), 5);
+    let kept = wide.to_rgba_f32_array();
+    assert!(kept[0] > 1.0 && kept[1] < 0.0, "precondition: {kept:?}");
+    for letter in &letters[1..] {
+        let near = |(got, want): (f32, f32)| (got - want).abs() < 1e-3;
+        assert!(
+            letter.color().into_iter().zip(kept).all(near),
+            "{letter:?}: {kept:?}"
+        );
+    }
 }

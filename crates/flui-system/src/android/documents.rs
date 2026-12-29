@@ -506,6 +506,8 @@ struct Asked {
     ticket: Cell<Option<ResultTicket>>,
     /// Stops the worker's calls into the provider, once there is an answer.
     interrupt: Cell<Option<Interrupt>>,
+    /// The person chose where a save goes, which is written whoever waits.
+    chosen: Rc<Cell<bool>>,
     /// The hold was dropped: nobody waits for the answer. Shared with the
     /// worker reading it.
     let_go: LetGo,
@@ -586,6 +588,7 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
         let asked = Rc::new(Asked::default());
         asked.ticket.set(Some(ticket));
         let hold = PickerHold(Rc::clone(&asked));
+        let chosen = Rc::clone(&asked.chosen);
         let activity = self.activity.clone();
         let workers = Rc::clone(&self.workers);
         let mut pending = Some((answer, work));
@@ -619,7 +622,10 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
                             asked.interrupt.set(Some(interrupt));
                             asked.let_go.clone()
                         }
-                        AfterAnswer::Completes => LetGo::default(),
+                        AfterAnswer::Completes => {
+                            asked.chosen.set(true);
+                            LetGo::default()
+                        }
                     };
                     workers.run(
                         "flui-system-documents",
@@ -632,7 +638,7 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
                 Err(error) => drop(answer.resolve(Err(error))),
             }
         });
-        DialogHold::new(hold)
+        DialogHold::new(hold).answered_once(chosen)
     }
 }
 

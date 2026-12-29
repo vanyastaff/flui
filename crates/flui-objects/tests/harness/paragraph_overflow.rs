@@ -9,19 +9,22 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitTestResult, InteractionLane};
-use flui_layer::{Layer, LayerLink, LayerNode};
+use flui_layer::{Layer, LayerLink};
 use flui_objects::{
-    FocusRingStyle, RenderConstrainedBox, RenderParagraph, SemanticsActionRoute,
-    ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    AnchoredText, FocusRingStyle, RenderConstrainedBox, RenderParagraph, SemanticsActionRoute,
+    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextOverflow, TextPosition, TextSpan, TextStyle};
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::audit::MisfitContent;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     BoxQueryRun as _, FrameRun, Probe, RenderTester, SemanticsRun, box_node, update_render_object,
 };
+use flui_rendering::traits::UnfitPart;
 use flui_semantics::{AccessibilityNodeId, SemanticsActionHandler, SemanticsRole};
 
 use super::loose;
@@ -56,17 +59,11 @@ fn near(a: f64, b: f64) -> bool {
 /// Where the leader of `link` stands in the paragraph of `run`, and how large it is.
 fn leader_of(run: &FrameRun, link: LayerLink) -> Rect {
     let tree = run.layer_tree().expect("the paragraph is painted");
-    let found = tree.iter().find_map(|(id, node)| match node.layer() {
-        Layer::Leader(leader) if leader.link() == link => Some((id, leader.size())),
+    let found = tree.iter().find_map(|(_, node)| match node.layer() {
+        Layer::Leader(leader) if leader.link() == link => Some(leader.bounds()),
         _ => None,
     });
-    let (id, size) = found.expect("the leader is painted");
-    let above = tree.parent(id).and_then(|above| tree.get(above));
-    let Some(Layer::Transform(place)) = above.map(LayerNode::layer) else {
-        panic!("a leader is placed by a transform");
-    };
-    let (x, y) = place.transform().transform_point(0.0, 0.0);
-    Rect::from_ltwh(x, y, size.width, size.height)
+    found.expect("the leader is painted")
 }
 
 /// How large `text` is where nothing bounds it.
@@ -203,7 +200,8 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
             let _ = paragraph.set_selection_color(Color::BLUE);
             let _ = paragraph.set_selection(Some(0..10));
             let link = LayerLink::new();
-            let _ = paragraph.set_selection_handles(None, Some(link));
+            let end = AnchoredText::Caret(TextPosition::upstream(10));
+            let _ = paragraph.set_leaders(&[TextLeader::new(link, end)]);
             let run = shown(paragraph, most);
             let clipped = overflow == TextOverflow::Clip;
             assert_eq!(
@@ -366,7 +364,7 @@ pub(super) fn harness_paragraph_reads_a_hidden_link_in_its_place() {
         let paragraph = unwrapped(text.clone(), overflow).with_link_routes(routes(&lane, [7, 8]));
         let within = |width: f64| BoxConstraints::new(0.0, width, 0.0, 100.0);
         let run = RenderTester::mount(
-            box_node(RenderConstrainedBox::new(within(whole + 1.0)))
+            box_node(Mounted::new(RenderConstrainedBox::new(within(whole + 1.0))))
                 .label("box")
                 .child(box_node(paragraph).label("text")),
         )
@@ -391,8 +389,8 @@ pub(super) fn harness_paragraph_reads_a_hidden_link_in_its_place() {
         assert_eq!(texts(&before), read(true), "{overflow:?}: all of it shown");
 
         let id = run.id("box");
-        let run = run.edit_and_run_again::<RenderConstrainedBox>(id, |parent| {
-            let _ = parent.set_additional_constraints(within(whole * 0.45));
+        let run = run.edit_and_run_again::<Mounted<RenderConstrainedBox>>(id, |parent| {
+            let _ = parent.update(&mut RenderConstrainedBox::new(within(whole * 0.45)));
         });
         let after = stretches(&run);
         assert_eq!(
@@ -553,7 +551,11 @@ pub(super) fn harness_paragraph_shows_its_carets_in_its_box() {
     let run = |end: usize, height: f64| {
         let mut paragraph = unwrapped(TextSpan::new(words), TextOverflow::Clip);
         let _ = paragraph.set_selection(Some(0..end));
-        let _ = paragraph.set_selection_handles(Some(links[0]), Some(links[1]));
+        let ends = [TextPosition::downstream(0), TextPosition::upstream(end)];
+        let _ = paragraph.set_leaders(&[
+            TextLeader::new(links[0], AnchoredText::Caret(ends[0])),
+            TextLeader::new(links[1], AnchoredText::Caret(ends[1])),
+        ]);
         shown(paragraph, Size::new(cut, height))
     };
     for (end, height, place) in [
@@ -696,5 +698,48 @@ pub(super) fn harness_paragraph_predicts_its_layout_in_a_low_box() {
                 }
             }
         }
+    }
+}
+
+/// A paragraph with no room says what becomes of the rest, and one that loses nothing a reader sees
+/// says nothing: half a pixel at a side, and the empty tenth under its last line.
+#[test]
+fn a_paragraph_says_when_its_text_has_no_room() {
+    let words = |overflow| unwrapped(TextSpan::new("Some words"), overflow);
+    let whole = {
+        let run = shown(words(TextOverflow::Visible), Size::new(1000.0, 1000.0));
+        of_paragraph(&run, |paragraph| paragraph.painter().size())
+    };
+    let wide = |by: f64| Size::new(whole.width - by, whole.height);
+    let high = |part: f64| Size::new(whole.width, whole.height * (1.0 - part));
+    let cases = [
+        (TextOverflow::Visible, whole, None),
+        (TextOverflow::Clip, wide(0.4), None),
+        (TextOverflow::Clip, wide(0.7), Some(UnfitPart::Clipped)),
+        (
+            TextOverflow::Visible,
+            wide(0.7),
+            Some(UnfitPart::PaintedPast),
+        ),
+        (TextOverflow::Ellipsis, wide(9.0), None),
+        (TextOverflow::Clip, high(0.09), None),
+        (TextOverflow::Clip, high(0.11), Some(UnfitPart::Clipped)),
+        (
+            TextOverflow::Visible,
+            high(0.11),
+            Some(UnfitPart::PaintedPast),
+        ),
+    ];
+    for (overflow, room, expected) in cases {
+        let run = shown(words(overflow), room);
+        let fit = run
+            .owner()
+            .audit_content_fit()
+            .expect("the paragraph is painted");
+        let rest = fit.misfits.first().map(|misfit| match &misfit.content {
+            MisfitContent::Text(text) => text.rest,
+            MisfitContent::Children { .. } => panic!("a paragraph of no children: {misfit:?}"),
+        });
+        assert_eq!(rest, expected, "{overflow:?} in {room:?} of {whole:?}");
     }
 }

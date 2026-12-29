@@ -457,22 +457,10 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
 
     let fill = TextFill::Color(Color::RED);
     let shadows: Arc<[Shadow]> = [Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0)].into();
-    // Every field of a span set, none defaulted: a new one fails to compile here.
-    let TextSpan {
-        text,
-        style,
-        children,
-        semantics_label,
-        mouse_cursor,
-        link,
-    } = TextSpan {
-        text: Some("narrow".to_owned()),
-        style: Some(TextStyle::new().with_font_size(30.0)),
-        children: vec![TextSpan::new("!").into()],
-        semantics_label: Some("a label".to_owned()),
-        mouse_cursor: Some(CursorIcon::Pointer),
-        link: Some(TextLink::new("https://example.com")),
-    };
+    let text = "narrow";
+    let style = TextStyle::new().with_font_size(30.0);
+    let children = vec![TextSpan::new("!").into()];
+    let link = TextLink::new("https://example.com");
 
     let root_style = TextStyle::new()
         .with_color(Color::BLUE)
@@ -484,15 +472,8 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
             .with_child(child)
             .into()
     };
-    let child_style = |style: TextStyle| {
-        root(
-            root_style.clone(),
-            TextSpan {
-                style: Some(style),
-                ..base_child.clone()
-            },
-        )
-    };
+    let child_style =
+        |style: TextStyle| root(root_style.clone(), base_child.clone().with_style(style));
     let child_span = |span: TextSpan| root(root_style.clone(), span);
     let base = root(root_style.clone(), base_child.clone());
 
@@ -606,59 +587,56 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         ),
         (
             "span text",
-            child_span(TextSpan {
-                text,
-                ..base_child.clone()
-            }),
+            child_span(TextSpan::new(text).with_style(TextStyle::new())),
             Layout,
             None,
         ),
-        (
-            "span style",
-            child_span(TextSpan {
-                style,
-                ..base_child.clone()
-            }),
-            Layout,
-            None,
-        ),
+        ("span style", child_style(style), Layout, None),
         (
             "span children",
-            child_span(TextSpan {
-                children,
-                ..base_child.clone()
+            child_span({
+                let mut child = base_child.clone();
+                child.children = children;
+                child
             }),
             Layout,
             None,
         ),
         (
             "span semantics_label",
-            child_span(TextSpan {
-                semantics_label,
-                ..base_child.clone()
-            }),
+            child_span(base_child.clone().with_semantics_label("a label")),
             Paint,
             None,
         ),
         (
             "span mouse_cursor",
-            child_span(TextSpan {
-                mouse_cursor,
-                ..base_child.clone()
-            }),
+            child_span(base_child.clone().with_mouse_cursor(CursorIcon::Pointer)),
             Paint,
             None,
         ),
         (
             "span link",
-            child_span(TextSpan {
-                link,
-                ..base_child.clone()
-            }),
+            child_span(base_child.clone().with_link(link)),
             Paint,
             None,
         ),
     ];
+
+    // A span is open, so a pattern here would not meet a new field: its derived `Debug` names each.
+    let printed = format!("{:#?}", TextSpan::default());
+    let fields: Vec<&str> = printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .filter_map(|line| Some(line.split_once(": ")?.0))
+        .collect();
+    assert!(fields.contains(&"text"), "the fields of a span: {printed}");
+    for field in fields {
+        assert!(
+            rows.iter().any(|(row, ..)| *row == format!("span {field}")),
+            "`TextSpan::{field}` has no row"
+        );
+    }
 
     // Controls: the fixture shapes real glyphs, and the geometry oracle sees
     // a spacing change.

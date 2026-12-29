@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::read_scope::FieldSet;
-use flui_foundation::{ElementId, RebuildReason, RebuildReasons, SlotKey as _};
+use flui_foundation::{ElementId, PagedVec, RebuildReason, RebuildReasons, SlotKey as _};
 
 /// The value of a signal or a model: lent shared to a read and alone to a write.
 pub(super) type SourceValue = Rc<RefCell<dyn Any>>;
@@ -250,7 +250,8 @@ pub(super) struct Ledger {
     sources: Vec<Source>,
     /// Beside each source slot: the previous and the next source of its owner.
     owned: Vec<[SourceAt; 2]>,
-    edges: Vec<Edge>,
+    /// In pages of 256, so the empty room is less than a page and growing copies no edge.
+    edges: PagedVec<Edge>,
     /// The first free place of `edges`, the others linked through `next_of_reader`.
     free: EdgeAt,
     /// By element slot: its first edge and its first owned source. The edge names its reader and
@@ -273,7 +274,7 @@ impl Default for Ledger {
         Self {
             sources: Vec::new(),
             owned: Vec::new(),
-            edges: Vec::new(),
+            edges: PagedVec::new(),
             free: EdgeAt::END,
             elements: Vec::new(),
             dirty: Vec::new(),

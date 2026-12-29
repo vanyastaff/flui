@@ -6,7 +6,7 @@
 - **База:** `main` @ `0afed8f`. Числа сняты поиском по именам; перед правкой сверить.
 - **Имена:** методы и глаголы `Tester` здесь записаны так, как их решает
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  (`element.scroll_until_visible`, `audit.accessibility`, `Tester::snapshot`, `type_text`); `settle`
+  (`element.scroll_until_visible`, `audit.screen`, `Tester::snapshot`, `type_text`); `settle`
   и `wait_settled` остаются за ADR-0400. Код носит эти имена с протокола 0.43.
 
 ## Статус
@@ -31,12 +31,12 @@
 | TP14 | `flui-widgets`: фокус, семантика, изображения | не начата | `focus.rs`, `semantics.rs`, `image*.rs`, `keyboard_focus/` на `lay_out` |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
-| TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; нет: `HeadlessHost` в `crates/flui-system/tests`, `flui-sdk/tests/surface`, `flui-devtools/tests`, половины хоста в `Unsettled` раннера |
+| TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; `HeadlessHost` остаётся публичным стендом среды и контрактов платформы (`flui-runtime`, `flui-native`, `flui-system`, тесты нескольких окон); нет: половины хоста в `Unsettled` раннера |
 | TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect` и `expect_soft` удалены, общие сценарии драйвера (`tests/scenarios.rs`) идут через `Tester::attach_any`; нет: в `crates/flui-driver/src` остались `window.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
-| TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
+| TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; `flui test --goldens` и `--bless` (`crates/flui-cli/tests/cli_test_goldens.rs`); нет: цель `golden` `flui-material`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, `model`, `proptest!` | не начата | модулей `strategy` в китах нет |
-| TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `HeadlessHost`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
+| TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
 
 Разделы и подтверждения сделанных задач лежат в этом файле на коммите 0afed8f:
 https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/testing-platform/tasks.md
@@ -50,13 +50,13 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   `book/src/cookbook/testing.md`, строку «Current forms» в `AGENTS.md` той формы, которую он меняет,
   записи `docs/gaps.md`, факт которых он меняет (каждая задача ниже называет свои), и добавляет
   фрагмент `changelog.d/`. Принятый ADR, который предписывает убираемую форму (например,
-  ADR-0083, ADR-0264, ADR-0272 про `HeadlessHost`), получает в том же PR пару `Supersedes` /
+  ADR-0083, ADR-0264, ADR-0272), получает в том же PR пару `Supersedes` /
   `Superseded-by` на ту часть, которую PR меняет; его тело не переписывается.
 - Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
-  `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
-  тип с TP17; `Window`, `ElementLocator`, `Element` драйвера с TP18.
+  `ScriptedSink`, `HeadlessSink`, `pump_report`; `Window`, `ElementLocator`, `Element`
+  драйвера с TP18.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
   тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
@@ -129,7 +129,6 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   - `material_app::two_presentations_resolve_different_themes_simultaneously` и
     `material_app::contrast_selects_authored_themes_in_a_retained_app` (у окна тестера нет
     яркости платформы и смены размера);
-  - `scaffold::floating_action_button_floats_above_the_keyboard` (нет вставки клавиатуры);
   - `snack_bar::a_shown_snack_bar_is_announced_as_a_polite_status` (у `Node` нет live);
   - `gesture_alternatives::the_end_tabs_have_no_step_beyond_them` и
     `gesture_alternatives::replacing_the_controller_moves_the_pager_and_bar_to_the_new_one`
@@ -210,12 +209,12 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   строках уходят к `flui_runtime::agent::Session` в тесты `flui-runtime`; переходят `flui-sdk`,
   `flui-devtools`, `flui-system`, корневые `tests/` (`facade_smoke.rs`,
   `composited_layer_update_readback.rs`, `ui_pass/owner_callbacks.rs`), бенчи
-  `flui-widgets` и `flui-material`; `HeadlessHost` становится `pub(crate)` (линия `headless`
-  драйвера держит его до TP18 через фичу `testing` кита); строка `HeadlessHost` в «Current forms»
-  `AGENTS.md`, пункт моста хоста в `docs/gaps.md` и `Superseded-by` в ADR-0083, ADR-0264 и
-  ADR-0272 на их части про `HeadlessHost`.
-- **Проверка:** `rg -w HeadlessHost --glob '*.rs' --glob '!crates/flui-testing/src/**' --glob '!crates/flui-driver/**' crates packages src tests`
-  = 0; `app_run_waits_in_virtual_time`: ожидание в 5 с занимает меньше 100 мс настенного времени.
+  `flui-widgets` и `flui-material`. `HeadlessHost` остаётся публичным: на нём стоят тесты
+  контрактов ниже виджета (`flui-runtime`, `flui-native`, `flui-system`) и нескольких окон
+  одной среды, а `Tester` со вторым окном повторял бы `AppRun`.
+- **Проверка:** `rg -lw HeadlessHost crates/flui-widgets/tests packages` называет только файлы из
+  записи ADR-0400 в `docs/gaps.md`; `app_run_waits_in_virtual_time`: ожидание в 5 с занимает
+  меньше 100 мс настенного времени.
 
 ### TP18. Драйвер и CLI
 

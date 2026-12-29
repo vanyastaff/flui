@@ -152,7 +152,7 @@ fn a_replay_that_fails_inside_its_groups_leaves_none_open() {
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (SIZE, SIZE));
     let mut encoder = FrameEncoder::new(&device, None);
     painter.begin_frame().expect("debug group frame begins");
-    for inset in [4.0, 8.0] {
+    for inset in [4.0, 6.0] {
         painter.clip_rrect(
             RRect::from_rect_circular(
                 Rect::from_xywh(inset, inset, 64.0 - 2.0 * inset, 64.0 - 2.0 * inset),

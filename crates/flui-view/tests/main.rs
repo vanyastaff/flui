@@ -57,6 +57,8 @@ mod flush_registry;
 mod global_key;
 #[path = "global_key_duplication.rs"]
 mod global_key_duplication;
+#[path = "global_key_moves.rs"]
+mod global_key_moves;
 #[path = "global_key_reparent.rs"]
 mod global_key_reparent;
 #[path = "inherited_dependency.rs"]

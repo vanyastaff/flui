@@ -12,7 +12,7 @@ use flui_layer::{
 use flui_painting::Canvas;
 use flui_painting::paint::{FilterLength, FilterQuality, ImageFilter, Paint, Path, TextureId};
 use flui_painting::scene3d::{
-    Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d,
+    Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d,
 };
 use flui_painting::styling::Color;
 
@@ -23,7 +23,7 @@ use crate::device::encoder::FrameEncoder;
 use crate::device::phases::PhaseClock;
 use crate::error::Error;
 use crate::frame::damage::FramePlan;
-use crate::frame::protocol::{FrameMeasure, FrameProtocol, FrameTarget};
+use crate::frame::protocol::{FrameMeasure, FrameOutput, FrameProtocol, FrameTarget};
 use crate::painter::FramePainter;
 use crate::surface::color::OutputEncoding;
 use crate::surface::present::SwapchainFrame;
@@ -254,8 +254,10 @@ fn a_caret_frame_copies_its_rect_on_the_swapchain_host_and_on_the_capture_host()
                 plan,
                 &domain,
                 FrameTarget {
-                    view: &surface_view,
-                    texture: &surface,
+                    output: Some(FrameOutput {
+                        view: &surface_view,
+                        texture: &surface,
+                    }),
                     size,
                     format,
                 },
@@ -365,16 +367,9 @@ fn a_retained_frame_makes_one_submission_whatever_its_content() {
         .expect("image-filter retained frame submits once");
 
     // 3. 3D scene.
-    let scene3d = Scene3d::new(Camera3d {
-        eye: [0.0, 0.0, 3.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    })
+    let scene3d = Scene3d::new(
+        Camera3d::orthographic([0.0, 0.0, 3.0], [0.0, 0.0, 0.0], 1.0).with_clip_planes(0.1, 10.0),
+    )
     .with_lights(vec![DirectionalLight3d::new(
         [0.0, -0.5, -1.0],
         [1.0, 1.0, 1.0],

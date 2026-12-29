@@ -152,7 +152,7 @@ pub use lifecycle::{
     HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
 };
 pub use window_handle::{
-    PopupPlace, ScreenHold, ShowPopupError, WindowClosed, WindowHandle, WindowPopup,
+    PopupPlace, ScreenHold, ShowPopupError, WindowClosed, WindowHandle, WindowMenuBar, WindowPopup,
     WindowSubscription,
 };
 // Opening windows beyond the first, owned by the code that opens them
@@ -202,8 +202,9 @@ pub use view::{
     AnimatedView, BoxedElement, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth,
     ErrorView, ErrorViewBuilder, FieldMask, FieldOf, FieldSet, Fields, FrameworkError,
     InheritedView, IntoElement, IntoView, Memo, Observable, ParentDataConfig, ParentDataView,
-    ProxyView, RenderObjectContext, RenderObjectContextError, RenderView, RenderViewState,
-    StatefulRenderView, StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
+    ProxyView, RenderObjectContext, RenderObjectContextError, RenderUpdate, RenderView,
+    RenderViewState, StatefulRenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
+    ViewValue,
 };
 
 // ============================================================================

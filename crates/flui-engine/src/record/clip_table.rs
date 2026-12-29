@@ -137,8 +137,8 @@ mod tests {
             84
         );
         assert_eq!(
-            std::mem::size_of::<crate::record::instancing::GlyphInstance>(),
-            80
+            std::mem::size_of::<crate::record::glyph_quad::GlyphInstance>(),
+            28
         );
     }
 

@@ -14,6 +14,7 @@ use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderPadding, RenderParagraph, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
@@ -501,7 +502,7 @@ pub(crate) fn safe_area_reserves_the_home_indicator_only_while_the_keyboard_is_d
     // The height of the padding the safe area lays out around its child.
     let height = |t: &mut Tester| {
         t.frame()
-            .only::<RenderPadding>()
+            .only::<Mounted<RenderPadding>>()
             .expect("the safe area forms one padding")
             .size
             .map(|size| size.height)

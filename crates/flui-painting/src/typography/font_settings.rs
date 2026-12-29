@@ -124,6 +124,10 @@ impl From<OpenTypeTag> for String {
 /// during shaping.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "an OpenType feature is a tag and its value"
+)]
 pub struct FontFeature {
     /// The feature's tag.
     pub tag: OpenTypeTag,
@@ -162,6 +166,10 @@ impl FontFeature {
 /// coordinate space; an axis the font lacks is left to the font.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a variation axis is a tag and its value"
+)]
 pub struct FontVariation {
     /// The axis's tag.
     pub axis: OpenTypeTag,

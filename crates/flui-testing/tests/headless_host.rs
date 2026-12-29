@@ -1248,7 +1248,8 @@ fn tab_moves_focus_in_a_headless_host_attached_app() {
 /// tree, and the closed window is gone from the host.
 ///
 /// Fails against a host that only stops the closed window: the focus stays
-/// with it, and the key reaches nobody.
+/// with it, and the key reaches nobody; and against one that takes the focus
+/// from the survivor as the closed window is asked to have it.
 #[test]
 fn closing_the_focused_window_moves_the_focus_to_a_survivor() {
     use flui_interaction::focus::FocusNode;
@@ -1284,6 +1285,7 @@ fn closing_the_focused_window_moves_the_focus_to_a_survivor() {
         !host.is_retired(),
         "a window survives, so the runtime lives"
     );
+    host.focus_window(primary);
     for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
         host.dispatch_to(
             survivor,

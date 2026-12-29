@@ -275,9 +275,9 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   a run of them is drawn in a pass requesting `(Samples::One, StrokeDepth::Present)`, beside other such runs
   alone, where each takes the next step; one that keeps its coverage apart takes the first step of its
   isolation pass.
-- **Portable coverage isolation (`isolation_pass`, `replay/flush/coverage.rs:202-231`):** when an
+- **Portable coverage isolation (`isolation_pass`, `replay/flush/coverage.rs`):** when an
   isolated `Tess` or `Gradient` mesh batch has `SingleCoverage::Required`, `isolation_pass`
-  requests a `(crop.region.width(), crop.region.height(), Depth16Unorm, Samples::One)` attachment
+  requests a `Depth16Unorm` attachment of `crop.region`'s size and the pass's sample count (ADR-0454 §4)
   from `PassAttachments`; when granted (`pass.stroke_depth() == StrokeDepth::Present`), it takes
   the pass's first step over `crop.region`'s size, and when refused by the hard limit
   it opens with `depth_stencil_attachment: None` (`StrokeDepth::Absent`) and binds the depth-free
@@ -305,7 +305,8 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
   `depth_compare: CompareFunction::Greater`):
   - `PipelineVariants` shape and `GradientPipelines` mesh at `Samples::Four` (and at `Samples::One`
     on demand when a pass downgrades);
-  - `ShapeIsolation` and `GradientIsolation` at `Samples::One` (`isolation_pass`);
+  - `ShapeIsolation` and `GradientIsolation` at `Samples::Four`, and at `Samples::One` on demand where
+    the isolation is downgraded (`isolation_pass`);
   - `ImageShader` with `ShaderGeometryKind::Mesh` at `Samples::One` for every `mode` in
     `COEFFICIENT_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
     `DstOut`, `SrcAtop`, `Xor`, `Screen`; an advanced mode draws by `SrcOver` into a layer, and any other by the one

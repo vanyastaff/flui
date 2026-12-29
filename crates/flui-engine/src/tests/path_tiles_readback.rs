@@ -128,7 +128,7 @@ fn add_polygon(path: &mut Path, points: &[(f64, f64)]) {
 }
 
 /// How many times the polygon through `points` winds around `(x, y)`.
-fn winding(points: &[(f64, f64)], x: f64, y: f64) -> i32 {
+pub(super) fn winding(points: &[(f64, f64)], x: f64, y: f64) -> i32 {
     let mut winding = 0;
     for (index, &(x0, y0)) in points.iter().enumerate() {
         let (x1, y1) = points[(index + 1) % points.len()];
@@ -145,7 +145,7 @@ fn winding(points: &[(f64, f64)], x: f64, y: f64) -> i32 {
 
 /// The corners of a five-pointed star drawn in one stroke, which crosses
 /// itself around a pentagon the contour winds around twice.
-fn pentagram(cx: f64, cy: f64, radius: f64) -> Vec<(f64, f64)> {
+pub(super) fn pentagram(cx: f64, cy: f64, radius: f64) -> Vec<(f64, f64)> {
     [0, 2, 4, 1, 3]
         .map(|corner| {
             let angle =
@@ -451,7 +451,7 @@ fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
 
 /// In a pass at four samples a tile draws the pixels its sides split for
 /// the samples it covers, and the tile without the pixel's centre gives them
-/// the box of its own nearest point (`path_tiles.wgsl`). A pixel a pixel or
+/// the box of its own nearest point (`include/path_coverage.wgsl`). A pixel a pixel or
 /// more inside the fill is whole there, where a box that ran past the reach
 /// would lose the part of it no piece is listed for. A pixel beside the
 /// contour is within a fifth of its share: that tile has at most half the

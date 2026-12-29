@@ -374,13 +374,15 @@ host.
 - **Internal, and only the hosts depend on it.** Tier K,
   `tier-kind = "internal"`: nothing here is an embedder API (ADR-0027 §9)
   except the `execution` host-injection seam below.
-  `allowed-dependents = ["flui-app", "flui-testing"]` makes the application
-  host and the headless test driver the only crates allowed a normal edge.
+  `allowed-dependents = ["flui-app", "flui-embed", "flui-testing"]` makes the application
+  host, the host of an application's own loop (ADR-0554) and the headless test
+  driver the only crates allowed a normal edge.
   That rule is what keeps ADR-0047's
   invariant true while `ExecutionServices` is `pub`: only a host crate, one
   of the runtime's `allowed-dependents`, constructs the services, and no other
   workspace crate reaches the pools. `flui-testing` is the host of its own
-  headless loop (ADR-0083 §4) and constructs no execution services. Dev edges
+  headless loop (ADR-0083 §4) and constructs no execution services, nor does
+  `flui-embed`. Dev edges
   are not restricted.
 - **The execution host-injection seam carries the Stable promise.**
   `HostExecutors`, `HostComputePool`, `HostIoPool`, `ComputeJob`, `IoFuture`,
@@ -949,21 +951,31 @@ streak as it stands, a retried one is counted by the report
 the sink replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
 records still queued before a settled one fold into it (the raster side settles a slot's frames
 in order, except that a render still running when its executor dies settles after the inbox frame
-the death settles `Failed`); their layer reads wait for a later scene. A settlement no record
+the death settles `Failed`); their layer reads wait for a later scene. A frame its host dropped
+undrawn (`Skipped`) leaves alone: one queued before it may still be drawn, so its record stays. The
+version it held is offered again at once, with no streak and no backoff; one painted from an older
+tree owes nothing while a pending frame or an armed retry shows the current one. A settlement no record
 matches is `Settled::Stale` (ADR-0305 §4). The frame's
 telemetry is recorded against the `FrameTelemetryCut` taken at submit: its own frame id and only
 the inputs stamped before it; a frame that fails inline meanwhile takes only the inputs stamped
 since (`FrameTelemetryCut::after`).
 Pointer input and OS drag hovers held for a commit replay, pointer input first (ADR-0211 §16),
-when the settled frame shows the current tree and the
-presentation is committed, the rule that held it; an older
-frame's settlement leaves it for the later frame, and asks for a repaint when no later frame is
+at the commit of the tree the first of them was held at or of a later one, once the tree answers a hit test: a
+loop that always has a frame in flight is never committed while it animates, and hears a press one
+frame late (`PresentationState::held_input_is_due`). An older frame's settlement leaves the input
+for the later frame, and asks for a repaint when no later frame is
 still pending. Pinned by
 `a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored`,
 `a_settlement_commits_the_revision_its_frame_was_painted_from`,
 `a_later_settlement_folds_the_frames_it_superseded`,
+`two_hundred_skipped_frames_leave_no_backoff`,
+`the_newer_of_two_skipped_leaves_the_older_its_answer`,
+`an_older_skipped_frame_leaves_its_debt_to_the_newer_one`,
 `a_replaced_frame_folds_by_its_stamp_and_never_the_frame_being_rendered`,
 `held_input_waits_for_the_settlement_that_commits_the_tree`,
+`held_input_waits_for_no_tree_later_than_the_one_it_was_held_at`,
+`a_held_drag_waits_for_no_tree_later_than_the_one_it_was_held_at`,
+`input_a_panic_left_held_replays_at_the_next_commit`,
 `held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree`,
 `a_settlement_leaves_input_held_while_the_presentation_is_not_committed`,
 `a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame` and
@@ -1535,7 +1547,9 @@ frame-counting wait's frames, an owed reading), which drive a frame without mark
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
 not) are the next turn's while frames are on, and not listed with frames off. A motion track the
-raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest. A cause of a
+raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest; one that
+only frames move (`RuntimeHostServices::with_tracks_in_frames`) is work of the next frame, and waits for the
+sink while that is full. A cause of a
 presentation whose dropped frame's retry is ahead is listed at that retry, and another
 presentation's retry holds nothing of it: `UiRuntime::list_for_next_turn` is that one rule, which
 the headless host's own causes follow too. A redraw, a scheduled frame, tree work and motion carry
@@ -1585,7 +1599,8 @@ that window's events only; one naming another window, or `app.reloaded`, is `inv
 is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManySubscriptions`,
 `busy`, retry `soon`). Only events after the registration are delivered, never a replay.
 `input.entry_added` comes from the input journal (above), and `window.announcement_added` from the
-announcement journal, after the frame that sent the message. A filter for `window.opened`, which
+announcement journal, after the frame that sent the message; `window.dialog_opened` and
+`window.dialog_closed` from the open question, after the turn that changed it. A filter for `window.opened`, which
 nothing emits, is `not_supported`, and for an event sent unasked `invalid_argument`; a wait whose condition
 names either is refused the same. Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
@@ -1635,17 +1650,19 @@ render object or view that panics while the tree is read (`kind`, `inspect`) ans
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
-**Audit.** `audit.accessibility` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
-own: `unnamed` and `target_size` are `flui-semantics`' `SemanticsOwner::audit_unnamed` and
-`audit_target_size` over the committed tree, `text_contrast` is `flui-rendering`'s
+**Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
+own: `unnamed`, `target_size` and `unreachable` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
+`audit_target_size` and `audit_unreachable` over the committed tree, `content_overflow` and `text_cut`
+are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `text_contrast` is its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
 drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame) is listed in `not_checked` and the verdict is never `pass`, and
-`text_contrast` with any text it could not judge is listed there too, with how many and the
+before the first applied frame, the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
+beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
 is not judged (WCAG 1.4.3 exempts it); which controls are disabled comes from one read of the
 committed tree, bounded (`INACTIVE_READ_NODES`), and a text below its contrast whose element
@@ -1726,6 +1743,18 @@ loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app
 (ADR-0239) drives over its endpoint. Pinned by
 `an_agent_for_a_closed_presentation_answers_gone`, `dev_agent_host_contains_its_hook` and
 `flui-app`'s `the_driver_agent_contains_every_failure`.
+
+### A window under a dialog is asked, not pressed
+
+**Rule.** The question a window asks a person (`flui_platform::capability::questions`) is owned by the
+capability that shows the dialog; the agent side reads it there through `UiRuntime::asks` and keeps no copy.
+`AgentDialogs` installs itself as the slot's `Client` when the first agent window is vended, and answers "does the
+client take this window's questions" from the lease table (`DriverHolds::dialogs`), so there is no second flag.
+While one is open, a row that changes the application is refused in the dispatch by its
+`Serve::UNDER_A_DIALOG`, and the acts held for a target or a turn are ended at the next boundary. A lease's end
+clears the hold and has the question shown by the system in the same owner turn, unless a reply sent before
+it has not had its turn (ADR-0558 §1). Pinned by
+`flui-system/tests/dialogs_driven.rs` and `tests/contracts/agent_row_holds.rs` (ADR-0558).
 
 ### The development agent host lives in the runtime
 
@@ -2039,6 +2068,13 @@ frame once its scene is submitted), the hit test reads the time of the last fram
 states no cadence, and its hit tests read every track at rest, as a snapshot without a cadence is
 drawn. An event that carries no time (an OS drag, a hover refresh after a frame) is read where the
 window shows the tracks now.
+
+A host that draws a frame when it likes and has no clock beside it (`flui-embed`) says so with
+`RuntimeHostServices::with_tracks_in_frames`. While the scene submitted last left a track on its way
+the presentation owes a publication (`PresentationState::owes_tracks`), so the next frame at a later time publishes
+the scene again at its own time, painting nothing. The frame that shows them all at rest is the last:
+one that is not drawn is owed again by its verdict. Hit tests read the time of the frame settled as
+drawn last, and its settlement tells the render objects whose tracks rest there.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of

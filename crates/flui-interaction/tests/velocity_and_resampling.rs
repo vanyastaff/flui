@@ -7,6 +7,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::testing::goals::Goals;
 use flui_interaction::events::{
     PointerEvent, PointerKind, PointerPosition, PointerSource, ScrollDelta, ScrollEvent,
     make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
@@ -1583,12 +1584,16 @@ fn terminal_tag(event: &PointerEvent) -> Option<(char, u64)> {
     }
 }
 
-proptest! {
-    #[test]
-    fn resampler_keeps_terminals_in_order_with_monotonic_time(
+#[test]
+fn resampler_keeps_terminals_in_order_with_monotonic_time() {
+    let goals = Goals::new();
+    let ended = goals.must("more than one contact ended");
+    let made = goals.must("a move was made between two that came");
+    proptest!(|(
         ops in prop::collection::vec(op(), 1..260),
         explicit_time in any::<bool>(),
-    ) {
+    )| {
+        let mut came = Vec::new();
         let t0 = origin();
         let resampler = PointerEventResampler::new(contact());
         resampler.start_tracking();
@@ -1613,6 +1618,7 @@ proptest! {
                     (with_time(make_down_event_for_id(contact(), Offset::new(0.0, tag), PointerKind::Touch).expect("finite fixture"), ns), at)
                 }
                 Op::Move(t, x) => {
+                    came.push(x.to_bits());
                     let (ns, at) = stamp(t);
                     (with_time(make_move_event_for_id(contact(), Offset::new(x, 0.0), PointerKind::Touch).expect("finite fixture"), ns), at)
                 }
@@ -1639,11 +1645,17 @@ proptest! {
         resampler.stop(|event| emitted.push(event));
 
         let terminals: Vec<_> = emitted.iter().filter_map(terminal_tag).collect();
-        prop_assert_eq!(terminals, expected, "every Down/Up/Cancel exactly once, in order");
+        prop_assert_eq!(&terminals, &expected, "every Down/Up/Cancel exactly once, in order");
         let times: Vec<_> = emitted.iter().filter_map(event_time).collect();
         prop_assert!(times.windows(2).all(|w| w[0] <= w[1]), "emitted times are monotonic: {:?}", times);
         prop_assert!(!resampler.has_pending_events());
-    }
+        ended.reach_if(terminals.len() > 1);
+        let is_made = |event: &PointerEvent| {
+            matches!(event, PointerEvent::Move(moved)
+                if !came.contains(&moved.current().position.get().x.to_bits()))
+        };
+        made.reach_if(emitted.iter().any(is_made));
+    });
 }
 
 // ----------------------------------------------------------------------------

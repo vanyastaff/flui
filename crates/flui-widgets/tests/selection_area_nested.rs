@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
-use flui_painting::typography::TextOverflow;
+use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
@@ -648,6 +649,9 @@ fn a_pointer_over_a_clipped_chip_hits_what_is_seen_there() {
         let word = scene.painted(below).expect("a word below is selected");
         let word = &"What stands below it"[word];
         assert_eq!(scene.selected().as_deref(), Some(word), "{name}");
+        scene
+            .t
+            .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
         scene.t.finish();
     }
     // The box ends above the chip's line, and in the middle of it.
@@ -1091,5 +1095,193 @@ fn a_toolbar_stands_over_the_shown_part_of_a_chip_the_paragraph_clips() {
         (toolbar - shown).abs() < 1.0,
         "over {shown}, not at {toolbar}"
     );
+    scene
+        .t
+        .expect_finding(AuditRule::TextCut, "the text is cut on purpose");
+    scene.t.expect_finding(
+        AuditRule::ContentOverflow,
+        "the text of the chip is wider than its box",
+    );
     scene.t.finish();
+}
+
+/// `chips`, each behind one of `words`, in a text whose own words are read as nothing while it is
+/// `silenced`.
+fn words_around(words: &[&str], chips: &[&'static str], silenced: bool) -> Text {
+    let mut content = InlineContentBuilder::new();
+    for (at, &word) in words.iter().enumerate() {
+        let word = TextSpan::new(word);
+        content.span(if silenced {
+            word.with_semantics_label("")
+        } else {
+            word
+        });
+        if let Some(&chip) = chips.get(at) {
+            content.widget(Text::new(chip));
+        }
+    }
+    Text::rich(content.build())
+}
+
+/// "a", `middle` in a chip, "f".
+fn between_letters(middle: Text) -> BoxedView {
+    let mut content = InlineContentBuilder::new();
+    alone(Text::rich(
+        content.text("a").widget(middle).text("f").build(),
+    ))
+}
+
+/// What the area says is selected after each of `steps` presses of `chord`.
+fn heard_after<S>(scene: &mut Scene<S>, chord: &str, steps: usize) -> Vec<String>
+where
+    Headless<S>: Target,
+{
+    let press = |_| {
+        scene.key(chord);
+        scene.selected().unwrap_or_default()
+    };
+    (0..steps).map(press).collect()
+}
+
+/// A text whose words are silenced is no place for an end of the selection: the keys go from the
+/// texts in its chips to one another and to the text around it, and never over them. A copy has them
+/// apart, as two texts in one chip are.
+#[test]
+fn the_keys_step_past_a_silenced_text_into_the_texts_in_its_chips() {
+    fn steps<S>(mut scene: Scene<S>)
+    where
+        Headless<S>: Target,
+    {
+        let outer = scene.index_of("a");
+        let start = scene.at(outer, 0.0);
+
+        scene.clicks(shifted(start, 2.0), 2);
+        assert_eq!(scene.selected().as_deref(), Some("a"));
+        let characters = [
+            "a", "ab", "abc", "abc", "abc d", "abc de", "abc de", "abc def",
+        ];
+        assert_eq!(heard_after(&mut scene, "Shift+ArrowRight", 8), characters);
+        let back = ["abc de", "abc de", "abc d", "abc", "abc", "ab", "a", "a"];
+        assert_eq!(heard_after(&mut scene, "Shift+ArrowLeft", 8), back);
+
+        let words = ["a", "abc", "abc", "abc de", "abc de", "abc def"];
+        assert_eq!(
+            heard_after(&mut scene, "Control+Shift+ArrowRight", 6),
+            words
+        );
+        let back = ["abc de", "abc de", "abc", "abc", "a", "a"];
+        assert_eq!(heard_after(&mut scene, "Control+Shift+ArrowLeft", 6), back);
+        scene.t.finish();
+    }
+    let middle = || words_around(&["xx", "xx", "xx"], &["bc", "de"], true);
+    let content = || between_letters(middle());
+    steps(Scene::over(content()));
+    steps(Scene::without_semantics(content()));
+}
+
+/// The line keys take an end in a text in a silenced one's chip from its place in the line of the
+/// text the area presents around both, and a copy has what the silenced text's chips hold.
+#[test]
+fn the_line_keys_take_an_end_under_a_silenced_text_from_the_line_around_it() {
+    fn steps<S>(mut scene: Scene<S>)
+    where
+        Headless<S>: Target,
+    {
+        let (first, second) = (scene.index_of("bc"), scene.index_of("de"));
+        let (from, to) = (scene.at(first, 0.0), scene.at(second, 1.0));
+        let mut hears = |chord: &str| {
+            scene.drag(shifted(from, 1.0), shifted(to, -1.0));
+            assert_eq!(scene.selected().as_deref(), Some("bc de"), "{chord}");
+            scene.key(chord);
+            scene.selected().unwrap_or_default()
+        };
+        assert_eq!(hears("Shift+End"), "bc def");
+        assert_eq!(hears("Shift+Home"), "a");
+        let below = hears("Shift+ArrowDown");
+        assert!(below.starts_with("bc def\nB"), "{below:?}");
+        let above = hears("Shift+ArrowUp");
+        assert!(above.ends_with("\na"), "{above:?}");
+        scene.t.finish();
+    }
+    let middle = || words_around(&["xx", "xx", "xx"], &["bc", "de"], true);
+    let content = || {
+        Column::new((
+            Text::new("Above"),
+            between_letters(middle()),
+            Text::new("Below"),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .boxed()
+    };
+    steps(Scene::over(content()));
+    steps(Scene::without_semantics(content()));
+}
+
+/// An end in a text that is silenced after it was put there goes on to what the area presents next
+/// to it: a text in one of its chips on that side, and with none there the text around it.
+#[test]
+fn an_end_in_a_text_that_is_silenced_goes_on_to_the_next_text_there() {
+    fn steps<S>(mut scene: Scene<S>, content: impl Fn(bool) -> BoxedView)
+    where
+        Headless<S>: Target,
+    {
+        let outer = scene.index_of("a");
+        let start = scene.at(outer, 0.0);
+        let mut hears = |presses: usize, chord: &str| {
+            scene.replace(content(false));
+            scene.clicks(shifted(start, 2.0), 2);
+            let spoken = heard_after(&mut scene, "Shift+ArrowRight", presses);
+            scene.replace(content(true));
+            (spoken.last().cloned(), heard_after(&mut scene, chord, 2))
+        };
+        let spoken = |text: &str| Some(text.to_owned());
+        // The first step goes into the text, and the third past both sides of its first letter.
+        let after = |steps: [&str; 2]| steps.map(str::to_owned).to_vec();
+        assert_eq!(
+            hears(2, "Shift+ArrowRight"),
+            (spoken("ax"), after(["a", "ab"])),
+            "to the chip after the end"
+        );
+        assert_eq!(
+            hears(2, "Shift+ArrowLeft"),
+            (spoken("ax"), after(["a", ""])),
+            "to the text around it"
+        );
+        assert_eq!(
+            hears(8, "Shift+ArrowLeft"),
+            (spoken("axybcz"), after(["abc", "ab"])),
+            "to the chip before the end"
+        );
+        assert_eq!(
+            hears(8, "Shift+ArrowRight"),
+            (spoken("axybcz"), after(["abc", "abcf"])),
+            "to the text around it"
+        );
+        scene.t.finish();
+    }
+    let content = |silenced| between_letters(words_around(&["xy", "zw"], &["bc"], silenced));
+    steps(Scene::over(content(false)), content);
+    steps(Scene::without_semantics(content(false)), content);
+}
+
+/// A text of the area's own whose words are silenced is left out of a selection across it, and its
+/// chips' texts are read where it stands, whether or not the window collects semantics.
+#[test]
+fn a_silenced_text_of_the_areas_own_leaves_the_texts_in_its_chips() {
+    fn copies<S>(mut scene: Scene<S>, expected: &str)
+    where
+        Headless<S>: Target,
+    {
+        drag_across(&mut scene, "Above", "Below");
+        assert_eq!(scene.selected().as_deref(), Some(expected));
+        scene.t.finish();
+    }
+    for (chips, expected) in [(&[][..], "Above\nBelow"), (&["bc"], "Above\nbc\nBelow")] {
+        let content = || {
+            let silenced = words_around(&["xx", "xx"], chips, true);
+            Column::new((Text::new("Above"), silenced, Text::new("Below"))).boxed()
+        };
+        copies(Scene::over(content()), expected);
+        copies(Scene::without_semantics(content()), expected);
+    }
 }

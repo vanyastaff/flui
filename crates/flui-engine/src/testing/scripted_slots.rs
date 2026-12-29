@@ -16,7 +16,7 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 use crate::{
     FrameLatency, PendingSurface,
     device::{DeviceRequestId, DeviceWaker},
-    error::{Error, Result},
+    error::{DeviceRequestRefusal, Error, Result},
     executor::{
         FontReset, PresentOutcome, RasterBackend, RedrawOwed, ScopeEvent, SlotConfig,
         SlotFrameWaker, SlotId, SlotTarget,
@@ -47,6 +47,8 @@ pub enum AttachedTarget {
     Window,
     /// An offscreen texture of this size and format.
     Offscreen(DeviceSize, wgpu::TextureFormat),
+    /// A standing image, of the size and format it was attached at.
+    Standing(DeviceSize, wgpu::TextureFormat),
 }
 
 /// One call the executor made on a [`ScriptedSlots`] backend.
@@ -867,6 +869,7 @@ impl RasterBackend for ScriptedSlots {
         let attached = match target {
             SlotTarget::Window(_) => AttachedTarget::Window,
             SlotTarget::Offscreen { size, format } => AttachedTarget::Offscreen(size, format),
+            SlotTarget::Standing { size, format } => AttachedTarget::Standing(size, format),
         };
         // The surface, if any, drops here, after the script is released.
         self.succeed(SlotCall::Attach(slot, attached), "attach")
@@ -1259,7 +1262,7 @@ impl RasterBackend for ScriptedSlots {
             drop(script);
             if !answered {
                 return Some(Err(Error::DeviceRequestRefused {
-                    cause: crate::error::DeviceRequestRefusal::NoRequestWaiting,
+                    cause: DeviceRequestRefusal::NoRequestWaiting,
                 }));
             }
         }
@@ -1338,8 +1341,11 @@ impl RasterBackend for ScriptedSlots {
         assert!(!panics, "scripted tick_not_presented panic");
     }
 
-    fn can_request_devices(&self) -> bool {
-        !self.script.lock().no_device_requests
+    fn device_request_refusal(&self) -> Option<DeviceRequestRefusal> {
+        self.script
+            .lock()
+            .no_device_requests
+            .then_some(DeviceRequestRefusal::NotOnThisBackend)
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {

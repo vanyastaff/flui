@@ -221,10 +221,10 @@ R16, R20, R21, R22, R24, R25), and for the four lazy slivers `main` has (the car
 already worked this way, and the list, the fixed-extent list and the grid, which asked
 `PinnedChildren::is_pinned_slot` instead before this spec):
 
-- the clip, the transform and whether the child is shown at all are computed in layout and kept
-  in one record ([design.md](design.md), "The shown answer"). Paint, hit testing, the
-  paint-transform hook, the reported clip and the semantics visit read that record and compute
-  nothing of their own;
+- the clip and whether the child is shown at all are computed in layout and kept in one record
+  ([design.md](design.md), "The shown answer"). Paint, hit testing, the reported clip and the semantics
+  visit read that record and compute nothing of their own. A child's transform is part of its
+  placement (ADR-0544 §1), which the pipeline reads for all of them;
 - a child is in one of three states, and the record is the only place that says which: shown
   (painted, hit, published); announced only (published, not painted, not hit: a lazy child
   kept built for the focusable list, ADR-0265); absent (none of the three);
@@ -1042,21 +1042,26 @@ Widget `ListWheelScrollView`, render object `RenderSliverWheel`.
   hit-tests it and that maps its semantics rectangle, and it exists after layout, before any
   paint (R2). The magnification and the cylinder are continuous across the edge of the centre
   band.
-- An item that crosses the band's edge is drawn in both parts and is one hit target, one
-  semantics node and one set of input regions.
+- An item is drawn once. One that crosses the band's edge is one hit target, one semantics node and
+  one set of input regions.
 - The selected item is defined from the first layout on: a child that reads it during its first
   build gets the initial item.
-- A change of the item count or of the delegate lays the wheel out again.
-- A wheel under an unbounded cross axis, or one whose transform is not finite, is a layout error
-  and publishes nothing.
+- A change of the item count or of the delegate lays the wheel out again, and the wheel keeps the
+  item it is heading for. So does a change of the item extent, and switching the loop on or off. A
+  wheel built without items stands on the item asked for once its data arrives.
+- A wheel under an unbounded cross axis is a layout error and publishes nothing. No admitted
+  parameter gives a transform that is not finite.
 - A released drag or fling settles on an item. One notch of a mouse wheel moves one item,
   whatever distance the host gives a line, and counts from where the previous notch was
   heading: two quick notches move two items. A notch is what the host says is one: a packet
   in detents, whose fractions add up to a whole one before the wheel moves, or a packet the
-  host marks as notched. Any other packet, a touchpad's and every browser packet today,
-  scrolls by its pixels and the wheel settles on an item when the scroll ends.
+  host marks as notched, as Android marks a whole detent. Any other packet, a touchpad's and every
+  browser packet today, scrolls by its pixels and the wheel settles on an item when the stream is quiet.
 - The scrollable keeps one answer for where a wheel is heading. A drag, a programmatic
   scroll or a replaced scrollable ends it, and the next notch counts from where the list is.
+- An arrow key and an assistive step move one item. Home and End go to the first and the last item,
+  on a looping wheel those of the turn it is in. A reveal brings the target's item to the centre when
+  it is not wholly in view, and a platform hears the position as an item.
 
 Acceptance: `harness_wheel_hits_an_item_through_its_cylinder_transform_before_the_first_paint`,
 `harness_wheel_hits_the_magnified_item_through_the_magnifier_transform`,
@@ -1080,7 +1085,8 @@ precise pixels), `a_high_resolution_wheel_steps_once_per_whole_detent`,
 `a_shifted_notch_steps_a_horizontal_wheel`,
 `a_scrollable_whose_policy_has_no_step_scrolls_a_notch_as_before`, the four tests the record
 "Wheel precision selects local animation policy" names, unchanged,
-`a_tap_on_a_wheel_item_reaches_its_detector`.
+`a_tap_on_a_wheel_item_reaches_its_detector`, and every other test ADR-0544 names under
+"Confirmation" for the wheel in `flui-objects`, `flui-widgets` and `flui-native`.
 
 Flutter's record (`rendering/list_wheel_viewport.dart` hit-tests with a transform saved into
 parent data during paint, written only by the cylindrical paint path):
@@ -1090,7 +1096,7 @@ parent data during paint, written only by the cylindrical paint path):
 | #38803 | Children of a wheel take no tap; nobody confirms a cause in 67 comments | **pin**: the tap test and the two hit rows |
 | #126491 | Dragging a picker asserts "child paint transform happened to be null": hit testing reads what paint writes | **avoid**: the transform is a layout result. **pin**: the before-first-paint row |
 | PR #194859, #125997, #60578 | Children are built before the content dimensions are applied, so a child that asks for the item index in its first build hits a null check | **pin**: the first-build test |
-| #31650 | A wheel under unbounded constraints produces a non-finite transform that crashes the engine | **pin**: the layout-error row |
+| #31650 | A wheel under unbounded constraints produces a non-finite transform that crashes the engine | **avoid**: no admitted parameter gives a pose that is not finite. **pin**: the layout-error row |
 | #58144, #22999† | Changing the child count does not update the wheel: its element does not mark the render object for layout | **pin**: the count-change row |
 | #131544 (open) | Items at the band's edge jump in size: the magnification is a step | **pin**: the continuity row |
 | #125291† (open) | One click of a mouse wheel scrolls past several items | **avoid**: a notch is a step in items at the scrollable, never the host's pixels. **pin**: the two notch tests and the packet table |

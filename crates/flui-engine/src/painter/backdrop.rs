@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use super::FramePainter;
 use crate::{
     error::{Error, Result},
-    record::clip_chain::ClipOp,
+    record::clip_chain::{ClipLinks, ClipOp},
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
@@ -102,7 +102,10 @@ impl FramePainter {
             ClipOp::Intersect,
             true,
             &mut self.current_segment.budget,
-            self.state.clip_pool_mut(),
+            ClipLinks {
+                pool: self.state.clip_pool_mut(),
+                moves: false,
+            },
         ) {
             Ok(clips) => clips,
             Err(error) => {

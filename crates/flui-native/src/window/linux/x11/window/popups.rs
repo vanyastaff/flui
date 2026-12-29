@@ -139,6 +139,7 @@ impl PopupHost for X11Window {
             holder.mark_stale();
             let _: Result<(), crate::PlatformError> = self.doorbell.ring();
         }
+        self.drag.popup_opened(native.xid.get(), self.window_ref());
         let window = Arc::new(native);
         Some((HeldPopup { window, taken_away }, stays))
     }
@@ -166,6 +167,7 @@ impl PopupHost for X11Window {
 
     fn hide_popup(&self, popup: &HeldPopup, failure: &mut FirstPanic) {
         failure.contain(|| self.input.popup_closed(popup.window.xid.get()));
+        failure.contain(|| self.drag.popup_closed(popup.window.xid.get()));
         popup.window.unmap();
     }
 

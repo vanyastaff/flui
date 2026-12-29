@@ -16,6 +16,7 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 mod blur;
+mod border_band;
 mod box_shadow;
 mod clip_box;
 mod command;
@@ -23,13 +24,15 @@ mod command_ops;
 pub(crate) mod fingerprint;
 mod finite;
 mod glyph_fill;
+mod ink_box;
 #[cfg(debug_assertions)]
 mod inked;
 mod paragraph;
 mod payload;
 
 pub use blur::BlurSigma;
-pub use box_shadow::BoxShadowSide;
+pub use border_band::BorderBand;
+pub use box_shadow::{BoxShadowSide, EdgePlacement};
 pub(crate) use clip_box::ClipBox;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
@@ -40,6 +43,7 @@ use finite::{RefusalReason, Replacement, payload_finite};
 pub(crate) use finite::{TransformRefusal, paint_finite};
 pub use glyph_fill::{GlyphFill, PlacedGradient};
 pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
+pub(crate) use ink_box::{InkBox, InkReach};
 #[cfg(debug_assertions)]
 pub(crate) use inked::Inked;
 pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};

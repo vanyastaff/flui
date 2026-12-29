@@ -26,7 +26,7 @@
 //! any more is dropped unanswered, as a wait is. A presentation holds at most [`MAX_HELD_ACTS`].
 
 use flui_foundation::panic::FirstPanic;
-use flui_protocol::{act::ActOutcome, tree::WindowId};
+use flui_protocol::{act::ActOutcome, dialog::DialogId, tree::WindowId};
 use flui_view::__runtime::LeaseId;
 use web_time::Instant;
 
@@ -134,6 +134,17 @@ impl HeldAct {
     /// The window closed before the act ended.
     pub(crate) fn abandon(self) {
         send_reply(&self.reply, None, Err(AgentError::PresentationGone));
+    }
+
+    /// The window opened a dialog before the act ended.
+    pub(super) fn under_a_dialog(self, dialog: DialogId) {
+        let under = AgentError::UnderADialog { dialog };
+        let refused = if self.moves_focus() {
+            AgentError::AfterFocus(Box::new(under))
+        } else {
+            under
+        };
+        send_reply(&self.reply, None, Err(refused));
     }
 
     /// The lease the act was asked through was let go before the act ended.
@@ -302,6 +313,11 @@ impl UiRuntime {
                 }
                 if matches!(pass, Pass::Expired(_)) && now < act.deadline {
                     keep.push(act);
+                    continue;
+                }
+                // An act before it in this pass may have opened a dialog.
+                if let Some(dialog) = self.dialog_over(state) {
+                    first.contain(|| act.under_a_dialog(dialog));
                     continue;
                 }
                 let focus_taken = keep.iter().chain(acts.as_slice()).any(HeldAct::moves_focus);

@@ -6,6 +6,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Size};
 
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
+    layout::Room,
     parent_data::ParentData,
     pipeline::{TextContextMut, TextSource, lend_text},
     protocol::{
@@ -27,6 +28,10 @@ use crate::{
 /// This is the most common protocol for 2D layout with width/height
 /// constraints. Used by most widgets: containers, buttons, text, images, etc.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a protocol, with no state"
+)]
 pub struct BoxProtocol;
 
 impl sealed::Sealed for BoxProtocol {
@@ -156,6 +161,10 @@ pub(crate) type BoxChildIntrinsicCallback<'a> = &'a dyn Fn(
     f64,
 ) -> crate::error::RenderResult<f64>;
 
+/// Callback for the size a box child would take in a room, which may ask about its content.
+pub(crate) type BoxChildQuestionCallback<'a> =
+    &'a dyn Fn(flui_foundation::RenderId, Room) -> crate::error::RenderResult<Size>;
+
 /// What the layout walk answers a box with beyond [`ErasedLayoutContext`]: text to measure with,
 /// the display's scale, and the questions only a box parent asks of its children.
 ///
@@ -205,6 +214,13 @@ pub trait ErasedBoxLayoutContext: ErasedLayoutContext<BoxProtocol> {
         extent: f64,
     ) -> crate::error::RenderResult<f64>;
 
+    /// The size box child `index` would take in `room`, which may ask about its content.
+    fn ask_child(&mut self, index: usize, room: Room) -> crate::error::RenderResult<Size>;
+
+    /// Hides child `index` until
+    /// [`position_child`](ErasedLayoutContext::position_child) shows it.
+    fn leave_out_child(&mut self, index: usize);
+
     /// Says that this node's layout wrote state `compute_dry_layout` or
     /// `compute_dry_baseline` reads, so the dry answers cached on this node
     /// and its ancestors are dropped.
@@ -249,9 +265,27 @@ impl ErasedBoxLayoutContext for LeafLayoutContext<'_, BoxProtocol> {
         Ok(0.0)
     }
 
+    fn ask_child(&mut self, _index: usize, room: Room) -> crate::error::RenderResult<Size> {
+        Ok(room.clamp(Size::ZERO))
+    }
+
+    fn leave_out_child(&mut self, _index: usize) {}
+
     fn invalidate_dry_cache(&mut self) {
         self.dry_cache_invalidated = true;
     }
+}
+
+/// What a layout has said of one child so far, committed after the geometry of the parent validates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildStanding {
+    /// Nothing: a child some layout has placed before is no longer shown, and one that none has is.
+    Unmentioned,
+    /// Laid out or positioned, and so shown. Laying out is enough: a dozen single-child boxes never
+    /// position their child, whose offset is zero.
+    Shown,
+    /// Left out by name, and not shown whatever was before.
+    LeftOut,
 }
 
 /// What the walk holds for one child of the box it lays out.
@@ -268,18 +302,9 @@ pub(crate) struct ErasedChildState {
     pub(crate) size: Option<Size>,
     /// Position offset set by parent.
     pub(crate) offset: Offset,
-    /// Whether the parent laid this child out during this pass.
-    ///
-    /// Set by `layout_child` and `position_child`, and committed after the
-    /// parent's geometry validates as the child's placed generation, which
-    /// paint, hit-test and semantics each compare against the parent's own
-    /// (see `RenderState::placed_generation`).
-    ///
-    /// Keyed on `layout_child`, not `position_child` alone: a dozen
-    /// single-child proxies (`Opacity`, `RepaintBoundary`, `Transform`, …) lay
-    /// their child out and never position it, because the offset is implicitly
-    /// zero. Gating on positioning would drop every one of them from paint.
-    pub(crate) laid_out_this_pass: bool,
+    /// Whether the parent shows this child, which paint, hit testing and semantics read as the
+    /// child's placed generation beside the parent's own (`RenderState::was_placed_by`).
+    pub(crate) standing: ChildStanding,
     /// Parent data, created on demand by the typed bridge.
     pub(crate) parent_data: Option<Box<dyn ParentData>>,
 }
@@ -296,7 +321,7 @@ impl ErasedChildState {
             id,
             size: None,
             offset: Offset::ZERO,
-            laid_out_this_pass: false,
+            standing: ChildStanding::Unmentioned,
             parent_data: None,
         }
     }
@@ -315,6 +340,7 @@ pub(crate) struct DriverBoxLayoutContext<'ctx> {
     pub(crate) layout_sliver_child: SliverChildLayoutCallback<'ctx>,
     pub(crate) settled_sliver: SettledSliverCallback<'ctx>,
     pub(crate) child_intrinsic: BoxChildIntrinsicCallback<'ctx>,
+    pub(crate) ask_child: BoxChildQuestionCallback<'ctx>,
     /// The UI runtime's text context, lent to the node this context lays out.
     pub(crate) text: TextSource<'ctx>,
     /// Set when the node's layout writes state read by `compute_dry_layout`
@@ -357,7 +383,7 @@ impl ErasedLayoutContext<BoxProtocol> for DriverBoxLayoutContext<'_> {
         };
         let size = (self.layout_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
             slot.size = Some(size);
         }
         Ok(size)
@@ -369,7 +395,7 @@ impl ErasedLayoutContext<BoxProtocol> for DriverBoxLayoutContext<'_> {
 
     fn position_child(&mut self, index: usize, offset: Offset) {
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
             slot.offset = offset;
         }
     }
@@ -435,7 +461,7 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         };
         let geometry = (self.layout_sliver_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
-            slot.laid_out_this_pass = true;
+            slot.standing = ChildStanding::Shown;
         }
         Ok(geometry)
     }
@@ -465,6 +491,19 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
             return Ok(0.0);
         };
         (self.child_intrinsic)(child_id, dimension, extent)
+    }
+
+    fn ask_child(&mut self, index: usize, room: Room) -> crate::error::RenderResult<Size> {
+        let Some(child_id) = self.child_id(index) else {
+            return Ok(room.clamp(Size::ZERO));
+        };
+        (self.ask_child)(child_id, room)
+    }
+
+    fn leave_out_child(&mut self, index: usize) {
+        if let Some(slot) = self.children.get_mut(index) {
+            slot.standing = ChildStanding::LeftOut;
+        }
     }
 
     fn invalidate_dry_cache(&mut self) {

@@ -22,7 +22,7 @@ use flui_view::prelude::*;
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::{
     Alternative, GestureAlternatives, GestureAlternativesError, GestureCommand, Listener,
-    MenuPresenter, MenuSpec,
+    MenuEntry, MenuPresenter, MenuSpec,
 };
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
@@ -43,7 +43,7 @@ use flui_foundation::geometry::Offset;
 /// # let _ =
 /// ContextMenuArea::try_new(
 ///     GestureCommand::new("Delete Alice", Delete("Alice")),
-///     [GestureCommand::new("Archive Alice", Archive("Alice"))],
+///     [GestureCommand::new("Archive Alice", Archive("Alice")).into()],
 /// )?
 /// .target("Alice")
 /// .child(message_row)
@@ -87,13 +87,13 @@ impl ContextMenuArea {
     /// # Errors
     ///
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
-    /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
+    /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands of one menu
     /// with one, [`GestureAlternativesError::DuplicateKey`] for two commands
     /// with one key.
     #[track_caller]
     pub fn try_new(
         first: GestureCommand,
-        more: impl IntoIterator<Item = GestureCommand>,
+        more: impl IntoIterator<Item = MenuEntry>,
     ) -> Result<Self, GestureAlternativesError> {
         let menu = more
             .into_iter()

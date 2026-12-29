@@ -376,10 +376,10 @@ listed though it is gone answers for an index nothing stands at
 queued. A lazy host owes the refresh of its residents until one ran to its end,
 and each sliver whose service did work, or stopped, is laid out again; those the
 pass did not reach hold their demands untaken
-(`a_refresh_that_stops_is_done_again_by_the_next_frame`). A destructor or a
+(`a_refresh_that_stops_is_done_again_by_the_next_frame`). A
 subscriber that panics before the first of them is served marks the same slivers
 before its panic goes on
-(`a_panic_before_the_service_leaves_the_lists_asking`), and an
+(`a_panic_around_the_service_leaves_no_list_without_its_items`), and an
 element a panic stops before its build began stays in the queue
 (`an_element_whose_build_did_not_start_stays_in_the_queue`).
 
@@ -554,10 +554,14 @@ listener or another thread queued after the frame's drain, a frame early. It
 continues the frame's report and re-entry budget (`build_scope_impl`, not
 `build_scope`): an element capped earlier in the frame (Decision 2) is capped
 again, and what the build's own disposals schedule waits for the next frame.
-Two cases still wait a frame: a finalization a layout builder or a lazy
-sliver's child service runs during layout (they call `finalize_tree`), and a
-target under a layout builder's scope, which the build moves to the scope's
-queue. The build runs inside the runtime's `Finalize` segment phase, so a panic
+A window with a layout builder or a lazy host unmounts after its layout
+instead, since a child they build there may claim an element that the frame's
+build let go: `settle_layout_with_builders` runs its passes, unmounts once,
+builds what the disposals scheduled and lays that out, once too. The verdict
+on the frame's `GlobalKey` declarations is then its last step's,
+`service_child_requests`. The build
+runs inside the runtime's `Finalize` segment phase where no layout may claim
+anything, so a panic
 it raises is reported in that phase. Flutter unmounts the inactive elements
 under `lockState` and asserts on a `markNeedsBuild` there
 (`flutter/flutter@3.50.3`, `packages/flutter/lib/src/widgets/framework.dart:3362`

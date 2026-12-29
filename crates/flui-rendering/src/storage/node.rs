@@ -117,6 +117,14 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().track_settled(at))
     }
 
+    /// Dispatches to [`RenderObject::sample_animations`] on the underlying object.
+    pub(crate) fn sample_animations(
+        &mut self,
+        failure: &mut flui_foundation::panic::FirstPanic,
+    ) -> crate::RenderUpdateImpact {
+        with_entry!(self, entry => entry.render_object_mut().sample_animations(failure))
+    }
+
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
     /// object a self-dirty handle bound to its own node.
     ///
@@ -663,16 +671,19 @@ impl RenderNode {
         }
     }
 
-    /// Composes onto `transform` the mapping from child `child`'s local space
+    /// The mapping from child `child`'s local space, offset by `child_offset`,
     /// into this node's local space, as this node draws it: a layer is drawn on the plane of the
     /// one around it and keeps no depth for it, so the step is the map the object's matrix makes
     /// of the plane ([`Matrix4::flattened`](flui_foundation::geometry::Matrix4::flattened),
     /// ADR-0437).
     ///
+    /// Private to the tree: the transform a sliver placed the child under is not in it, and
+    /// [`RenderTree::child_step`](super::RenderTree) composes both.
+    ///
     /// `None` when this node has **not been laid out**, and the caller must not
-    /// treat that as "no transform": a size-dependent object — a `FittedBox`, a
-    /// rotation about its centre, a `RenderFractionalTranslation`, a `RenderFlow`
-    /// — produces a *different, plausible-looking* matrix at `Size::ZERO`.
+    /// treat that as "no transform": a size-dependent object (a `FittedBox`, a
+    /// rotation about its centre, a `RenderFractionalTranslation`, a `RenderFlow`)
+    /// produces a *different, plausible-looking* matrix at `Size::ZERO`.
     /// Substituting zero here made [`PipelineOwner::transform_to`] quietly wrong
     /// before the first layout (ADR-0021). Callers must have a size; the
     /// accessor refuses rather than inventing one.
@@ -683,19 +694,37 @@ impl RenderNode {
     /// [`PipelineOwner::transform_to`]: crate::pipeline::PipelineOwner::transform_to
     #[inline]
     #[must_use]
-    pub fn apply_paint_transform(
+    pub(super) fn paint_step(
         &self,
         child: usize,
         child_offset: flui_foundation::geometry::Offset,
-        transform: &mut flui_foundation::geometry::Matrix4,
-    ) -> Option<()> {
+    ) -> Option<flui_foundation::geometry::Matrix4> {
         let size = self.laid_out_size()?;
         let mut step = flui_foundation::geometry::Matrix4::IDENTITY;
         with_entry!(self, entry => entry
             .render_object()
             .apply_paint_transform(child, child_offset, size, &mut step));
-        *transform *= step.flattened();
-        Some(())
+        Some(step.flattened())
+    }
+
+    /// Whether a sliver placed this node under a transform, which the tree holds.
+    #[inline]
+    pub(crate) fn is_placed_under_transform(&self) -> bool {
+        with_entry!(self, entry => entry
+            .state()
+            .flags()
+            .contains(crate::storage::flags::RenderFlags::PLACED_UNDER_TRANSFORM))
+    }
+
+    /// Says whether the tree holds a transform this node is placed under. The tree's record of
+    /// them ([`ChildTransforms`](super::ChildTransforms)) is the only writer.
+    pub(super) fn set_placed_under_transform(&self, placed: bool) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => if placed {
+            entry.state().flags().set(RenderFlags::PLACED_UNDER_TRANSFORM);
+        } else {
+            entry.state().flags().remove(RenderFlags::PLACED_UNDER_TRANSFORM);
+        });
     }
 
     /// Records this node's paint fragment through the protocol blanket.
@@ -747,6 +776,13 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().offset_placed_by(parent))
     }
 
+    /// Whether another parent than `parent` placed this node last, see
+    /// `RenderState::is_placed_by_another`.
+    #[inline]
+    pub(crate) fn is_placed_by_another(&self, parent: flui_foundation::RenderId) -> bool {
+        with_entry!(self, entry => entry.state().is_placed_by_another(parent))
+    }
+
     /// Sets this node's parent-relative offset.
     #[inline]
     pub(crate) fn set_offset(&self, offset: flui_foundation::geometry::Offset) {
@@ -775,6 +811,16 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().set_placed_by(parent, parent_generation));
     }
 
+    /// Records that `parent` left this node out of its `parent_generation` pass.
+    #[inline]
+    pub(crate) fn set_left_out_by(
+        &self,
+        parent: flui_foundation::RenderId,
+        parent_generation: u64,
+    ) {
+        with_entry!(self, entry => entry.state().set_left_out_by(parent, parent_generation));
+    }
+
     /// Whether this node was laid out as a child during the parent's current
     /// pass — see `RenderState::was_placed_by`.
     #[inline]
@@ -792,7 +838,8 @@ impl RenderNode {
 
     /// Records whether every child of this node was laid out by the layout
     /// being committed and is hit only inside its own size
-    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`).
+    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`). The box walk alone reads it; a child a sliver placed
+    /// under a transform is hit where the transform puts it.
     #[inline]
     pub(crate) fn set_children_stay_in_size(&self, stay: bool) {
         use crate::storage::flags::RenderFlags;

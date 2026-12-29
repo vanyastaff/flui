@@ -2,6 +2,7 @@
 //! past an edge, behind the camera, at a bound.
 
 use flui_foundation::geometry::Matrix4;
+use flui_foundation::testing::goals::Goals;
 use flui_layer::Motion;
 use flui_painting::scene3d::CardScene3d;
 use glam::DVec2;
@@ -284,7 +285,8 @@ fn a_part_has_the_texels_its_bound_allows() {
 fn an_axis_at_the_scenes_scale_is_paid_for_by_the_other() {
     let view = view(400, 300, 1);
     let transform = Matrix4::translation(0.0, -20.0, 0.0) * Matrix4::rotation_x(-1.5);
-    let mut uneven = 0;
+    let goals = Goals::new();
+    let uneven = goals.must("a plane is at its bound with one axis denser");
     for length in (200..=2000).step_by(100) {
         let size = (600.0, f64::from(length));
         let part = ShownPart::of(DVec2::new(size.0, size.1), &transform, &view).expect("shown");
@@ -295,9 +297,8 @@ fn an_axis_at_the_scenes_scale_is_paid_for_by_the_other() {
             texels < extent.max(4.0) + 0.02,
             "{length}: {texels} of {extent}"
         );
-        uneven += usize::from(texels > 3.9 && density.max_element() > 1.1 * density.min_element());
+        uneven.reach_if(texels > 3.9 && density.max_element() > 1.1 * density.min_element());
     }
-    assert!(uneven > 0, "no plane is at its bound with one axis denser");
 }
 
 /// A card at rest shares no window with one that turns it into a moving one, and

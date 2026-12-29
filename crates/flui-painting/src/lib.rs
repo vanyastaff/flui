@@ -60,6 +60,8 @@
 //! strokes and blends, [`styling`] the colours, borders and decorations,
 //! [`typography`] the text values, and [`glyphs`] the rasterizer seam.
 
+// A struct with only public fields is open, or says why it is closed (ADR-0556).
+#![warn(clippy::exhaustive_structs)]
 #![cfg_attr(
     test,
     allow(
@@ -117,9 +119,9 @@ pub use alignment::{Alignment, AlignmentDirectional, AlignmentGeometry};
 pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
 pub use display_list::{
-    BlurSigma, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
-    DrawCommandBuf, DrawCommands, DrawOp, FontBlob, FontFace, GlyphFill, GridPlacement,
-    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    BlurSigma, BorderBand, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
+    DrawCommandBuf, DrawCommands, DrawOp, EdgePlacement, FontBlob, FontFace, GlyphFill,
+    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
     SpriteAtlas, TexturePlacement, VertexMesh,
 };

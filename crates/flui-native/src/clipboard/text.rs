@@ -193,6 +193,9 @@ pub(crate) fn owner_bytes_decode_to_their_measured_length(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    use flui_foundation::testing::goals::Goals;
+
     use super::*;
 
     /// A reader asks for UTF-8 first, whichever order the owner offers its
@@ -309,15 +312,36 @@ mod tests {
         }
     }
 
+    /// Text as an owner may send it: any bytes, or well-formed UTF-8, as often
+    /// as not with the NUL some owners end it with.
     #[cfg(not(target_arch = "wasm32"))]
-    proptest::proptest! {
-        /// What an owner sends decodes in every form to exactly the length
-        /// `decoded_len` measured ([`owner_bytes_decode_to_their_measured_length`]).
-        #[test]
-        fn the_measured_length_is_the_decoded_length(
-            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
-        ) {
+    fn owner_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+        use proptest::prelude::*;
+        let text = prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..256),
+            ".{0,64}".prop_map(String::into_bytes),
+        ];
+        (text, any::<bool>()).prop_map(|(mut bytes, ends_with_nul)| {
+            bytes.extend(ends_with_nul.then_some(0));
+            bytes
+        })
+    }
+
+    /// What an owner sends decodes in every form to exactly the length
+    /// `decoded_len` measured ([`owner_bytes_decode_to_their_measured_length`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_measured_length_is_the_decoded_length() {
+        let goals = Goals::new();
+        let whole = goals.must("well-formed UTF-8 past ASCII was decoded");
+        let replaced = goals.must("ill-formed UTF-8 was decoded");
+        let ended = goals.must("a NUL at the end was dropped");
+        proptest::proptest!(|(bytes in owner_bytes())| {
             owner_bytes_decode_to_their_measured_length(&bytes);
-        }
+            let is_whole = std::str::from_utf8(&bytes).is_ok();
+            whole.reach_if(is_whole && !bytes.is_ascii());
+            replaced.reach_if(!is_whole);
+            ended.reach_if(bytes.last() == Some(&0));
+        });
     }
 }

@@ -295,8 +295,8 @@ Assembly runs in the existing post-paint semantics phase (`run_semantics`,
   `SemanticsConfiguration::absorb`; `is_merging_semantics_of_descendants` collapses a subtree
   into one node; `excludes_semantics_subtree` and a per-child `visits_child_for_semantics`
   drop children from the walk.
-- Geometry composes each parent edge through `RenderNode::apply_paint_transform`,
-  using its committed child offset and current paint transform. Node bounds,
+- Geometry composes each parent edge through `RenderTree::child_step` (`flui-rendering`),
+  using the committed placement of the child and the parent's current paint transform. Node bounds,
   unclipped reveal bounds and parent clips are projected into root coordinates
   before clipping; there is no second source of node geometry.
 - A node's rects are in a coordinate space of its own, whose place in its parent's is its
@@ -1054,7 +1054,7 @@ found by its own locator and by no other. Debug builds resolve each answer befor
 
 ### Accessibility rules read the published tree and name its elements
 
-**Rule.** `SemanticsOwner::audit_unnamed` and `audit_target_size` walk the nodes an agent reads
+**Rule.** `SemanticsOwner::audit_unnamed`, `audit_target_size` and `audit_unreachable` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
 `toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
@@ -1068,7 +1068,9 @@ that axis its clip stays put and cuts like any other. An element the window does
 is not judged, nor is a `link` beside a named sibling that operates nothing (a link inline in the
 regions a paragraph publishes), nor a target inside an interactive ancestor whose own hit region
 meets the minimum. A target a fixed clip cuts is judged by what the clip leaves, and its finding
-names the bounds it was cut from.
+names the bounds it was cut from. An element laid out with no size, or wholly outside the window with no
+node above it that publishes a scroll and not on a popup, is `unreachable`; a scrollable itself never is (a closed
+panel), nor is one a clip hides whole, which is published hidden and no agent reads.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the
@@ -1083,7 +1085,7 @@ can be reached. WCAG's spacing exception (an undersized target whose 24 px circl
 target) applies to its 24 px minimum alone and is not built.
 
 The rules live with the tree they read (ADR-0400 §5); the development agent's
-`audit.accessibility` is their caller. Scrolling reveals the rest of a row a viewport cuts, so the part it
+`audit.screen` is their caller. Scrolling reveals the rest of a row a viewport cuts, so the part it
 shows now says nothing about the target's size: judging it is the defect Flutter's tracker
 records for `MinimumTapTargetGuideline`, which fails a row partly scrolled under a pinned app bar
 (flutter/flutter#144121). A clip that never moves (a clip rect, the window's edge) leaves a
