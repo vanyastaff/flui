@@ -44,11 +44,18 @@ impl Light {
             "spot" => {
                 let cone = light.get("spot").and_then(JsonValue::as_obj);
                 let angle = |name| cone.and_then(|cone| cone.get(name).and_then(JsonValue::as_f32));
-                let outer = angle("outerConeAngle").unwrap_or(FRAC_PI_4).min(FRAC_PI_2);
-                // A file with a hard edge states two equal angles, or two that round to one `f32`.
-                let inner = angle("innerConeAngle")
-                    .unwrap_or(0.0)
-                    .min(outer.next_down());
+                let outer = match angle("outerConeAngle") {
+                    None => FRAC_PI_4,
+                    // Half a circle a file rounds up is half a circle.
+                    Some(outer) if (outer - FRAC_PI_2).abs() < 1e-3 => FRAC_PI_2,
+                    Some(outer) => outer,
+                };
+                // Two equal angles are a hard edge.
+                let inner = match angle("innerConeAngle") {
+                    None => 0.0,
+                    Some(inner) if inner == outer => outer.next_down(),
+                    Some(inner) => inner,
+                };
                 Shape::Spot {
                     range,
                     inner,

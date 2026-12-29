@@ -117,8 +117,8 @@ fn a_files_lights_stand_and_shine_as_its_nodes_place_them() {
 /// Red-check: a hard-edged cone refused
 /// ```diff
 /// src/scene3d/glb/lights.rs
-/// -.min(outer.next_down());
-/// +.min(outer);
+/// -                    Some(inner) if inner == outer => outer.next_down(),
+/// +                    Some(inner) if inner == outer => inner,
 /// ```
 #[test]
 fn a_light_takes_the_extensions_defaults() {
@@ -199,6 +199,9 @@ fn a_light_with_values_none_can_have_refuses_the_file() {
         r#"{"type":"point","range":-2}"#,
         r#"{"type":"spot","spot":{"outerConeAngle":-0.5}}"#,
         r#"{"type":"spot","spot":{"innerConeAngle":-0.5}}"#,
+        r#"{"type":"spot","spot":{"innerConeAngle":0.6,"outerConeAngle":0.5}}"#,
+        r#"{"type":"spot","spot":{"outerConeAngle":100}}"#,
+        r#"{"type":"spot","spot":{"outerConeAngle":1e60}}"#,
     ] {
         assert_eq!(
             load(light, &[&node]).err(),
