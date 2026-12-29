@@ -184,7 +184,7 @@ fn blend_separable(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         }
         case BLEND_SOFT_LIGHT: {
             let darker = cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
-            let curve = select(sqrt(cb), ((16.0 * cb - 12.0) * cb + 4.0) * cb, cb <= vec3<f32>(0.25));
+            let curve = select(sqrt(max(cb, vec3<f32>(0.0))), ((16.0 * cb - 12.0) * cb + 4.0) * cb, cb <= vec3<f32>(0.25));
             let lighter = cb + (2.0 * cs - 1.0) * (curve - cb);
             return select(lighter, darker, cs <= vec3<f32>(0.5));
         }

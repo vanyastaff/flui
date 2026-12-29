@@ -39,13 +39,14 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var pm = textureSample(src_texture, src_sampler, in.uv);
     for (var i = 0u; i < u.count; i = i + 1u) {
-        let stage = u.stages[i];
-        if stage.kind == 1u {
-            pm = filter_mode(premultiplied(stage.color), pm, stage.mode);
-        } else if stage.kind == 0u {
-            pm = filter_matrix(straightened(pm), stage.matrix, stage.offset);
+        // Each member is read where it is used: a copy of the whole stage, matrix and all, out of an array
+        // indexed at run time crashes the shader compiler of Adreno drivers (Galaxy S21, Android 15).
+        if u.stages[i].kind == 1u {
+            pm = filter_mode(premultiplied(u.stages[i].color), pm, u.stages[i].mode);
+        } else if u.stages[i].kind == 0u {
+            pm = filter_matrix(straightened(pm), u.stages[i].matrix, u.stages[i].offset);
         } else {
-            pm = filter_gamma(straightened(pm), stage.mode);
+            pm = filter_gamma(straightened(pm), u.stages[i].mode);
         }
     }
     return pm;
