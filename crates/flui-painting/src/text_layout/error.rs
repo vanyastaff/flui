@@ -40,6 +40,12 @@ pub enum TextLayoutError {
         /// The requested letter or word spacing.
         spacing: f64,
     },
+    /// A shift off the baseline cannot be represented by the backend.
+    #[error("invalid baseline shift: {shift}")]
+    InvalidBaselineShift {
+        /// The requested shift, in font sizes.
+        shift: f64,
+    },
     /// The measurement does not give one set of dimensions for each measured placeholder.
     #[error("the text has {measured} measured placeholders, and {supplied} were given dimensions")]
     PlaceholderCount {

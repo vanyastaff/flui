@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::styling::{Color, Shadow};
 use crate::typography::{
-    FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextLanguage,
+    BaselineShift, FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration,
+    TextLanguage,
 };
 
 /// A number a style sets or inherits, as the bits of the number.
@@ -64,6 +65,7 @@ pub(super) struct RareFields {
     pub(super) shadows: Option<Arc<[Shadow]>>,
     pub(super) decoration: Option<TextDecoration>,
     pub(super) language: Option<TextLanguage>,
+    pub(super) baseline_shift: Option<BaselineShift>,
 }
 
 impl RareFields {
@@ -76,6 +78,7 @@ impl RareFields {
         shadows: None,
         decoration: None,
         language: None,
+        baseline_shift: None,
     };
 }
 
@@ -151,6 +154,7 @@ impl Rare {
             shadows: own.shadows.as_ref().or(inherited.shadows.as_ref()).cloned(),
             decoration: own.decoration.or(inherited.decoration),
             language: own.language.or(inherited.language),
+            baseline_shift: own.baseline_shift.or(inherited.baseline_shift),
         };
         if merged == **own {
             return self.clone();
