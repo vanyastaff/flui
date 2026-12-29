@@ -35,6 +35,7 @@
 //! another type and never a `BUG:` panic.
 
 use std::any::{Any, type_name};
+use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -43,6 +44,12 @@ use crate::panic::{CaughtPanic, FirstPanic, catch};
 
 mod fields;
 pub use fields::{FieldMask, FieldSet};
+
+mod observable;
+pub use observable::{FieldOf, Fields, Observable};
+
+mod model;
+pub use model::{Field, Model, ModelSender, ReadSignal};
 
 // ============================================================================
 // Slot and errors
@@ -318,6 +325,44 @@ impl<T: 'static> fmt::Debug for Signal<T> {
     }
 }
 
+/// How a read reaches what it lends from a slot's erased value, and which fields it records
+/// once its closure returned or unwound.
+struct Lens<'a, T: 'static> {
+    get: fn(&dyn Any) -> Option<&T>,
+    fields: &'a Cell<FieldSet>,
+    /// What a value `get` finds nothing in is refused as: a [`Signal`] names the type it expected,
+    /// and a handle read through a projection is stale, as any handle is whose slot holds
+    /// another value (ADR-0549 §2).
+    mismatch: Mismatch,
+}
+
+/// How a read refuses a value its lens finds nothing in.
+#[derive(Clone, Copy)]
+enum Mismatch {
+    Type,
+    Released,
+}
+
+impl<'a, T: 'static> Lens<'a, T> {
+    /// The whole value of a slot that holds a `T`, recording `fields`.
+    fn whole(fields: &'a Cell<FieldSet>) -> Self {
+        Self {
+            get: observable::Whole::<T>::PROJECTION.get,
+            fields,
+            mismatch: Mismatch::Type,
+        }
+    }
+
+    /// What `projection` reaches, recording `fields`.
+    fn erased(projection: &observable::Projection<T>, fields: &'a Cell<FieldSet>) -> Self {
+        Self {
+            get: projection.get,
+            fields,
+            mismatch: Mismatch::Released,
+        }
+    }
+}
+
 /// Lend `slot` to a typed closure through an erased graph.
 ///
 /// The downcast is checked: a slot holding another type is
@@ -325,12 +370,14 @@ impl<T: 'static> fmt::Debug for Signal<T> {
 /// the reader breaks [`ReadGraph::read_erased`]'s contract and is refused as
 /// [`SignalError::Released`]; a second call of the reader does nothing.
 fn read_typed<T: 'static, R>(
+    lens: Lens<'_, T>,
     graph: &dyn ReadGraph,
     sink: Option<&dyn ReaderSink>,
     slot: SignalSlot,
     mut f: impl FnMut(&T) -> R,
 ) -> Result<R, SignalError> {
-    let (read, graph_result, mut failure) = invoke_reader(graph, slot, &mut f);
+    let (read, graph_result, mut failure) =
+        invoke_reader(graph, slot, lens.get, lens.mismatch, &mut f);
     // The reader stays outside its contained invocation: consuming an owned
     // `FnOnce` there would destroy its captures while a reader panic still
     // unwinds. It is destroyed here on every path, its destructor's panic held
@@ -365,7 +412,7 @@ fn read_typed<T: 'static, R>(
             });
         }
     };
-    finish_subscription(outcome, sink, slot)
+    finish_subscription(outcome, sink, slot, lens.fields.get())
 }
 
 /// What the reader made of the lent value: `None` when the graph never called
@@ -378,6 +425,8 @@ type ReaderInvocation<R> = Option<Result<Option<R>, SignalError>>;
 fn invoke_reader<T: 'static, R>(
     graph: &dyn ReadGraph,
     slot: SignalSlot,
+    get: fn(&dyn Any) -> Option<&T>,
+    mismatch: Mismatch,
     f: &mut impl FnMut(&T) -> R,
 ) -> (
     ReaderInvocation<R>,
@@ -393,11 +442,17 @@ fn invoke_reader<T: 'static, R>(
             if std::mem::replace(&mut called, true) {
                 return;
             }
-            out = Some(match value.downcast_ref::<T>() {
+            out = Some(match get(value) {
                 Some(typed) => Ok(reader_failure.contain(|| f(typed))),
-                None => Err(SignalError::TypeMismatch {
-                    index: slot.index,
-                    expected: type_name::<T>(),
+                None => Err(match mismatch {
+                    Mismatch::Type => SignalError::TypeMismatch {
+                        index: slot.index,
+                        expected: type_name::<T>(),
+                    },
+                    Mismatch::Released => SignalError::Released {
+                        index: slot.index,
+                        generation: slot.generation,
+                    },
                 }),
             });
             if reader_failure.is_held() {
@@ -415,16 +470,19 @@ fn invoke_reader<T: 'static, R>(
     (out, graph_result, reader_failure)
 }
 
-/// Subscribe `sink` to `slot` after a read, then hand back the read's value
+/// Subscribe `sink` to `fields` of `slot` after a read, then hand back the read's value
 /// or raise the first panic: the read's, or else the subscription's, after
-/// the value is destroyed contained.
+/// the value is destroyed contained. A read that named no field subscribes nothing: no write
+/// changes what it returned.
 fn finish_subscription<R>(
     outcome: Result<R, CaughtPanic>,
     sink: Option<&dyn ReaderSink>,
     slot: SignalSlot,
+    fields: FieldSet,
 ) -> Result<R, SignalError> {
+    let sink = sink.filter(|_| !fields.is_empty());
     match outcome {
-        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot, FieldSet::ALL))) {
+        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot, fields))) {
             None | Some(Ok(())) => Ok(value),
             Some(Err(subscription)) => {
                 // `R` is arbitrary user-owned state: destroyed before the
@@ -436,7 +494,7 @@ fn finish_subscription<R>(
         Err(read) => {
             // A subscription panic behind the read's is discarded.
             if let Some(sink) = sink {
-                drop(catch(|| sink.subscribe(slot, FieldSet::ALL)));
+                drop(catch(|| sink.subscribe(slot, fields)));
             }
             read.raise()
         }
@@ -496,7 +554,8 @@ impl<T: 'static> Signal<T> {
         f: impl FnMut(&T) -> R,
     ) -> Result<R, SignalError> {
         let scope = ctx.scope();
-        read_typed(scope.graph, scope.sink, self.slot, f)
+        let fields = Cell::new(FieldSet::ALL);
+        read_typed(Lens::whole(&fields), scope.graph, scope.sink, self.slot, f)
     }
 
     /// [`Signal::try_with`], cloning the value.
@@ -546,7 +605,8 @@ impl<T: 'static> Signal<T> {
     ///
     /// As [`Signal::try_with`].
     pub fn peek<R>(self, graph: &dyn ReadGraph, f: impl FnMut(&T) -> R) -> Result<R, SignalError> {
-        read_typed(graph, None, self.slot, f)
+        let fields = Cell::new(FieldSet::ALL);
+        read_typed(Lens::whole(&fields), graph, None, self.slot, f)
     }
 }
 

@@ -89,8 +89,8 @@ use std::rc::Rc;
 use flui_foundation::generation::GenSlots;
 use flui_foundation::panic::{FirstPanic, catch};
 pub use flui_foundation::read_scope::{
-    FieldSet, ReadGraph, ReadScope, ReaderSink, ScopeRef, Signal, SignalError, SignalSender,
-    SignalSlot,
+    Field, FieldSet, Model, ModelSender, ReadGraph, ReadScope, ReadSignal, ReaderSink, ScopeRef,
+    Signal, SignalError, SignalSender, SignalSlot,
 };
 use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
 use flui_foundation::{

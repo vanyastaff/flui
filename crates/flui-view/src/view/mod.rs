@@ -45,9 +45,8 @@ pub(crate) use error::{FailureSubstitute, NoErrorViewAbove, recovery_view_for};
 // importing `StatelessView` brings the trait and `#[derive(StatelessView)]`
 // together, as `Clone` or `serde::Serialize` do.
 pub use equal::ViewValue;
-pub use flui_macros::{InheritedData, StatefulView, StatelessView, ViewValue};
-pub(crate) use inherited::followed;
-pub use inherited::{FieldMask, FieldSet, InheritedData, InheritedView};
+pub use flui_macros::{Observable, StatefulView, StatelessView, ViewValue};
+pub use inherited::{FieldMask, FieldOf, FieldSet, Fields, InheritedView, Observable};
 pub use into_view::{BoxedElement, BoxedView, IntoElement, IntoView, ViewExt};
 pub use memo::Memo;
 pub use parent_data::{ParentDataConfig, ParentDataView};

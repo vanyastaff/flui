@@ -18,20 +18,24 @@ use crate::{
     tree::ElementTree,
 };
 
-/// Read the nearest value of `type_id` above `reader` and record in the graph's ledger that the
-/// reader looked it up and read `mask` of it. `None` when nothing above publishes the type, which
-/// is recorded as a lookup that found no provider, so a later provider above wakes the reader.
+/// Look up the nearest value of `type_id` above `reader`, record in the graph's ledger that the
+/// reader looked it up and read `fields` of it, and lend the value to `read`. `false` when
+/// nothing above publishes the type, which is recorded as a lookup that found no provider, so a
+/// later provider above wakes the reader.
 ///
-/// The lookup is an edge from here on (ADR-0549 §1), before the value is returned, so it stands
-/// also when the caller panics over the value: the end of the build half decides what a build
-/// that did not finish keeps.
-pub(crate) fn read_inherited<'t>(
-    tree: &'t ElementTree,
+/// The lookup is an edge from here on (ADR-0549 §1), before the value is lent, so it stands
+/// also when `read` panics over the value: the end of the build half decides what a build that
+/// did not finish keeps. With `asked`, the fields it holds when `read` returns or unwinds are
+/// recorded too.
+pub(crate) fn read_inherited(
+    tree: &ElementTree,
     reader: ElementId,
     graph: &Reactive,
     type_id: TypeId,
-    mask: crate::view::FieldSet,
-) -> Option<&'t dyn Any> {
+    fields: crate::view::FieldSet,
+    asked: Option<&std::cell::Cell<crate::view::FieldSet>>,
+    read: &mut dyn FnMut(&dyn Any),
+) -> bool {
     let provided = tree
         .enclosing_provider(reader, type_id)
         .and_then(|provider| tree.get(provider))
@@ -40,15 +44,37 @@ pub(crate) fn read_inherited<'t>(
         .and_then(|accessor| accessor.provided(type_id));
     let Some(provided) = provided else {
         graph.look_up(reader, None, crate::view::FieldSet::NONE);
-        return None;
+        return false;
     };
     // An element that publishes several values keeps one field per type: the reader records
     // that field, whatever the caller named.
-    let fields = provided.field.unwrap_or(mask);
-    if let Some(source) = provided.source {
-        graph.look_up(reader, Some(source), fields);
+    let record = |fields| {
+        if let Some(source) = provided.source {
+            graph.look_up(reader, Some(source), provided.field.unwrap_or(fields));
+        }
+    };
+    record(fields);
+    match asked {
+        None => read(provided.value),
+        Some(asked) => {
+            /// Records what the read asked for when it returns or unwinds.
+            struct Asked<'a, F: Fn(crate::view::FieldSet)> {
+                asked: &'a std::cell::Cell<crate::view::FieldSet>,
+                record: F,
+            }
+            impl<F: Fn(crate::view::FieldSet)> Drop for Asked<'_, F> {
+                fn drop(&mut self) {
+                    let asked = self.asked.get();
+                    if !asked.is_empty() {
+                        (self.record)(asked);
+                    }
+                }
+            }
+            let _asked = Asked { asked, record };
+            read(provided.value);
+        }
     }
-    Some(provided.value)
+    true
 }
 
 /// Build-time [`BuildContext`] backed by a live, borrowed read view of the
@@ -210,6 +236,7 @@ impl BuildContext for LiveBuildContext<'_> {
             super::build_context::sealed::CrateToken::new(),
             type_id,
             crate::view::FieldSet::ALL,
+            None,
             callback,
         )
     }
@@ -218,21 +245,19 @@ impl BuildContext for LiveBuildContext<'_> {
         &self,
         _token: super::build_context::sealed::CrateToken,
         type_id: TypeId,
-        mask: crate::view::FieldSet,
+        fields: crate::view::FieldSet,
+        asked: Option<&std::cell::Cell<crate::view::FieldSet>>,
         callback: &mut dyn FnMut(&dyn Any),
     ) -> bool {
-        let read = read_inherited(
+        read_inherited(
             self.tree,
             self.element_id,
             self.capabilities.reads.graph(),
             type_id,
-            mask,
-        );
-        let Some(value) = read else {
-            return false;
-        };
-        callback(value);
-        true
+            fields,
+            asked,
+            callback,
+        )
     }
 
     fn get_inherited(&self, type_id: TypeId, callback: &mut dyn FnMut(&dyn Any)) -> bool {

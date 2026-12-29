@@ -167,14 +167,16 @@ pub trait BuildContext: sealed::Sealed + flui_foundation::read_scope::ReadScope 
     ) -> bool;
 
     /// [`depend_on_inherited`](Self::depend_on_inherited) at **field**
-    /// granularity: the dependency is recorded with `mask`, and
-    /// a later provider update schedules this element only if a field in the
-    /// mask changed ([`InheritedView::changed_fields`]). `FieldSet::ALL`
-    /// is exactly `depend_on_inherited`. The set is untyped here (this
-    /// method is object-safe), so it is **uncallable outside `flui-view`**: it
-    /// takes a crate-private token. Application code records a per-field
-    /// dependency only through the typed [`BuildContextExt::depend_on_field`];
-    /// an empty or foreign set cannot be registered.
+    /// granularity: the lookup is recorded with `fields`, and a later provider
+    /// update wakes this element only if a field in them changed
+    /// ([`InheritedView::changed_fields`]). With `asked`, the fields it holds
+    /// when `callback` returns or unwinds are recorded too, for a read that
+    /// names its fields as it goes ([`BuildContextExt::depend_on_fields`]).
+    /// `FieldSet::ALL` with no `asked` is exactly `depend_on_inherited`. The
+    /// set is untyped here (this method is object-safe), so it is
+    /// **uncallable outside `flui-view`**: it takes a crate-private token.
+    /// Application code names a field only through its typed `FieldOf`; a
+    /// foreign set cannot be registered.
     ///
     /// [`InheritedView::changed_fields`]: crate::InheritedView::changed_fields
     #[doc(hidden)]
@@ -182,7 +184,8 @@ pub trait BuildContext: sealed::Sealed + flui_foundation::read_scope::ReadScope 
         &self,
         token: sealed::CrateToken,
         type_id: TypeId,
-        mask: crate::view::FieldSet,
+        fields: crate::view::FieldSet,
+        asked: Option<&std::cell::Cell<crate::view::FieldSet>>,
         callback: &mut dyn FnMut(&dyn std::any::Any),
     ) -> bool;
 
@@ -801,29 +804,27 @@ pub trait BuildContextExt: BuildContext {
             .signal_owned_by(self.element_id(), value)
     }
 
-    /// [`depend_on`](Self::depend_on) at **field** granularity:
-    /// read through `f` as usual, but depend only on the fields in `mask` —
-    /// the `FIELD_*` constants a `#[derive(InheritedData)]` data type emits.
-    /// Changing `Theme.text_scale` then no longer rebuilds a
-    /// `Theme::FIELD_COLOR_SCHEME` reader. Read-is-depend: there is no way to
-    /// read a field through this method without depending on it.
+    /// [`depend_on`](Self::depend_on) at **field** granularity: `f` receives the
+    /// one field `field` names, and the element depends on that field alone:
+    /// `field` is one of the `FIELD_*` constants an [`Observable`](crate::Observable) data type
+    /// derives. Changing `Theme.text_scale` then no longer rebuilds a
+    /// `ThemeData::FIELD_COLOR_SCHEME` reader. No field is read without naming
+    /// it: `f` is handed the field and nothing else.
     ///
     /// ```rust,ignore
-    /// let size = ctx.depend_on_field::<MediaQuery, _>(MediaQueryData::FIELD_SIZE, |mq| mq.data().size);
+    /// let size = ctx.depend_on_field::<MediaQuery, _, _>(MediaQueryData::FIELD_SIZE, |size| *size);
     /// ```
     ///
-    /// The mask is typed by the provider's data (`FieldMask<T::Data>`). This
+    /// The field is typed by the provider's data (`FieldOf<T::Data, F>`). This
     /// compiles:
     ///
     /// ```no_run
-    /// use flui_view::{BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedView, View};
+    /// use flui_view::{BoxedView, BuildContext, BuildContextExt, InheritedView, Observable};
     ///
-    /// #[derive(Clone, PartialEq)]
+    /// #[derive(Clone, PartialEq, Observable)]
     /// struct SizeData { size: u32 }
-    /// impl SizeData { const FIELD_SIZE: FieldMask<SizeData> = FieldMask::bit(0); }
-    /// #[derive(Clone, PartialEq)]
+    /// #[derive(Clone, PartialEq, Observable)]
     /// struct ThemeData { color: u32 }
-    /// impl ThemeData { const FIELD_COLOR: FieldMask<ThemeData> = FieldMask::bit(0); }
     ///
     /// #[derive(Clone)]
     /// struct SizeProvider { data: SizeData, child: BoxedView }
@@ -835,19 +836,57 @@ pub trait BuildContextExt: BuildContext {
     /// }
     ///
     /// fn read(ctx: &dyn BuildContext) -> Option<u32> {
-    ///     ctx.depend_on_field::<SizeProvider, _>(SizeData::FIELD_SIZE, |p| p.data.size)
+    ///     ctx.depend_on_field::<SizeProvider, _, _>(SizeData::FIELD_SIZE, |size| *size)
     /// }
     /// ```
     ///
-    /// and the same code with a selector of another data type does not:
+    /// and the same code with a field of another data type does not:
     ///
-    /// `tests/ui/depend_on_field_takes_its_own_providers_mask.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
-    fn depend_on_field<T: crate::InheritedView, R>(
+    /// `tests/ui/depend_on_field_takes_its_own_providers_field.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
+    fn depend_on_field<P: crate::InheritedView, F: 'static, R>(
         &self,
-        mask: crate::view::FieldMask<T::Data>,
-        f: impl FnOnce(&T) -> R,
+        field: &'static crate::view::FieldOf<P::Data, F>,
+        f: impl FnOnce(&F) -> R,
     ) -> Option<R> {
-        depend_on_set::<T, R, _>(self, crate::view::followed(mask), f)
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0549 §3: the field is typed by the provider's data, which the signature checks"
+        )]
+        let fields = field.mask().erase();
+        depend_on_set::<P, R, _>(self, fields, |provider| f(field.of(provider.data())))
+    }
+
+    /// [`depend_on`](Self::depend_on) for a value made of several fields:
+    /// the provider is resolved once, and `f` reaches each field through
+    /// [`Fields::get`](crate::Fields::get), which notes it. The element depends
+    /// on the fields `f` asked for, recorded when `f` returns or unwinds, and on
+    /// the lookup itself: a closure that asks for no field is woken by no
+    /// field's change and by every change of what the lookup finds.
+    ///
+    /// ```rust,ignore
+    /// let padding = ctx.depend_on_fields::<MediaQuery, _>(|data| {
+    ///     *data.get(MediaQueryData::FIELD_VIEW_PADDING) + *data.get(MediaQueryData::FIELD_VIEW_INSETS)
+    /// });
+    /// ```
+    fn depend_on_fields<P: crate::InheritedView, R>(
+        &self,
+        f: impl FnOnce(&crate::view::Fields<'_, P::Data>) -> R,
+    ) -> Option<R> {
+        let asked = std::cell::Cell::new(crate::view::FieldSet::NONE);
+        let mut result: Option<R> = None;
+        let mut once = Some(f);
+        self.depend_on_inherited_fields(
+            sealed::CrateToken::new(),
+            TypeId::of::<P>(),
+            crate::view::FieldSet::NONE,
+            Some(&asked),
+            &mut |any| {
+                if let (Some(provider), Some(call)) = (any.downcast_ref::<P>(), once.take()) {
+                    result = Some(read_fields(provider.data(), &asked, call));
+                }
+            },
+        );
+        result
     }
 
     /// Look up data from an ancestor InheritedView (with dependency).
@@ -1019,10 +1058,10 @@ pub trait BuildContextExt: BuildContext {
 
 /// The one recording path behind [`BuildContextExt::depend_on`] and
 /// [`BuildContextExt::depend_on_field`]: look up `T`, record the dependency
-/// with `set`, and call `f`. Crate-private on purpose — an untyped set must
-/// not reach a provider from application code, or a selector of another data
-/// type could be registered (the typed `depend_on_field` is the only public
-/// field-granular entry).
+/// with `set`, and call `f`. Crate-private on purpose: an untyped set must
+/// not reach a provider from application code, or a field of another data
+/// type could be registered (the typed `depend_on_field` and
+/// `depend_on_fields` are the only public field-granular entries).
 fn depend_on_set<T: 'static, R, C: BuildContext + ?Sized>(
     ctx: &C,
     set: crate::view::FieldSet,
@@ -1034,6 +1073,7 @@ fn depend_on_set<T: 'static, R, C: BuildContext + ?Sized>(
         sealed::CrateToken::new(),
         TypeId::of::<T>(),
         set,
+        None,
         &mut |any| {
             if let (Some(typed), Some(call)) = (any.downcast_ref::<T>(), once.take()) {
                 result = Some(call(typed));
@@ -1041,6 +1081,31 @@ fn depend_on_set<T: 'static, R, C: BuildContext + ?Sized>(
         },
     );
     result
+}
+
+/// Runs `f` over the fields of `data`, and copies the fields it asked for into `asked` when it
+/// returns or unwinds, so a lookup whose closure panicked is recorded with what it read so far
+/// (ADR-0549 §4).
+pub(crate) fn read_fields<D: 'static, R>(
+    data: &D,
+    asked: &std::cell::Cell<crate::view::FieldSet>,
+    f: impl FnOnce(&crate::view::Fields<'_, D>) -> R,
+) -> R {
+    struct Note<'a, 'v, D: 'static> {
+        fields: &'a crate::view::Fields<'v, D>,
+        asked: &'a std::cell::Cell<crate::view::FieldSet>,
+    }
+    impl<D: 'static> Drop for Note<'_, '_, D> {
+        fn drop(&mut self) {
+            self.asked.set(self.fields.asked());
+        }
+    }
+    let fields = crate::view::Fields::new(data);
+    let _note = Note {
+        fields: &fields,
+        asked,
+    };
+    f(&fields)
 }
 
 impl<C: BuildContext + ?Sized> BuildContextExt for C {}

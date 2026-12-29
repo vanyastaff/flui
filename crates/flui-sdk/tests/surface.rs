@@ -219,14 +219,14 @@ mod measured {
     use flui_sdk::view::element::SliverPersistentHeaderDelegate as _;
     use flui_sdk::view::environment::{GestureArenaScope as _, VsyncScope as _};
     use flui_sdk::view::environment::{MediaQuery as _, MediaQueryData as _};
-    use flui_sdk::view::prelude::{BuildContext as _, InheritedData as _, StatelessView as _};
+    use flui_sdk::view::prelude::{BuildContext as _, Observable as _, StatelessView as _};
     use flui_sdk::view::{
         AnimatedView as _, BoxedView as _, BuildContext as _, BuildContextExt as _, Child as _,
-        ConfiguredView as _, FieldMask as _, GlobalKey as _, HostNoticeSubscription as _,
-        InheritedData as _, InheritedView as _, IntoView as _, LifecycleHandle as _,
-        RebuildHandle as _, RebuildReason as _, RenderObjectContext as _, RenderView as _,
-        StatefulView as _, View as _, ViewExt as _, ViewState as _, WindowClosed as _,
-        WindowHandle as _, WindowSubscription as _, impl_animated_view as _,
+        ConfiguredView as _, FieldMask as _, FieldOf as _, Fields as _, GlobalKey as _,
+        HostNoticeSubscription as _, InheritedView as _, IntoView as _, LifecycleHandle as _,
+        Observable as _, RebuildHandle as _, RebuildReason as _, RenderObjectContext as _,
+        RenderView as _, StatefulView as _, View as _, ViewExt as _, ViewState as _,
+        WindowClosed as _, WindowHandle as _, WindowSubscription as _, impl_animated_view as _,
         impl_inherited_view as _, impl_render_view as _, single_child_view_children as _,
     };
     use flui_sdk::widgets::__private::{

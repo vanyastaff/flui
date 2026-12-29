@@ -108,7 +108,7 @@ impl<D> FieldMask<D> {
     /// dependency.
     pub const ALL: Self = Self::from_set(FieldSet::ALL);
 
-    const fn from_set(set: FieldSet) -> Self {
+    pub(super) const fn from_set(set: FieldSet) -> Self {
         Self {
             set,
             data: PhantomData,
@@ -161,6 +161,11 @@ impl<D> FieldMask<D> {
     #[doc(hidden)]
     #[must_use]
     pub const fn erase(self) -> FieldSet {
+        self.set
+    }
+
+    /// The untyped set, inside `read_scope`, whose types check what it names.
+    pub(super) const fn set(self) -> FieldSet {
         self.set
     }
 }

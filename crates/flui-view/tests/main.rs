@@ -381,6 +381,7 @@ fn element_lifecycle_and_dependency_matrix() {
             ("provided_values::a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued", provided_values::a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued),
             ("provided_values::the_first_provide_of_an_element_mints_its_source_in_the_armed_build", provided_values::the_first_provide_of_an_element_mints_its_source_in_the_armed_build),
             ("provided_values::a_lookup_in_apply_view_stands_until_its_reader_is_deactivated", provided_values::a_lookup_in_apply_view_stands_until_its_reader_is_deactivated),
+            ("provided_values::a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves", provided_values::a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves),
             ("build_owner_tests::build_owners_have_isolated_focus_managers", build_owner_tests::build_owners_have_isolated_focus_managers as fn()),
             ("build_owner_tests::test_build_scope_processes_in_depth_order", build_owner_tests::test_build_scope_processes_in_depth_order as fn()),
             ("build_owner_tests::clean_binding_frames_report_no_builds", build_owner_tests::clean_binding_frames_report_no_builds as fn()),

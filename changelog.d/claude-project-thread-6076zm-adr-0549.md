@@ -23,3 +23,11 @@
   that absorb (ADR-0549 §1, §3).
 - **`flui-view`**: what a `create_state` or `init_state` that panicked looked up stays a hook's
   lookup until its element is deactivated, so the state made in its place is told of a change.
+- **`flui-view`**: `#[derive(InheritedData)]` is `#[derive(Observable)]`: each `FIELD_<NAME>` is a
+  `&'static FieldOf<Self, T>` in place of a `FieldMask<Self>`, and `field_mask_diff` is
+  `Observable::changed_fields`. `depend_on_field(field, f)` hands `f` the field alone, and
+  `depend_on_fields(f)` hands it a `Fields` whose `get` records each field it reads, in place of a
+  mask beside a closure over the whole value; `MediaQuery::depend_on_fields` and
+  `Theme::depend_on_fields` follow. No form reads a field without naming it: the empty mask,
+  which followed every field, has no successor, and `depend_on` reads the whole value (ADR-0549
+  §3).

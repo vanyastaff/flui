@@ -12,4 +12,5 @@ pub use build_context::{BuildContext, BuildContextExt, LifecycleContext, Lifecyc
 // behaviors during `build_scope`.
 pub(crate) use live_build_context::{BuildCapabilities, LiveBuildContext, read_inherited};
 // The unconstructible-outside-this-crate token gating dependency mutation.
+pub(crate) use build_context::read_fields;
 pub(crate) use build_context::sealed::CrateToken;

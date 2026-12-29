@@ -120,34 +120,62 @@ impl<'a> RenderObjectContext<'a> {
     /// the build before, so a provider this element stopped reading stops
     /// rebuilding it.
     pub fn depend_on<I: InheritedView, R>(&self, f: impl FnOnce(&I) -> R) -> Option<R> {
-        self.depend_on_set(crate::view::FieldSet::ALL, f)
+        self.depend_on_set(crate::view::FieldSet::ALL, None, f)
     }
 
     /// [`depend_on`](Self::depend_on) at field granularity, as
     /// [`BuildContextExt::depend_on_field`](crate::BuildContextExt::depend_on_field)
-    /// is: the element rebuilds only when a field in `mask` changes. An empty
-    /// mask depends on the whole provider.
-    pub fn depend_on_field<I: InheritedView, R>(
+    /// is: `f` receives the one field `field` names, and the element updates
+    /// only when that field changes.
+    pub fn depend_on_field<I: InheritedView, F: 'static, R>(
         &self,
-        mask: crate::view::FieldMask<I::Data>,
-        f: impl FnOnce(&I) -> R,
+        field: &'static crate::view::FieldOf<I::Data, F>,
+        f: impl FnOnce(&F) -> R,
     ) -> Option<R> {
-        self.depend_on_set(crate::view::followed(mask), f)
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0549 §3: the field is typed by the provider's data, which the signature checks"
+        )]
+        let fields = field.mask().erase();
+        self.depend_on_set(fields, None, |provider: &I| f(field.of(provider.data())))
+    }
+
+    /// [`depend_on`](Self::depend_on) for a value made of several fields, as
+    /// [`BuildContextExt::depend_on_fields`](crate::BuildContextExt::depend_on_fields)
+    /// is: the element depends on the fields `f` asks for through
+    /// [`Fields::get`](crate::Fields::get).
+    pub fn depend_on_fields<I: InheritedView, R>(
+        &self,
+        f: impl FnOnce(&crate::view::Fields<'_, I::Data>) -> R,
+    ) -> Option<R> {
+        let asked = std::cell::Cell::new(crate::view::FieldSet::NONE);
+        self.depend_on_set(crate::view::FieldSet::NONE, Some(&asked), |provider: &I| {
+            crate::context::read_fields(provider.data(), &asked, f)
+        })
     }
 
     fn depend_on_set<I: InheritedView, R>(
         &self,
-        mask: crate::view::FieldSet,
+        fields: crate::view::FieldSet,
+        asked: Option<&std::cell::Cell<crate::view::FieldSet>>,
         f: impl FnOnce(&I) -> R,
     ) -> Option<R> {
-        let value = read_inherited(
+        let mut result: Option<R> = None;
+        let mut once = Some(f);
+        read_inherited(
             self.tree?,
             self.element_id?,
             self.graph?,
             TypeId::of::<I>(),
-            mask,
-        )?;
-        value.downcast_ref::<I>().map(f)
+            fields,
+            asked,
+            &mut |any| {
+                if let (Some(provider), Some(call)) = (any.downcast_ref::<I>(), once.take()) {
+                    result = Some(call(provider));
+                }
+            },
+        );
+        result
     }
 
     /// The writer source of the owner the render object is mounted under, for

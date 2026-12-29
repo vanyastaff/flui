@@ -11,9 +11,9 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BoxedView, BuildContext, BuildContextExt, FieldMask, GlobalKey, InheritedView, IntoView,
-    LifecycleContext, Provided, ProvidedValue, RebuildReason, RenderView, Signal, SignalWriteExt,
-    StatefulView, StatelessView, View, ViewExt, ViewState,
+    BoxedView, BuildContext, BuildContextExt, FieldMask, FieldOf, Fields, GlobalKey, InheritedView,
+    IntoView, LifecycleContext, Observable, Provided, ProvidedValue, RebuildReason, RenderView,
+    Signal, SignalWriteExt, StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
 use crate::first_build::Trees;
@@ -1161,15 +1161,10 @@ pub(crate) fn a_failure_after_provide_ends_the_build_phase() {
 // A type published both ways
 // ============================================================================
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Observable)]
 struct Pair {
     first: u32,
     second: u32,
-}
-
-impl Pair {
-    const FIELD_FIRST: FieldMask<Self> = FieldMask::bit(0);
-    const FIELD_SECOND: FieldMask<Self> = FieldMask::bit(1);
 }
 
 /// An inherited view that a view may also publish as a value.
@@ -1195,11 +1190,7 @@ impl InheritedView for Paired {
     }
 
     fn changed_fields(&self, old: &Self) -> FieldMask<Pair> {
-        let changed = |same: bool, field| if same { FieldMask::NONE } else { field };
-        changed(self.pair.first == old.pair.first, Pair::FIELD_FIRST).union(changed(
-            self.pair.second == old.pair.second,
-            Pair::FIELD_SECOND,
-        ))
+        self.pair.changed_fields(&old.pair)
     }
 }
 
@@ -1235,21 +1226,23 @@ impl View for PublishesPaired {
     }
 }
 
-/// A render view that reads the second field of the [`Paired`] above it, through `mask`.
+/// A render view that reads one field of the [`Paired`] above it: what it saw and how often it read.
 #[derive(Clone)]
-struct ReadsSecond {
-    mask: FieldMask<Pair>,
+struct ReadsField {
+    field: &'static FieldOf<Pair, u32>,
     seen: Rc<Cell<Option<u32>>>,
+    reads: Rc<Cell<u32>>,
 }
 
-impl ReadsSecond {
+impl ReadsField {
     fn read(&self, ctx: &flui_view::RenderObjectContext<'_>) {
+        self.reads.set(self.reads.get() + 1);
         self.seen
-            .set(ctx.depend_on_field::<Paired, _>(self.mask, |paired| paired.pair.second));
+            .set(ctx.depend_on_field::<Paired, _, _>(self.field, |value| *value));
     }
 }
 
-impl RenderView for ReadsSecond {
+impl RenderView for ReadsField {
     type Protocol = BoxProtocol;
     type RenderObject = RenderSizedBox;
 
@@ -1268,28 +1261,24 @@ impl RenderView for ReadsSecond {
     }
 }
 
-impl View for ReadsSecond {
+impl View for ReadsField {
     fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::render_variable(self)
     }
 }
 
 /// A render view that names a field of what it reads is updated when that field changes, whether
-/// the type stands above it as an inherited view or as a published value, and so is one that names
-/// no field, which follows them all.
+/// the type stands above it as an inherited view or as a published value.
 #[test]
 fn a_render_view_that_reads_one_field_follows_a_published_value() {
     let kinds: [fn(Paired) -> BoxedView; 2] =
         [ViewExt::boxed, |paired| PublishesPaired(paired).boxed()];
-    let masks = [Pair::FIELD_SECOND, FieldMask::NONE];
-    for (provider, mask) in kinds
-        .into_iter()
-        .flat_map(|kind| masks.map(|mask| (kind, mask)))
-    {
+    for provider in kinds {
         let seen = Rc::new(Cell::new(None));
-        let child = ReadsSecond {
-            mask,
+        let child = ReadsField {
+            field: Pair::FIELD_SECOND,
             seen: Rc::clone(&seen),
+            reads: Rc::default(),
         }
         .boxed();
         let paired = |second| {
@@ -1314,16 +1303,18 @@ fn a_render_view_that_reads_one_field_follows_a_published_value() {
 /// of the same value.
 #[test]
 fn a_reader_of_another_field_is_passed_over() {
-    let reader = |mask| {
+    let reader = |field| {
+        let reads = Rc::new(Cell::new(0));
         let seen = Rc::new(Cell::new(None));
-        let view = ReadsSecond {
-            mask,
+        let view = ReadsField {
+            field,
             seen: Rc::clone(&seen),
+            reads: Rc::clone(&reads),
         };
-        (view.boxed(), seen)
+        (view.boxed(), seen, reads)
     };
-    let (of_first, first_saw) = reader(Pair::FIELD_FIRST);
-    let (of_second, second_saw) = reader(Pair::FIELD_SECOND);
+    let (of_first, first_saw, first_reads) = reader(Pair::FIELD_FIRST);
+    let (of_second, second_saw, second_reads) = reader(Pair::FIELD_SECOND);
     let child = crate::first_build::Row {
         children: vec![of_first, of_second],
     }
@@ -1338,8 +1329,9 @@ fn a_reader_of_another_field_is_passed_over() {
             .boxed(),
         ]);
         trees.build();
-        assert_eq!((first_saw.get(), second_saw.get()), (Some(1), Some(second)));
+        assert_eq!((first_saw.get(), second_saw.get()), (Some(0), Some(second)));
     }
+    assert_eq!((first_reads.get(), second_reads.get()), (1, 2));
 }
 
 // ============================================================================
@@ -2131,4 +2123,163 @@ pub(crate) fn a_lookup_in_apply_view_stands_until_its_reader_is_deactivated() {
         [] as [ElementId; 0],
         "the deactivation ended the hook's lookup"
     );
+}
+
+/// What an [`Asker`] saw: whether its lookup found a provider, its builds and its wakes.
+#[derive(Clone, Default)]
+struct Asked {
+    found: Rc<Cell<Option<bool>>>,
+    builds: Rc<Cell<usize>>,
+    changes: Rc<Cell<usize>>,
+}
+
+/// Looks the nearest [`Paired`] up and reads none of its fields: through a closure that asks for
+/// none, or through the `Option` alone.
+#[derive(Clone)]
+struct Asker {
+    asked: Asked,
+    option_alone: bool,
+}
+
+struct AskerState(Asked);
+
+impl StatefulView for Asker {
+    type State = AskerState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> AskerState {
+        AskerState(self.asked.clone())
+    }
+}
+
+impl ViewState<Asker> for AskerState {
+    fn did_change_dependencies(&mut self, _ctx: &dyn LifecycleContext) {
+        self.0.changes.set(self.0.changes.get() + 1);
+    }
+
+    fn build(&self, view: &Asker, ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.builds.set(self.0.builds.get() + 1);
+        let found = if view.option_alone {
+            ctx.depend_on_fields::<Paired, _>(|_| ()).is_some()
+        } else {
+            ctx.depend_on_fields::<Paired, _>(|fields| {
+                let _: &Fields<'_, Pair> = fields;
+            })
+            .is_some()
+        };
+        self.0.found.set(Some(found));
+        Leaf
+    }
+}
+
+impl View for Asker {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateful(self)
+    }
+
+    /// The same probe is the same view: a parent's rebuild does not build it.
+    fn should_skip_rebuild(&self, prev: &Self) -> bool {
+        Rc::ptr_eq(&self.asked.builds, &prev.asked.builds)
+    }
+}
+
+/// Publishes a [`Paired`] value while it holds one, and is no provider of it otherwise.
+#[derive(Clone)]
+struct MaybePaired {
+    pair: Option<Pair>,
+    child: BoxedView,
+}
+
+impl StatelessView for MaybePaired {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        if let Some(pair) = &self.pair {
+            values.value(Paired {
+                pair: pair.clone(),
+                child: self.child.clone(),
+            });
+        }
+    }
+}
+
+impl View for MaybePaired {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+}
+
+/// A lookup that reads no field of an inherited view's data is an edge with no field: a change
+/// of a field wakes it not, and what moves the lookup does: an element between it and its
+/// provider that starts publishing the type, and its own deactivation where no provider stands.
+pub(crate) fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
+    let closure = Asked::default();
+    let option = Asked::default();
+    let readers = Group(vec![
+        Asker {
+            asked: closure.clone(),
+            option_alone: false,
+        }
+        .boxed(),
+        Asker {
+            asked: option.clone(),
+            option_alone: true,
+        }
+        .boxed(),
+    ])
+    .boxed();
+    let view = |first, between: Option<Pair>| {
+        Paired {
+            pair: Pair { first, second: 0 },
+            child: MaybePaired {
+                pair: between,
+                child: readers.clone(),
+            }
+            .boxed(),
+        }
+        .boxed()
+    };
+    let seen = |asked: &Asked| (asked.found.get(), asked.builds.get(), asked.changes.get());
+    let frames = Frames::mount(&view(0, None));
+    for asked in [&closure, &option] {
+        assert_eq!(seen(asked), (Some(true), 1, 0), "both found the provider");
+    }
+
+    frames.update(&view(1, None));
+    for asked in [&closure, &option] {
+        assert_eq!(
+            seen(asked),
+            (Some(true), 1, 0),
+            "a field change wakes neither"
+        );
+    }
+
+    let between = Pair {
+        first: 2,
+        second: 2,
+    };
+    frames.update(&view(1, Some(between)));
+    for asked in [&closure, &option] {
+        assert_eq!(
+            seen(asked),
+            (Some(true), 2, 1),
+            "an element between them that starts publishing the type wakes both"
+        );
+    }
+
+    // Where no provider stands, the lookups found none; deactivation ends them.
+    let unprovided = Frames::mount(&readers);
+    for (slot, asked) in [&closure, &option].into_iter().enumerate() {
+        assert_eq!(seen(asked), (Some(false), 3, 1), "found no provider");
+        let reader = unprovided.child(unprovided.root, slot);
+        unprovided.deactivate(reader);
+        unprovided.activate(reader);
+        unprovided.drain();
+        assert_eq!(
+            seen(asked),
+            (Some(false), 4, 2),
+            "its activation runs `did_change_dependencies` and builds it"
+        );
+    }
 }

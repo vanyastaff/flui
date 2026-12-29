@@ -1,14 +1,12 @@
-//! A field selector of another data type does not compile.
+//! A field of another model than the provider's data does not compile (ADR-0549 §3).
 
 fn main() {
-    use flui_view::{BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedView};
+    use flui_view::{BoxedView, BuildContext, BuildContextExt, InheritedView, Observable};
 
-    #[derive(Clone, PartialEq)]
+    #[derive(Clone, PartialEq, Observable)]
     struct SizeData { size: u32 }
-    impl SizeData { const FIELD_SIZE: FieldMask<SizeData> = FieldMask::bit(0); }
-    #[derive(Clone, PartialEq)]
+    #[derive(Clone, PartialEq, Observable)]
     struct ThemeData { color: u32 }
-    impl ThemeData { const FIELD_COLOR: FieldMask<ThemeData> = FieldMask::bit(0); }
 
     #[derive(Clone)]
     struct SizeProvider { data: SizeData, child: BoxedView }
@@ -20,6 +18,6 @@ fn main() {
     }
 
     fn read(ctx: &dyn BuildContext) -> Option<u32> {
-        ctx.depend_on_field::<SizeProvider, _>(ThemeData::FIELD_COLOR, |p| p.data.size)
+        ctx.depend_on_field::<SizeProvider, _, _>(ThemeData::FIELD_COLOR, |color| *color)
     }
 }

@@ -8,41 +8,7 @@
 
 use super::into_view::BoxedView;
 
-pub use flui_foundation::read_scope::{FieldMask, FieldSet};
-
-/// The fields a dependency read through `mask` follows. An empty mask follows
-/// them all: a read that names no field would never rebuild its reader, and
-/// every public read is a dependency.
-pub(crate) fn followed<D>(mask: FieldMask<D>) -> FieldSet {
-    if mask.is_empty() {
-        tracing::debug!(
-            target: "flui.signals",
-            data = std::any::type_name::<D>(),
-            "a read with an empty mask is recorded as a dependency on the whole provider"
-        );
-        return FieldSet::ALL;
-    }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the data type is checked against the provider by the caller's signature"
-    )]
-    mask.erase()
-}
-
-/// Provider data that can say **which fields** changed between two values.
-///
-/// Opt in with `#[derive(InheritedData)]` (every field must be `PartialEq`),
-/// which also emits one `pub const FIELD_<NAME>: FieldMask<Self>` per field on the
-/// type. An `InheritedView` whose `Data` implements this overrides
-/// [`InheritedView::changed_fields`] with `self.data().field_mask_diff(old.data())`
-/// so dependents that used [`BuildContextExt::depend_on_field`] are notified
-/// per field. Whole-type dependents (`depend_on`) still rebuild on any change.
-///
-/// [`BuildContextExt::depend_on_field`]: crate::BuildContextExt::depend_on_field
-pub trait InheritedData: Sized + 'static {
-    /// The fields whose values differ between `self` and `other`.
-    fn field_mask_diff(&self, other: &Self) -> FieldMask<Self>;
-}
+pub use flui_foundation::read_scope::{FieldMask, FieldOf, FieldSet, Fields, Observable};
 
 /// A View that provides data to its descendants.
 ///
@@ -109,21 +75,24 @@ pub trait InheritedView: Clone + 'static + Sized {
     /// Called when a new InheritedView replaces an old one. It feeds the
     /// **default** [`changed_fields`](Self::changed_fields): `true` means every
     /// field (`FieldMask::ALL`), `false` means none. The notify path reads only
-    /// `changed_fields`, so a provider that overrides that method (a
-    /// `#[derive(InheritedData)]` data type) never has this one consulted —
-    /// keep it consistent (`self.data != old.data`) for readers of the code,
-    /// but it is not a second gate.
+    /// `changed_fields`, so a provider that overrides that method (an
+    /// [`Observable`] data type) never has this one consulted: keep it
+    /// consistent (`self.data != old.data`) for readers of the code, but it is
+    /// not a second gate.
     fn update_should_notify(&self, old: &Self) -> bool;
 
-    /// Which fields changed since `old` — the field-granular form of
+    /// Which fields changed since `old`: the field-granular form of
     /// [`update_should_notify`](Self::update_should_notify).
     ///
     /// Default: [`FieldMask::ALL`] when `update_should_notify` is true and
     /// [`FieldMask::NONE`] otherwise, so a provider that never opted in keeps
-    /// vanilla `InheritedWidget` behaviour. Providers whose `Data:
-    /// InheritedData` override this with `self.data().field_mask_diff(old.data())`.
-    /// The notify path uses only this method; `update_should_notify` is its
-    /// whole-type default, never a second gate.
+    /// vanilla `InheritedWidget` behaviour. A provider whose `Data` derives
+    /// [`Observable`] overrides this with `self.data().changed_fields(old.data())`,
+    /// and a reader that names a field through its `FieldOf`
+    /// ([`depend_on_field`](crate::BuildContextExt::depend_on_field)) is woken
+    /// by a change of that field alone. The mark of the provider's source uses
+    /// only this method; `update_should_notify` is its whole-type default,
+    /// never a second gate.
     fn changed_fields(&self, old: &Self) -> FieldMask<Self::Data> {
         if self.update_should_notify(old) {
             FieldMask::ALL

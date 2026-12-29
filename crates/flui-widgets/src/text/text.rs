@@ -304,13 +304,11 @@ impl Text {
             .depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
             .unwrap_or_default();
         let (sizing, weight) = ctx
-            .depend_on_field::<MediaQuery, _>(
-                MediaQueryData::FIELD_TEXT_SIZING | MediaQueryData::FIELD_FONT_WEIGHT_ADJUSTMENT,
-                |media| {
-                    let data = media.data();
-                    (Some(data.text_sizing.clone()), data.font_weight_adjustment)
-                },
-            )
+            .depend_on_fields::<MediaQuery, _>(|fields| {
+                let sizing = fields.get(MediaQueryData::FIELD_TEXT_SIZING).clone();
+                let weight = *fields.get(MediaQueryData::FIELD_FONT_WEIGHT_ADJUSTMENT);
+                (Some(sizing), weight)
+            })
             .unwrap_or_default();
 
         // `TextStyle` has no `inherit` flag, so the merge is unconditional (all

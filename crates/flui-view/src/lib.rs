@@ -187,9 +187,9 @@ pub use owner::{
     ElementOwner, KeepAliveHandle, KeepAliveLease, RebuildHandle, RebuildReason, UnmountHook,
 };
 pub use reactive::{
-    EventContext, EventContextError, EventError, EventOutcome, Reactive, ReadScope, Signal,
-    SignalError, SignalSender, SignalSlot, SignalWriteExt, WriteTarget, Writer, WriterSource,
-    callback, callback_ref, callback_with,
+    EventContext, EventContextError, EventError, EventOutcome, Field, Model, ModelSender, Reactive,
+    ReadScope, ReadSignal, Signal, SignalError, SignalSender, SignalSlot, SignalWriteExt,
+    WriteTarget, Writer, WriterSource, callback, callback_ref, callback_with,
 };
 // Heterogeneous children
 pub use seq::ViewSeq;
@@ -199,10 +199,10 @@ pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 pub use view::equal as __equal;
 pub use view::{
     AnimatedView, BoxedElement, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth,
-    ErrorView, ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,
-    IntoElement, IntoView, Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
-    RenderObjectContextError, RenderView, RenderViewState, StatefulRenderView, StatefulView,
-    StatelessView, View, ViewExt, ViewState, ViewValue,
+    ErrorView, ErrorViewBuilder, FieldMask, FieldOf, FieldSet, Fields, FrameworkError,
+    InheritedView, IntoElement, IntoView, Memo, Observable, ParentDataConfig, ParentDataView,
+    ProxyView, RenderObjectContext, RenderObjectContextError, RenderView, RenderViewState,
+    StatefulRenderView, StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
 };
 
 // ============================================================================
@@ -219,7 +219,7 @@ pub use view::{
 /// ```
 pub mod prelude {
     // The view traits with their derives, which share the traits' names.
-    pub use crate::{InheritedData, StatefulView, StatelessView, ViewValue};
+    pub use crate::{Observable, StatefulView, StatelessView, ViewValue};
 
     pub use crate::{BuildContext, BuildContextExt, LifecycleContext, LifecycleContextExt};
     // Signal writes (`set`/`update`/`set_if_changed`). Reads need no import:

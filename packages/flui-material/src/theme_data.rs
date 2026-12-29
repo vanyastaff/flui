@@ -770,7 +770,7 @@ pub enum MaterialStyle {
 /// assert_eq!(theme.text_theme, ThemeData::light().text_theme);
 /// ```
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, flui_sdk::view::prelude::InheritedData)]
+#[derive(Debug, Clone, PartialEq, flui_sdk::view::prelude::Observable)]
 pub struct ThemeData {
     /// The Material 3 color roles this theme provides.
     pub color_scheme: ColorScheme,

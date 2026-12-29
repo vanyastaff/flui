@@ -213,7 +213,10 @@ checks that conversion preserves a NaN-bearing matrix rather than dropping it.
 UI runtime's reactive graph (ADR-0085 §2); the graph itself — slot arena, reader registry, writes,
 the build-time guard — lives in `flui-view`, and so does every type that names a reader.
 
-**What it holds.** The handles (`SignalSlot`, `Signal<T>`, `SignalSender<T>`), the error type
+**What it holds.** The handles (`SignalSlot`, `Signal<T>`, `SignalSender<T>`, and for a model
+whose fields are bits of one source, `Model<M>`, `ModelSender<M>`, `Field<M, T>` and the
+read-only `ReadSignal<T>`, ADR-0549 §2), the field vocabulary (`Observable`, `FieldOf<M, T>`,
+`Fields<M>`), the error type
 (`SignalError`, with `Display`/`Error` written by hand because foundation takes no
 `thiserror`), the read-only graph face (`ReadGraph`: `graph_id` and `read_erased`), the
 subscription sink (`ReaderSink::subscribe(slot, fields)`, with the `FieldSet` the read named;

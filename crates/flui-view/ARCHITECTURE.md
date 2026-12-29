@@ -673,14 +673,18 @@ depth. Where the tables sit depends on provider depth alone: the layer at each m
 folds its chain into one table, once, the first time a provider four layers below it mounts, and
 every provider four to seven layers below it shares that table. A control whose own providers
 nest fewer than four deep copies no table, however many providers sit above it.
-`#[derive(InheritedData)]` generates `FieldMask` constants per field; `InheritedView::changed_fields`
-diffs old and new data per field; `depend_on_field(mask, …)` records a masked dependency, and a
-provider update rebuilds only dependents whose mask intersects the change. The whole-type read
-is the all-bits mask; an empty mask is promoted to a whole-provider dependency rather than
-silently opting out. There is no read path that does not record a dependency.
+`#[derive(Observable)]` generates one `FIELD_<NAME>: &'static FieldOf<Self, T>` constant per field
+and `Observable::changed_fields`, which diffs old and new data per field;
+`InheritedView::changed_fields` returns it. `depend_on_field(field, f)` records the field's bit and
+hands `f` that field; `depend_on_fields(f)` records the bits of the fields `f` asks for through
+`Fields::get`, and a lookup that asks for none is an edge with no field, which only a move of what
+it finds wakes (ADR-0549 §3). A provider update rebuilds only the dependents whose fields meet the
+change; `depend_on` reads the whole value and records every field. There is no read path that does
+not record a dependency.
 
-**Typing.** Aspects are compile-time field masks and every public read depends. There is no blanket `Data: PartialEq` bound — the diff
-comes from the opt-in derive. A lookup and a signal read are edges of one ledger, the reactive
+**Typing.** A field is a typed constant of its model and every public read depends. There is no
+blanket `Data: PartialEq` bound: the diff comes from the opt-in derive. A lookup and a signal read
+are edges of one ledger, the reactive
 graph's, where an element that publishes is a source (ADR-0549 §1, §3): a provider that changed
 marks its source, and the drain's fan-out wakes the readers whose fields meet the change before its
 next pop, as it does for a signal.

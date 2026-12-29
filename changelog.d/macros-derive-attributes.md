@@ -7,7 +7,7 @@
 
 ### Changed
 
-- The `StatelessView`, `StatefulView` and `InheritedData` derives are exported from `flui_view`
+- The `StatelessView`, `StatefulView` and `Observable` derives are exported from `flui_view`
   beside the traits of the same names, not only from its prelude: `use flui_view::StatelessView`
   brings the trait and the derive together.
 - A derive attribute that would do nothing is a compile error. That is one in a place that
@@ -48,7 +48,7 @@
   crate no longer breaks the expansion.
 - `#[flui::main]` on a function named `app` builds for Android: the parameter of the generated
   `android_main` shadowed it.
-- `#[derive(InheritedData)]` reports a field that is not `PartialEq` at the field, where it
+- `#[derive(Observable)]` reports a field that is not `PartialEq` at the field, where it
   pointed at the derive.
 - `#[derive(MotionValue)]` builds when the derive and the fields come from different
   `macro_rules!` contexts, which failed with "cannot find value `self`".

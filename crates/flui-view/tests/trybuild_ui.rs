@@ -40,8 +40,10 @@ fn ui_tests() {
     // A `#[view(...)]` the derive could not act on is refused, not ignored.
     t.compile_fail("tests/ui/view_attribute_placement.rs");
     t.compile_fail("tests/ui/view_key_field_is_not_a_key.rs");
-    // A provider's field that cannot be compared is reported at the field.
-    t.compile_fail("tests/ui/inherited_data_field_is_not_partial_eq.rs");
+    // A model's field that cannot be compared is reported at the field, and a field set
+    // carries 64 fields (ADR-0549 §3).
+    t.compile_fail("tests/ui/observable_field_is_not_partial_eq.rs");
+    t.compile_fail("tests/ui/observable_of_more_than_64_fields_is_refused.rs");
     // ADR-0448 §2: a `ViewValue` type holds no field that cannot compare by value.
     t.compile_fail("tests/ui/view_value_field_is_a_cell.rs");
     // Guards moved from doctests (issue #1269): each case's first line says what it holds.
@@ -51,7 +53,8 @@ fn ui_tests() {
     t.compile_fail("tests/ui/build_context_has_no_writer_source.rs");
     t.compile_fail("tests/ui/build_context_lends_no_graph.rs");
     t.compile_fail("tests/ui/build_context_reaches_no_capability.rs");
-    t.compile_fail("tests/ui/depend_on_field_takes_its_own_providers_mask.rs");
+    t.compile_fail("tests/ui/depend_on_field_takes_its_own_providers_field.rs");
+    t.compile_fail("tests/ui/field_of_another_model_is_refused.rs");
     t.compile_fail("tests/ui/field_mask_of_another_type_is_refused.rs");
     t.compile_fail("tests/ui/scene_frame_is_unsafe.rs");
 }
