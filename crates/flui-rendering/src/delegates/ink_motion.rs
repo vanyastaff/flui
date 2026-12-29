@@ -4,7 +4,11 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, RRect};
 use flui_layer::{MotionTrack, TrackTime, TransformTrack};
+use flui_painting::paint::Clip;
 use smallvec::SmallVec;
+
+use crate::context::FragmentScope;
+use crate::traits::PaintClip;
 
 /// How ink drawn by [`CustomPaintContext::draw_in_motion`] moves: a transform and any number of
 /// fades, each on a motion track (ADR-0439 §2), inside a rounded box that stands still.
@@ -83,6 +87,21 @@ impl InkMotion {
     /// Whether a track moves the ink at all.
     pub(super) fn is_tracked(&self) -> bool {
         self.transform.is_some() || !self.fades.is_empty()
+    }
+
+    /// The scopes the ink is recorded in, the outermost first. The clip is inside the fades: the
+    /// engine puts an alpha into ink that a clip cuts, and takes a target for a group whose clip
+    /// cuts it.
+    pub(crate) fn scopes(&self) -> impl Iterator<Item = FragmentScope> {
+        let fades = self.fades.iter().cloned().map(FragmentScope::Fade);
+        let clip = self.clip.map(|rrect| {
+            FragmentScope::Clip(PaintClip::RRect {
+                rrect: rrect.into(),
+                behavior: Clip::AntiAlias,
+            })
+        });
+        let moves = self.transform.clone().map(FragmentScope::Move);
+        fades.chain(clip).chain(moves)
     }
 
     /// The matrix the ink rests under.

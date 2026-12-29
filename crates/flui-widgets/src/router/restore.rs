@@ -1,8 +1,11 @@
 //! [`Restore`]: the state a [`Router`](super::Router) opens on instead of its
 //! floor (ADR-0443 §4).
 
+use std::cell::OnceCell;
+use std::ops::Range;
+
 use super::opening::Opening;
-use super::parked::{branch_of, branched_run, in_one_run};
+use super::parked::{PlacedLevel, branch_of, in_one_run};
 use super::routable::Routable;
 use super::router::{clone_routes, paths};
 use crate::support::retirement::RetiredValues;
@@ -47,6 +50,9 @@ pub(super) struct SavedLevel<R> {
     pub(super) routes: RetiredValues<R>,
     pub(super) starts: RunStarts,
     pub(super) parked: RetiredValues<ParkedRun<R>>,
+    /// How the entries stand, once a run was looked for among them. Read before
+    /// the last start went in, it is of no more use.
+    pub(super) placed: OnceCell<PlacedLevel>,
 }
 
 impl<R: Routable> SavedLevel<R> {
@@ -55,6 +61,7 @@ impl<R: Routable> SavedLevel<R> {
             routes: RetiredValues(routes),
             starts: RunStarts::default(),
             parked: RetiredValues(Vec::new()),
+            placed: OnceCell::new(),
         }
     }
 
@@ -74,7 +81,23 @@ impl<R: Routable> SavedLevel<R> {
         if !one_run {
             return Err(RunStartError::NotOneRun { at, depth });
         }
-        self.starts.insert(start)
+        self.starts.insert(start)?;
+        self.placed = OnceCell::new();
+        Ok(())
+    }
+
+    /// Where the run of a branched variant at `depth` is whose bottom entry is the
+    /// one `at`, as [`PlacedLevel::branched_run`] finds it.
+    pub(super) fn branched_run(&self, at: usize, depth: usize) -> Option<Range<usize>> {
+        let routes = &self.routes.0;
+        let placed = if let Some(placed) = self.placed.get() {
+            placed
+        } else {
+            // The prefixes print here, which is user code: outside the cell.
+            let placed = PlacedLevel::of(routes, &self.starts);
+            self.placed.get_or_init(|| placed)
+        };
+        placed.branched_run(routes, at, depth)
     }
 }
 
@@ -414,7 +437,7 @@ fn attach<R: Routable>(
     let (at, depth) = (run.at, run.depth);
     let parent = &level.routes.0;
     let holds = (depth > above)
-        .then(|| branched_run(parent, &level.starts, at, depth))
+        .then(|| level.branched_run(at, depth))
         .flatten()
         .ok_or(ParkedRunError::NoBranchedRun { at, depth })?;
     let branch = |route: &R| branch_of(route, depth - 1);

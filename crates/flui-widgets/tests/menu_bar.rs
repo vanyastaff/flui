@@ -670,9 +670,16 @@ fn an_entry_that_moves_the_focus_has_the_last_word() {
 }
 
 /// The menus change while one is open: it closes, the focus goes back, and a
-/// listener of the focus may write to the application's state then.
+/// listener of the focus may write to the application's state then. A place that
+/// goes with the menus is not focused on its way out.
 #[test]
 fn a_bar_with_other_menus_lets_go() {
+    for place_stays in [true, false] {
+        lets_go(place_stays);
+    }
+}
+
+fn lets_go(place_stays: bool) {
     let built = SharedSignal::new(0_u32);
     let count = Rc::new(Cell::new(0_u32));
     let (told, counts) = (built.clone(), Rc::clone(&count));
@@ -687,9 +694,13 @@ fn a_bar_with_other_menus_lets_go() {
             .can_request_focus(false)
             .on_focus_change(move |_ctx, _has| {
                 counts.set(counts.get() + 1);
-                // Refused while the tree is built.
                 told.update(|_built| ());
             });
+            let page = if built == 0 || place_stays {
+                page.boxed()
+            } else {
+                SizedBox::new(120.0, 40.0).boxed()
+            };
             let bar = MenuBar::new(page).file([GestureCommand::new("Quit", Quit).into()]);
             if built == 0 {
                 bar.boxed()
@@ -708,8 +719,10 @@ fn a_bar_with_other_menus_lets_go() {
     built.set(1);
     live.settle();
     assert_eq!(live.entries(), [""; 0]);
-    assert!(live.works_in("Left"));
-    assert_eq!(count.get(), before + 1);
+    if place_stays {
+        assert!(live.works_in("Left"));
+    }
+    assert_eq!(count.get(), before + u32::from(place_stays));
     live.t.finish();
 }
 

@@ -458,7 +458,7 @@ fn an_upload_that_panics_after_its_refusal_lets_the_textures_go() {
 ///
 /// Red-check: put the painter back after `Error::Gpu` in
 /// `GpuContext::draw_slot` and it keeps its recordings; present after the
-/// fault in `WindowSlot::present` and the window announces the frame.
+/// fault in `WindowSlot::draw_lent` and the window announces the frame.
 #[test]
 fn a_faulted_window_frame_is_neither_presented_nor_committed() {
     let (mut context, slot, shown, refused) =
