@@ -108,6 +108,7 @@ impl ContextSlot {
     }
 
     /// The window the slot shows, if it is one.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
         match self {
             Self::Offscreen(_) | Self::Standing(_) => None,
