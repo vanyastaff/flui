@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-28)
 - **Date:** 2026-12-27
+- **Revised:** 2026-12-29: the local inbox keeps six mark bits, with the rerun mark of a layout
+  that asks for itself
 - **Supersedes:** [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md) §2 only
   (`GenSlots` as the one ledger, and a slot's first and last value: a sealed arena keeps a
   `SealedGenSlots`, mints from its lease's floor and closes a slot at `Count::LAST`), §3 only for
@@ -397,7 +399,8 @@ impl PipelineOwner {
   now.
   The local inbox stores a `Generation` today
   (`pipeline/local_invalidation.rs:27`, `:44-46`): it stores a `TaggedSealedCount`, whose tag is
-  its two flags and its five mark bits (the four phases and the sample mark of ADR-0521), beside
+  its two flags and its six mark bits (the four phases, the sample mark of ADR-0521 and the rerun
+  mark of a layout that asks for itself again), beside
   the epoch, and stays 16 bytes, which its `const` assertion holds (`:41`). A later table cannot
   store less by mistake, since a sealed key
   offers no count but as a name.
