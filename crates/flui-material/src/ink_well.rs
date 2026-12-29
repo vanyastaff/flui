@@ -25,7 +25,8 @@ use flui_sdk::widgets::__private::node::{
 use flui_sdk::widgets::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, BoundPress, ButtonActivateIntent, CustomPaint,
-    MotionScope, PressHold, WidgetState, WidgetStateProperty, WidgetStatesController,
+    MotionScope, PressFeedback, PressHold, WidgetState, WidgetStateProperty,
+    WidgetStatesController,
 };
 
 use crate::ripple::{Alarm, Indication, IndicationPainter, IndicationStyle, RippleScope};
@@ -64,6 +65,8 @@ struct SeldomParts {
     double_tap: Option<TapCallback>,
     long_press: Option<TapCallback>,
     secondary_tap: Option<TapCallback>,
+    /// The well answers a press with neither a sound nor a haptic.
+    quiet: bool,
 }
 
 impl SeldomParts {
@@ -370,6 +373,18 @@ impl InkWell {
         Rc::make_mut(self.seldom.get_or_insert_with(Rc::default))
     }
 
+    /// Whether the well answers a tap and a long press with the sound and the
+    /// haptic of the platform ([`PressFeedback`]). It does by default; a control
+    /// that gives its own feedback turns this off (Flutter's
+    /// `InkResponse.enableFeedback`).
+    #[must_use]
+    pub fn enable_feedback(mut self, enable: bool) -> Self {
+        if enable == self.seldom.as_deref().is_some_and(|parts| parts.quiet) {
+            self.seldom_mut().quiet = !enable;
+        }
+        self
+    }
+
     /// Sets the handler of a double tap. A well with one waits for the
     /// double-tap timeout before a lone tap fires, as Flutter's does.
     #[must_use]
@@ -452,6 +467,8 @@ struct Core {
     activation: RefCell<Activation>,
     /// The state layer and ripple, shared with the painter.
     indication: Rc<Indication>,
+    /// What the platform answers a press with.
+    feedback: RefCell<PressFeedback>,
     /// This core, for the deactivation timer's listener.
     this: std::rc::Weak<Self>,
 }
@@ -494,6 +511,9 @@ impl Core {
         // reads the states set (e.g. to resolve its own overlay) observes
         // `Pressed`.
         let hold = self.indication.states().hold_pressed();
+        if let Some(feedback) = self.feedback() {
+            feedback.tap();
+        }
         let outcome = press.press(ctx);
         self.cancel_pending_deactivation();
         // The new hold is taken before the old one goes, so `Pressed` stays
@@ -550,6 +570,13 @@ impl Core {
 
         let outgoing = self.activation.borrow_mut().timer.replace(owner);
         drop(outgoing);
+    }
+
+    /// What the well answers a press with, cloned out so the slot is free while
+    /// it plays; `None` for a well that was told to give none.
+    fn feedback(&self) -> Option<PressFeedback> {
+        let quiet = (self.handlers.borrow().seldom.as_deref()).is_some_and(|parts| parts.quiet);
+        (!quiet).then(|| self.feedback.borrow().clone())
     }
 
     /// Run the current handler of a press beyond the tap, which `slot`
@@ -681,6 +708,8 @@ impl InkWellState {
     /// Read the ambient clock, ripple configuration, theme colour and motion
     /// policy, registering a dependency on each.
     fn read_ambient(&self, ctx: &dyn LifecycleContext) {
+        let displaced = self.core.feedback.replace(PressFeedback::of(ctx));
+        drop(displaced);
         let scope = MotionScope::of(ctx);
         let has_clock = scope.vsync().is_some();
         let indication = &self.core.indication;
@@ -728,6 +757,7 @@ impl StatefulView for InkWell {
                 seldom: self.seldom.clone(),
             }),
             activation: RefCell::default(),
+            feedback: RefCell::default(),
             indication,
             this: std::rc::Weak::clone(this),
         });
@@ -983,8 +1013,12 @@ fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
     }
     if presses.long_press {
         let core = Rc::clone(core);
-        feedback =
-            feedback.on_long_press(move |ctx| core.run_seldom(ctx, |parts| &parts.long_press));
+        feedback = feedback.on_long_press(move |ctx| {
+            if let Some(feedback) = core.feedback() {
+                feedback.long_press();
+            }
+            core.run_seldom(ctx, |parts| &parts.long_press);
+        });
     }
     if presses.secondary_tap {
         let core = Rc::clone(core);

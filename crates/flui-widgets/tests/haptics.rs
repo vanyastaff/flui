@@ -11,15 +11,15 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::haptics::{
     HapticOutcome, HapticPattern, HapticRequest, HapticTicket, HapticTiming,
 };
-use flui_platform::{HapticFeedback, SystemPreferences};
+use flui_platform::{HapticFeedback, SystemPreferences, TargetPlatform};
 use flui_view::HapticsMode;
 use flui_view::element::ElementKind;
 use flui_view::{
     BuildContext, IntoView, LifecycleContext, StatefulView, View, ViewExt as _, ViewState,
 };
-use flui_widgets::{Column, GestureDetector, SizedBox};
+use flui_widgets::{Column, GestureDetector, PressFeedback, SizedBox};
 
-use crate::common::harness::mount;
+use crate::common::harness::{mount, mount_on};
 
 type Slot = Rc<RefCell<Option<HapticsHandle>>>;
 
@@ -330,4 +330,74 @@ fn frame_presented_widget_haptics_follow_the_presentation() {
             ),
         ],
     );
+}
+
+type FeedbackSlot = Rc<RefCell<PressFeedback>>;
+
+/// Keeps the press feedback its element took, as a control does.
+#[derive(Clone)]
+struct FeedbackProbe {
+    slot: FeedbackSlot,
+}
+
+struct FeedbackProbeState {
+    slot: FeedbackSlot,
+}
+
+impl StatefulView for FeedbackProbe {
+    type State = FeedbackProbeState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> FeedbackProbeState {
+        FeedbackProbeState {
+            slot: Rc::clone(&self.slot),
+        }
+    }
+}
+
+impl ViewState<FeedbackProbe> for FeedbackProbeState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        *self.slot.borrow_mut() = PressFeedback::of(ctx);
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        *self.slot.borrow_mut() = PressFeedback::of(ctx);
+    }
+
+    fn build(&self, _view: &FeedbackProbe, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::square(10.0)
+    }
+}
+
+impl View for FeedbackProbe {
+    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
+        ElementKind::stateful(self)
+    }
+}
+
+/// A long press vibrates on a phone, as its own controls do, and a tap and a desktop's long press
+/// do not; under a `HapticsMode` that is off nothing plays.
+#[test]
+fn press_feedback_vibrates_for_a_long_press_as_its_platform_does() {
+    for (platform, expected) in [
+        (TargetPlatform::Android, vec![HapticFeedback::Vibrate]),
+        (TargetPlatform::iOS, vec![HapticFeedback::HeavyImpact]),
+        (TargetPlatform::MacOS, vec![]),
+    ] {
+        for enabled in [true, false] {
+            let slot = FeedbackSlot::default();
+            let probe = FeedbackProbe {
+                slot: Rc::clone(&slot),
+            };
+            let harness = mount_on(HapticsMode::new(probe).enabled(enabled), platform);
+            let feedback = slot.borrow().clone();
+            feedback.tap();
+            assert_eq!(harness.window().haptic_actuator().feedback(), []);
+            feedback.long_press();
+            assert_eq!(
+                harness.window().haptic_actuator().feedback(),
+                if enabled { expected.clone() } else { vec![] },
+                "{platform:?}, haptics enabled: {enabled}"
+            );
+        }
+    }
 }

@@ -21,6 +21,10 @@ use common::{lay_out, tight};
 use flui_material::{Checkbox, InkWell, Theme, ThemeData};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
+use flui_platform::capability::ProviderContext;
+use flui_platform::sound::{SoundCapability, SystemSound, SystemSounds};
+use flui_platform::testing::RecordedSounds;
+use flui_platform::{TargetPlatform, Unsupported};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{ElementId, Node, Preorder, WindowId};
 use flui_protocol::wire::{ActionName, Role};
@@ -1385,5 +1389,61 @@ impl ViewState<PressesProbe> for PressesProbeState {
             .on_tap(move |_| tap.borrow_mut().push("outer tap"))
             .on_secondary_tap(move |_| secondary.borrow_mut().push("outer secondary"))
             .child(well)
+    }
+}
+
+/// What a well plays on `platform` for a tap, for Enter and for a long press.
+fn clicks_of(platform: TargetPlatform, well: InkWell) -> [Vec<SystemSound>; 3] {
+    let system = RecordedSounds::default();
+    let provided = system.clone();
+    let mut t = Tester::mount_in(
+        Center::new().child(
+            well.on_tap(|_| ())
+                .on_long_press(|_| ())
+                .child(labelled(60.0, 40.0)),
+        ),
+        TestWindow::new(WindowSpec::new(200, 200).platform(platform))
+            .capability::<SoundCapability>(move |_: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(SystemSounds::new(provided.clone()))
+            }),
+    );
+    t.tap(&find::text("Well"));
+    let tap = system.take_played();
+    t.press_keys_on(&find::text("Well"), &["Enter"]);
+    let key = system.take_played();
+    t.long_press(&find::text("Well"));
+    let long_press = system.take_played();
+    t.finish();
+    [tap, key, long_press]
+}
+
+/// Android clicks for a tap and for the key that stands for one, iOS for a long press, a desktop
+/// for neither, and a well told to give no feedback stays silent (Flutter's `Feedback`).
+#[test]
+fn a_well_answers_a_press_with_the_click_of_its_platform() {
+    let click = || vec![SystemSound::Click];
+    for (platform, expected) in [
+        (TargetPlatform::Android, [click(), click(), vec![]]),
+        (TargetPlatform::iOS, [vec![], vec![], click()]),
+        (TargetPlatform::Windows, [vec![], vec![], vec![]]),
+    ] {
+        assert_eq!(
+            clicks_of(platform, InkWell::new()),
+            expected,
+            "{platform:?}"
+        );
+        assert_eq!(
+            clicks_of(platform, InkWell::new().enable_feedback(false)),
+            [vec![], vec![], vec![]],
+            "{platform:?}, no feedback"
+        );
+        assert_eq!(
+            clicks_of(
+                platform,
+                InkWell::new().enable_feedback(false).enable_feedback(true)
+            ),
+            expected,
+            "{platform:?}, feedback on again"
+        );
     }
 }

@@ -291,6 +291,7 @@ support = [
     "PopupRoute",
     "PreferredSizeView",
     "Press",
+    "PressFeedback",
     "PreviousFocusAction",
     "PreviousFocusIntent",
     "PushCompletion",
