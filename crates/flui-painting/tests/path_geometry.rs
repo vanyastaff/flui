@@ -1256,28 +1256,54 @@ pub(crate) fn a_quadratic_with_its_control_on_an_end_points_along_the_chord() {
 pub(crate) fn a_cubic_with_controls_on_an_end_points_at_the_next_control() {
     let toward_control = (2.0 / 5.0_f64.sqrt(), 1.0 / 5.0_f64.sqrt());
     for size in [1.0, 1e-120, 1e120] {
-        let at = |x: f64, y: f64| Point::new(x * size, y * size);
-        let one_control = {
+        let at = |(x, y): (f64, f64)| Point::new(x * size, y * size);
+        let cubic = |points: [(f64, f64); 4]| {
+            let [start, first, second, end] = points.map(at);
             let mut path = Path::new();
-            path.move_to(at(0.0, 0.0));
-            path.cubic_to(at(0.0, 0.0), at(100.0, 50.0), at(100.0, 0.0));
+            path.move_to(start);
+            path.cubic_to(first, second, end);
             path
         };
-        let both_controls = {
-            let mut path = Path::new();
-            path.move_to(at(0.0, 0.0));
-            path.cubic_to(at(0.0, 0.0), at(0.0, 0.0), at(30.0, 40.0));
-            path
-        };
-        for (case, path, expected) in [
-            ("one control on the start", one_control, toward_control),
-            ("both controls on the start", both_controls, (0.6, 0.8)),
+        let (origin, end) = ((0.0, 0.0), (30.0, 40.0));
+        for (case, points, at_the_end, expected) in [
+            (
+                "one control on the start",
+                [origin, origin, (100.0, 50.0), (100.0, 0.0)],
+                false,
+                toward_control,
+            ),
+            (
+                "both controls on the start",
+                [origin, origin, origin, end],
+                false,
+                (0.6, 0.8),
+            ),
+            (
+                "one control on the end",
+                [origin, (-70.0, -10.0), end, end],
+                true,
+                toward_control,
+            ),
+            (
+                "both controls on the end",
+                [origin, end, end, end],
+                true,
+                (0.6, 0.8),
+            ),
         ] {
-            let (point, tangent) = path
-                .measure()
-                .position_and_tangent_at(0.0)
+            let measure = cubic(points).measure();
+            let (distance, corner) = if at_the_end {
+                (measure.total_length(), at(points[3]))
+            } else {
+                (0.0, at(points[0]))
+            };
+            let (point, tangent) = measure
+                .position_and_tangent_at(distance)
                 .expect("a point of the path");
-            assert_eq!(point, at(0.0, 0.0), "{case} at size {size}");
+            assert!(
+                (point.x - corner.x).hypot(point.y - corner.y) <= 1e-9 * size,
+                "{case} at size {size}: {point:?}"
+            );
             assert!(
                 (tangent.x - expected.0).abs() < 1e-9 && (tangent.y - expected.1).abs() < 1e-9,
                 "{case} at size {size}: {tangent:?}"
@@ -1286,8 +1312,8 @@ pub(crate) fn a_cubic_with_controls_on_an_end_points_at_the_next_control() {
     }
 }
 
-/// A query answers the point its distance along the curve reaches, to the thousandth of a pixel
-/// the measure promises: the piece `extract` cuts there ends at it.
+/// A query answers the point its distance along the curve reaches: the piece `extract` cuts there
+/// ends within five thousandths of a pixel of it, the errors of both added.
 pub(crate) fn a_query_answers_where_a_cut_at_its_distance_ends() {
     let mut path = Path::new();
     path.move_to(Point::new(5.0, 7.0));

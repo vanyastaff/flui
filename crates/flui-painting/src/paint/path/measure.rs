@@ -9,7 +9,7 @@ use super::{CURVE_TOLERANCE, LocalSegment, Path, PathFillType, from_kurbo};
 struct MeasuredSegment {
     local: LocalSegment,
     /// The local copy by arc length, so a query looks its point up instead of solving for the
-    /// curve parameter. `None` where the local copy is too short for a table.
+    /// curve parameter. `None` for a line, and where the local copy is too short for a table.
     by_length: Option<MeasuredCurve>,
     start_distance: f64,
     end_distance: f64,
@@ -164,8 +164,12 @@ impl MeasuredSegment {
     }
 }
 
-/// `curve` by arc length, within [`CURVE_TOLERANCE`].
+/// `curve` by arc length, within [`CURVE_TOLERANCE`]. `None` for a line, whose length its ends
+/// already share out evenly.
 fn by_length(curve: PathSeg) -> Option<MeasuredCurve> {
+    if matches!(curve, PathSeg::Line(_)) {
+        return None;
+    }
     let path = [PathEl::MoveTo(curve.start()), curve.as_path_el()];
     MeasuredCurve::from_path(path, CURVE_TOLERANCE).next()
 }
