@@ -266,7 +266,9 @@ pub(super) fn harness_paragraph_live_root_color_repaints_without_layout() {
 /// Red-check: leave the subscription in place at a detach, and the source keeps its listener.
 /// ```diff
 /// src/text/paragraph.rs
+/// -        if let Some(live) = &mut self.root_color {
 /// -            live.subscriptions.detach(&mut failure);
+/// +        if let Some(live) = &mut self.root_color {
 /// +            let _ = (live, &mut failure);
 /// ```
 pub(super) fn harness_paragraph_detached_live_root_color_marks_nothing() {
