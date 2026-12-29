@@ -4,8 +4,8 @@
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
 //! and `translation`/`rotation`/`scale` TRS), `pbrMetallicRoughness` materials,
-//! and embedded `KTX2` textures without pulling `gltf` or `serde_json` into
-//! production dependencies.
+//! embedded `KTX2` textures and `KHR_lights_punctual` lights without pulling
+//! `gltf` or `serde_json` into production dependencies.
 
 use flui_foundation::geometry::Matrix4;
 use rustc_hash::FxHashMap;
@@ -19,6 +19,10 @@ use super::{
     scene::{MeshInstance3d, PbrMaterial, Scene3d},
 };
 
+mod lights;
+
+use lights::{Lights, PlacedLight, light_scene};
+
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
 const GLB_VERSION_2: u32 = 2;
 const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
@@ -27,6 +31,8 @@ const MAX_GLB_BYTES: usize = 256 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 const MAX_NODE_DEPTH: usize = 64;
 const MAX_SCENE_INSTANCES: usize = 16_384;
+/// Lights a file may place, far past what a scene draws: an application may choose among them.
+const MAX_SCENE_LIGHTS: usize = 1_024;
 /// Maximum triangle mesh primitives admitted across a single `.glb` asset (`1_024`).
 pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 /// Maximum decoded vertices admitted across all primitives in a `.glb` asset (`1_048_576`).
@@ -72,6 +78,12 @@ impl Mesh3d {
 impl Scene3d {
     /// Parses a complete [`Scene3d`] (node hierarchy, meshes, and PBR metallic-roughness
     /// materials + embedded `KTX2` textures) from a Khronos glTF 2.0 `.glb` buffer.
+    ///
+    /// A file whose nodes place `KHR_lights_punctual` lights is lit by them, in the order the
+    /// nodes are walked, and not by [`DirectionalLight3d::default`](super::DirectionalLight3d).
+    /// An `intensity` is taken as the file states it, and none casts a shadow, about which
+    /// glTF says nothing. A file that places no light keeps the light of [`Scene3d::new`], and
+    /// every file keeps its [`EnvironmentLight3d`](super::EnvironmentLight3d).
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
@@ -129,18 +141,27 @@ impl Scene3d {
             && !node_list.is_empty()
         {
             let roots = resolve_scene_roots(root_obj, node_list);
+            let file = NodeSource {
+                nodes: node_list,
+                meshes: &parsed_meshes,
+                lights: Lights::read(root_obj),
+            };
+            let mut found = Found {
+                scene,
+                lights: Vec::new(),
+            };
             let mut visited = vec![false; node_list.len()];
             for root_idx in roots {
-                collect_node_instances(
-                    node_list,
+                collect_node(
+                    &file,
                     root_idx,
                     Matrix4::identity(),
                     0,
                     &mut visited,
-                    &parsed_meshes,
-                    &mut scene,
+                    &mut found,
                 )?;
             }
+            scene = light_scene(found.scene, found.lights);
         } else {
             for prims in &parsed_meshes {
                 for (mesh, mat) in prims {
@@ -718,16 +739,28 @@ fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
         .collect::<Vec<usize>>()
 }
 
-fn collect_node_instances(
-    nodes: &[JsonValue],
+/// What a node names by index: the file's nodes, meshes and lights.
+struct NodeSource<'a> {
+    nodes: &'a [JsonValue],
+    meshes: &'a [Vec<(Mesh3d, PbrMaterial)>],
+    lights: Lights,
+}
+
+/// What the walk of the nodes has placed so far.
+struct Found {
+    scene: Scene3d,
+    lights: Vec<PlacedLight>,
+}
+
+fn collect_node(
+    file: &NodeSource<'_>,
     node_idx: usize,
     parent_transform: Matrix4,
     depth: usize,
     visited: &mut [bool],
-    parsed_meshes: &[Vec<(Mesh3d, PbrMaterial)>],
-    scene: &mut Scene3d,
+    found: &mut Found,
 ) -> Result<(), GlbError> {
-    if depth > MAX_NODE_DEPTH || node_idx >= nodes.len() {
+    if depth > MAX_NODE_DEPTH || node_idx >= file.nodes.len() {
         return Err(GlbError::NodeHierarchyCycle);
     }
     if visited[node_idx] {
@@ -735,7 +768,7 @@ fn collect_node_instances(
     }
     visited[node_idx] = true;
 
-    let Some(node_obj) = nodes.get(node_idx).and_then(JsonValue::as_obj) else {
+    let Some(node_obj) = file.nodes.get(node_idx).and_then(JsonValue::as_obj) else {
         return Err(GlbError::MalformedChunk);
     };
     let local = parse_node_transform(node_obj)?;
@@ -749,28 +782,29 @@ fn collect_node_instances(
     }
 
     if let Some(m_idx) = node_obj.get("mesh").and_then(JsonValue::as_usize)
-        && let Some(prims) = parsed_meshes.get(m_idx)
+        && let Some(prims) = file.meshes.get(m_idx)
     {
         for (mesh, mat) in prims {
-            if scene.instances().len() >= MAX_SCENE_INSTANCES {
+            if found.scene.instances().len() >= MAX_SCENE_INSTANCES {
                 return Err(GlbError::MalformedChunk);
             }
-            scene.push_instance(MeshInstance3d::new(mesh.clone(), mat.clone(), world));
+            found
+                .scene
+                .push_instance(MeshInstance3d::new(mesh.clone(), mat.clone(), world));
         }
+    }
+
+    if let Some(light) = file.lights.of_node(node_obj, &world)? {
+        if found.lights.len() > MAX_SCENE_LIGHTS {
+            return Err(GlbError::MalformedChunk);
+        }
+        found.lights.push(light);
     }
 
     if let Some(children) = node_obj.get("children").and_then(JsonValue::as_arr) {
         for child in children {
             let c_idx = child.as_usize().ok_or(GlbError::MalformedChunk)?;
-            collect_node_instances(
-                nodes,
-                c_idx,
-                world,
-                depth + 1,
-                visited,
-                parsed_meshes,
-                scene,
-            )?;
+            collect_node(file, c_idx, world, depth + 1, visited, found)?;
         }
     }
     Ok(())
