@@ -9,9 +9,9 @@ use flui_animation::Animation;
 use flui_foundation::Subscription;
 use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{BlurTrack, MotionTrack, TrackTime};
+use flui_layer::{BlurTrack, MeshTrack, MotionTrack, TrackTime};
 use flui_painting::Alignment;
-use flui_painting::styling::BoxDecoration;
+use flui_painting::styling::{BoxDecoration, MeshGradient};
 
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
@@ -49,6 +49,12 @@ impl Sampled for RelativeRect {
     }
 }
 
+impl Sampled for MeshGradient {
+    fn is_usable(&self) -> bool {
+        true
+    }
+}
+
 impl Sampled for BoxDecoration {
     fn is_usable(&self) -> bool {
         true
@@ -77,6 +83,13 @@ impl Track<f64> for Arc<MotionTrack> {
 impl Track<f64> for BlurTrack {
     fn settled(&self, at: TrackTime) -> Option<f64> {
         self.sigma().is_settled(at).then(|| self.sigma().rest())
+    }
+}
+
+impl Track<MeshGradient> for MeshTrack {
+    fn settled(&self, at: TrackTime) -> Option<MeshGradient> {
+        (self.settles_at() <= at && self.settles_at() != TrackTime::REST)
+            .then(|| self.rest().clone())
     }
 }
 
@@ -151,9 +164,16 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     where
         V: Default,
     {
+        Self::showing(source, V::default())
+    }
+
+    /// As [`Self::new`], for a value with no default: `value` is shown until the mount of the
+    /// configuration, and where the animation gives no usable one.
+    #[must_use]
+    pub fn showing(source: Rc<dyn Animation<V>>, value: V) -> Self {
         Self {
             source,
-            value: V::default(),
+            value,
             track: None,
             settled: false,
             subscription: None,

@@ -1,10 +1,13 @@
 //! [`RenderMeshGradient`]: paints a [`MeshGradient`] behind its child.
 
+use flui_foundation::Arity;
+use flui_foundation::geometry::Rect;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::Canvas;
 use flui_painting::paint::Paint;
 use flui_painting::styling::{Color, MeshGradient};
+use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
 
 use crate::decoration_paint::decorated;
@@ -47,23 +50,31 @@ impl Render for RenderMeshGradient {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .paint(|shown, ctx| {
-            let (mesh, rect) = (&shown.node.mesh, decorated(shown.size));
-            let bounds = mesh.bounds();
-            let stays = bounds.left() >= 0.0
-                && bounds.top() >= 0.0
-                && bounds.right() <= 1.0
-                && bounds.bottom() <= 1.0;
-            ctx.draw_within(rect, |canvas: &mut Canvas| {
-                let paint = Paint::fill(Color::WHITE);
-                if stays {
-                    canvas.draw_mesh_gradient(mesh, rect, &paint);
-                } else {
-                    canvas.with_clip_rect(rect, |canvas| {
-                        canvas.draw_mesh_gradient(mesh, rect, &paint);
-                    });
-                }
-            });
+            paint_mesh(ctx, &shown.node.mesh, decorated(shown.size));
             ctx.paint_child();
         })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque));
+}
+
+/// Fills `rect` with `mesh`, cut at it where the mesh goes past.
+pub(super) fn paint_mesh<A: Arity>(
+    ctx: &mut PaintContext<'_, A>,
+    mesh: &MeshGradient,
+    rect: Rect<f64>,
+) {
+    let bounds = mesh.bounds();
+    let stays = bounds.left() >= 0.0
+        && bounds.top() >= 0.0
+        && bounds.right() <= 1.0
+        && bounds.bottom() <= 1.0;
+    ctx.draw_within(rect, |canvas: &mut Canvas| {
+        let paint = Paint::fill(Color::WHITE);
+        if stays {
+            canvas.draw_mesh_gradient(mesh, rect, &paint);
+        } else {
+            canvas.with_clip_rect(rect, |canvas| {
+                canvas.draw_mesh_gradient(mesh, rect, &paint);
+            });
+        }
+    });
 }
