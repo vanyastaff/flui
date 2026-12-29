@@ -457,7 +457,18 @@ fn completion_demand_waits_out_failure_backoff_without_spinning() {
 /// A frame to try again in a window that is given none is asked for once: the window keeps the
 /// request, and a loop told of the deadline again would ask at each frame of another window.
 ///
-/// Red-check: name the deadline at each question, or not once it has passed.
+/// Red-check: name the deadline at each question.
+/// ```diff
+/// src/ui_runtime/frame_wait.rs
+/// -            if asked.is_none_or(|asked| at > asked) {
+/// +            if true {
+/// ```
+/// Red-check: name the deadline only until it has passed.
+/// ```diff
+/// src/ui_runtime/frame_wait.rs
+/// -            if asked.is_none_or(|asked| at > asked) {
+/// +            if at > now {
+/// ```
 #[test]
 fn a_frame_to_try_again_is_asked_for_once_while_none_comes() {
     let clock = ManualClock::new();

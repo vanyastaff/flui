@@ -95,7 +95,18 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// Red-check: count from the latest of the two, or start the wait over at each question.
+    /// Red-check: count from the latest of the two.
+    /// ```diff
+    /// src/ui_runtime/frame_wait.rs
+    /// -        let waits_since = [due, ready].into_iter().flatten().min()?;
+    /// +        let waits_since = [due, ready].into_iter().flatten().max()?;
+    /// ```
+    /// Red-check: start the wait over at each question.
+    /// ```diff
+    /// src/ui_runtime/frame_wait.rs
+    /// -            let at = since.get().unwrap_or(now);
+    /// +            let at = now;
+    /// ```
     #[test]
     fn work_waits_for_its_frame_from_the_first_of_it() {
         let (wait, start) = (FrameWait::default(), Instant::now());
@@ -115,7 +126,18 @@ mod tests {
         }
     }
 
-    /// Red-check: name a deadline that has passed at each question, or none that has.
+    /// Red-check: name a deadline that has passed at each question.
+    /// ```diff
+    /// src/ui_runtime/frame_wait.rs
+    /// -            if asked.is_none_or(|asked| at > asked) {
+    /// +            if true {
+    /// ```
+    /// Red-check: name no deadline that has passed.
+    /// ```diff
+    /// src/ui_runtime/frame_wait.rs
+    /// -            if asked.is_none_or(|asked| at > asked) {
+    /// +            if at > now {
+    /// ```
     #[test]
     fn a_window_is_asked_once_for_each_frame_that_is_due() {
         let (wait, start) = (FrameWait::default(), Instant::now());
@@ -137,6 +159,12 @@ mod tests {
     }
 
     /// Red-check: keep `ready_since` once the work is gone.
+    /// ```diff
+    /// src/ui_runtime/frame_wait.rs
+    /// -            self.ready_since.set(None);
+    /// -            None
+    /// +            None
+    /// ```
     #[test]
     fn work_that_was_served_leaves_no_wait_behind() {
         let (wait, start) = (FrameWait::default(), Instant::now());
@@ -148,8 +176,13 @@ mod tests {
 
     /// What came due while a long frame ran has waited for no frame yet.
     ///
-    /// Red-check: count from the deadline alone, and the owner's turn runs before a frame that
-    /// is on its way.
+    /// Red-check: count from the deadline alone, and the owner's turn runs before a frame that is on
+    /// its way.
+    /// ```diff
+    /// src/ui_runtime/frame_wait.rs
+    /// -        waits_since.max(free).checked_add(FRAME_WAIT)
+    /// +        waits_since.checked_add(FRAME_WAIT)
+    /// ```
     #[test]
     fn the_wait_begins_once_the_frame_before_it_ended() {
         let (wait, start) = (FrameWait::default(), Instant::now());

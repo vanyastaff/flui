@@ -476,6 +476,11 @@ impl PresentationScene {
         self.owner.publication()
     }
 
+    /// The owner of the versions it applies.
+    pub(crate) fn owner(&self) -> &SceneOwner {
+        &self.owner
+    }
+
     /// The raster side shows `rastered`: the log before it is let go, and a
     /// debt for that version or an older one of its lineage is paid, since the
     /// screen shows what it owed or a later tree.

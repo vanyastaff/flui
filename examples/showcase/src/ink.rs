@@ -1,11 +1,16 @@
 //! The text styles and surfaces the screens share.
 
 use flui::painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration};
-use flui::painting::typography::{FontWeight, TextStyle};
+use flui::painting::typography::{FontWeight, SharedText, TextStyle};
 use flui::prelude::*;
 
 /// A line of text at `size` points in `color` and `weight`.
-pub(crate) fn label(text: impl Into<String>, size: f64, color: Color, weight: FontWeight) -> Text {
+pub(crate) fn label(
+    text: impl Into<SharedText>,
+    size: f64,
+    color: Color,
+    weight: FontWeight,
+) -> Text {
     Text::new(text).style(
         TextStyle::new()
             .with_font_size(size)

@@ -4,7 +4,11 @@
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::{ClipboardError, ClipboardExpiry, ClipboardWrite};
+use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+use flui_platform::{
+    ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
+    ClipboardWrite,
+};
 use web_time::Instant;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{self, ConnectionExt as _, Property};
@@ -12,7 +16,7 @@ use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 use x11rb::x11_utils::X11Error;
 
-use super::super::command::{Generation, Name, Notice};
+use super::super::command::{Command, Generation, Name, Notice, Owed, Reader};
 use super::super::connection::{Replied, connect, reply_within};
 use super::super::tests::PrivateServer;
 use super::answer::{Ask, not_before};
@@ -20,11 +24,13 @@ use super::marks::SENT_EVENT;
 use super::own::{Content, Encodings, Owned};
 use super::read::append;
 use super::report::Diagnostic;
+use super::representation::{Body, Representation};
 use super::request::{Conversion, Request, Verdict};
 use super::transfer::NotHeard;
 use super::{MAX_EVENTS_PER_STEP, Selections};
 use crate::clipboard::text::TextForm;
 use crate::host::{ExpiredClear, ExpiredEntry, MAX_TEXT, TRANSFER_TIMEOUT};
+use crate::testing::clipboard::SettlingOwner;
 
 /// The clipboard thread's state on the run's X server, driven by the case
 /// on its own thread; `None` without an X server.
@@ -218,19 +224,18 @@ fn a_failing_subscriber_as_the_thread_closes_loses_no_answer() {
     };
     let (requestor, window) = requestor();
     let text: Arc<str> = Arc::from("x".repeat(1 << 20));
-    let len = text.len();
+    let long = Representation {
+        kind: selections.atoms.form(TextForm::Latin1),
+        len: text.len(),
+        body: Body::Text(TextForm::Latin1, text),
+    };
     let heard = selections
         .watch_deletions(window)
         .expect("the connection holds")
         .expect("the server takes the selection");
     selections.pending.marked.push_back(Request {
         event: request(window),
-        conversions: vec![converting(Verdict::Incremental(
-            TextForm::Latin1,
-            text,
-            len,
-            heard,
-        ))],
+        conversions: vec![converting(Verdict::Incremental(long, heard))],
     });
     let mut failure = FirstPanic::new();
     tracing::subscriber::with_default(PanicsAtEvents, || {
@@ -581,13 +586,206 @@ fn server_times_order_across_the_wrap() {
 #[test]
 fn a_read_buffer_grows_within_the_limit() {
     let mut bytes = Vec::with_capacity(4);
-    append(&mut bytes, b"0123456789");
+    append(&mut bytes, b"0123456789", MAX_TEXT);
     assert_eq!(bytes.capacity(), 10, "grown to what the chunk needs");
-    append(&mut bytes, b"ab");
+    append(&mut bytes, b"ab", MAX_TEXT);
     assert_eq!(bytes.capacity(), 20, "doubled");
     assert_eq!(bytes, b"0123456789ab");
 
     let mut bytes = vec![0_u8; MAX_TEXT * 3 / 4];
-    append(&mut bytes, b"x");
+    append(&mut bytes, b"x", MAX_TEXT);
     assert_eq!(bytes.capacity(), MAX_TEXT, "not doubled past the limit");
+}
+
+/// The stamp of a read that timed out does not start the read after it: that
+/// one takes its own, by which the names it asked for have come. Neither does
+/// a stamp another client sent.
+#[test]
+fn a_read_takes_no_stamp_but_its_own() {
+    let Some(mut selections) = selections() else {
+        return;
+    };
+    let owner = SettlingOwner::new();
+    let asks = || {
+        let (completion, answer) = owner.pending::<ClipboardPayloadRead>();
+        let ask = ClipboardAsk::formats_only(vec![ClipboardFormat::Html]);
+        (completion, Reader::Payload(Owed::new(answer), ask))
+    };
+    let stamp = |selections: &Selections, response_type| {
+        Event::PropertyNotify(xproto::PropertyNotifyEvent {
+            response_type,
+            sequence: 0,
+            window: selections.window,
+            atom: selections.clipboard.read_clock,
+            time: 7,
+            state: Property::NEW_VALUE,
+        })
+    };
+    let (_first, reader) = asks();
+    selections
+        .command(Command::Read(Name::Clipboard, reader))
+        .expect("the connection holds");
+    selections
+        .expire(Instant::now() + TRANSFER_TIMEOUT * 2)
+        .expect("the connection holds");
+    assert!(
+        selections.clipboard.reading.is_none(),
+        "the first timed out"
+    );
+    let (_second, reader) = asks();
+    selections
+        .command(Command::Read(Name::Clipboard, reader))
+        .expect("the connection holds");
+    let time = |selections: &Selections| {
+        let reading = selections.clipboard.reading.as_ref();
+        reading.expect("the second read is under way").time
+    };
+    for (whose, response_type, expected) in [
+        (
+            "another client's",
+            xproto::PROPERTY_NOTIFY_EVENT | SENT_EVENT,
+            None,
+        ),
+        ("the first read's", xproto::PROPERTY_NOTIFY_EVENT, None),
+        ("its own", xproto::PROPERTY_NOTIFY_EVENT, Some(7)),
+    ] {
+        let event = stamp(&selections, response_type);
+        selections.event(event).expect("the connection holds");
+        assert_eq!(time(&selections), expected, "{whose} stamp");
+    }
+}
+
+/// Reads of the application's own copy are each answered though the
+/// subscriber that hears one is past its limit panics.
+#[test]
+fn a_failing_subscriber_costs_no_read_of_the_own_copy_its_answer() {
+    let Some(mut selections) = selections() else {
+        return;
+    };
+    write_clipboard(&mut selections);
+    let owner = SettlingOwner::new();
+    let (_refused, past) = owner.pending::<ClipboardPayloadRead>();
+    let (mut read, text) = owner.pending::<ClipboardPayloadRead>();
+    let ask = |limit| {
+        ClipboardAsk::formats_only(vec![ClipboardFormat::Html, ClipboardFormat::Text])
+            .with_limits(TransferLimits::default().with_max_bytes(limit))
+    };
+    selections.clipboard.readers = vec![
+        Reader::Payload(Owed::new(past), ask(1)),
+        Reader::Payload(Owed::new(text), ask(100)),
+    ];
+    let mut failure = FirstPanic::new();
+    let (connection, window, _, clipboard) = selections.split(Name::Clipboard);
+    tracing::subscriber::with_default(PanicsAtEvents, || {
+        failure.contain(|| clipboard.serve(connection, window));
+    });
+    let answered = owner
+        .settle_within(&mut read, std::time::Duration::from_secs(5))
+        .expect("the second read is answered")
+        .expect("it is not abandoned");
+    assert_eq!(
+        answered,
+        Ok(Some(TransferPayload::Text("owned".to_owned())))
+    );
+}
+
+/// A write or a read whose names the server did not give in time fails, and
+/// takes nothing: the copy that owns the clipboard, another application's or
+/// this one's earlier, is as it was. Its stamp was made by another client,
+/// and the server is held by a third.
+#[test]
+fn names_that_come_late_leave_the_clipboard_as_it_was() {
+    let Some(private) = PrivateServer::start() else {
+        return;
+    };
+    let display = Some(private.display.as_str());
+    let (holder, foreign) = requestor_on(display);
+    for own in [false, true] {
+        let case = if own {
+            "its own copy"
+        } else {
+            "another's copy"
+        };
+        let mut selections = selections_on(display);
+        let atom = selections.clipboard.atom;
+        if own {
+            write_clipboard(&mut selections);
+        } else {
+            holder
+                .set_selection_owner(foreign, atom, x11rb::CURRENT_TIME)
+                .expect("the request is sent");
+        }
+        let owner_of = || {
+            let asked = holder.get_selection_owner(atom).expect("it is sent");
+            asked.reply().expect("the server answers").owner
+        };
+        let before = owner_of();
+        selections.connection.stream().bound_waits();
+        selections.connection.stream().begin_step();
+        holder.grab_server().expect("the request is sent");
+        owner_of();
+
+        let owner = SettlingOwner::new();
+        let (mut read, answer) = owner.pending::<ClipboardPayloadRead>();
+        if !own {
+            selections
+                .command(Command::Read(
+                    Name::Clipboard,
+                    Reader::Payload(
+                        Owed::new(answer),
+                        ClipboardAsk::formats_only(vec![ClipboardFormat::Html]),
+                    ),
+                ))
+                .expect("the connection holds");
+        }
+        let write = ClipboardWrite::text("late").with(TransferPayload::Html("late".to_owned()));
+        selections
+            .claim(Name::Clipboard, Content::Text(Encodings::new(write)))
+            .expect("the connection holds");
+        let clocks = [selections.clipboard.clock, selections.clipboard.read_clock];
+        for clock in clocks {
+            let event = Event::PropertyNotify(xproto::PropertyNotifyEvent {
+                response_type: xproto::PROPERTY_NOTIFY_EVENT,
+                sequence: 0,
+                window: selections.window,
+                atom: clock,
+                time: x11rb::CURRENT_TIME,
+                state: Property::NEW_VALUE,
+            });
+            selections.event(event).expect("the connection holds");
+        }
+        holder.ungrab_server().expect("the request is sent");
+        holder.flush().expect("the request is sent");
+        selections.connection.stream().begin_step();
+        let settled = selections.connection.get_input_focus().expect("it is sent");
+        assert!(
+            matches!(
+                reply_within(&selections.connection, settled),
+                Ok(Replied::Reply(_))
+            ),
+            "{case}: the server carried out what the thread asked"
+        );
+
+        assert!(
+            selections.clipboard.pending.is_none(),
+            "{case}: the write ended"
+        );
+        assert_eq!(owner_of(), before, "{case}: who owns the clipboard");
+        assert_eq!(
+            selections.clipboard.owned.is_some(),
+            own,
+            "{case}: what is served"
+        );
+        assert!(
+            selections.clipboard.reading.is_none(),
+            "{case}: no read is left"
+        );
+        if !own {
+            let answered = owner
+                .settle_within(&mut read, std::time::Duration::from_secs(5))
+                .expect("the read is answered")
+                .expect("it is not abandoned");
+            assert_eq!(answered, Err(ClipboardError::Timeout), "{case}: the read");
+        }
+    }
 }

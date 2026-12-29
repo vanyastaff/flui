@@ -1568,7 +1568,7 @@ pub(crate) mod title {
             let style = TextStyle::default()
                 .with_font_size(TITLE_SIZE)
                 .with_font_weight(FontWeight::W600);
-            let spans = vec![(text.to_owned(), Some(style))];
+            let spans = [(text.into(), Some(style))];
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "a title bar's logical sizes are far inside f32"

@@ -154,7 +154,8 @@ fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
             AuditRule::TextContrast,
             AuditRule::ContentOverflow,
             AuditRule::TextCut,
-            AuditRule::Unreachable
+            AuditRule::Unreachable,
+            AuditRule::NoKeyboard
         ],
         "{every:#?}"
     );

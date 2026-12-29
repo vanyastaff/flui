@@ -10,7 +10,6 @@
 //! and future batcher/compositor modules can import from one place.
 
 use flui_foundation::geometry::Rect;
-use flui_layer::GroupComposite;
 use flui_painting::paint::{BlendMode, CoverageClass};
 use smallvec::SmallVec;
 
@@ -28,15 +27,17 @@ use crate::{
     shaders::keys::PipelineKey,
 };
 
+mod append;
 mod clip_slots;
 mod external;
 mod filter;
 mod parted;
 mod shader_fills;
 pub(crate) mod shared_scissors;
+mod shared_target;
 mod silhouette;
 
-pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop};
+pub(crate) use external::{Beneath, ExternalImage, ExternalSource, ShownBackdrop};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -47,6 +48,7 @@ pub(crate) use shader_fills::{
     FillPass, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
     TexturedMeshVertex,
 };
+pub(crate) use shared_target::{LayerQuad, OwnedQuad, SharedTarget};
 pub(crate) use silhouette::{Silhouette, TilePlacement};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
@@ -434,63 +436,6 @@ impl ResidentMeshBatch {
     }
 }
 
-// ─── Offscreen / layer snapshots ─────────────────────────────────────────────
-
-/// Saved render state for `save_layer`/`restore_layer` offscreen compositing.
-///
-/// When `save_layer` is called, the current draw state is captured into this
-/// struct and a fresh segment begins. All subsequent drawing goes into the new
-/// segment. On `restore_layer`, the offscreen content is composited back onto
-/// the parent surface with the layer's opacity applied as a group.
-// Saved draw-order owns nested effect payloads.
-pub(crate) struct SavedLayer {
-    /// Previous draw order (restored on pop)
-    pub(crate) saved_draw_order: Vec<DrawItem>,
-    /// Previous segment (restored on pop)
-    pub(crate) saved_segment: Box<DrawSegment>,
-    /// How the offscreen composites onto the parent.
-    pub(crate) composite: GroupComposite,
-    /// The layer's region in device space `[x, y, w, h]`: its bounds mapped
-    /// through the transform and already cut by the clip, which a composite
-    /// changes in full (`ARCHITECTURE.md`, "Layers, effects and compositing"). `None` falls back
-    /// to the full
-    /// viewport, which only filter layers ask for.
-    pub(crate) bounds: Option<[f32; 4]>,
-    /// Color-filter chain applied to the rendered layer before compositing.
-    ///
-    /// Empty chain = a plain premultiplied composite (the common fast path).
-    /// A non-empty chain is folded left-to-right in `flush_opacity_layer`:
-    /// each filter reads the previous output and writes into a fresh pooled
-    /// texture (ping-pong, ≤2 live textures regardless of chain length N).
-    /// `LayerFilter::ColorMatrix(_)` routes through the color-matrix GPU pass.
-    pub(crate) filters: LayerFilterChain,
-    /// Image filter (bounds-GROWING) to apply via `DrawItem::Filter` instead of
-    /// the normal `DrawItem::OpacityLayer` path.
-    ///
-    /// When `Some`, `restore_layer` emits a `DrawItem::Filter` carrying the
-    /// isolated offscreen content and the pass chain derived from this spec.
-    /// A filter layer never reintegrates: `pop_layer` answers
-    /// `RestoreOutcome::ImageFiltered` for it.
-    pub(crate) image_filter: Option<ImageFilterSpec>,
-    /// The clip a layer applies to its COMPOSITE rather than to the draws
-    /// inside it: a `Clip::AntiAliasWithSaveLayer` layer's own clip, or, for a
-    /// layer whose mode replaces the destination, the ambient rounded clip or
-    /// its rotated bounds as a hard clip, without which the composite would
-    /// change pixels outside its region.
-    ///
-    /// `Some` marks the layer as one that must composite, and forces the
-    /// composite path: for a clip-opened layer the whole point of the mode is
-    /// that the offscreen exists, so the `Reintegrate` fast-path — which
-    /// splices the children straight back into the parent draw order — must
-    /// not swallow it.
-    ///
-    /// `Some(ClipSlot::NONE)` is a real value, not an empty one: a
-    /// rectangular clip is the hardware scissor, which already applied to every
-    /// draw inside the offscreen and is binary, so the composite carries no SDF
-    /// of its own. `None` means the composite needs no clip beyond its region.
-    pub(crate) composite_clip: Option<GroupClip>,
-}
-
 /// A decoded image draw retains source identity and floating filter parameters.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedImageDraw {
@@ -597,9 +542,9 @@ pub(crate) struct DrawSegment {
     /// Quads over textures made outside the segment. Texel contents remain live: writes into an
     /// application's allocation are visible at submission.
     pub(crate) external_images: crate::record::budget::BudgetVec<ExternalImage>,
-    /// How many of the last of them are panes of glass its first run draws beneath the others
+    /// How many of the last of them are panes of glass and layers its first run draws beneath the others
     /// ([`SealedSegment::show_beneath`]).
-    pub(crate) panes_beneath: usize,
+    pub(crate) shown_beneath: usize,
     /// Fills by image shaders and fragment programs.
     pub(crate) shader_fills: crate::record::budget::BudgetVec<ShaderFill>,
     /// The vertices of [`ShaderFillGeometry::TexturedMesh`].
@@ -659,6 +604,16 @@ pub(crate) struct SealedSegment(Box<DrawSegment>);
 impl SealedSegment {
     pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
+    }
+
+    /// [`DrawSegment::is_apart_from`].
+    pub(crate) fn is_apart_from(&mut self, pixels: PixelBox) -> bool {
+        self.0.is_apart_from(pixels)
+    }
+
+    /// [`DrawSegment::append`], once nothing is recorded into either any more.
+    pub(crate) fn append(&mut self, other: &Self) -> bool {
+        self.0.append(&other.0)
     }
 
     /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
@@ -1019,7 +974,7 @@ impl DrawSegment {
             sweep_gradient_runs: crate::record::budget::BudgetVec::new(),
             cached_images: crate::record::budget::BudgetVec::new(),
             external_images: crate::record::budget::BudgetVec::new(),
-            panes_beneath: 0,
+            shown_beneath: 0,
             shader_fills: crate::record::budget::BudgetVec::new(),
             textured_mesh_vertices: crate::record::budget::BudgetVec::new(),
             textured_mesh_indices: crate::record::budget::BudgetVec::new(),
@@ -1040,7 +995,7 @@ impl DrawSegment {
         self.budget = budget;
         self.takes_stripes = false;
         self.parted.clear();
-        self.panes_beneath = 0;
+        self.shown_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let b = &mut self.budget;
@@ -1082,7 +1037,7 @@ impl DrawSegment {
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
         self.parted.clear();
-        self.panes_beneath = 0;
+        self.shown_beneath = 0;
         self.clip_table.clear();
         self.record_error = None;
         let retained = self.current_gradient_stops.clear_for_new_frame()
@@ -1810,7 +1765,7 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) blend: BlendMode,
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
-    /// Forwarded from [`SavedLayer::filters`] at restore time. Empty chain =
+    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =
     /// plain premultiplied composite (the common fast path). Folded left-to-right
     /// in `flush_opacity_layer`, each filter into the step the frame graph
     /// bound to it (ADR-0429).
@@ -1819,10 +1774,14 @@ pub(crate) struct PendingOpacityLayer {
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a
     /// destination-replacing layer's region needs beyond its rectangle.
     ///
-    /// Forwarded from [`SavedLayer::composite_clip`] at restore time and
+    /// Forwarded from [`SavedLayer::composite_clip`](crate::record::compositor::SavedLayer::composite_clip) at restore time and
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// Whether it is the last item of a rect of a partial frame, whose pass the next rect's is not.
+    pub(crate) ends_a_rect: bool,
+    /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
+    pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer
     /// (ADR-0429); `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

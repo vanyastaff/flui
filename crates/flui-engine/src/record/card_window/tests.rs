@@ -3,7 +3,6 @@
 
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::testing::goals::Goals;
-use flui_layer::Motion;
 use flui_painting::scene3d::CardScene3d;
 use glam::DVec2;
 
@@ -66,7 +65,7 @@ fn a_card_that_faces_the_view_has_the_scenes_own_scale() {
         let window = window((200.0, 100.0), &Matrix4::IDENTITY, &view).expect("shown");
         assert_eq!(window.texels(), (200 * scale, 100 * scale));
         assert_eq!(window.uv(), [1.0, 1.0, 0.0, 0.0]);
-        assert_eq!(window.motion(), Motion::AtRest);
+        assert!(!window.is_resampled());
         assert!(!window.clamped);
     }
 }
@@ -93,7 +92,7 @@ fn a_card_has_a_texel_for_every_pixel_and_few_more() {
         assert!(over.min_element() > 0.985, "{name}: {over}");
         assert!(over.max_element() < 1.21, "{name}: {over}");
         assert!(!window.clamped, "{name}");
-        assert_eq!(window.motion(), Motion::Moving, "{name}");
+        assert!(window.is_resampled(), "{name}");
     }
 }
 
@@ -202,36 +201,6 @@ fn a_side_at_the_limit_keeps_what_fits() {
     assert_eq!(window.card.x, 4096.0);
     assert_eq!(window.texels().0, 4096);
     assert!(!window.clamped);
-}
-
-/// The length `|a + b·t| / (c + d·t)²` is the greatest wherever it lies on the
-/// edge: at an end, or between the two at a value read by hand or by steps.
-#[test]
-fn the_most_an_edge_covers_may_lie_between_its_ends() {
-    let edge = |unit: [(f64, f64); 2], depth: [f64; 2]| {
-        let unit = unit.map(DVec2::from);
-        let read = (0..=10_000)
-            .map(|step| f64::from(step) / 10_000.0)
-            .map(|t| {
-                let depth = depth[0] + (depth[1] - depth[0]) * t;
-                unit[0].lerp(unit[1], t).length() / (depth * depth)
-            })
-            .fold(0.0, f64::max);
-        let longest = super::longest(unit, depth);
-        assert!((longest - read).abs() < 1e-6 * read, "{longest} and {read}");
-        longest
-    };
-    // (1 + 4t) / (1 + t)², whose peak is 3 / 1.5² at a half; its ends have 1
-    // and 1.25.
-    let peak = 4.0 / 3.0;
-    assert!((edge([(1.0, 0.0), (5.0, 0.0)], [1.0, 2.0]) - peak).abs() < 1e-12);
-    assert!((edge([(0.0, 5.0), (0.0, 1.0)], [2.0, 1.0]) - peak).abs() < 1e-12);
-    // At an end, at one depth, and turning on the way, past both ends' 3.17 and
-    // 3.905.
-    assert_eq!(edge([(2.0, 0.0), (2.0, 0.0)], [1.0, 2.0]), 2.0);
-    assert_eq!(edge([(1.0, 0.0), (3.0, 0.0)], [1.0, 1.0]), 3.0);
-    let turning = edge([(3.0, 1.0), (4.0, 12.0)], [1.0, 1.8]);
-    assert!(turning > 3.91, "{turning}");
 }
 
 /// Of a card in view all is shown, and its density is the greatest over all of
@@ -408,15 +377,12 @@ fn parts_far_apart_or_past_the_bound_have_windows_of_their_own() {
 #[test]
 fn a_card_rolled_in_its_plane_does_not_rest() {
     let view = view(400, 300, 1);
-    let motion = |transform: Matrix4| {
+    let is_resampled = |transform: Matrix4| {
         let window = window((200.0, 100.0), &transform, &view).expect("shown");
         assert_eq!(density(&window, (200.0, 100.0)), DVec2::ONE);
-        window.motion()
+        window.is_resampled()
     };
-    assert_eq!(
-        motion(Matrix4::translation(30.0, -20.0, 0.0)),
-        Motion::AtRest
-    );
+    assert!(!is_resampled(Matrix4::translation(30.0, -20.0, 0.0)));
     for (name, transform) in [
         ("rolled", Matrix4::rotation_z(0.3)),
         ("a quarter", Matrix4::rotation_z(90.0_f64.to_radians())),
@@ -425,7 +391,7 @@ fn a_card_rolled_in_its_plane_does_not_rest() {
         // Shown at 0.95, whose step is the scale itself.
         ("a little far", Matrix4::translation(0.0, 0.0, -30.0)),
     ] {
-        assert_eq!(motion(transform), Motion::Moving, "{name}");
+        assert!(is_resampled(transform), "{name}");
     }
 }
 

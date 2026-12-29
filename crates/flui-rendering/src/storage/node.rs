@@ -125,6 +125,24 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().sample_animations(sampling))
     }
 
+    /// Dispatches to [`RenderObject::take_draft`] on the underlying object.
+    pub(crate) fn take_draft(&mut self) -> Option<crate::layout::DueDraft> {
+        with_entry!(self, entry => {
+            let was_asked = entry.state().has_answers();
+            let draft = entry.render_object_mut().take_draft()?;
+            Some(draft.of_a_node_asked(was_asked))
+        })
+    }
+
+    /// Dispatches to [`RenderObject::settle_draft`] on the underlying object.
+    pub(crate) fn settle_draft(
+        &mut self,
+        draft: crate::layout::DueDraft,
+        verdict: crate::layout::Verdict,
+    ) -> Option<crate::layout::Settled> {
+        with_entry!(self, entry => entry.render_object_mut().settle_draft(draft, verdict))
+    }
+
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
     /// object a self-dirty handle bound to its own node.
     ///

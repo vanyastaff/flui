@@ -55,15 +55,14 @@ impl Break {
         while at < lines.len() {
             let said = lines[at..].iter().map_while(|line| comment(line));
             let end = at + said.clone().count();
-            let is_named = said.clone().any(|said| said.contains(RED_CHECK));
-            if !is_named {
-                ensure!(
-                    !(said.clone().any(|said| said.contains("Red-check"))
-                        && said.clone().any(|said| said.trim_end() == DIFF)),
-                    "{}:{}: a comment with a break's diff says `{RED_CHECK}`",
-                    file.display(),
-                    at + 1
-                );
+            let holds_a_diff = said.clone().any(|said| said.trim_end() == DIFF);
+            ensure!(
+                !(holds_a_diff && said.clone().any(is_misspelled)),
+                "{}:{}: a comment with a break's diff says `{RED_CHECK}`",
+                file.display(),
+                at + 1
+            );
+            if !said.clone().any(|said| said.contains(RED_CHECK)) {
                 at = end + 1;
                 continue;
             }
@@ -272,6 +271,31 @@ impl Site {
                     .any(|word| word == function)
             })
     }
+}
+
+/// The lines of `text`, from 1, where a comment names a break in words alone: no machine tries it.
+#[must_use]
+pub fn in_words(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut unread = None;
+    for (at, line) in text.lines().enumerate() {
+        let said = comment(line);
+        if said.is_none() || line.contains("Red-check") {
+            found.extend(unread.take());
+        }
+        if line.trim_start().starts_with("//") && line.contains("Red-check") {
+            unread = Some(at + 1);
+        } else if said.is_some_and(|said| said.trim_end() == DIFF) {
+            unread = None;
+        }
+    }
+    found.extend(unread);
+    found
+}
+
+/// Whether the words that open a break stand in `said` in another form.
+fn is_misspelled(said: &str) -> bool {
+    said.matches("Red-check").count() != said.matches(RED_CHECK).count()
 }
 
 /// What a line of a doc comment says.

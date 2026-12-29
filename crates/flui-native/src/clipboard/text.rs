@@ -175,6 +175,38 @@ impl TextForm {
     }
 }
 
+/// Markup another client offers as `text/html`: UTF-8, or UTF-16 where a byte
+/// order mark says so, as some browsers write it. The mark, and a trailing
+/// NUL which some owners write, are not markup.
+///
+/// # Errors
+/// [`ClipboardError::Malformed`](flui_platform::ClipboardError::Malformed)
+/// for bytes that are neither.
+#[cfg(linux_host)]
+pub(crate) fn decode_html(mut bytes: Vec<u8>) -> Result<String, flui_platform::ClipboardError> {
+    let malformed = flui_platform::ClipboardError::Malformed;
+    let unit: fn([u8; 2]) -> u16 = match bytes.as_slice() {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => {
+            if bytes.last() == Some(&0) {
+                bytes.pop();
+            }
+            if bytes.starts_with(b"\xef\xbb\xbf") {
+                bytes.drain(..3);
+            }
+            return String::from_utf8(bytes).map_err(|_| malformed);
+        }
+    };
+    let (units, []) = bytes[2..].as_chunks::<2>() else {
+        return Err(malformed);
+    };
+    let units = units.strip_suffix(&[[0, 0]]).unwrap_or(units);
+    char::decode_utf16(units.iter().copied().map(unit))
+        .collect::<Result<String, _>>()
+        .map_err(|_| malformed)
+}
+
 /// What a fuzz target and the property tests hold of bytes a selection's
 /// owner sends: in every form they decode to exactly the length
 /// [`TextForm::decoded_len`] measured, the figure a reader refuses an
@@ -257,6 +289,55 @@ mod tests {
             "a\u{fffd}b"
         );
         assert_eq!(TextForm::Utf8String.decode(b"text\0".to_vec()), "text");
+    }
+
+    /// Markup reads as UTF-8 without its mark or its NUL, as UTF-16 of either
+    /// byte order where a mark says so, and as nothing else.
+    #[cfg(linux_host)]
+    #[test]
+    fn markup_reads_in_the_encoding_its_mark_names() {
+        use flui_platform::ClipboardError;
+        let markup = "<b>\u{444}\u{1f600}</b>";
+        let utf16 = |unit: fn(u16) -> [u8; 2], ended: bool| -> Vec<u8> {
+            std::iter::once(0xfeff)
+                .chain(markup.encode_utf16())
+                .chain(ended.then_some(0))
+                .flat_map(unit)
+                .collect()
+        };
+        let odd = [utf16(u16::to_le_bytes, false), vec![b'x']].concat();
+        for (case, bytes, expected) in [
+            ("plain", markup.as_bytes().to_vec(), Ok(markup)),
+            (
+                "marked",
+                format!("\u{feff}{markup}").into_bytes(),
+                Ok(markup),
+            ),
+            ("ended", format!("{markup}\0").into_bytes(), Ok(markup)),
+            ("little-endian", utf16(u16::to_le_bytes, false), Ok(markup)),
+            (
+                "big-endian, ended",
+                utf16(u16::to_be_bytes, true),
+                Ok(markup),
+            ),
+            ("half a unit", odd, Err(ClipboardError::Malformed)),
+            (
+                "a lone surrogate",
+                vec![0xff, 0xfe, 0x00, 0xd8],
+                Err(ClipboardError::Malformed),
+            ),
+            (
+                "ISO 8859-1",
+                vec![b'c', 0xe9],
+                Err(ClipboardError::Malformed),
+            ),
+        ] {
+            assert_eq!(
+                decode_html(bytes).as_deref(),
+                expected.as_ref().copied(),
+                "{case}"
+            );
+        }
     }
 
     /// The decoded length is measured without decoding and matches what

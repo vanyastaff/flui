@@ -216,6 +216,10 @@ fn shows_on_purpose(slug: &str) -> &'static [(AuditRule, &'static str)] {
             ),
         ],
         "rich-text" => &[LINES],
+        "toolbar-items" | "toolbar-pages" => &[(
+            AuditRule::NoKeyboard,
+            "a selection's toolbar stands alone here, without the text whose keys do the same",
+        )],
         _ => &[],
     }
 }

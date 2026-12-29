@@ -137,7 +137,7 @@ impl RenderBox for RenderErrorBox {
                 .with_color(DEBUG_TEXT)
                 .with_font_size(DEBUG_FONT_SIZE)
                 .with_font_family("monospace");
-            let spans = [(self.message.clone(), Some(style.clone()))];
+            let spans = [(self.message.as_str().into(), Some(style.clone()))];
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "logical sizes narrow to the shaper's f32 layout space"

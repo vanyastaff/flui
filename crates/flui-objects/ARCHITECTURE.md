@@ -701,8 +701,7 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
-`RenderAnimatedSize` and
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
@@ -768,10 +767,9 @@ places its child by offset is the child's rectangle against the box
 child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
-the fitted child outside the box unclipped. `RenderAnimatedSize` answers from where its aligned
-child lies, not from the size it animates toward, which a refused resize leaves
-behind the child, and its tight fast path aligns the child too, so no offset
-kept from an earlier, larger child draws it outside the box.
+the fitted child outside the box unclipped. An overflow box written as its configuration
+(ADR-0521) cuts by `Shown::overflows`, which is where its child lies: `RenderAnimatedSize` does so,
+whatever size it is on its way to, and in a tight room it aligns the child it lays out there.
 
 At `Clip::None` an overflowing child is painted and published in full, but a
 box hit test rejects a point outside the box's own size, so the child is hit
@@ -1699,7 +1697,8 @@ viewport the paint does (ADR-0436 §2). Pinned by
 
 Each child is the live surface of one instance's material (ADR-0438 §4). The child at an index is laid
 out tight at the size of the `SurfaceBinding` at that index, painted inside
-`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, and the
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted for the binding, at the zoom the
+camera shows it (`Scene3d::surface_zoom`, ADR-0568), and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
 recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
 hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit

@@ -1,9 +1,10 @@
 //! The owner half of `audit.screen` (ADR-0238 §10, ADR-0400 §5): the rules of a screen run over
 //! the window's committed semantics tree and its last applied frame, at the owner's turn.
 //!
-//! The rules are not written here. `Unnamed`, `TargetSize` and `Unreachable` are
+//! The rules are not written here. `Unnamed`, `TargetSize`, `Unreachable` and `NoKeyboard` are
 //! `flui-semantics`' ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`],
-//! [`SemanticsOwner::audit_unreachable`]); `TextContrast`, `ContentOverflow` and `TextCut` are
+//! [`SemanticsOwner::audit_unreachable`], [`SemanticsOwner::audit_no_keyboard`]); `TextContrast`,
+//! `ContentOverflow` and `TextCut` are
 //! `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`],
 //! [`PipelineOwner::audit_content_fit`]). This module
 //! picks the rules asked for (each once, in the order first asked), gives each the facts the
@@ -50,6 +51,7 @@
 //! [`PipelineOwner::audit_text_contrast`]: flui_rendering::PipelineOwner::audit_text_contrast
 //! [`PipelineOwner::audit_content_fit`]: flui_rendering::PipelineOwner::audit_content_fit
 //! [`SemanticsOwner::audit_unreachable`]: flui_semantics::SemanticsOwner::audit_unreachable
+//! [`SemanticsOwner::audit_no_keyboard`]: flui_semantics::SemanticsOwner::audit_no_keyboard
 
 mod fit;
 
@@ -191,6 +193,7 @@ fn run(
             )),
         },
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
+        AuditRule::NoKeyboard => semantics_rule(state, |owner| owner.audit_no_keyboard(placement)),
         AuditRule::Unreachable => semantics_rule(state, |owner| owner.audit_unreachable(placement)),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),
     }
