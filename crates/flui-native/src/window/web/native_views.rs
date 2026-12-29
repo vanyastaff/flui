@@ -275,7 +275,7 @@ impl PageViews {
     /// A page's own canvas may fill the screen now, alone, or stand among the page again: what is
     /// around it neither shows nor takes a press while it does. `true` where a frame is owed to it.
     pub(super) fn covering_changed(&self) -> bool {
-        let laid = (self.stage.borrow().as_ref()).map(|stage| stage.lie_around());
+        let laid = (self.stage.borrow().as_ref()).map(Stage::lie_around);
         let Some(laid) = laid else { return false };
         if let Err(error) = laid {
             tracing::warn!(?error, "the page did not lay its native views out");
