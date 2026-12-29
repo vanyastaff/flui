@@ -146,7 +146,10 @@ fn place(kind: LazySliver, run: &mut FrameRun, placement: &Placement) -> bool {
         LazySliver::Grid => run.update::<RenderSliverGrid>(id, |grid| {
             let _impact = grid.set_placement(Some(placement));
         }),
-        LazySliver::FixedExtentList | LazySliver::Carousel | LazySliver::Tree => return false,
+        LazySliver::FixedExtentList
+        | LazySliver::Carousel
+        | LazySliver::Tree
+        | LazySliver::Wheel => return false,
     }
     true
 }
@@ -159,17 +162,24 @@ fn place(kind: LazySliver, run: &mut FrameRun, placement: &Placement) -> bool {
 fn a_lazy_object_lays_out_every_resident_while_keys_are_owed() {
     const PUSH: f64 = 40.0;
     for kind in LazySliver::ALL {
-        // Three objects bound their own window: a carousel to the few hundred items it shows, a
+        // Four objects bound their own window: a carousel to the few hundred items it shows, a wheel
+        // to those in sight round its cylinder, a
         // walk over authored extents to a thousand rows.
         let window = match kind {
             LazySliver::Carousel => 200,
+            LazySliver::Wheel => 40,
             LazySliver::VariedExtentList | LazySliver::Tree => 900,
             _ => MAX_BUILT_PER_SERVICE + 500,
         };
         let unbuilt = window / 3;
         // The viewport is as long as the window: a carousel builds for that and for no cache extent.
+        // A wheel shows its first item at the centre and turns the far ones away, so it needs more.
+        let rows = match kind {
+            LazySliver::Wheel => 4 * window,
+            _ => window,
+        };
         let mut run = RenderTester::mount(viewport_with_scroll(0.0, kind.empty(window, &[])))
-            .with_size(Size::new(300.0, window as f64 * ROW))
+            .with_size(Size::new(300.0, rows as f64 * ROW))
             .run_frame();
         let sliver = run.id("sliver");
         let every_key: Vec<usize> = (0..window).collect();
@@ -250,9 +260,10 @@ fn a_lazy_object_states_the_run_its_viewport_shows() {
             _ => 1,
         };
         let count = 40 * in_a_row;
-        // A carousel builds two items ahead whatever the cache extent.
+        // A carousel builds two items ahead whatever the cache extent, a wheel none.
         let ahead = match kind {
             LazySliver::Carousel => 2.0 * ROW,
+            LazySliver::Wheel => 0.0,
             _ => CACHE,
         };
         let mut run = RenderTester::mount(viewport_with_scroll(SCROLLED, kind.mount(count, &[])))
@@ -273,7 +284,7 @@ fn a_lazy_object_states_the_run_its_viewport_shows() {
         let rows_from = |from: f64, to: f64| -> Vec<usize> {
             (0..count)
                 .filter(|index| {
-                    let start = (index / in_a_row) as f64 * ROW;
+                    let start = kind.first_item_at(EXTENT) + (index / in_a_row) as f64 * ROW;
                     start + ROW > from && start < to
                 })
                 .collect()

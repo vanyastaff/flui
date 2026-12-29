@@ -72,11 +72,6 @@ impl<K: LazyKey> PinnedChildren<K> {
     pub(super) fn keys(&self) -> &[K] {
         &self.keys
     }
-
-    /// Whether the child at `key` is pinned.
-    pub(super) fn holds(&self, key: K) -> bool {
-        self.keys.binary_search(&key).is_ok()
-    }
 }
 
 impl PinnedChildren<usize> {
@@ -98,7 +93,7 @@ impl PinnedChildren<usize> {
             let Some(index) = ctx.child_parent_data(slot).map(LazyParentData::key) else {
                 continue;
             };
-            if band.contains(&index) || !self.holds(index) {
+            if band.contains(&index) || self.keys.binary_search(&index).is_err() {
                 continue;
             }
             let Some(at) = place(index) else {

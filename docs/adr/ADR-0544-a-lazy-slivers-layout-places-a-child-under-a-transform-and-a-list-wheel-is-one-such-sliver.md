@@ -37,12 +37,12 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1 is built and no sliver of
-`flui-objects` uses it yet, so the rest is still open:
+or a grid. The seam of §1 and the wheel sliver of §2 are built; the wheel's widget and the effects
+of the other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
-| A sliver's layout can place a child under a transform, and no sliver does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
+| A sliver's layout can place a child under a transform, and of the lazy slivers the wheel alone does. `RenderSliver` has no hook for the step: the erased default composes the sliver's own paint effects and the child's offset | `LayoutContext::place_child_under`, `crates/flui-rendering/src/context/layout.rs`; `RenderObject::apply_paint_transform`, `traits/render_object.rs` |
 | A sliver's hit walk maps a press through the transform the child was placed under. The render object hands it none | `hit_test_sliver_subtree_impl`, `crates/flui-rendering/src/pipeline/owner/hit_test.rs` |
 | The step from a child to its parent is composed in one place for coordinate queries, input regions, presented nodes and semantics; the hit walk and paint read the same entry | `RenderTree::child_step`, `crates/flui-rendering/src/storage/tree.rs` |
 | Paint admits a child painted twice. The input-region walk, the presented-node walk and `painted_before` count it once, at its last paint, since the order kept for them holds a slot once | `keep_last_paints`, `crates/flui-rendering/src/pipeline/owner/paint/child_order.rs` |
@@ -266,9 +266,15 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
    viewport: paint and hit-test extent are `V`. When the leading edge is pulled past, the viewport
    hands scroll offset 0 and a negative overlap (`viewport.rs:461-466`); the sliver takes
    `o = scroll_offset + min(overlap, 0)` and paints from `min(overlap, 0)`, as a pinned header does.
-2. **Its window is its own.** Slots whose flat distance from the centre is at most `V·s / 2`, and
-   one more on each side, whatever the viewport's cache extent. The widget gives the viewport none.
-   An item is laid out at `e` along the axis and at `C` across it, both tight, as a fixed-extent list's.
+2. **Its window is the items in sight**, whatever the viewport's cache extent. The widget gives the
+   viewport none. An item is in sight when it has a pose (point 6) that reaches into the viewport. The
+   window follows in closed form from the angle at which point 3 puts an item's centre on the viewport's
+   edge, or turns it out of sight before that. Without perspective that is Flutter's window, a flat
+   distance of `V·s / 2` from the centre. With it Flutter's window ends too early in a tall viewport: at
+   `V` 800, a ratio of 2 and `p` 0.003 the next item would still be drawn 84 px inside the edge, 8 px
+   high, so items come and go there. An item is laid out at `e` along the axis and at `C` across it,
+   both tight, as a fixed-extent list's. The window grows with `s / e` as the author chose them, and not
+   with the count.
 3. **The cylinder.** An item whose flat centre is `u` from the viewport's stands at the angle
    `θ = 2·u·θmax / (V·s)`, `θmax = asin(1 / diameter ratio)` (a quarter turn below 1), on a radius
    `r = V · diameter ratio / 2`: Flutter's rule. With perspective `p`, a point `h` along the item's
@@ -300,8 +306,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
 6. **Out of sight** is an item whose far edge projects no farther than its near one. `y` is a quotient of
    two linear functions of `h`, so that is one angle whatever the item's extent:
    `cos θ ≤ p·r / (1 + p·r)`. It is the quarter turn where `p` is 0, 75° at Flutter's picker values and
-   45° at `V` 800 with a ratio of 2. Such an item has no pose. It is laid out, announced only
-   if it is pinned (ADR-0265), and placed flat, so that its rectangle is finite.
+   45° at `V` 800 with a ratio of 2. Such an item has no pose and is not built. A pinned one is laid out
+   on the flat list, so that its rectangle is finite, and announced (ADR-0265).
 7. **The magnifier is a scale of the distance.** With `d` an item's distance from the centre in
    items, the wheel stretches the flat axis by
 
@@ -328,7 +334,8 @@ the squeeze, `m` the magnification, `n` the count and `o` the scroll offset.
     in range by its type (`try_new`): an extent of 1 to 10 000 000 logical pixels, a perspective of 0
     to 0.01, a diameter ratio, a squeeze and a magnification of 0.01 to 100. With point 4 a pose that
     is not finite cannot arise from them; if one did, the refusal of §1.6 is the wheel's layout error,
-    and it publishes nothing. A viewport of no extent shows nothing.
+    and it publishes nothing. A viewport of no extent shows nothing and keeps the range, so the wheel
+    stands where it stood once the viewport opens again.
 
 An item is shown, announced or absent, as every lazy sliver's child (`shown.rs:60-70`). The facade exports
 the widget, `ListWheelScrollView`, and its controller; the sliver is an implementation of it and not a

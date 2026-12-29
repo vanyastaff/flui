@@ -19,8 +19,7 @@ use flui_objects::{
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_rendering::RenderResult;
-use flui_rendering::constraints::{AxisDirection, SliverConstraints};
+use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::input_regions::InputRegion;
 use flui_rendering::parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData};
@@ -29,6 +28,7 @@ use flui_rendering::testing::{
 };
 use flui_rendering::traits::RenderBox;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
+use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::lazy_demand::take_demand;
 use super::shown::{published_as, seen_child};
@@ -272,44 +272,61 @@ pub(super) fn harness_wheel_magnification_is_continuous_across_the_band_edge() {
     }
 }
 
-/// An item turned past the edge of the cylinder is laid out and neither painted, hit nor published.
+/// An item turned past the edge of the cylinder is neither laid out, painted, hit nor published.
 pub(super) fn harness_wheel_skips_items_beyond_a_quarter_turn() {
     let mut shape = WheelShape::default();
     shape.diameter_ratio = WheelDiameterRatio::try_new(0.5).expect("in range");
     shape.perspective = WheelPerspective::try_new(0.0).expect("in range");
     let config = config(shape);
     let run = shown(config, 20, 10.0 * ITEM);
-    let geometry = geometry(&config);
-    let window = geometry.window(10.0 * ITEM, 20);
-    let mut beyond = 0;
-    for index in window {
-        let label = LABELS[index];
+    // A quarter turn is half of the viewport away here: 3.375 items.
+    assert_eq!(geometry(&config).window(10.0 * ITEM, 20), 7..14);
+    for (index, label) in LABELS.into_iter().enumerate() {
+        let shown = (7..14).contains(&index);
+        let pose = geometry(&config).pose(index, 10.0 * ITEM);
+        assert_eq!(pose.is_some(), shown, "{label}");
         assert_eq!(
-            run.box_geometry(run.id(label)),
-            Size::new(CROSS, ITEM),
-            "{label} is laid out"
-        );
-        // A quarter turn is half of the viewport away here.
-        let turned = (index.abs_diff(10) as f64) * ITEM >= VIEW / 2.0;
-        assert_eq!(
-            geometry.pose(index, 10.0 * ITEM).is_none(),
-            turned,
-            "{label}"
-        );
-        assert_eq!(
-            painted(&run, index).is_empty(),
-            turned,
+            painted(&run, index).len(),
+            usize::from(shown),
             "{label} is painted"
         );
         assert_eq!(
-            published_as(&run, label).is_none(),
-            turned,
+            published_as(&run, label).is_some(),
+            shown,
             "{label} is published"
         );
-        beyond += usize::from(turned);
     }
-    assert_eq!(beyond, 2, "one item on each side");
     assert_eq!(regions(&run).len(), 7, "the others have a region each");
+}
+
+/// The window is the items in sight and no other, so none comes or goes inside the viewport. A tall
+/// viewport under a perspective is one where the items past Flutter's window would still show.
+pub(super) fn harness_wheel_window_is_every_item_in_sight() {
+    let mut inward = magnified(0.5);
+    inward.diameter_ratio = WheelDiameterRatio::try_new(2.0).expect("in range");
+    let mut most = 0;
+    for shape in [WheelShape::default(), picker(), magnified(1.5), inward] {
+        for (view, item) in [(216.0, 32.0), (800.0, 32.0), (800.0, 480.0), (100.0, 300.0)] {
+            let geometry = WheelGeometry::try_new(&shape, extent(item), view, CROSS)
+                .expect("a finite viewport");
+            for step in 0..=20 {
+                let offset = (100.0 + f64::from(step) / 20.0) * item;
+                let in_sight = |slot: &usize| {
+                    geometry.pose(*slot, offset).is_some_and(|pose| {
+                        pose.main < view && pose.main + pose.main_scale * item > 0.0
+                    })
+                };
+                let expected: Vec<usize> = (0..200).filter(in_sight).collect();
+                let window: Vec<usize> = geometry.window(offset, 200).collect();
+                assert_eq!(window, expected, "{shape:?}, {item} in {view} at {offset}");
+                most = most.max(window.len());
+            }
+        }
+    }
+    assert!(
+        most > 27,
+        "Flutter's window holds 27 of the tall viewport: {most}"
+    );
 }
 
 /// Paint, the semantics node, the input region and a hit agree on every item in sight, a magnifier
@@ -421,7 +438,11 @@ pub(super) fn harness_wheel_relays_out_when_its_item_count_changes() {
         "precondition: item 11 is in sight"
     );
     run.update::<RenderSliverWheel>(id, |wheel| {
-        let _impact = wheel.set_item_count(11);
+        assert_eq!(wheel.set_item_count(12), RenderUpdateImpact::NONE);
+        assert!(wheel.set_item_count(11).needs_layout());
+        let same = *wheel.config();
+        assert_eq!(wheel.set_config(same), RenderUpdateImpact::NONE);
+        assert!(wheel.set_config(config(magnified(1.5))).needs_layout());
     });
     run.pump();
     assert_eq!(run.sliver_geometry(id).scroll_extent, 10.0 * ITEM + VIEW);
@@ -539,13 +560,28 @@ pub(super) fn harness_wheel_without_items_has_no_extent_and_shows_nothing() {
     });
     run.pump();
     assert_eq!(run.sliver_geometry(id).scroll_extent, 2.0 * ITEM + VIEW);
+}
 
-    let axis = AxisDirection::TopToBottom;
-    let run = RenderTester::mount(wheel(axis, config(picker()), 3, 0.0))
-        .with_size(Size::new(CROSS, 0.0))
-        .with_semantics_enabled()
-        .run_frame();
-    assert!(regions(&run).is_empty(), "no viewport");
+/// A viewport of no extent shows no item and keeps the range, so the wheel stands where it stood once
+/// the viewport has an extent again.
+pub(super) fn harness_wheel_in_a_viewport_of_no_extent_keeps_its_place() {
+    let mut run = shown(config(picker()), 20, 10.0 * ITEM);
+    run.owner_mut()
+        .set_root_constraints(Some(BoxConstraints::tight(Size::new(CROSS, 0.0))));
+    run.pump();
+    let sliver = run.sliver_geometry(run.id("wheel"));
+    assert_eq!(
+        (sliver.scroll_extent, sliver.paint_extent),
+        (19.0 * ITEM, 0.0)
+    );
+    assert!(regions(&run).is_empty(), "nothing is in sight");
+    run.owner_mut()
+        .set_root_constraints(Some(BoxConstraints::tight(Size::new(CROSS, VIEW))));
+    run.pump();
+    let pose = geometry(&config(picker()))
+        .pose(10, 10.0 * ITEM)
+        .expect("in sight");
+    assert_stands(AxisDirection::TopToBottom, &run, 10, &pose, "opened again");
 }
 
 /// At rest the item at the centre stands under no scale, at an extent no device pixel ends on: the
@@ -654,7 +690,7 @@ pub(super) fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geom
                         let geometry = WheelGeometry::try_new(&shape, extent(item), view, CROSS)
                             .expect("a finite viewport");
                         let case = format!("{shape:?}, {item} in {view}");
-                        // The item through each degree, and its neighbour.
+                        // Three items to each side of the centre.
                         for degree in -90..=90 {
                             let offset = (20.0 + f64::from(degree) / 30.0) * item;
                             let pose = |slot| geometry.pose(slot, offset);
@@ -674,6 +710,11 @@ pub(super) fn harness_wheel_poses_are_finite_and_ordered_for_every_admitted_geom
                                 at.cross_scale <= magnification.max(1.0) + 1e-9,
                                 "{case}: {at:?}"
                             );
+                            // Perspective enlarges nothing more than twice (ADR-0544 §2.4).
+                            assert!(
+                                at.main_scale <= 2.0 * magnification.max(1.0) + 1e-9,
+                                "{case}: {at:?}"
+                            );
                         }
                     }
                 }
@@ -689,13 +730,10 @@ pub(super) fn harness_wheel_keeps_a_pinned_item_out_of_sight() {
     let mut shape = WheelShape::default();
     shape.diameter_ratio = WheelDiameterRatio::try_new(0.5).expect("in range");
     let config = config(shape);
-    // Out of the window, and in it past the quarter turn.
-    for (index, inside) in [(0, false), (14, true)] {
+    // Left behind, and one past the edge of the cylinder, which the window ends at.
+    for index in [0, 14] {
         let mut run = shown(config, 20, 10.0 * ITEM);
-        assert_eq!(
-            geometry(&config).window(10.0 * ITEM, 20).contains(&index),
-            inside
-        );
+        assert!(!geometry(&config).window(10.0 * ITEM, 20).contains(&index));
         assert!(
             published_as(&run, LABELS[index]).is_none(),
             "precondition: not published"

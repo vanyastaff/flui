@@ -1440,10 +1440,12 @@ items while it paints.
 
 - **It fills its viewport and stands alone in it.** Its scroll extent is one viewport more than the
   rest of its last item, so the first and the last item can stand at the centre without padding.
-- **Its window is its own.** It follows from the viewport and the squeeze and not from the cache
-  extent or the item count: `harness_wheel_lays_out_its_window_whatever_the_item_count`.
-- **An item turned out of sight is laid out and not shown.** A pinned one is announced, on its flat
-  place, so that its rectangle is finite: `harness_wheel_keeps_a_pinned_item_out_of_sight`.
+- **Its window is the items in sight.** It follows from the geometry and the offset and not from the
+  cache extent or the item count, and no item comes or goes inside the viewport:
+  `harness_wheel_window_is_every_item_in_sight`,
+  `harness_wheel_lays_out_its_window_whatever_the_item_count`.
+- **An item turned out of sight is not built.** A pinned one is laid out on its flat place, so that its
+  rectangle is finite, and announced: `harness_wheel_keeps_a_pinned_item_out_of_sight`.
 - **The centre is painted last and hit first.** Consecutive items of one opacity are one group, so a
   faded wheel opens at most three.
 - **A magnifier is a scale of the distance** and not a second drawing of the band, so an item has one

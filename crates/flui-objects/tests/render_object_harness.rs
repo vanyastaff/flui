@@ -12210,6 +12210,8 @@ enum LazySliver {
     Carousel,
     VariedExtentList,
     Tree,
+    /// Stands alone in its viewport, its first item at the centre.
+    Wheel,
 }
 
 /// The node of `sliver` with the residents at `pinned` kept outside its band.
@@ -12222,13 +12224,14 @@ where
 }
 
 impl LazySliver {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::List,
         Self::FixedExtentList,
         Self::Grid,
         Self::Carousel,
         Self::VariedExtentList,
         Self::Tree,
+        Self::Wheel,
     ];
 
     /// A sliver of `count` items 50 px long, none of them mounted.
@@ -12258,6 +12261,13 @@ impl LazySliver {
                 let rows = tree_sliver::Tree::flat(count, 50.0).revision();
                 pinning(
                     RenderTreeSliver::new(rows, TreeIndentation::STANDARD),
+                    pinned,
+                )
+            }
+            Self::Wheel => {
+                let extent = WheelItemExtent::try_new(50.0).expect("an extent in range");
+                pinning(
+                    RenderSliverWheel::new(WheelConfig::new(extent), count),
                     pinned,
                 )
             }
@@ -12306,6 +12316,15 @@ impl LazySliver {
             Self::Carousel => pin::<RenderSliverCarousel>(run, pinned),
             Self::VariedExtentList => pin::<RenderSliverVariedExtentList>(run, pinned),
             Self::Tree => pin::<RenderTreeSliver>(run, pinned),
+            Self::Wheel => pin::<RenderSliverWheel>(run, pinned),
+        }
+    }
+
+    /// Where item 0 lies in an unscrolled viewport of `viewport`.
+    fn first_item_at(self, viewport: f64) -> f64 {
+        match self {
+            Self::Wheel => (viewport - 50.0) / 2.0,
+            _ => 0.0,
         }
     }
 
@@ -12322,6 +12341,7 @@ impl LazySliver {
             Self::Carousel => take_demand::<RenderSliverCarousel>(owner, sliver),
             Self::VariedExtentList => take_demand::<RenderSliverVariedExtentList>(owner, sliver),
             Self::Tree => take_demand::<RenderTreeSliver>(owner, sliver),
+            Self::Wheel => take_demand::<RenderSliverWheel>(owner, sliver),
         }
     }
 }
@@ -12390,7 +12410,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
             );
             assert_eq!(
                 run.offset(row).dy,
-                -SCROLLED,
+                sliver.first_item_at(100.0) - SCROLLED,
                 "{case}: the pinned row is laid out at its own place, scrolled away"
             );
             assert!(
@@ -12419,11 +12439,13 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
 }
 
 /// A pinned child stays laid out and announced when the whole sliver is behind the cache band,
-/// with another sliver filling the viewport. The same on every lazy multi-box sliver.
+/// with another sliver filling the viewport. The same on every lazy multi-box sliver but the wheel, which
+/// stands alone in its viewport and always fills it.
 fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
     // 2 000 px of rows; the band starts 250 px before the offset, past the last of them.
     const SCROLLED: f64 = 2500.0;
-    for sliver in LazySliver::ALL {
+    let beside_others = |sliver: &LazySliver| !matches!(sliver, LazySliver::Wheel);
+    for sliver in LazySliver::ALL.into_iter().filter(beside_others) {
         let count = match sliver {
             LazySliver::Grid => 240,
             _ => 40,
@@ -19942,6 +19964,7 @@ fn family_shown() {
                 "a_pinned_child_under_the_point_is_not_hit",
                 shown::harness_a_pinned_child_under_the_point_is_not_hit,
             ),
+            ("sliver_wheel_publishes_its_pinned_child_without_painting_it", shown::harness_sliver_wheel_publishes_its_pinned_child_without_painting_it),
             (
                 "sliver_list_publishes_its_pinned_child_without_painting_it",
                 shown::harness_sliver_list_publishes_its_pinned_child_without_painting_it,
@@ -20599,6 +20622,8 @@ fn family_wheel() {
             ("wheel_paints_at_most_three_opacity_groups", wheel::harness_wheel_paints_at_most_three_opacity_groups),
             ("wheel_pulled_past_its_first_item_keeps_its_window", wheel::harness_wheel_pulled_past_its_first_item_keeps_its_window),
             ("wheel_without_items_has_no_extent_and_shows_nothing", wheel::harness_wheel_without_items_has_no_extent_and_shows_nothing),
+            ("wheel_in_a_viewport_of_no_extent_keeps_its_place", wheel::harness_wheel_in_a_viewport_of_no_extent_keeps_its_place),
+            ("wheel_window_is_every_item_in_sight", wheel::harness_wheel_window_is_every_item_in_sight),
             ("wheel_at_rest_draws_its_centre_item_under_no_scale", wheel::harness_wheel_at_rest_draws_its_centre_item_under_no_scale),
             ("wheel_magnifies_its_centre_item_evenly_on_both_axes", wheel::harness_wheel_magnifies_its_centre_item_evenly_on_both_axes),
             ("wheel_projects_an_items_edges_as_a_perspective_matrix_does", wheel::harness_wheel_projects_an_items_edges_as_a_perspective_matrix_does),

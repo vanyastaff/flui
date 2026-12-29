@@ -24,11 +24,11 @@ pub struct WheelGeometry {
     cross_origin: f64,
     /// Radians round the cylinder for a logical pixel of the flat list.
     angle_per_pixel: f64,
-    /// How far from the centre, on the flat list, the window reaches.
+    /// How far from the centre, on the flat list, an item can stand and be in sight.
     reach: f64,
     radius: f64,
-    /// The authored perspective, or the least one that keeps the denominator of every projected
-    /// point at one half (ADR-0544 §2.4).
+    /// The authored perspective, at most the greatest that keeps the denominator of every projected
+    /// point at one half or more (ADR-0544 §2.4).
     perspective: f64,
 }
 
@@ -74,16 +74,19 @@ impl WheelGeometry {
         // since the two are close for a small item.
         let half = magnification.max(1.0) * item_extent / 2.0;
         let rises = half * (half / (radius.hypot(half) + radius));
+        let perspective = shape.perspective.get().min(0.5 / rises);
+        let angle_per_pixel = 2.0 * widest_angle / (viewport * squeeze);
+        let widest_in_sight = angle_in_sight(radius, perspective, viewport / 2.0);
         Some(Self {
             item_extent,
             viewport,
             cross,
             magnification,
             cross_origin: cross * (0.5 - shape.off_axis_fraction.get()),
-            angle_per_pixel: 2.0 * widest_angle / (viewport * squeeze),
-            reach: viewport * squeeze / 2.0,
+            angle_per_pixel,
+            reach: widest_in_sight / angle_per_pixel,
             radius,
-            perspective: shape.perspective.get().min(0.5 / rises),
+            perspective,
         })
     }
 
@@ -97,12 +100,6 @@ impl WheelGeometry {
     #[must_use]
     pub fn offset_of(&self, slot: usize) -> f64 {
         slot as f64 * self.item_extent
-    }
-
-    /// The largest scroll offset of a wheel of `slots`.
-    #[must_use]
-    pub fn max_offset(&self, slots: usize) -> f64 {
-        self.offset_of(slots.saturating_sub(1))
     }
 
     /// The slot whose rest is nearest to `offset`, one of `slots`.
@@ -125,16 +122,31 @@ impl WheelGeometry {
         }
     }
 
-    /// The slots built and laid out at `offset`, of `slots`: those within reach of the centre and
-    /// one more on each side.
+    /// The slots in sight at `offset`, of `slots`: those that have a pose which reaches into the
+    /// viewport. They are what a wheel builds and lays out.
     #[must_use]
     pub fn window(&self, offset: f64, slots: usize) -> Range<usize> {
         if !offset.is_finite() {
             return 0..0;
         }
+        // One slot past the reach on each side holds an item that shows only its near half, or one a
+        // magnifier below 1 draws in.
         let first = ((offset - self.reach) / self.item_extent).ceil() - 1.0;
         let end = ((offset + self.reach) / self.item_extent).floor() + 2.0;
-        slot_from(first, slots)..slot_from(end, slots)
+        let mut window = slot_from(first, slots)..slot_from(end, slots);
+        while !window.is_empty() && !self.is_in_sight(window.start, offset) {
+            window.start += 1;
+        }
+        while !window.is_empty() && !self.is_in_sight(window.end - 1, offset) {
+            window.end -= 1;
+        }
+        window
+    }
+
+    fn is_in_sight(&self, slot: usize, offset: f64) -> bool {
+        self.pose(slot, offset).is_some_and(|pose| {
+            pose.main < self.viewport && pose.main + pose.main_scale * self.item_extent > 0.0
+        })
     }
 
     /// Where the item in `slot` is drawn at `offset`, or `None` when it is turned out of sight.
@@ -187,7 +199,7 @@ impl WheelGeometry {
 
     /// How far `slot` stands from the centre, in items. The difference is taken in pixels, where the
     /// rest of a slot far into a long run is as exact as the offset is.
-    fn distance(&self, slot: usize, offset: f64) -> f64 {
+    pub(super) fn distance(&self, slot: usize, offset: f64) -> f64 {
         (self.offset_of(slot) - offset) / self.item_extent
     }
 
@@ -206,4 +218,21 @@ impl WheelGeometry {
 fn slot_from(at: f64, last: usize) -> usize {
     // A cast saturates at both ends and takes NaN to 0.
     (at as usize).min(last)
+}
+
+/// How far round the cylinder an item's centre can stand and be in sight: where it is projected onto
+/// the viewport's edge, `edge` from the centre, or turned out of sight before that.
+fn angle_in_sight(radius: f64, perspective: f64, edge: f64) -> f64 {
+    // The projection `radius sin a / (1 + p (1 - cos a))`, with `p` the perspective over the radius,
+    // grows up to this angle, where an item shows its back.
+    let p = perspective * radius;
+    let horizon = (p / (1.0 + p)).acos();
+    // It is `edge` where `radius sin a + edge p cos a = edge (1 + p)`.
+    let (sine, cosine) = (radius, edge * p);
+    let across = edge * (1.0 + p) / sine.hypot(cosine);
+    if across < 1.0 {
+        (sine.atan2(cosine) - across.acos()).min(horizon)
+    } else {
+        horizon
+    }
 }

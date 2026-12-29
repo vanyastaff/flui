@@ -12,9 +12,8 @@ use flui_rendering::{
     protocol::ChildLayout,
     traits::{RenderSliver, SemanticsClip},
 };
-use smallvec::SmallVec;
 
-use super::geometry::{WheelGeometry, WheelPose};
+use super::geometry::WheelGeometry;
 use super::parameters::{WheelItemExtent, WheelOpacity, WheelShape};
 use crate::shown::{PartsBuilder, SliverParts};
 use crate::sliver::announced_set::AnnouncedSet;
@@ -172,6 +171,20 @@ impl RenderSliverWheel {
         1.0 + (authored - 1.0) * distance.abs().min(1.0)
     }
 
+    /// The geometry of the wheel in a viewport of `viewport`: its range follows from its items
+    /// alone, so that it is kept where nothing is painted.
+    fn geometry(&self, viewport: f64, remaining: f64, pulled: f64) -> SliverGeometry {
+        let Some(last) = self.item_count.checked_sub(1) else {
+            return SliverGeometry::new(0.0, 0.0, 0.0);
+        };
+        let paint_extent = viewport.min(remaining - pulled);
+        let scroll_extent = last as f64 * self.config.item_extent.get() + viewport;
+        SliverGeometry::new(scroll_extent, paint_extent, pulled)
+            .with_layout_extent(paint_extent.min(remaining))
+            .with_max_paint_extent(scroll_extent)
+            .with_visual_overflow(true)
+    }
+
     /// Lays the window out, places each item in sight under its pose, and shows them from the
     /// outside in.
     fn lay_out(
@@ -190,40 +203,40 @@ impl RenderSliverWheel {
         let (Some(wheel), true) = (wheel, self.item_count > 0) else {
             let demand = ctx.demand_pass(&mut self.demand);
             ctx.retain(demand, IndexBand::default());
-            return Ok((SliverGeometry::new(0.0, 0.0, 0.0), pass));
+            // The range outlives a viewport of no extent, and so does the place in it.
+            return Ok((self.geometry(viewport, 0.0, 0.0), pass));
         };
         // Pulled past its first item, the viewport hands the offset 0 and how far as a negative
         // overlap; the wheel paints from its leading edge all the same.
         let pulled = constraints.overlap.min(0.0);
         let half_device_pixel = 0.5 / ctx.device_pixel_ratio().get();
         let offset = wheel.settled(constraints.scroll_offset + pulled, half_device_pixel);
+        let remaining = constraints.remaining_paint_extent.max(0.0);
+        let paint_extent = viewport.min(remaining - pulled);
+        let axes = PaintAxes::of(&constraints, paint_extent);
 
         self.slots.rebuild(ctx);
         let item_extent = wheel.item_extent();
         let child_constraints = constraints.as_box_constraints(item_extent, item_extent, None);
         let mut window = wheel.window(offset, self.item_count);
-        // The items in sight, ascending: the child's slot with its pose.
-        let mut posed: SmallVec<[(usize, WheelPose); 16]> = SmallVec::new();
-        let mut out_of_sight: SmallVec<[(usize, usize); 4]> = SmallVec::new();
-        // The run of indices in sight.
-        let mut in_sight = 0..0;
         let mut demand = ctx.demand_pass(&mut self.demand);
         for index in window.clone() {
-            let pose = wheel.pose(index, offset);
-            if pose.is_some() {
-                if in_sight.is_empty() {
-                    in_sight.start = index;
-                }
-                in_sight.end = index + 1;
-            }
             if let Some(slot) = self.slots.get(index) {
                 ctx.layout_box_child(slot, child_constraints)?;
                 if let Some(data) = ctx.child_parent_data_mut(slot) {
                     data.layout_offset = wheel.flat(index, 0.0);
                 }
-                match pose {
-                    Some(pose) => posed.push((slot, pose)),
-                    None => out_of_sight.push((index, slot)),
+                // Every slot of the window has a pose.
+                let Some(pose) = wheel.pose(index, offset) else {
+                    continue;
+                };
+                let at = axes.place(pose.main, pose.main_scale * item_extent, pose.cross);
+                if pose.main_scale == 1.0 && pose.cross_scale == 1.0 {
+                    ctx.position_child(slot, at);
+                } else {
+                    let scale = axes.scaling(pose.main_scale, pose.cross_scale);
+                    ctx.place_child_under(slot, at, scale)
+                        .map_err(|_| RenderError::invalid_geometry(NAME, "a pose is not finite"))?;
                 }
                 continue;
             }
@@ -233,53 +246,31 @@ impl RenderSliverWheel {
                     window.end = index;
                     break;
                 }
-                ChildLayout::Unwired => break,
+                ChildLayout::Unwired => {
+                    window.end = index;
+                    break;
+                }
                 _ => {}
             }
         }
-        in_sight.end = in_sight.end.min(window.end).max(in_sight.start);
-        ctx.retain(demand, IndexBand::new(window.clone()).showing(in_sight));
+        ctx.retain(demand, IndexBand::new(window.clone()));
 
-        let remaining = constraints.remaining_paint_extent.max(0.0);
-        let scroll_extent = wheel.max_offset(self.item_count) + viewport;
-        let paint_extent = viewport.min(remaining - pulled);
-        let geometry = SliverGeometry::new(scroll_extent, paint_extent, pulled)
-            .with_layout_extent(paint_extent.min(remaining))
-            .with_max_paint_extent(scroll_extent)
-            .with_visual_overflow(true);
-
-        let axes = PaintAxes::of(&constraints, paint_extent);
-        for &(slot, pose) in &posed {
-            let offset = axes.place(pose.main, pose.main_scale * item_extent, pose.cross);
-            if pose.main_scale == 1.0 && pose.cross_scale == 1.0 {
-                ctx.position_child(slot, offset);
-            } else {
-                let scale = axes.scaling(pose.main_scale, pose.cross_scale);
-                ctx.place_child_under(slot, offset, scale)
-                    .map_err(|_| RenderError::invalid_geometry(NAME, "a pose is not finite"))?;
-            }
-        }
-        for &(index, slot) in &out_of_sight {
-            ctx.position_child(
-                slot,
-                axes.place(wheel.flat(index, offset), item_extent, 0.0),
-            );
-            if self.pinned.holds(index) {
-                pass.announce(slot);
-            }
-        }
         // The two ends are the farthest from the centre, so taking the farther of them each time
         // orders the items from the outside in.
-        let mut rest = posed.as_slice();
-        while let (Some(first), Some(last)) = (rest.first(), rest.last()) {
-            let leading = first.1.distance.abs() >= last.1.distance.abs();
-            let (outer, inner) = if leading {
-                (first, &rest[1..])
+        let mut rest = window.clone();
+        while !rest.is_empty() {
+            let (first, last) = (rest.start, rest.end - 1);
+            let index = if wheel.distance(first, offset).abs() >= wheel.distance(last, offset).abs()
+            {
+                rest.start += 1;
+                first
             } else {
-                (last, &rest[..rest.len() - 1])
+                rest.end = last;
+                last
             };
-            pass.show_faded(outer.0, self.opacity_at(outer.1.distance));
-            rest = inner;
+            if let Some(slot) = self.slots.get(index) {
+                pass.show_faded(slot, self.opacity_at(wheel.distance(index, offset)));
+            }
         }
 
         let item_count = self.item_count;
@@ -290,7 +281,7 @@ impl RenderSliverWheel {
                 paint_offset: axes.place(wheel.flat(index, offset), item_extent, 0.0),
             })
         })?;
-        Ok((geometry, pass))
+        Ok((self.geometry(viewport, remaining, pulled), pass))
     }
 }
 

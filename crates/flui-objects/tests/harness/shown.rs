@@ -18,7 +18,7 @@
 //!
 //! The lazy slivers (`RenderSliverList`, `RenderSliverVariedExtentList`,
 //! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`,
-//! `RenderTreeSliver`) are
+//! `RenderTreeSliver`, `RenderSliverWheel`) are
 //! each a [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport
 //! whose item at index 0 is such a child. The resizing header
 //! (`RenderSliverResizingHeader`) is a [`ResizingHeaderKeeper`] whose one
@@ -2399,6 +2399,7 @@ fn keeper_of(sliver: LazySliver) -> LazySliverKeeper {
         LazySliver::Carousel => SLIVER_CAROUSEL,
         LazySliver::VariedExtentList => VARIED_EXTENT_LIST,
         LazySliver::Tree => TREE_SLIVER,
+        LazySliver::Wheel => SLIVER_WHEEL,
     }
 }
 
@@ -2459,7 +2460,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
     );
     assert_eq!(
         run.offset(row).dy,
-        -SCROLLED,
+        sliver.first_item_at(100.0) - SCROLLED,
         "{name}: the pinned row is laid out at its own place, scrolled away"
     );
     assert!(
@@ -2555,6 +2556,10 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
         !hits(&run, "item0", point),
         "the pinned row is not hit under {point:?}"
     );
+}
+
+pub(super) fn harness_sliver_wheel_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::Wheel);
 }
 
 pub(super) fn harness_sliver_list_publishes_its_pinned_child_without_painting_it() {
