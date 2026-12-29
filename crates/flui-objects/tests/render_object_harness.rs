@@ -290,7 +290,7 @@ use flui_painting::{Canvas, DrawOp, PaintValue, paint::Paint};
 use flui_painting::{
     paint::{Clip, FilterLength, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
-    typography::{TextSpan, TextStyle},
+    typography::{TextSpan, TextStyle, TextWrap},
 };
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::layout::{Mounted, Render, Targets, Through};
@@ -23177,7 +23177,7 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
         TextSpan::new("> ").with_child(TextSpan::new(text)),
         TextDirection::Ltr,
     )
-    .with_wrap(false);
+    .with_wrap(TextWrap::NoWrap);
     let _ = paragraph.set_selection_color(Color::BLUE);
     let links = [LayerLink::new(), LayerLink::new()];
     let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {

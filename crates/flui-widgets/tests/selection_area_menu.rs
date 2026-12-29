@@ -493,7 +493,7 @@ pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
 /// The toolbar of a selection that runs past the box which clips its text is centred over what the
 /// box shows of it, and stays so when a neighbour gives the text a wider box.
 pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection() {
-    use flui_painting::typography::TextOverflow;
+    use flui_painting::typography::{TextOverflow, TextWrap};
 
     let word = "alphabetagammadeltaepsilonzetaeta";
     assert!(
@@ -508,7 +508,7 @@ pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selectio
     let mut scene = Scene::with(|_words| {
         let text = Text::new(word)
             .style(style())
-            .wrap(false)
+            .wrap(TextWrap::NoWrap)
             .overflow(TextOverflow::Clip);
         let neighbour = ValueListenableBuilder::new(changed, move |_ctx, _count, _child| {
             SizedBox::new(width.get(), 20.0).boxed()

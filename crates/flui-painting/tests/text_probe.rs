@@ -3,7 +3,9 @@
 
 use flui_foundation::TextDirection;
 use flui_painting::testing::{PROBE_MONO_100, drop_kept_texts, text_context_shapings};
-use flui_painting::typography::{TextAlign, TextBaseline, TextOverflow, TextSpan, TextStyle};
+use flui_painting::typography::{
+    TextAlign, TextBaseline, TextOverflow, TextSpan, TextStyle, TextWrap,
+};
 use flui_painting::{
     TextConstraints, TextContext, TextLayoutError, TextMeasurement, TextMeasurementError,
     TextPainter, TextSizing,
@@ -173,7 +175,7 @@ pub(crate) fn a_change_after_a_question_is_what_the_next_one_reads() {
         ("weight", |text| text.set_font_weight_adjustment(300)),
         ("max lines", |text| text.set_max_lines(Some(1))),
         ("wrap", |text| {
-            text.set_wrap(false);
+            text.set_wrap(TextWrap::NoWrap);
         }),
         ("overflow", |text| {
             text.set_overflow(TextOverflow::Ellipsis);

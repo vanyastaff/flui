@@ -94,12 +94,12 @@ pub enum TextOverflow {
 }
 
 Text::new(title).overflow(TextOverflow::Ellipsis)
-Text::new(path).wrap(false).overflow(TextOverflow::MiddleEllipsis)
+Text::new(path).wrap(TextWrap::NoWrap).overflow(TextOverflow::MiddleEllipsis)
 ```
 
 This is `flui_painting::typography::TextOverflow`, rewritten: `Fade`, which nothing draws, goes, and the default
-is what every text does today. `Text` and `RichText` take `overflow` and `wrap`, `Visible` and `true` where they
-are not set.
+is what every text does today. `Text` and `RichText` take `overflow` and `wrap` (ADR-0581), `Visible` and
+`TextWrap::Wrap` where they are not set.
 
 `TextPainter` owns both. It is told that a text does not wrap and how wide its box is, so a layout, a dry one
 and an intrinsic height answer alike; `RenderParagraph` hands its constraints over and keeps no rule of its own.

@@ -8,8 +8,8 @@
   [ADR-0562](ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md)
   (a long text drawn over a window)
 - **Sources:** read 2026-12-29: `flutter/flutter@3.50.1` (`dart:ui`'s `text.dart`, `text_style.dart`);
-  Compose `BaselineShift.kt` on androidx-main; Chromium `inline_box_state.cc` and Firefox `gfxFont.cpp`
-  and `nsFont.h` on main; the OpenType `OS/2` table; parley 0.14.0
+  `androidx/androidx@a011884c` (`BaselineShift.kt`); `chromium/chromium@0d74d3e9` (`inline_box_state.cc`);
+  `mozilla-firefox/firefox@4f8f3070` (`gfxFont.cpp`, `nsFont.h`); the OpenType `OS/2` table; parley 0.14.0
 
 ## Context and problem statement
 
@@ -62,11 +62,12 @@ that of the enclosing phrase. A shift that is not finite in Parley's `f32` is
 ### §2. A script takes its size and its height from the font
 
 The `OS/2` table states the size and the offset of a font's superscripts and subscripts. They are read of
-the first face of the phrase's style. Many fonts leave them at zero or carry another font's, so they are
-taken only for a script of 0.4 to 0.9 of the font size that stands 0.05 to 0.6 of it off the baseline,
-a superscript above and a subscript below (the table writes both offsets as positive), and a subscript no
-more than 0.4, below which its line would grow. Where they are not taken, a script is two thirds as large,
-and a superscript is raised by a third, a subscript lowered by a fifth.
+the first family of the phrase's style, of its face nearest to the weight, as a reader's setting moves it, and
+the slant. Many fonts leave them at zero or carry another font's, so they are taken only for a script of 0.4
+to 0.9 of the font size that stands 0.05 to 0.6 of it off the baseline, a superscript above and a subscript
+below (the table writes both offsets as positive), and a subscript no more than 0.4, below which its line
+would grow. Where they are not taken, a script is two thirds as large, and a superscript is raised by a
+third, a subscript lowered by a fifth.
 
 A phrase shifted by hand keeps its size.
 
@@ -107,7 +108,8 @@ its line's height, as every background does.
 ### Confirmation
 
 - `a_script_stands_where_its_font_says`, `a_font_that_says_no_script_is_not_asked`,
-  `a_script_asks_the_font_it_is_drawn_in`, `a_paragraph_shifts_what_no_span_does` and
+  `a_script_asks_the_font_it_is_drawn_in`, `a_script_asks_the_face_of_its_weight`,
+  `a_paragraph_shifts_what_no_span_does` and
   `a_shift_that_is_no_number_is_refused` (`crates/flui-painting/tests/baseline_shift.rs`) hold §1 and §2.
 - `a_script_does_not_move_the_lines` and `a_cut_line_is_as_high_as_the_whole` (there) hold §3, for wrapped
   lines, lines an ellipsis cuts, a widget beside a script and lines of an explicit height.

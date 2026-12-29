@@ -72,6 +72,16 @@ pub(super) struct Hidden {
     pub(super) carriage_return: Option<usize>,
 }
 
+/// What the lines a box keeps say of the lines of a box of another height.
+#[derive(Clone, Copy)]
+pub(super) struct LinesInABox {
+    /// They do not show all of the text.
+    pub(super) truncated: bool,
+    /// They are of about one length where they all fit, and may then be lower than the ones that
+    /// tell whether they do.
+    pub(super) balanced: bool,
+}
+
 impl Cutting {
     /// What cuts `paragraph`, shaped as `shaped` with no line wrapped, beside `ellipsis`, which
     /// is `ellipsis_width` wide.
@@ -121,21 +131,23 @@ impl Cutting {
     }
 
     /// Takes the greatest height of the next box. Whether it keeps the lines the one before did:
-    /// `height` tall together, and `truncated` where they do not show all of the text.
+    /// `height` tall together, and of which `lines` tells the rest.
     pub(super) fn move_to_height(
         &mut self,
         max_height: Option<f32>,
         layout: &Layout<Unpainted>,
         max_lines: Option<NonZeroUsize>,
         height: f32,
-        truncated: bool,
+        lines: LinesInABox,
     ) -> bool {
         let before = self.line_limit(layout, max_lines);
         if !self.set_height(max_height) {
             return true;
         }
-        if truncated {
-            self.boxes.is_none() && self.line_limit(layout, max_lines) == before
+        if self.boxes.is_some() && (lines.truncated || lines.balanced) {
+            false
+        } else if lines.truncated {
+            self.line_limit(layout, max_lines) == before
         } else {
             self.max_height
                 .is_none_or(|most| f64::from(height) <= f64::from(most) + PAST_THE_BOX)
