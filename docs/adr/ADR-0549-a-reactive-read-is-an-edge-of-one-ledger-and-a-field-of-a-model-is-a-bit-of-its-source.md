@@ -284,7 +284,8 @@ scans its entry to release one. A publishing element's source is on its element'
 leaves with it. `crates/flui-view/src/reactive/` then holds no hash table.
 `BuildOwner::dirty_reasons`, the hash map the absorb and the pop consult for every woken reader,
 becomes entries reached through `flui_foundation::SlotIndex<ElementId>`, which compares the
-whole key at the slot.
+whole key at the slot. A slot holds one entry, so an id whose element has left takes none: its
+slot may hold a queued element already, whose entry it would replace.
 
 **An edge place is freed by its reader alone.** An edge has one link on its reader's list and
 no link back, so taking an edge off that list from the source's side would search the list, as
