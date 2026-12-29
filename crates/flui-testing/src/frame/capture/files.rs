@@ -212,7 +212,10 @@ impl<S> Headless<S> {
         if self.host().is_none() {
             return FrameCaptureWrite::NoFrame;
         }
-        match self.capture(step, CapturedImage::Kept).write(directory) {
+        match self
+            .capture(step, CapturedImage::KeptAndRecorded)
+            .write(directory)
+        {
             Ok(()) => FrameCaptureWrite::Written,
             Err(error) => FrameCaptureWrite::Refused(error.to_string()),
         }
