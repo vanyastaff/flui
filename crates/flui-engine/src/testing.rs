@@ -33,7 +33,9 @@ pub use scripted_slots::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use window_renderer::{WindowRenderer, WindowRenderers};
-pub use windows::{AnnouncedSwapChain, FakeWindow, PinnedEdges, ScriptedWindowSlot};
+pub use windows::{
+    AnnouncedSwapChain, FakeWindow, PinnedEdges, ScriptedWindowSlot, ToldOfNativeViews,
+};
 #[cfg(test)]
 pub(crate) use windows::{RefusedCalls, ScriptedSurface};
 

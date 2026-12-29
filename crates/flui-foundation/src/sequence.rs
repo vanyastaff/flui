@@ -199,6 +199,31 @@ impl MintedId for PopupId {
     }
 }
 
+/// The identity of one native view a window shows inside its interface (a web page, a map),
+/// from its mount to its disposal (ADR-0577 §1), minted by the window that shows it: unique
+/// among that window's views, and only compared there. The drawing that says where the view
+/// stands, the host that holds it and the widget that asked for it name it by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NativeViewId(NonZeroU64);
+
+impl NativeViewId {
+    /// The raw value, for recording rows and diagnostics.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
+impl sealed::Sealed for NativeViewId {}
+
+impl MintedId for NativeViewId {
+    const MINT_CEILING: u64 = u64::MAX;
+
+    fn from_mint(raw: NonZeroU64, _token: sealed::MintToken) -> Self {
+        Self(raw)
+    }
+}
+
 impl sealed::Sealed for NonZeroU64 {}
 
 /// The raw issue, for an identity type defined above this crate: its owner

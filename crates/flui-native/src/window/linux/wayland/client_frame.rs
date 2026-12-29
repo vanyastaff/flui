@@ -1519,7 +1519,7 @@ pub(crate) mod title {
     use flui_foundation::TextDirection;
     use flui_painting::glyphs::FontRasterizer;
     use flui_painting::parley_text::ParagraphSpec;
-    use flui_painting::typography::{FontWeight, TextOverflow, TextStyle};
+    use flui_painting::typography::{FontWeight, TextOverflow, TextStyle, TextWrap};
     use flui_painting::{FontCollection, TextContext};
     use flui_painting::{glyphs::GlyphContent, glyphs::GlyphRasterizer};
 
@@ -1580,7 +1580,7 @@ pub(crate) mod title {
                     &ParagraphSpec::new(&spans, font_size, TextDirection::Ltr)
                         .max_width(room_f32)
                         .max_lines(1)
-                        .wrap(false)
+                        .wrap(TextWrap::NoWrap)
                         .overflow(TextOverflow::Ellipsis),
                 )
                 .ok()?;

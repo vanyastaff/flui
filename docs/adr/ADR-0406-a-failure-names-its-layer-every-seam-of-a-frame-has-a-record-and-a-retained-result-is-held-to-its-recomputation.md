@@ -46,8 +46,8 @@ host that fed the frame its input. At `af8d59a`:
 | The recomputation exists: a reassemble renews the scene, rebuilds every element and makes all four pipeline marks | `PipelineOwner::reassemble` (`crates/flui-rendering/src/pipeline/owner/reassemble.rs`), `PresentationState::reassemble` (`crates/flui-runtime/src/presentation.rs:1110`) |
 | That reassemble sets the layout flag on every node itself, past the invalidation walk, so it does to each node what the walk does besides: it discards the node's layout cache and lifts its layout poison | `PipelineOwner::reassemble`; the walk is `commit_needs_layout` (`crates/flui-rendering/src/pipeline/scheduler.rs`); Flutter's `reassemble` goes through `markNeedsLayout`, which clears the box's cache (`flutter/flutter@3.50.1 rendering/object.dart:2033`, `rendering/box.dart:2861`) |
 | The engine computes a frame in two steps with a typed value between them, and no test above the engine reads it: the painter records a Command IR, and replay turns it into render passes | `record::command_ir::{DrawItem, DrawRun}`, `pub(crate)` (`crates/flui-engine/src/record/command_ir.rs:830`, `:1342`); `crates/flui-engine/ARCHITECTURE.md`, "Record/replay boundary" |
-| A headless window's frames are drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `RetainedCapture`, `cfg(test)` (`crates/flui-engine/src/tests/retained_capture.rs`) |
-| What the raster side did for a frame reaches the frame's record only from a window a raster backend draws, and no perf scenario holds it | `flui_foundation::RasterCounters` (`crates/flui-foundation/src/raster_counters.rs`), carried by `FrameSettlement::counters`, `FrameSnapshot::raster` and `FrameReport::raster`, which `FrameReport::counters` does not list; `RetainedCapture::counters` (`crates/flui-engine/src/headless.rs`) |
+| A headless window mounted without a renderer has its frames drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `RetainedCapture`, `cfg(test)` (`crates/flui-engine/src/tests/retained_capture.rs`) |
+| What the raster side did for a frame reaches the frame's record only from a window a raster backend draws, and no perf scenario holds it | `flui_foundation::RasterCounters` (`crates/flui-foundation/src/raster_counters.rs`), carried by `FrameSettlement::counters`, `FrameSnapshot::raster` and `FrameReport::raster`, which `FrameReport::counters` does not list; `RetainedCapture::counters` (`crates/flui-engine/src/tests/retained_capture.rs`) |
 
 The defects reviews find most often here are a copy of state that misses its source and a mark
 that was not made ([`AGENTS.md`](../../AGENTS.md), "Recurring defects"). Both are invisible at the
@@ -415,11 +415,15 @@ impl TestWindow {
   (ADR-0554 §6): `flui_engine::testing::WindowRenderers` opens them, and
   `flui::testing::golden::window_renderer` hands them to `drawn_by`. The image is drawn by the plan of a
   window whose surface cannot be copied from, and where the scene draws nothing it has the scene's
-  background, where an application's standing image is clear. The capture of the engine's own readbacks
+  background, where an application's standing image is clear. Its fills are drawn as tiles however
+  many they are: the route ADR-0515 chooses at a whole frame and keeps through the partial ones
+  after it is state of the window, by which an image kept and one drawn whole would part at every
+  edge with nothing stale. A frame the engine drew around a panic (ADR-0540) is refused, where an
+  application's window shows it. The capture of the engine's own readbacks
   (`RetainedCapture`) stays `cfg(test)`: it is a second copy of the slot around the frame
   protocol, so a test through it would not reach the slot an application's frame goes through. What a
-  swapchain adds (acquiring, the copy into the surface, the present) stays with `window_present`.
-- **The cold frame is drawn by a window's renderer that kept nothing.** `open` answers a renderer
+  surface adds (acquiring, the copy into it, the present, stripes in text, headroom, the opaque
+  colour of a transparent background) stays with `window_present` and the engine's readbacks.
   that has kept nothing at every call: one for the window, one for each frame computed whole, which
   is given the scene, full damage and every texture's newest image. Both run the frame protocol, so
   the two images differ only by what one of them kept, and a scene with external textures compares

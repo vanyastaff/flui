@@ -176,7 +176,7 @@ wgpu = { workspace = true, default-features = false, features = [
 ] }
 
 [build-dependencies]
-# Generates Rust bindings from gamma.wgsl in build.rs (P1 pilot).
+# Generates the Rust side of the shaders' uniforms and vertices in build.rs.
 # Not compiled into the crate binary.
 wgsl_bindgen = { workspace = true }
 regex = { workspace = true }

@@ -1,18 +1,19 @@
 //! The renderer of a test's window ([`WindowRenderer`]): the image it keeps, held against the
 //! same version drawn by a renderer that has kept nothing.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicUsize};
 
 use flui_foundation::RasterCounters;
 use flui_layer::testing::{Present, WindowFrame};
 use flui_layer::{FullReason, SceneBackground, TextureUpdates};
 use flui_painting::{
-    paint::{FilterQuality, Image, TextureId},
+    paint::{FilterQuality, Image, PathFillType, TextureId},
     styling::OpaqueColor,
 };
 
 use super::*;
 use crate::testing::{WindowRenderer, WindowRenderers};
+use crate::tests::path_tiles_readback::polygon;
 use crate::tests::support::{
     INJECTED_AT_EVENT, PanicAtEvent, is_gpu_required, renderer_or_skip, resolve_unavailable_gpu,
 };
@@ -132,6 +133,54 @@ fn a_stale_kept_image_parts_from_the_cold_frame() {
     assert_eq!(colours(&whole), [BLUE, BLUE]);
 }
 
+/// Partial frames that fill a scene with dense paths leave the edges a whole frame draws: a
+/// window's fills are tiles however many they are, where a golden's of such a scene are
+/// triangles.
+///
+/// Red-check: let a window's image choose how its fills are drawn, and the cold frame draws
+/// triangles where the partial one followed the tiles of the first.
+#[test]
+fn an_image_does_not_depend_on_how_its_fills_were_first_drawn() {
+    let (Some(renderers), Some(headless)) = (renderers_or_skip(), renderer_or_skip()) else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let mut row = Row::new([Color::RED; 4]);
+    present(&mut window, &row.version(), WHOLE);
+
+    let mut canvas = Canvas::new();
+    for copy in 0..400_u32 {
+        let corners: Vec<(f64, f64)> = (0..120_u32)
+            .map(|corner| {
+                let angle = f64::from(corner) * std::f64::consts::PI / 60.0;
+                let radius = if corner % 2 == 0 { 7.0 } else { 4.0 };
+                let (x, y) = (f64::from(copy % 20), f64::from(copy / 20));
+                (
+                    8.0 + x + radius * angle.cos(),
+                    8.0 + y + radius * angle.sin(),
+                )
+            })
+            .collect();
+        canvas.draw_path(
+            &polygon(&corners, PathFillType::NonZero),
+            &Paint::fill(Color::rgba(40, 200, 90, 30)),
+        );
+    }
+    let mut writer = row.owner.writer();
+    publish_drawn(&mut writer, row.boxes[1], 1, canvas.finish());
+    row.owner.apply(SURFACE).expect("the fills apply");
+    let damage = row.owner.patch_damage();
+    assert!(matches!(damage, DamageRegion::Region(_)), "{damage:?}");
+    present(&mut window, &row.version(), damage);
+
+    let image = kept(&window);
+    assert!(image == cold(&renderers, &row.version()));
+    let golden = headless
+        .render_scene(&Scene::from_version(row.version()), (SIDE, SIDE))
+        .expect("a capture");
+    assert!(image != golden, "precondition: so many fills are triangles");
+}
+
 /// What a frame did is what the frame path of a window slot counts for it, frame by frame: the
 /// nodes walked, the chunks recorded and replayed, the passes of a region. A frame of nothing new
 /// did nothing.
@@ -174,8 +223,7 @@ fn present_counts_what_the_capture_counted() {
     }
     assert_ne!(replayed, 0, "a recording kept is replayed");
     let idle = present(&mut window, &row.version(), DamageRegion::Unchanged);
-    let drawn = present(&mut window, &row.version(), DamageRegion::Unchanged);
-    assert_eq!(work(&drawn), [0; 5], "after {:?}", work(&idle));
+    assert_eq!(work(&idle), [0; 5]);
 }
 
 /// A renderer opened beside a window's on the same device draws, reads back and goes, and the
@@ -259,32 +307,47 @@ fn a_frame_draws_the_newest_image_of_a_texture() {
     }
 }
 
-/// A frame the engine drew without a list that panicked is refused, with the panic's words, and
-/// the renderer draws the next one.
+/// A frame the engine drew without a list that panicked is refused, with the panic's words, each
+/// time it is presented; the renderer keeps no image of it and draws the next one whole, with
+/// the textures it had.
 ///
-/// Red-check: leave the panic of a list left out untaken in `present`.
+/// Red-check: leave the panic of a list left out untaken in `present`; or keep the slot of a
+/// refused frame, and the second answer is an image without the list.
 #[test]
 fn a_list_left_out_for_its_panic_refuses_the_frame() {
     let Some(renderers) = renderers_or_skip() else {
         return;
     };
     let mut window = open(&renderers);
-    let nobody_s = texture_version(TextureId::new(99_999));
-    let subscriber = PanicAtEvent::new("a recording scope left out for its own fault");
-    let refused = tracing::subscriber::with_default(subscriber, || {
-        window.present(WindowFrame::new(
-            &nobody_s,
-            WHOLE,
-            &TextureUpdates::default(),
-        ))
-    })
-    .expect_err("a frame without one of its lists")
-    .to_string();
-    assert!(refused.contains(INJECTED_AT_EVENT), "{refused}");
+    let texture = TextureId::new(7);
+    let textures =
+        TextureUpdates::from_frames(vec![(texture, Image::from_rgba8(1, 1, GREEN.to_vec()))]);
+    let textured = texture_version(texture);
+    present_with(&mut window, &textured, WHOLE, &textures);
 
-    let row = Row::new([Color::RED; 4]);
-    present(&mut window, &row.version(), WHOLE);
-    assert!(kept(&window) == cold(&renderers, &row.version()));
+    let nobody_s = texture_version(TextureId::new(99_999));
+    let panics = Arc::new(AtomicUsize::new(0));
+    let subscriber = PanicAtEvent::each(
+        "a recording scope left out for its own fault",
+        Arc::clone(&panics),
+    );
+    tracing::subscriber::with_default(subscriber, || {
+        for time in ["first", "second"] {
+            let refused = window
+                .present(WindowFrame::new(
+                    &nobody_s,
+                    WHOLE,
+                    &TextureUpdates::default(),
+                ))
+                .expect_err("a frame without its list")
+                .to_string();
+            assert!(refused.contains(INJECTED_AT_EVENT), "{time}: {refused}");
+            assert!(window.kept().is_err(), "{time}");
+        }
+    });
+
+    present(&mut window, &textured, DamageRegion::Unchanged);
+    assert_eq!(px(&kept(&window), 16, 16), GREEN);
 }
 
 /// Before its first frame a renderer has no image, and a window of no size has no renderer.

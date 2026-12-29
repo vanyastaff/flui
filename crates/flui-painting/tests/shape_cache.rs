@@ -11,7 +11,7 @@ use flui_painting::testing::{
     bound_shape_cache, idle_text_bytes, kept_text_bytes, text_context_shapings,
 };
 use flui_painting::typography::{
-    FontWeight, SharedText, TextAlign, TextOverflow, TextSpan, TextStyle,
+    FontWeight, SharedText, TextAlign, TextOverflow, TextSpan, TextStyle, TextWrap,
 };
 
 use flui_painting::{
@@ -149,7 +149,7 @@ pub(crate) fn a_kept_text_is_shaped_again_only_for_other_glyphs() {
         ("min_width", base.min_width(200.0)),
         ("text_align", base.text_align(TextAlign::Justify)),
         ("max_lines", base.max_lines(1)),
-        ("wrap", base.wrap(false)),
+        ("wrap", base.wrap(TextWrap::NoWrap)),
         ("overflow", cut),
     ];
     let paints: [(&str, ParagraphSpec<'_>); 2] = [
@@ -243,7 +243,7 @@ pub(crate) fn a_kept_text_lays_out_what_one_shaped_for_its_box_does() {
         ("center", |text| text.with_text_align(TextAlign::Center)),
         ("justify", |text| text.with_text_align(TextAlign::Justify)),
         ("two lines", |text| text.with_max_lines(Some(2))),
-        ("not wrapped", |text| text.with_wrap(false)),
+        ("not wrapped", |text| text.with_wrap(TextWrap::NoWrap)),
         ("cut to two lines", |text| {
             text.with_max_lines(Some(2))
                 .with_overflow(TextOverflow::Ellipsis)
@@ -253,7 +253,7 @@ pub(crate) fn a_kept_text_lays_out_what_one_shaped_for_its_box_does() {
                 .with_overflow(TextOverflow::MiddleEllipsis)
         }),
         ("cut lines, not wrapped", |text| {
-            text.with_wrap(false)
+            text.with_wrap(TextWrap::NoWrap)
                 .with_overflow(TextOverflow::StartEllipsis)
         }),
         ("cut, at the right", |text| {
@@ -970,7 +970,7 @@ pub(crate) fn a_gradient_is_counted_in_every_box() {
                 let mut painter = TextPainter::new()
                     .with_text(TextSpan::styled(text, style.clone()))
                     .with_text_direction(TextDirection::Ltr)
-                    .with_wrap(false)
+                    .with_wrap(TextWrap::NoWrap)
                     .with_overflow(TextOverflow::Ellipsis);
                 painter.layout(&mut context, 0.0, width).expect("lays out");
             }
@@ -1213,10 +1213,11 @@ pub(crate) fn a_paragraph_whose_lines_moved_is_held_until_it_has_a_copy() {
             text.with_text_align(TextAlign::Right)
         }),
         ("cut", false, |text| {
-            text.with_wrap(false).with_overflow(TextOverflow::Ellipsis)
+            text.with_wrap(TextWrap::NoWrap)
+                .with_overflow(TextOverflow::Ellipsis)
         }),
         ("cut in the middle", false, |text| {
-            text.with_wrap(false)
+            text.with_wrap(TextWrap::NoWrap)
                 .with_overflow(TextOverflow::MiddleEllipsis)
         }),
     ];
@@ -1369,7 +1370,7 @@ fn cut(context: &mut TextContext, row: usize, width: f64) -> TextPainter {
     let mut painter = TextPainter::new()
         .with_text(TextSpan::new(format!("{TEXT} In row {row}.")))
         .with_text_direction(TextDirection::Ltr)
-        .with_wrap(false)
+        .with_wrap(TextWrap::NoWrap)
         .with_overflow(TextOverflow::Ellipsis);
     painter.layout(context, 0.0, width).expect("lays out");
     painter

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
-use flui_painting::typography::{Hyphens, TextAlign, TextOverflow};
+use flui_painting::typography::{Hyphens, TextAlign, TextOverflow, TextWrap};
 use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -54,7 +54,7 @@ pub struct RichText {
     /// The authored direction; unset, the ambient one.
     pub(super) direction: Option<TextDirection>,
     pub(super) max_lines: Option<u32>,
-    pub(super) wrap: bool,
+    pub(super) wrap: TextWrap,
     pub(super) overflow: TextOverflow,
     pub(super) hyphens: Hyphens,
     /// The sizing its spans are laid out at; `None` inherits the
@@ -79,7 +79,7 @@ impl RichText {
             align: TextAlign::Start,
             direction: None,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
             text_sizing: Some(TextSizing::fixed()),
@@ -111,10 +111,11 @@ impl RichText {
         self
     }
 
-    /// Break lines where the box is too narrow for them, as it does unset, or
-    /// with `false` at the hard breaks of the text alone.
+    /// Where lines end beside the hard breaks of the text; unset, where the box has no room for
+    /// one more word ([`TextWrap::Wrap`]). A heading is broken into lines of about one length with
+    /// [`TextWrap::Balance`].
     #[must_use]
-    pub fn wrap(mut self, wrap: bool) -> Self {
+    pub fn wrap(mut self, wrap: TextWrap) -> Self {
         self.wrap = wrap;
         self
     }

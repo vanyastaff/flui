@@ -228,6 +228,8 @@ pub struct TestWindow {
     has_menu_bar: bool,
     /// What opens the renderer its frames are drawn by ([`TestWindow::drawn_by`]).
     pub(crate) renderer: Option<OpenRenderer>,
+    /// The system shows views of its own in the window ([`TestWindow::native_views`]).
+    has_native_views: bool,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -246,6 +248,7 @@ impl std::fmt::Debug for TestWindow {
             .field("popups", &self.popups)
             .field("has_menu_bar", &self.has_menu_bar)
             .field("renderer", &self.renderer)
+            .field("has_native_views", &self.has_native_views)
             .finish()
     }
 }
@@ -278,6 +281,7 @@ impl TestWindow {
             popups: None,
             has_menu_bar: false,
             renderer: None,
+            has_native_views: false,
         }
     }
 
@@ -304,6 +308,9 @@ impl TestWindow {
         }
         if self.has_menu_bar {
             headless = headless.with_menu_bar();
+        }
+        if self.has_native_views {
+            headless = headless.with_native_views();
         }
         headless
     }
@@ -377,6 +384,16 @@ impl TestWindow {
         open: impl Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError> + 'static,
     ) -> Self {
         self.renderer = Some(OpenRenderer::new(open));
+        self
+    }
+
+    /// Open the window where the system shows views of its own inside it, as a browser shows a
+    /// page in a page (ADR-0577).
+    /// [`TestPlatform::native_views`](super::TestPlatform::native_views) is what it shows. Without
+    /// this a `NativeView` keeps its placeholder.
+    #[must_use]
+    pub fn native_views(mut self) -> Self {
+        self.has_native_views = true;
         self
     }
 

@@ -46,6 +46,9 @@ wasm_bindgen_test_configure!(run_in_browser);
 #[path = "web_browser/http.rs"]
 mod http;
 
+#[path = "web_browser/native_views.rs"]
+mod native_views;
+
 #[path = "web_browser/page.rs"]
 mod page;
 
@@ -238,7 +241,9 @@ export function keyAtFocus(key, keyCode) {
 }
 // The hidden textarea, in the text-input host that follows the canvas.
 function editor() {
-    const host = canvas().nextElementSibling;
+    let host = canvas().nextElementSibling;
+    // The pane over a canvas with native views.
+    if (host?.tagName === 'FLUI-POINTER') host = host.nextElementSibling;
     return host?.tagName === 'FLUI-TEXT-INPUT' ? host.querySelector('textarea') : null;
 }
 export function editorState() {

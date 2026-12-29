@@ -30,6 +30,8 @@ pub(crate) struct CargoTarget {
     crate_type: CrateType,
     version: String,
     framework: FrameworkDependency,
+    /// The features the target is not built without (`required-features`).
+    required_features: Vec<String>,
 }
 
 impl CargoTarget {
@@ -63,6 +65,13 @@ impl CargoTarget {
     /// The package id of the workspace member the build compiles.
     pub(crate) fn package_id(&self) -> &PackageId {
         &self.package
+    }
+
+    /// The features the target is not built without (`required-features`). Cargo refuses the
+    /// target while one is off, so whoever builds it by name turns them on and reads the build
+    /// with them.
+    pub(crate) fn required_features(&self) -> &[String] {
+        &self.required_features
     }
 
     /// The arguments that select this target in a `cargo` command. The
@@ -345,6 +354,7 @@ async fn select_target_for(
                     kind == TargetKind::Example,
                 ),
                 name: target.name.clone(),
+                required_features: target.required_features.clone(),
                 kind: kind.clone(),
                 crate_type: if staticlib {
                     CrateType::StaticLib

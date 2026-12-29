@@ -12,7 +12,7 @@ use flui_objects::{AnchoredText, FieldLines, RenderEditable, RenderParagraph, Te
 use flui_painting::styling::Color;
 use flui_painting::typography::{
     InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextBox, TextOverflow, TextPosition,
-    TextSpan, TextStyle,
+    TextSpan, TextStyle, TextWrap,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
@@ -281,14 +281,14 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     };
     let widths = |run: &FrameRun| links.map(|link| leader(run, link).map(|at| at.size().width));
 
-    let whole = led(paragraph(text).with_wrap(false), ROOMY);
+    let whole = led(paragraph(text).with_wrap(TextWrap::NoWrap), ROOMY);
     let [Some(alpha), Some(beta), Some(gamma)] = widths(&whole) else {
         panic!("a text in room of its own shows every word");
     };
     let cut = leader(&whole, links[1]).expect("beta").bounds().left() + beta / 2.0;
     let most = Size::new(cut, 200.0);
 
-    let unwrapped = paragraph(text).with_wrap(false);
+    let unwrapped = paragraph(text).with_wrap(TextWrap::NoWrap);
     let mut run = led(unwrapped.with_overflow(TextOverflow::Visible), most);
     assert_eq!(widths(&run), [Some(alpha), Some(beta), Some(gamma)]);
     update::<RenderParagraph>(&mut run, |text| text.set_overflow(TextOverflow::Clip));
@@ -318,7 +318,7 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     ] {
         let long = format!("{text}{rest}");
         let kept = paragraph(&long)
-            .with_wrap(false)
+            .with_wrap(TextWrap::NoWrap)
             .with_overflow(TextOverflow::Ellipsis)
             .with_max_lines(Some(1));
         let run = led(kept, within_beta);
@@ -333,20 +333,20 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     }
 
     // A line cut before the word: the break after the word is no glyph of it.
-    let lines = paragraph("aaaa bbbb\ncccc dddd").with_wrap(false);
+    let lines = paragraph("aaaa bbbb\ncccc dddd").with_wrap(TextWrap::NoWrap);
     let most = Size::new(width("aaaa"), 200.0);
     let place = AnchoredText::Range(5..10);
     let (run, link) = with_place(lines.with_overflow(TextOverflow::Ellipsis), place, most);
     assert!(leader(&run, link).is_none(), "bbbb is behind the ellipsis");
 
     // Blanks past the ellipsis are no glyph either.
-    let blank = paragraph("aaaa bbbb\n ").with_wrap(false);
+    let blank = paragraph("aaaa bbbb\n ").with_wrap(TextWrap::NoWrap);
     let place = AnchoredText::Range(5..11);
     let (run, link) = with_place(blank.with_overflow(TextOverflow::Ellipsis), place, most);
     assert!(leader(&run, link).is_none(), "a blank line is no glyph");
 
     // A range that starts behind an ellipsis and goes on after it starts before the ellipsis.
-    let lines = paragraph("aaaa bbbb\ncc").with_wrap(false);
+    let lines = paragraph("aaaa bbbb\ncc").with_wrap(TextWrap::NoWrap);
     let place = AnchoredText::Range(7..12);
     let (run, link) = with_place(lines.with_overflow(TextOverflow::Ellipsis), place, most);
     let hidden = of_paragraph(&run, |text| text.painter().hidden_text().next());
@@ -362,7 +362,7 @@ pub(super) fn harness_paragraph_publishes_what_its_box_shows_of_a_range() {
     // A word the side cuts to a rounding is not shown.
     let sliver = glyphs(&whole, 6..10)[0].rect.left() + 0.001;
     let clipped = paragraph(text)
-        .with_wrap(false)
+        .with_wrap(TextWrap::NoWrap)
         .with_overflow(TextOverflow::Clip);
     assert_eq!(widths(&led(clipped, Size::new(sliver, 200.0)))[1], None);
 
@@ -397,7 +397,7 @@ pub(super) fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
     let text = "alpha beta gamma";
     let cut = || {
         paragraph(text)
-            .with_wrap(false)
+            .with_wrap(TextWrap::NoWrap)
             .with_max_lines(Some(1))
             .with_overflow(TextOverflow::StartEllipsis)
     };
@@ -414,7 +414,7 @@ pub(super) fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
     }
 
     let lines = paragraph("aaaa bbbb\ncccc dddd")
-        .with_wrap(false)
+        .with_wrap(TextWrap::NoWrap)
         .with_overflow(TextOverflow::Ellipsis);
     let most = Size::new(width("aaaa"), 200.0);
     let (run, link) = with_place(lines, AnchoredText::Range(15..19), most);
@@ -433,7 +433,7 @@ pub(super) fn harness_paragraph_places_a_range_whatever_stands_beside_it() {
         TextSpan::new(" and more than the box has room for").into(),
     ];
     let mut around = RenderParagraph::new(TextSpan::with_children(spans), LTR)
-        .with_wrap(false)
+        .with_wrap(TextWrap::NoWrap)
         .with_overflow(TextOverflow::Clip);
     let link = LayerLink::new();
     let _ = around.set_leaders(&[TextLeader::new(link, AnchoredText::Range(0..5))]);

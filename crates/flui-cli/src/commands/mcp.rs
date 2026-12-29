@@ -125,7 +125,7 @@ impl FromStr for IdleTimeout {
 }
 
 /// Reads `90s`, `5m` or `1h`, a time above zero.
-pub(super) fn time(text: &str) -> Result<Duration, &'static str> {
+pub(crate) fn time(text: &str) -> Result<Duration, &'static str> {
     let split = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
     let (number, unit) = text.split_at(split);
     let seconds = match unit {

@@ -24,8 +24,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_foundation::PopupId;
+use flui_foundation::{NativeViewId, PopupId};
 use flui_platform::menu::{MenuBarEvent, MenuEntryId};
+use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
@@ -52,6 +53,8 @@ pub enum HandlerCall {
     SurfaceChanged(SurfaceChange),
     /// [`WindowHandler::popup`], with the popup and what became of it.
     Popup(PopupId, PopupEvent),
+    /// [`WindowHandler::native_view`], with the view and what became of it.
+    NativeView(NativeViewId, NativeViewEvent),
     /// [`WindowHandler::popup_surface_changed`], with the popup and the change.
     PopupSurfaceChanged(PopupId, PopupSurfaceChange),
     /// [`WindowHandler::menu_bar`], with what the user did there.
@@ -90,6 +93,9 @@ impl PartialEq for HandlerCall {
             Self::FrameRequested(a) => matches!(other, Self::FrameRequested(b) if a == b),
             Self::SurfaceChanged(a) => matches!(other, Self::SurfaceChanged(b) if a == b),
             Self::Popup(id, a) => matches!(other, Self::Popup(of, b) if id == of && a == b),
+            Self::NativeView(id, a) => {
+                matches!(other, Self::NativeView(of, b) if id == of && a == b)
+            }
             Self::PopupSurfaceChanged(id, a) => {
                 let kind = std::mem::discriminant(a);
                 matches!(other, Self::PopupSurfaceChanged(of, b)
@@ -122,6 +128,7 @@ struct Reactions {
     popup_input: Option<Reaction<(PopupId, PlatformInput), DispatchEventResult>>,
     popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
     popup_surface: Option<Reaction<(PopupId, PopupSurfaceChange), ()>>,
+    native_view: Option<Reaction<(NativeViewId, NativeViewEvent), ()>>,
     menu_bar: Option<Reaction<MenuBarEvent, ()>>,
     menu_entry: Option<Reaction<MenuEntryId, bool>>,
 }
@@ -272,6 +279,12 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().popup = Some(Rc::new(move |(id, event)| reaction(id, event)));
     }
 
+    /// Run `reaction` on each later report of a native view.
+    pub fn react_to_native_view(&self, reaction: impl Fn(NativeViewId, NativeViewEvent) + 'static) {
+        self.reactions.borrow_mut().native_view =
+            Some(Rc::new(move |(id, event)| reaction(id, event)));
+    }
+
     /// Run `reaction` on each later change of the surface of a popup.
     pub fn react_to_popup_surface(&self, reaction: impl Fn(PopupId, PopupSurfaceChange) + 'static) {
         self.reactions.borrow_mut().popup_surface =
@@ -356,6 +369,13 @@ impl WindowHandler for RecordingWindowHandler {
         if let Some(reaction) =
             self.record(HandlerCall::Popup(id, event), |reactions| &reactions.popup)
         {
+            reaction((id, event));
+        }
+    }
+
+    fn native_view(&self, id: NativeViewId, event: NativeViewEvent) {
+        let call = HandlerCall::NativeView(id, event.clone());
+        if let Some(reaction) = self.record(call, |reactions| &reactions.native_view) {
             reaction((id, event));
         }
     }

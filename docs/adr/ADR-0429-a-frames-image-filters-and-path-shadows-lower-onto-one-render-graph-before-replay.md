@@ -89,7 +89,7 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 |---|---|---|
 | Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
-| Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
+| Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per eight of the `LayerFilter`s (`ColorMatrix`, `Mode`, gamma) its quad does not apply (§4) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
 | Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
 | Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
 
@@ -137,8 +137,8 @@ leaves texels unwritten (a resample's transparent halo).
 `GpuReplay::replay_filter`, `replay_path_shadows`, `flush_opacity_layer`, `flush_advanced_shape`
 and `replay_backdrop` read their plan by `StageId` and encode each pass into
 `FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur`,
-`apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`, `apply_mode`,
-`apply_gamma`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
+`apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`,
+`apply_color_chain`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
 replayed frame differs from the lowered one is a `BUG:` assertion. `ReplayResources` returns the
 frame graph's slots (`release_frame_graph`) to `GpuResources`' texture pool once the frame's replay
 returns, on every exit.
@@ -171,13 +171,23 @@ A segment whose edges four samples smooth stays apart from one drawn at one samp
 sample count, and at four none of its draws is told apart by depth
 ([ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) §3).
 
+**The quad applies the last colour filter.** A colour filter reads one texel, so the quad that shows a layer
+runs it on what it samples, by the pipelines of a filtered image (ADR-0501 §4): the last filter of the
+chain, and with a matrix the blend before it, come before the opacity and the clip
+(`ImageColoring::take_last_of`). A chain of one takes no pass and no texture of its own, so the layer
+shares a target like one that fades. The filters before the last run in the fused pass
+(`shaders/effects/color_chain.wgsl`), eight to a pass. A matrix that ends the chain of an image filter is
+the quad's too, unless it colours transparent black: the quad covers what the steps before made, and such a
+matrix shows past that. A layer whose composite takes a pass of its own keeps every filter in passes. The
+gallery's page of colour filters is 3 passes, in place of 57.
+
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
-holds the regions of both, and each keeps its opacity and its clip in a quad of its own (`LayerQuad`).
+holds the regions of both, and each keeps its filter, its opacity and its clip in a quad of its own (`LayerQuad`).
 It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
 no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
 where the later one does or read the target. A layer is left alone that holds items besides one
-segment, has a filter, is cut by a mask, is mixed by another mode, holds a program that masks it (one
+segment, has a filter its quad does not apply, is cut by a mask, is mixed by another mode, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
 At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
@@ -207,7 +217,7 @@ begins, and the runs of the two stay apart.
 
 ### Consequences
 
-- Good, because a chain of input, Gaussian blur, dilation and colour matrix declares five textures
+- Good, because a chain of input, Gaussian blur, colour matrix and dilation declares five textures
   of one size and one of the rows the blur's second pass reads (ADR-0506 §3), and binds two and
   that one (26 928 of 58 140 bytes at 51 by 51 texels); a second such chain in the frame binds
   one texture more, since one segment shows both.
@@ -229,7 +239,7 @@ begins, and the runs of the two stay apart.
   the same slots but for the texture held for the segment, and the shadow's passes stay inside its filter's input interval, compositing into
   that input.
 - `painter::tests::frame_graph::layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph`:
-  two sibling layers of one size, a draw between them and each over a nested gamma layer, bind the same slots; the nested
+  two sibling layers of one size, a draw between them and each over a nested layer of two gamma filters, bind the same slots; the nested
   layer composites into its parent's content inside that content's interval; the blend composite
   reads the advanced shape's foreground.
 - `painter::tests::frame_graph::backdrop_reads_lower_onto_one_aliased_graph`: a group's first read
@@ -247,6 +257,8 @@ begins, and the runs of the two stay apart.
   a nested path shadow, a three-stage chain, a layer with two filters and `finish`: no allocation.
 - `painter::tests::layer_share`: sixty frames of layers on and beside each other, with every kind of draw in
   them, look as they do with a target and a pass for each; a page of 24 is one target and one segment.
+- `painter::tests::layer_coloring`: every filter a quad applies shows what a pass shows, under no clip, a rounded
+  one and a turned one; a page of eight layers of other filters is two passes.
 - `painter::tests::shown_contents`: sixty frames of path shadows, filters and panes on each other look as they do with
   passes for each; a page of 24 shadows is one sheet, and four passes. `record::shadow_sheet::tests`: tiles lie
   apart and fill their sheet.

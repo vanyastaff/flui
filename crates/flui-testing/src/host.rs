@@ -80,6 +80,7 @@ mod dev_agent;
 mod errors;
 mod frame_report;
 mod input;
+mod native_views;
 mod os_drag;
 mod paint_panics;
 mod registrations;
@@ -105,6 +106,7 @@ pub use destructor_panics::DestructorPanicSeen;
 pub(crate) use destructor_panics::KeptDestructorPanics;
 pub use dev_agent::HeadlessDevAgent;
 pub use errors::{NotSettled, WindowSystemMismatch};
+pub use native_views::{NativeViewCall, ScriptedNativeView};
 pub use os_drag::{HeadlessOsDrags, StartedOsDrag};
 pub(crate) use paint_panics::KeptPaintPanics;
 pub use paint_panics::PaintPanicSeen;
@@ -839,6 +841,7 @@ impl HeadlessHost {
                 unheard.contain(|| self.ui_runtime().handle_popup(presentation, popup, gone));
             }
         }
+        self.serve_native_views(&mut unheard);
         unheard.resume();
         // Each open presentation's texture frames ride the frames its scene
         // publishes, as each window's ride its raster host. Refreshed in place
@@ -892,6 +895,8 @@ impl HeadlessHost {
         // lineage names.
         self.track_textures();
         first_panic.contain(|| self.sink.claim_textures());
+        self.place_native_views();
+        self.serve_native_views(&mut first_panic);
         // A window whose root the turn attached is answered once its first
         // frame has built it.
         first_panic.contain(|| {

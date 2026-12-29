@@ -8,12 +8,14 @@ use std::sync::{Arc, OnceLock};
 
 use parley::{Alignment, Layout};
 
+use super::cutting::LinesInABox;
 use super::{
-    KeptLines, ParagraphLayout, Unpainted, allocated, break_width, one_break_per_crlf,
-    trim_hard_breaks,
+    KeptLines, ParagraphLayout, Unpainted, allocated, break_width, is_balanced, narrowest_width,
+    one_break_per_crlf, trim_hard_breaks,
 };
 use crate::parley_text::line_ends::{LineEnds, Lines};
 use crate::parley_text::stable_widths::StableWidths;
+use crate::typography::TextWrap;
 
 /// What other widths make of a laid-out paragraph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,9 +78,13 @@ impl ParagraphLayout {
         let box_width = break_width(max_width);
         let alignment_width = self.allocated(min_width, box_width, self.lines.reach);
         let height = self.lines.height;
+        let lines = LinesInABox {
+            truncated,
+            balanced: self.wrap == TextWrap::Balance,
+        };
         let as_high = self.cutting.as_mut().is_none_or(|cutting| {
             self.shaping.layout().is_some_and(|layout| {
-                cutting.move_to_height(max_height, layout, self.max_lines, height, truncated)
+                cutting.move_to_height(max_height, layout, self.max_lines, height, lines)
             })
         });
         let stand = as_high
@@ -116,10 +122,10 @@ impl ParagraphLayout {
         }
     }
 
-    /// The width a box `box_width` wide breaks the lines at: none where the text does not wrap, but
-    /// for lines that are cut to the box.
+    /// The width a box `box_width` wide breaks lines at that are not balanced: none where the text
+    /// does not wrap, but for lines that are cut to the box.
     fn broken_at(&self, box_width: f32) -> f32 {
-        if self.wrap || self.cutting.is_some() {
+        if self.wrap.wraps() || self.cutting.is_some() {
             box_width
         } else {
             f32::MAX
@@ -156,7 +162,7 @@ impl ParagraphLayout {
             min_width,
             box_width,
             reach,
-            self.wrap && self.cutting.is_none(),
+            self.wrap.wraps() && self.cutting.is_none(),
         )
     }
 
@@ -181,7 +187,7 @@ impl ParagraphLayout {
             self.lines.line_height,
         )
         .at_the_foot_of_the_text(layout, &cutting.lines, || cutting.boxes.clone());
-        self.take(&lines, min_width, box_width, box_width);
+        self.take(&lines, min_width, box_width, lines.stable(box_width));
         true
     }
 
@@ -191,23 +197,31 @@ impl ParagraphLayout {
         let Some(ends) = self.line_ends() else {
             return false;
         };
-        let lines = match &mut self.cutting {
-            Some(cutting) => {
-                let text = &self.shaping.text;
-                self.shaping.layout().and_then(|layout| {
-                    cutting.count_lines(&ends, layout, text, width, self.max_lines)
-                })
-            }
-            None => ends.lines_at(width, self.max_lines.map_or(usize::MAX, NonZeroUsize::get)),
-        };
-        let Some(lines) = lines else {
+        let Some(mut lines) = self.lines_counted_at(&ends, width) else {
             return false;
         };
+        let (mut width, mut stable_widths) = (width, lines.stable(width));
+        if self.is_balanced(&lines) && lines.total > ends.hard_breaks() {
+            let mut told = true;
+            let balanced = narrowest_width(width, self.shaping.content_widths.0, |width| {
+                let at = ends.lines_at(width, usize::MAX);
+                told &= at.is_some();
+                at.is_some_and(|at| at.total == lines.total)
+            });
+            if !told {
+                return false;
+            }
+            let Some(broken) = self.lines_counted_at(&ends, balanced) else {
+                return false;
+            };
+            (width, lines) = (balanced, broken);
+            stable_widths = stable_widths.down_to(lines.fits.min(width));
+        }
         let Some(kept) = self.lines.recounted(&lines) else {
             return false;
         };
         self.lines = kept;
-        self.take(&lines, min_width, box_width, width);
+        self.take(&lines, min_width, box_width, stable_widths);
         let cut = self
             .cutting
             .as_ref()
@@ -231,12 +245,29 @@ impl ParagraphLayout {
         true
     }
 
+    /// The lines `ends` tells of a box `width` wide, cut to it where an ellipsis cuts them.
+    fn lines_counted_at(&mut self, ends: &LineEnds, width: f32) -> Option<Lines> {
+        match &mut self.cutting {
+            Some(cutting) => {
+                let layout = self.shaping.layout()?;
+                cutting.count_lines(ends, layout, &self.shaping.text, width, self.max_lines)
+            }
+            None => ends.lines_at(width, self.max_lines.map_or(usize::MAX, NonZeroUsize::get)),
+        }
+    }
+
+    /// Whether `lines`, as many as the box has room for, are to be of about one length.
+    fn is_balanced(&self, lines: &Lines) -> bool {
+        let hides = self.cutting.as_ref().is_some_and(|cutting| cutting.hides());
+        is_balanced(self.wrap, lines.total, lines.total > lines.kept || hides)
+    }
+
     /// Takes what `lines`, the ones kept now, say of the paragraph in a box between `min_width`
-    /// and `box_width` wide: they were broken at `width`.
-    fn take(&mut self, lines: &Lines, min_width: f32, box_width: f32, width: f32) {
+    /// and `box_width` wide, one of `stable_widths`, which have the same ones.
+    fn take(&mut self, lines: &Lines, min_width: f32, box_width: f32, stable_widths: StableWidths) {
         self.dropped = lines.total > lines.kept;
         self.alignment_width = self.allocated(min_width, box_width, lines.reach);
-        self.stable_widths = lines.stable(width);
+        self.stable_widths = stable_widths;
         let text = &self.shaping.text;
         self.kept_text = match &self.cutting {
             Some(cutting) => cutting.kept_text(text, lines),
