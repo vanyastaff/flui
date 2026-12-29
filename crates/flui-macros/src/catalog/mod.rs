@@ -268,6 +268,11 @@ pub(crate) fn catalog(input: CatalogInput) -> syn::Result<TokenStream> {
         });
 
     let exported = root_name(&name);
+    // Only a `pub` catalog is named from another crate, so only its shape is exported: a
+    // `#[macro_export]` macro inside a body is refused, and one of a private catalog would put a
+    // public macro at the crate's root (ADR-0550 §7). The others stay a local macro beside the
+    // type, which the `use` below names in the same places.
+    let export = matches!(visibility, Visibility::Public(_)).then(|| quote! { #[macro_export] });
     let shape_items = catalog
         .shape
         .keys
@@ -289,7 +294,7 @@ pub(crate) fn catalog(input: CatalogInput) -> syn::Result<TokenStream> {
         #visibility enum #name {}
 
         #[doc(hidden)]
-        #[macro_export]
+        #export
         macro_rules! #exported {
             (:: $($callback:ident)::+ ; $($pack:tt)*) => {
                 :: $($callback)::+ ! { [ #(#shape_items),* ]; $($pack)* }
