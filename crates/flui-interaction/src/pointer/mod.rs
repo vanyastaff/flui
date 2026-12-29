@@ -28,7 +28,7 @@ pub use hit_test::{
     CursorRequest, EventPropagation, FirstClickTarget, HitMetadata, HitPaths, HitTestBehavior,
     HitTestEntry, HitTestResult, RenderId, TransformGuard,
 };
-pub(crate) use hit_test::{PanZoomRoute, ScrollRoute, localize_point};
+pub(crate) use hit_test::{PanZoomRoute, ScrollRoute, localize_point, transform_pointer_event};
 pub(crate) use interaction_lane::OwnerLatch;
 pub use interaction_lane::{
     HitTestHandle, HitTestProbe, HitTestSnapshot, InteractionDispatchError,

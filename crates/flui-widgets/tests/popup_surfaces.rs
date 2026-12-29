@@ -180,6 +180,25 @@ fn a_menu_at_the_window_edge_opens_past_it() {
     t.finish();
 }
 
+/// A scenario aims at an item by what it says, wherever the item is shown: its
+/// press goes to the popup, as the system's would.
+///
+/// Red-check: send every input of the agent to the window.
+#[test]
+fn a_scenario_taps_an_item_past_the_window_edge() {
+    let (page, exports) = menu();
+    let mut t = open(page, Some(screen()));
+    t.tap(&find::text("Export"));
+    settle(&mut t);
+    let show = shown(&mut t);
+    assert_eq!(rect(&show).top(), 100.0, "past the window's edge");
+    t.tap(&find::text("Export PDF"));
+    settle(&mut t);
+    assert_eq!(exports.get(), 1);
+    assert!(shows_none(&mut t), "choosing closes the menu");
+    t.finish();
+}
+
 /// Red-check: open the popup without asking the window for its area.
 #[test]
 fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {

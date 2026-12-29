@@ -66,6 +66,14 @@ impl PipelineOwner {
         self.page_at(position).is_some()
     }
 
+    /// The newest popup whose page is shown at `position`, a point of the window's content or past its
+    /// edge, and the corner of the page there.
+    #[must_use]
+    pub fn popup_at(&self, position: Offset) -> Option<(PopupId, Offset)> {
+        let (page, corner) = self.page_at(position)?;
+        Some((self.render_tree.get(page)?.popup()?, corner))
+    }
+
     /// Hit-tests what is shown at `position`, a point of the window's content or past its edge: the
     /// newest page of a popup there, and the window's own tree where there is none. A page hides
     /// what is under it, where it holds nothing to hit as well.

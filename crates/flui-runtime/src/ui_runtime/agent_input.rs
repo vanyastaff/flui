@@ -42,7 +42,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
-use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState};
 use flui_platform::input::pointer::{
     ButtonChange, CancelReason, PointerButton, PointerButtons, PointerCancel, PointerEvent,
@@ -115,6 +114,8 @@ pub(crate) struct AgentInput {
     /// An act has started its input at this frame's boundary, ahead of the window's own turn there
     /// ([`UiRuntime::play_injection`]), so the turn is spent: a boundary delivers one tick.
     turn_spent: bool,
+    /// Which surface each pointer is on.
+    surfaces: super::agent_surfaces::AgentSurfaces,
 }
 
 /// Whether `input` presses or releases a key `kept` holds: a key the lease held as an act's
@@ -1058,7 +1059,19 @@ impl UiRuntime {
         let mut first = FirstPanic::new();
         for input in batch {
             first.contain(|| {
-                self.handle_input_from(state.id(), InputSurface::Window, input, InputOrigin::Agent);
+                let popup_at = |at| state.pipeline().with(|pipeline| pipeline.popup_at(at));
+                let reported = state
+                    .agent_input
+                    .borrow_mut()
+                    .surfaces
+                    .report(input, popup_at);
+                let mut first = FirstPanic::new();
+                for (surface, input) in reported {
+                    first.contain(|| {
+                        self.handle_input_from(state.id(), surface, input, InputOrigin::Agent);
+                    });
+                }
+                first.resume();
             });
         }
         let after = super::agent_journal::last_seq(state);
