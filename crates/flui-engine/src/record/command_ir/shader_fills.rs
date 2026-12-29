@@ -235,7 +235,8 @@ pub(crate) struct ShaderFill {
     /// Whether it covers every pixel it writes whole, so that its colour needs no coverage
     /// beside it under a blend that keeps the two apart ([`Self::under`]).
     pub(crate) whole_pixels: bool,
-    /// Whether nothing but its scissor cuts it ([`Self::under`]).
+    /// Whether nothing but its scissor cuts it: by the clip it is recorded under ([`Self::under`]), and
+    /// then by where it lies in it (`DrawSegment::name_what_cuts`).
     pub(crate) is_unclipped: bool,
     /// Whether it is a stroke whose triangles overlap, which takes a depth
     /// step of its own (ADR-0481 §1).

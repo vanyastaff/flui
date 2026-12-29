@@ -279,6 +279,7 @@ impl DrawSegment {
             }
             DrawRun::ShaderFill(_) => each(&mut self.shader_fills[range], name, |fill, name| {
                 fill.clip = name.slot;
+                fill.is_unclipped = name.slot.is_none();
             }),
         }
     }

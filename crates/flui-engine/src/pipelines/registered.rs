@@ -25,6 +25,7 @@ use crate::{
         FillOutput, ProgramGeometry, ProgramModule, ProgramPipelineKey, ProgramUse,
         create_program_pipeline, program_shader,
     },
+    shaders::keys::ShaderGeometryKind,
 };
 
 /// A fragment program and the draws of it a context builds pipelines for
@@ -196,12 +197,12 @@ impl ProgramDraws {
         if self.mask {
             for &mode in &self.blend_modes {
                 // The layer a mask lies in cuts it, so it covers whole pixels.
-                let output = FillOutput::of_whole_pixels(mode);
-                add(
-                    smallvec![output.unclipped(), output],
-                    ProgramGeometry::Quad,
-                    ProgramUse::Mask,
-                );
+                let mut outputs: SmallVec<_> =
+                    FillOutput::unclipped(mode, ShaderGeometryKind::Quad)
+                        .into_iter()
+                        .collect();
+                outputs.push(FillOutput::of_whole_pixels(mode));
+                add(outputs, ProgramGeometry::Quad, ProgramUse::Mask);
             }
         }
         keys
@@ -534,6 +535,17 @@ mod tests {
                 FillOutput::Folded(BlendMode::SrcOver)
             ]
             .map(|output| (output, ProgramGeometry::Quad, ProgramUse::Paint)),
+        );
+        // A layer blends an advanced mode itself, and its mask is asked of the clipped pipeline alone.
+        let masks = ProgramDraws::new(program("mask"))
+            .blend_modes([BlendMode::Multiply])
+            .quad(false)
+            .mask(true);
+        assert!(
+            !masks
+                .pipelines()
+                .iter()
+                .any(|(output, ..)| *output == FillOutput::UnclippedOver)
         );
     }
 

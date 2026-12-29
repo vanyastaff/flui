@@ -220,8 +220,8 @@ impl DeferredPipeline {
     }
 
     /// The entry that stands for every one that draws with this one's shaders: two entries with
-    /// the same answer differ in the state of their pipelines, or one draws with the other's and some
-    /// that no third entry has.
+    /// the same answer differ in the state of their pipelines or in a constant ([`Self::reads_no_clip`]), or
+    /// one draws with the other's and some that no third entry has.
     pub(crate) fn shaders(self) -> Self {
         match self {
             Self::EarlyZ(EarlyZPipeline::Shadow) => {
@@ -263,6 +263,17 @@ impl DeferredPipeline {
             | Self::PortableCoverage
             | Self::ImageIsolation { .. } => self,
             Self::Scene3d | Self::Scene3dCutouts => Self::Scene3d,
+        }
+    }
+
+    /// Whether its shaders are compiled with no clip in them. The gradients over a grid and over a
+    /// mesh are compiled with and without one by a single entry.
+    pub(crate) fn reads_no_clip(self) -> bool {
+        match self {
+            Self::TextureComposite(key) => key.blend == UNCLIPPED_OVER,
+            Self::Gradient(_, blend, ..) => blend == UNCLIPPED_OVER,
+            Self::ImageShader { output, .. } => output == FillOutput::UnclippedOver,
+            _ => false,
         }
     }
 

@@ -30,7 +30,10 @@ use crate::{
         pipeline_device::{BuildCount, PipelineSource},
     },
     error::log_contained,
-    pipelines::{fragment_program::ProgramPipelineKey, registered::ProgramTable},
+    pipelines::{
+        fragment_program::{FillOutput, ProgramPipelineKey},
+        registered::ProgramTable,
+    },
     replay::{pipeline_deferred::DeferredPipeline, pipeline_set::PipelineSet},
     resources::mipmap::MipmapPipeline,
 };
@@ -72,14 +75,21 @@ enum Entry {
     Mipmap(MipmapPipeline),
 }
 
-/// The shaders an entry is drawn with: two entries with the same answer differ in the state of
-/// their pipelines alone.
+/// The shaders an entry is drawn with, those that differ by a constant alone as one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Shaders {
     Program(u64),
     Present(PresentPipeline),
     Frame(DeferredPipeline),
     Mipmap,
+}
+
+/// The shaders of an entry with the constant they are compiled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Stages {
+    shaders: Shaders,
+    /// Whether `may_be_clipped` is false in them (ADR-0510 §6).
+    reads_no_clip: bool,
 }
 
 impl Entry {
@@ -98,6 +108,19 @@ impl Entry {
             Self::Present(_, which) => Shaders::Present(which),
             Self::Frame(_, which) => Shaders::Frame(which.shaders()),
             Self::Mipmap(_) => Shaders::Mipmap,
+        }
+    }
+
+    /// What is compiled for it: a shader is compiled once more for each value of its constants.
+    fn stages(self) -> Stages {
+        let reads_no_clip = match self {
+            Self::Program(_, (_, output, ..)) => output == FillOutput::UnclippedOver,
+            Self::Frame(_, which) => which.reads_no_clip(),
+            Self::Present(..) | Self::Mipmap(_) => false,
+        };
+        Stages {
+            shaders: self.shaders(),
+            reads_no_clip,
         }
     }
 }
@@ -191,7 +214,7 @@ struct Queue {
     rest: VecDeque<Entry>,
     under_way: Vec<Entry>,
     /// The shaders compiled so far.
-    compiled: FxHashSet<Shaders>,
+    compiled: FxHashSet<Stages>,
     /// How many threads take entries.
     threads: usize,
     /// The owner has let the warm-up go.
@@ -258,7 +281,7 @@ impl Queue {
             }
             let startable = list.iter().position(|entry| {
                 let shaders = entry.shaders();
-                self.compiled.contains(&shaders)
+                self.compiled.contains(&entry.stages())
                     || self.under_way.iter().all(|busy| busy.shaders() != shaders)
             });
             if let Some(entry) = startable.and_then(|index| list.remove(index)) {
@@ -278,7 +301,7 @@ impl Queue {
             self.under_way.swap_remove(index);
         }
         if let Some(built) = built {
-            self.compiled.insert(entry.shaders());
+            self.compiled.insert(entry.stages());
             self.unsaved += built as usize;
             self.owes_a_save |= built > 0;
         }
@@ -846,7 +869,7 @@ mod tests {
         },
         pipelines::{
             registered::{ProgramDraws, ProgramTable},
-            variants::ShapeGeometry,
+            variants::{BlendKey, ShapeGeometry},
         },
         pulse::Pulse,
         replay::pipeline_deferred::DeferredPipeline,
@@ -977,6 +1000,34 @@ mod tests {
         assert_eq!(queue.next(limits), Next::Build(modulate));
         assert_eq!(queue.next(limits), Next::Build(clear), "side by side");
         assert_eq!(queue.next(limits), Next::End, "nothing is left to take");
+    }
+
+    /// A shader compiled with no clip in it is not the same compiled with one: the first entry
+    /// with a clip compiles it again, and the next waits for that.
+    ///
+    /// Red-check: keep `Entry::shaders` in `Queue::compiled` and both start at once.
+    #[test]
+    fn an_entry_waits_for_the_build_that_compiles_its_constant() {
+        let gradient = |blend, depth| {
+            let kind = crate::pipelines::effects::GradientKind::Radial;
+            frame(DeferredPipeline::Gradient(kind, blend, Samples::One, depth))
+        };
+        let over = BlendKey::Fixed(BlendMode::SrcOver);
+        let unclipped = gradient(BlendKey::UnclippedOver, PassDepth::None);
+        let clipped = [PassDepth::None, PassDepth::Tested].map(|depth| gradient(over, depth));
+        let mut queue = Queue {
+            rest: [unclipped, clipped[0], clipped[1]].into(),
+            threads: 2,
+            ..Queue::default()
+        };
+        let limits = ThreadLimits { likely: 2, rest: 2 };
+        assert_eq!(queue.next(limits), Next::Build(unclipped));
+        assert_eq!(queue.next(limits), Next::Wait);
+        queue.ends(unclipped, Some(0));
+        assert_eq!(queue.next(limits), Next::Build(clipped[0]));
+        assert_eq!(queue.next(limits), Next::Wait);
+        queue.ends(clipped[0], Some(0));
+        assert_eq!(queue.next(limits), Next::Build(clipped[1]));
     }
 
     /// The threads that hurry through what a first frame may wait for end with it: the rest is
@@ -1156,8 +1207,8 @@ mod tests {
         assert!(warmup.step(Duration::ZERO), "more is left");
         assert_eq!(watch.begun(), ["Instanced Rect Opaque Early-Z Pipeline"]);
         assert!(warmup.stepping.sets.is_empty());
-        let shaders = frame(first).shaders();
-        assert!(!warmup.shared.queue.lock().compiled.contains(&shaders));
+        let stages = frame(first).stages();
+        assert!(!warmup.shared.queue.lock().compiled.contains(&stages));
 
         assert!(warmup.step(Duration::ZERO), "more is left");
         assert_eq!(warmup.stepping.sets.len(), 1);

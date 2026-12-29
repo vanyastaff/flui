@@ -566,24 +566,20 @@ impl FillOutput {
         })
     }
 
-    /// The same of a box or a grid nothing but its scissor cuts. A path or a mesh of a caller's has no
-    /// such pipeline: they are seldom large, and each program would compile more.
-    pub(crate) const fn unclipped(self) -> Self {
-        match self {
-            Self::Folded(BlendMode::SrcOver) => Self::UnclippedOver,
-            output => output,
-        }
+    /// What a fill of `mode` that nothing but its scissor cuts leaves, where it has a pipeline of its own:
+    /// a box under `SrcOver` does. A path or a mesh of a caller's does not: they are seldom large, and each
+    /// program would compile more.
+    pub(crate) fn unclipped(mode: BlendMode, geometry: ShaderGeometryKind) -> Option<Self> {
+        (mode == BlendMode::SrcOver && geometry == ShaderGeometryKind::Quad)
+            .then_some(Self::UnclippedOver)
     }
 
     /// Everything a fill of `mode` over `geometry` may leave: the pixels a mesh covers are not
     /// told to be whole.
     pub(crate) fn all_of(mode: BlendMode, geometry: ShaderGeometryKind) -> SmallVec<[Self; 2]> {
         let output = Self::of(mode);
-        let mut outputs = SmallVec::new();
-        if geometry == ShaderGeometryKind::Quad && mode == BlendMode::SrcOver {
-            // First in the warm-up: most boxes are cut by their scissor alone.
-            outputs.push(output.unclipped());
-        }
+        // First in the warm-up: most boxes are cut by their scissor alone.
+        let mut outputs: SmallVec<_> = Self::unclipped(mode, geometry).into_iter().collect();
         outputs.push(output);
         if geometry == ShaderGeometryKind::Quad && output == Self::Isolated {
             outputs.push(Self::of_whole_pixels(mode));

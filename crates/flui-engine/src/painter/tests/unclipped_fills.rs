@@ -1,14 +1,12 @@
 //! A fill that nothing but its scissor cuts is drawn by a shader with no clip, and shows what the
 //! shader that reads the clip does.
 
-use std::sync::Arc;
-
 use super::{clip_frames::Stage, *};
 use flui_foundation::geometry::{Offset, RRect};
 use flui_painting::{
     paint::{
-        BlendMode, Clip, ColorFilter, ColorMatrix, FilterAmount, FilterQuality, FragmentProgram,
-        Image, ImageRepeat, ImageShader, Paint, Shader, TileMode,
+        Clip, ColorFilter, ColorMatrix, FilterAmount, FilterQuality, FragmentProgram, Image,
+        ImageRepeat, ImageShader, Paint, Shader, TileMode,
     },
     styling::{Color, MeshGradient},
 };
@@ -79,11 +77,12 @@ fn fills() -> Vec<(&'static str, Fill)> {
     ]
 }
 
-/// Each fill shows the same where a clip covers it whole, under a scissor and under nothing, the
-/// last two by one pipeline and the clipped one by another.
+/// Each fill shows the same where a clip covers it whole, under a scissor and under nothing: under one
+/// that cuts it by another pipeline, under any other by the same.
 ///
-/// Red-check: answer `BlendKey::of_mode` from `BlendKey::of_draw`, or leave `unclipped` out of
-/// `output_of`, and the clip builds no pipeline.
+/// Red-check: answer `BlendKey::of_mode` from `BlendKey::of_draw`, or ask `FillOutput::unclipped` of no fill in
+/// `output_of`, and the clip builds no pipeline; leave `is_unclipped` as it is in `name_slots` and the clip that
+/// cuts nothing builds one.
 #[test]
 fn a_fill_nothing_cuts_shows_what_the_same_under_a_clip_does() {
     for (name, fill) in fills() {
@@ -105,6 +104,18 @@ fn a_fill_nothing_cuts_shows_what_the_same_under_a_clip_does() {
         });
         assert_eq!(builds, 0, "{name} under a scissor");
         assert!(free == scissored, "{name} under a scissor");
+        let (held, builds) = frame(&|painter| {
+            let round = RRect::from_rect_circular(Rect::from_ltrb(4.0, 4.0, 60.0, 60.0), 10.0);
+            painter.clip_rrect(round, Clip::AntiAlias);
+        });
+        assert_eq!(
+            builds, 0,
+            "{name} inside a rounded clip that cuts none of it"
+        );
+        assert!(
+            free == held,
+            "{name} inside a rounded clip that cuts none of it"
+        );
         // Cuts the corners of the fill and holds the rows between them whole.
         let (clipped, builds) = frame(&|painter| {
             let round = RRect::from_rect_circular(Rect::from_ltrb(18.0, 18.0, 46.0, 46.0), 10.0);
