@@ -667,11 +667,15 @@ fn a_barrier_builder_is_kept_across_rebuilds_and_skipped_offstage() {
 }
 
 /// The app in a window whose system has `sounds`.
+/// The app in a named region, which takes a click that no node below it keeps.
 fn mounted_with_sounds(sounds: &RecordedSounds) -> (Tester, PageHandle) {
     let slot = PageSlot::default();
     let sounds = sounds.clone();
     let t = Tester::mount_in(
-        app(&slot),
+        Semantics::new()
+            .container(true)
+            .label("Application")
+            .child(app(&slot)),
         TestWindow::new(WindowSpec::new(800, 600)).capability::<SoundCapability>(
             move |_: &ProviderContext<'_>| Ok::<_, Unsupported>(SystemSounds::new(sounds.clone())),
         ),
