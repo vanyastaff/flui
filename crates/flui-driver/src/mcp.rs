@@ -39,6 +39,7 @@ mod budget;
 mod calls;
 mod grant;
 mod image;
+mod layouts;
 mod message;
 mod result;
 mod schema;

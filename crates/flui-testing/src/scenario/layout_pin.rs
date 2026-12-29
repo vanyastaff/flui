@@ -144,7 +144,8 @@ fn read(text: &str) -> Result<LayoutPin, String> {
         })
         .collect::<Result<Vec<PinnedElement>, String>>()?;
     LayoutPin::from_elements(elements).ok_or_else(|| {
-        "an element stands deeper than the one before it can hold, or has a box no window has"
+        "an element stands deeper than the one before it can hold or has a box no window has, or \
+         there is none"
             .to_owned()
     })
 }
@@ -198,12 +199,15 @@ mod tests {
         std::fs::write(&path, "{}\n").expect("written by hand");
         let broken = hold(&first, &path, &run(false)).expect_err("no element");
         assert!(broken.contains("is no layout: line 1: "), "{broken}");
+        std::fs::write(&path, "").expect("written by hand");
+        let empty = hold(&first, &path, &run(false)).expect_err("an empty file");
+        assert!(empty.contains("is no layout: "), "{empty}");
 
         let log = std::fs::read_to_string(&log).expect("a log");
         let words: Vec<&str> = (log.lines().filter_map(|line| line.split_once('\t')))
             .map(|(word, _)| word)
             .collect();
-        let expected = "differs blessed matches differs unchanged blessed matches differs";
+        let expected = "differs blessed matches differs unchanged blessed matches differs differs";
         assert_eq!(words.join(" "), expected);
     }
 

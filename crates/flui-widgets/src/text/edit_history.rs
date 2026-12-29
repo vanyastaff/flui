@@ -171,9 +171,16 @@ impl Step {
         }
         let removed = old_value.part(at..old.len() - tail);
         let inserted = new_value.part(at..new.len() - tail);
-        let typed =
-            removed.as_str().is_empty() && is_one_character(&inserted) && inserted.as_str() != "\n";
-        let deleted = inserted.as_str().is_empty() && is_one_character(&removed);
+        let gone = at..at + removed.as_str().len();
+        // What is put in place of a selection is one replacement, however little of the text it
+        // changes: only a caret types, and what a deletion takes out is what was selected.
+        let typed = before.is_collapsed()
+            && removed.as_str().is_empty()
+            && is_one_character(&inserted)
+            && inserted.as_str() != "\n";
+        let deleted = (before.is_collapsed() || before.range() == gone)
+            && inserted.as_str().is_empty()
+            && is_one_character(&removed);
         Self {
             at,
             removed,
