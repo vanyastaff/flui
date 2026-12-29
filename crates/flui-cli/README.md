@@ -318,7 +318,7 @@ lists the core ones, and `--caps` adds groups:
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop` |
-| `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line |
+| `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line; `window_layout_shifts`: what an edit moved, against the screen from before the last reload |
 
 A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`
 `dialog_answer_path` answers an open file dialog with paths of the machine the app runs on, any of

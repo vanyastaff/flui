@@ -10,7 +10,7 @@ use std::any::TypeId;
 use std::fmt::Write as _;
 
 use flui_protocol::act::ActOutcome;
-use flui_protocol::layout::LayoutReading;
+use flui_protocol::layout::{LayoutReading, LayoutShiftsReading};
 use flui_protocol::locator::Matches;
 use flui_protocol::method::{Method as _, WindowSnapshot};
 use flui_protocol::overlay::SourceLocation;
@@ -48,7 +48,7 @@ impl Page<'_> {
 
 /// How an answer of type `T` is written, for the types that are read as lines.
 pub(super) fn of<T: 'static>() -> Option<Written> {
-    let types: [(TypeId, Written); 6] = [
+    let types: [(TypeId, Written); 7] = [
         (TypeId::of::<Tree>(), |answer, page| {
             Ok(tree(&Tree::deserialize(answer)?, page))
         }),
@@ -60,6 +60,9 @@ pub(super) fn of<T: 'static>() -> Option<Written> {
         (TypeId::of::<LayoutReading>(), |answer, page| {
             let reading = LayoutReading::deserialize(answer)?;
             Ok(reading.lines(Some(page.run), page.budget))
+        }),
+        (TypeId::of::<LayoutShiftsReading>(), |answer, _| {
+            LayoutShiftsReading::deserialize(answer).map(|reading| reading.to_string())
         }),
         (TypeId::of::<Trail>(), |answer, page| {
             Ok(trail(&Trail::deserialize(answer)?, page))
