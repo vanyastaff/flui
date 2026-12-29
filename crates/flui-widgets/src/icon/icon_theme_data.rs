@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use flui_foundation::CreationSite;
+use flui_painting::PaintValue;
 use flui_painting::styling::{Color, Shadow};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -35,7 +36,10 @@ pub struct IconThemeData {
     pub size: Option<f64>,
 
     /// Icon color, before `opacity` is applied.
-    pub color: Option<Color>,
+    ///
+    /// A [`Live`](PaintValue::Live) colour is read at each paint: a change of its source repaints the
+    /// icons and builds nothing (ADR-0423 §4).
+    pub color: Option<PaintValue<Color>>,
 
     /// Opacity multiplier applied to `color` (and to a caller-supplied
     /// [`Icon::color`](crate::Icon::color) override).
@@ -85,7 +89,7 @@ impl IconThemeData {
     pub const fn fallback() -> Self {
         Self {
             size: Some(24.0),
-            color: Some(Color::BLACK),
+            color: Some(PaintValue::Fixed(Color::BLACK)),
             opacity: Some(1.0),
             fill: Some(0.0),
             weight: Some(400.0),
@@ -106,8 +110,8 @@ impl IconThemeData {
 
     /// Sets the `color` field.
     #[must_use]
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
+    pub fn color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
+        self.color = Some(color.into());
         self
     }
 
@@ -167,23 +171,34 @@ impl IconThemeData {
         self
     }
 
-    /// Fill every `None` field in `self` from `fallback`.
+    /// These data with every field `over` sets taken from it, as
+    /// [`TextStyle::merge`](flui_painting::typography::TextStyle::merge) does
+    /// for text: a control's own fields over the enclosing theme's keep an
+    /// application's icon size or weight.
+    ///
+    /// ```rust
+    /// # use flui_widgets::IconThemeData;
+    /// let ambient = IconThemeData::default().size(20.0).weight(700.0);
+    /// let merged = ambient.merge(&IconThemeData::default().size(16.0));
+    /// assert_eq!(merged, IconThemeData::default().size(16.0).weight(700.0));
+    /// ```
     #[must_use]
-    fn resolved_against(&self, fallback: &Self) -> Self {
+    pub fn merge(&self, over: &Self) -> Self {
         Self {
-            size: self.size.or(fallback.size),
-            color: self.color.or(fallback.color),
-            opacity: self.opacity.or(fallback.opacity),
-            fill: self.fill.or(fallback.fill),
-            weight: self.weight.or(fallback.weight),
-            grade: self.grade.or(fallback.grade),
-            optical_size: self.optical_size.or(fallback.optical_size),
-            shadows: self.shadows.clone().or_else(|| fallback.shadows.clone()),
-            apply_text_scaling: self.apply_text_scaling.or(fallback.apply_text_scaling),
-            symbol_effect: self
+            size: over.size.or(self.size),
+            color: over.color.as_ref().or(self.color.as_ref()).cloned(),
+            opacity: over.opacity.or(self.opacity),
+            fill: over.fill.or(self.fill),
+            weight: over.weight.or(self.weight),
+            grade: over.grade.or(self.grade),
+            optical_size: over.optical_size.or(self.optical_size),
+            shadows: over.shadows.as_ref().or(self.shadows.as_ref()).cloned(),
+            apply_text_scaling: over.apply_text_scaling.or(self.apply_text_scaling),
+            symbol_effect: over
                 .symbol_effect
-                .clone()
-                .or_else(|| fallback.symbol_effect.clone()),
+                .as_ref()
+                .or(self.symbol_effect.as_ref())
+                .cloned(),
         }
     }
 }
@@ -215,7 +230,6 @@ impl IconTheme {
             site: CreationSite::here(),
         }
     }
-
     /// Resolve the effective [`IconThemeData`] for `ctx`: the nearest
     /// ancestor [`IconTheme`]'s data with every unset field filled in from
     /// [`IconThemeData::fallback`], or `fallback()` outright when there is no
@@ -223,9 +237,9 @@ impl IconTheme {
     /// ambient theme changes.
     #[must_use]
     pub fn of(ctx: &dyn BuildContext) -> IconThemeData {
-        Self::maybe_of(ctx)
-            .unwrap_or_default()
-            .resolved_against(&IconThemeData::fallback())
+        Self::maybe_of(ctx).map_or_else(IconThemeData::fallback, |data| {
+            IconThemeData::fallback().merge(&data)
+        })
     }
 
     /// Look up the nearest ancestor [`IconTheme`]'s raw data (not resolved
