@@ -867,17 +867,10 @@ paint of the boundary, and with no lens reads no backdrop at zero (`harness_anim
 `RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
 and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
-The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
-`Cell` records, without atomic buffers or reader/writer spin loops. A ticket
-precedes each user read; an outgoing reading or delivery cannot overwrite a
-newer record after reentry. Published and delivered records remain separate,
-so a failed invalidation retries even after the value returns to its last
-delivered value. Exhaustion preserves the last sample permanently. The
-private recovery cases `failed_mark_retries`,
-`newer_generation_wins_in_either_commit_order` and
-`restoring_a_delivered_value_while_a_newer_one_is_in_flight_still_marks` pin
-these obligations. A hit visit reads the sample once, in `hit_test_transform`:
-the walk maps both the position and the entries through that one matrix.
+A tick marks the node and reads nothing: the frame reads the animation once, before its layout, and a mark whose wake
+fails is not lost, also where the value returns to the one shown (`a_tick_whose_wake_failed_is_not_lost` in
+`flui-rendering`'s `tracked_values`). A hit visit reads the pose once, in `hit_test_transform`: the walk maps both the
+position and the entries through that one matrix.
 
 The facade's `a_slide_tick_moves_pixels_without_rebuilding` also drives a
 mounted `SlideTransition` through identity-to-layer and retained-layer ticks.
