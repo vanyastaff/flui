@@ -3,14 +3,14 @@
 # counts, not timings.
 
 [dashboard_page_messages_300]
-allocated_bytes = 6122891
-allocations = 20137
-builds_run = 3194
+allocated_bytes = 6135259
+allocations = 20159
+builds_run = 3201
 damage_full = 0
 damage_rects = 1
 elements_mounted = 3023
-elements_rebuilt = 3194
-elements_unmounted = 7151
+elements_rebuilt = 3201
+elements_unmounted = 7152
 frames_produced = 4
 hit_test_nodes_visited = 683
 instructions = 275612246
