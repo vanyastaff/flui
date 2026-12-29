@@ -3,7 +3,7 @@
 use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_rendering::layout::{
-    BoxLayout, Hooks, Kept, KidsOf, Line, One, Presented, Render, RenderConfig, Room, Shown,
+    BoxLayout, Cx, Hooks, Kept, KidsOf, Line, One, Presented, Render, RenderConfig, Room, Shown,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
@@ -102,7 +102,12 @@ impl Render for RenderRotatedBox {
 }
 
 impl BoxLayout for RenderRotatedBox {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(room.clamp(Size::ZERO));
         };

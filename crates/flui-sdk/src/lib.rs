@@ -355,7 +355,7 @@ pub mod interaction {
 /// operations; no package names it outside its tests.
 pub mod painting {
     pub use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack};
-    pub use flui_layer::{TrackError, TrackTime, TransformTrack};
+    pub use flui_layer::{RepeatTrack, TrackError, TrackTime, TransformTrack};
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
     pub use flui_painting::AlignmentGeometry;

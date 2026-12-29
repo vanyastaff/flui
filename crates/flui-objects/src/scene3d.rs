@@ -292,7 +292,12 @@ impl RenderBox for RenderScene3dView {
         let size = ctx.size();
         // The surfaces are recorded before the scene that samples them, in paint order.
         for (index, surface) in self.live_surfaces() {
-            ctx.with_mesh_surface(surface.id, surface.binding.size, |ctx| {
+            let SurfaceBinding {
+                instance,
+                size: own,
+            } = surface.binding;
+            let zoom = self.shown.surface_zoom(instance, own, size);
+            ctx.with_mesh_surface(surface.id, own, zoom, |ctx| {
                 ctx.paint_child(index);
             });
         }

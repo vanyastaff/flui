@@ -108,7 +108,7 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   depends on `flui-animation` for the value a `Tracked` field reads (ADR-0521 §6), and on nothing that
   drives one.
 - **Owned and external notifiers are one shape.** An owned animation
-  (`RenderAnimatedSize`, `crates/flui-objects/src/layout/animated_size.rs:775`) and an external
+  (`RenderAnimatedSize`, by its `Tracked` size, ADR-0521 §6) and an external
   notifier (`RenderCustomPaint`, `crates/flui-objects/src/proxy/custom_paint.rs:423`) subscribe in
   `attach`, mark themselves on notify and unsubscribe in `detach`. They differ in who owns the
   `Listenable` and in which phase they mark. `detach` stops the subscription and nothing more;

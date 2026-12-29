@@ -92,8 +92,19 @@ impl VsyncDriver {
     /// Say whether runs of the presentation move with the frame clock
     /// ([`MotionClock::runs_in_real_time`](crate::MotionClock::runs_in_real_time)), which
     /// [`Vsync::runs_in_real_time`] answers from. Until then they do not.
-    pub fn set_real_time(&self, real_time: bool) {
-        self.root.set_real_time(real_time);
+    ///
+    /// Runs no user code: those that [listen to the pace](Vsync::listen_pace) are told at the next
+    /// tick, or by [`tell_pace_with_recovery`](Self::tell_pace_with_recovery) before it. Answers whether
+    /// any waits for that, so that the caller asks for a frame.
+    #[must_use = "a listener waits for a frame"]
+    pub fn set_real_time(&self, real_time: bool) -> bool {
+        self.root.set_real_time(real_time)
+    }
+
+    /// Tells those that listen to the pace of a change [`set_real_time`](Self::set_real_time) made
+    /// since they were told last, inside `retirement`.
+    pub fn tell_pace_with_recovery(&self, retirement: &mut RecoveryScope<'_>) {
+        self.root.tell_pace_due(retirement);
     }
 
     /// Read the ratio from `ratio`, the one cell the presentation stores it in

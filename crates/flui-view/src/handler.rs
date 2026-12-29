@@ -96,10 +96,16 @@ fn assert_line_is_the_callbacks<F>(site: CreationSite) {
     use flui_foundation::trail::{Place, is_framework_type};
 
     let Some(place) = Place::of(site) else { return };
+    let callback = type_name::<F>();
+    // An example in the documentation is an application written in the
+    // framework's own file: rustdoc names its crate one of these.
+    let is_example = ["rust_out::", "doctest_"]
+        .iter()
+        .any(|krate| callback.starts_with(krate));
     assert!(
-        !place.is_framework() || is_framework_type(type_name::<F>()),
-        "BUG: the builder at {place} takes a callback without `#[track_caller]`, so the \
-         development agent is told this line and not the application's",
+        !place.is_framework() || is_framework_type(callback) || is_example,
+        "BUG: the builder at {place} takes the callback {callback} without `#[track_caller]`, so \
+         the development agent is told this line and not the application's",
     );
 }
 
