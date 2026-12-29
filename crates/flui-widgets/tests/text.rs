@@ -1884,7 +1884,7 @@ pub(crate) fn a_live_ambient_colour_is_read_at_paint() {
     source.replace_record((green,));
     source.notify();
     t.pump();
-    let report = t.frame().report().expect("a frame ran").build.builds_run;
+    let report = t.frame().report().build.builds_run;
     assert_eq!(report, 0, "a change of the colour builds nothing");
     assert_eq!(drawn_colors(&mut t), [green, red, red, green]);
     t.finish();

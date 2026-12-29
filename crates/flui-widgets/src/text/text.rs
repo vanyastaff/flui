@@ -341,8 +341,11 @@ impl Text {
             Some(own) => ambient.style.merge(own),
             None => ambient.style,
         };
+        let span = self.span(style);
+        // A root that names a fill is painted in it, and follows no source.
+        let names_fill = span.style().is_some_and(|style| style.fill().is_some());
         RichText {
-            content: self.span(style).into(),
+            content: span.into(),
             align: self
                 .align
                 .or(ambient.text_align)
@@ -353,7 +356,7 @@ impl Text {
             overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
             text_sizing: sizing,
             font_weight_adjustment: weight,
-            root_color: ambient.live_color,
+            root_color: ambient.live_color.filter(|_| !names_fill),
             site: self.site,
         }
     }

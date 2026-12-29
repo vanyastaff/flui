@@ -47,7 +47,7 @@
 //!             description: button, identifier, toggled: selected when a toggle)
 //!       Padding(padding)
 //!         Align(alignment, as large as the label)
-//!           DefaultTextStyle(text_style with foreground_color folded into its `color`)
+//!           DefaultTextStyle(text_style, its colour foreground_color read from the source at paint)
 //!             child
 //! ```
 //!
@@ -80,15 +80,16 @@
 //! The state resolves the whole style against the controller's states in one
 //! function, into locals, in the controller's listener and in `build`, which
 //! follows every change of the view or of a dependency. The painted fields
-//! (background and elevation) are one `PaintedRecord` in the
+//! (background, elevation and the label's foreground) are one `PaintedRecord` in the
 //! `ButtonStyleSource` the state shares with its listener: a `PaintSource`,
 //! one allocation that also holds the style tiers and the source's listener
 //! list. The `Material` surface reads both fields from that source at paint,
-//! by `SURFACE_FILL` and `SURFACE_ELEVATION`, through one subscription, so a
-//! hover or a press that moves only those repaints the surface and builds
+//! by `SURFACE_FILL` and `SURFACE_ELEVATION`, through one subscription, and the
+//! text of the label its colour by `LABEL_COLOR`, where it names none, so a
+//! hover or a press that moves only those repaints them and builds
 //! nothing. The listener schedules a rebuild only when a field the build
-//! reads (padding, the three sizes, shape, the text style with the
-//! foreground folded in) or `Disabled` resolves otherwise than at the last
+//! reads (padding, the three sizes, shape, the text style, whether the style
+//! names a foreground) or `Disabled` resolves otherwise than at the last
 //! build, or when the states move under it as below, and schedules it
 //! before a panic of the record's reader resumes. A resolver that panics in
 //! the listener changes no field and schedules a rebuild, whose `build`
@@ -104,9 +105,8 @@
 //! (`WidgetStatesController::is_disposing`) resolves nothing: the listener
 //! schedules a rebuild, which a button being removed never runs.
 //!
-//! The label still takes the foreground at build, folded into its text
-//! style, so a style whose foreground varies by state rebuilds on that
-//! change; the label reading it at paint is ADR-0423 §4, not built yet.
+//! An `Icon` in the label takes its colour from the ambient `IconTheme`, which
+//! the button does not set yet (ADR-0423 §4).
 //!
 //! [`overlay_color`](crate::ButtonStyle::overlay_color) is the one property
 //! NOT baked to a single value here: it is handed to `InkWell` as a live
@@ -445,15 +445,15 @@ impl PaintedFields {
         }
     }
 
-    /// The record the source holds, in the order [`SURFACE_FILL`] and
-    /// [`SURFACE_ELEVATION`] read it.
+    /// The record the source holds, in the order [`SURFACE_FILL`],
+    /// [`SURFACE_ELEVATION`] and [`LABEL_COLOR`] read it.
     fn record(self) -> PaintedRecord {
         (self.background, self.elevation, self.foreground)
     }
 }
 
-/// What the surface reads from the button's source at paint: its fill,
-/// then its elevation.
+/// What a button's render objects read from its source at paint: the surface's fill
+/// and elevation, then the label's colour.
 type PaintedRecord = (Color, f64, Color);
 
 /// The surface's fill, read from the button's source at paint.
