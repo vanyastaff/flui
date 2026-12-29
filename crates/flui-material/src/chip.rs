@@ -12,8 +12,8 @@
 //! stroke is the only visible container boundary), so this crate draws it
 //! directly: a [`flui_sdk::widgets::CustomPaint`] wraps the [`Material`] subtree
 //! with a `foreground_painter` that strokes the resolved [`MaterialShape`]
-//! as an inset ring (`Canvas::draw_drrect` between the outer shape and an
-//! inward-inset copy) — the same real-geometry approach this crate's
+//! as a decorated box paints its border
+//! (`shape::paint_outlined`), the approach this crate's
 //! `checkbox::CheckboxPainter` (private) already established for a stroked
 //! rounded shape, extended from a fixed-size leaf painter to a
 //! child-sized container border. `CustomPaint` sizes to its child when one
@@ -49,7 +49,7 @@ use crate::ambient_strings::localized;
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
 use crate::material::Material;
-use crate::shape::MaterialShape;
+use crate::shape::{MaterialShape, paint_outlined};
 use crate::theme::Theme;
 
 /// The container's target height when its content fits within it.
@@ -1004,9 +1004,7 @@ fn chip_content_constraints(padding: EdgeInsets, label_padding: EdgeInsets) -> B
     )
 }
 
-/// Strokes a chip's resolved [`MaterialShape`] as an inset ring — the same
-/// `Canvas::draw_drrect`-between-two-insets approach the private
-/// `CheckboxPainter` (`checkbox.rs`) uses for its own stroked box, see the
+/// Paints the ring around a chip's resolved [`MaterialShape`] ([`paint_outlined`]), see the
 /// module docs' "Container" section for why this substitutes for
 /// [`Material`]'s own missing border-side paint path.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1017,14 +1015,7 @@ struct ChipBorderPainter {
 
 impl CustomPainter for ChipBorderPainter {
     fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
-        let size = ctx.size();
-        let canvas = ctx.canvas();
-        if !self.side.style.is_solid() || self.side.width <= 0.0 {
-            return;
-        }
-        let outer = self.shape.to_rrect(size);
-        let inner = outer.inflate(-self.side.width);
-        canvas.draw_drrect(outer, inner, &Paint::fill(self.side.color));
+        paint_outlined(ctx, self.shape.to_rrect(ctx.size()), None, self.side);
     }
 
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
