@@ -60,7 +60,7 @@ impl Camera {
         // The sides of the view that every corner so far stands beyond.
         let mut beyond = [true; 4];
         let mut faces = false;
-        for triangle in indices.chunks_exact(3) {
+        for triangle in indices.as_chunks::<3>().0 {
             let corners = [0, 1, 2].map(|corner| {
                 let [x, y, z] = vertices[triangle[corner] as usize].position.map(f64::from);
                 transform(&to_view, [x, y, z, 1.0])
@@ -71,7 +71,7 @@ impl Camera {
                     *beyond &= is_beyond;
                 }
             }
-            faces |= !culls || self.may_face(corners);
+            faces |= !culls || !self.is_behind(corners);
             if faces && beyond == [false; 4] {
                 return true;
             }
@@ -80,9 +80,9 @@ impl Camera {
         faces && beyond == [false; 4]
     }
 
-    /// Whether the front of a triangle at `corners` of the camera's space, counterclockwise from
-    /// the front, may be towards the camera.
-    fn may_face(&self, [a, b, c]: [[f64; 4]; 3]) -> bool {
+    /// Whether the camera sees the back of a triangle at `corners` of the camera's space, counterclockwise from
+    /// the front.
+    fn is_behind(&self, [a, b, c]: [[f64; 4]; 3]) -> bool {
         let side = |to: [f64; 4]| [to[0] - a[0], to[1] - a[1], to[2] - a[2]];
         let normal = cross(side(b), side(c));
         // From the triangle to the camera: at the origin of its space, or endlessly far behind
@@ -94,14 +94,17 @@ impl Camera {
             [0.0, 0.0, 1.0]
         };
         let lengths = dot(normal, normal).sqrt() * dot(to_camera, to_camera).sqrt();
-        !(dot(normal, to_camera) < TURNED_AWAY * lengths)
+        dot(normal, to_camera) < TURNED_AWAY * lengths
     }
 }
 
 /// `point` by `matrix`, without the division by the last.
-fn transform(matrix: &Matrix4, [x, y, z, w]: [f64; 4]) -> [f64; 4] {
-    let m = &matrix.m;
-    [0, 1, 2, 3].map(|row| m[row] * x + m[row + 4] * y + m[row + 8] * z + m[row + 12] * w)
+fn transform(matrix: &Matrix4, point: [f64; 4]) -> [f64; 4] {
+    [0, 1, 2, 3].map(|row| {
+        (0..4)
+            .map(|column| matrix.m[column * 4 + row] * point[column])
+            .sum()
+    })
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -146,7 +149,7 @@ mod tests {
     /// A face is seen but where it is turned away and culled or stands beside the view, with a
     /// camera of either projection.
     ///
-    /// Red-check: answer `true` from `may_face`, or leave `beyond` false.
+    /// Red-check: answer `false` from `is_behind`, or leave `beyond` false.
     #[test]
     fn a_face_turned_away_or_beside_the_view_is_not_seen() {
         let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
