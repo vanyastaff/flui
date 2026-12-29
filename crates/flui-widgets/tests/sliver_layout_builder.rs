@@ -817,3 +817,32 @@ fn a_row_aligned_on_a_box_around_a_layout_builder_keeps_a_restored_offset() {
         t.finish();
     }
 }
+
+/// A page that comes to hold such a row can be scrolled to its new end in the same frame, also when
+/// the build gives the box no line: the row is laid out again for the range it held back, though
+/// nothing it reads has moved.
+#[test]
+fn a_page_that_becomes_a_row_aligned_on_a_builder_with_no_line_scrolls_to_its_new_end() {
+    const BEFORE: f64 = 500.0;
+    const AFTER: f64 = 800.0;
+
+    let controller = ScrollController::new();
+    let page = |content: BoxedView| {
+        Constrain::tight(WINDOW).child(
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(content),
+        )
+    };
+    let end = || controller.position().extents_snapshot().max_scroll_extent;
+    let mut t = Tester::mount(page(SizedBox::new(WINDOW.width, BEFORE).boxed()));
+    assert_eq!(end(), BEFORE - WINDOW.height);
+
+    let builder = LayoutBuilder::new(|_ctx, _: BoxConstraints| SizedBox::new(10.0, 10.0));
+    let row = Row::new(vec![SizedBox::new(50.0, AFTER).child(builder).boxed()])
+        .cross_axis_alignment(CrossAxisAlignment::Baseline)
+        .text_baseline(TextBaseline::Alphabetic);
+    t.replace_root(page(row.boxed()));
+    assert_eq!(end(), AFTER - WINDOW.height, "the new end");
+    t.finish();
+}
