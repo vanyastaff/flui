@@ -641,7 +641,8 @@ fn kept_under<'a>(
     let holds_all = recording
         .glyph_extent
         .is_some_and(|extent| holds(shown, moved(extent, shift)));
-    if holds_all {
+    let has_glyphs = !(recording.glyphs.is_empty() && recording.placed_glyphs.is_empty());
+    if holds_all || !has_glyphs {
         return None;
     }
     scratch.clear();
