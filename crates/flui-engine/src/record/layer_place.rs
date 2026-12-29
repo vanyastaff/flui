@@ -30,8 +30,14 @@ pub(crate) fn place_layers(
     pool: &mut SegmentPool,
     next: &mut u32,
 ) -> usize {
-    let is_layer = |item: &DrawItem| matches!(item, DrawItem::OpacityLayer(_));
-    if !items[held.clone()].iter().any(is_layer) {
+    // Two segments side by side are one as well: a layer spliced into its parent ends in one.
+    let mut follows_a_segment = false;
+    let has_work = items[held.clone()].iter().any(|item| {
+        let is_segment = matches!(item, DrawItem::Segment(_));
+        let joins = std::mem::replace(&mut follows_a_segment, is_segment) && is_segment;
+        joins || matches!(item, DrawItem::OpacityLayer(_))
+    });
+    if !has_work && !(follows_a_segment && tail.is_some()) {
         return held.end;
     }
     let after = items.split_off(held.end);
@@ -39,7 +45,7 @@ pub(crate) fn place_layers(
     let mut order = Order {
         items,
         first: held.start,
-        is_open: false,
+        open: None,
         waiting: Vec::new(),
         texels: 0.0,
         attachment: pixels,
@@ -60,12 +66,40 @@ pub(crate) fn place_layers(
     end
 }
 
+/// How many samples the draws of a segment ask of its pass. All of a pass has as many, and none of one
+/// at four samples is told apart by depth (ADR-0454 §3), so what asks for one stays out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Samples {
+    /// It holds the quads of layers alone.
+    Any,
+    One,
+    Four,
+}
+
+impl Samples {
+    fn of(segment: &DrawSegment) -> Self {
+        if segment.draws_tessellated_edges() {
+            Self::Four
+        } else {
+            Self::One
+        }
+    }
+
+    /// What a pass of both opens at, where one may draw them.
+    fn with(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Any, one) | (one, Self::Any) => Some(one),
+            (one, two) => (one == two).then_some(one),
+        }
+    }
+}
+
 struct Order<'a> {
     items: &'a mut Vec<DrawItem>,
     /// Where the range begins in `items`.
     first: usize,
-    /// Whether the last item is a segment that takes the draws that follow.
-    is_open: bool,
+    /// Where the last item is a segment that takes the draws that follow, how its pass opens.
+    open: Option<Samples>,
     /// The layers whose quads the next segment draws first: a pane of glass stands before them.
     waiting: Vec<ShownQuads>,
     /// How many pixels the layers hold whose quads the open segment, or the next, draws.
@@ -77,6 +111,7 @@ struct Order<'a> {
 
 impl Order<'_> {
     fn segment(&mut self, mut segment: SealedSegment) {
+        let samples = Samples::of(&segment);
         if !self.waiting.is_empty() {
             if segment.show_layers(&self.waiting, true) {
                 self.waiting.clear();
@@ -84,17 +119,18 @@ impl Order<'_> {
                 self.settle();
                 self.texels = 0.0;
             }
-        } else if self.is_open
+        } else if let Some(both) = self.open.and_then(|open| open.with(samples))
             && let Some(DrawItem::Segment(open)) = self.items.last_mut()
             && open.append(&segment)
         {
             self.pool.recycle_draw_items([DrawItem::Segment(segment)]);
+            self.open = Some(both);
             return;
         } else {
             self.texels = 0.0;
         }
         self.items.push(DrawItem::Segment(segment));
-        self.is_open = true;
+        self.open = Some(samples);
     }
 
     fn layer(&mut self, mut layer: PendingOpacityLayer) {
@@ -106,7 +142,7 @@ impl Order<'_> {
         let texels = held.area();
         if self.texels > 0.0 && self.texels + texels > self.attachment.area() {
             self.settle();
-            self.is_open = false;
+            self.open = None;
             self.texels = 0.0;
         }
         self.texels += texels;
@@ -119,14 +155,14 @@ impl Order<'_> {
         };
         self.items.push(DrawItem::OpacityLayer(layer));
         let at = self.items.len() - 1;
-        if self.is_open
+        if self.open.is_some()
             && let Some(DrawItem::Segment(open)) = self.items[self.first..at].last_mut()
         {
             if open.show_layers(std::slice::from_ref(&quads), false) {
                 self.items.swap(at - 1, at);
                 return;
             }
-            self.is_open = false;
+            self.open = None;
             self.texels = texels;
         }
         self.waiting.push(quads);
@@ -136,7 +172,7 @@ impl Order<'_> {
         );
         if self.waiting.len() == 1 && !follows_a_pane {
             self.settle();
-            self.is_open = true;
+            self.open = Some(Samples::Any);
         }
     }
 
@@ -156,14 +192,14 @@ impl Order<'_> {
             self.texels = 0.0;
         }
         self.items.push(DrawItem::Backdrop(pane));
-        self.is_open = false;
+        self.open = None;
     }
 
     /// Adds an item that draws in passes of its own.
     fn apart(&mut self, item: DrawItem) {
         self.settle();
         self.items.push(item);
-        self.is_open = false;
+        self.open = None;
         self.texels = 0.0;
     }
 
@@ -176,7 +212,9 @@ impl Order<'_> {
             if !tail.show_layers(&self.waiting, true) {
                 self.settle();
             }
-        } else if self.is_open
+        } else if self
+            .open
+            .is_some_and(|open| open.with(Samples::of(tail)).is_some())
             && let Some(DrawItem::Segment(open)) = self.items.last_mut()
             && open.append(tail)
         {

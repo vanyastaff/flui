@@ -860,6 +860,20 @@ impl DrawSegment {
         }
     }
 
+    /// Whether a pass of the segment opens at four samples: one of its runs does
+    /// [`Self::run_draws_tessellated_edges`].
+    pub(crate) fn draws_tessellated_edges(&self) -> bool {
+        let is_mesh = |batch: &ResidentMeshBatch| {
+            batch.geometry == PathGeometry::Mesh && batch.instance_count > 0
+        };
+        !self.gradient_mesh_indices.is_empty()
+            || self
+                .batches_with_edges(0..self.tess_batches.len())
+                .next()
+                .is_some()
+            || self.resident_mesh_batches.iter().any(is_mesh)
+    }
+
     /// How the batches of `run` draw, which are all drawn alike until the frame joins its runs, for
     /// a run of
     /// [`Self::resident_mesh_batches`].

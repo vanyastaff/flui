@@ -13,10 +13,10 @@ use crate::{
     },
     tests::support::Numbers,
 };
-use flui_foundation::geometry::{RRect, Vec2};
+use flui_foundation::geometry::{Point, RRect, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint},
+    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path},
     styling::Color,
 };
 
@@ -40,7 +40,7 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let a layer go past a
 /// segment that it meets (`layer_share::partner`), take a layer that draws past its bounds
 /// (`layer_share::may_share`), or leave the blur of a pane out of what is held until a segment draws it
-/// (`FrameGraphBuilder::show_beneath`).
+/// (`FrameGraphBuilder::show_panes`).
 #[test]
 fn layers_in_one_target_look_as_in_their_own() {
     let mut stage = Stage::new(SIZE);
@@ -438,4 +438,51 @@ fn a_layer_on_glass_waits_for_the_segment_of_the_glass() {
         "segment with 0",
     ];
     assert_eq!(page(card(0).union(&card(1))), over);
+}
+
+/// A segment whose edges four samples smooth keeps its pass to itself: the page beside it stays at one
+/// sample, with its occluders told by depth.
+#[test]
+fn a_mesh_after_a_layer_has_a_pass_of_its_own() {
+    let mesh = |painter: &mut FramePainter| {
+        let mut path = Path::new();
+        path.move_to(Point::new(20.0, 300.0));
+        path.line_to(Point::new(90.0, 320.0));
+        path.line_to(Point::new(30.0, 390.0));
+        path.close();
+        painter.draw_path(&path, &Paint::fill(Color::BLUE).with_shared_edges(true));
+    };
+    let page = |painter: &mut FramePainter| {
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 640.0, 480.0),
+            &Paint::fill(Color::WHITE),
+        );
+    };
+    let beside_a_page = items_of(|painter| {
+        page(painter);
+        fading(painter, card(0), 0.5);
+        mesh(painter);
+    });
+    assert_eq!(
+        beside_a_page,
+        ["target of 1", "segment with 1", "segment with 0"]
+    );
+    let beside_a_layer = items_of(|painter| {
+        fading(painter, card(0), 0.5);
+        mesh(painter);
+    });
+    assert_eq!(beside_a_layer, ["target of 1", "segment with 1"]);
+}
+
+/// The draws of a group that fades without a target join the ones before it.
+#[test]
+fn draws_with_no_layer_between_them_are_one_segment() {
+    let items = items_of(|painter| {
+        label(painter, card(0));
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        label(painter, card(1));
+        painter.restore_layer();
+        label(painter, card(2));
+    });
+    assert_eq!(items, ["segment with 0"]);
 }

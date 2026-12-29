@@ -192,6 +192,7 @@ fn join_segments(items: &mut Vec<DrawItem>, first: usize, at: usize, pool: &mut 
     if at > first
         && let (Some(DrawItem::Segment(one)), Some(DrawItem::Segment(two))) =
             (before.last_mut(), after.first())
+        && one.draws_tessellated_edges() == two.draws_tessellated_edges()
         && one.append(two)
     {
         pool.recycle_draw_items([items.remove(at)]);
