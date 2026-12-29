@@ -75,6 +75,8 @@ pub(super) fn lowered_onto(
     draw(&mut painter);
     painter.recording().target.close();
     let mut items = std::mem::take(&mut painter.draw_order);
+    let rects = painter.partial_rects.iter_mut().map(|run| &mut run.items);
+    crate::record::layer_share::share_targets(&mut items, rects, &mut painter.segment_pool);
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
 }
@@ -345,6 +347,11 @@ fn nested_layers(painter: &mut FramePainter, origin: f64) {
 fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let (mut painter, items) = lowered(|painter| {
         nested_layers(painter, 16.0);
+        // What is drawn over both has the first composited before the second draws.
+        painter.draw_rect(
+            Rect::from_xywh(30.0, 30.0, 40.0, 40.0),
+            &Paint::fill(Color::rgba(40, 200, 40, 255)),
+        );
         nested_layers(painter, 56.0);
         painter.draw_rect(
             Rect::from_xywh(90.0, 90.0, 20.0, 20.0),
@@ -367,6 +374,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let (_, schedule) = graph.textures_and_schedule();
     let [
         DrawItem::OpacityLayer(first),
+        DrawItem::Segment(_),
         DrawItem::OpacityLayer(second),
         DrawItem::AdvancedShape(shape),
     ] = items.as_slice()
@@ -604,7 +612,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
         .iter()
         .filter_map(|image| match image.texture {
             ExternalSource::Backdrop(shown) => Some(shown.run),
-            ExternalSource::Application(..) => None,
+            ExternalSource::Application(..) | ExternalSource::Layer(_) => None,
         });
     shown.collect()
 }

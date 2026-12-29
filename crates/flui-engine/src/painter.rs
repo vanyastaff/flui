@@ -23,6 +23,7 @@ use crate::{
     record::frame_text::{FramePart, StripedText},
     record::gpu_pages::PageUploads,
     record::ink::PixelBox,
+    record::layer_share::share_targets,
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
     replay::items::PartialRectRun,
@@ -378,8 +379,10 @@ impl FramePainter {
     /// the pass's `draw_order` range is exact (ADR-0454 §3, ADR-0464 §4).
     pub(crate) fn end_region_pass(&mut self) {
         self.recording().target.close();
-        if let Some(DrawItem::Backdrop(pane)) = self.draw_order.last_mut() {
-            pane.ends_a_rect = true;
+        match self.draw_order.last_mut() {
+            Some(DrawItem::Backdrop(pane)) => pane.ends_a_rect = true,
+            Some(DrawItem::OpacityLayer(layer)) => layer.ends_a_rect = true,
+            _ => {}
         }
         if let Some(last) = self.partial_rects.last_mut() {
             last.items.end = self.draw_order.len();
@@ -923,7 +926,7 @@ impl FramePainter {
         );
         encoder.count_uploaded_bytes(triangles_uploaded);
         self.fills_drawn = follow.unwrap_or(fills);
-        let partial_rects = std::mem::take(&mut self.partial_rects);
+        let mut partial_rects = std::mem::take(&mut self.partial_rects);
         if let Some(order) = self.stripes {
             if partial_rects.is_empty() {
                 let whole = FramePart {
@@ -936,6 +939,10 @@ impl FramePainter {
                 let parts = partial_rects.iter().map(PartialRectRun::part);
                 StripedText::settle(order, items, parts);
             }
+        }
+        if self.replay_resources.frame_graph().joins_panes() {
+            let rects = partial_rects.iter_mut().map(|run| &mut run.items);
+            share_targets(items, rects, &mut self.segment_pool);
         }
         self.segment_pool.join_runs(items);
 

@@ -234,7 +234,7 @@ pub(super) struct GpuReplay {
     /// Scratch room for what the fills of the segment being flushed bind.
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
     /// The filtered backdrops the panes of the segment being flushed show.
-    pane_bindings: Vec<flush::PaneBinding>,
+    beneath_bindings: Vec<flush::BeneathBinding>,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -308,7 +308,7 @@ impl GpuReplay {
             external_linear_sampler: device
                 .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
             external_bindings: rustc_hash::FxHashMap::default(),
-            pane_bindings: Vec::new(),
+            beneath_bindings: Vec::new(),
             yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
@@ -390,7 +390,7 @@ impl GpuReplay {
         self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
         self.shader_fills = Vec::new();
-        self.pane_bindings = Vec::new();
+        self.beneath_bindings = Vec::new();
         self.unclipped_path_bind_group = None;
     }
 
@@ -398,7 +398,7 @@ impl GpuReplay {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bindings = None;
-        self.pane_bindings.clear();
+        self.beneath_bindings.clear();
         self.external_bindings.retain(|_, captured| {
             if captured.allocation.is_alive() {
                 captured.charge = None;

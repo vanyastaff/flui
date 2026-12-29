@@ -474,7 +474,6 @@ impl FramePainter {
                             "FramePainter::restore_layer: empty content bounds, layer dropped"
                         );
                     } else {
-                        self.finish_current_segment();
                         // Collapse consecutive nested color-filter layers with identical
                         // bounds and identity SrcOver compositing into one LayerFilterChain
                         // so `fold_layer_filter_chain` fuses them into a single GPU pass.
@@ -507,6 +506,8 @@ impl FramePainter {
                                 blend: composite.blend(),
                                 filters: inner.filters,
                                 composite_clip,
+                                ends_a_rect: false,
+                                shared: None,
                                 stage: None,
                             }
                         } else {
@@ -519,6 +520,8 @@ impl FramePainter {
                                 blend: composite.blend(),
                                 filters: layer_filter,
                                 composite_clip,
+                                ends_a_rect: false,
+                                shared: None,
                                 stage: None,
                             }
                         };
@@ -574,17 +577,7 @@ impl FramePainter {
     /// Splice a layer's content into its parent's draw order, for a layer
     /// that composites nothing of its own: its items, then its last segment.
     fn splice_layer_content(&mut self, final_segment: Box<DrawSegment>, items: Vec<DrawItem>) {
-        let goes_on = match (self.draw_order.last(), items.first()) {
-            (_, None | Some(DrawItem::Segment(_))) => true,
-            (Some(DrawItem::Backdrop(last)), Some(DrawItem::Backdrop(first))) => {
-                first.group.is_some() && first.is_in_the_group_of(last)
-            }
-            _ => false,
-        };
-        if !goes_on {
-            self.recording().target.close();
-        }
-        self.draw_order.extend(items);
+        self.recording().target.extend(items);
         if final_segment.is_empty() {
             self.segment_pool.park_segment(final_segment);
         } else {

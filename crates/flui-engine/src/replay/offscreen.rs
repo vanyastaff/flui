@@ -169,7 +169,7 @@ impl GpuReplay {
         // the resulting composite would be meaningless.
         let (vp_w, vp_h) = ctx.viewport_size;
         let Some((tight_origin, tight_dim)) =
-            tight_attachment_bounds(layer.bounds, self.attachment_origin, ctx.viewport_size)
+            tight_attachment_bounds(layer.target(), self.attachment_origin, ctx.viewport_size)
         else {
             return Ok(());
         };
@@ -204,6 +204,11 @@ impl GpuReplay {
         }
 
         let offscreen = fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
+        let beneath_a_segment =
+            (ctx.replay_resources.frame_graph()).layer_is_beneath_a_segment(layer.stage);
+        if beneath_a_segment {
+            return Ok(());
+        }
 
         let att_rect = flui_foundation::geometry::Rect::from_xywh(
             self.attachment_origin.x as f64,
@@ -211,35 +216,33 @@ impl GpuReplay {
             f64::from(vp_w),
             f64::from(vp_h),
         );
-        let composite_bounds = layer.bounds.intersect(&att_rect).unwrap_or(att_rect);
-        let local_bounds = flui_foundation::geometry::Rect::from_ltrb(
-            composite_bounds.left() - tight_origin.x as f64,
-            composite_bounds.top() - tight_origin.y as f64,
-            composite_bounds.right() - tight_origin.x as f64,
-            composite_bounds.bottom() - tight_origin.y as f64,
-        );
-        let uv = [
-            (local_bounds.left() / f64::from(tight_dim.0)) as f32,
-            (local_bounds.top() / f64::from(tight_dim.1)) as f32,
-            (local_bounds.right() / f64::from(tight_dim.0)) as f32,
-            (local_bounds.bottom() / f64::from(tight_dim.1)) as f32,
-        ];
-        self.composite_group_texture(
-            &offscreen.view,
-            GroupCompositeSpec {
-                bounds: composite_bounds,
-                uv,
-                foreground_sampling: wgpu::FilterMode::Nearest,
-                opacity: layer.opacity,
-                tint: [1.0; 3],
-                mode: layer.blend,
-                clip: layer.composite_clip.as_ref(),
-                scissor: None,
-                foreground_is_coverage: false,
-            },
-            ctx,
-            main_target,
-        )
+        for quad in layer.quads() {
+            let bounds = quad.bounds.intersect(&att_rect).unwrap_or(att_rect);
+            let across = |x: f64| ((x - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32;
+            let down = |y: f64| ((y - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32;
+            self.composite_group_texture(
+                &offscreen.view,
+                GroupCompositeSpec {
+                    bounds,
+                    uv: [
+                        across(bounds.left()),
+                        down(bounds.top()),
+                        across(bounds.right()),
+                        down(bounds.bottom()),
+                    ],
+                    foreground_sampling: wgpu::FilterMode::Nearest,
+                    opacity: quad.opacity,
+                    tint: [1.0; 3],
+                    mode: layer.blend,
+                    clip: quad.clip,
+                    scissor: None,
+                    foreground_is_coverage: false,
+                },
+                ctx,
+                main_target,
+            )?;
+        }
+        Ok(())
     }
 }
 

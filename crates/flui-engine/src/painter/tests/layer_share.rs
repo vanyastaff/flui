@@ -1,0 +1,225 @@
+//! Layers that draw into one target look as layers that each have their own.
+
+use super::{
+    clip_frames::Stage,
+    frame_graph::lowered_onto,
+    held_draws::{Contents, KINDS, SIZE, draw, farthest},
+    *,
+};
+use crate::{
+    record::{clip_table::MAX_SEGMENT_CLIPS, command_ir::DrawItem},
+    tests::support::Numbers,
+};
+use flui_foundation::geometry::RRect;
+use flui_painting::{
+    paint::{BlendMode, Clip, Paint},
+    styling::Color,
+};
+
+/// A layer over `area` that fades by `opacity`, with draws that lie on each other, so that it is not
+/// taken apart into them.
+fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
+    let paint = Paint::fill(Color::BLACK).with_opacity(opacity);
+    painter.save_layer(Some(area), &paint);
+    painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+    let inner = area.inflate(-6.0, -6.0);
+    painter.draw_rrect(
+        RRect::from_rect_circular(inner, 5.0),
+        &Paint::fill(Color::rgb(30, 60, 220)),
+    );
+    painter.restore_layer();
+}
+
+/// Frames of layers side by side and on each other, under clips, with a draw of every kind in them and
+/// between them, are drawn alike by both routes and in fewer passes.
+///
+/// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let a layer go past a
+/// segment that it meets (`layer_share::partner`), or take a layer that draws past its bounds
+/// (`layer_share::join`).
+#[test]
+fn layers_in_one_target_look_as_in_their_own() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    let (mut own_passes, mut shared_passes) = (0, 0);
+    for seed in 1..=60 {
+        let mut frame = |apart: bool| {
+            let mut random = Numbers::new(seed);
+            stage
+                .frame(|painter| {
+                    painter.replay_resources.frame_graph_mut().keeps_panes_apart = apart;
+                    let ground = Rect::from_xywh(0.0, 0.0, 110.0, 70.0);
+                    painter.draw_rect(ground, &Paint::fill(Color::rgb(40, 120, 220)));
+                    for _ in 0..12 {
+                        let mut place = |bound: u32| f64::from(random.below(bound * 2)) / 2.0;
+                        let (left, top) = (place(140), place(100));
+                        let (width, height) = (8.0 + place(28), 8.0 + place(28));
+                        let area = Rect::from_xywh(left, top, width, height);
+                        painter.save();
+                        match random.below(5) {
+                            0 => painter.clip_rect(area.inflate(-1.5, -1.5), Clip::AntiAlias),
+                            1 => painter
+                                .clip_rrect(RRect::from_rect_circular(area, 6.0), Clip::AntiAlias),
+                            2 => painter.rotate(0.02),
+                            _ => {}
+                        }
+                        let layered = random.below(5) != 0;
+                        if layered {
+                            // Of some the content is wider than the layer.
+                            let cut = [0.0, 0.0, -2.5][random.below(3) as usize];
+                            let opacity = [0.3, 0.7, 1.0][random.below(3) as usize];
+                            let modes = [BlendMode::SrcOver, BlendMode::Multiply];
+                            let mode = modes[usize::from(random.below(8) == 0)];
+                            let paint = Paint::fill(Color::BLACK)
+                                .with_opacity(opacity)
+                                .with_blend_mode(mode);
+                            painter.save_layer(Some(area.inflate(cut, cut)), &paint);
+                        }
+                        for at in 0..=1 + random.below(2) {
+                            let within = area.inflate(-f64::from(at), -f64::from(at));
+                            let byte = random.below(256) as u8;
+                            let alpha = [255, 140][random.below(2) as usize];
+                            let color = Color::rgba(byte, 90, 20, alpha);
+                            draw(painter, random.below(KINDS), within, color, &contents);
+                        }
+                        if layered {
+                            painter.restore_layer();
+                        }
+                        painter.restore();
+                    }
+                })
+                .expect("the frame renders")
+        };
+        let (own, shared) = (frame(true), frame(false));
+        let worst = farthest(&own.pixels, &shared.pixels);
+        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        assert!(
+            shared.work.render_passes <= own.work.render_passes,
+            "seed {seed}"
+        );
+        own_passes += own.work.render_passes;
+        shared_passes += shared.work.render_passes;
+    }
+    assert!(
+        shared_passes * 10 < own_passes * 9,
+        "{shared_passes} passes where {own_passes} were"
+    );
+}
+
+const WINDOW: (u32, u32) = (640, 480);
+
+/// The items of a lowered frame in their order: how many layers a target holds, and how many quads a
+/// segment draws under its own draws.
+fn items_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<String> {
+    let (mut painter, items) = lowered_onto(WINDOW, draw);
+    painter.release_frame_graph_for_test();
+    let describe = |item: &DrawItem| match item {
+        DrawItem::Segment(segment) => format!("segment over {}", segment.shown_beneath),
+        DrawItem::OpacityLayer(layer) => format!("target of {}", layer.quads().count()),
+        _ => "other".to_owned(),
+    };
+    items.iter().map(describe).collect()
+}
+
+/// The card `at` of a page of rows of six.
+fn card(at: u32) -> Rect<f64> {
+    let (column, row) = (f64::from(at % 6), f64::from(at / 6));
+    Rect::from_xywh(4.0 + column * 100.0, 4.0 + row * 100.0, 90.0, 90.0)
+}
+
+fn label(painter: &mut FramePainter, area: Rect<f64>) {
+    painter.draw_rect(area, &Paint::fill(Color::rgba(40, 120, 220, 120)));
+}
+
+/// A page of cards that fade is one target and one segment, with what is drawn between the cards in
+/// that segment.
+#[test]
+fn a_page_of_fading_cards_is_one_target_and_one_segment() {
+    let page = |labels: bool| {
+        items_of(|painter| {
+            for at in 0..24 {
+                fading(painter, card(at), 0.2 + f64::from(at) / 40.0);
+                if labels {
+                    let area = card(at);
+                    label(
+                        painter,
+                        Rect::from_xywh(area.left(), area.bottom() + 1.0, 60.0, 6.0),
+                    );
+                }
+            }
+        })
+    };
+    assert_eq!(page(false), ["target of 24", "segment over 24"]);
+    assert_eq!(page(true), ["target of 24", "segment over 24"]);
+}
+
+/// A layer that lies on another, or on what was drawn after it, is drawn in its turn.
+#[test]
+fn a_layer_over_another_has_its_own_target() {
+    let on_a_layer = items_of(|painter| {
+        fading(painter, card(0), 0.5);
+        fading(painter, card(0).inflate(-20.0, -20.0), 0.5);
+    });
+    assert_eq!(on_a_layer, ["target of 1", "target of 1", "segment over 2"]);
+    let on_a_draw = items_of(|painter| {
+        fading(painter, card(0), 0.5);
+        label(painter, card(1));
+        fading(painter, card(1), 0.5);
+    });
+    let in_turn = [
+        "target of 1",
+        "segment over 1",
+        "target of 1",
+        "segment over 1",
+    ];
+    // The last one ends the frame alone: its composite is a pass of its own as before.
+    assert_eq!(on_a_draw, in_turn[..3]);
+}
+
+/// The layers of one rect of a partial frame join in it, and none goes to another rect.
+#[test]
+fn layers_stay_in_their_rect_of_a_partial_frame() {
+    let items = items_of(|painter| {
+        for (pass, from) in [(1, 0), (2, 3)] {
+            painter.begin_region_pass(pass);
+            let area = card(from).union(&card(from + 1));
+            let rect = flui_layer::DamageRect::try_enclosing(area, WINDOW);
+            let rect = rect.expect("finite").expect("on the window");
+            let clear =
+                crate::device::clear::ClearColor::of(flui_layer::SceneBackground::default(), false);
+            painter.begin_partial_rect(rect, clear);
+            fading(painter, card(from), 0.5);
+            fading(painter, card(from + 1), 0.5);
+            painter.end_region_pass();
+        }
+    });
+    let rect = ["target of 2", "segment over 2"];
+    assert_eq!(items, [rect, rect].concat());
+}
+
+/// Layers whose draws are cut by more shapes than one table holds are not joined, and both draw.
+#[test]
+fn layers_keep_their_targets_where_the_table_of_clips_is_full() {
+    let with = |shapes: usize| {
+        items_of(|painter| {
+            for at in 0..2 {
+                let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
+                painter.save_layer(Some(card(at)), &paint);
+                for shape in 0..shapes {
+                    painter.save();
+                    let (left, top) = ((shape % 10) as f64, (shape / 10) as f64);
+                    let corner = card(at).top_left();
+                    let area =
+                        Rect::from_xywh(corner.x + 5.0 * left, corner.y + 5.0 * top, 40.0, 40.0);
+                    painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::AntiAlias);
+                    label(painter, area);
+                    painter.restore();
+                }
+                painter.restore_layer();
+            }
+        })
+    };
+    // The table holds the entry of no clip beside them.
+    let half = (MAX_SEGMENT_CLIPS - 1) / 2;
+    assert_eq!(with(half)[0], "target of 2");
+    assert_eq!(with(half + 1)[..2], ["target of 1", "target of 1"]);
+}

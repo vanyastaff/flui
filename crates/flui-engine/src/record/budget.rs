@@ -401,6 +401,11 @@ impl<T> BudgetVec<T> {
         self.values.push(value);
     }
 
+    /// [`Self::push_unbounded`] of each of `values`, for elements recording charged elsewhere.
+    pub(crate) fn extend_unbounded(&mut self, values: impl IntoIterator<Item = T>) {
+        self.values.extend(values);
+    }
+
     /// Takes back what [`Self::push_unbounded`] added past `len`.
     pub(crate) fn truncate_unbounded(&mut self, len: usize) {
         self.values.truncate(len);
