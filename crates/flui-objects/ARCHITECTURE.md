@@ -1480,7 +1480,8 @@ items while it paints.
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
 to its child and then builds its shape over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
-extent from where the leading edge is now, `scroll_offset + cache_extent + cache_origin` where
+extent from where the leading edge is now, less what the sliver keeps pinned past its end
+(`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
 that extent is infinite, across the claimed cross-axis extent). Unless
 `ClipOverlapBehavior::None`, the leading edge moves to the end of a preceding pinned sliver's
 overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge, so the shape

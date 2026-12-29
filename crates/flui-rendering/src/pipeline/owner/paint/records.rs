@@ -260,11 +260,10 @@ impl PipelineOwner {
                     } else {
                         self.follower_boundaries.insert(id);
                     }
-                    if let Some(mut prev) = self.boundary_records.insert(id, record)
-                        && let (Some(slots), Some(scratch)) =
-                            (prev.effect_slots.take(), self.paint_scratch.as_mut())
+                    if let Some(mut replaced) = self.boundary_records.insert(id, record)
+                        && let Some(scratch) = self.paint_scratch.as_mut()
                     {
-                        scratch.composer.effect_slot_vecs.give_back(slots);
+                        scratch.composer.reuse_lists(&mut replaced);
                     }
                 }
                 Some(Refreshed::Patched { content, placed }) => {
@@ -275,11 +274,10 @@ impl PipelineOwner {
                 }
                 None => {
                     self.follower_boundaries.remove(&id);
-                    if let Some(mut prev) = self.boundary_records.remove(&id)
-                        && let (Some(slots), Some(scratch)) =
-                            (prev.effect_slots.take(), self.paint_scratch.as_mut())
+                    if let Some(mut gone) = self.boundary_records.remove(&id)
+                        && let Some(scratch) = self.paint_scratch.as_mut()
                     {
-                        scratch.composer.effect_slot_vecs.give_back(slots);
+                        scratch.composer.reuse_lists(&mut gone);
                     }
                 }
             }
@@ -308,8 +306,11 @@ impl PipelineOwner {
         if frame.is_some() || retires_abandoned {
             self.abandoned_nodes.clear();
         }
-        if let Some(frame) = frame {
-            self.scene_frame = Some(frame);
+        if let Some(frame) = frame
+            && let Some(replaced) = self.scene_frame.replace(frame)
+            && let Some(scratch) = self.paint_scratch.as_mut()
+        {
+            scratch.composer.child_lists.give_back(replaced.children);
         }
 
         // Follower hit-testing: each follower's composite-resolved transform,
@@ -381,10 +382,9 @@ impl PipelineOwner {
         } = staged;
         for mut refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
             if let Refreshed::Repainted(ref mut record) = refreshed
-                && let (Some(slots), Some(scratch)) =
-                    (record.effect_slots.take(), self.paint_scratch.as_mut())
+                && let Some(scratch) = self.paint_scratch.as_mut()
             {
-                scratch.composer.effect_slot_vecs.give_back(slots);
+                scratch.composer.reuse_lists(record);
             }
             writer.discard(refreshed.into_content());
         }

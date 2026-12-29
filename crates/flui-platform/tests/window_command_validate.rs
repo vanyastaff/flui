@@ -6,11 +6,11 @@ use flui_platform::{
     AdmissionError, AdmittedCommand, AppTitleBar, ApplyError, AspectRatio, Attention, Availability,
     Brightness, CapabilityAbsence, CapabilityParts, ControlsOffset, CursorGrab, DisplayId,
     DisplayKey, DisplayRegistry, IconImage, InvalidControlsOffset, InvalidGeometry,
-    KeyboardPlacement, SizeConstraints, SoftKeyboard, SystemControls, Unsupported,
-    UnsupportedReason, WindowCapabilities, WindowCapability, WindowCommand, WindowExecutionState,
-    WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowIcon, WindowInsets,
-    WindowInteraction, WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions,
-    WindowPosition, WindowRevision, WindowRevisionExhausted, WindowState,
+    KeyboardPlacement, ScreenOrientation, SizeConstraints, SoftKeyboard, SystemControls,
+    Unsupported, UnsupportedReason, WindowCapabilities, WindowCapability, WindowCommand,
+    WindowExecutionState, WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowIcon,
+    WindowInsets, WindowInteraction, WindowLevel, WindowMaterial, WindowMode, WindowOption,
+    WindowOptions, WindowPosition, WindowRevision, WindowRevisionExhausted, WindowState,
 };
 
 fn size(width: f64, height: f64) -> Size<f64> {
@@ -319,7 +319,7 @@ fn admits(
 }
 
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
-    let rows: [(WindowCommand, Capability); 33] = [
+    let rows: [(WindowCommand, Capability); 36] = [
         (
             WindowCommand::RequestAttention(Some(Attention::Once)),
             |c| &mut c.requests_attention,
@@ -337,6 +337,18 @@ fn admit_refuses_exactly_when_the_capability_is_unavailable() {
         (WindowCommand::KeepScreenOn(true), |c| {
             &mut c.keeps_screen_on
         }),
+        (
+            WindowCommand::HoldOrientation(Some(ScreenOrientation::Portrait)),
+            |c| &mut c.turns_screen,
+        ),
+        (
+            WindowCommand::HoldOrientation(Some(ScreenOrientation::Landscape)),
+            |c| &mut c.turns_screen,
+        ),
+        (
+            WindowCommand::HoldOrientation(Some(ScreenOrientation::Current)),
+            |c| &mut c.locks_orientation,
+        ),
         (WindowCommand::SetCursorGrab(CursorGrab::Confined), |c| {
             &mut c.confines_cursor
         }),
@@ -567,6 +579,7 @@ fn restoring_normal_needs_no_capability() {
         WindowCommand::RequestAttention(None),
         WindowCommand::ExcludeFromCapture(false),
         WindowCommand::KeepScreenOn(false),
+        WindowCommand::HoldOrientation(None),
     ] {
         assert_eq!(
             admits(&command, &WindowCapabilities::NONE),

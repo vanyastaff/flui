@@ -2,5 +2,5 @@
 # counts, not timings.
 
 [dashboard_mounted_3000]
-elements = 69496
+elements = 69511
 render_objects = 57288

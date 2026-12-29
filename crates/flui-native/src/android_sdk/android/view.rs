@@ -160,6 +160,13 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub WindowApi29 => "android.view.Window",
+    methods {
+        fn set_navigation_bar_contrast_enforced(arg0: jboolean),
+    },
+}
+
+bind_java_type! {
     pub WindowApi30 => "android.view.Window",
     type_map = {
         crate::android_sdk::android::view::WindowInsetsControllerApi30 => "android.view.WindowInsetsController",
@@ -222,7 +229,10 @@ bind_java_type! {
 bind_java_type! {
     pub WindowInsetsControllerApi30 => "android.view.WindowInsetsController",
     methods {
+        fn hide(arg0: jint),
         fn set_system_bars_appearance(arg0: jint, arg1: jint),
+        fn set_system_bars_behavior(arg0: jint),
+        fn show(arg0: jint),
     },
 }
 

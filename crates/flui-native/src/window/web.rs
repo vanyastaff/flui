@@ -51,6 +51,7 @@ use crate::owner::web::{
 };
 
 pub(crate) mod history;
+mod page_screen;
 mod root;
 mod screen;
 
@@ -91,6 +92,8 @@ pub struct WebWindow {
     /// Single-entry browser history and `popstate` bridge for system Back.
     system_navigation: Rc<history::WebSystemNavigation>,
     screen_on: ScreenOn<screen::LitScreen>,
+    /// Whether the page is wanted fullscreen, and the orientation it holds.
+    page_screen: Rc<page_screen::PageScreen>,
 }
 
 /// What the layout, focus and visibility observers need to republish the
@@ -132,11 +135,42 @@ impl StatePublisher {
         self.cell.publish_report(&self.delivery, || self.sample());
     }
 
+    /// Tells that the browser turns no screen: the window has neither
+    /// orientation capability from then on.
+    fn turns_no_screen(&self) -> Rc<dyn Fn()> {
+        let publisher = self.clone();
+        Rc::new(move || {
+            publisher.state.borrow_mut().turns_no_screen = true;
+            publisher.publish();
+        })
+    }
+
     /// Read the page again for the window's state publisher, announcing
     /// nothing.
     fn read(&self) -> crate::owner::window_delivery::Publication {
         self.cell.refresh(&self.delivery, || self.sample())
     }
+}
+
+/// Have the page's document leave fullscreen, if something of it is.
+fn leave_fullscreen(canvas: &web_sys::HtmlCanvasElement) {
+    if let Some(document) = canvas.owner_document()
+        && document.fullscreen_element().is_some()
+    {
+        document.exit_fullscreen();
+    }
+}
+
+/// Whether `canvas` is fullscreen, or an element that holds it: another element
+/// of the page (a video) can be fullscreen while this window is not, and an
+/// application that wraps the canvas in a container makes that container
+/// fullscreen.
+fn is_fullscreen(canvas: &web_sys::HtmlCanvasElement) -> bool {
+    canvas.owner_document().is_some_and(|document| {
+        document
+            .fullscreen_element()
+            .is_some_and(|element| element.contains(Some(canvas)))
+    })
 }
 
 /// The window as the page reports it now. A canvas has no frame, no global
@@ -148,7 +182,7 @@ fn sample_state(
     display: Option<flui_platform::DisplayId>,
     hovered: bool,
 ) -> Sample {
-    let (title, size, focused, hidden, execution, metrics) = {
+    let (title, size, focused, hidden, execution, turns_no_screen, metrics) = {
         let state = state.borrow();
         (
             state.title.clone(),
@@ -156,6 +190,7 @@ fn sample_state(
             state.focused,
             state.hidden,
             state.execution,
+            state.turns_no_screen,
             // The backing store is the drawable area; an empty box is none.
             flui_foundation::geometry::WindowMetrics::try_new(
                 flui_foundation::geometry::DeviceSize::new(
@@ -167,14 +202,7 @@ fn sample_state(
             .ok(),
         )
     };
-    // The canvas, or an element that holds it: another element of the page (a
-    // video) can be fullscreen while this window is not, and an application
-    // that wraps the canvas in a container makes that container fullscreen.
-    let fullscreen = canvas.owner_document().is_some_and(|document| {
-        document
-            .fullscreen_element()
-            .is_some_and(|element| element.contains(Some(canvas)))
-    });
+    let fullscreen = is_fullscreen(canvas);
     let geometry = flui_platform::WindowExtent::try_new(size).map(|extent| SampledGeometry {
         outer: WindowGeometry::unplaced(extent),
         content: extent,
@@ -207,7 +235,7 @@ fn sample_state(
             hovered,
             // A page has no activation apart from the canvas's focus.
             focus: flui_platform::WindowFocus::reported(focused, focused),
-            capabilities: page_capabilities(),
+            capabilities: page_capabilities(turns_no_screen),
             // The user can resize the browser window, which this host does
             // not read as a placement: it cannot tell.
             interaction: flui_platform::WindowInteraction::Unknown,
@@ -348,6 +376,8 @@ struct WebWindowState {
     hidden: bool,
     /// What the Page Lifecycle API last said: a frozen page runs no script.
     execution: WindowExecutionState,
+    /// The browser answered that it turns no screen, as every desktop's does.
+    turns_no_screen: bool,
 }
 
 /// The canvas's current CSS box in CSS pixels and the device pixel ratio,
@@ -572,6 +602,7 @@ impl WebWindow {
             focused: effective_focus(&canvas),
             hidden: document.hidden(),
             execution: WindowExecutionState::Running,
+            turns_no_screen: false,
         };
 
         let state = Rc::new(RefCell::new(state));
@@ -595,6 +626,7 @@ impl WebWindow {
             cursor_image: RefCell::new(None),
             system_navigation,
             screen_on: ScreenOn::default(),
+            page_screen: Rc::default(),
         })
     }
 
@@ -872,21 +904,30 @@ impl WebWindow {
         Ok(())
     }
 
-    /// `fullscreenchange`: the browser answers `requestFullscreen`, Escape and the
-    /// user's own exit with this one event, so the published state is read again
-    /// here and nowhere else.
+    /// `fullscreenchange` and `fullscreenerror`: the browser answers
+    /// `requestFullscreen`, Escape and the user's own exit with these events, so
+    /// the published state is read again here and nowhere else. A page that is
+    /// there is given the orientation it holds.
     fn register_fullscreen_events(
         &self,
         registration: &mut Registration,
     ) -> Result<(), OpenWindowError> {
-        let publisher = self.publisher();
-        registration.listen(
-            self.document().as_ref(),
-            "fullscreenchange",
-            Rc::new(move |_: web_sys::Event| {
-                publisher.publish();
-            }),
-        )
+        let document = self.document();
+        for kind in ["fullscreenchange", "fullscreenerror"] {
+            let publisher = self.publisher();
+            let (canvas, screen) = (self.canvas.clone(), Rc::clone(&self.page_screen));
+            registration.listen(
+                document.as_ref(),
+                kind,
+                Rc::new(move |_: web_sys::Event| {
+                    if is_fullscreen(&canvas) {
+                        screen.ask_again(publisher.turns_no_screen());
+                    }
+                    publisher.publish();
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     /// `pointerlockchange` and `pointerlockerror`: the browser answers
@@ -1064,6 +1105,7 @@ impl WebWindow {
         }
         failure.contain(|| self.system_navigation.retire());
         failure.contain(|| self.screen_on.let_go());
+        failure.contain(|| self.page_screen.retire(&self.canvas));
         failure.contain(|| drop(registration));
         // Every listener is gone and the text input and accessibility took
         // their elements out: the root goes, or the page canvas's hosts.
@@ -1374,6 +1416,13 @@ const fn window_capabilities() -> WindowCapabilities {
     capabilities.keeps_screen_on = flui_platform::WindowCapability::Absent(
         flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE,
     );
+    // And where it turns one.
+    capabilities.turns_screen = flui_platform::WindowCapability::Absent(
+        flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE,
+    );
+    capabilities.locks_orientation = flui_platform::WindowCapability::Absent(
+        flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE,
+    );
     // A page is not stacked among the desktop's windows, and the browser
     // window, not the page, is what the user resizes.
     capabilities.keeps_on_top = flui_platform::WindowCapability::Absent(
@@ -1394,8 +1443,10 @@ const fn window_capabilities() -> WindowCapabilities {
 /// What this page's window honours, known before it exists
 /// (`Platform::window_capabilities`): [`window_capabilities`], with the
 /// keyboard reported natively where the browser has `navigator.virtualKeyboard`,
-/// and a screen kept on where it has `navigator.wakeLock`.
-fn page_capabilities() -> WindowCapabilities {
+/// a screen kept on where it has `navigator.wakeLock`, and one turned and held
+/// where it has `screen.orientation.lock`, until it answers that it
+/// `turns_no_screen`.
+fn page_capabilities(turns_no_screen: bool) -> WindowCapabilities {
     let mut capabilities = window_capabilities().into_parts();
     if web_sys::window()
         .and_then(|window| virtual_keyboard(&window))
@@ -1405,6 +1456,10 @@ fn page_capabilities() -> WindowCapabilities {
     }
     if screen::has_wake_locks() {
         capabilities.keeps_screen_on = flui_platform::WindowCapability::Native;
+    }
+    if !turns_no_screen && page_screen::has_orientation_lock() {
+        capabilities.turns_screen = flui_platform::WindowCapability::Native;
+        capabilities.locks_orientation = flui_platform::WindowCapability::Native;
     }
     capabilities.into_capabilities()
 }
@@ -1486,7 +1541,7 @@ impl host::Window<WebLoop> for WebWindow {
     }
 
     fn capabilities(_: &WebLoop, _: &WindowPositions<CanvasRef>) -> WindowCapabilities {
-        page_capabilities()
+        page_capabilities(false)
     }
 
     fn frame_inset(
@@ -1585,16 +1640,17 @@ impl PlatformWindow for WebWindow {
                 }
             }
             WindowCommand::SetMode(WindowMode::Fullscreen) => {
-                let el: &web_sys::Element = self.canvas.as_ref();
-                el.request_fullscreen()
+                self.page_screen
+                    .enter_fullscreen(&self.canvas)
                     .map_err(|error| ApplyError::failed(format!("{error:?}")))?;
             }
             WindowCommand::SetMode(WindowMode::Normal) => {
-                if let Some(document) = self.canvas.owner_document()
-                    && document.fullscreen_element().is_some()
-                {
-                    document.exit_fullscreen();
-                }
+                self.page_screen.withdraw_fullscreen();
+                leave_fullscreen(&self.canvas);
+            }
+            WindowCommand::HoldOrientation(orientation) => {
+                self.page_screen
+                    .hold(orientation, self.publisher().turns_no_screen());
             }
             // Only a focused canvas on a shown page asks: the browser grants
             // the lock to such a page alone, and the window holds a grab only

@@ -205,6 +205,8 @@ mod icon;
 mod image_paint;
 #[path = "harness/inline_children.rs"]
 mod inline_children;
+#[path = "harness/item_effect.rs"]
+mod item_effect;
 #[path = "harness/layout_geometry.rs"]
 mod layout_geometry;
 #[path = "harness/lazy_demand.rs"]
@@ -2917,6 +2919,20 @@ fn harness_paragraph_in_another_size_changes_its_semantics_too() {
 ///
 /// Red-check: paint the selection after the glyphs (the order assertion
 /// fails), or drop `paint_selection` (no box is painted).
+/// ```diff
+/// src/text/paragraph.rs
+///  fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
+/// -        self.paint_selection(ctx);
+/// @@
+///              None => self.paint_glyphs(ctx.canvas()),
+///          }
+/// +        self.paint_selection(ctx);
+/// ```
+/// ```diff
+/// src/text/paragraph.rs
+///  fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
+/// -        self.paint_selection(ctx);
+/// ```
 fn harness_paragraph_paints_its_selection_behind_the_glyphs() {
     for (selection, color, expected_boxes) in [
         (Some(0..7), Color::BLUE, 2_usize),
@@ -3328,8 +3344,15 @@ fn harness_editable_lays_out_and_paints_collapsed_caret() {
 /// The caret is hidden so the only `DrawRect` in the frame is the highlight;
 /// the assertion is a strict index comparison, not "a rect exists somewhere".
 ///
-/// Red-check: move `self.paint_selection(ctx)` after `self.text.paint(..)`
-/// in `RenderEditable::paint` — the indices invert and this fails.
+/// Red-check: move `self.paint_selection(ctx)` after `self.text.paint(..)`,
+/// and the indices invert.
+/// ```diff
+/// src/text/editable.rs
+/// -        self.paint_selection(ctx);
+/// @@
+///          self.text.paint(ctx.canvas(), -scroll, shown, &underlined);
+/// +        self.paint_selection(ctx);
+/// ```
 fn harness_editable_paints_the_selection_behind_the_glyphs() {
     let run = RenderTester::mount(box_node(
         RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr)
@@ -5011,6 +5034,13 @@ fn harness_offstage_hidden_collapses_and_misses_hits() {
 ///
 /// Red-check: leave the `offstage` hook out of `excludes_semantics_subtree`; the child's
 /// labelled semantics node reappears in the tree.
+/// ```diff
+/// /crates/flui-rendering/src/layout/node.rs
+///          fn excludes_semantics_subtree(&self) -> bool {
+/// -            self.is_offstage()
+/// -                || T::HOOKS
+/// +                T::HOOKS
+/// ```
 fn harness_offstage_hidden_drops_its_semantics_subtree() {
     let annotated = || {
         annotated(
@@ -5776,6 +5806,17 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.
+/// ```diff
+/// /crates/flui-rendering/src/delegates/custom_paint_context.rs
+/// -        canvas.save();
+///          let count = canvas.save_count();
+/// @@
+///              count,
+///              "a painter must pair every canvas.save()/save_layer() with a matching restore() \
+///               before it ends drawing apart",
+///          );
+/// -        canvas.restore();
+/// ```
 /// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
 /// ```diff
 /// src/proxy/custom_paint.rs
@@ -10684,6 +10725,11 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
 ///
 /// Red-check: subscribe each live value's source in its own slot, and the
 /// record holds three listeners.
+/// ```diff
+/// src/paint_subscriptions.rs
+/// -    (!shared).then_some(source)
+/// +    (!shared || true).then_some(source)
+/// ```
 fn harness_physical_shape_values_of_one_source_subscribe_once() {
     let blue = Color::rgb(0, 0, 255);
     let green = Color::rgb(0, 255, 0);
@@ -10763,6 +10809,31 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
 /// `GlobalKey` detaches it, withdraws every live value's subscription; a
 /// setter given another source while it is detached subscribes nothing,
 /// and attaching it back subscribes each source it holds once.
+///
+/// Red-check: leave the subscriptions in place in `RenderPhysicalClip::detach`, and each source
+/// keeps its listener.
+/// ```diff
+/// src/proxy/physical_model.rs
+/// -        self.subscriptions.detach(&mut failure);
+/// ```
+/// Red-check: keep the handle in `PaintSubscriptions::detach`, and the setter subscribes the new
+/// source while the shape is detached.
+/// ```diff
+/// src/paint_subscriptions.rs
+/// -        self.handle = None;
+/// ```
+/// Red-check: attach with the handle of the first attachment, which no setter uses in between, and
+/// the owner drops the marks.
+/// ```diff
+/// src/paint_subscriptions.rs
+/// -        self.handle = Some(handle);
+/// +        self.handle.get_or_insert(handle);
+/// @@
+/// -        self.handle = None;
+/// @@
+/// -            if let Some(source) = now {
+/// +            if let Some(source) = now.filter(|_| false) {
+/// ```
 fn harness_physical_shape_detached_live_values_mark_nothing() {
     let color = one_value(Color::WHITE);
     let shadow = one_value(Color::BLACK);
@@ -10781,8 +10852,6 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
         "an attached shape is marked once per change"
     );
 
-    // Red-check: leave the subscriptions in place in
-    // `RenderPhysicalClip::detach`, and each source keeps its listener.
     let root = run.root();
     let detached = run
         .owner_mut()
@@ -10805,8 +10874,6 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
         "the owner admits no mark for a detached shape"
     );
 
-    // Red-check: keep the handle in `PaintSubscriptions::detach`, and the
-    // setter subscribes the new source while the shape is detached.
     let fresh = one_value(Color::rgb(20, 20, 20));
     flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
         run.owner_mut(),
@@ -10829,8 +10896,6 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
         [1, 1, 1],
         "attach subscribes each source the shape holds once, the one set while detached included"
     );
-    // Red-check: subscribe with relays of the handle the detach withdrew,
-    // and the owner drops their marks.
     set(&fresh, Color::rgb(10, 11, 12));
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
@@ -10843,8 +10908,19 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
 /// nothing; one given another source closes the old subscription and
 /// subscribes the new one once.
 ///
-/// Red-check: subscribe the new source without closing the old one, or
-/// twice, and the sources' listeners show it.
+/// Red-check: subscribe the new source and leave the old subscription
+/// open, or subscribe it twice, and the sources' listeners show it.
+/// ```diff
+/// src/paint_subscriptions.rs
+/// -            failure.contain(|| subscription.detach());
+/// +            std::mem::forget(subscription);
+/// ```
+/// ```diff
+/// src/paint_subscriptions.rs
+///              if let Some(source) = now {
+/// +                std::mem::forget(source.listen(Rc::new(|| {})));
+///                  self.subscribe(slot, source, failure);
+/// ```
 fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     let first = one_value(Color::WHITE);
     let second = one_value(Color::BLACK);
@@ -17679,6 +17755,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     grid,
     icon,
     image_paint,
+    item_effect,
     inline_children,
     layout_geometry,
     lazy_demand,
@@ -20598,6 +20675,58 @@ fn family_layout_geometry() {
 }
 
 #[test]
+fn family_item_effect() {
+    run_family(
+        "item_effect",
+        &[
+            (
+                "a_sliver_without_an_effect_shows_its_items_as_laid_out",
+                item_effect::harness_a_sliver_without_an_effect_shows_its_items_as_laid_out,
+            ),
+            (
+                "item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader",
+                item_effect::harness_item_effect_fades_an_item_and_keeps_it_for_a_hit_and_a_reader,
+            ),
+            (
+                "item_effect_is_hit_through_its_transform",
+                item_effect::harness_item_effect_is_hit_through_its_transform,
+            ),
+            (
+                "item_effect_leaves_a_stuck_header_in_place_over_its_rows",
+                item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
+            ),
+            (
+                "item_effect_leaves_the_scroll_extent_unchanged",
+                item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
+            ),
+            (
+                "item_effect_past_the_edge_of_short_content_is_clipped",
+                item_effect::harness_item_effect_past_the_edge_of_short_content_is_clipped,
+            ),
+            (
+                "item_effect_reads_the_place_of_an_item_in_the_viewport",
+                item_effect::harness_item_effect_reads_the_place_of_an_item_in_the_viewport,
+            ),
+            (
+                "item_effect_scales_an_item_at_the_viewport_edge",
+                item_effect::harness_item_effect_scales_an_item_at_the_viewport_edge,
+            ),
+            (
+                "item_effect_shows_a_sliding_item_where_the_slide_has_it",
+                item_effect::harness_item_effect_shows_a_sliding_item_where_the_slide_has_it,
+            ),
+            (
+                "item_effect_that_shows_the_same_lays_nothing_out",
+                item_effect::harness_item_effect_that_shows_the_same_lays_nothing_out,
+            ),
+            (
+                "item_effect_with_a_non_finite_transform_hides_the_item",
+                item_effect::harness_item_effect_with_a_non_finite_transform_hides_the_item,
+            ),
+        ],
+    );
+}
+#[test]
 fn family_image_paint() {
     run_family(
         "image_paint",
@@ -22411,6 +22540,14 @@ fn a_sized_box_describes_an_infinite_dimension_as_infinite() {
 ///
 /// Red-check: report a direction change as layout alone, and assistive
 /// technology keeps the old runs.
+/// ```diff
+/// src/text/editable.rs
+/// -        reshaped(self.text.set_text_direction(direction))
+/// +        match reshaped(self.text.set_text_direction(direction)) {
+/// +            flui_rendering::RenderUpdateImpact::NONE => flui_rendering::RenderUpdateImpact::NONE,
+/// +            _ => flui_rendering::RenderUpdateImpact::LAYOUT,
+/// +        }
+/// ```
 fn harness_editable_direction_relays_out_and_describes_again() {
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     assert_eq!(

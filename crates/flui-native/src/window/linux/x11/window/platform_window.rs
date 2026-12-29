@@ -154,7 +154,8 @@ impl PlatformWindow for X11Window {
                 self.ask_attention(attention.is_some() && !state.focus.is_focused());
             }
             // Admission passes `false` alone: no window is kept out.
-            WindowCommand::ExcludeFromCapture(false) => {}
+            // Nor does a desktop turn the screen for a window.
+            WindowCommand::ExcludeFromCapture(false) | WindowCommand::HoldOrientation(None) => {}
             WindowCommand::KeepScreenOn(on) => {
                 let light = || self.windows.upgrade().map(|windows| windows.light_screen());
                 self.screen_on.keep(on, || Ok::<_, ApplyError>(light()))?;
