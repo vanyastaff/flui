@@ -135,7 +135,7 @@ impl SceneScreen {
             Some(ScreenOrientation::Portrait) => PORTRAIT,
             Some(ScreenOrientation::Landscape) => LANDSCAPE,
             Some(ScreenOrientation::Current) if !self.has_lock => {
-                match (1 << self.stood.get()) & EVERY_ORIENTATION {
+                match 1_usize.checked_shl(self.stood.get()).unwrap_or(0) & EVERY_ORIENTATION {
                     0 => self.package,
                     stands => stands,
                 }
@@ -207,9 +207,11 @@ mod tests {
         assert_eq!((screen.supported(), screen.requested()), (8, 0));
         assert!(!screen.hold(Some(Current), 4));
         assert_eq!(screen.supported(), 8, "as it stood then");
-        let unknown = SceneScreen::new(26, IOS_18);
-        assert!(unknown.hold(Some(Current), 0));
-        assert_eq!(unknown.supported(), 26);
+        for not_known in [0, 5, 64, u32::MAX] {
+            let unknown = SceneScreen::new(26, IOS_18);
+            assert!(unknown.hold(Some(Current), not_known));
+            assert_eq!(unknown.supported(), 26, "{not_known}");
+        }
     }
 
     /// The bars are asked away once, whatever way up the screen is held.

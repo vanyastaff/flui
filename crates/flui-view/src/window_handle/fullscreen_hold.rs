@@ -64,8 +64,9 @@ enum Way {
     /// this.
     SetAway,
     /// The last hold is gone and the window minimized: it is asked out as it
-    /// comes back.
-    Owes { back: WindowMode },
+    /// comes back. Unless it `has_arrived`, which a state published says, a new
+    /// hold asks it in again.
+    Owes { back: WindowMode, has_arrived: bool },
     /// It came back: the next [`Shared::follow_fullscreen`] asks it out.
     Due { back: WindowMode },
     /// It was asked out, and no state published says it is.
@@ -100,7 +101,7 @@ impl FullscreenHolds {
                 self.has_left();
                 Way::Left { back }
             }
-            Way::Owes { back } if there => Way::Due { back },
+            Way::Owes { back, .. } if there => Way::Due { back },
             Way::Owes { .. } | Way::Due { .. } | Way::Leaving { .. } if !there => Way::Free,
             way => way,
         });
@@ -143,7 +144,10 @@ impl Shared {
             Way::Entering { back: Some(back) } | Way::Entered { back: Some(back) }
                 if mode == WindowMode::Minimized =>
             {
-                self.fullscreen.way.set(Way::Owes { back });
+                self.fullscreen.way.set(Way::Owes {
+                    back,
+                    has_arrived: matches!(way, Way::Entered { .. }),
+                });
                 return;
             }
             Way::Entering { back } | Way::Entered { back } => back,
@@ -211,11 +215,15 @@ impl WindowHandle {
         let entering = match way {
             Way::Entered { .. } => way,
             // Not asked out yet: it stays.
-            Way::Owes { back } | Way::Due { back } => Way::Entered { back: Some(back) },
+            Way::Owes {
+                back,
+                has_arrived: true,
+            }
+            | Way::Due { back } => Way::Entered { back: Some(back) },
             // It was fullscreen without a hold, and stays so after this one.
             Way::Free if there => Way::Entered { back: None },
             Way::Entering { back } => Way::Entering { back },
-            Way::Leaving { back } => Way::Entering { back: Some(back) },
+            Way::Owes { back, .. } | Way::Leaving { back } => Way::Entering { back: Some(back) },
             Way::Free | Way::Left { .. } | Way::SetAway => Way::Entering {
                 back: Some(match state.mode {
                     WindowMode::Maximized => WindowMode::Maximized,

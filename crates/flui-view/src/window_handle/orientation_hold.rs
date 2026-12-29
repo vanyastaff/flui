@@ -77,15 +77,19 @@ impl OrientationHold {
     /// now where none did.
     ///
     /// # Errors
-    /// As [`WindowHandle::hold_orientation`].
+    /// As [`WindowHandle::hold_orientation`]; the hold then stays covered.
     pub fn uncover(&self) -> Result<(), SubmitError> {
         let shared = self.shared.upgrade().ok_or(SubmitError::Closed)?;
         if shared.closed.get() {
             return Err(SubmitError::Closed);
         }
-        let stands = shared.stands();
-        shared.orientation.uncover(self.id, stands);
-        shared.ask_for_the_orientation()
+        let Some(before) = shared.orientation.wanted_by(self.id) else {
+            return Ok(());
+        };
+        shared.orientation.uncover(self.id, shared.stands());
+        shared
+            .ask_for_the_orientation()
+            .inspect_err(|_| shared.orientation.set(self.id, before))
     }
 }
 

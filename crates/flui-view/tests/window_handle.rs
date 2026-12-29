@@ -846,6 +846,23 @@ fn a_minimized_window_leaves_fullscreen_as_it_comes_back() {
     assert_eq!(window.asked(), [NORMAL]);
 }
 
+/// A window minimized on its way in was never fullscreen: the next hold asks it
+/// in again, and its coming back as it was is no leave.
+#[test]
+fn a_window_minimized_on_its_way_in_is_asked_again() {
+    let window = Moded::new(WindowMode::Normal);
+    let film = window.enter();
+    window.is(WindowMode::Minimized);
+    drop(film);
+    let next = window.enter();
+    assert_eq!(window.asked(), [FULL, FULL]);
+    window.is(WindowMode::Normal);
+    assert!(!next.has_left(), "it is on its way");
+    window.is(WindowMode::Fullscreen);
+    drop(next);
+    assert_eq!(window.asked(), [NORMAL]);
+}
+
 /// The mode stays the application's after the user or a split screen took the
 /// window out and it came back.
 #[test]
@@ -1165,6 +1182,32 @@ fn an_orientation_the_window_cannot_hold_is_refused() {
         [WindowCommand::HoldOrientation(Some(Current))]
     );
 }
+
+/// A hold the window refuses to uncover stays covered: it decides nothing when a
+/// newer one goes.
+#[test]
+fn a_refused_uncover_leaves_the_hold_covered() {
+    use flui_platform::ScreenOrientation::{Landscape, Portrait};
+    let hold = |orientation| WindowCommand::HoldOrientation(orientation);
+    let window = Moded::new(WindowMode::Normal);
+    let page = window.handle.hold_orientation(Landscape).expect("accepted");
+    page.cover();
+    assert_eq!(window.asked(), [hold(Some(Landscape)), hold(None)]);
+
+    let able = window.control.state();
+    let mut parts = WindowCapabilities::ALL.into_parts();
+    parts.turns_screen = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let unable = parts.into_capabilities().publish().expect("room for one");
+    *window.control.stands.borrow_mut() = Some(able.clone().with_capabilities(unable));
+    assert!(page.uncover().is_err());
+    *window.control.stands.borrow_mut() = Some(able);
+
+    drop(window.handle.hold_orientation(Portrait).expect("accepted"));
+    assert_eq!(window.asked(), [hold(Some(Portrait)), hold(None)]);
+    page.uncover().expect("accepted");
+    assert_eq!(window.asked(), [hold(Some(Landscape))]);
+}
+
 /// A page of 120 by 80 under an anchor.
 fn page() -> PopupPage {
     PopupPage::new(
