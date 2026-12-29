@@ -34,6 +34,7 @@ mod interactive_viewer;
 mod item_step;
 mod list_focus;
 mod list_view;
+mod list_wheel;
 mod nested;
 mod page_indicator;
 mod page_view;
@@ -102,6 +103,7 @@ pub use interactive_viewer::{
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use list_view::ListView;
+pub use list_wheel::{ListWheelController, ListWheelScrollView, ListWheelScrollViewState};
 pub use nested::{
     AnchorSnap, AnchorSnapError, FlingHandoff, FlingStep, InvalidViewportFraction, NestedScroll,
     NestedScrollConnection, NestedScrollState, OverscrollBehavior, PageSnap, ScrollCause,

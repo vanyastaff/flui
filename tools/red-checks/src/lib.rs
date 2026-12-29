@@ -28,5 +28,5 @@ mod verdict;
 
 pub use scan::{Break, Site};
 pub use sources::Sources;
-pub use tree::Tree;
+pub use tree::{Passed, Tree};
 pub use verdict::Verdict;

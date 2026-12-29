@@ -6,15 +6,17 @@
 //! painter has no other place to shape text from.
 
 use flui_foundation::Arity;
-use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::geometry::{Matrix4, Rect, Size};
 use flui_layer::{ColorTrack, TrackTime};
 use flui_painting::Canvas;
+use flui_painting::paint::{Clip, ClipOp};
 use flui_painting::styling::Color;
 
-use super::CustomPainter;
-use crate::context::{FragmentRecorder, PaintContext};
+use super::{CustomPainter, InkMotion};
+use crate::context::{FragmentRecorder, FragmentScope, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
+use crate::traits::PaintClip;
 
 /// What a [`CustomPainter::paint`] call draws with: the canvas, the size to fill and, on demand,
 /// the text context.
@@ -68,7 +70,7 @@ impl<'a> CustomPaintContext<'a> {
     /// canvas and in a save of its own: the transform and the clips the painter leaves end with it.
     ///
     /// A track that rests by `settled` was drawn to its end, and is not stated again
-    /// ([`Self::draw_in_moving_color`]).
+    /// ([`Self::draw_in_moving_color`], [`Self::draw_in_motion`]).
     ///
     /// The save is made when the painter first asks for the canvas, so one that bounds all it
     /// draws ([`Self::draw_within`]) costs a paint out of view no canvas.
@@ -223,6 +225,63 @@ impl<'a> CustomPaintContext<'a> {
             let rest = track.color_at(TrackTime::REST);
             self.draw_apart(|canvas| draw(canvas, rest));
         }
+    }
+
+    /// Draws with `draw` ink that moves by `motion`: recorded once and drawn by the raster side at
+    /// each tick, with no call of the painter between (ADR-0439 §2). When all of the motion has
+    /// settled the host tells the painter ([`CustomPainter::motion_settled`]) and paints again.
+    ///
+    /// `draw` stands apart from the rest of the painting, as in [`Self::draw_apart`]. The ink is
+    /// drawn as it rests where there is no motion to draw: with no track, once settled, and on a
+    /// canvas apart from a scene ([`Self::draw_within`], [`Self::without_text`]). Ink that rests at no
+    /// alpha is not drawn then, and `draw` is not called.
+    ///
+    /// # Panics
+    ///
+    /// In a build with debug assertions, inside a save of the painter.
+    pub fn draw_in_motion(&mut self, motion: &InkMotion, draw: impl FnOnce(&mut Canvas)) {
+        let settled = self.settled.is_some_and(|at| motion.settles_at() <= at);
+        if motion.is_tracked() && !settled && matches!(self.surface, Surface::Node(_)) {
+            self.end_own_save();
+            // The clip is inside the fades: the engine puts an alpha into ink that a clip cuts,
+            // and takes a target for a group whose clip cuts it.
+            let fades = motion.fades.iter().cloned().map(FragmentScope::Fade);
+            let clip = motion.clip.map(|rrect| {
+                FragmentScope::Clip(PaintClip::RRect {
+                    rrect: rrect.into(),
+                    behavior: Clip::AntiAlias,
+                })
+            });
+            let moves = motion.transform.clone().map(FragmentScope::Move);
+            if let Surface::Node(recorder) = &mut self.surface {
+                recorder.within(fades.chain(clip).chain(moves), |recorder| {
+                    draw(recorder.canvas());
+                });
+            }
+            return;
+        }
+        let alpha = motion.alpha_at_rest();
+        if alpha <= 0.0 {
+            self.end_own_save();
+            return;
+        }
+        self.draw_apart(|canvas| {
+            if let Some(shape) = motion.clip {
+                canvas.clip_rrect_with(shape, ClipOp::Intersect, Clip::AntiAlias);
+            }
+            if let Some(matrix) = motion.matrix_at_rest()
+                && matrix != Matrix4::IDENTITY
+            {
+                canvas.transform(matrix);
+            }
+            if alpha < 1.0 {
+                canvas.save_layer_opacity(None, alpha);
+                draw(canvas);
+                canvas.restore();
+            } else {
+                draw(canvas);
+            }
+        });
     }
 
     /// Draws with `draw` from the origin of the box: a transform or a clip the painter left on

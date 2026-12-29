@@ -115,8 +115,8 @@ pub struct AndroidWindow {
     /// The screen it keeps on, by a flag of the Activity's, which outlasts a
     /// window: the one that replaces it starts without the flag.
     screen_on: Rc<ScreenOn<screen::LitActivity>>,
-    /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
-    /// holds, and routes invoked Back events to the owner thread.
+    /// Has the callback for system Back registered only while `handles_back`
+    /// holds, and tells the window of its calls.
     system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
 }
 
@@ -499,6 +499,7 @@ impl ActivityWindow for AndroidWindow {
         contain_owner_callback(|| self.facets.text.detach());
         self.screen_on.let_go();
         self.facets.accessibility.detach();
+        self.system_navigation.end(&self.delivery);
         self.system_navigation.retire();
         self.drag_source.retire();
         if self.api.since::<PointerCapture>().is_some() {
@@ -536,11 +537,17 @@ impl ActivityWindow for AndroidWindow {
     }
 
     fn set_activity_attached(&self, attached: bool) {
+        if !attached {
+            let scale = self.scale().get();
+            self.system_navigation.cut_off(&self.delivery, scale);
+        }
         self.system_navigation.set_activity_attached(attached);
     }
 
     fn deliver_system_back(&self) {
-        self.system_navigation.deliver_pending(&self.delivery);
+        let scale = self.scale().get();
+        self.system_navigation
+            .deliver_pending(&self.delivery, scale);
     }
 }
 
