@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_foundation::RenderId;
+use flui_foundation::{IdMint, NativeViewId, RenderId};
 use flui_semantics::{ActionOutcome, SemanticsNode, SemanticsOwner, TreeUpdate};
 use std::cell::{Cell, RefCell};
 
@@ -2477,4 +2477,50 @@ fn a_child_listed_without_a_parent_link_still_resolves() {
         .expect("a listed child is published and actionable")
         .invoke()
         .expect("the call gives no arguments");
+}
+
+/// The owner knows which native views the published tree holds, whether a whole tree brought their
+/// nodes and took them or a fragment did.
+#[test]
+fn the_native_views_of_the_published_tree_are_known() {
+    let ids = IdMint::<NativeViewId>::new();
+    let views = [ids.next().expect("fresh"), ids.next().expect("fresh")];
+    let (mut owner, received) = recording_owner();
+    let show = |owner: &mut SemanticsOwner, shown: &[NativeViewId]| {
+        owner.clear();
+        let root = owner.insert(node(0, "root"));
+        for (index, view) in (1..).zip(shown) {
+            let mut place = node(index, "place");
+            place.config_mut().set_native_view(*view);
+            let place = owner.insert(place);
+            owner.add_child(root, place);
+        }
+        owner.set_root(Some(root));
+        owner.flush();
+        views.map(|view| owner.publishes_native_view(view))
+    };
+    assert_eq!(
+        views.map(|view| owner.publishes_native_view(view)),
+        [None; 2]
+    );
+    let [first, second] = views;
+    for (shown, known) in [
+        (&[first][..], [Some(true), Some(false)]),
+        (&[first, second], [Some(true); 2]),
+        (&[second], [Some(false), Some(true)]),
+        (&[], [Some(false); 2]),
+        (&[second], [Some(false), Some(true)]),
+    ] {
+        assert_eq!(show(&mut owner, shown), known, "{shown:?}");
+    }
+    let whole = received
+        .borrow()
+        .iter()
+        .filter(|u| u.tree.is_some())
+        .count();
+    assert_eq!(whole, 1, "the rest came by fragments");
+    owner.schedule_full_publish();
+    assert_eq!(owner.publishes_native_view(second), None);
+    owner.flush();
+    assert_eq!(owner.publishes_native_view(second), Some(true));
 }

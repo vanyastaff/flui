@@ -100,6 +100,8 @@ struct Entry {
     id: NativeViewId,
     source: NativeViewSource,
     stage: Cell<Stage>,
+    /// Whether an assistive technology finds what is in the view, as the window was told last.
+    is_read: Cell<bool>,
     /// The node whose layout gives the view its first size.
     stands: SubtreeAnchor,
     /// The owner's code, run and dropped with no borrow held. It goes with the last report it can
@@ -175,6 +177,7 @@ impl WindowHandle {
                 .expect("BUG: a window opens fewer than u64::MAX native views"),
             source,
             stage: Cell::new(Stage::Opened),
+            is_read: Cell::new(true),
             stands,
             heard: RefCell::new(Some(Rc::new(heard))),
         });
@@ -230,6 +233,26 @@ impl WindowSource {
             first.retire(entry);
         }
         first.resume();
+    }
+
+    /// A frame published the semantics: tell the window of each native view an assistive technology
+    /// no longer finds, and of each it finds again, as `is_read` answers for it.
+    pub fn show_views_to_readers(&self, is_read: impl Fn(NativeViewId) -> bool) {
+        let views = {
+            let open = self.shared.native_views.open.borrow();
+            let made = open.iter().filter(|e| e.stage.get() == Stage::Asked);
+            let news = made.filter_map(|entry| {
+                let now = is_read(entry.id);
+                (entry.is_read.replace(now) != now).then_some((entry.id, now))
+            });
+            news.collect::<Vec<_>>()
+        };
+        for (view, does) in views {
+            let show = WindowCommand::NativeView(NativeViewCommand::ShowToReaders(view, does));
+            if let Err(error) = self.shared.control.submit(show) {
+                tracing::debug!(%error, "the window was not told who reads its native view");
+            }
+        }
     }
 
     /// The window reported `event` of native view `id`: tell its owner. A report of one that was

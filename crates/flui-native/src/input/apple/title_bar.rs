@@ -48,6 +48,15 @@ fn press(regions: &[DeviceInputRegion], x: f64, y: f64, scale: f64, click_count:
     }
 }
 
+/// Whether a press at `(x, y)`, in the window's logical coordinates, is a native view's by
+/// `regions` projected at `scale`.
+pub(crate) fn native_view_holds(regions: &[DeviceInputRegion], scale: f64, x: f64, y: f64) -> bool {
+    let is_a_view = |kind| matches!(kind, InputRegionKind::NativeView(_));
+    device_point(x, y, scale).is_some_and(|at| {
+        (regions.iter()).any(|region| is_a_view(region.kind()) && region.contains(at))
+    })
+}
+
 /// The device pixel `(x, y)` lies in, `None` when it is not finite or past `i32`.
 fn device_point(x: f64, y: f64, scale: f64) -> Option<DevicePoint> {
     let pixel = |value: f64| {
@@ -212,13 +221,39 @@ pub(crate) fn double_click(action: Option<&str>, minimize: Option<bool>) -> Doub
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::IdMint;
     use flui_foundation::geometry::{DevicePoint, DeviceRect};
     use flui_platform::input::regions::{CaptionButton, DeviceInputRegion, InputRegionKind};
 
     use super::{
         DoubleClick, FirstClickTicket, FirstMouse, Press, PressReading, PressStamp, double_click,
-        first_mouse, press_of,
+        first_mouse, native_view_holds, press_of,
     };
+
+    /// A part of 100 by 50 pixels on a screen of two to a point, beside a region of another kind.
+    #[test]
+    fn a_press_is_a_native_views_in_its_parts_alone() {
+        let view = InputRegionKind::NativeView(IdMint::new().next().expect("one is made"));
+        let region = |kind, left| {
+            let corners = (DevicePoint::new(left, 10), DevicePoint::new(left + 100, 60));
+            DeviceInputRegion::new(kind, DeviceRect::from_min_max(corners.0, corners.1))
+        };
+        let regions = [region(view, 0), region(InputRegionKind::WindowMove, 100)];
+        for (x, y, is_a_views) in [
+            (0.0, 5.0, true),
+            (49.9, 29.9, true),
+            (0.0, 4.9, false),
+            (20.0, 30.0, false),
+            (50.0, 10.0, false),
+            (f64::NAN, 10.0, false),
+        ] {
+            assert_eq!(
+                native_view_holds(&regions, 2.0, x, y),
+                is_a_views,
+                "({x}, {y})"
+            );
+        }
+    }
 
     #[test]
     fn a_left_press_on_the_bar_moves_the_window_and_a_second_click_asks_the_setting() {

@@ -396,6 +396,7 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
             Size::new(120.0, 80.0),
         ))),
         WindowCommand::NativeView(NativeViewCommand::Focus(native_view, FocusSide::Start)),
+        WindowCommand::NativeView(NativeViewCommand::ShowToReaders(native_view, false)),
         WindowCommand::NativeView(NativeViewCommand::Unmount(native_view)),
         WindowCommand::MenuBar(None),
     ];

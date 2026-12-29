@@ -87,4 +87,18 @@ impl PresentationState {
             pages.find_map(|(id, corner)| (*id == popup).then_some(*corner))
         });
     }
+
+    /// Tells the window which of its native views an assistive technology finds in the tree this
+    /// frame published: every one while none is published.
+    pub(crate) fn show_native_views_to_readers(&self) {
+        let Some(window) = self.window_control.borrow().clone() else {
+            return;
+        };
+        window.show_views_to_readers(|view| {
+            self.pipeline().with(|pipeline| {
+                let semantics = pipeline.semantics_owner();
+                (semantics.and_then(|owner| owner.publishes_native_view(view))).unwrap_or(true)
+            })
+        });
+    }
 }

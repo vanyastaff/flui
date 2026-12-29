@@ -26,7 +26,7 @@ use objc2_foundation::{NSNotificationCenter, NSPoint, NSString};
 use objc2_quartz_core::CALayer;
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
-use super::cases::{AppKitFixture, command, open_with, run_until};
+use super::cases::{AppKitFixture, command, ns_view_of, open_with, run_until};
 
 fn popup(raw: u64) -> PopupId {
     PopupId::from_wire(NonZeroU64::new(raw).expect("counted from one"))
@@ -169,6 +169,26 @@ pub(super) fn mouse(kind: NSEventType, window: &NSWindow, at: NSPoint) -> Retain
     .expect("AppKit makes a mouse event")
 }
 
+/// The event a tracking area of `window` sends as the mouse crosses its edge.
+pub(super) fn crossing(kind: NSEventType, window: &NSWindow) -> Retained<NSEvent> {
+    // SAFETY: an enter or exit event with no context and no user data.
+    #[expect(unsafe_code, reason = "an event of AppKit's with no safe maker")]
+    let event = unsafe {
+        NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
+            kind,
+            NSPoint::new(10.0, 10.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    event.expect("AppKit makes an enter or exit event")
+}
+
 /// The point `(x, y)` of the page, in the coordinates of the panel's events.
 pub(super) fn on_page(view: &NSView, surface: &PopupSurface, x: f64, y: f64) -> NSPoint {
     let height = view.bounds().size.height;
@@ -266,7 +286,7 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
         ("in another application", &|_| post(left)),
         // AppKit asks about a press into a window that is not key, and keeps it to itself.
         ("that only activates the window", &|_| {
-            let content = window.contentView().expect("a content view");
+            let content = ns_view_of(&*shown.0.window);
             let at = NSPoint::new(20.0, 20.0);
             let press = mouse(NSEventType::LeftMouseDown, window, at);
             assert!(!content.acceptsFirstMouse(Some(&press)));
