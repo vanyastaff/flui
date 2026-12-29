@@ -79,8 +79,10 @@ pub(crate) enum DeferredPipeline {
     /// A gradient of this kind drawn into the isolation targets, with or without
     /// single-coverage `Depth16Unorm` (ADR-0481 §4).
     GradientIsolation(GradientKind, Samples, DepthUse),
-    /// Every pipeline of a 3D scene.
+    /// Every pipeline of a 3D scene but those of cut-outs.
     Scene3d,
+    /// Those of a 3D scene with cut-outs (ADR-0580).
+    Scene3dCutouts,
 }
 
 /// The passes a frame opens.
@@ -240,7 +242,8 @@ impl DeferredPipeline {
             | Self::PathShadow
             | Self::PortableCoverage
             | Self::ImageIsolation { .. }
-            | Self::Scene3d => self,
+            | Self::Scene3d
+            | Self::Scene3dCutouts => self,
         }
     }
 
@@ -403,7 +406,7 @@ impl DeferredPipeline {
         list.extend([Self::MeshGradient, Self::GradientPatches]);
         list.extend(PASSES.map(|(samples, depth_use)| Self::Lens(samples, depth_use)));
         list.extend(PASSES.map(|(samples, depth_use)| Self::ExternalYuv(samples, depth_use)));
-        list.push(Self::Scene3d);
+        list.extend([Self::Scene3d, Self::Scene3dCutouts]);
         if can_isolate && can_filter_image {
             list.push(Self::ImageIsolation {
                 route: TexelRoute::Sampled,
@@ -586,6 +589,7 @@ impl PipelineSet {
                 _ = self.gradient_isolation(device, kind, samples, depth_use);
             }
             DeferredPipeline::Scene3d => _ = self.ensure_scene3d(device),
+            DeferredPipeline::Scene3dCutouts => _ = self.ensure_scene3d_cutouts(device),
         }
     }
 }

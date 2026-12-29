@@ -27,7 +27,7 @@ fn face(mesh: Mesh3d, ground: Color, placed: Matrix4) -> MeshInstance3d {
 /// the depth of a pixel it covers in part, so one drawn before what is behind it would show the
 /// background.
 ///
-/// Red-check: leave out the sort of `opaque_batches` in `Scene3dRecording::fill_batches`, or turn
+/// Red-check: leave out the sort of `painted_batches` in `Scene3dRecording::fill_batches`, or turn
 /// round either of its comparisons.
 #[test]
 fn a_soft_surface_shows_the_face_behind_it() {

@@ -4,7 +4,7 @@
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{MeshInstance3d, SurfaceContent},
+    scene3d::{AlphaMode, MeshInstance3d, SurfaceContent},
 };
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
@@ -95,7 +95,9 @@ pub(super) fn resolve_materials(
     for (idx, inst) in instances.iter().enumerate() {
         let (base_view, base_range, base_texels) = match &inst.material.base_color_texture {
             Some(SurfaceContent::Image(img)) => {
-                let loaded = load_color_texture(resources, img);
+                // Its hidden colours show where the alpha is ignored.
+                let reads_alpha = inst.material.alpha_mode != AlphaMode::Opaque;
+                let loaded = load_color_texture(resources, img, reads_alpha);
                 complete &= loaded.is_some();
                 match loaded {
                     Some(texture) if texture.is_premultiplied => (
@@ -147,6 +149,9 @@ pub(super) fn mesh_instance(
 ) -> MeshInstance {
     let mut normal_cols = normal_matrix_cols(&inst.transform);
     normal_cols[0][3] = inst.material.occlusion_strength;
+    let [reading, cutoff] = alpha_reading(inst.material.alpha_mode);
+    normal_cols[1][3] = reading;
+    normal_cols[2][3] = cutoff;
     MeshInstance {
         model: inst.transform.to_cols_array_f32(),
         normal_col0: normal_cols[0],
@@ -173,6 +178,16 @@ pub(super) fn mesh_instance(
                 0.0
             },
         ],
+    }
+}
+
+/// How `pbr.wgsl` reads the alpha of a material, and the cutoff of a cut-out: `0` as it is, `1`
+/// compared with the cutoff, `2` not at all.
+fn alpha_reading(mode: AlphaMode) -> [f32; 2] {
+    match mode {
+        AlphaMode::Cutout { cutoff } => [1.0, cutoff],
+        AlphaMode::Opaque => [2.0, 0.0],
+        _ => [0.0, 0.0],
     }
 }
 

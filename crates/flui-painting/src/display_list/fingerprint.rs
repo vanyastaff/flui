@@ -876,7 +876,10 @@ impl<S: Sink> Fingerprint<S> {
             for v in mat.emissive {
                 self.f32(v);
             }
-            self.bool(mat.alpha_blend);
+            self.tag(&mat.alpha_mode);
+            if let crate::scene3d::AlphaMode::Cutout { cutoff } = mat.alpha_mode {
+                self.f32(cutoff);
+            }
             self.bool(mat.double_sided);
             self.0.write_u32(mat.surface_size.0);
             self.0.write_u32(mat.surface_size.1);

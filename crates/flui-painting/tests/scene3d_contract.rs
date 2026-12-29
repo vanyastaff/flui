@@ -9,9 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap,
-        GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
-        RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
+        AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
+        EnvironmentMap, GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial,
+        PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -735,9 +735,9 @@ pub fn content_hash_follows_equality_and_every_builder() {
             with_material(&|m| m.occlusion_strength(0.5)),
         ),
         (
-            "alpha blend",
+            "alpha mode",
             with_material(&|mut m| {
-                m.alpha_blend = true;
+                m.alpha_mode = AlphaMode::Blend;
                 m
             }),
         ),

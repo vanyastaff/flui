@@ -14,6 +14,7 @@ use crate::paint::Image;
 use crate::styling::{linear_to_srgb, srgb_to_linear};
 
 use super::{
+    alpha::AlphaMode,
     camera::Camera3d,
     mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, Mesh3d, Vertex3d, compute_normals_and_tangents},
     scene::{MeshInstance3d, PbrMaterial, Scene3d},
@@ -232,6 +233,13 @@ impl Scene3d {
             alpha,
         ];
         let em = material.emissive.map(sanitize_f32);
+        let alpha_mode = match material.alpha_mode {
+            _ if material.is_translucent() => r#""BLEND""#.to_owned(),
+            AlphaMode::Cutout { cutoff } => {
+                format!(r#""MASK","alphaCutoff":{}"#, sanitize_f32(cutoff).max(0.0))
+            }
+            AlphaMode::Painted | AlphaMode::Opaque | AlphaMode::Blend => r#""OPAQUE""#.to_owned(),
+        };
         let met = sanitize_f32(material.metallic).clamp(0.0, 1.0);
         let rgh = sanitize_f32(material.roughness).clamp(0.04, 1.0);
         let m = if transform.m.iter().all(|v| v.is_finite()) {
@@ -264,7 +272,7 @@ impl Scene3d {
              \"nodes\":[{{\"mesh\":0,\"matrix\":{mat_str}}}],\
              \"materials\":[{{\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},{}],\
              \"metallicFactor\":{},\"roughnessFactor\":{}}},\
-             \"emissiveFactor\":[{},{},{}],\"doubleSided\":{}}}],\
+             \"emissiveFactor\":[{},{},{}],\"doubleSided\":{},\"alphaMode\":{alpha_mode}}}],\
              \"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TANGENT\":2,\"TEXCOORD_0\":3}},\"indices\":4,\"material\":0}}]}}],\
              \"buffers\":[{{\"byteLength\":{}}}],\
              \"bufferViews\":[\
@@ -506,10 +514,13 @@ fn extension<'a>(of: &'a JsonObject, name: &str) -> Option<&'a JsonObject> {
 }
 
 /// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
-/// factors 1, where [`PbrMaterial`]'s own default is a half-glossy dielectric. An exporter leaves
-/// out a factor that equals this default.
+/// factors 1 and an alpha that is ignored, where [`PbrMaterial`]'s own default is a half-glossy
+/// dielectric whose texture may have soft edges. An exporter leaves out what equals this default.
 fn gltf_default_material() -> PbrMaterial {
-    PbrMaterial::default().metallic(1.0).roughness(1.0)
+    PbrMaterial::default()
+        .metallic(1.0)
+        .roughness(1.0)
+        .alpha_mode(AlphaMode::Opaque)
 }
 
 fn parse_materials(
@@ -568,8 +579,15 @@ fn parse_materials(
                 let strength = tex_factor(obj.get("occlusionTexture"), "strength");
                 mat = mat.occlusion_map(open).occlusion_strength(strength);
             }
-            if obj.get("alphaMode").and_then(JsonValue::as_str) == Some("BLEND") {
-                mat.alpha_blend = true;
+            match obj.get("alphaMode").and_then(JsonValue::as_str) {
+                Some("BLEND") => mat.alpha_mode = AlphaMode::Blend,
+                Some("MASK") => {
+                    let cutoff = obj.get("alphaCutoff").and_then(JsonValue::as_f32);
+                    mat.alpha_mode = AlphaMode::Cutout {
+                        cutoff: cutoff.unwrap_or(0.5),
+                    };
+                }
+                _ => {}
             }
             if obj.get("doubleSided").and_then(JsonValue::as_bool) == Some(true) {
                 mat.double_sided = true;
