@@ -529,7 +529,7 @@ fn han_preference(locale: &str) -> Option<&'static str> {
         "ko" => Some("ko"),
         chinese @ ("zh" | "yue") => {
             // The script subtag wins over the region: `zh-Hans-TW` is
-            // Simplified, and Cantonese is Traditional without one (as
+            // Simplified, and Cantonese is Traditional without one outside China (as
             // `fallback_tables::Han::of` reads them).
             let rest: Vec<&str> = subtags.collect();
             let traditional = if rest.contains(&"hant") {
@@ -537,7 +537,7 @@ fn han_preference(locale: &str) -> Option<&'static str> {
             } else if rest.contains(&"hans") {
                 false
             } else {
-                chinese == "yue"
+                (chinese == "yue" && !rest.contains(&"cn"))
                     || rest
                         .iter()
                         .any(|subtag| matches!(*subtag, "tw" | "hk" | "mo"))

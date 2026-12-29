@@ -95,7 +95,8 @@ starts with the platform table's faces for its language, then the faces the host
 (Japanese) or hangul (Korean), which hold that language's Han characters too, then the default list.
 
 - `Han::named(tag)` says which of the five a tag names. A Chinese tag's script goes before its region,
-  and Cantonese is Hong Kong's unless its script says Simplified.
+  and Cantonese is Hong Kong's unless its script or its region says otherwise. Chinese in another script
+  (`zh-Latn`) names none.
 - `zh` says neither Simplified nor Traditional, and `zh-Hant` not whose. On a host whose own Han is Hong
   Kong's or Taiwan's each takes that one. On any other `zh` is Simplified and `zh-Hant` is Taiwan's.
 - A tag that names one is handed to Parley under that list's key: `ja`, `ko`, `zh-HK`, `zh-MO`, `zh-TW`,

@@ -492,7 +492,9 @@ pub(crate) fn shaping_language(language: TextLanguage, host: Option<Han>) -> Lan
 
 /// Whether `language` is Chinese that may be written in Hong Kong and in Taiwan.
 fn says_no_place(language: &Language) -> bool {
-    language.language() == "zh" && language.region().is_none() && language.script() != Some("Hans")
+    language.language() == "zh"
+        && language.region().is_none()
+        && matches!(language.script(), None | Some("Hant"))
 }
 
 /// `families` with those of `more` it lacks, in order.
@@ -1075,6 +1077,11 @@ mod tests {
             ("zh-MO", None, "zh-MO"),
             ("yue", None, "zh-HK"),
             ("yue-Hans", None, "zh-SG"),
+            ("yue-CN", None, "zh-SG"),
+            ("yue-Hant-CN", None, "zh-HK"),
+            ("yue-TW", None, "zh-TW"),
+            ("zh-Latn", Some(Han::Hk), "zh-Latn"),
+            ("zh-Latn", None, "zh-Latn"),
             ("fa-IR", None, "fa-IR"),
             ("en", Some(Han::Tw), "en"),
         ] {

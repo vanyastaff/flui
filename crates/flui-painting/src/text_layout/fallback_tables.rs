@@ -141,8 +141,8 @@ impl Han {
     /// `ja_JP.UTF-8`, `zh-Hant-HK`), read case-insensitively from its
     /// language, script and region subtags. A Chinese tag's script subtag
     /// wins over its region: `zh-Hans-TW` is Simplified, `zh-Hant` with no
-    /// region is Taiwan's. Cantonese is Hong Kong's unless its script says
-    /// Simplified.
+    /// region is Taiwan's. Cantonese is Hong Kong's unless its script or its
+    /// region says otherwise. Chinese in a script of no Han names none.
     pub(super) fn named(locale: &str) -> Option<Self> {
         let tag = locale.split(['.', '@']).next().unwrap_or_default();
         let mut subtags = tag.split(['-', '_']);
@@ -153,25 +153,32 @@ impl Han {
         if language.eq_ignore_ascii_case("ko") {
             return Some(Self::Kr);
         }
-        let mut hong_kong = language.eq_ignore_ascii_case("yue");
-        if !hong_kong && !language.eq_ignore_ascii_case("zh") {
+        let cantonese = language.eq_ignore_ascii_case("yue");
+        if !cantonese && !language.eq_ignore_ascii_case("zh") {
             return None;
         }
-        let mut script = None;
-        let mut taiwan = false;
+        let mut traditional = None;
+        let mut place = cantonese.then_some(Self::Hk);
         for subtag in subtags {
-            if subtag.eq_ignore_ascii_case("hant") || subtag.eq_ignore_ascii_case("hans") {
-                script.get_or_insert(subtag.eq_ignore_ascii_case("hant"));
-            } else if subtag.eq_ignore_ascii_case("hk") || subtag.eq_ignore_ascii_case("mo") {
-                hong_kong = true;
-            } else if subtag.eq_ignore_ascii_case("tw") {
-                taiwan = true;
+            let is = |name: &str| subtag.eq_ignore_ascii_case(name);
+            if is("hant") || is("hans") {
+                traditional.get_or_insert(is("hant"));
+            } else if is("hk") || is("mo") {
+                place = Some(Self::Hk);
+            } else if is("tw") {
+                place = Some(Self::Tw);
+            } else if is("cn") {
+                place = None;
+            } else if subtag.len() == 4 && subtag.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                // Pinyin, say: Chinese in a script that has no Han character.
+                return None;
             }
         }
-        Some(match (script, hong_kong, taiwan) {
-            (Some(false), ..) | (None, false, false) => Self::Sc,
-            (_, true, _) => Self::Hk,
-            (Some(true), ..) | (None, _, true) => Self::Tw,
+        Some(match (traditional, place) {
+            (Some(false), _) | (None, None) => Self::Sc,
+            (Some(true), None) if cantonese => Self::Hk,
+            (Some(true), None) => Self::Tw,
+            (_, Some(place)) => place,
         })
     }
 }
