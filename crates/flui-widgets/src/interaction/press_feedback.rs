@@ -166,6 +166,14 @@ pub struct PressFeedbackMode {
     site: CreationSite,
 }
 
+impl std::fmt::Debug for PressFeedbackMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PressFeedbackMode")
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PressFeedbackMode {
     /// A switch around `child`, on by default.
     #[track_caller]
