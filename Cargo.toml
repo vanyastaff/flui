@@ -249,6 +249,8 @@ windows-numerics = "0.3"
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
 # `HashTable`: a hash index whose keys live in the caller's own storage.
 hashbrown = { version = "0.17", default-features = false }
+# A string kept in place up to 23 bytes, behind a reference count past them.
+smol_str = "0.3.7"
 slab = "0.4.12"
 
 # SERIALIZATION - Core functionality

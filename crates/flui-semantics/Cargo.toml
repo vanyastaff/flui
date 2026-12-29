@@ -48,7 +48,7 @@ slab = { workspace = true }
 tracing = { workspace = true }
 
 # Small-string optimization - O(1) clone for label/hint/value
-smol_str = "0.3"
+smol_str = { workspace = true }
 
 # Stack-allocated vectors for small collections (children, actions)
 smallvec = { workspace = true }

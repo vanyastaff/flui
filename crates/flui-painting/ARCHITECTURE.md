@@ -1357,7 +1357,7 @@ explicit direction resolves Start/End while center/right/justify retain their
 own placement rules. The paragraph's tables (faces, runs, glyphs,
 coordinates, spans) are `SmallVec`s whose inline capacities fit a short
 one-line label in the bytes the boxed slices took, so painting such a label
-allocates its text and the `Arc` and nothing else; a larger table spills to
+allocates the `Arc` alone (its text is a `SharedText`, held in it up to 23 bytes); a larger table spills to
 the heap whole. `ParagraphLayout::shaped_with` builds them
 (`parley_text/shape/display.rs`), and `perf_scaling_a_label_change_costs_the_same_on_any_tree_size`
 holds the count.

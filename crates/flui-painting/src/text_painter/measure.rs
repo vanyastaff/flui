@@ -440,8 +440,6 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&SharedText, Optio
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::{AuthoredSpans, collect_authored_spans};
     use crate::TextPainter;
     use crate::text_layout::{FontCollection, SPARE_SPANS, TextContext};
@@ -454,7 +452,7 @@ mod tests {
                 "bbbb ",
                 TextStyle::default().with_font_size(20.0),
             ))
-            .with_child(TextSpan::new("cccc dddd"))
+            .with_child(TextSpan::new("cccc dddd eeee ffff gggg"))
             .into()
     }
 
@@ -468,7 +466,10 @@ mod tests {
     fn spans_collected_into_spare_ones_are_a_fresh_collection() {
         let text = three_spans();
         let fresh = collect_authored_spans(&text, AuthoredSpans::new());
-        assert_eq!(texts(&fresh), ["aaaa ", "bbbb ", "cccc dddd"]);
+        assert_eq!(
+            texts(&fresh),
+            ["aaaa ", "bbbb ", "cccc dddd eeee ffff gggg"]
+        );
         for spare_texts in [&[][..], &["x"], &["v", "y", "z", "w", "v"]] {
             let style = || Some(TextStyle::default().with_font_size(99.0));
             let spare: AuthoredSpans = spare_texts
@@ -477,9 +478,8 @@ mod tests {
                 .collect();
             let collected = collect_authored_spans(&text, spare);
             assert_eq!(collected, fresh, "over {} spare spans", spare_texts.len());
-            for ((collected, _), (fresh, _)) in collected.iter().zip(&fresh) {
-                assert!(Arc::ptr_eq(collected.as_arc(), fresh.as_arc()), "{fresh:?}");
-            }
+            let long = |spans: &AuthoredSpans| spans[2].0.as_ptr();
+            assert_eq!(long(&collected), long(&fresh));
         }
     }
 
