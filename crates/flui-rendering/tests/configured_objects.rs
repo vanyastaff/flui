@@ -1015,8 +1015,10 @@ fn a_child_shown_elsewhere_is_asked_outside_the_size() {
     const SIZE: Size = Size::new(40.0, 30.0);
     /// The outcome at `(x, 5)`, over a child hit everywhere from 50 on.
     fn outcome(node: &dyn RenderObject<BoxProtocol>, x: f64) -> (bool, bool) {
-        let outcome = node.hit_test_raw(Offset::new(x, 5.0), 1, SIZE, &mut |_, at, _| {
-            at.is_some_and(|at| at.dx >= 50.0)
+        let position = Offset::new(x, 5.0);
+        // A child asked at no position of its own is asked where it was placed: at the origin.
+        let outcome = node.hit_test_raw(position, 1, SIZE, &mut |_, at, _| {
+            at.unwrap_or(position).dx >= 50.0
         });
         (outcome.add_self, outcome.blocks_below)
     }

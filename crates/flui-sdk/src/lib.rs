@@ -32,6 +32,8 @@
 //! preferences have no consumer in this repository. `tests/surface.rs` pins
 //! the list.
 
+#![deny(unsafe_code)]
+
 // Derive expansions use the same absolute owner path in library and integration targets.
 #[allow(
     unused_extern_crates,

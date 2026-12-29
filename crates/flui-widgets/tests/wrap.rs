@@ -4,6 +4,7 @@
 
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{RenderConstrainedBox, RenderWrap};
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::{IntoView, ViewExt};
@@ -26,7 +27,7 @@ fn wrap_layout(t: &mut Tester) -> (Size, Vec<Offset>) {
         .size
         .expect("the wrap is laid out");
     let children: Vec<Offset> = frame
-        .render_all::<RenderConstrainedBox>()
+        .render_all::<Mounted<RenderConstrainedBox>>()
         .into_iter()
         .filter(|geometry| geometry.size == Some(BOX))
         .map(|geometry| geometry.offset)

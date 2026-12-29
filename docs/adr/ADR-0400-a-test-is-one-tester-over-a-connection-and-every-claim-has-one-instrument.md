@@ -19,7 +19,7 @@
   for §1's clause that `Placement` carries the platform convention (it is read with
   `window.environment`); §2's verbs `enter_text` and `scroll_until` and §5's `Tester::semantics`
   (`type_text`, `scroll_until_visible` and `snapshot`: a verb that sends one method has its
-  member's name); and the method name `audit.a11y` in §3 and §5 (`audit.accessibility`), only.
+  member's name); and the method name `audit.a11y` in §3 and §5 (`audit.screen`), only.
   `settle`, `Settled` and `wait_settled` stand.
 - **Related:** [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tiers the golden
   seam of §6 keeps); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (a test's frame is
@@ -600,7 +600,8 @@ the `TestError`s still alive. Every exit reads it:
   no `TestError` alive and a thread that is not panicking, run the end checks: an explicit
   `finish` is the test saying it is done, so an error it kept does not skip them. On a `VirtualClock` connection, in this order:
   settle (bounded as §3; a repeating cause freezes the frame at the limit and names it); audit
-  that frame (`AuditRule::Unnamed` by default); unmount the root view, keeping the window and the
+  that frame (`EndChecks::RULES` by default, with those the test names by `Tester::expect_finding` expected to find something); unmount the
+  root view, keeping the window and the
   runtime; run drops; release the agent's lease, which queues the release of what it holds, and
   the doubles; run turns until §3's list holds nothing the release or the unmount queued; check
   the `DropLedger`; check that §3's list is empty (a timer, a ticker or background work left

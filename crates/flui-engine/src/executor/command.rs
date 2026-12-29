@@ -158,6 +158,16 @@ pub enum SlotTarget {
         /// An encoded RGBA8 or BGRA8 colour format.
         format: wgpu::TextureFormat,
     },
+    /// An image the engine keeps between frames and lends to the application, which shows it
+    /// itself ([`GpuContext::standing_image`](crate::GpuContext::standing_image)). A frame
+    /// draws into it what the scene changed, and what no frame draws is clear.
+    Standing {
+        /// The image's size in device pixels.
+        size: DeviceSize,
+        /// `Rgba8Unorm`, `Bgra8Unorm` or `Rgba16Float`. The colours stored are sRGB-encoded and
+        /// premultiplied by alpha, so an sRGB format, which encodes what it stores, is refused.
+        format: wgpu::TextureFormat,
+    },
 }
 
 impl SlotTarget {
@@ -167,7 +177,7 @@ impl SlotTarget {
     pub const fn size(&self) -> Option<DeviceSize> {
         match *self {
             Self::Window(_) => None,
-            Self::Offscreen { size, .. } => Some(size),
+            Self::Offscreen { size, .. } | Self::Standing { size, .. } => Some(size),
         }
     }
 }

@@ -27,13 +27,18 @@ vocabulary! {
         NoAlternative => "no_alternative",
         /// A gesture's semantics alternative has a different effect.
         AlternativeDiffers => "alternative_differs",
-        /// Text whose colour against what is painted behind it falls below the contrast its size
-        /// needs, read from the draw commands' colours, never from pixels.
+        /// Text whose colour contrasts too little with what is painted behind it.
         TextContrast => "text_contrast",
+        /// Content past the edge of the box meant to hold it, or text painted past its box.
+        ContentOverflow => "content_overflow",
+        /// Text clipped, or lines of it left out, with no ellipsis.
+        TextCut => "text_cut",
+        /// An interactive element of no size, or outside the window where nothing scrolls it into view.
+        Unreachable => "unreachable",
     }
 }
 
-/// `audit.accessibility` and `audit.screen`.
+/// `audit.screen`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

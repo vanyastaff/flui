@@ -167,7 +167,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | `perf` | instrument | frame performance over a span | `start`, `stop`, `expect` |
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
-| `audit` | examination (`AuditReport`) | rule checks that answer findings | `accessibility`, `screen`; the spec's `layout`, and its `text_scale` and `alternatives`, which act |
+| `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; the spec's `text_scale` and `alternatives`, which act |
 | `wait` | examination (`WaitOutcome`) | a request held until a condition answers | `until`, `settled`, `frames` |
 
 Names reserved for groups that have no row yet. Each joins `GROUPS`, with its kind, in the
@@ -248,11 +248,9 @@ AppProcess = "app.process", Supervisor, ReadOnly, Control,
 /// Rebuild the application and apply the build at a tier, at least the one asked for.
 AppReload = "app.reload", Supervisor, Destructive, Control,
     $crate::reload::ReloadParams => $crate::reload::ReloadReport;
-/// Accessibility rules over a window's published tree.
-AuditAccessibility = "audit.accessibility", Agent(window), ReadOnly, Audit,
-    $crate::audit::AuditParams => $crate::audit::AuditReport;
-/// Every rule this build applies, saying what was checked and what was not.
-AuditScreen = "audit.screen", Driver, ReadOnly, Core,
+/// What is wrong with the screen a window shows: content with no room, cut text, controls
+/// nobody can reach, name or read. Says what was checked and what was not.
+AuditScreen = "audit.screen", Agent(window), ReadOnly, Core,
     $crate::audit::AuditParams => $crate::audit::AuditReport;
 /// Change, step or read a window's animation clock (ADR-0176).
 ClockSet = "clock.set", Agent(window), Acts, Control,
@@ -410,7 +408,7 @@ What changed, and the term each new name takes:
 
 | Was | Is | The field's term |
 |-----|----|------------------|
-| `audit.a11y` | `audit.accessibility` | `appium/appium-xcuitest-driver` `execute-methods.md:2444`, `mobile: performAccessibilityAudit`; the DevTools protocol's `Accessibility` domain (`browser_protocol.json:8`) |
+| `audit.a11y` | `audit.accessibility`, one method with `audit.screen` since 0.86 (ADR-0238 §10) | `appium/appium-xcuitest-driver` `execute-methods.md:2444`, `mobile: performAccessibilityAudit`; the DevTools protocol's `Accessibility` domain (`browser_protocol.json:8`) |
 | `build.report` | `overlay.show_build_status` | the DevTools protocol's `Overlay` domain (`browser_protocol.json:20479`); the "error overlay" ADR-0395 cites; `flui run --no-build-overlay` |
 | `capture.presented`, `capture.rendered` | `window.screenshot`, `window.rendered_screenshot` | A screenshot is a command of the window or page in each protocol read: BiDi `browsingContext.captureScreenshot` (`index.bs:3877`), the DevTools protocol's `Page.captureScreenshot` (`browser_protocol.json:23742`), Playwright `Page.screenshot` (`docs/src/api/class-page.md:4094`). BiDi's `origin` chooses the viewport or the document, not where the pixels come from; the DevTools protocol's `fromSurface` (`:23769`, experimental) does choose that, as a parameter. FLUI keeps a row for each source because the two differ in tier and in which hosts answer them |
 | `element.scroll_until` | `element.scroll_until_visible` | Maestro `scrollUntilVisible` (`YamlFluentCommand.kt:142`); `flutter_test` (`controller.dart:2381`) and `flutter_driver` (`driver.dart:422`) |

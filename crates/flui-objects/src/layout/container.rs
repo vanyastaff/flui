@@ -62,12 +62,12 @@ use flui_rendering::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
         BoxLayoutContext, PaintContext,
     },
+    layout::Room,
     parent_data::BoxParentData,
     traits::{Motion, PaintEffects, RenderBox, TextBaseline},
 };
 
 use crate::decoration_paint::paint_decoration;
-use crate::layout::align::positioned_box_size;
 use crate::layout::transform::{
     matrix_collapses, offset_of_unlayered, paint_transform, transform_owns_layer,
 };
@@ -597,8 +597,7 @@ impl RenderBox for RenderContainer {
             // content constraints directly and the box is exactly its size.
             let (align_offset, content_size) = if let Some(alignment) = self.alignment {
                 let child_size = ctx.layout_child(0, content_constraints.loosen())?;
-                let content_size =
-                    positioned_box_size(&content_constraints, child_size, None, None);
+                let content_size = Room::from(content_constraints).fill(child_size);
                 (
                     alignment.along_size(content_size - child_size),
                     content_size,
@@ -731,7 +730,7 @@ impl RenderBox for RenderContainer {
             match self.alignment {
                 Some(_) => {
                     let child_size = ctx.child_dry_layout(0, content_constraints.loosen())?;
-                    positioned_box_size(&content_constraints, child_size, None, None)
+                    Room::from(content_constraints).fill(child_size)
                 }
                 None => ctx.child_dry_layout(0, content_constraints)?,
             }
@@ -761,8 +760,7 @@ impl RenderBox for RenderContainer {
             Some(alignment) => {
                 let loose = content_constraints.loosen();
                 let child_size = ctx.child_dry_layout(0, loose)?;
-                let content_size =
-                    positioned_box_size(&content_constraints, child_size, None, None);
+                let content_size = Room::from(content_constraints).fill(child_size);
                 let dy = alignment.along_size(content_size - child_size).dy;
                 (loose, dy)
             }

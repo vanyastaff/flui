@@ -15,13 +15,17 @@ use flui_layer::SceneBackground;
 pub(crate) struct ClearColor([f32; 4]);
 
 impl ClearColor {
+    /// Nothing, whatever the scene's background: an image an application lays
+    /// over what it draws itself (ADR-0554 §5).
+    pub(crate) const NOTHING: Self = Self([0.0; 4]);
+
     /// `background` on a target that shows what lies behind it when
     /// `shows_backdrop`: a transparent background clears to `(0, 0, 0, 0)`
     /// there and to its fallback elsewhere, so a window whose surface cannot
     /// carry alpha shows its colour and not black (ADR-0469 §3).
     pub(crate) fn of(background: SceneBackground, shows_backdrop: bool) -> Self {
         if background.is_transparent() && shows_backdrop {
-            return Self([0.0; 4]);
+            return Self::NOTHING;
         }
         Self(background.opaque_color().color().to_rgba_f32_array())
     }
