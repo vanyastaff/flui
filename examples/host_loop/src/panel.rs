@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::EdgeInsets;
-use flui_painting::styling::Color;
+use flui_objects::MainAxisSize;
+use flui_painting::styling::{Alignment, Color};
 use flui_view::LifecycleContext;
 use flui_view::prelude::*;
 use flui_widgets::{Align, Column, Container, RawButton, SizedBox, Text};
@@ -76,7 +77,7 @@ impl ViewState<Panel> for PanelState {
                         controls.turning.set(!controls.turning.get());
                     }),
                 ))
-                .main_axis_size(flui_widgets::MainAxisSize::Min),
+                .main_axis_size(MainAxisSize::Min),
             );
         Align::new(Alignment::TOP_LEFT).child(card)
     }

@@ -2227,6 +2227,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "flui-host-loop"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-embed",
+ "flui-foundation",
+ "flui-interaction",
+ "flui-painting",
+ "flui-platform",
+ "flui-view",
+ "flui-widgets",
+ "png",
+ "pollster",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
 name = "flui-hot-reload"
 version = "0.1.0-dev"
 dependencies = [
