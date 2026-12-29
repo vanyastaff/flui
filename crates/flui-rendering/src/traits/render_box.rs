@@ -639,7 +639,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// How this box's content stands to `size`, the size it took: whether its children are
     /// meant to stand inside it, and whether a text of its own is shown whole.
     ///
-    /// Read only by the screen audit, between frames. Default: [`ContentFit::Unjudged`].
+    /// Read only by the screen audit, between frames. Default: [`ContentFit::Unjudged`](super::ContentFit::Unjudged).
     /// See [`RenderObject::content_fit`].
     fn content_fit(&self, _size: Size) -> crate::traits::ContentFit {
         crate::traits::ContentFit::Unjudged
