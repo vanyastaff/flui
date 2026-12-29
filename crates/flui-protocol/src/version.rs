@@ -480,6 +480,15 @@ pub const BREAKING: &[Break] = &[
         removed: &[],
         required: &[],
     },
+    Break {
+        version: ProtocolVersion::new(0, 89),
+        adr: "ADR-0238",
+        // The vocabulary of what an audit judges gains a value a client reads alone (`no_keyboard`): an
+        // app speaking 0.89 refuses older clients, which do not know it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
 ];
 
 impl fmt::Display for ProtocolVersion {
