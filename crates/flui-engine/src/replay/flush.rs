@@ -656,11 +656,7 @@ impl GpuReplay {
             let (lease, sampling) = match &image.texture {
                 ExternalSource::Application(lease, sampling) => (lease, sampling),
                 ExternalSource::Backdrop(shown) => {
-                    if self
-                        .pane_bindings
-                        .last()
-                        .is_some_and(|held| held.run == shown.run)
-                    {
+                    if self.pane_binding(shown.run).is_some() {
                         continue;
                     }
                     let graph = replay_resources.frame_graph();

@@ -162,13 +162,7 @@ impl FramePainter {
             return false;
         }
         op.written().is_none_or(|written| {
-            let edges = [
-                written.left(),
-                written.top(),
-                written.right(),
-                written.bottom(),
-            ];
-            let pane = PixelBox::from(edges.map(|edge| edge as f32)).rounded_out();
+            let pane = PixelBox::of(written).rounded_out();
             self.current_segment.is_apart_from(pane)
         })
     }

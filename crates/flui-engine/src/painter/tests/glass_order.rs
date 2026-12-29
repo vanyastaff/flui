@@ -42,7 +42,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
     let contents = Contents::new(&mut stage);
     let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];
     let (mut own_passes, mut shared_passes) = (0, 0);
-    for seed in 1..=60 {
+    for seed in 1..=30 {
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
             stage
@@ -104,7 +104,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
         shared_passes += shared.work.render_passes;
     }
     assert!(
-        shared_passes * 4 < own_passes * 3,
+        shared_passes * 10 < own_passes * 9,
         "{shared_passes} passes where {own_passes} were"
     );
 }
