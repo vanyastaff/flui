@@ -316,6 +316,37 @@ impl RenderingBinding {
         self.contained_walk(|owner| owner.hit_test(position, query, result))
     }
 
+    /// Whether something in the tree takes a pointer at `position` for itself: an answer to the
+    /// one that shows the tree over content of its own. A region that lets the pointer through
+    /// ([`HitTestBehavior::Translucent`](flui_interaction::pointer::HitTestBehavior::Translucent))
+    /// takes nothing. `None` when the tree cannot answer now ([`ViewHitTest::TreeBusy`]).
+    ///
+    /// Of a render object that panics the event's own hit test tells. Here what was hit before it, a
+    /// translucent region too, answers for it.
+    pub(crate) fn takes_pointer_at(
+        &self,
+        position: Offset,
+        query: flui_rendering::pipeline::HitQuery,
+    ) -> Option<bool> {
+        let mut result = HitTestResult::new();
+        let mut taken = false;
+        let shown = self.contained_walk(|owner| {
+            taken = owner.hit_test(position, query, &mut result);
+            taken
+        });
+        match shown {
+            ViewHitTest::Answered { panic: None } => Some(taken),
+            // The walk unwound with its answer.
+            ViewHitTest::Answered {
+                panic: Some(caught),
+            } => {
+                flui_foundation::panic::discard_payload(caught.into_payload());
+                Some(!result.is_empty())
+            }
+            ViewHitTest::TreeBusy => None,
+        }
+    }
+
     /// Hit tests what the window shows at `position` of its content, the pages of its popups over
     /// its tree and past its edge ([`PipelineOwner::hit_test_with_popups`]): where a drag is told of.
     pub(crate) fn hit_test_with_popups(

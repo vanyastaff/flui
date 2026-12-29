@@ -510,7 +510,8 @@ impl Walk<'_> {
             Layer::Offset(_)
             | Layer::Transform(_)
             | Layer::Leader(_)
-            | Layer::AnnotatedRegion(_) => {}
+            | Layer::AnnotatedRegion(_)
+            | Layer::OverPopups(_) => {}
             Layer::ClipRect(clip) => {
                 if clip.is_clipping() {
                     let region = Region::of_rect(&scope.transform, clip.clip_rect());

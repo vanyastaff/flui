@@ -38,6 +38,7 @@
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
+//! | `RenderOverPopups` | `harness_over_popups_*` | yes | yes | yes | no | over the pages of popups |
 //! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
 //! | `RenderShimmerMask` | `harness_shimmer_mask_*` | yes | yes | yes | — | mask only mid-sweep |
@@ -49,7 +50,7 @@
 //! | `RenderClipRect` | `harness_clip_rect_*` | yes | — | — | yes | — |
 //! | `RenderClipRRect` | `harness_clip_rrect_*` | yes | — | — | yes | — |
 //! | `RenderTexture` | `harness_texture_*` | yes | yes | yes | yes | another texture repaints |
-//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point |
+//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point, the nearest of several |
 //! | `RenderAnnotatedRegion` | `harness_annotated_region_*` | yes | yes | yes | yes | scene lookup |
 //! | `RenderClipRSuperellipse` | `harness_clip_rsuperellipse_*` | yes | yes | yes | yes | drawn-curve hit test |
 //! | `RenderClipOval` | `harness_clip_oval_*` | yes | — | — | yes | — |
@@ -367,6 +368,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedInset",
     "RenderAnimatedDecoratedBox",
     "RenderPaintAnchor",
+    "RenderOverPopups",
     "RenderPopup",
     "RenderSkeleton",
     "RenderShimmerMask",
@@ -2167,7 +2169,7 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
 
     let surface = Size::new(120.0, 60.0);
     let run = RenderTester::mount(
-        box_node(RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)))
+        box_node(RenderScene3dView::new(cube_scene()).surfaces(&[SurfaceBinding::new(0, surface)]))
             .child(box_node(RenderColoredBox::red(10.0, 10.0))),
     )
     .with_constraints(loose(200.0))
@@ -2251,13 +2253,145 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         "the painted cube samples the child's surface"
     );
     let childless = RenderTester::mount(box_node(
-        RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)),
+        RenderScene3dView::new(cube_scene()).surfaces(&[SurfaceBinding::new(0, surface)]),
     ))
     .with_constraints(loose(200.0))
     .run_frame();
     assert!(
         surface_texture(&childless).is_none(),
         "a binding with no child leaves the cube's own texture"
+    );
+}
+
+/// A scene view with several children lays each out at its binding's size, paints each under a
+/// mesh surface of its own, and a hit enters the child of the nearest mesh alone. Of two
+/// bindings that name one instance the later is shown and hit, a child that is not hit at a point
+/// lets it through, one of no area leaves the others shown, and a child without a binding
+/// is neither.
+fn harness_scene3d_view_enters_the_child_of_the_nearest_mesh() {
+    use flui_layer::Layer;
+    use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial};
+    use flui_painting::styling::Color;
+
+    // Instance 1 stands before the left of the cube, which is instance 0.
+    let scene = cube_scene().with_instance(MeshInstance3d::new(
+        Mesh3d::quad(0.5, 2.0),
+        PbrMaterial::from_color(Color::RED, 0.5),
+        Matrix4::translation(-0.25, 0.0, 1.0),
+    ));
+    let sizes = [
+        Size::new(10.0, 20.0),
+        Size::new(120.0, 60.0),
+        Size::new(30.0, 90.0),
+    ];
+    let run = RenderTester::mount(
+        box_node(RenderScene3dView::new(scene.clone()).surfaces(&[
+            SurfaceBinding::new(1, sizes[0]),
+            SurfaceBinding::new(0, sizes[1]),
+            SurfaceBinding::new(1, sizes[2]),
+        ]))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0)))
+        .child(box_node(RenderColoredBox::red(1.0, 1.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+
+    let entered = |x: f64, y: f64| -> Vec<Size> {
+        run.hit(x, y)
+            .into_iter()
+            .filter(|id| *id != run.root())
+            .map(|id| run.box_geometry(id))
+            .collect()
+    };
+    assert_eq!(
+        entered(80.0, 100.0),
+        [sizes[2]],
+        "the quad is before the cube, and the later of its two children is shown"
+    );
+    assert_eq!(
+        entered(120.0, 100.0),
+        [sizes[1]],
+        "the cube beside the quad"
+    );
+    let tree = run.layer_tree().expect("a painted frame");
+    assert_eq!(
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::MeshSurface(_)))
+            .count(),
+        3,
+        "a surface for each binding, and none for the child without one"
+    );
+
+    // The quad's child is not hit where it is empty, and a size that covers no area leaves the
+    // quad its own texture: the first lets the pointer through to the cube, the second does not.
+    let before_the_cube = |quad: Size, child: RenderColoredBox| {
+        RenderTester::mount(
+            box_node(RenderScene3dView::new(scene.clone()).surfaces(&[
+                SurfaceBinding::new(1, quad),
+                SurfaceBinding::new(0, sizes[1]),
+            ]))
+            .child(
+                box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT)))
+                    .child(box_node(child)),
+            )
+            .child(box_node(RenderColoredBox::red(1.0, 1.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame()
+    };
+    let sizes_entered = |run: &flui_rendering::testing::FrameRun| -> Vec<Size> {
+        run.hit(80.0, 100.0)
+            .into_iter()
+            .filter(|id| *id != run.root())
+            .map(|id| run.box_geometry(id))
+            .collect()
+    };
+    let empty_there = before_the_cube(sizes[0], RenderColoredBox::red(1.0, 1.0));
+    assert_eq!(
+        sizes_entered(&empty_there),
+        [sizes[1]],
+        "the pointer passes an empty part of the quad's child"
+    );
+    for nothing in [Size::ZERO, Size::new(f64::NAN, 10.0), Size::new(10.0, -1.0)] {
+        let run = before_the_cube(nothing, RenderColoredBox::red(1.0, 1.0));
+        assert_eq!(
+            run.draw_list()
+                .count(|op| matches!(op, DrawOp::Spatial { .. })),
+            1,
+            "{nothing:?}: the scene is drawn"
+        );
+        assert!(
+            sizes_entered(&run).is_empty() && run.hit(80.0, 100.0).contains(&run.root()),
+            "{nothing:?}: the quad has no child and covers the cube"
+        );
+        assert_eq!(
+            run.hit(120.0, 100.0).len(),
+            2,
+            "{nothing:?}: the cube still shows its child"
+        );
+    }
+
+    let mut view = RenderScene3dView::new(cube_scene()).surfaces(&[
+        SurfaceBinding::new(0, sizes[0]),
+        SurfaceBinding::new(1, sizes[0]),
+    ]);
+    assert_eq!(
+        view.set_surfaces(&[
+            SurfaceBinding::new(1, sizes[0]),
+            SurfaceBinding::new(0, sizes[0])
+        ]),
+        flui_rendering::RenderUpdateImpact::PAINT,
+        "children that change places keep their layout"
+    );
+    assert_eq!(
+        view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    );
+    assert_eq!(
+        view.set_surfaces(&[SurfaceBinding::new(1, sizes[0])]),
+        flui_rendering::RenderUpdateImpact::NONE
     );
 }
 
@@ -19374,6 +19508,10 @@ fn family_text_and_image() {
                 harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface,
             ),
             (
+                "scene3d_view_enters_the_child_of_the_nearest_mesh",
+                harness_scene3d_view_enters_the_child_of_the_nearest_mesh,
+            ),
+            (
                 "image_placement_slices_and_repeats_in_logical_units",
                 harness_image_placement_slices_and_repeats_in_logical_units,
             ),
@@ -20755,6 +20893,10 @@ fn family_wrapper_impacts() {
             (
                 "an_equal_filter_is_held_once_with_the_shown_one",
                 wrapper_impacts::harness_an_equal_filter_is_held_once_with_the_shown_one,
+            ),
+            (
+                "over_popups_are_painted_past_the_window",
+                popup::harness_over_popups_are_painted_past_the_window,
             ),
         ],
     );
