@@ -170,7 +170,7 @@ impl Order<'_> {
         };
         let content = self.number();
         filter.shown_as = Some(content);
-        let (width, height) = filter.output_fb().dim;
+        let (width, height) = filter.makes().size();
         let texels = f64::from(width) * f64::from(height);
         self.content(DrawItem::Filter(filter), content, quads, texels);
     }

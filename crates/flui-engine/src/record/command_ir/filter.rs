@@ -473,7 +473,7 @@ pub(crate) struct ChainStep {
     /// The frame the pass writes.
     pub(crate) output: FilterFrame,
     /// The resolution a blur's last pass writes: reduced only for the last
-    /// step of a backdrop, whose texture the composite samples bilinearly.
+    /// step of a chain, whose texture the composite samples bilinearly.
     pub(crate) terminal: BlurTerminal,
 }
 
@@ -505,7 +505,7 @@ impl ChainStep {
 /// Nested items replay in the same signed root-to-attachment coordinate system.
 ///
 /// Each stage framebuffer has an integer origin and extent. The final composite uses
-/// cropped UVs from [`Self::output_fb`]'s texel lattice, independently of its visible
+/// cropped UVs on the texels [`Self::makes`] names, independently of its visible
 /// bounds and inherited composite membership. Textures and preparation permits are
 /// acquired during replay and retain the existing completion ownership.
 pub(crate) struct FilterOp {
@@ -569,7 +569,11 @@ impl FilterOp {
                 support,
                 input,
                 output,
-                terminal: BlurTerminal::FullRes,
+                terminal: if index + 1 == self.passes.len() {
+                    BlurTerminal::Reduced
+                } else {
+                    BlurTerminal::FullRes
+                },
             });
             let frame = output.bounds();
             let shown = if support.is_empty() {
