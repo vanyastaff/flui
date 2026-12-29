@@ -1,6 +1,8 @@
 //! Drawing a decoration's lines along the stretches a layout gives
 //! (ADR-0310 §4).
 
+use std::ops::Range;
+
 use flui_foundation::geometry::{Offset, Point, Rect};
 
 use crate::canvas::Canvas;
@@ -140,6 +142,34 @@ impl Ruled {
             *runs = line.runs();
         }
         ruled
+    }
+
+    /// The stretches of `layout` along `ranges` of the text, ruled as their spans' decorations
+    /// would be, its first byte being the text's `first`. The ranges are in their order and
+    /// apart, so one walk of the layout serves them all.
+    pub(super) fn along_ranges(
+        layout: &ParagraphLayout,
+        first: usize,
+        ranges: &[(Range<usize>, TextDecoration)],
+        fills: &GlyphFills,
+        root: &GlyphFill,
+    ) -> Vec<Self> {
+        debug_assert!(
+            ranges.is_sorted_by(|(before, _), (after, _)| before.end <= after.start),
+            "BUG: decorated ranges are in the order of the text and apart: {ranges:?}"
+        );
+        if ranges.iter().all(|(range, _)| range.is_empty()) {
+            return Vec::new();
+        }
+        Self::along(layout, &|site| {
+            let text = first + site.text.start..first + site.text.end;
+            let from = ranges.partition_point(|(range, _)| range.end <= text.start);
+            let (_, decoration) = ranges[from..]
+                .iter()
+                .take_while(|(range, _)| range.start < text.end)
+                .find(|(range, _)| !range.is_empty())?;
+            Drawn::of(*decoration, site.span, fills, root)
+        })
     }
 
     /// Whether it is drawn with a gradient the spans it runs along set.

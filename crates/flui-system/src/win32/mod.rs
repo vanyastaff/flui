@@ -92,7 +92,7 @@ use crate::status_icon::StatusIcons;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
 
-pub(crate) use threads::ShellThreads;
+pub(crate) use threads::{Apartment, ApartmentKind, ShellThreads};
 
 /// A window as another thread names it: its `HWND`'s value, which moves
 /// between threads where the handle type does not.
@@ -226,6 +226,7 @@ pub(crate) fn providers() -> Providers {
                 ctx,
             )
         }),
+        spelling: Provision::provided(crate::spelling::windows::provide),
         status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(StatusIcons::new(
                 status_icons::WindowsStatusArea::new(

@@ -19333,6 +19333,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_count_in_the_height_of_its_text,
             ),
             (
+                "editable_lines_underline_the_misspelled_words_in_view",
+                editable_lines::harness_editable_lines_underline_the_misspelled_words_in_view,
+            ),
+            (
                 "editable_lines_wrap_at_its_width",
                 editable_lines::harness_editable_lines_wrap_at_its_width,
             ),
