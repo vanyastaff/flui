@@ -83,6 +83,8 @@ thread_local! {
     /// What each comparison and printing of a [`Hooked`] runs first, itself apart: a
     /// prefix that navigates.
     static HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Whether a comparison leaves [`HOOK`] to the printings.
+    static PRINTED_ONLY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A prefix parameter that runs [`HOOK`] when it is compared or printed.
@@ -100,7 +102,9 @@ impl Hooked {
 
 impl PartialEq for Hooked {
     fn eq(&self, other: &Self) -> bool {
-        Self::run_hook();
+        if !PRINTED_ONLY.get() {
+            Self::run_hook();
+        }
         self.0 == other.0
     }
 }
@@ -125,6 +129,15 @@ fn hooked<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
     HOOK.set(Some(Rc::new(hook)));
     let edited = edit();
     drop(HOOK.take());
+    edited
+}
+
+/// Run `edit` with `hook` run by each printing of a [`Hooked`], which building its
+/// page does, and by no comparison.
+fn hooked_when_printed<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
+    PRINTED_ONLY.set(true);
+    let edited = hooked(hook, edit);
+    PRINTED_ONLY.set(false);
     edited
 }
 
@@ -1124,7 +1137,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
     let router = handle(&app.seen.app);
     let pushed = Rc::new(RefCell::new(None));
-    let again = hooked(
+    let again = hooked_when_printed(
         {
             let (inner, pushed) = (router.clone(), Rc::clone(&pushed));
             move || {
@@ -1150,7 +1163,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
     let router = handle(&app.seen.app);
     let popped = Rc::new(Cell::new(None));
-    let again = hooked(
+    let again = hooked_when_printed(
         {
             let (inner, popped) = (router.clone(), Rc::clone(&popped));
             move || {

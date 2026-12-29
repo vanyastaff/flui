@@ -258,7 +258,7 @@ pub trait Nest<M>: Routable {
     fn with_child(&self, child: Self::Child) -> Option<Self>;
 
     /// The prefix with its parameters filled, when `self` is this variant:
-    /// what tells two runs of one variant apart.
+    /// what the location of a child value starts with.
     fn prefix(&self) -> Option<RoutePath>;
 
     /// Whether `self` and `other` are both this variant with equal prefix
