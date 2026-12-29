@@ -102,13 +102,15 @@ const _: fn(&DrawSegment, &ChunkRecording) = |segment, recording| {
         resident_mesh_instances: _,
         // `splice_images_and_fills`. A chunk that draws an external image is not
         // kept, and `takes_stripes` is told of the whole segment once the frame is
-        // recorded.
+        // recorded. The panes of glass among the draws are the segment's own.
         cached_images: _,
         external_images: _,
         shader_fills: _,
         textured_mesh_vertices: _,
         textured_mesh_indices: _,
         takes_stripes: _,
+        parted: _,
+        panes_beneath: _,
         // `splice_regions`
         glyph_scissors: _,
         placed_glyph_scissors: _,
