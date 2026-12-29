@@ -689,8 +689,8 @@ impl Ends for Headless<Unobserved> {
     }
 
     /// The end of ADR-0400 §7 a host with no agent can run: the settle, on the host's own list
-    /// and its loop; the unmount; the drops; the ledger; what is left behind. The audit is not
-    /// among them, since nothing reads the window's semantics: the tree a cost scenario measures
+    /// and its loop; the unmount; the drops; the ledger; what is left behind. Neither the audit nor
+    /// the published semantics are among them, since nothing collects them: the tree a cost scenario measures
     /// is audited by the scenario's test over an [`Observed`] connection.
     fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         let mut unpassed = Vec::new();

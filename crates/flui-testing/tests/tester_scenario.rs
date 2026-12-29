@@ -12,7 +12,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::panic::payload_text;
 use flui_interaction::focus::KeyEventResult;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
-use flui_protocol::client::Connection as _;
+use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::ActionSequence;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
@@ -1961,5 +1961,7 @@ fn a_name_nobody_published_fails_the_end() {
         "both names are told: {said}"
     );
 
-    renamed().finish_unchecked("the name is stale on purpose");
+    let mut unread = renamed();
+    let connection = unread.connection_mut();
+    assert_eq!(connection.finish(&EndChecks::none()), []);
 }

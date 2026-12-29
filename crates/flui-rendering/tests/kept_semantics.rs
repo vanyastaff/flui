@@ -1674,3 +1674,42 @@ fn a_change_that_marked_nothing_is_found_in_what_is_published() {
     run.pump();
     assert_eq!(run.owner_mut().stale_semantics(), None);
 }
+
+/// A change that waits for its layout is not stale: the layout marks what it moves.
+#[test]
+fn a_size_that_waits_for_its_layout_is_not_stale() {
+    let mut run = page([leaf("grown"), leaf("beside")]);
+    let grown = run.id("grown");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), grown, |leaf| {
+        leaf.side = 30.0;
+        leaf.label = Some("larger");
+    });
+    run.owner_mut().mark_needs_layout(grown);
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+}
+
+/// A tree no pass could publish is told too, not taken for one that holds.
+#[test]
+fn regions_that_came_to_share_a_key_unmarked_are_told() {
+    let region = || {
+        SemanticsRegion::new(
+            SemanticsRegionKey(1),
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            labelled("region"),
+        )
+    };
+    let host = SemanticsContainer {
+        side: Some(40.0),
+        regions: vec![region()],
+        ..SemanticsContainer::default().with_boundary()
+    };
+    let mut run = page([box_node(host).label("host")]);
+    assert_eq!(run.owner_mut().stale_semantics(), None);
+    let id = run.id("host");
+    edit_render_object::<SemanticsContainer, _>(run.owner_mut(), id, |host| {
+        host.regions.push(region());
+    });
+    let told = run.owner_mut().stale_semantics();
+    let told = told.expect("two regions of one host share a key");
+    assert!(told.contains("refused"), "{told}");
+}
