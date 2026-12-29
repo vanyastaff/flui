@@ -51,18 +51,14 @@ impl DrawBatcher {
         if target.segment.recording_result().is_err() {
             return;
         }
-        // Its sides land where those of any box do (ADR-0425 §4).
-        let rect = state.fit_rect_bounds(rect);
-        let place = |point: Point<f64>| {
-            Point::new(
-                rect.left() + point.x * rect.width(),
-                rect.top() + point.y * rect.height(),
-            )
+        let place = Placed {
+            rect,
+            fitted: state.fit_rect_bounds(rect),
         };
         let unit = mesh.bounds();
         let bounds = Rect::from_points(
-            place(Point::new(unit.left(), unit.top())),
-            place(Point::new(unit.right(), unit.bottom())),
+            place.at(Point::new(unit.left(), unit.top())),
+            place.at(Point::new(unit.right(), unit.bottom())),
         );
         let transform = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
         let linear = glam::DMat2::from_cols(
@@ -70,7 +66,7 @@ impl DrawBatcher {
             transform.y_axis.truncate().truncate(),
         );
         let scale = f64::from(state.max_scale());
-        let mut grid = Grid::of(mesh, rect, bounds, scale);
+        let mut grid = Grid::of(mesh, place, bounds, scale);
         let facing = grid.move_sides_out(linear);
         if !(grid.points.iter().flat_map(GridPoint::texels).flatten()).all(f32::is_finite) {
             (target.segment.budget).record_error(RecordError::Geometry(GeometryError::NonFinite {
@@ -115,6 +111,31 @@ impl DrawBatcher {
         Self::push_shader_fill(segment, state, bounds, paint, paint_as, |_, _| {
             Some(ShaderFillShape::of(ShaderFillGeometry::Patches))
         });
+    }
+}
+
+/// Where the box of a mesh lands.
+#[derive(Clone, Copy)]
+struct Placed {
+    rect: Rect<f64>,
+    /// `rect` on the pixels its sides are drawn on (ADR-0425 §4).
+    fitted: Rect<f64>,
+}
+
+impl Placed {
+    /// The place of `point`, which is in units of the box: over the fitted box, and what lies outside
+    /// as far from the fitted side as it is from the side, so the fit moves nothing by more than it
+    /// moves a side.
+    fn at(&self, point: Point<f64>) -> Point<f64> {
+        let along = |share: f64, length: f64, fitted: f64, fitted_length: f64| {
+            let inside = share.clamp(0.0, 1.0);
+            (share - inside).mul_add(length, inside.mul_add(fitted_length, fitted))
+        };
+        let Self { rect, fitted } = self;
+        Point::new(
+            along(point.x, rect.width(), fitted.left(), fitted.width()),
+            along(point.y, rect.height(), fitted.top(), fitted.height()),
+        )
     }
 }
 
@@ -167,13 +188,10 @@ struct Grid {
 }
 
 impl Grid {
-    /// The points of `mesh` over `rect`, from the corner of `bounds`, at `scale` device pixels for a
+    /// The points of `mesh` where `place` puts them, from the corner of `bounds`, at `scale` device pixels for a
     /// unit of the draw.
-    fn of(mesh: &MeshGradient, rect: Rect<f64>, bounds: Rect<f64>, scale: f64) -> Self {
-        let scaled =
-            |offset: Offset<f64>| Offset::new(offset.dx * rect.width(), offset.dy * rect.height());
+    fn of(mesh: &MeshGradient, place: Placed, bounds: Rect<f64>, scale: f64) -> Self {
         let columns = mesh.columns();
-        let origin = Offset::new(rect.left() - bounds.left(), rect.top() - bounds.top());
         let points = (mesh.points().iter().enumerate()).map(|(index, point)| {
             let MeshHandles {
                 left,
@@ -181,13 +199,18 @@ impl Grid {
                 right,
                 bottom,
             } = mesh.handles(index % columns, index / columns);
+            let at = place.at(point.at);
+            let handle = |handle: Offset<f64>| {
+                let end = place.at(point.at + handle);
+                Offset::new(end.x - at.x, end.y - at.y)
+            };
             GridPoint {
-                at: scaled(Offset::new(point.at.x, point.at.y)) + origin,
+                at: Offset::new(at.x - bounds.left(), at.y - bounds.top()),
                 handles: MeshHandles {
-                    left: scaled(left),
-                    top: scaled(top),
-                    right: scaled(right),
-                    bottom: scaled(bottom),
+                    left: handle(left),
+                    top: handle(top),
+                    right: handle(right),
+                    bottom: handle(bottom),
                 },
                 ways: [0.0; 2],
                 color: mesh.encoded(point.color).map(f64::from),

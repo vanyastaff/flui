@@ -598,6 +598,90 @@ fn an_outer_side_that_turns_has_no_gap() {
     }
 }
 
+/// Nothing is drawn further than a pixel past the points, which is what the draw says it reaches: a
+/// sharp corner is not drawn out, and a box between pixels moves no point by more than it moves a side.
+#[test]
+fn a_mesh_stays_within_its_reach() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let reaches = |shown: &[[u8; 4]]| {
+        let inked = (shown.iter().enumerate()).filter(|(_, pixel)| pixel[0] < 255);
+        inked.fold([SIDE, SIDE, 0, 0], |[left, top, right, bottom], (at, _)| {
+            let (x, y) = (at as u32 % SIDE, at as u32 / SIDE);
+            [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
+        })
+    };
+    let black = |x: f64, y: f64| MeshPoint {
+        handles: Some(MeshHandles::default()),
+        ..MeshPoint::new(Point::new(x, y), Color::rgb(0, 0, 0))
+    };
+    let drawn = |points: [MeshPoint; 4], over: Rect<f64>| {
+        let mesh = MeshGradient::try_new(2, points).expect("a grid of 2 by 2");
+        shown(&renderer, |canvas| {
+            canvas.draw_mesh_gradient(&mesh, over, &Paint::fill(Color::WHITE));
+        })
+    };
+    let spike = [
+        black(60.0, 10.0),
+        black(66.0, 60.0),
+        black(54.0, 60.0),
+        black(60.0, 110.0),
+    ];
+    let [_, top, _, bottom] = reaches(&drawn(spike, box_of(1.0)));
+    assert!(
+        top >= 9 && bottom <= 111,
+        "a corner reaches from {top} to {bottom}"
+    );
+
+    // Sixty boxes of 1.5 pixels to the right of 10.4.
+    let far = [
+        black(0.0, 0.0),
+        black(60.0, 0.0),
+        black(0.0, 20.0),
+        black(60.0, 20.0),
+    ];
+    let shown = drawn(far, Rect::from_xywh(10.4, 10.4, 1.5, 1.5));
+    let [left, top, right, bottom] = reaches(&shown);
+    assert_eq!([left, top], [10, 10]);
+    assert!(
+        (100..=102).contains(&right) && (40..=42).contains(&bottom),
+        "{right}, {bottom}"
+    );
+}
+
+/// A colour is read where it stands also where a side of the grid is one point.
+#[test]
+fn the_tip_of_a_mesh_has_the_color_of_its_point() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (gray, white) = (Color::rgb(110, 110, 110), Color::rgb(210, 210, 210));
+    let points = [
+        (14.0, 14.0, gray),
+        (14.0, 14.0, gray),
+        (4.0, 124.0, white),
+        (124.0, 14.0, white),
+    ];
+    let points = points.map(|(x, y, color)| MeshPoint::new(Point::new(x, y), color));
+    let mesh = MeshGradient::try_new(2, points)
+        .expect("a grid of 2 by 2")
+        .in_color_space(GradientColorSpace::Srgb);
+    let shown = shown(&renderer, |canvas| {
+        canvas.draw_mesh_gradient(&mesh, box_of(1.0), &Paint::fill(Color::WHITE));
+    });
+    // From the point outwards it only gets lighter, a step a pixel.
+    let mut before = 110;
+    for step in 1..30 {
+        let [shown, ..] = pixel(&shown, 14 + step, 14 + step);
+        assert!(
+            shown + DITHER >= before && shown <= 110 + 4 * step as u8,
+            "{step} pixels from the tip: {shown} after {before}"
+        );
+        before = shown;
+    }
+}
+
 /// Between a colour and one that is half clear, alpha and colour go by curves of their own: what is
 /// shown is no brighter than its alpha allows.
 #[test]

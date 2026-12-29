@@ -62,7 +62,8 @@ impl MeshPoint {
 ///
 /// Four neighbours bound a patch whose sides are cubic Bézier curves, and inside a patch a colour
 /// goes from corner to corner by a cubic that levels off where the colours of a row or a column
-/// turn, so along a line of points it stays between the two it lies between. The points
+/// turn. Between points of one alpha a line of points shows no colour past the two it lies between;
+/// where the alphas differ too, none past the range of all the points. The points
 /// are in the units of the box the gradient fills. What no patch covers shows what lies under the
 /// gradient, and where patches overlap the later one, by rows, is on top.
 ///

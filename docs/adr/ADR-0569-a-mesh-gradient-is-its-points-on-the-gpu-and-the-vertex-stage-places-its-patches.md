@@ -89,12 +89,14 @@ child and cuts the gradient there.
 
 - Good, because a mesh of 3 by 3 costs the CPU nine points of 96 bytes a frame, whatever the window.
 - Good, because clip, opacity, every blend mode and retained chunks come from the shader fill it is.
-- Good, because every number it depends on is in the points: a motion track over them needs no other
-  geometry.
+- Good, because everything a draw holds is worked out from the points and the transform: a motion track
+  over the points repeats that for each sample and needs no other geometry.
 - Bad, because a vertex is evaluated twice, once for the strip above it and once for the one below: a
   patch has at most 64 by 64 cells, and an index buffer would be one more thing to hold.
 - Bad, because a mesh whose outer side folds back over itself within a pixel gets a share by the
   nearest curve and not by area.
+- Bad, because one direction round serves the whole outline: where it crosses itself, the smaller part is
+  drawn a pixel too small.
 - Neutral, because SwiftUI's switch to plain linear colours (`smoothsColors`) has no counterpart: two
   rows and two columns are linear already.
 

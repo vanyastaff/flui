@@ -175,6 +175,13 @@ fn vs_patches(
         let top = -facing * sideNormal(patchPlace(cut, slope_u, start));
         let bottom = facing * sideNormal(patchPlace(cut, slope_u, end));
 
+        // A side that is one point ends nothing: the two beside it meet there, and move it.
+        let sides = borders & vec4<bool>(
+            any(left != vec2<f32>(0.0)),
+            any(right != vec2<f32>(0.0)),
+            any(top != vec2<f32>(0.0)),
+            any(bottom != vec2<f32>(0.0)),
+        );
         let first_in = vec2<bool>(cell.x == 0u, cell.y == 0u);
         let last_in = vec2<bool>(cell.x == steps, cell.y == steps);
         let on = borders & vec4<bool>(first_in.x, last_in.x, first_in.y, last_in.y);
@@ -211,7 +218,8 @@ fn vs_patches(
                 abs(dot(next_u - at, select(left, right, on.y))),
                 abs(dot(next_v - at, select(top, bottom, on.w))),
             );
-            shade += step * vec2<f32>(f32(on.y) - f32(on.x), f32(on.w) - f32(on.z))
+            let past = on & sides;
+            shade += step * vec2<f32>(f32(past.y) - f32(past.x), f32(past.w) - f32(past.z))
                 / max(long, vec2<f32>(1.0));
             at += out;
         }
@@ -231,13 +239,6 @@ fn vs_patches(
         );
         let deep = 0.25
             * vec4<f32>(length(to_left), length(to_right), length(to_top), length(to_bottom));
-        // A side that is one point ends nothing: the two beside it meet there.
-        let sides = borders & vec4<bool>(
-            any(left != vec2<f32>(0.0)),
-            any(right != vec2<f32>(0.0)),
-            any(top != vec2<f32>(0.0)),
-            any(bottom != vec2<f32>(0.0)),
-        );
         inside = select(vec4<f32>(FAR), select(max(away, deep), away, on), sides);
     }
 
