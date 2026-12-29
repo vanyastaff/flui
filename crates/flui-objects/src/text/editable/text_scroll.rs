@@ -129,8 +129,8 @@ impl TextScroll {
     }
 
     /// Whether any part of a caret that takes `caret` of the text was in view
-    /// when the field was last laid out. A part of it that rounding alone leaves there is not:
-    /// a text scrolled by whole lines ends a line off its caret's by such a part.
+    /// when the field was last laid out. A part under [`ROUNDING`] does not count: where the text
+    /// is scrolled by whole lines, rounding can leave such a part of a line that is out of view.
     pub(super) fn showed(&self, caret: &Range<f64>) -> bool {
         let from = self.position.pixels();
         let to = from + self.position.viewport_dimension();
