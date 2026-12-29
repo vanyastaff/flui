@@ -66,7 +66,8 @@ impl CubeLevel {
     pub(super) fn sample(&self, direction: [f32; 3]) -> [f32; 3] {
         let (face, u, v) = face_of(direction);
         let side = self.face as f32;
-        let (x, y) = ((u + 1.0) * 0.5 * side - 0.5, (v + 1.0) * 0.5 * side - 0.5);
+        let place = |at: f32| f32::midpoint(at, 1.0) * side - 0.5;
+        let (x, y) = (place(u), place(v));
         let (left, top) = (x.floor(), y.floor());
         let (right, below) = (x - left, y - top);
         let weights = [
@@ -94,7 +95,11 @@ impl CubeLevel {
         } else {
             let on_face = |at: f32| (at + 0.5) / side * 2.0 - 1.0;
             let (face, u, v) = face_of(direction_on(face, on_face(column), on_face(row)));
-            let texel = |at: f32| ((at + 1.0) * 0.5 * side).floor().clamp(0.0, side - 1.0);
+            let texel = |at: f32| {
+                (f32::midpoint(at, 1.0) * side)
+                    .floor()
+                    .clamp(0.0, side - 1.0)
+            };
             (face, texel(u), texel(v))
         };
         let side = self.face as usize;
@@ -203,15 +208,13 @@ impl Panorama {
             let column = (left + across).rem_euclid(self.width as f32) as usize;
             self.texels[row * self.width + column.min(self.width - 1)]
         };
-        let (a, b, c, d) = (
-            texel(0.0, 0.0),
-            texel(0.0, 1.0),
-            texel(1.0, 0.0),
-            texel(1.0, 1.0),
+        let ([near, next], [under, beyond]) = (
+            [texel(0.0, 0.0), texel(0.0, 1.0)],
+            [texel(1.0, 0.0), texel(1.0, 1.0)],
         );
         std::array::from_fn(|channel| {
-            let above = a[channel] + (b[channel] - a[channel]) * right;
-            let under = c[channel] + (d[channel] - c[channel]) * right;
+            let above = near[channel] + (next[channel] - near[channel]) * right;
+            let under = under[channel] + (beyond[channel] - under[channel]) * right;
             above + (under - above) * below
         })
     }

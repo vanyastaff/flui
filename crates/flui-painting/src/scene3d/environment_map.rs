@@ -300,11 +300,11 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// leaves without length (Duff and others 2017).
 fn tangents([x, y, z]: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let sign = 1.0_f32.copysign(z);
-    let a = -1.0 / (sign + z);
-    let b = x * y * a;
+    let share = -1.0 / (sign + z);
+    let skew = x * y * share;
     (
-        [1.0 + sign * x * x * a, sign * b, -sign * x],
-        [b, sign + y * y * a, -y],
+        [1.0 + sign * x * x * share, sign * skew, -sign * x],
+        [skew, sign + y * y * share, -y],
     )
 }
 
