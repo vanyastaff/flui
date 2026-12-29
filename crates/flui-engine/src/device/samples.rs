@@ -55,29 +55,38 @@ impl SingleCoverage {
     }
 }
 
-/// Whether a render pass carries a transient `Depth16Unorm` attachment for
-/// single-coverage strokes (ADR-0481 §2 & §3).
+/// The depth an occluder writes and what lies under it is tested against (ADR-0427 §3).
+pub(crate) const OCCLUDER_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// What a render pass attaches a transient depth for, if it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum StrokeDepth {
-    /// The pass has no stroke depth attachment.
+pub(crate) enum DepthUse {
+    /// The pass has no depth attachment.
     Absent,
-    /// The pass carries a transient `Depth16Unorm` attachment cleared to `0.0`.
-    Present,
+    /// Single-coverage strokes (ADR-0481 §2 & §3): `Depth16Unorm`, cleared to `0.0`.
+    Strokes,
+    /// Opaque rectangles that hide what was painted before them (ADR-0427 §3):
+    /// [`OCCLUDER_DEPTH`], cleared to `1.0`, in a pass of one sample.
+    Occluders,
 }
 
-impl StrokeDepth {
-    /// `Present` when `present` holds.
+impl DepthUse {
+    /// `Strokes` when `present` holds.
     #[inline]
     pub(crate) const fn from_present(present: bool) -> Self {
-        if present { Self::Present } else { Self::Absent }
+        if present { Self::Strokes } else { Self::Absent }
     }
 
-    /// The position of this state in a pair indexed `[Absent, Present]`.
+    /// How many of them there are.
+    pub(crate) const COUNT: usize = 3;
+
+    /// The position of this use among [`Self::COUNT`].
     #[inline]
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Absent => 0,
-            Self::Present => 1,
+            Self::Strokes => 1,
+            Self::Occluders => 2,
         }
     }
 }
@@ -85,48 +94,56 @@ impl StrokeDepth {
 /// Depth-stencil state of a pipeline in a 2D pass (ADR-0481 §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PassDepth {
-    /// No depth attachment (`StrokeDepth::Absent`).
+    /// No depth attachment (`DepthUse::Absent`).
     None,
     /// `Depth16Unorm` attached, passthrough (`Always`, write off) for fills and
-    /// non-stroke draws sharing a `StrokeDepth::Present` pass.
+    /// non-stroke draws sharing a `DepthUse::Strokes` pass.
     Passthrough,
     /// `Depth16Unorm` attached, single-coverage (`Greater`, write on) for
     /// `SingleCoverage::Required` strokes.
     SingleCoverage,
+    /// [`OCCLUDER_DEPTH`] attached, tested (`LessEqual`, write off) for a draw in a
+    /// `DepthUse::Occluders` pass.
+    Tested,
 }
 
 impl PassDepth {
     /// Depth state a pipeline needs for a draw with `single_coverage` in a pass
-    /// with `stroke_depth`.
+    /// with `depth_use`.
     #[inline]
-    pub(crate) const fn for_draw(
-        stroke_depth: StrokeDepth,
-        single_coverage: SingleCoverage,
-    ) -> Self {
-        match (stroke_depth, single_coverage) {
-            (StrokeDepth::Absent, _) => Self::None,
-            (StrokeDepth::Present, SingleCoverage::NotNeeded) => Self::Passthrough,
-            (StrokeDepth::Present, SingleCoverage::Required) => Self::SingleCoverage,
+    pub(crate) const fn for_draw(depth_use: DepthUse, single_coverage: SingleCoverage) -> Self {
+        match (depth_use, single_coverage) {
+            (DepthUse::Absent, _) => Self::None,
+            (DepthUse::Strokes, SingleCoverage::NotNeeded) => Self::Passthrough,
+            (DepthUse::Strokes, SingleCoverage::Required) => Self::SingleCoverage,
+            (DepthUse::Occluders, SingleCoverage::NotNeeded) => Self::Tested,
+            (DepthUse::Occluders, SingleCoverage::Required) => {
+                panic!("BUG: a stroke that covers a sample twice is in a pass with occluders")
+            }
         }
     }
 
     /// Passthrough depth state for non-stroke draws in a pass with
-    /// `stroke_depth`.
+    /// `depth_use`.
     #[inline]
-    pub(crate) const fn passthrough(stroke_depth: StrokeDepth) -> Self {
-        match stroke_depth {
-            StrokeDepth::Absent => Self::None,
-            StrokeDepth::Present => Self::Passthrough,
+    pub(crate) const fn passthrough(depth_use: DepthUse) -> Self {
+        match depth_use {
+            DepthUse::Absent => Self::None,
+            DepthUse::Strokes => Self::Passthrough,
+            DepthUse::Occluders => Self::Tested,
         }
     }
 
     /// Single-coverage depth state for stroke-only passes (`isolation_pass`,
-    /// `GpuReplay::replay_shader_fills`) with `stroke_depth`.
+    /// `GpuReplay::replay_shader_fills`) with `depth_use`.
     #[inline]
-    pub(crate) const fn single_coverage(stroke_depth: StrokeDepth) -> Self {
-        match stroke_depth {
-            StrokeDepth::Absent => Self::None,
-            StrokeDepth::Present => Self::SingleCoverage,
+    pub(crate) const fn single_coverage(depth_use: DepthUse) -> Self {
+        match depth_use {
+            DepthUse::Absent => Self::None,
+            DepthUse::Strokes => Self::SingleCoverage,
+            DepthUse::Occluders => {
+                panic!("BUG: an isolated or a stepped draw has no pass with occluders")
+            }
         }
     }
 
@@ -138,6 +155,13 @@ impl PassDepth {
                 format: wgpu::TextureFormat::Depth16Unorm,
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            Self::Tested => Some(wgpu::DepthStencilState {
+                format: OCCLUDER_DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),

@@ -9,7 +9,10 @@ const SIZE: u32 = 128;
 
 /// The frame `draw` records, read back, and the depths of its boxes in an early-Z pass
 /// (`EarlyZState::box_depths`).
-fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, Option<Vec<(f32, bool)>>) {
+fn render(
+    in_order: bool,
+    draw: impl FnOnce(&mut FramePainter),
+) -> (Vec<u8>, Option<Vec<(f32, bool)>>) {
     let (device, queue) = test_device_and_queue();
     let (target, _view) = crate::tests::support::create_target(
         &device,
@@ -26,6 +29,7 @@ fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, Option<Vec<(f32, bo
         (SIZE, SIZE),
     );
     let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter.replay.early_z.draws_in_order = in_order;
     painter.begin_frame().expect("frame begins");
     draw(&mut painter);
     painter
@@ -68,23 +72,15 @@ fn stack(painter: &mut FramePainter) {
 }
 
 /// The stack draws alike in the early-Z pass, where a box hides what is under its solid part, and
-/// in the ordered one, where a path at the corner sends it and nothing is hidden.
+/// in the ordered one, where nothing is hidden.
 ///
 /// Red-check: leave the corners out of `solid_part`, and the pixels past an arc take its colour;
 /// give a part its box's own depth, and two stand at one.
 #[test]
 fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
-    let (hidden, depths) = render(stack);
-    let (ordered, none) = render(|painter| {
-        stack(painter);
-        let mut path = flui_painting::paint::Path::new();
-        path.move_to(Point::new(120.0, 128.0));
-        path.line_to(Point::new(128.0, 120.0));
-        path.line_to(Point::new(128.0, 128.0));
-        path.close();
-        painter.draw_path(&path, &Paint::fill(Color::WHITE));
-    });
-    assert_eq!(none, None, "a path takes the ordered route");
+    let (hidden, depths) = render(false, stack);
+    let (ordered, none) = render(true, stack);
+    assert_eq!(none, None, "the ordered route has no depths");
     // The page; then each box, and right before it the solid part of an opaque one, in front of
     // the box and behind whatever is painted next.
     let depths = depths.expect("boxes alone take the early-Z route");
@@ -103,7 +99,6 @@ fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
     );
     let differing: Vec<_> = (0..SIZE * SIZE)
         .map(|at| (at % SIZE, at / SIZE))
-        .filter(|&(x, y)| x < 116 || y < 116)
         .filter(|&(x, y)| {
             let at = ((y * SIZE + x) * 4) as usize;
             hidden[at..at + 4] != ordered[at..at + 4]

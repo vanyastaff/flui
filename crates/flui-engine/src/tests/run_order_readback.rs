@@ -237,8 +237,8 @@ fn drawn(renderer: &crate::headless::HeadlessRenderer, scene: &Scene) -> (Vec<u8
 /// Draws laid over each other at random, under no clip, a rectangle or a
 /// rounded one, read back as the recorded order paints them, whichever of them
 /// were joined: those every kind of which has a compact pipeline, drawn against
-/// the depth of the opaque rectangles, and those a path or a picture keeps out
-/// of that pass.
+/// the depth of the opaque rectangles, and those with a path or a picture among them, whose boxes
+/// are too small to send them there (`among_occluders.rs` draws the same with large ones).
 ///
 /// Red-check: with an opaque rectangle left whole by its scissor (`lay_out`),
 /// with a run moved past one it meets (`apart_since`), or with the scissor of a
@@ -311,13 +311,14 @@ fn overlapping_draws_of_every_kind_keep_paint_order() {
 }
 
 /// A list whose rows each hold a card, a picture, an icon and a divider draws
-/// each kind once, however many rows it has.
+/// each kind once, however many rows it has: from four on their cards hide enough for a pass with
+/// occluders, whose rectangles are one more call.
 #[test]
 fn rows_of_mixed_content_draw_each_kind_once() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let calls = [2_u32, 6].map(|rows| {
+    let calls = [4_u32, 6].map(|rows| {
         let picture = Image::from_rgba8(2, 2, vec![200; 16]);
         let scene = scene(|canvas| {
             for row in 0..rows {
@@ -345,7 +346,7 @@ fn rows_of_mixed_content_draw_each_kind_once() {
         });
         drawn(&renderer, &scene).1
     });
-    assert_eq!(calls[0], calls[1], "two rows and six take the same calls");
+    assert_eq!(calls[0], calls[1], "four rows and six take the same calls");
 }
 
 /// Rows of a shadow, a card with a circle, which is a rounded box as it is, and a gradient on a page draw each kind

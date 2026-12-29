@@ -62,18 +62,18 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection,
-    GridParentData, MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment,
-    OverflowBoxFit, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection,
-    WrapAlignment, WrapCrossAlignment,
+    AnimatedSizeState, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
+    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
+    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
+    WrapCrossAlignment,
 };
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
-    RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderConstrainedBox,
-    RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
-    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
-    RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
+    RenderAnimatedSize, RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline,
+    RenderConstrainedBox, RenderConstrainedOverflowBox, RenderConstraintsTransformBox,
+    RenderContainer, RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox,
+    RenderFirstThatFits, RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
     RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
     RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
     RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,

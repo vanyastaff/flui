@@ -47,7 +47,7 @@ pub(crate) use error::{FailureSubstitute, NoErrorViewAbove, recovery_view_for};
 pub use equal::ViewValue;
 pub use flui_macros::{Observable, StatefulView, StatelessView, ViewValue};
 pub use inherited::{FieldMask, FieldOf, FieldSet, Fields, InheritedView, Observable};
-pub use into_view::{BoxedElement, BoxedView, IntoElement, IntoView, ViewExt};
+pub use into_view::{BoxedView, IntoView, ViewExt};
 pub use memo::Memo;
 pub use parent_data::{ParentDataConfig, ParentDataView};
 pub use proxy::ProxyView;

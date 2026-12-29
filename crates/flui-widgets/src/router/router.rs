@@ -632,6 +632,7 @@ impl<R: Routable> RouterState<R> {
         let observer = shared.observer();
         let url_owner: Rc<dyn UrlOwner> = Rc::new(RouterUrlOwner {
             shared: Rc::downgrade(&shared),
+            published: RefCell::new(None),
         });
         let url = url_slot.map(|slot| slot.register(&url_owner));
         RouterState {
@@ -1043,6 +1044,16 @@ impl Drop for Editing<'_> {
 /// the intent's path into `R` and applies it as the router's own handle does.
 struct RouterUrlOwner<R: Routable> {
     shared: Weak<RouterShared<R>>,
+    /// What [`stack`](UrlOwner::stack) answered last, kept so that a frame that moved nowhere
+    /// neither runs a route's `to_path` nor allocates.
+    published: RefCell<Option<PublishedStack>>,
+}
+
+/// The locations a router last published, and the entries they are the locations of. A route
+/// prints again only once an entry, or its revision, is another.
+struct PublishedStack {
+    entries: Vec<(EntryKey, u64)>,
+    locations: Rc<[RoutePath]>,
 }
 
 impl<R: Routable> RouterUrlOwner<R> {
@@ -1168,18 +1179,26 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
         })
     }
 
-    fn location(&self) -> Option<RoutePath> {
-        self.shared
-            .upgrade()
-            .and_then(|shared| shared.top_location())
-    }
-
-    fn stack(&self) -> Vec<RoutePath> {
-        let Some(shared) = self.shared.upgrade() else {
-            return Vec::new();
-        };
-        let routes = shared.routes();
-        routes.0.iter().map(|route| route.to_path()).collect()
+    fn stack(&self) -> Option<Rc<[RoutePath]>> {
+        let shared = self.shared.upgrade()?;
+        if let Some(published) = &*self.published.borrow()
+            && all_keys(&shared.stack.borrow(), &[]).eq(published.entries.iter().copied())
+        {
+            return Some(Rc::clone(&published.locations));
+        }
+        // `to_path` is the route's and may drive this router: it runs with nothing borrowed, and
+        // what it prints is kept for the entries it was asked of.
+        let entries = shared.entries();
+        let locations: Rc<[RoutePath]> = entries
+            .0
+            .iter()
+            .map(|entry| entry.route.to_path())
+            .collect();
+        self.published.replace(Some(PublishedStack {
+            entries: all_keys(&entries.0, &[]).collect(),
+            locations: Rc::clone(&locations),
+        }));
+        Some(locations)
     }
 }
 

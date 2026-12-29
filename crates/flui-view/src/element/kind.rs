@@ -377,7 +377,7 @@ impl ElementKind {
     /// The `&mut dyn ElementBase` companion to [`Self::element`], for the
     /// element-tree accessors that drive lifecycle (`mount`/`update`/
     /// `unmount`) through the `ElementBase` surface.
-    pub fn element_mut(&mut self) -> &mut dyn ElementBase {
+    pub(crate) fn element_mut(&mut self) -> &mut dyn ElementBase {
         match self {
             Self::Stateless(e) => &mut **e,
             Self::Stateful(e) => &mut **e,
@@ -391,10 +391,7 @@ impl ElementKind {
 
     /// Consume into a type-erased `Box<dyn ElementBase>` (trait upcast).
     ///
-    /// Bridges to the `IntoElement` / `BoxedElement` type-erasure utility,
-    /// which is a separate surface from the element-tree's `ElementKind`
-    /// storage — it intentionally re-erases to the base trait for callers that
-    /// only want an opaque element handle.
+    /// What the development reload downcasts an element through (`crate::reload`).
     #[must_use]
     pub fn into_boxed(self) -> Box<dyn ElementBase> {
         match self {

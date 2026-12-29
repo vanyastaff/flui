@@ -1412,17 +1412,16 @@ fn a_driver_notes_a_node_marked_for_layout_once() {
         .local_render_invalidation_handle(node)
         .expect("the node is attached");
     let pipeline = flui_rendering::pipeline::PipelineCell::new(owner);
-    let mut asked = flui_foundation::SlotSet::new();
+    let mut noted = flui_rendering::pipeline::NotedLayouts::default();
 
     handle.mark_needs_paint().expect("the node is attached");
-    assert!(!pipeline.note_layout_marks(&mut asked), "a paint mark");
+    assert!(!pipeline.note_layout_marks(&mut noted), "a paint mark");
     handle.mark_needs_layout().expect("the node is attached");
     assert!(
-        pipeline.note_layout_marks(&mut asked),
+        pipeline.note_layout_marks(&mut noted),
         "beside a paint mark"
     );
-    assert!(!pipeline.note_layout_marks(&mut asked), "noted before");
-    assert_eq!(asked.as_slice(), [node]);
+    assert!(!pipeline.note_layout_marks(&mut noted), "noted before");
 }
 
 /// Sources whose withdrawals panic leave no other listened to, and the node keeps none.

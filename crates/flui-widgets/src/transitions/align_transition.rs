@@ -2,17 +2,13 @@
 //! [`Animation<Alignment>`].
 
 use flui_foundation::CreationSite;
-use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::Animation;
-use flui_objects::AlignMotion;
+use flui_objects::RenderAnimatedAlign;
 use flui_painting::Alignment;
-use flui_view::prelude::{BuildContext, StatefulView};
-use flui_view::{BoxedView, Child, IntoView, ViewExt, ViewState};
-
-use super::align_view::AnimatedAlignView;
-use super::proxy_slot::ProxySlot;
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Aligns its child within itself at an [`Alignment`] read off an
 /// [`Animation`], sizing itself as an `Align` does.
@@ -32,13 +28,12 @@ use super::proxy_slot::ProxySlot;
 /// let moving = AlignTransition::new(alignment, Text::new("hi"));
 /// controller.forward(); // the child crosses the box diagonally
 /// ```
-#[derive(Clone, StatefulView)]
+#[derive(Clone)]
 pub struct AlignTransition {
     alignment: Rc<dyn Animation<Alignment>>,
     width_factor: Option<f64>,
     height_factor: Option<f64>,
-    child: BoxedView,
-    #[view(site)]
+    child: Child,
     site: CreationSite,
 }
 
@@ -50,7 +45,7 @@ impl AlignTransition {
             alignment,
             width_factor: None,
             height_factor: None,
-            child: child.into_view().boxed(),
+            child: Child::some(child.into_view()),
             site: CreationSite::here(),
         }
     }
@@ -82,35 +77,26 @@ impl std::fmt::Debug for AlignTransition {
     }
 }
 
-/// State for [`AlignTransition`]: the proxy the render object listens to,
-/// kept across rebuilds so a new `alignment` retargets it in place.
-#[derive(Debug)]
-pub struct AlignTransitionState {
-    alignment: ProxySlot<Alignment>,
-}
+impl ConfiguredView for AlignTransition {
+    type Protocol = BoxProtocol;
+    type Render = RenderAnimatedAlign;
 
-impl ViewState<AlignTransition> for AlignTransitionState {
-    fn build(&self, view: &AlignTransition, _ctx: &dyn BuildContext) -> impl IntoView {
-        AnimatedAlignView {
-            motion: AlignMotion::Alignment(self.alignment.proxy()),
-            alignment: Alignment::CENTER,
-            width_factor: view.width_factor,
-            height_factor: view.height_factor,
-            child: Child::some(view.child.clone()),
+    fn configure(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderAnimatedAlign>,
+    ) -> RenderAnimatedAlign {
+        let mut aligned = RenderAnimatedAlign::new(Rc::clone(&self.alignment));
+        if let Some(factor) = self.width_factor {
+            aligned = aligned.with_width_factor(factor);
         }
-    }
-
-    fn did_update_view(&mut self, _old_view: &AlignTransition, new_view: &AlignTransition) {
-        self.alignment.retarget(&new_view.alignment);
-    }
-}
-
-impl StatefulView for AlignTransition {
-    type State = AlignTransitionState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        AlignTransitionState {
-            alignment: ProxySlot::new(&self.alignment),
+        if let Some(factor) = self.height_factor {
+            aligned = aligned.with_height_factor(factor);
         }
+        aligned
     }
+
+    flui_view::single_child_view_children!();
 }
+
+impl_render_view!(AlignTransition, site = site);
