@@ -56,7 +56,6 @@ use crate::element::child_manager::{ChildManager, ChildManagerRegistry};
 use crate::tree::ElementNode;
 use crate::view::FrameworkError;
 use flui_foundation::RebuildReasons;
-use rustc_hash::FxHashMap;
 
 /// Borrowed live-tree access carried by [`ElementOwner`] while a
 /// `build_scope` drain runs an element's `build()`.
@@ -151,7 +150,7 @@ pub struct ElementOwner<'a> {
     pub(crate) partitioned_dirty_count: usize,
 
     /// Accumulated causes for ids already in `dirty_elements`.
-    pub(crate) dirty_reasons: &'a mut FxHashMap<ElementId, RebuildReasons>,
+    pub(crate) dirty_reasons: &'a mut super::DirtyReasons,
 
     /// Inactive elements queue (deactivated but not yet unmounted).
     /// Drained by `BuildOwner::finalize_tree` at end-of-frame.
@@ -420,17 +419,12 @@ impl ElementOwner<'_> {
     /// inside a build pass the wake is owed to the end of the pass.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
         self.external_inbox.note_local_admission();
-        let newly_queued = match self.dirty_reasons.entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(RebuildReasons::from_reason(reason));
-                self.dirty_elements.push(id, depth);
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().insert(reason);
-                false
-            }
-        };
+        let newly_queued = self
+            .dirty_reasons
+            .add(id, RebuildReasons::from_reason(reason));
+        if newly_queued {
+            self.dirty_elements.push(id, depth);
+        }
         match &mut self.frame_wake {
             FrameWake::Now(request_frame) => self
                 .external_inbox

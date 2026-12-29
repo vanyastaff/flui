@@ -97,7 +97,7 @@ pub struct BuildOwner {
     ///
     /// `pub(crate)` for the [`ElementOwner`](super::ElementOwner)
     /// split-borrow.
-    pub(crate) dirty_reasons: FxHashMap<ElementId, RebuildReasons>,
+    pub(crate) dirty_reasons: super::DirtyReasons,
 
     /// GlobalKey registry: key hash -> element ID.
     ///
@@ -246,10 +246,10 @@ pub struct BuildOwner {
     ///
     /// A mid-drain absorb for an id already dirty (on the heap or in a
     /// deferred layout-builder-scope bucket) is always a free merge. A
-    /// Vacant absorb for an id NOT in this set is the first time it has come
+    /// absorb with no entry for an id NOT in this set is the first time it has come
     /// up this frame and is also free — a page whose N unrelated elements
     /// each get notified once in one frame performs N such absorbs, all
-    /// legitimate. A Vacant absorb for an id ALREADY in this set is a
+    /// legitimate. A absorb with no entry for an id ALREADY in this set is a
     /// RE-ENTRY — it built, its `dirty_reasons` entry was removed, and it
     /// landed in the inbox again before the next pop, whether from itself
     /// (a self-reschedule), from a child it just built notifying it back,
@@ -450,7 +450,7 @@ impl BuildOwner {
         let focus_manager = std::mem::ManuallyDrop::into_inner(focus_manager);
         let owner = Self {
             dirty_elements: DirtyQueue::default(),
-            dirty_reasons: FxHashMap::default(),
+            dirty_reasons: super::DirtyReasons::default(),
             global_keys: GlobalKeyRegistry::new(),
             global_key_reservations: Box::new(GlobalKeyReservations::new()),
             global_key_diagnostics: Vec::new(),
@@ -517,17 +517,12 @@ impl BuildOwner {
     /// only knows the sibling slot index cannot mis-order the drain.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
         self.external_inbox.note_local_admission();
-        let newly_queued = match self.dirty_reasons.entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(RebuildReasons::from_reason(reason));
-                self.dirty_elements.push(id, depth);
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().insert(reason);
-                false
-            }
-        };
+        let newly_queued = self
+            .dirty_reasons
+            .add(id, RebuildReasons::from_reason(reason));
+        if newly_queued {
+            self.dirty_elements.push(id, depth);
+        }
         self.external_inbox
             .request_frame_contained(newly_queued, self.on_build_scheduled.as_deref());
     }
@@ -637,7 +632,7 @@ impl BuildOwner {
     /// scheduling state through this diagnostic API.
     #[must_use]
     pub fn pending_rebuild_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
-        let mut pending = self.dirty_reasons.get(&element).copied();
+        let mut pending = self.dirty_reasons.get(element);
         let external = self.external_inbox.get(element);
         let marked = self.reactive.pending_reasons(element);
         for more in [external, marked].into_iter().flatten() {

@@ -1,0 +1,163 @@
+//! Why each queued element is owed a build: one entry an element, reached by its slot.
+//!
+//! The absorb and the pop consult this for every woken reader, so an entry is found through a
+//! [`SlotIndex`], which compares the whole key at the slot, and no element is hashed
+//! (ADR-0549 §1). A slot holds one entry: an element that takes the slot of one that left while
+//! queued replaces that one's entry, and the queue's entry of the element that left then finds
+//! no reasons, which the pop reads as an element that is gone.
+
+use flui_foundation::{ElementId, RebuildReasons, SlotIndex};
+
+/// The reasons of the elements the build owner has queued.
+#[derive(Debug, Default)]
+pub(crate) struct DirtyReasons {
+    entries: Vec<(ElementId, RebuildReasons)>,
+    index: SlotIndex<ElementId>,
+}
+
+impl DirtyReasons {
+    fn key_of(entry: &(ElementId, RebuildReasons)) -> ElementId {
+        entry.0
+    }
+
+    /// The reasons `id` is queued for.
+    #[inline]
+    pub(crate) fn get(&self, id: ElementId) -> Option<RebuildReasons> {
+        self.index
+            .find(&self.entries, id, Self::key_of)
+            .map(|position| self.entries[position].1)
+    }
+
+    /// The reasons `id` is queued for, to add to.
+    #[inline]
+    pub(crate) fn get_mut(&mut self, id: ElementId) -> Option<&mut RebuildReasons> {
+        self.index
+            .find(&self.entries, id, Self::key_of)
+            .map(|position| &mut self.entries[position].1)
+    }
+
+    /// Whether `id` is queued.
+    #[inline]
+    pub(crate) fn contains(&self, id: ElementId) -> bool {
+        self.index.find(&self.entries, id, Self::key_of).is_some()
+    }
+
+    /// Adds `reasons` to the entry of `id`. Returns whether the entry is new: the caller then
+    /// queues the element.
+    #[inline]
+    pub(crate) fn add(&mut self, id: ElementId, reasons: RebuildReasons) -> bool {
+        if let Some(existing) = self.get_mut(id) {
+            existing.merge(reasons);
+            return false;
+        }
+        self.insert(id, reasons);
+        true
+    }
+
+    /// Gives `id`, which is not queued, the entry `reasons`. An entry of an element that held
+    /// the same slot before is replaced.
+    #[inline]
+    pub(crate) fn insert(&mut self, id: ElementId, reasons: RebuildReasons) {
+        if let Some(position) = self.index.occupant(&self.entries, id, Self::key_of) {
+            self.entries[position] = (id, reasons);
+            return;
+        }
+        self.index.insert(id, self.entries.len());
+        self.entries.push((id, reasons));
+    }
+
+    /// Takes the entry of `id` out.
+    #[inline]
+    pub(crate) fn remove(&mut self, id: ElementId) -> Option<RebuildReasons> {
+        self.index
+            .swap_remove(&mut self.entries, id, Self::key_of)
+            .map(|(_, reasons)| reasons)
+    }
+
+    /// How many elements are queued.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Forgets every entry, in the time of the entries held.
+    #[cfg(test)]
+    pub(crate) fn clear(&mut self) {
+        self.index
+            .remove_all(self.entries.iter().map(|(id, _)| *id));
+        self.entries.clear();
+    }
+
+    /// Gives back the room beyond the entries held (memory pressure).
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.entries.shrink_to_fit();
+        self.index.shrink();
+    }
+
+    /// The bytes the entries and the index hold, used or not.
+    pub(crate) fn room_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<(ElementId, RebuildReasons)>()
+            + self.index.capacity() * size_of::<u32>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::RebuildReason;
+
+    use super::*;
+
+    fn reasons(reason: RebuildReason) -> RebuildReasons {
+        RebuildReasons::from_reason(reason)
+    }
+
+    #[test]
+    fn an_element_is_found_by_its_whole_key_and_not_by_its_slot_alone() {
+        let mut table = DirtyReasons::default();
+        let first = ElementId::new(3);
+        assert!(table.add(first, reasons(RebuildReason::StateChange)));
+        assert!(!table.add(first, reasons(RebuildReason::SignalChange)));
+        let both = table.get(first).expect("queued");
+        assert!(
+            both.contains(RebuildReason::StateChange) && both.contains(RebuildReason::SignalChange)
+        );
+
+        // The slot of `first`, under another generation.
+        let next = ElementId::new_gen(
+            first.index(),
+            first.generation().next().expect("a second generation"),
+        );
+        assert_eq!(table.get(next), None);
+        assert!(table.add(next, reasons(RebuildReason::ParentUpdate)));
+        assert_eq!(
+            table.get(first),
+            None,
+            "the slot's entry went to the element that took it"
+        );
+        assert_eq!(table.len(), 1);
+        assert_eq!(
+            table.remove(next),
+            Some(reasons(RebuildReason::ParentUpdate))
+        );
+        assert!(!table.contains(next));
+    }
+
+    #[test]
+    fn a_removal_keeps_every_other_entry_findable() {
+        let mut table = DirtyReasons::default();
+        let ids: Vec<_> = (1..=8).map(ElementId::new).collect();
+        for &id in &ids {
+            table.insert(id, reasons(RebuildReason::StateChange));
+        }
+        for &id in &[ids[0], ids[7], ids[3]] {
+            assert!(table.remove(id).is_some());
+        }
+        for (at, &id) in ids.iter().enumerate() {
+            assert_eq!(table.contains(id), ![0, 7, 3].contains(&at), "{id:?}");
+        }
+        table.clear();
+        assert!(ids.iter().all(|&id| !table.contains(id)));
+        table.shrink_to_fit();
+        assert_eq!(table.room_bytes(), 0);
+    }
+}

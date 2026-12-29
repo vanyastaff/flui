@@ -205,13 +205,9 @@ impl BuildOwner {
             } else {
                 FIRST_BUILD
             };
-            self.dirty_reasons
-                .entry(id)
-                .or_insert_with(|| {
-                    self.dirty_elements.push(id, depth);
-                    reasons
-                })
-                .merge(reasons);
+            if self.dirty_reasons.add(id, reasons) {
+                self.dirty_elements.push(id, depth);
+            }
         }
     }
 }

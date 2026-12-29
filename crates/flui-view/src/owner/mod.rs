@@ -13,6 +13,7 @@
 
 mod build_owner;
 mod dirty_queue;
+mod dirty_reasons;
 mod element_owner;
 mod external_build_inbox;
 mod global_key_registry;
@@ -42,6 +43,7 @@ pub use global_key_scope::GlobalKeyScope;
 // ledger are implementation detail of the two owners: callers read them
 // through `BuildOwner`'s `element_for_global_key` / `take_global_key_diagnostics`,
 // never by naming the containers.
+pub(crate) use dirty_reasons::DirtyReasons;
 pub(crate) use global_key_registry::GlobalKeyRegistry;
 pub(crate) use global_key_reservations::GlobalKeyReservations;
 pub(crate) use global_key_scope::ScopedKeyOwner;

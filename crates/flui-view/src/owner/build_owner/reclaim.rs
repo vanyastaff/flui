@@ -9,7 +9,6 @@
 //! back.
 
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_foundation::{ElementId, RebuildReasons};
 
 use super::BuildOwner;
 
@@ -25,13 +24,11 @@ impl BuildOwner {
         self.reactive.release_room();
     }
 
-    /// The bytes the dirty queue and its reasons hold, used or not. The
-    /// reasons' table is counted by its entries; its control bytes are left
-    /// out.
+    /// The bytes the dirty queue and its reasons hold, used or not: the
+    /// reasons' entries and the index of their slots.
     #[must_use]
     pub fn dirty_queue_room_bytes(&self) -> usize {
-        self.dirty_elements.room_bytes()
-            + self.dirty_reasons.capacity() * std::mem::size_of::<(ElementId, RebuildReasons)>()
+        self.dirty_elements.room_bytes() + self.dirty_reasons.room_bytes()
     }
 }
 
@@ -104,19 +101,19 @@ mod tests {
         let grown = owner.dirty_queue_room_bytes();
         owner.reclaim(MemoryPressureLevel::Critical);
         assert!(owner.dirty_queue_room_bytes() < grown);
-        // The heap shrinks to the 10 entries it holds; the reasons' table
-        // keeps the buckets its 10 entries need.
+        // The heap and the reasons shrink to the 10 entries they hold, and the
+        // index of the reasons to the 10 slots those name.
         let entry =
             std::mem::size_of::<std::cmp::Reverse<crate::owner::dirty_queue::DirtyElement>>();
         let reason = std::mem::size_of::<(ElementId, flui_foundation::RebuildReasons)>();
         assert_eq!(
             owner.dirty_queue_room_bytes(),
-            10 * entry + owner.dirty_reasons.capacity() * reason
+            10 * entry + 10 * reason + 10 * std::mem::size_of::<u32>()
         );
         assert_eq!(owner.dirty_count(), 10);
         assert_eq!(owner.dirty_reasons.len(), 10);
         for raw in 1..=10 {
-            assert!(owner.dirty_reasons.contains_key(&ElementId::new(raw)));
+            assert!(owner.dirty_reasons.contains(ElementId::new(raw)));
         }
     }
 }

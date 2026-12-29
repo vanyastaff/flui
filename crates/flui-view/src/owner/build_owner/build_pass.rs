@@ -13,7 +13,7 @@ use web_time::Duration;
 /// Upper bound on the mid-drain absorbs a frame grants to elements that were
 /// already built twice in it.
 ///
-/// A "re-entry" is a `Vacant` landing for an id that already completed a
+/// A "re-entry" is a landing with no entry for an id that already completed a
 /// build in this `build_scope` call: the element rescheduling itself from
 /// inside its own `build`, a child notifying its already-built parent, one
 /// half of an A↔B ping-pong, or a listener notified by an element built after
@@ -250,7 +250,7 @@ impl BuildOwner {
             return Err(factory);
         };
 
-        self.dirty_reasons.remove(&failed);
+        self.dirty_reasons.remove(failed);
         self.pending_dependency_changes.remove(failed);
         let mut element_owner = self.element_owner_mut();
         let SeatedReplacement {
@@ -407,7 +407,7 @@ impl BuildOwner {
         // only route a cross-thread or listener-driven rebuild has), and that
         // schedule must join THIS drain rather than sit until the next
         // `build_scope`; the heap is re-sorted every iteration. See
-        // `Self::absorb_mid_drain_inbox` for the Occupied/Vacant/budget rules.
+        // `Self::absorb_mid_drain_inbox` for the entry and budget rules.
         //
         // Each iteration pops one entry first so `pop()`'s mutation of
         // `self.dirty_elements` (a field the split-borrow handle aliases)
@@ -468,11 +468,16 @@ impl BuildOwner {
                 continue;
             }
 
-            let reasons_at_start = self
-                .dirty_reasons
-                .get(&id)
-                .copied()
-                .expect("BUG: every dirty heap entry must own rebuild reasons");
+            let Some(reasons_at_start) = self.dirty_reasons.get(id) else {
+                // The element left while queued and another took its slot, whose entry replaced
+                // its own (`DirtyReasons`): the element queued here is gone.
+                debug_assert!(
+                    tree.get(id).is_none(),
+                    "BUG: every live dirty heap entry must own rebuild reasons"
+                );
+                self.pending_dependency_changes.remove(id);
+                continue;
+            };
 
             // If this dependent received an inherited-dependency change since its
             // last build, fire `ViewState::did_change_dependencies` BEFORE
@@ -490,7 +495,7 @@ impl BuildOwner {
             {
                 let Some(node) = tree.get_mut(id) else {
                     // Stale / removed id — nothing to build.
-                    self.dirty_reasons.remove(&id);
+                    self.dirty_reasons.remove(id);
                     self.pending_dependency_changes.remove(id);
                     continue;
                 };
@@ -498,7 +503,7 @@ impl BuildOwner {
                     node.element_mut().mark_needs_build();
                 }
                 if !node.element().lifecycle().can_build() || !node.element().is_dirty() {
-                    self.dirty_reasons.remove(&id);
+                    self.dirty_reasons.remove(id);
                     self.pending_dependency_changes.remove(id);
                     continue;
                 }
@@ -569,7 +574,7 @@ impl BuildOwner {
                         if tree.get(id).is_some() {
                             self.dirty_elements.requeue(dirty);
                         } else {
-                            self.dirty_reasons.remove(&id);
+                            self.dirty_reasons.remove(id);
                             self.pending_dependency_changes.remove(id);
                         }
                         raise(caught)
@@ -591,7 +596,7 @@ impl BuildOwner {
 
             let reasons = self
                 .dirty_reasons
-                .remove(&id)
+                .remove(id)
                 .expect("BUG: a completed rebuild must retain its rebuild reasons");
             result.any_rebuilt = true;
             result.target_rebuilt |=
@@ -641,14 +646,8 @@ impl BuildOwner {
                     raise(caught);
                 }
                 tree.mark_needs_build(id);
-                match self.dirty_reasons.entry(id) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(reasons);
-                        self.dirty_elements.requeue(dirty);
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        entry.get_mut().merge(reasons);
-                    }
+                if self.dirty_reasons.add(id, reasons) {
+                    self.dirty_elements.requeue(dirty);
                 }
                 raise(caught);
             }
@@ -831,13 +830,13 @@ impl BuildOwner {
     /// listener-driven rebuild has, and a synchronous `schedule` call cannot
     /// tell "during my own build" from "after it").
     ///
-    /// # Occupied vs Vacant
+    /// # An id with an entry, and one without
     ///
     /// At the top of a pop nothing is "being served" as a distinct state:
-    /// `dirty_reasons` Occupied means the id is already on the heap or
+    /// An entry in `dirty_reasons` means the id is already on the heap or
     /// sitting in a deferred layout-builder-scope bucket, and the landed
     /// reasons simply merge into whichever bucket already holds it (a
-    /// deferred id stays in its bucket). Vacant means a fresh entry is
+    /// deferred id stays in its bucket). No entry means a fresh one is
     /// needed, keyed by the AUTHORITATIVE tree depth (never the depth
     /// captured at `schedule` time — `ElementCore` does not know its own
     /// tree depth), and pushed straight onto `self.dirty_elements` —
@@ -852,12 +851,12 @@ impl BuildOwner {
     ///
     /// # The re-entry budget
     ///
-    /// A RE-ENTRY is a Vacant landing for an id that already completed a
+    /// A RE-ENTRY is a landing with no entry for an id that already completed a
     /// build in this `build_scope` call — [`Self::built_this_frame`] is how
     /// that is recognized. An element rescheduling itself from inside its own
     /// build, a child notifying its already-built parent, one half of an A↔B
     /// ping-pong and a listener of something a later element changed land here
-    /// identically. Every other Vacant id is a first-time absorb this frame
+    /// identically. Every other id without an entry is a first-time absorb this frame
     /// and is free, and so is the first re-entry of each id
     /// ([`Self::reentered_this_frame`]): each happens once an id, so the free
     /// cases are finite however many listeners fire. Every further re-entry
@@ -921,14 +920,14 @@ impl BuildOwner {
             if at < woken && reasons.contains(RebuildReason::DependencyChange) {
                 self.pending_dependency_changes.insert(id);
             }
-            // Mark dirty unconditionally, Occupied or Vacant, as the
+            // Mark dirty unconditionally, with an entry or without, as the
             // drain's own call does. A `RebuildHandle`
             // carries no reference to the element's dirty flag (a plain
             // `(inbox, ElementId)` pair), so this is the one place that both
             // knows the id and holds `&mut tree`. A node since unmounted is a
             // no-op lookup.
             tree.mark_needs_build(id);
-            if let Some(existing) = self.dirty_reasons.get_mut(&id) {
+            if let Some(existing) = self.dirty_reasons.get_mut(id) {
                 existing.merge(reasons);
                 absorbed += 1;
                 continue;

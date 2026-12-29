@@ -46,7 +46,7 @@ impl ElementTree {
                 owner.note_dependency_change(id);
                 owner.schedule_build_for(id, depth, RebuildReason::DependencyChange);
             } else if let Some(reason) = owed
-                && !owner.dirty_reasons.contains_key(&id)
+                && !owner.dirty_reasons.contains(id)
             {
                 owner.schedule_build_for(id, depth, reason);
             }

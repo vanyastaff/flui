@@ -409,9 +409,9 @@ its depth.
 out-of-frame external inbox (`ExternalBuildScheduler` /
 `RebuildHandle::schedule`) at the top of *every* pop, not only once before
 the first one. An id landing in the inbox while its own drain is still
-running joins that same `build_scope` call: `Occupied` in `dirty_reasons`
+running joins that same `build_scope` call: an id with an entry in `dirty_reasons`
 merges the new causes into whatever still-live entry holds the id (on the
-heap, or sitting in a deferred layout-builder scope bucket); `Vacant` inserts
+heap, or sitting in a deferred layout-builder scope bucket); one without an entry gets
 it fresh, keyed by the tree's *authoritative* depth (never the depth
 captured at `schedule` time), and routes it exactly as any other
 newly-dirtied id would be for the current drain target — a Global id landing
@@ -438,8 +438,8 @@ at every `build_scope` entry). The budget is genuinely per FRAME, not per
 layout-builder fixpoint's own `drain_prepared_build_target` calls, and
 `service_child_requests_impl`'s lazy-sliver "second build_scope" pass —
 reaches `build_scope_impl` directly instead of `build_scope`, so none of
-them re-runs the reset. A RE-ENTRY is a `Vacant`
-absorb for an id already recorded in `BuildOwner::built_this_frame`: it
+them re-runs the reset. A RE-ENTRY is an absorb with no entry for an id already
+recorded in `BuildOwner::built_this_frame`: it
 already completed a build in this `build_scope` call, so this landing is
 some element being notified again after that build, by itself, by a child,
 by the other half of an A↔B ping-pong, or by an element built later that
@@ -472,8 +472,8 @@ before the next pop" apart from a synchronous `schedule` call alone: by the
 time the drain gets back around to absorbing the inbox, the building
 element's build has already returned and its `dirty_reasons` entry has
 already been removed (ordinary post-build cleanup, not something this
-change added), so a re-entry — a `Vacant` landing for an id that already
-completed a build in this `build_scope` call — looks identical whether it
+change added), so a re-entry, a landing with no entry for an id that already
+completed a build in this `build_scope` call, looks identical whether it
 is that same element rescheduling itself, a child notifying its
 already-built parent, or one half of an A↔B ping-pong. FLUI therefore
 rebuilds a re-entered element once per re-entry: the first freely, the later
