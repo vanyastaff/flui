@@ -1,5 +1,5 @@
 //! What of a flat surface in a scene its view shows, and at how many pixels: what an offscreen for
-//! it holds (ADR-0543, ADR-0567).
+//! it holds (ADR-0543, ADR-0568).
 
 use flui_foundation::geometry::{Matrix4, Rect, Size};
 use glam::{DVec2, DVec3};

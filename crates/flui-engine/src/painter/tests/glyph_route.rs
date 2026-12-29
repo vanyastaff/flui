@@ -124,7 +124,7 @@ fn each_run_takes_the_route_its_transform_and_size_give_it() {
 }
 
 /// Text of a mesh's surface is hinted while the surface has its own size, and a distance field where
-/// its size follows the camera (ADR-0567 §3): that of a surface inside a magnified one does as well.
+/// its size follows the camera (ADR-0568 §3): that of a surface inside a magnified one does as well.
 ///
 /// Red-check: record every surface at rest in `begin_mesh_surface`, or forget the one around it.
 #[test]

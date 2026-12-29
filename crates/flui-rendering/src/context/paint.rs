@@ -988,7 +988,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// scene, laid out over `surface` from the node's origin, instead of at its place in the
     /// boundary (`RenderScene3dView`, ADR-0438). The scene drawn over this node's box after the
     /// scope samples it through a material that names `id`. Its offscreen is `zoom` times as large
-    /// as `surface` on each axis (`Scene3d::surface_zoom`, ADR-0567).
+    /// as `surface` on each axis (`Scene3d::surface_zoom`, ADR-0568).
     pub fn with_mesh_surface(
         &mut self,
         id: flui_painting::scene3d::MeshSurfaceId,

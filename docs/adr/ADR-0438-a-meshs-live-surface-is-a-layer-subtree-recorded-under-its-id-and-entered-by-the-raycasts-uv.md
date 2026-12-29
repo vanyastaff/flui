@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Superseded-by:** [ADR-0567](ADR-0567-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)
+- **Superseded-by:** [ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)
   for §3 only, in the size of a surface's offscreen
 - **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically; §4, a view has
   a child for each of several instances, and a child stands where its mesh shows it.
@@ -118,7 +118,7 @@ impl Scene3d {
 }
 
 // flui-layer
-pub struct MeshSurfaceLayer { /* id, bounds, viewport, and the zoom of ADR-0567 */ }
+pub struct MeshSurfaceLayer { /* id, bounds, viewport, and the zoom of ADR-0568 */ }
 pub enum Layer { /* … */ MeshSurface(MeshSurfaceLayer) }
 
 // flui-rendering
@@ -144,7 +144,7 @@ it, and the backdrop audit stops at it: what is under the layer is not drawn in 
 
 Entering a `MeshSurface` layer, the record walk opens an isolated recording sized to the bounds
 at the device scale of the current transform times the layer's zoom
-([ADR-0567](ADR-0567-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)), rounded and capped at 4096 texels a side, under a
+([ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)), rounded and capped at 4096 texels a side, under a
 base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chunk recording cache
 is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
 reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A

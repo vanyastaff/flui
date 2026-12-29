@@ -414,7 +414,7 @@ fn two_surfaces_of_a_scene_cross_by_depth() {
 }
 
 /// A surface shown seven times as large as it is laid out keeps its edge, where one rasterised at
-/// its own size has a texel of the edge over seven pixels (ADR-0567).
+/// its own size has a texel of the edge over seven pixels (ADR-0568).
 ///
 /// Red-check: leave the layer's zoom out of `begin_mesh_surface`.
 #[test]

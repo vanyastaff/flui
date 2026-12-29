@@ -1,4 +1,4 @@
-# ADR-0567: A mesh's live surface is rasterised at the size the camera shows it
+# ADR-0568: A mesh's live surface is rasterised at the size the camera shows it
 
 - **Status:** Accepted (2026-12-29)
 - **Date:** 2026-12-29

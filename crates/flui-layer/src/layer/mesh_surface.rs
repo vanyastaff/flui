@@ -50,7 +50,7 @@ impl MeshSurfaceLayer {
     }
 
     /// The same surface, its offscreen `zoom` times as large on each axis: what a mesh that shows it
-    /// larger than it is laid out needs (`Scene3d::surface_zoom`, ADR-0567). One for a number that is
+    /// larger than it is laid out needs (`Scene3d::surface_zoom`, ADR-0568). One for a number that is
     /// not finite or not positive.
     #[must_use]
     pub fn with_zoom(mut self, zoom: [f64; 2]) -> Self {
