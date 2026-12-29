@@ -71,7 +71,7 @@ fn a_comparison_that_panics_loses_no_entry() {
         );
         sorted.is_ok()
     };
-    let needed = (0..).find(|&allowed| sort(allowed));
+    let needed = (0..1000).find(|&allowed| sort(allowed));
     // Two stretches of 16 and one of 8, each in falling order, take 268 to insert.
     assert!(needed.is_some_and(|needed| needed > 268), "{needed:?}");
 }
