@@ -398,18 +398,21 @@ pub struct RecordingWindow {
 /// frame's vsync.
 pub(crate) fn input_time(input: &HostInput) -> Option<EventTime> {
     match input {
-        HostInput::Platform(PlatformInput::Pointer(event)) => {
-            flui_interaction::events::PointerEventExt::time(event)
-        }
-        HostInput::Platform(PlatformInput::PointerFrame(frame)) => {
-            // The frame is stamped by its first event.
-            flui_interaction::events::PointerEventExt::time(&frame.events()[0])
-        }
-        HostInput::Platform(PlatformInput::Keyboard(event)) => Some(event.time),
+        HostInput::Platform(input) => platform_input_time(input),
         HostInput::Frame { vsync, .. } => Some(*vsync),
-        HostInput::Platform(_)
-        | HostInput::Window(_)
-        | HostInput::Accessibility(_)
-        | HostInput::AssistiveFocus(_) => None,
+        HostInput::Window(_) | HostInput::Accessibility(_) | HostInput::AssistiveFocus(_) => None,
+    }
+}
+
+/// When `input` happened, on its host's timeline: the stamp of a pointer event, of the first one
+/// of a pointer frame, or of a key. `None` for input that carries no time.
+#[must_use]
+pub fn platform_input_time(input: &PlatformInput) -> Option<EventTime> {
+    use flui_interaction::events::PointerEventExt;
+    match input {
+        PlatformInput::Pointer(event) => PointerEventExt::time(event),
+        PlatformInput::PointerFrame(frame) => PointerEventExt::time(&frame.events()[0]),
+        PlatformInput::Keyboard(event) => Some(event.time),
+        _ => None,
     }
 }
