@@ -20023,6 +20023,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_follow_a_position_written_elsewhere,
             ),
             (
+                "editable_lines_keep_a_place_a_line_past_the_caret",
+                editable_lines::harness_editable_lines_keep_a_place_a_line_past_the_caret,
+            ),
+            (
                 "editable_lines_change_while_mounted",
                 editable_lines::harness_editable_lines_change_while_mounted,
             ),
