@@ -30,6 +30,7 @@ pub(crate) mod implicitly_animated;
 mod logical_length;
 mod property_motion;
 mod repeating_motion;
+mod sent_motion;
 mod ticker_mode;
 mod tracked_motion;
 

@@ -23,7 +23,7 @@ exclude = ["/ARCHITECTURE.md"]
 default = []
 # `app_plugin!` and `PluginPipeline`.
 app-plugin = []
-# `ImageReloadHook` and `ScenePluginHook`, the `DevReloadHook`s a `flui-app`
+# `ImageReloadHook` and `ScenePluginHook`, the development hooks a `flui-app`
 # host installs (ADR-0311 §1, §3).
 host-hook = []
 

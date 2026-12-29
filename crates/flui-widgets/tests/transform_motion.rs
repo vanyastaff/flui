@@ -9,6 +9,9 @@ use flui_animation::{Animation, AnimationController, DrivenController, curves};
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Size};
 use flui_objects::{RenderAnimatedTransform, RenderContainer, RenderTransform};
 use flui_painting::styling::Color;
+use flui_rendering::RenderObject;
+use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::{Motion, RenderBox};
 use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::environment::VsyncScope;
@@ -52,8 +55,8 @@ pub(crate) fn stated_motions(t: &mut Tester) -> Vec<Motion> {
         .collect();
     motions.extend(
         frame
-            .read_all::<RenderContainer, Option<Motion>>(|node| {
-                motion_of(&RenderBox::paint_effects(node, ASKED_AT))
+            .read_all::<Mounted<RenderContainer>, Option<Motion>>(|node| {
+                motion_of(&RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT))
             })
             .into_iter()
             .filter_map(|(_, motion)| motion),

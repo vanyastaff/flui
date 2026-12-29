@@ -64,6 +64,84 @@ mod runner_close;
 #[path = "runner_unseen.rs"]
 mod runner_unseen;
 
+// The same kit, with a reload hook each loop builds.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "dev_reload.rs"]
+mod dev_reload;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn dev_reload() {
+    run_table(
+        "dev_reload",
+        &[
+            (
+                "each_loop_builds_a_hook_of_its_own_for_every_window",
+                dev_reload::each_loop_builds_a_hook_of_its_own_for_every_window as fn(),
+            ),
+            (
+                "a_factory_that_panics_leaves_its_loop_without_reload",
+                dev_reload::a_factory_that_panics_leaves_its_loop_without_reload as fn(),
+            ),
+            (
+                "a_restart_never_calls_the_later_applications_factory",
+                dev_reload::a_restart_never_calls_the_later_applications_factory as fn(),
+            ),
+        ],
+    );
+}
+
+// The same kit, with a scene hook that draws the window.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "dev_scene.rs"]
+mod dev_scene;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn dev_scene() {
+    run_table(
+        "dev_scene",
+        &[
+            (
+                "each_loop_builds_a_hook_of_its_own_and_destroys_it",
+                dev_scene::each_loop_builds_a_hook_of_its_own_and_destroys_it as fn(),
+            ),
+            (
+                "a_factory_that_panics_leaves_the_window_its_widgets",
+                dev_scene::a_factory_that_panics_leaves_the_window_its_widgets as fn(),
+            ),
+            (
+                "a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets",
+                dev_scene::a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets as fn(),
+            ),
+            (
+                "a_hook_that_panics_as_the_loop_ends_ends_with_it",
+                dev_scene::a_hook_that_panics_as_the_loop_ends_ends_with_it as fn(),
+            ),
+            (
+                "a_second_window_asks_the_loops_hook",
+                dev_scene::a_second_window_asks_the_loops_hook as fn(),
+            ),
+        ],
+    );
+}
+
 // The same kit, with a budget of one value for what left a window's trees.
 #[cfg(all(
     not(target_os = "android"),

@@ -1651,24 +1651,24 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     );
 }
 
-/// A desktop window whose development reload hook draws a scene shows that
+/// A desktop window whose scene hook draws a scene shows that
 /// scene, lent to its slot, and runs no widget frame; a hook that draws
 /// nothing leaves the window its widget frame (ADR-0391). Either way the
 /// hook is asked once for the wake's frame, at the window's physical size,
 /// the frame request the wake served is consumed, and the frame reveals the
-/// window. A hook that panics is contained and the widget frame runs. A
-/// window whose frames are off does not ask the hook, and none asks a hook
-/// that says it draws no scenes. The plugin's scene and a widget frame the
-/// pump ran each answer the open through `Windows` the window's first frame
-/// waits for; a wake whose frames are off answers nothing.
+/// window. A hook that panics is contained, the widget frame runs and the reload
+/// hook beside it is still served. A window whose frames are off does not ask
+/// the hook. The plugin's scene and a widget frame the pump ran each answer the
+/// open through `Windows` the window's first frame waits for; a wake whose
+/// frames are off answers nothing.
 ///
 /// Red-check: take the `ScenePlugin::own_frame` call out of
 /// `DesktopFrameDriver::turn` and the drawing hook is never asked, nothing is
 /// lent and the widget frame renders; drop the `PluginFrame` instead of
 /// finishing it and the frame request stays scheduled; skip its
 /// `after_presented` and the window is never revealed; take the
-/// `frames_enabled` or the `draws_scenes` check out of `own_frame` and the
-/// hidden window, or the one of a hook without scenes, asks the hook; take the
+/// `frames_run` check out of `own_frame` and the
+/// hidden window asks the hook; take the
 /// first frame's answer out of the plugin's branch of `turn` and the window it
 /// draws never answers its open.
 #[cfg(all(
@@ -1677,7 +1677,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 ))]
 fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame() {
     use flui_engine::testing::{ScriptedSlots, SlotCall};
-    use flui_view::dev_reload::{DevReloadHook, ReloadEvent, ReloadWake};
+    use flui_view::dev_reload::{DevReloadHook, DevSceneHook, ReloadEvent, ReloadWake};
 
     use super::super::{
         desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
@@ -1690,10 +1690,10 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     /// What a scene plugin's hook does when it is asked for a frame.
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Answer {
+        /// The application installs no scene hook.
+        NotInstalled,
         /// Draws an empty scene.
         Draws,
-        /// Would draw one, and says that it draws none.
-        HasNoScenes,
         /// Has no scene to draw.
         DrawsNothing,
         /// Panics, as user code may.
@@ -1705,12 +1705,36 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     struct SceneHook {
         answer: Answer,
         asked: Arc<flui_foundation::sync::CrossThreadMutex<Vec<(f64, f64)>>>,
-        /// The reassembles reported to the hook, and whether its first poll delivered its version.
+    }
+
+    impl DevSceneHook for SceneHook {
+        #[expect(unsafe_code, reason = "implements `scene_frame`, an `unsafe fn`")]
+        unsafe fn scene_frame(
+            &mut self,
+            width: f64,
+            height: f64,
+            render: &mut dyn FnMut(&flui_layer::Scene, bool) -> bool,
+        ) -> bool {
+            self.asked.lock().push((width, height));
+            match self.answer {
+                Answer::Draws => render(
+                    &flui_layer::Scene::new(flui_layer::LayerTree::default()),
+                    true,
+                ),
+                Answer::NotInstalled | Answer::DrawsNothing => false,
+                Answer::Panics => std::panic::panic_any("a scene plugin's hook panics"),
+            }
+        }
+    }
+
+    /// The reload hook installed beside it: its first poll delivers a version.
+    struct OneVersion {
+        /// The reassembles reported to the hook.
         reassembled: Arc<std::sync::atomic::AtomicUsize>,
         loaded: bool,
     }
 
-    impl DevReloadHook for SceneHook {
+    impl DevReloadHook for OneVersion {
         fn attach(&mut self, _wake: ReloadWake) {}
 
         fn poll(&mut self) -> ReloadEvent {
@@ -1731,28 +1755,6 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             ) {
                 self.reassembled
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
-
-        fn draws_scenes(&self) -> bool {
-            self.answer != Answer::HasNoScenes
-        }
-
-        #[expect(unsafe_code, reason = "implements `scene_frame`, an `unsafe fn`")]
-        unsafe fn scene_frame(
-            &mut self,
-            width: f64,
-            height: f64,
-            render: &mut dyn FnMut(&flui_layer::Scene, bool) -> bool,
-        ) -> bool {
-            self.asked.lock().push((width, height));
-            match self.answer {
-                Answer::Draws | Answer::HasNoScenes => render(
-                    &flui_layer::Scene::new(flui_layer::LayerTree::default()),
-                    true,
-                ),
-                Answer::DrawsNothing => false,
-                Answer::Panics => std::panic::panic_any("a scene plugin's hook panics"),
             }
         }
     }
@@ -1828,7 +1830,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 rendered: 1,
                 scheduled: Some(false),
                 revealed: true,
-                reassembled: 0,
+                reassembled: 1,
                 answered: true,
             },
         ),
@@ -1848,11 +1850,10 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 answered: false,
             },
         ),
-        // A hook that says it draws no scenes is not asked for one: its
-        // window may be drawn where none can be lent.
+        // No scene hook is installed: the widget frame runs.
         (
             Case {
-                answer: Answer::HasNoScenes,
+                answer: Answer::NotInstalled,
                 shown: true,
             },
             Seen {
@@ -1881,13 +1882,21 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         let window = crate::app::window_test_support::headless_test_window();
         let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let reload = CodeReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
-            answer,
-            asked: Arc::clone(&asked),
-            reassembled: Arc::clone(&reassembled),
-            loaded: false,
-        }))
-        .register_ui_runtime(&runtime);
+        let mut config = crate::app::AppConfig::new().dev_reload({
+            let reassembled = Arc::clone(&reassembled);
+            move || OneVersion {
+                reassembled: Arc::clone(&reassembled),
+                loaded: false,
+            }
+        });
+        if answer != Answer::NotInstalled {
+            let asked = Arc::clone(&asked);
+            config = config.dev_scene(move || SceneHook {
+                answer,
+                asked: Arc::clone(&asked),
+            });
+        }
+        let reload = CodeReload::from_config(&config).register_ui_runtime(&runtime);
         let mut installation =
             super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
         let dispatcher = installation.dispatcher();

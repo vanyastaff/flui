@@ -3,13 +3,14 @@
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 
 use super::children::InBox;
 use super::{Cx, Render, Room, Through};
 use crate::constraints::BoxConstraints;
 use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::error::{RenderError, RenderResult};
+use crate::pipeline::{TextSource, read_ratio};
 use crate::protocol::ErasedBoxLayoutContext;
 use crate::traits::TextBaseline;
 
@@ -200,9 +201,29 @@ impl Laid<'_> {
 
     /// Shows the child with its top left corner at `at`, in the coordinates of the box.
     pub fn place(self, at: Offset) {
-        let shown = Rect::from_origin_size(Point::new(at.dx, at.dy), self.size);
+        self.show(at, None);
+    }
+
+    /// The same for a child aligned in `area`, a part of the box in its coordinates. A box that
+    /// keeps where its child lies ([`Kept`](super::Kept)) keeps the area too, for its hooks to read
+    /// by [`Shown::child_area`](super::Shown::child_area).
+    pub fn place_in(self, area: Rect, at: Offset) {
+        self.show(at, Some(area));
+    }
+
+    fn show(self, at: Offset, area: Option<Rect>) {
+        let rect = Rect::from_origin_size(Point::new(at.dx, at.dy), self.size);
+        let shown = Placed { rect, area };
         self.kid.walk.place(self.kid.slot, self.room, shown);
     }
+}
+
+/// Where a run puts a child.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Placed {
+    pub(super) rect: Rect,
+    /// The area it was aligned in.
+    pub(super) area: Option<Rect>,
 }
 
 /// What a run does with the children: lays them out, or asks them.
@@ -227,8 +248,11 @@ pub(super) trait Walk: std::fmt::Debug {
     /// Whether the run answers nothing but the size of the box.
     fn asks_size_alone(&self) -> bool;
 
+    /// The ratio of the presentation, whose change runs the box again: the read records it.
+    fn device_pixel_ratio(&self) -> DevicePixelRatio;
+
     /// Shows child `slot`, laid out in `room`, in `shown`.
-    fn place(&self, slot: usize, room: Room, shown: Rect);
+    fn place(&self, slot: usize, room: Room, shown: Placed);
 }
 
 /// The run whose result is shown.
@@ -236,7 +260,7 @@ pub(super) struct Commit<'a> {
     /// Borrowed for one call at a time: the layout of a child has a context of its own.
     walk: RefCell<&'a mut (dyn ErasedBoxLayoutContext + 'a)>,
     /// Where the run placed the first child.
-    placed: Cell<Option<Rect>>,
+    placed: Cell<Option<Placed>>,
     /// The kind of the box, for the error that blames it.
     kind: &'static str,
 }
@@ -254,7 +278,7 @@ impl<'a> Commit<'a> {
     }
 
     /// Where the run placed the first child; `None` for one it hid.
-    pub(super) fn placed(&self) -> Option<Rect> {
+    pub(super) fn placed(&self) -> Option<Placed> {
         self.placed.get()
     }
 }
@@ -305,8 +329,12 @@ impl Walk for Commit<'_> {
         false
     }
 
-    fn place(&self, slot: usize, _: Room, shown: Rect) {
-        let at = shown.origin();
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        self.walk.borrow().device_pixel_ratio()
+    }
+
+    fn place(&self, slot: usize, _: Room, shown: Placed) {
+        let at = shown.rect.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
         if slot == 0 {
@@ -322,6 +350,8 @@ type AskChild<'a> =
 /// The run whose size is an answer, and which leaves nothing behind.
 pub(super) struct Question<'a> {
     ask: RefCell<&'a mut AskChild<'a>>,
+    /// Of the box asked, for what the run reads of the presentation.
+    text: TextSource<'a>,
     /// Whether a line of the box is asked for, so that the children that decide no size count too.
     asks_line: bool,
     /// The first child, as the run placed it: the room it had and where its top is.
@@ -329,17 +359,18 @@ pub(super) struct Question<'a> {
 }
 
 impl<'a> Question<'a> {
-    pub(super) const fn new(ask: &'a mut AskChild<'a>) -> Self {
+    pub(super) const fn new((ask, text): (&'a mut AskChild<'a>, TextSource<'a>)) -> Self {
         Self {
             ask: RefCell::new(ask),
+            text,
             asks_line: false,
             placed: Cell::new(None),
         }
     }
 
     /// A question about a line of the box.
-    pub(super) const fn about_line(ask: &'a mut AskChild<'a>) -> Self {
-        let mut question = Self::new(ask);
+    pub(super) const fn about_line(route: (&'a mut AskChild<'a>, TextSource<'a>)) -> Self {
+        let mut question = Self::new(route);
         question.asks_line = true;
         question
     }
@@ -410,9 +441,13 @@ impl Walk for Question<'_> {
         !self.asks_line
     }
 
-    fn place(&self, slot: usize, room: Room, shown: Rect) {
+    fn device_pixel_ratio(&self) -> DevicePixelRatio {
+        read_ratio(self.text)
+    }
+
+    fn place(&self, slot: usize, room: Room, shown: Placed) {
         if slot == 0 {
-            self.placed.set(Some((room, shown.origin().y)));
+            self.placed.set(Some((room, shown.rect.origin().y)));
         }
     }
 }

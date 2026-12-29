@@ -4,22 +4,19 @@
 //! tree (ADR-0040).
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_foundation::UiRuntimeId;
 use flui_foundation::observe::TreeObserver;
 use flui_foundation::panic::{FirstPanic, payload_text};
 use flui_runtime::ui_runtime::UiRuntime;
 
-/// The factory type the configuration carries. `Send + Sync` because a
-/// configuration crosses threads to the loop that opens its windows; the
-/// observer it makes stays on the runtime's owner thread.
-type Factory = dyn Fn(UiRuntimeId) -> Rc<dyn TreeObserver> + Send + Sync;
+/// The factory type the configuration carries.
+type Factory = dyn Fn(UiRuntimeId) -> Rc<dyn TreeObserver>;
 
 /// The installed factory. `Clone` shares it, so every window opened with a
 /// clone of the configuration asks the one factory.
 #[derive(Clone)]
-pub(crate) struct DevTreeObserver(Arc<Factory>);
+pub(crate) struct DevTreeObserver(Rc<Factory>);
 
 impl std::fmt::Debug for DevTreeObserver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -28,10 +25,8 @@ impl std::fmt::Debug for DevTreeObserver {
 }
 
 impl DevTreeObserver {
-    pub(crate) fn new(
-        factory: impl Fn(UiRuntimeId) -> Rc<dyn TreeObserver> + Send + Sync + 'static,
-    ) -> Self {
-        Self(Arc::new(factory))
+    pub(crate) fn new(factory: impl Fn(UiRuntimeId) -> Rc<dyn TreeObserver> + 'static) -> Self {
+        Self(Rc::new(factory))
     }
 
     /// Ask the factory for `runtime`'s observer and install it through the

@@ -12,7 +12,7 @@ use flui_platform::WindowMode;
 use super::CloseRequestHandler;
 use super::dev_agent::DevAgent;
 use super::dev_tree_observer::DevTreeObserver;
-use super::hot_reload::DevReload;
+use super::hot_reload::{DevReloadFactory, DevSceneFactory};
 #[cfg(not(target_arch = "wasm32"))]
 use super::lifecycle::ServiceDefinition;
 use super::runtime::ExitPolicy;
@@ -140,8 +140,11 @@ pub struct AppConfig {
     /// How early pointer samples reach every window; see [`Self::input_latency`].
     pub(crate) input_latency: flui_platform::InputLatency,
 
-    /// The development reload driver, installed with [`Self::dev_reload`].
-    pub(crate) dev_reload: Option<DevReload>,
+    /// The factory of the reload hook, installed with [`Self::dev_reload`].
+    pub(crate) dev_reload: Option<DevReloadFactory>,
+
+    /// The factory of the scene hook, installed with [`Self::dev_scene`].
+    pub(crate) dev_scene: Option<DevSceneFactory>,
 
     /// The development agent hooks, installed with [`Self::dev_agent`].
     pub(crate) dev_agent: Option<DevAgent>,
@@ -262,6 +265,7 @@ impl Default for AppConfig {
             swap_mode: SwapMode::Paced,
             input_latency: flui_platform::InputLatency::Balanced,
             dev_reload: None,
+            dev_scene: None,
             dev_agent: None,
             dev_tree_observer: None,
             exit_policy: ExitPolicy::default(),
@@ -675,24 +679,100 @@ impl AppConfig {
         self
     }
 
-    /// Install a development reload driver, such as `flui-hot-reload`'s
-    /// `ScenePluginHook` (ADR-0311); see
+    /// Install what builds a development reload hook, such as `flui-hot-reload`'s
+    /// `ImageReloadHook` (ADR-0311 §1); see
     /// [`DevReloadHook`](flui_view::dev_reload::DevReloadHook) for the hook's
-    /// contract. Replaces any hook installed before.
+    /// contract. Replaces any factory installed before.
     ///
-    /// Without one nothing reloads, and no reload tool is in the
-    /// application's graph. With one, the desktop and iOS runners attach the
-    /// hook once per event loop and poll it at every UI runtime's frame
-    /// boundary, and every native runner (the desktop, iOS and Android) lets
-    /// its scene plugin own a window's frame (ADR-0391). A hook that draws
-    /// scenes puts every window of the application on the thread that runs its
-    /// loop, where a raster thread draws them otherwise. Every window opened
-    /// with a clone of this configuration shares the one hook, so a secondary
-    /// window reloads only when opened with the application's configuration.
-    /// The web runner drives no hook.
+    /// Each event loop of a desktop or iOS runner calls `make` once, on its
+    /// owner thread and before its first window, attaches the hook it returns,
+    /// polls it at the frame boundary of every window, whatever configuration
+    /// the window was opened with, and detaches and destroys it as it ends. The
+    /// hook and `make` stay on that thread, so they may hold an `Rc`. A `make`
+    /// or a hook that panics is logged and leaves the loop without reload. A
+    /// development restart keeps the hook the loop started with, and does not
+    /// call the later application's `make`.
+    ///
+    /// Without a hook nothing reloads, and no reload tool is in the
+    /// application's graph. The Android and web runners drive no reload hook,
+    /// and log that one is installed.
+    ///
+    /// ```
+    /// use std::{cell::Cell, rc::Rc};
+    ///
+    /// use flui_app::AppConfig;
+    /// use flui_view::dev_reload::{DevReloadHook, ReloadEvent, ReloadWake};
+    ///
+    /// /// Counts its polls for the thread that built it.
+    /// struct Polls(Rc<Cell<u32>>);
+    ///
+    /// impl DevReloadHook for Polls {
+    ///     fn attach(&mut self, _wake: ReloadWake) {}
+    ///
+    ///     fn poll(&mut self) -> ReloadEvent {
+    ///         self.0.set(self.0.get() + 1);
+    ///         ReloadEvent::Unchanged
+    ///     }
+    /// }
+    ///
+    /// let polls = Rc::new(Cell::new(0));
+    /// let _config = AppConfig::new().dev_reload(move || Polls(Rc::clone(&polls)));
+    /// ```
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
-    pub fn dev_reload(mut self, hook: impl flui_view::dev_reload::DevReloadHook) -> Self {
-        self.dev_reload = Some(DevReload::new(hook));
+    pub fn dev_reload<H: flui_view::dev_reload::DevReloadHook>(
+        mut self,
+        make: impl Fn() -> H + 'static,
+    ) -> Self {
+        self.dev_reload = Some(DevReloadFactory::new(make));
+        self
+    }
+
+    /// Install what builds a development scene hook, such as `flui-hot-reload`'s
+    /// `ScenePluginHook`, which may draw a window's whole frame in place of the
+    /// widget tree (ADR-0311 §3, ADR-0391); see
+    /// [`DevSceneHook`](flui_view::dev_reload::DevSceneHook) for the hook's
+    /// contract. Replaces any factory installed before.
+    ///
+    /// Each event loop of a native runner calls `make` once, on its owner
+    /// thread and before its first window, and asks the hook it returns for
+    /// every window's frame, whatever configuration the window was opened
+    /// with. The hook and `make` stay on that thread, so they may hold an `Rc`. A
+    /// `make` or a hook that panics is logged and leaves the loop without the
+    /// hook. Every window of an application with a scene hook is drawn on the
+    /// thread that runs its loop, where a raster thread draws them otherwise.
+    /// A development restart keeps the hook the loop started with, and does not
+    /// install the later application's.
+    /// The web runner drives no scene hook, and logs that one is installed.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    ///
+    /// use flui_app::AppConfig;
+    /// use flui_layer::Scene;
+    /// use flui_view::dev_reload::DevSceneHook;
+    ///
+    /// /// Shares its scene with nothing on another thread.
+    /// struct OneScene(Rc<Scene>);
+    ///
+    /// impl DevSceneHook for OneScene {
+    ///     unsafe fn scene_frame(
+    ///         &mut self,
+    ///         _width: f64,
+    ///         _height: f64,
+    ///         render: &mut dyn FnMut(&Scene, bool) -> bool,
+    ///     ) -> bool {
+    ///         render(&self.0, false)
+    ///     }
+    /// }
+    ///
+    /// let _config = AppConfig::new().dev_scene(|| OneScene(Rc::new(Scene::default())));
+    /// ```
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn dev_scene<H: flui_view::dev_reload::DevSceneHook>(
+        mut self,
+        make: impl Fn() -> H + 'static,
+    ) -> Self {
+        self.dev_scene = Some(DevSceneFactory::new(make));
         self
     }
 
@@ -736,16 +816,13 @@ impl AppConfig {
     ///
     /// `factory` is called with no lock held. One that panics is logged, its
     /// panic is destroyed, and that runtime runs without an observer. The
-    /// factory is `Send + Sync` because the configuration crosses threads; the
-    /// observer it returns is used only on the runtime's owner thread.
+    /// factory and the observer it returns are used only on the owner thread.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn dev_tree_observer(
         mut self,
         factory: impl Fn(
             flui_foundation::UiRuntimeId,
         ) -> std::rc::Rc<dyn flui_foundation::observe::TreeObserver>
-        + Send
-        + Sync
         + 'static,
     ) -> Self {
         self.dev_tree_observer = Some(DevTreeObserver::new(factory));

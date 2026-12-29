@@ -217,6 +217,7 @@ baselines. A layout's read that crosses a relayout boundary records, in the
 owner's `BaselineReads`, the box asked and the line it answered. After a
 relayout root's walk the pipeline reads the line again for each recorded box on
 the root's forwarding chain and marks the parent of each box whose line moved,
+or was read over a `LayoutBuilder` that had not run,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
@@ -897,14 +898,18 @@ Two things this costs, both deliberate:
    `FragmentOp::PushTransform` inside `paint`**: only the field is patchable. A box whose
    clip lies outside its matrix has both fields, since the fixed nesting puts the transform
    innermost: `RenderFittedBox` states them by the hooks `clip` and `present`.
-2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
-   reports no transform, `paint` applies a plain child offset), so the fork
+2. **A translation at rest keeps the no-layer fast path**: `paint_effects`
+   reports no transform and `RenderObject::own_move` says how far the whole node is shown from
+   where it lies, which the paint walk adds to the node's place. `drawn_transform` and
+   `apply_paint_transform` compose it by default, so no render object adds it to a draw call or a
+   child's offset. The move is the innermost of the node's own effects, as a transform is: a clip or
+   a group of the node stays where the node lies. So the fork
    between a layer and an offset is a layer-count change and the setters report
    `PAINT` across it, as they do across singular and non-singular. A transform
    states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
    and a moving translation keeps its layer, because patching it on every frame
-   is cheaper than repainting the moved subtree; `flui-objects`'
-   `transform_owns_layer` owns the fork. This is what keeps a static
+   is cheaper than repainting the moved subtree; `PaintTransform::needs_layer`,
+   `move_without_layer` and `is_collapsed` own the fork. This is what keeps a static
    `Transform.translate` from paying for a layer.
 
 **Tests:** pixel equivalence against a forced repaint,
@@ -2264,8 +2269,8 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderContainer` and
-`RenderAnimatedTransform` hit-test that position directly and invert nothing;
+space. `RenderTransform`, `RenderAnimatedTransform` and a configuration shown through a matrix (the
+hook `transform`, as `RenderContainer` has) hit-test that position directly and invert nothing;
 an animated transform reads its sample once per visit, in `hit_test_transform`.
 
 The default `RenderBox::hit_test` follows the arity: a leaf is hit inside its

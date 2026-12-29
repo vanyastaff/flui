@@ -58,7 +58,7 @@ const CELLS: [&str; 25] = [
 /// The modules those types are reached through: `table::Cell` is another type.
 const CELL_MODULES: [&str; 4] = ["atomic", "cell", "parking_lot", "sync"];
 
-/// What a change of a `Tracked` field marks.
+/// What a change of a `Tracked` or `Stated` field marks.
 enum Change {
     /// The `RenderUpdateImpact` constant of this name.
     Marks(&'static str),
@@ -72,8 +72,8 @@ enum Affects {
     Constant(&'static str),
     /// The same, at each change that a `Watched` source of the field tells of too.
     Watched(&'static str),
-    /// What each change of a `Tracked` value and of its track marks.
-    Tracked(Change),
+    /// What each change of a value and of its track marks, and the type that judges it.
+    Tracked(Change, &'static str),
     /// What this function answers for the shown and the next value.
     By(Path),
     /// What the field, a configuration, says of its own change.
@@ -156,7 +156,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
             }
-            Affects::Tracked(change) => {
+            Affects::Tracked(change, judge) => {
                 let change = match change {
                     Change::Marks(constant) => {
                         let constant = Ident::new(constant, proc_macro2::Span::call_site());
@@ -168,9 +168,10 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                     Change::By(path) => path.into_token_stream(),
                 };
+                let judge = Ident::new(judge, proc_macro2::Span::call_site());
                 // Spanned at the field's type: a value or a track that is none is reported there.
                 let judged = quote_spanned! {ty.span()=>
-                    #rendering::layout::Judged::new(&mut #this.#member, #change)
+                    #rendering::layout::#judge::new(&mut #this.#member, #change)
                 };
                 visits.push(quote! { #visit(&mut #judged); });
                 quote! { #impact |= #judged.update(&mut #next.#member); }
@@ -406,17 +407,23 @@ fn field_effect(field: &Field, member: &Member, refusals: &mut Refusals) -> Opti
         Affects::Part | Affects::OptionalPart(_) => return Some(affects),
         _ => {}
     }
-    if names(&field.ty, "Tracked") {
+    for (written, judge, is) in [
+        ("Tracked", "Judged", "is tracked"),
+        ("Stated", "JudgedStated", "states a track"),
+    ] {
+        if !names(&field.ty, written) {
+            continue;
+        }
         return match affects {
-            Affects::By(path) => Some(Affects::Tracked(Change::By(path))),
+            Affects::By(path) => Some(Affects::Tracked(Change::By(path), judge)),
             Affects::Constant(constant) if constant != "NONE" => {
-                Some(Affects::Tracked(Change::Marks(constant)))
+                Some(Affects::Tracked(Change::Marks(constant), judge))
             }
             _ => {
                 refusals.push(syn::Error::new_spanned(
                     attr,
                     format!(
-                        "field `{name}` is tracked: each change of its value marks `layout`, \
+                        "field `{name}` {is}: each change of its value marks `layout`, \
                          `paint`, `layer`, `semantics` or what a function answers, `by = path`"
                     ),
                 ));
@@ -447,7 +454,7 @@ fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(ty) if ty.path.segments.last().is_some_and(|last| last.ident == "Option"))
 }
 
-/// Whether a written type is a `Watched`, a `Tracked` or whatever `name` says, or an `Option`, a
+/// Whether a written type is a `Watched`, a `Tracked`, a `Stated` or whatever `name` says, or an `Option`, a
 /// `Vec` or another type of them.
 fn names(ty: &Type, name: &str) -> bool {
     struct Names<'a>(&'a str, bool);
@@ -649,9 +656,14 @@ mod tests {
                 silent: Tracked<f64>,
                 #[affects(layout)]
                 placed: layout::Tracked<f64, Fade>,
+                #[affects(none)]
+                told: Stated<Color, ColorTrack>,
             }
         };
-        assert_refused(expand(&input), &["field `silent` is tracked"]);
+        assert_refused(
+            expand(&input),
+            &["field `silent` is tracked", "field `told` states a track"],
+        );
     }
 
     #[test]

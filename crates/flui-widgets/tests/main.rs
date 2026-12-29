@@ -63,6 +63,8 @@ mod anchored_placement;
 )]
 #[path = "animated_icon.rs"]
 mod animated_icon;
+#[path = "animated_lens.rs"]
+mod animated_lens;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

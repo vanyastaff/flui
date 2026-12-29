@@ -31,7 +31,7 @@ use crate::{
         registered::ProgramTable,
         runs::{EarlyZPipeline, RunGroups, RunLayouts, RunPipeline, SampleSeed},
         textures::{TextureCompositeKey, TextureCompositePipelines, TextureLayouts},
-        variants::{BlendKey, PipelineVariants, ShapeGeometry},
+        variants::{PipelineVariants, ShapeGeometry},
     },
     replay::{
         background_clear::BackgroundClearPipeline, clip_mask::ClipMaskPipeline,
@@ -321,7 +321,8 @@ impl PipelineSet {
     pub(crate) fn ensure_scene3d(&mut self, device: &wgpu::Device) -> Option<&Scene3dPipelines> {
         if self.scene3d.is_none()
             && device.limits().max_bind_groups >= 2
-            && device.limits().max_sampled_textures_per_shader_stage >= 4
+            && device.limits().max_sampled_textures_per_shader_stage
+                >= Scene3dPipelines::SAMPLED_TEXTURES
             && device.limits().max_color_attachments >= 2
         {
             self.scene3d = Scene3dPipelines::try_new(
@@ -402,17 +403,6 @@ impl PipelineSet {
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
         self.textures.composite(gpu, key)
-    }
-
-    /// The pipeline that draws a decoded image through a colour filter.
-    pub(crate) fn filtered_texture_composite(
-        &mut self,
-        device: &wgpu::Device,
-        blend: BlendKey,
-        route: TexelRoute,
-    ) -> &wgpu::RenderPipeline {
-        let gpu = self.source.on_frame(device, &self.demanded);
-        self.textures.filtered_composite(gpu, blend, route)
     }
 
     /// The pipeline that draws a decoded image into the isolation pair, with
