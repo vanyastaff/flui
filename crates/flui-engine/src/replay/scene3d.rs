@@ -256,6 +256,7 @@ impl GpuReplay {
                 route: crate::resources::texture_cache::TexelRoute::Sampled,
                 sampling: wgpu::FilterMode::Linear,
                 scissor: op.scissor,
+                bends: false,
             },
             None,
             ctx,

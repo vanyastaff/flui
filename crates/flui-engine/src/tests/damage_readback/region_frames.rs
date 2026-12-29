@@ -475,3 +475,41 @@ fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
         }
     }
 }
+
+/// A box in the flat middle of a pane of glass shows again in its rim: a frame that redraws the box
+/// redraws the rim with it.
+#[test]
+fn a_box_under_glass_repaints_the_rim_that_bends_it() {
+    use flui_painting::paint::GlassLens;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (root, background) = (ContentToken::mint(), ContentToken::mint());
+    let pane = Rect::from_xywh(16.0, 16.0, 96.0, 96.0);
+    let under = Rect::from_xywh(40.0, 48.0, 6.0, 32.0);
+    let lens = GlassLens::new(16.0)
+        .bevel(FilterLength::new(20.0))
+        .depth(FilterLength::new(40.0));
+    let build = |color: Color| {
+        backdrop_scene(&root, &background, &striped_backdrop, &|tree, root_id| {
+            tree.push_child(root_id, rect_picture(under, color));
+            let clear = ImageFilter::blur(FilterLength::ZERO);
+            let glass = BackdropFilterLayer::new(clear, BlendMode::SrcOver, pane);
+            tree.push_child(root_id, Layer::from(glass.with_lens(Some(lens))));
+        })
+    };
+    let (before, after) = (build(Color::RED), build(Color::BLUE));
+    let partial = region_frame(&renderer, &before, &after, &[under]);
+    let rects = planned_rects(&partial).expect("a partial frame");
+    assert!(rects.iter().all(|rect| rect.right() < 120), "{rects:?}");
+    let pixels = partial.read_rgba().expect("readback");
+    // The mirror of the box in the bevel, far from the box itself.
+    let mirrored = px(&pixels, 17, 64);
+    assert!(
+        mirrored[2] > 200 && mirrored[0] < 80,
+        "the rim shows no blue: {mirrored:?}"
+    );
+    let stale = mismatches(&pixels, &full_frame_pixels(&renderer, &after), 2);
+    assert!(stale.is_empty(), "stale pixels at {stale:?}");
+}
