@@ -1211,7 +1211,9 @@ view-independent element code back into every view type fails there (ADR-0405). 
 change to the code it links, so a size fails only past 2% over its line, and
 warns past 2% under it so the line follows a fall; the job's summary lists
 each size beside its line, and a line is moved by hand from it, with the
-reason in the PR. A change that can move a size runs the `full` lane on its
+reason in the PR. The summary also lists the counter's machine code by crate beside what it was when
+the line was set (`[size.counter_code]`), so that a rise names the crate it came from; the two move
+together, and no crate has a limit of its own. A change that can move a size runs the `full` lane on its
 branch (`gh workflow run CI --ref <branch>`) before it merges: a manifest,
 `Cargo.lock`, the toolchain or the `flui create` templates. The checkout's `.cargo/` is not among them: the projects are
 generated outside the checkout, so it does not apply to their builds. Other
