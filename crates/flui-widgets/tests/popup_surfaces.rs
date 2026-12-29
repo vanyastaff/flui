@@ -21,7 +21,7 @@ use flui_interaction::ids::PointerId;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_painting::typography::TextSpan;
-use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::{
     PointerButtons, PointerMove, PointerPosition, PointerSample, PointerSource,
 };
@@ -219,6 +219,29 @@ fn a_menu_bar_goes_from_title_to_title_on_one_popup() {
         rect(&edit).height() > rect(&file).height(),
         "with its entries"
     );
+    t.finish();
+}
+
+/// Alt with a letter of a layout without Latin ones opens the title by the
+/// key's place, unless a title begins with the letter itself.
+#[test]
+fn alt_on_a_cyrillic_layout_opens_the_latin_title() {
+    let command = |label: &str| GestureCommand::new(label, Export).into();
+    let bar = MenuBar::new(SizedBox::new(10.0, 10.0))
+        .file([command("Export")])
+        .menu("Окно", [command("Copy"), command("Cut")]);
+    let mut t = open(Directionality::new(TextDirection::Ltr, bar), Some(screen()));
+    // The key of F types "а", and that of J "о".
+    let lines = [(Code::KeyF, "а"), (Code::KeyJ, "о")].map(|(code, typed)| {
+        let event = KeyEventBuilder::new(code)
+            .key(Key::character(typed))
+            .modifiers(Modifiers::ALT)
+            .build();
+        t.platform().deliver(PlatformInput::Keyboard(event));
+        settle(&mut t);
+        rect(&shown(&mut t)).height()
+    });
+    assert!(lines[1] > lines[0], "one entry, then two: {lines:?}");
     t.finish();
 }
 
@@ -621,6 +644,20 @@ fn a_submenu_stands_on_a_popup_of_its_menu() {
         settle(&mut t);
         assert_eq!(t.platform().popups().len(), 2);
         t.platform().report_popup(menu.id, gone);
+        settle(&mut t);
+        assert!(shows_none(&mut t));
+
+        // Both go as the user leaves the window, though a press opened them.
+        press_button(&mut t);
+        settle(&mut t);
+        let menu = shown(&mut t);
+        if placed_by_system {
+            place(&mut t, &menu, below, PlacementSide::Below);
+        }
+        tap(&mut t, Some(menu.id), 20.0, size.height - 20.0);
+        settle(&mut t);
+        assert_eq!(t.platform().popups().len(), 2);
+        t.platform().set_window_focused(false);
         settle(&mut t);
         assert!(shows_none(&mut t));
         t.finish();

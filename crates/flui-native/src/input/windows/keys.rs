@@ -177,6 +177,16 @@ pub fn mapped_scan_code(mapped: u32) -> (u16, bool) {
     ((mapped & 0xFF) as u16, mapped >> 8 == 0xE0)
 }
 
+/// The letter outside ASCII that a system keydown typed, from the UTF-16 units
+/// of the `WM_SYSCHAR` burst queued for it: "ф" for Alt+Ф, where the virtual
+/// key says "a". An ASCII character is left to the virtual key, which names
+/// the same key with Alt and without it.
+pub fn letter_under_alt(units: impl IntoIterator<Item = u16>) -> Option<String> {
+    let typed: String = char::decode_utf16(units).collect::<Result<_, _>>().ok()?;
+    let is_letter = !typed.is_empty() && typed.chars().all(char::is_alphabetic);
+    (is_letter && !typed.is_ascii()).then_some(typed)
+}
+
 /// The layout-independent `Key` a virtual-key code falls back to when no
 /// `WM_CHAR` text is available for the event: key-ups, and chords whose
 /// translation is a control character (Ctrl+S delivers `WM_CHAR` `0x13`,
@@ -423,6 +433,27 @@ mod mapped {
         ] {
             assert_eq!(mapped_scan_code(mapped), scan_code, "{mapped:#x}");
         }
+    }
+}
+
+#[cfg(test)]
+mod system_char {
+    use super::letter_under_alt;
+
+    #[test]
+    fn a_letter_under_alt_is_the_layouts_where_it_is_not_latin() {
+        for (typed, letter) in [
+            ("ф", Some("ф")),
+            ("ü", Some("ü")),
+            ("f", None),
+            (" ", None),
+            ("€", None),
+            ("", None),
+        ] {
+            let heard = letter_under_alt(typed.encode_utf16());
+            assert_eq!(heard.as_deref(), letter, "{typed:?}");
+        }
+        assert_eq!(letter_under_alt([0xD83D]), None, "half a character");
     }
 }
 

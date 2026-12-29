@@ -25,7 +25,9 @@ use flui_scheduler::PostFrameHandle;
 use flui_semantics::{HasPopup, SemanticsRole};
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, InheritedView, RebuildHandle, RebuildReason, impl_inherited_view};
+use flui_view::{
+    BoxedView, InheritedView, RebuildHandle, RebuildReason, WindowSubscription, impl_inherited_view,
+};
 
 use super::{BarMenu, MenuBar, MenuBarStyle};
 use crate::anchored_box::AnchoredBox;
@@ -33,12 +35,15 @@ use crate::interaction::actions::{ActionChain, EnclosingActions, chain_at};
 use crate::interaction::page_actions::{PageMarkScope, PageMarks, ShownMarks};
 use crate::interaction::{
     Focus, GestureCommand, Listener, Menu, MenuItem, MouseRegion, SingleActivator, UnboundKeys,
-    begins_with, menu_items,
+    begins_with, latin_of_code, menu_items,
 };
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::navigator::anchored_page::AnchorRect;
 use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
-use crate::popup_menu::{CloseMenu, MenuPanel, MenuSession, Presenter, Submenus};
+use crate::popup_menu::{
+    CloseMenu, MenuPanel, MenuSession, Presenter, Submenus, as_the_user_leaves,
+};
+use crate::support::command_modifiers;
 use crate::{
     ColoredBox, Column, ExcludeSemantics, Expanded, Padding, Positioned, Semantics, Stack, Text,
     Wrap,
@@ -499,33 +504,69 @@ impl Bar {
         KeyEventResult::Handled
     }
 
-    fn strip_key(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
-        let KeyState::Down(press) = event.state else {
+    /// F10, and Alt tapped where the platform has that: into the strip, or out
+    /// of it.
+    fn enter_or_leave(&self) {
+        if self.open_index().is_some() || self.focused_title().is_some() {
+            self.leave();
+        } else {
+            self.enter(0);
+        }
+    }
+
+    /// Alt with a letter: opens the title that begins with it, as typed or, on
+    /// a layout without Latin letters, by the key's place.
+    fn open_by_letter(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
+        let Key::Character(typed) = &event.key else {
             return KeyEventResult::Ignored;
         };
-        let held = [
-            Modifiers::CONTROL,
-            Modifiers::ALT,
-            Modifiers::META,
-            Modifiers::SHIFT,
-        ];
-        if held.iter().any(|&key| event.modifiers.contains(key)) {
+        let place = (!typed.as_str().is_ascii()).then(|| latin_of_code(event.code));
+        let found = {
+            let shown = self.shown.borrow();
+            let begins = |letter: &str| {
+                let titles = shown.menus.iter().map(|menu| &*menu.title);
+                begins_with(titles, None, letter)
+            };
+            begins(typed.as_str()).or_else(|| begins(place??))
+        };
+        let Some(index) = found else {
+            return KeyEventResult::Ignored;
+        };
+        // One the pointer opened has the focus on its first entry as well.
+        if self.open_index() != Some(index) {
+            self.open(index, true);
+        }
+        KeyEventResult::Handled
+    }
+
+    fn strip_key(self: &Rc<Self>, event: &KeyEvent) -> KeyEventResult {
+        let platform = self.shown.borrow().platform;
+        let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
+        let shows_menus = !self.shown.borrow().menus.is_empty();
+        let KeyState::Down(press) = event.state else {
+            let opens = event.key == Key::Named(NamedKey::Alt)
+                && platform == TargetPlatform::Windows
+                && shows_menus
+                && self.focus.borrow().is_tap(event);
+            if !opens {
+                return KeyEventResult::Ignored;
+            }
+            self.enter_or_leave();
+            return KeyEventResult::Handled;
+        };
+        let held = command_modifiers(event.modifiers);
+        if held == Modifiers::ALT && !apple {
+            return self.open_by_letter(event);
+        }
+        if !held.is_empty() {
             return KeyEventResult::Ignored;
         }
         let (open, focused) = (self.open_index(), self.focused_title());
         if event.key == Key::Named(NamedKey::F10) {
-            let apple = matches!(
-                self.shown.borrow().platform,
-                TargetPlatform::MacOS | TargetPlatform::iOS
-            );
-            if apple || press == KeyPress::AutoRepeat || self.shown.borrow().menus.is_empty() {
+            if apple || press == KeyPress::AutoRepeat || !shows_menus {
                 return KeyEventResult::Ignored;
             }
-            if open.is_some() || focused.is_some() {
-                self.leave();
-            } else {
-                self.enter(0);
-            }
+            self.enter_or_leave();
             return KeyEventResult::Handled;
         }
         // The menus may be gone while the bar lets go of the open one.
@@ -598,6 +639,7 @@ pub struct MenuBarState {
     watch: Subscription,
     unbound: UnboundKeys,
     post_frame: Option<PostFrameHandle>,
+    _window: Option<WindowSubscription>,
 }
 
 impl fmt::Debug for MenuBarState {
@@ -637,7 +679,14 @@ impl StatefulView for MenuBar {
         let content = PageRoute::<()>::new(|_ctx, _animation, _secondary| ContentPage.boxed())
             .showing_host(move || shown.upgrade().is_some_and(|bar| bar.regain()));
         bar.navigator.seed_initial(content);
+        let left = Rc::downgrade(&bar);
+        let window = as_the_user_leaves(ctx, move || {
+            if let Some(bar) = left.upgrade().filter(|bar| bar.has_focus()) {
+                bar.leave();
+            }
+        });
         MenuBarState {
+            _window: window,
             watch: bar.watch_focus(),
             bar,
             keys: FocusNode::with_debug_label("MenuBar"),
