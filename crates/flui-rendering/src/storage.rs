@@ -1,4 +1,4 @@
-//! RenderTree - Slab-based render object storage with tree operations.
+//! RenderTree - Render object storage in paged slots, with tree operations.
 //!
 //! This module provides the core storage infrastructure for render objects:
 //!
@@ -36,7 +36,7 @@
 //! Render objects do not hold parent/child pointers themselves. A separate
 //! `RenderTree` structure with Slab storage gives:
 //! - O(1) access by ID
-//! - Cache-friendly contiguous memory
+//! - Pages of contiguous slots, and no copy as the tree grows
 //! - Safe ID-based references (no raw pointers in user code)
 //!
 //! # Example

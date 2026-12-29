@@ -1,14 +1,27 @@
 //! `PagedVec` and `PagedSlab` through their public API, beside the `Vec` and the map they answer as.
+//! They stand in the crate because its Miri job runs the unit tests alone, and a read here is
+//! unchecked past one comparison.
 
 use std::collections::BTreeMap;
 
-use flui_foundation::{PagedSlab, PagedVec};
+use crate::{PagedSlab, PagedVec};
 use proptest::prelude::*;
 
 /// More room than this past its values a `PagedVec` never holds: a page.
 const PAGE: usize = 256;
 
+/// Miri interprets each case, and has no file to keep a failing one in.
+fn config() -> ProptestConfig {
+    ProptestConfig {
+        cases: if cfg!(miri) { 4 } else { 256 },
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
 proptest! {
+    #![proptest_config(config())]
+
     /// Fails where a push, a truncation or a release of room loses, moves or invents a value, or a
     /// page is asked for before the one ahead of it is full.
     #[test]
@@ -85,8 +98,8 @@ fn a_full_page_never_moves() {
     assert_eq!(paged[PAGE], 7);
 }
 
-/// Fails where a value whose `Drop` panics leaves a page behind the one it was in, so that the
-/// next push lands on an index its length does not count.
+/// Fails where a `Drop` that panics leaves the length counting a value of a page that is gone, in
+/// the page cut short (10) or in one given back (300).
 #[test]
 fn a_truncation_whose_value_panics_leaves_a_vector_that_grows() {
     struct Refuses(bool);
@@ -96,15 +109,20 @@ fn a_truncation_whose_value_panics_leaves_a_vector_that_grows() {
         }
     }
 
-    let mut paged = PagedVec::new();
-    for at in 0..PAGE * 3 {
-        paged.push(Refuses(at == 10));
+    for refusing in [10, 300] {
+        let mut paged = PagedVec::new();
+        for at in 0..PAGE * 3 {
+            paged.push(Refuses(at == refusing));
+        }
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paged.truncate(5)));
+        assert!(refused.is_err());
+        let len = paged.len();
+        assert_eq!(paged.iter().count(), len, "refusing {refusing}");
+        assert!(paged.get(600).is_none(), "refusing {refusing}");
+        paged.push(Refuses(false));
+        assert_eq!(paged.len(), len + 1);
+        assert!(paged.get(len).is_some_and(|last| !last.0));
+        paged.truncate(5);
+        assert_eq!(paged.len(), 5);
     }
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paged.truncate(5)));
-    assert!(refused.is_err());
-    let len = paged.len();
-    assert_eq!(paged.iter().count(), len);
-    paged.push(Refuses(false));
-    assert_eq!(paged.len(), len + 1);
-    assert!(paged.get(len).is_some_and(|last| !last.0));
 }

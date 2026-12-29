@@ -1621,7 +1621,6 @@ the glyphs. The walk keeps its own stack.
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
 
-- `slab::Slab` storage pattern with `+1/-1` ID offset — internal precedent in [`src/storage/tree.rs`](src/storage/tree.rs); the offset rationale lives in [`docs/architecture.md`](../../docs/architecture.md).
 - Dirty and boundary flags in a `RenderFlagsCell` (`Cell<RenderFlags>`) and the offset in an `OffsetCell` (`Cell<Offset>`, two `f64` components; the tree is `!Send + !Sync`); geometry and constraints in the protocol's `LayoutRecord`, mutated via `&mut RenderState`: inline for a box, behind one allocation made on first write for a sliver, so a render-slab slot is sized by the box entry, pinned by `render_node_slot_stays_within_its_budget`), documented in the module documentation of [`src/storage/state.rs`](src/storage/state.rs).
 - Reference codebases (GPUI, Iced, Makepad, Vello, Skia) are cited where the structural pattern fits Rust idioms better than the alternative.
 

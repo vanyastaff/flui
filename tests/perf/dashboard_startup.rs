@@ -152,7 +152,7 @@ fn hold_reclaim(scenario: &str, rows: u32) {
     let floor = u64::from(rows) * 100;
     assert!(
         freed_bytes >= floor,
-        "the notice gives back the room the rows grew: {freed_bytes} bytes freed, \
+        "the notice gives back what the text caches grew: {freed_bytes} bytes freed, \
          at least {floor} expected"
     );
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
@@ -160,11 +160,11 @@ fn hold_reclaim(scenario: &str, rows: u32) {
 }
 
 #[test]
-fn perf_memory_pressure_frees_the_settled_dashboards_spare_room_at_300_orders() {
+fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_300_orders() {
     hold_reclaim("dashboard_reclaim_300", 300);
 }
 
 #[test]
-fn perf_memory_pressure_frees_the_settled_dashboards_spare_room_at_3000_orders() {
+fn perf_memory_pressure_frees_the_settled_dashboards_caches_at_3000_orders() {
     hold_reclaim("dashboard_reclaim_3000", 3_000);
 }

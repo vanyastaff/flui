@@ -56,7 +56,10 @@ impl<T> PagedVec<T> {
     /// How many values the pages asked for have room for.
     #[must_use]
     pub fn capacity(&self) -> usize {
-        self.pages.iter().map(Vec::capacity).sum()
+        self.pages
+            .iter()
+            .map(Vec::capacity)
+            .fold(0, usize::saturating_add)
     }
 
     /// Whether it holds no value.
@@ -145,15 +148,6 @@ impl<T> Default for PagedVec<T> {
     }
 }
 
-impl<T: Clone> Clone for PagedVec<T> {
-    fn clone(&self) -> Self {
-        Self {
-            pages: self.pages.clone(),
-            len: self.len,
-        }
-    }
-}
-
 impl<T: fmt::Debug> fmt::Debug for PagedVec<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.iter()).finish()
@@ -179,7 +173,7 @@ impl<T> IndexMut<usize> for PagedVec<T> {
 
 /// Values at slots that stay theirs: a [`PagedVec`] with a list of its vacant slots, the last
 /// vacated first.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PagedSlab<T> {
     slots: PagedVec<Slot<T>>,
     /// The first vacant slot.
@@ -187,7 +181,7 @@ pub struct PagedSlab<T> {
     len: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Slot<T> {
     /// No value, and the next vacant slot.
     Vacant(Option<u32>),
@@ -320,3 +314,6 @@ impl<T> IndexMut<usize> for PagedSlab<T> {
         self.get_mut(slot).expect("BUG: the slot holds a value")
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -57,7 +57,6 @@ flui-protocol = { workspace = true }
 percent-encoding = { workspace = true }
 # Deterministic hashing of per-frame owner tables.
 rustc-hash.workspace = true
-slab.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

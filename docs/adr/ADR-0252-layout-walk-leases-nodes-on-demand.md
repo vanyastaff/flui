@@ -67,8 +67,8 @@ parent can hand a clean boundary new constraints.
    guard. The `slab` dependency leaves `flui-rendering`.
 
 2. **One lease per walk.** `RenderTree::lease(&mut self) -> TreeLease<'_>` holds the exclusive borrow
-   of the tree for the walk and lends the slots out of it as shared: a header is made of `Cell`s and
-   a bit nothing writes meanwhile, and a node sits in an `UnsafeCell`, so a `&Slot` made while
+   of the tree for the walk and lends the slots out of it as shared: a header is `Cell`s beside the
+   occupant, which nothing writes meanwhile, and a node sits in an `UnsafeCell`, so a `&Slot` made while
    another node's `&mut` is live covers nothing that borrow claims. The Miri objection above was to
    a `&mut Slab`, which nothing forms until the lease drops.
 
