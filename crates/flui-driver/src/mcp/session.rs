@@ -10,12 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
-use flui_protocol::method::{Authority, Method as _, ServedBy, SessionClose};
+use flui_protocol::method::{
+    AppLaunch, AppProcess, Authority, Method as _, ServedBy, SessionClose,
+};
+use flui_protocol::process::ProcessState;
 use flui_protocol::report::Report;
 use flui_protocol::session::{
-    ClientRole, Closed, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds,
+    ClientRole, Closed, Empty, Epoch, Holds, LaunchParams, Qualified, RunMark, WindowHolds,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::calls::Call;
 use super::traces::Traces;
@@ -294,6 +297,9 @@ impl<H: Host> Session<H> {
         if row.name == SessionClose::NAME {
             return self.let_the_app_go();
         }
+        if row.name == AppLaunch::NAME {
+            return self.launch(arguments);
+        }
         if row.name == "session.holds" {
             return (self.holds(), News::default());
         }
@@ -337,7 +343,115 @@ impl<H: Host> Session<H> {
         }
     }
 
-    /// Closes the two connections, as `session.close` asks. The app releases what the calls left in it
+    /// Has the host start the app, once none answers, and connects to it: what `app.launch` asks.
+    /// A person's own run is never replaced, and an app launched before ends by `session.close`.
+    fn launch(&mut self, arguments: &Arguments) -> (Outcome, News) {
+        let role = self
+            .traces
+            .as_ref()
+            .map_or(ClientRole::Observer, Traces::role);
+        let launched = self.start_the_app(role, arguments);
+        // The handles of a run before went with it, and the model asked for the new one.
+        self.news.lost = None;
+        let news = News {
+            lost: None,
+            kept_in: self.news.kept_in.take(),
+            trace_failed: self.news.trace_failed.take(),
+            let_go: true,
+        };
+        (launched, news)
+    }
+
+    fn start_the_app(&mut self, role: ClientRole, arguments: &Arguments) -> Outcome {
+        let params = arguments.for_run(None)?;
+        let params: LaunchParams = serde_json::from_value(params).map_err(|why| {
+            let why = format!("the parameters of `app.launch` were not read: {why}");
+            ErrorObject::new(ErrorCode::InvalidArgument, why)
+        })?;
+        if self.answers() {
+            return Err(ErrorObject::new(
+                ErrorCode::Busy,
+                "an app of this project runs already, and the other tools reach it: \
+                 `session_close` ends one that `app_launch` started, and one that a person \
+                 started is theirs to end",
+            ));
+        }
+        for role in ROLES {
+            self.close(role);
+        }
+        self.host.launch(&params, &self.interrupt)?;
+        let attached = self
+            .dial(role, AppLaunch::NAME)
+            .and_then(|()| self.attached(role));
+        attached.map_err(|error| {
+            self.close(role);
+            let ended = self.why_it_ended();
+            // Nobody would end an app its caller was told did not start.
+            self.host.end_launched();
+            ended.unwrap_or(error)
+        })
+    }
+
+    /// Why the app just launched is no longer there, in its own last words; `None` where it runs, or
+    /// the host does not know.
+    fn why_it_ended(&mut self) -> Option<ErrorObject> {
+        let state = self
+            .host
+            .run(AppProcess::NAME, json!({}), &self.interrupt)
+            .ok()?;
+        let state: ProcessState = serde_json::from_value(state).ok()?;
+        if state.running {
+            return None;
+        }
+        let how = match (state.code, state.signal) {
+            (Some(code), _) => format!(" with code {code}"),
+            (None, Some(signal)) => format!(" by signal {signal}"),
+            (None, None) => String::new(),
+        };
+        let mut message = format!("the application was built, and its process ended{how}");
+        for line in &state.stderr {
+            message.push('\n');
+            message.push_str(line);
+        }
+        Some(ErrorObject::new(ErrorCode::Platform, message))
+    }
+
+    /// Whether an app answers where the host names one: any answer is one, a refusal too.
+    fn answers(&mut self) -> bool {
+        if ROLES.into_iter().any(|role| self.is_open(role)) {
+            return true;
+        }
+        let Ok(app) = self.host.app() else {
+            return false;
+        };
+        let role = ClientRole::Observer;
+        match Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt) {
+            Ok(_) => true,
+            Err(error) => {
+                !matches!(error, Error::Io(_) | Error::Protocol { .. }) && !is_gone(&error)
+            }
+        }
+    }
+
+    /// What the connection of `role`, just opened, is to.
+    fn attached(&mut self, role: ClientRole) -> Outcome {
+        let connection = self.seats.of(role).connection.as_mut();
+        let connection = connection.expect("BUG: it was dialed");
+        let run = connection.hello().epoch.mark();
+        let attached = connection
+            .interruptible(&self.interrupt, Driver::attached)
+            .map_err(|error| refusal(&error, run))?;
+        serde_json::to_value(attached)
+            .map(|value| Answer {
+                value,
+                image: None,
+                run: Some(run),
+            })
+            .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()))
+    }
+
+    /// Closes the two connections, as `session.close` asks, and ends an app this server started. One
+    /// that ran already releases what the calls left in it
     /// and runs on, and the next call connects anew. A wait under way has a connection of its own, and
     /// goes on.
     fn let_the_app_go(&mut self) -> (Outcome, News) {
@@ -345,6 +459,7 @@ impl<H: Host> Session<H> {
             self.close(role);
         }
         self.news.lost.take_if(|lost| *lost == Lost::Connection);
+        self.host.end_launched();
         let answer = serde_json::to_value(Closed::default())
             .map(|value| Answer {
                 value,

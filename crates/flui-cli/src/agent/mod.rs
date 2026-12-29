@@ -28,6 +28,7 @@ pub(crate) mod build_report;
 pub(crate) mod drive_session;
 pub(crate) mod explorer;
 pub(crate) mod forward;
+pub(crate) mod launched;
 pub(crate) mod listener;
 pub(crate) mod named_window;
 pub(crate) mod record;

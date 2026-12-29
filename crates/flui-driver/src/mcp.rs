@@ -11,6 +11,8 @@
 //! - **Connections.** The first call dials, so the server may start before the app and outlives
 //!   it. A call that only reads goes over an observer's connection. One that broke is replaced at
 //!   the next call, and the next result says so.
+//! - **An app of its own.** Where the [`Grant`] lets a model start the app, the [`Host`] starts it, and the
+//!   server ends it as the model lets it go. An app that ran already is only let go.
 //! - **Traces.** Where the [`Grant`] asks for them, every call is made over one connection, and a
 //!   trace of each connection is kept: `flui_driver::trace::codegen` writes a test from it. A trace is
 //!   one line of steps, so a wait then holds up the calls after it as every other call does.
@@ -56,6 +58,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::panic::CaughtPanic;
 use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::session::LaunchParams;
 use serde_json::{Value, json};
 
 use crate::connection::waiting::WITHDRAWN;
@@ -120,6 +123,22 @@ pub trait Host {
         params: Value,
         interrupt: &Interrupt,
     ) -> Result<Value, ErrorObject>;
+
+    /// Starts the app `app.launch` names, and returns once it does: [`Self::app`] names it from then
+    /// on. One started before that still runs, because it did not build perhaps, is ended first. Asked
+    /// only by a server whose [`Grant`] holds [`Authority::Launch`], and while no app answers.
+    ///
+    /// # Errors
+    ///
+    /// Why it did not start, the compiler's errors among it, with nothing left running; also once
+    /// `interrupt` is raised.
+    ///
+    /// [`Authority::Launch`]: flui_protocol::method::Authority::Launch
+    fn launch(&mut self, params: &LaunchParams, interrupt: &Interrupt) -> Result<(), ErrorObject>;
+
+    /// Ends the app [`Self::launch`] started, where one runs. The server drops the host as it ends,
+    /// which does the same.
+    fn end_launched(&mut self);
 
     /// Hears what came of the trace of a connection, where [`Grant::traces`] asks for them: once the
     /// connection is closed, or at the first write that fails. A server whose app does not answer in
@@ -584,6 +603,12 @@ impl Tools {
                 "app.reload",
                 " After an edit to the app's sources, `app_reload` rebuilds it and answers with \
                  the compiler's errors when it fails.",
+            ),
+            (
+                "app.launch",
+                " When no app runs, `app_launch` builds and starts the project's own, and answers \
+                 with the compiler's errors when it does not build. It may take minutes the first \
+                 time. The app ends with `session_close`, and with this server.",
             ),
             (
                 "app.process",
