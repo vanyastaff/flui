@@ -1,0 +1,105 @@
+//! The system's sounds, as the providers of the contract crate's
+//! [`SoundCapability`](flui_platform::sound::SoundCapability).
+//!
+//! Each system plays its own. The alert of Windows and macOS is the one the
+//! user chose there. Android's click follows the user's "touch sounds"
+//! setting (`android::java::sounds`). iOS plays the click of its keyboard and
+//! the tick of its picker, which the silent switch mutes. A call starts the
+//! sound and returns, so it runs on the owner thread.
+
+#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
+use flui_platform::sound::SystemSound;
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+use flui_platform::{
+    Unsupported,
+    capability::ProviderContext,
+    sound::{SoundBackend, SystemSounds},
+};
+
+/// The provider's answer.
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature of a capability's provider"
+)]
+pub(crate) fn provide(_: &ProviderContext<'_>) -> Result<SystemSounds, Unsupported> {
+    Ok(SystemSounds::new(SystemPlayer))
+}
+
+/// [`SoundBackend`] over the system's own call.
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+struct SystemPlayer;
+
+/// A desktop's one sound of its own is its alert.
+#[cfg(any(windows, target_os = "macos"))]
+impl SoundBackend for SystemPlayer {
+    fn has(&self, sound: SystemSound) -> bool {
+        sound == SystemSound::Alert
+    }
+
+    fn play(&self, _: SystemSound) {
+        #[cfg(target_os = "macos")]
+        objc2_app_kit::NSBeep();
+        #[cfg(windows)]
+        beep();
+    }
+}
+
+/// Play the sound the user chose as Windows' default beep.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "the beep is a Win32 call")]
+fn beep() {
+    use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows::Win32::UI::WindowsAndMessaging::MB_OK;
+
+    // SAFETY: the call takes a value and no pointer, on any thread.
+    if let Err(error) = unsafe { MessageBeep(MB_OK) } {
+        tracing::debug!(target: "flui_system::win32", %error, "the system did not beep");
+    }
+}
+
+/// iOS's own recording for `sound`, by its number: the two Flutter 3.50.4
+/// plays (`FlutterPlatformPlugin.mm`, lines 27 and 28).
+#[cfg(any(target_os = "ios", test))]
+fn recording(sound: SystemSound) -> Option<u32> {
+    match sound {
+        // The keyboard's click.
+        SystemSound::Click => Some(1306),
+        // A notch of a picker's wheel.
+        SystemSound::Tick => Some(1157),
+        // An alert of an iOS application is a notification's.
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl SoundBackend for SystemPlayer {
+    fn has(&self, sound: SystemSound) -> bool {
+        recording(sound).is_some()
+    }
+
+    #[expect(unsafe_code, reason = "Audio Services is a C interface")]
+    fn play(&self, sound: SystemSound) {
+        #[link(name = "AudioToolbox", kind = "framework")]
+        unsafe extern "C" {
+            /// `AudioServicesPlaySystemSound`: plays a short sound by its
+            /// number and returns before it ends.
+            safe fn AudioServicesPlaySystemSound(sound: u32);
+        }
+        if let Some(recording) = recording(sound) {
+            AudioServicesPlaySystemSound(recording);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ios_has_a_click_and_a_tick_of_its_own_and_no_alert() {
+        assert_eq!(recording(SystemSound::Click), Some(1306));
+        assert_eq!(recording(SystemSound::Tick), Some(1157));
+        assert_eq!(recording(SystemSound::Alert), None);
+    }
+}
