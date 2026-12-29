@@ -157,12 +157,12 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
         .expect("the published tree reads");
     let undersized = f
         .owner
-        .audit_target_size(minimum, placement(), revealed_in_window, |_| None)
+        .audit_target_size(minimum, placement(), revealed_in_window)
         .expect("the published tree reads");
 
     let unreachable = f
         .owner
-        .audit_unreachable(placement(), |_| false)
+        .audit_unreachable(placement())
         .expect("the published tree reads");
 
     type Row = (
@@ -214,7 +214,7 @@ fn each_rule_finds_the_elements_that_break_it_and_spares_their_twins() {
 
 /// A control with no size or wholly past the window is unreachable. Spared: a row a list scrolls
 /// into view, though the list does not say that it clips; a scrollable of no size; a control a clip
-/// hides; one on a popup, which shows past the window.
+/// hides; one on a popup, which shows past the window, unless it is past the page of the popup too.
 #[test]
 fn a_control_is_unreachable_only_where_nothing_shows_it() {
     let mut f = Fixture::new();
@@ -243,21 +243,29 @@ fn a_control_is_unreachable_only_where_nothing_shows_it() {
     f.add(Some(1), 8, (10.0, 320.0, 48.0, 48.0), |c| {
         button(c, Some("Menu item"));
     });
+    f.add(Some(8), 9, (10.0, 500.0, 48.0, 48.0), |c| {
+        button(c, Some("Past the menu"));
+    });
     f.flush();
 
-    let popup = element(8);
+    let popup = f.id_of(8);
+    let node = f
+        .owner
+        .get_mut(popup)
+        .expect("the fixture has the menu item");
+    node.set_popup_page(true);
+    f.flush();
     let findings = f
         .owner
-        .audit_unreachable(placement(), |element| {
-            flui_protocol::tree::ElementRef::new(popup.window, element) == popup
-        })
+        .audit_unreachable(placement())
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
-    assert_eq!(nodes, [element(2), element(3)], "{findings:#?}");
-    for (finding, detail) in findings
-        .iter()
-        .zip(["48 × 48 logical px at (500, 10)", "laid out with no size"])
-    {
+    assert_eq!(nodes, [element(2), element(3), element(9)], "{findings:#?}");
+    for (finding, detail) in findings.iter().zip([
+        "at (500, 10), stands outside the window",
+        "laid out with no size",
+        "at (10, 500), stands outside the popup",
+    ]) {
         assert!(finding.detail.contains(detail), "{}", finding.detail);
     }
 
@@ -281,7 +289,7 @@ fn a_target_size_finding_names_the_hit_region_inside_the_clip() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), revealed_in_window, |_| None)
+        .audit_target_size(minimum, placement(), revealed_in_window)
         .expect("the published tree reads");
     let detail = |index| {
         findings
@@ -405,7 +413,7 @@ fn an_inline_link_and_a_target_inside_a_larger_control_are_not_judged() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole, |_| None)
+        .audit_target_size(minimum, placement(), whole)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     let wanted: Vec<_> = [7, 11, 12, 13, 15, 18].into_iter().map(element).collect();
@@ -422,7 +430,7 @@ fn a_link_that_is_the_whole_tree_is_judged() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole, |_| None)
+        .audit_target_size(minimum, placement(), whole)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(1)], "{findings:#?}");
@@ -508,7 +516,7 @@ fn a_context_menu_region_is_no_target() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole, |_| None)
+        .audit_target_size(minimum, placement(), whole)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(2)], "{findings:#?}");
@@ -553,7 +561,7 @@ fn the_slider_of_a_scroll_view_is_neither_judged_nor_a_larger_target() {
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole, |_| None)
+        .audit_target_size(minimum, placement(), whole)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(3), element(5)], "{findings:#?}");
@@ -588,18 +596,16 @@ fn a_small_control_past_the_window_is_judged_on_a_popup_alone() {
     f.add(Some(5), 7, (700.0, 10.0, 20.0, 20.0), |c| {
         button(c, Some("On a popup opened from the list"));
     });
+    for popup in [2, 4, 5, 7] {
+        let page = f.id_of(popup);
+        let page = f.owner.get_mut(page).expect("the fixture has the page");
+        page.set_popup_page(true);
+    }
     f.flush();
     let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
     let findings = f
         .owner
-        .audit_target_size(minimum, placement(), whole, |id| {
-            let on = |indices: &[u32]| indices.iter().any(|&index| element(index).element == id);
-            if on(&[2, 4, 5, 6]) {
-                Some(RenderId::new(1))
-            } else {
-                on(&[7]).then(|| RenderId::new(2))
-            }
-        })
+        .audit_target_size(minimum, placement(), whole)
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
     assert_eq!(nodes, [element(2), element(7)], "{findings:#?}");
