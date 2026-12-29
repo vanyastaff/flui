@@ -138,7 +138,7 @@ pub trait Decoration: std::fmt::Debug {
     reason = "a value written out by the control that resolved both of its parts"
 )]
 pub struct FillAndBorder {
-    /// The colour the box is filled with, beneath a gradient or an image.
+    /// The colour the box is filled with, beneath an image; a gradient takes its place.
     pub fill: Color,
     /// The border drawn above the background, or none.
     pub border: Option<Border>,

@@ -766,6 +766,10 @@ fn text_input_contracts() {
             input_decorator::a_field_disabled_under_the_pointer_shows_no_hover,
         ),
         (
+            "input_decorator::a field given another theme repaints",
+            input_decorator::a_field_given_another_theme_repaints,
+        ),
+        (
             "selection_handles::a selection shows material drops pointing at its ends",
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),

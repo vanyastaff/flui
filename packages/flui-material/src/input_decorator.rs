@@ -331,7 +331,7 @@ fn helper_or_error_line(decoration: &InputDecoration) -> Option<(&str, Supportin
 /// The container's fill and underline are read at paint (ADR-0423 §5), so a
 /// pointer that enters or leaves repaints them and builds nothing, unless the
 /// theme gives a text of the field another style for it: the M3 defaults do so
-/// for the label of a field in error alone.
+/// for the label of an unfocused field in error alone.
 ///
 /// # Supporting line
 ///
@@ -456,7 +456,7 @@ enum SupportingLine {
 
 /// The text styles of the parts a field shows, `None` for a part it does not
 /// show. The build reads them, so a state that moves one builds the field
-/// again: under the M3 defaults only a hover of a field in error does.
+/// again: under the M3 defaults only a hover of an unfocused field in error does.
 #[derive(Clone, Default, PartialEq)]
 struct FieldTextStyles {
     label: Option<TextStyle>,

@@ -121,7 +121,11 @@ impl Render for RenderDecoratedBox {
         .paint(|shown, ctx| {
             let node = shown.node;
             let options = DecorationPaintOptions::with_anti_alias(node.anti_alias);
-            paint_around_child(ctx, &node.decoration(), node.position, options);
+            let live = node
+                .fill_and_border
+                .as_ref()
+                .map(|live| live.source().get());
+            paint_around_child(ctx, &node.decoration, live.as_ref(), node.position, options);
         })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
         .hit_self(|shown, at| shown.node.decoration.hit_test(decorated(shown.size), at));

@@ -2,14 +2,18 @@
 //! the label and hint it leaves readable, and the fill and underline it repaints under the pointer
 //! (ADR-0423 §5).
 
-use flui_material::{InputDecoration, InputDecorationThemeData, InputDecorator, Theme, ThemeData};
+use flui_material::{
+    InputDecoration, InputDecorationThemeData, InputDecorator, TextField, Theme, ThemeData,
+};
 use flui_objects::RenderParagraph;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::outline;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::painting::typography::{InlineSpan, TextFill, TextStyle};
-use flui_sdk::widgets::{SizedBox, WidgetState, WidgetStateProperty, WidgetStates};
+use flui_sdk::widgets::{
+    SizedBox, TextEditingController, WidgetState, WidgetStateProperty, WidgetStates,
+};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 use crate::button_states_at_paint::builds;
@@ -167,15 +171,21 @@ fn under_the_pointer(fill: Color) -> Color {
 /// +        true || built != build
 /// ```
 pub fn hovering_a_field_repaints_without_building() {
-    let mut t = Tester::mount_in(field(underlined(), filled()), decorator_window());
-    assert_eq!(container(&mut t), (FILL, IDLE));
-    let mouse = HeldPointer::mouse();
-    let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
-    assert_eq!(container(&mut t), (under_the_pointer(FILL), HOVERED));
-    let left = builds(&mut t, |t| mouse.move_to(t, OFF));
-    assert_eq!(container(&mut t), (FILL, IDLE));
-    assert_eq!((hovered, left), (0, 0));
-    t.finish();
+    let text_field = Theme::new(
+        underlined(),
+        TextField::new(TextEditingController::new()).decoration(filled()),
+    );
+    for view in [field(underlined(), filled()), text_field] {
+        let mut t = Tester::mount_in(view, decorator_window());
+        assert_eq!(container(&mut t), (FILL, IDLE));
+        let mouse = HeldPointer::mouse();
+        let hovered = builds(&mut t, |t| mouse.move_to(t, ON));
+        assert_eq!(container(&mut t), (under_the_pointer(FILL), HOVERED));
+        let left = builds(&mut t, |t| mouse.move_to(t, OFF));
+        assert_eq!(container(&mut t), (FILL, IDLE));
+        assert_eq!((hovered, left), (0, 0));
+        t.finish();
+    }
 }
 
 /// The label of a field in error takes another colour under the pointer
@@ -252,5 +262,31 @@ pub fn a_field_disabled_under_the_pointer_shows_no_hover() {
     t.replace_root(field(underlined(), filled()));
     t.pump();
     assert_eq!(container(&mut t), (under_the_pointer(FILL), HOVERED));
+    t.finish();
+}
+
+/// What a build alone changes reaches the container, which keeps its source: a theme of other
+/// colours, and one that gives a field no underline.
+pub fn a_field_given_another_theme_repaints() {
+    let mut t = Tester::mount_in(field(underlined(), filled()), decorator_window());
+    assert_eq!(container(&mut t), (FILL, IDLE));
+    let themed = |fill, side: Option<BorderSide>| {
+        let mut theme = ThemeData::light();
+        theme.input_decoration_theme = Some(InputDecorationThemeData {
+            fill_color: Some(WidgetStateProperty::all(Some(fill))),
+            active_indicator: Some(WidgetStateProperty::all(side)),
+            ..InputDecorationThemeData::default()
+        });
+        field(theme, filled())
+    };
+    let side = BorderSide::new(HOVERED, 1.0, BorderStyle::Solid);
+    t.replace_root(themed(IDLE, Some(side)));
+    assert_eq!(container(&mut t), (IDLE, HOVERED));
+    t.replace_root(themed(FILL, None));
+    let commands = t.frame().draw_list();
+    let lines = commands.count(|op| matches!(op, DrawOp::DRRect { .. }));
+    let filled =
+        commands.count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == FILL));
+    assert_eq!((filled, lines), (1, 0));
     t.finish();
 }
