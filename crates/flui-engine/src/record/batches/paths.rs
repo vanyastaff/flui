@@ -1,18 +1,25 @@
 //! Path, line, and shadow record methods: draw_path, line, draw_shadow,
 //! draw_box_shadow.
 
-use crate::shaders::keys::PipelineKey;
+use crate::{
+    device::samples::SingleCoverage,
+    resources::{generation::Generation, recency::EntryId},
+    shaders::keys::PipelineKey,
+};
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
     BoxShadowSide, EdgePlacement,
-    paint::{BlendMode, DeviceKernel, Paint, PaintStyle},
+    paint::{BlendMode, DeviceKernel, MaskFilter, Paint, PaintStyle},
 };
 use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
 use super::{
     super::{
-        command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp, Silhouette, TilePlacement},
-        path_cache::TileHit,
+        command_ir::{
+            DrawItem, DrawSegment, GroupClip, PathFill, PathGeometry, PathShadowOp,
+            ResidentMeshBatch, ResidentMeshDraw, Silhouette, TilePlacement,
+        },
+        path_cache::{SolidPathHit, TileHit},
         path_tiles::TileScale,
         stage_geometry::ShadowTile,
         state_stack::{GpuStateStack, NotSnapped},
@@ -58,6 +65,48 @@ impl<'a> TileInk<'a> {
             _ => (!DrawBatcher::shades_with_gradient_pipeline(paint))
                 .then_some(Self::Color(paint.color)),
         }
+    }
+}
+
+/// What one instance of an entry the path cache keeps on the device draws.
+struct ResidentShape {
+    slot: EntryId,
+    generation: Generation,
+    geometry: PathGeometry,
+    fill: PathFill,
+    /// The entry's box in its own space, `[left, top, right, bottom]`.
+    bounds: [f32; 4],
+    pipeline_key: PipelineKey,
+    single_coverage: SingleCoverage,
+}
+
+impl ResidentShape {
+    /// Records the instance `draw` of the entry, under the scissor and the clip in force.
+    fn push(self, target: &mut RecordTarget<'_>, state: &GpuStateStack, draw: ResidentMeshDraw) {
+        let segment = &mut *target.segment;
+        let Ok(instance_start) = u32::try_from(segment.resident_mesh_instances.len()) else {
+            return;
+        };
+        segment
+            .resident_mesh_instances
+            .push(&mut segment.budget, draw);
+        segment.push_resident_mesh_batch(
+            ResidentMeshBatch {
+                slot: self.slot,
+                generation: self.generation,
+                geometry: self.geometry,
+                fill: self.fill,
+                mesh_bounds: self.bounds,
+                pipeline_key: self.pipeline_key,
+                scissor: state.current_scissor(),
+                clip: state.active_clip(),
+                instance_start,
+                instance_count: 1,
+                single_coverage: self.single_coverage,
+            },
+            state.clip_chain_ref(),
+            None,
+        );
     }
 }
 
@@ -1001,19 +1050,13 @@ impl DrawBatcher {
     /// # Branch ordering (must be preserved for byte-identical output)
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
-    /// 2. A path in a colour or a gradient, in a mode [`PipelineKey::for_tiles`] has a
-    ///    key for, whose paint does not share smooth edges, is an instance of
-    ///    its tiles (`draw_as_tiles`, ADR-0512, ADR-0520). What the tiles
-    ///    refuse goes on.
-    /// 3. A path in an image or a program, whose paint does not share smooth edges, is
-    ///    a fill over its tiles in every mode (`shade_tiles`, ADR-0555). What the tiles refuse
-    ///    goes on.
-    /// 4. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
-    ///    positions with the *current* `paint.color`, then submit. A dashed
-    ///    stroke is cached under its pattern.
-    /// 5. **Cache miss**: refuse a path the tessellator cannot take
-    ///    ([`tessellate_outline`]), tessellate the fill, stroke or dashed
-    ///    stroke, store its untransformed positions, then submit.
+    /// 2. A path with a mask filter is its blurred coverage (`draw_mask_blurred_path`).
+    /// 3. A path whose paint does not share smooth edges is a fill over its tiles
+    ///    (`draw_on_tiles`). What the tiles refuse goes on.
+    /// 4. Triangles in a gradient, an image or a program are shaded where they land
+    ///    (`draw_shaded_path`).
+    /// 5. Triangles in a colour come from the cache, or are tessellated into it
+    ///    (`draw_coloured_mesh`).
     pub(crate) fn draw_path(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -1031,38 +1074,8 @@ impl DrawBatcher {
         let max_scale = state.max_scale();
         self.tessellator.set_max_scale(max_scale);
 
-        // The blurred coverage takes `paint.color`: a shader paint with a mask
-        // filter reaches here as its coverage in white, from the painter's
-        // `draw_mask_blurred_shader`, which draws the shader through it.
         if let Some(filter) = paint.mask_filter {
-            if paint.style == PaintStyle::Fill
-                && paint.blend_mode == BlendMode::SrcOver
-                && !paint.has_shader()
-                && let Some((rrect, shape_flag)) = analytic_silhouette(path)
-                && rrect.rect.width() > 0.0
-                && rrect.rect.height() > 0.0
-                && Self::try_draw_analytic_mask_blur(
-                    target,
-                    state,
-                    &rrect,
-                    shape_flag,
-                    paint.color,
-                    filter,
-                )
-            {
-                return;
-            }
-
-            if let Some(blur) = state.carried_blur(filter.sigma()) {
-                let style = PathShadowStyle {
-                    blur,
-                    offset: [0.0, 0.0],
-                    color: paint.color.to_rgba_f32_array(),
-                    blur_style: filter.style(),
-                    blend_mode: paint.blend_mode,
-                };
-                self.cast_silhouette(target, state, path, paint, style);
-            }
+            self.draw_mask_blurred_path(target, state, path, paint, filter);
             return;
         }
 
@@ -1070,161 +1083,186 @@ impl DrawBatcher {
         // miss some: it is a hairline of a fainter colour whatever draws it (ADR-0454 §5).
         let whole_pixels = (!paint.anti_alias).then(|| effective_stroke_paint(paint, state));
         let paint = whole_pixels.as_deref().unwrap_or(paint);
-        // Whole pixels leave no seam between two paths that meet, so such a path is tiles where a
-        // smooth one that shares its edges is triangles.
-        let tiles_draw_it = !(paint.anti_alias && paint.shares_edges);
-
-        // A path in a colour or a gradient is drawn as tiles at one
-        // sample, a stroke as the tiles of its outline (ADR-0520), unless its
-        // paint asks for edges without seams (`Paint::shares_edges`), under a
-        // blend mode its coverage folds into (ADR-0512). What the tiles refuse is
-        // drawn from triangles below.
-        if tiles_draw_it
-            && let Some(ink) = TileInk::of(paint)
-            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
-            && self.draw_as_tiles(target, state, path, paint, ink, key)
-        {
-            return;
-        }
-
-        // So is one in an image or a program, whose shader reads the tiles (ADR-0555): under any
-        // blend mode, since what cannot fold a coverage keeps it beside the colour.
-        if tiles_draw_it && self.shade_tiles(target, state, path, paint) {
+        if self.draw_on_tiles(target, state, path, paint) {
             return;
         }
 
         // A tessellated stroke thinner than a pixel draws at the hairline's
         // width with its alpha scaled, or at its true width (ADR-0454 §5).
-        let paint_cow = if paint.anti_alias {
-            effective_stroke_paint(paint, state)
-        } else {
-            std::borrow::Cow::Borrowed(paint)
-        };
-        let paint = paint_cow.as_ref();
-
+        let hairline = paint
+            .anti_alias
+            .then(|| effective_stroke_paint(paint, state));
+        let paint = hairline.as_deref().unwrap_or(paint);
         if Self::shades_with_gradient_pipeline(paint) {
             self.draw_shaded_path(target, state, path, paint, max_scale);
+        } else {
+            self.draw_coloured_mesh(target, state, path, paint, max_scale);
+        }
+    }
+
+    /// Records the blurred coverage of `path` in `paint.color`: a shape whose blur has a closed
+    /// form as one instance, any other as its silhouette.
+    ///
+    /// A shader paint with a mask filter reaches here as its coverage in white, from the
+    /// painter's `draw_mask_blurred_shader`, which draws the shader through it.
+    fn draw_mask_blurred_path(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+        filter: MaskFilter,
+    ) {
+        if paint.style == PaintStyle::Fill
+            && paint.blend_mode == BlendMode::SrcOver
+            && !paint.has_shader()
+            && let Some((rrect, shape_flag)) = analytic_silhouette(path)
+            && rrect.rect.width() > 0.0
+            && rrect.rect.height() > 0.0
+            && Self::try_draw_analytic_mask_blur(
+                target,
+                state,
+                &rrect,
+                shape_flag,
+                paint.color,
+                filter,
+            )
+        {
             return;
         }
 
-        // Key from path geometry, the paint's tessellation parameters and dash
-        // pattern, and the bucketed world scale (so a scale-1 entry is not
-        // reused at a larger scale with scale-1 chord density).
+        if let Some(blur) = state.carried_blur(filter.sigma()) {
+            let style = PathShadowStyle {
+                blur,
+                offset: [0.0, 0.0],
+                color: paint.color.to_rgba_f32_array(),
+                blur_style: filter.style(),
+                blend_mode: paint.blend_mode,
+            };
+            self.cast_silhouette(target, state, path, paint, style);
+        }
+    }
+
+    /// Records `path` as a fill over its tiles, a stroke over the tiles of its outline
+    /// (ADR-0520). `false` where it is drawn from triangles, and nothing was recorded.
+    ///
+    /// Whole pixels leave no seam between two paths that meet, so a path without
+    /// anti-aliasing is tiles where a smooth one that asks for edges without seams
+    /// (`Paint::shares_edges`) is triangles.
+    fn draw_on_tiles(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+    ) -> bool {
+        if paint.anti_alias && paint.shares_edges {
+            return false;
+        }
+        // A colour or a gradient is an instance of the tiles, under a blend mode its coverage
+        // folds into (ADR-0512).
+        if let Some(ink) = TileInk::of(paint)
+            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
+            && self.draw_as_tiles(target, state, path, paint, ink, key)
+        {
+            return true;
+        }
+        // An image or a program is a fill whose shader reads the tiles (ADR-0555): under any
+        // blend mode, since what cannot fold a coverage keeps it beside the colour.
+        self.shade_tiles(target, state, path, paint)
+    }
+
+    /// Records the triangles of a path in one colour and that no tiles draw: from the cache,
+    /// whose positions are local to the path, or tessellated into it.
+    ///
+    /// The key is the path's geometry, the paint's tessellation parameters and dash pattern,
+    /// and the bucketed world scale, so a scale-1 entry is not reused at a larger scale with
+    /// scale-1 chord density.
+    fn draw_coloured_mesh(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        path: &Path,
+        paint: &Paint,
+        max_scale: f32,
+    ) {
         let key = self.path_cache.key(path, paint, max_scale);
         let pipeline_key = PipelineKey::from_paint(paint);
+        let single_coverage = Self::classify_tessellated_coverage(paint, state, target.blends);
 
-        // Check cache for already-tessellated geometry. A mode the device does
-        // not draw in place diverts to `DrawItem::AdvancedShape` and stays baked
-        // (ADR-0466).
-        if !target.blends.draws_in_place(pipeline_key.blend_mode()) {
-            if let Some((positions, cached_indices)) = self.path_cache.get(&key) {
+        // A mode the device does not draw in place diverts to `DrawItem::AdvancedShape` and
+        // stays baked (ADR-0466).
+        let hit = if target.blends.draws_in_place(pipeline_key.blend_mode()) {
+            self.path_cache.get_for_solid(&key)
+        } else {
+            (self.path_cache.get(&key))
+                .map(|(positions, indices)| SolidPathHit::Baked(positions, indices))
+        };
+        match hit {
+            Some(SolidPathHit::Resident {
+                slot,
+                generation,
+                bounds,
+            }) => {
+                let transform = state.current_transform();
+                let affine = [
+                    transform.x_axis.x,
+                    transform.x_axis.y,
+                    transform.y_axis.x,
+                    transform.y_axis.y,
+                    transform.w_axis.x,
+                    transform.w_axis.y,
+                ];
+                if !affine.iter().all(|v| v.is_finite()) {
+                    return;
+                }
+                let color = paint.color.to_rgba_f32_array();
+                let shape = ResidentShape {
+                    slot,
+                    generation,
+                    geometry: PathGeometry::Mesh,
+                    fill: PathFill::Color,
+                    bounds,
+                    pipeline_key,
+                    single_coverage,
+                };
+                shape.push(target, state, ResidentMeshDraw { affine, color });
+            }
+            Some(SolidPathHit::Baked(positions, indices)) => {
+                // `shape.wgsl` has no model matrix: the submit bakes the current transform
+                // into the cached local positions, in the paint's present colour.
                 let rgba = paint.color.to_rgba_f32_array();
-                let vertices = positions
-                    .iter()
-                    .map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
+                let vertices = (positions.iter()).map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
                 Self::submit_transformed_geometry(
                     target,
                     state,
                     vertices,
-                    cached_indices,
+                    indices,
                     pipeline_key,
-                    Self::classify_tessellated_coverage(paint, state, target.blends),
+                    single_coverage,
                 );
-                return;
             }
-        } else if let Some(hit) = self.path_cache.get_for_solid(&key) {
-            match hit {
-                crate::record::path_cache::SolidPathHit::Resident {
-                    slot,
-                    generation,
-                    bounds: mesh_bounds,
-                } => {
-                    let transform = state.current_transform();
-                    let affine = [
-                        transform.x_axis.x,
-                        transform.x_axis.y,
-                        transform.y_axis.x,
-                        transform.y_axis.y,
-                        transform.w_axis.x,
-                        transform.w_axis.y,
-                    ];
-                    if affine.iter().all(|v| v.is_finite())
-                        && let Ok(instance_start) =
-                            u32::try_from(target.segment.resident_mesh_instances.len())
-                    {
-                        target.segment.resident_mesh_instances.push(
-                            &mut target.segment.budget,
-                            crate::record::command_ir::ResidentMeshDraw {
-                                affine,
-                                color: paint.color.to_rgba_f32_array(),
-                            },
-                        );
-                        target.segment.push_resident_mesh_batch(
-                            crate::record::command_ir::ResidentMeshBatch {
-                                slot,
-                                generation,
-                                geometry: crate::record::command_ir::PathGeometry::Mesh,
-                                fill: crate::record::command_ir::PathFill::Color,
-                                mesh_bounds,
-                                pipeline_key,
-                                scissor: state.current_scissor(),
-                                clip: state.active_clip(),
-                                instance_start,
-                                instance_count: 1,
-                                single_coverage: Self::classify_tessellated_coverage(
-                                    paint,
-                                    state,
-                                    target.blends,
-                                ),
-                            },
-                            state.clip_chain_ref(),
-                            None,
-                        );
-                    }
+            None => {
+                let Some((vertices, indices)) =
+                    tessellate_outline(&mut self.tessellator, target.segment, path, paint)
+                else {
                     return;
-                }
-                crate::record::path_cache::SolidPathHit::Baked(positions, cached_indices) => {
-                    // Reconstruct full Vertex data with current paint color.
-                    // The cache stores UNTRANSFORMED positions; bake the current transform now.
-                    let rgba = paint.color.to_rgba_f32_array();
-                    let vertices = positions
-                        .iter()
-                        .map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
-
-                    // Bake current_transform into vertices: shape.wgsl has no model matrix.
-                    Self::submit_transformed_geometry(
-                        target,
-                        state,
-                        vertices,
-                        cached_indices,
-                        pipeline_key,
-                        Self::classify_tessellated_coverage(paint, state, target.blends),
-                    );
-                    return;
-                }
+                };
+                self.scratch_positions.clear();
+                self.scratch_positions
+                    .extend(vertices.iter().map(|v| v.position));
+                self.path_cache
+                    .insert(&key, &self.scratch_positions, indices);
+                Self::submit_transformed_geometry(
+                    target,
+                    state,
+                    vertices.iter().copied(),
+                    indices,
+                    pipeline_key,
+                    single_coverage,
+                );
             }
         }
-
-        // Cache miss: tessellate and store.
-        let Some((vertices, indices)) =
-            tessellate_outline(&mut self.tessellator, target.segment, path, paint)
-        else {
-            return;
-        };
-        self.scratch_positions.clear();
-        self.scratch_positions
-            .extend(vertices.iter().map(|v| v.position));
-        self.path_cache
-            .insert(&key, &self.scratch_positions, indices);
-
-        Self::submit_transformed_geometry(
-            target,
-            state,
-            vertices.iter().copied(),
-            indices,
-            pipeline_key,
-            Self::classify_tessellated_coverage(paint, state, target.blends),
-        );
     }
 
     /// Records `path`, a fill or a stroke, as tiles (ADR-0512): one instance of the tiles
@@ -1241,9 +1279,6 @@ impl DrawBatcher {
         ink: TileInk<'_>,
         pipeline_key: PipelineKey,
     ) -> bool {
-        use crate::record::command_ir::{
-            PathFill, PathGeometry, ResidentMeshBatch, ResidentMeshDraw,
-        };
         let transform = state.current_transform();
         let linear = [
             transform.x_axis.x,
@@ -1290,34 +1325,20 @@ impl DrawBatcher {
                 (draw, PathFill::Gradient)
             }
         };
-        let Ok(instance_start) = u32::try_from(target.segment.resident_mesh_instances.len()) else {
-            return true;
-        };
-        target
-            .segment
-            .resident_mesh_instances
-            .push(&mut target.segment.budget, draw);
-        target.segment.push_resident_mesh_batch(
-            ResidentMeshBatch {
-                slot: tiles.slot,
-                generation: tiles.generation,
-                geometry: if paint.anti_alias {
-                    PathGeometry::Tiles
-                } else {
-                    PathGeometry::HardTiles
-                },
-                fill,
-                mesh_bounds: tiles.bounds,
-                pipeline_key,
-                scissor: state.current_scissor(),
-                clip: state.active_clip(),
-                instance_start,
-                instance_count: 1,
-                single_coverage: crate::device::samples::SingleCoverage::NotNeeded,
+        let shape = ResidentShape {
+            slot: tiles.slot,
+            generation: tiles.generation,
+            geometry: if paint.anti_alias {
+                PathGeometry::Tiles
+            } else {
+                PathGeometry::HardTiles
             },
-            state.clip_chain_ref(),
-            None,
-        );
+            fill,
+            bounds: tiles.bounds,
+            pipeline_key,
+            single_coverage: SingleCoverage::NotNeeded,
+        };
+        shape.push(target, state, draw);
         true
     }
 
