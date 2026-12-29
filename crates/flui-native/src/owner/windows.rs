@@ -283,6 +283,46 @@ pub(crate) trait WindowChrome {
     /// application's; otherwise a caption button is the system's own, and so
     /// are the messages over it.
     fn regions_answer_the_hit_test(&self, window: WindowRef) -> Option<bool>;
+
+    /// Whose `news` of `window` is, the page's or a native view's, and who had the pointer until
+    /// now (ADR-0577 §6).
+    fn whose_pointer(
+        &self,
+        _window: WindowRef,
+        _news: &PointerNews,
+    ) -> Option<crate::input::view_routes::Route> {
+        None
+    }
+
+    /// Whether a contact of `window` may be a view's: the page then reads each of its own alone,
+    /// not with every other of the same frame.
+    fn shares_contacts(&self, _window: WindowRef) -> bool {
+        false
+    }
+
+    /// Hands `news` to the views that `route` names, whose code runs inside the call: the answer of
+    /// the one the pointer is over, `None` for the default procedure's.
+    fn tell_views(
+        &self,
+        _window: WindowRef,
+        _news: &PointerNews,
+        _route: crate::input::view_routes::Route,
+    ) -> Option<LRESULT> {
+        None
+    }
+}
+
+/// A message that says what a pointer did over the content of a window.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PointerNews {
+    pub(crate) pointer: crate::input::view_routes::PointerKey,
+    pub(crate) step: crate::input::view_routes::PointerStep,
+    /// Where, from the window's top left corner in device pixels; `None` for a message that names
+    /// no place.
+    pub(crate) at: Option<flui_foundation::geometry::DevicePoint>,
+    pub(crate) message: u32,
+    pub(crate) wparam: WPARAM,
+    pub(crate) lparam: LPARAM,
 }
 
 /// What the text input of FLUI's window class holds of a window, as the

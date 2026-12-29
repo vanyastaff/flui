@@ -45,7 +45,7 @@
 | FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `audit.alternatives` in the driver and the `a11y-audit` scenario are missing |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
 | FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; near-miss edges, waivers and `audit.text_scale` are missing |
-| FD24 | Layout snapshot and annotated capture | not started | no `layout.snapshot` |
+| FD24 | A layout kept and compared | in progress | ADR-0589: `LayoutPin`, `Settled::expect_layout`; the tool that tells a model what its edit moved is left |
 | FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
 | FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
@@ -274,19 +274,15 @@ graph LR
   - on W, `audit.screen` over `interaction_gallery` and Notes gives no unwaived finding, or files
     the real ones it finds as defects.
 
-### FD24. Layout snapshot and annotated capture
+### FD24. A layout kept and compared
 
 - **Changes:**
-  - `layout.snapshot` (JSON per window: identified and role-and-name nodes with rect, ink bounds,
-    baseline, font, colours, truncation);
-  - `layout.expect_snapshot`, with geometric and ΔE tolerances, a numeric per-node diff, and
-    baselines `<name>/<backend>-<os>.layout.json` under the explicit-update rule;
-  - `layout.annotated_screenshot`, drawing boxes, centre lines, baselines, gaps and findings over a capture.
+  - built (ADR-0589): `LayoutPin` and `LayoutPin::shifts_to` in `flui-protocol`; `Settled::expect_layout`;
+  - a tool that tells a model what moved since it last looked, with no file written.
 - **Done when:**
-  - a 1 px glyph shift within tolerance passes, and a 6 px move fails with the diff naming the
-    node and the delta;
-  - an annotated capture of a planted off-centre label shows the finding's numbers at the label,
-    checked by a readback sample at the overlay's centre line.
+  - a model that edits a padding and reloads reads one line with its size and the elements it moved,
+    also where the app was started anew between the two looks;
+  - a call in the middle of a transition does not take the moving frame for the layout to compare with.
 
 ### FD25. Parity coverage
 

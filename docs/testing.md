@@ -961,6 +961,13 @@ of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
+A window with a renderer (`TestWindow::drawn_by`) adds a section: what the renderer did over the same
+frames, the counts `Present::present` returned. `FrameReport::counters` lists them after the frame's
+own, so a scenario hands both to its hold in one call, and a failed hold names the moved ones under
+`raster (RasterCounters)`. A window with no renderer lists no raster key, and no list holds a timing,
+a level of the engine's memory or a count of content refused or drawn by a fallback.
+`Tester::measure` reports no raster section: its cost would count the renderer's heap with the frame's.
+
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
 mount on the binding, and once after earlier scrolls through the UI runtime,
@@ -1001,6 +1008,13 @@ creations, the passes drawn at four samples and the passes downgraded to one),
 so a path that opens a pass of its own, or a frame without one that draws at
 four samples, moves a count
 ([ADR-0454](adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)).
+
+Its module `window_frames` holds what the renderer of a window (`flui_engine::testing::WindowRenderers`)
+does for a scene of 1 000 chunks, by the raster keys of a frame's report
+(`flui_testing::raster_counters`): the first frame, which records every chunk; one chunk recoloured,
+which is all its frame records; a panel recoloured under five rows of cells, which are replayed from
+what the renderer kept; and a list scrolled by its window's height, which records the rows that came
+into view.
 
 `tests/perf.rs`, the facade's own target, holds a whole application: the
 acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
@@ -1775,6 +1789,7 @@ none of FLUI's drawing:
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -1944,7 +1959,7 @@ facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_hol
 An author runs them by `flui test` and sets no variable:
 
 ```sh
-flui test --bless     # takes the pictures that are missing or differ, and prints what it took
+flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
 flui test --goldens   # as above, and an unverified picture fails the run: CI
 ```
@@ -1953,7 +1968,7 @@ The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on.
 draws in software where the machine has one (lavapipe on Linux, WARP on Windows), because its
 frames do not depend on a graphics card, and a later run picks the adapter the record names among
 those the machine has. `flui test` fixes lavapipe's thread count and vector width, which are part
-of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame.
+of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame or layout.
 
 The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
 change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`

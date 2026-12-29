@@ -56,6 +56,7 @@ use super::set::{WindowSet, restore_rectangle};
 use super::standing::{Keyboard, Standing, Told};
 use super::visibility::Visibility;
 
+use crate::input::view_routes::Route;
 use crate::owner::hwnd_affinity::ContextLedger;
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 use crate::owner::windows::HostDisplays;
@@ -64,11 +65,12 @@ use crate::owner::windows::modal_loop::{
     MODAL_DEADLINE_TIMER, ModalPacing, PaceClock, kill_window_timer,
 };
 use crate::owner::windows::{
-    WindowChrome, WindowHooks, WindowIdentity, WindowMessages, WindowStep, window_step,
+    PointerNews, WindowChrome, WindowHooks, WindowIdentity, WindowMessages, WindowStep, window_step,
 };
 use crate::owner::windows::{get_x_lparam, get_y_lparam};
 use crate::window::state::{ReportedFacts, Sample, WindowStateCell, mode_of, reported_frame};
 
+use super::native_views::FOLLOW_NATIVE_VIEWS;
 use super::popups::SETTLE_POPUPS;
 
 /// Posted to a window nothing paints, so its frame still runs: a hidden window
@@ -251,6 +253,8 @@ pub(crate) struct WindowContext {
     pub(crate) popups: super::popups::Popups,
     /// Asks for the turn that brings them up to date.
     pub(crate) popup_post: WindowPost,
+    /// The native views of the window (`window::windows::native_views`).
+    pub(crate) native_views: super::native_views::WindowViews,
     /// Per-window timed frame state (`PlatformWindow::request_frame_at`).
     pub(crate) timed_frame: std::cell::RefCell<crate::owner::timed_frame::TimedFrame>,
     /// Set while an OLE drag started from this window is pending or running.
@@ -564,6 +568,7 @@ impl WindowContext {
     /// when that produced a new revision.
     pub(crate) fn publish_window_state(&self, hwnd: HWND) {
         self.popups_follow();
+        self.native_views_follow();
         // A change that takes several steps publishes once, when it is done:
         // a subscriber never sees the window half-changed.
         let record = (self.publish_hold.get() == 0)
@@ -858,6 +863,24 @@ impl WindowChrome for WindowProc {
             WindowContext::chrome_answers_the_hit_test,
         )
     }
+
+    fn whose_pointer(&self, window: WindowRef, news: &PointerNews) -> Option<Route> {
+        window.with_context("native views", |ctx| ctx.whose_pointer(news))
+    }
+
+    fn shares_contacts(&self, window: WindowRef) -> bool {
+        window
+            .with_context("native views", WindowContext::shares_contacts)
+            .unwrap_or(false)
+    }
+
+    fn tell_views(&self, window: WindowRef, news: &PointerNews, route: Route) -> Option<LRESULT> {
+        window
+            .with_context("native views", |ctx| {
+                ctx.tell_views(window.hwnd(), news, route)
+            })
+            .flatten()
+    }
 }
 
 impl WindowMessages for WindowProc {
@@ -903,7 +926,8 @@ impl WindowMessages for WindowProc {
             | WM_WINDOWPOSCHANGED | CLOSE_WINDOW | DELIVER_QUEUED | WM_SETTEXT
             | WM_STYLECHANGED | WM_GETMINMAXINFO | REQUEST_FRAME | WM_SETCURSOR | WM_SETFOCUS
             | WM_KILLFOCUS | WM_ACTIVATE | WM_NCACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE
-            | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE | SETTLE_POPUPS => true,
+            | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE | SETTLE_POPUPS
+            | FOLLOW_NATIVE_VIEWS => true,
             WM_TIMER => wparam.0 == MODAL_DEADLINE_TIMER,
             WM_POWERBROADCAST => wparam.0 == PBT_APMRESUMESUSPEND as usize,
             WM_SYSCOMMAND => {
@@ -1377,6 +1401,7 @@ impl WindowProc {
                         // The pointer the window holds follows its client
                         // area, a lock at its pixel of it.
                         ctx.hold_again(hwnd);
+                        ctx.native_views_moved(hwnd);
                         // Not published here: the `WM_SIZE` that says the mode
                         // comes after this message, so a maximize would be
                         // reported as a normal window at the maximized
@@ -1469,6 +1494,15 @@ impl WindowProc {
                         && ctx.identity.halves() == (wparam.0, lparam.0)
                     {
                         ctx.settle_popups();
+                    }
+                    LRESULT(0)
+                }
+
+                FOLLOW_NATIVE_VIEWS => {
+                    if let Some(ctx) = ctx
+                        && ctx.identity.halves() == (wparam.0, lparam.0)
+                    {
+                        ctx.follow_native_views();
                     }
                     LRESULT(0)
                 }
@@ -1627,9 +1661,13 @@ impl WindowProc {
                 WM_SETCURSOR => {
                     if let Some(ctx) = ctx
                         && (lparam.0 as u32 & 0xffff) == HTCLIENT
-                        && ctx.show_cursor()
                     {
-                        return Some(LRESULT(1));
+                        if let Some(answer) = ctx.view_sets_cursor(hwnd, wparam, lparam) {
+                            return Some(answer);
+                        }
+                        if ctx.show_cursor() {
+                            return Some(LRESULT(1));
+                        }
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
@@ -1638,11 +1676,16 @@ impl WindowProc {
                 // the keyboard stays active without the focus. The default
                 // procedure then moves the focus as Win32 does.
                 WM_ACTIVATE => {
+                    let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
                     if let Some(ctx) = ctx {
-                        let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
                         ctx.stand(hwnd, Told::Active(active));
+                        ctx.keep_the_views_keyboard(hwnd);
                     }
-                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                    let answer = DefWindowProcW(hwnd, msg, wparam, lparam);
+                    if active && let Some(ctx) = ctx {
+                        ctx.give_the_views_the_keyboard(hwnd);
+                    }
+                    answer
                 }
 
                 // The default procedure draws the title as it says.
@@ -1681,6 +1724,7 @@ impl WindowProc {
                                 // A build that refuses the attribute keeps its chrome.
                                 let _ = super::backdrop::apply_chrome(hwnd, appearance);
                             }
+                            ctx.recolor_native_views();
                             ctx.publish_window_state(hwnd);
                         }
                         // The taskbar's settings arrive here too: a bar set to

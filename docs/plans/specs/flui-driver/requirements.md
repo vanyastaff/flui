@@ -433,21 +433,15 @@ of guessing from pixels.
   vision misses these defects is measured, not assumed. Published evaluations point that way (VLMs
   average 58% on BlindTest's close and overlapping shapes, and Lovable documents that subtle visual
   differences are not reliably evaluated), but none isolates 1–4 px misalignment.
-- **R42.** A **layout snapshot** is a structured golden of a window: for each node with an
-  identifier, plus role and name for the rest, its rect, text ink bounds and baseline, text style,
-  and the colours it paints. It compares with geometric tolerances and diffs as numbers ("Save:
-  x 320 → 326, colour #1A73E8 → #1967D2"). Font changes that move glyphs by a pixel do not break
-  it the way pixel goldens did. It is the default golden for design work; pixel baselines (R22)
-  stay for raster correctness. A snapshot can be a partial template: child matching `contain`
-  (default), `equal` or `deep-equal`, and nodes left out are not compared (Playwright's
-  aria-snapshot model). Updates use R22's modes.
-- **R43.** **Annotated captures** draw bounds, centre lines, baselines, gaps and audit findings
-  over a presented capture, for a person or a vision model to look at. Annotation is evidence for a
-  finding, never the source of one. The measured numbers are printed as text on the image, and each
-  finding also gets a zoomed crop, because models perceive close shapes poorly.
+- **R42.** A **layout** is kept as the box of each element of a window and compared as numbers: what an
+  edit moved is said in a line or a few, however many elements it moved ("8 -> 12 from the one above:
+  Email, Password and 7 more", ADR-0589). It holds on every host; golden pictures (R22) stay for colour
+  and raster correctness.
+- **R43.** What a design check finds is told in numbers and lines, never by a picture with distances
+  drawn on it: models perceive close shapes poorly (ADR-0589 §4).
 - **R44.** **No pass without evidence.** A report lists every check that ran and every check that
   was not run, with the reason (capability missing, not requested). A design or screen check passes
-  only when the requested layout, accessibility and pixel or layout-snapshot checks all ran. MCP
+  only when the requested layout, accessibility and pixel or layout-file checks all ran. MCP
   includes one core tool, `audit_screen`, that runs the layout and accessibility audits on a window
   and answers findings plus the checked and unchecked lists. An agent's "looks right" is never a
   verdict. Any model-judged result (a `vision` tool, an agent's reading of a capture) is advisory:
@@ -488,11 +482,11 @@ needs none of them. Everything comes in the box.
   connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
   - **Visual and layout review:** `flui drive baselines review` and the inspector's review view list
-    every changed, new and missing baseline (pixel and layout snapshot). Each shows expected,
+    every changed, new and missing baseline (pixel and layout file). Each shows expected,
     actual and diff side by side with the numeric layout diff, and is accepted or rejected per item,
     writing the baseline files. This is Chromatic's and Percy's review loop, local and in git.
   - **Reports for people and CI:** a static HTML report per run (checks, findings, captures,
-    annotated crops, perf charts, trace link) that opens from disk with no server, plus JUnit XML
+    crops, perf charts, trace link) that opens from disk with no server, plus JUnit XML
     for any CI and SARIF for audit findings, so code hosts show them inline.
   - **Devices:** local emulators and simulators are created, booted and wiped by the driver, so a
     matrix runs on one machine. The management code moves from `flui-cli`'s `emulators` command
@@ -652,7 +646,7 @@ and each idea was accepted or rejected there with a reason.
 - **D17.** `windows-gallery` is the first scenario ported, and every interactive gallery widget
   carries an identifier (R36, R36a).
 - **D18.** The driver also serves interface design. Exact layout assertions, a layout lint and
-  layout snapshots catch what screenshot-judging design agents miss, such as text off centre or
+  layout files catch what screenshot-judging design agents miss, such as text off centre or
   near-miss alignment (R40–R43).
 - **D19.** No verdict without evidence: reports list what ran and what did not, and MCP's
   `audit_screen` is a core tool (R44).
@@ -708,7 +702,7 @@ corrected three draft errors:
 
 It also added, from shipped tools:
 - finding outcomes (`needs_review`, `suppressed`) and a text-scale audit (R41, R41a);
-- partial layout templates and Playwright's update modes (R22, R42);
+- Playwright's update modes (R22);
 - dropped and janky frames reported apart, with INP's phases and iteration rules (R37, R37a);
 - token budgets and narrowing hints for agents (R15, R16, R28a);
 - Windows isolation candidates that must pass a spike (R14b);
