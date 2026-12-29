@@ -87,8 +87,8 @@ fn a_surface_gives_off_the_light_of_its_emissive_map() {
 /// Red-check: a mirror loses what a rough surface does
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -env_spec * openToReflection(nDotV, open, alpha_roughness);
-/// +env_spec * open;
+/// -    radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
+/// +    radiance = radiance + (env_diff + env_spec) * open;
 /// ```
 #[test]
 fn an_occlusion_map_darkens_the_environment_and_no_lamp() {
