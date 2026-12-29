@@ -5,21 +5,23 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{lay_out, tight};
+use crate::common::{LaidOut, lay_out, tight};
 use flui_animation::{MotionOverride, SharedCurve, curves};
 use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::{TextDirection, ValueKey, ViewKey as _};
+use flui_interaction::focus::FocusNode;
 use flui_objects::{WheelItemExtent, WheelShape};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ActionSequence;
+use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, Role, TreeId};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel};
 use flui_testing::scenario::{FRAME, HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BuildContext, IntoView};
 use flui_widgets::{
-    BouncingScrollPhysics, Column, Directionality, GestureDetector, ListWheelController,
-    ListWheelScrollView, Semantics, SizedBox, Text,
+    ActionOutcome, BouncingScrollPhysics, Column, Directionality, Focus, GestureDetector,
+    ListWheelController, ListWheelScrollView, Semantics, SizedBox, Text,
 };
 
 /// The length of the viewport along the axis, and across it.
@@ -969,4 +971,144 @@ fn home_in_a_notch_past_the_seam_goes_to_the_turn_the_notch_goes_to() {
     stands_on_copy(&mut t, &controller, 0);
     assert_eq!(*told.borrow(), [0], "one item on, not 59 back");
     t.finish();
+}
+
+const TARGET: &str = "the target";
+
+/// A wheel of 60 on `controller` whose item `target` alone is named, under semantics.
+fn named_target(controller: &ListWheelController, target: usize, looping: bool) -> LaidOut {
+    let mut laid = lay_out(
+        ListWheelScrollView::builder(60, ITEM, move |index| {
+            let item = Semantics::new()
+                .container(true)
+                .child(SizedBox::new(100.0, ITEM));
+            if index == target {
+                item.label(TARGET)
+            } else {
+                item
+            }
+        })
+        .controller(controller.clone())
+        .looping(looping),
+        tight(VIEW, VIEW),
+    );
+    laid.enable_semantics();
+    laid.pump();
+    laid
+}
+
+fn ask(laid: &mut LaidOut, target: NodeId, action: Action, data: Option<ActionData>) {
+    let did = laid.invoke_semantics_action(ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: target,
+        data,
+    });
+    assert_eq!(did.expect("it is offered"), ActionOutcome::Performed);
+    laid.pump_for(LONG);
+}
+
+#[test]
+fn an_assistive_reveal_centres_a_cut_off_wheel_item() {
+    for looping in [false, true] {
+        // The fourth item past the centre is cut by the edge of the viewport, either way.
+        for (from, target) in [(10, 14), (30, 26)] {
+            let controller = ListWheelController::with_initial_item(from);
+            let mut laid = named_target(&controller, target, looping);
+            let tree = laid.a11y_tree().expect("semantics are on");
+            let node = tree.find_by_label(TARGET).expect("it is announced").id();
+            ask(&mut laid, node, Action::ScrollIntoView, None);
+            assert_eq!(
+                controller.selected_item(),
+                Some(target),
+                "from {from}, looping {looping}"
+            );
+        }
+        // One that shows whole moves nothing.
+        let controller = ListWheelController::with_initial_item(10);
+        let mut laid = named_target(&controller, 12, looping);
+        let tree = laid.a11y_tree().expect("semantics are on");
+        let node = tree.find_by_label(TARGET).expect("it is announced").id();
+        ask(&mut laid, node, Action::ScrollIntoView, None);
+        assert_eq!(controller.selected_item(), Some(10));
+    }
+}
+
+#[test]
+fn focus_on_a_cut_off_wheel_item_centres_it() {
+    for looping in [false, true] {
+        for (target, expected) in [(14, 14), (6, 6), (11, 10)] {
+            let controller = ListWheelController::with_initial_item(10);
+            let node = FocusNode::new();
+            let focus = Rc::clone(&node);
+            let mut t = mount(
+                ListWheelScrollView::builder(60, ITEM, move |index| {
+                    if index == target {
+                        Focus::new(named(index))
+                            .focus_node(Rc::clone(&focus))
+                            .boxed()
+                    } else {
+                        named(index).into_view().boxed()
+                    }
+                })
+                .controller(controller.clone())
+                .looping(looping),
+            );
+            t.pump();
+            // Focus is shown, and so revealed, once a key was pressed.
+            t.press_keys(&["x"]);
+            let _ = node.request_focus();
+            t.pump_for(LONG);
+            assert!(node.has_focus());
+            stands_on_copy(&mut t, &controller, expected);
+            t.finish();
+        }
+    }
+}
+
+#[test]
+fn a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position() {
+    for looping in [false, true] {
+        let controller = ListWheelController::with_initial_item(10);
+        let mut laid = named_target(&controller, 12, looping);
+        let numbers = |laid: &LaidOut| {
+            let tree = laid.a11y_tree().expect("semantics are on");
+            let slider = tree.find(Role::Slider).expect("the position").raw();
+            [
+                slider.numeric_value(),
+                slider.min_numeric_value(),
+                slider.max_numeric_value(),
+                slider.numeric_value_step(),
+            ]
+        };
+        assert_eq!(
+            numbers(&laid),
+            [Some(10.0), Some(0.0), Some(59.0), Some(1.0)]
+        );
+
+        let tree = laid.a11y_tree().expect("semantics are on");
+        let slider = tree.find(Role::Slider).expect("the position").id();
+        let view = tree.find(Role::ScrollView).expect("the viewport").raw();
+        assert_eq!(view.scroll_y(), (!looping).then_some(10.0 * ITEM));
+        assert_eq!(view.scroll_y_max(), (!looping).then_some(59.0 * ITEM));
+        assert_eq!(
+            view.supports_action(Action::SetScrollOffset),
+            !looping,
+            "a place on the run is none in the content"
+        );
+
+        ask(&mut laid, slider, Action::Increment, None);
+        assert_eq!(controller.selected_item(), Some(11));
+        let to = Some(ActionData::NumericValue(58.0));
+        ask(&mut laid, slider, Action::SetValue, to);
+        assert_eq!(controller.selected_item(), Some(58));
+        assert_eq!(numbers(&laid)[0], Some(58.0));
+
+        // At its last item a loop goes on.
+        ask(&mut laid, slider, Action::Increment, None);
+        let tree = laid.a11y_tree().expect("semantics are on");
+        let last = tree.find(Role::Slider).expect("the position");
+        assert_eq!(controller.selected_item(), Some(59));
+        assert_eq!(last.supports_action(Action::Increment), looping);
+    }
 }

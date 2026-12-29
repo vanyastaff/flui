@@ -9,7 +9,9 @@ use flui_animation::{MotionPolicy, SharedCurve};
 use flui_foundation::geometry::Axis;
 use flui_foundation::panic::{catch, discard_payload};
 use flui_foundation::{CreationSite, MutatedDuringBuild, Subscription, ViewKey};
-use flui_objects::{WheelConfig, WheelItemExtent, WheelOpacity, WheelShape};
+use flui_objects::{
+    ScrollItems, ScrolledItem, WheelConfig, WheelItemExtent, WheelOpacity, WheelShape,
+};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_rendering::view::{CacheExtentStyle, ScrollPosition};
 use flui_scheduler::PostFrameHandle;
@@ -28,7 +30,7 @@ use super::copies;
 use super::run::{WheelItems, WheelRun};
 use super::snap::WheelSnap;
 use crate::localization::axis_direction_from_axis_reverse_and_directionality;
-use crate::scroll::config::ScrollEnds;
+use crate::scroll::config::CountedItems;
 use crate::scroll::sliver_list::wrap_builder_in_repaint_boundaries;
 use crate::scroll::{
     ScrollController, ScrollView, Scrollable, SharedScrollPhysics, SharedSnapPolicy, Viewport,
@@ -390,6 +392,34 @@ impl Wheel {
     }
 }
 
+/// The items of the run a wheel stands on.
+#[derive(Debug)]
+struct RunItems(Rc<Cell<WheelRun>>);
+
+impl ScrollItems for RunItems {
+    fn item_at(&self, offset: f64) -> Option<ScrolledItem> {
+        let run = self.0.get();
+        let loops = run.looped();
+        ScrolledItem::try_new(
+            run.item_at(offset)?,
+            loops.unwrap_or_else(|| run.slots()),
+            loops.is_some(),
+        )
+    }
+}
+
+impl CountedItems for RunItems {
+    fn ends(&self, from: f64) -> Option<[f64; 2]> {
+        self.0.get().ends(from)
+    }
+
+    fn offset_of(&self, item: usize, from: f64) -> Option<f64> {
+        let run = self.0.get();
+        let slot = run.nearest(item, run.slot_at(from)?)?;
+        Some(run.offset_of(slot))
+    }
+}
+
 /// Persistent state of a [`ListWheelScrollView`].
 pub struct ListWheelScrollViewState {
     wheel: Rc<Wheel>,
@@ -521,15 +551,7 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
         .reverse(view.reverse)
         .autofocus(view.autofocus)
         .axis_direction(axis_direction);
-        if looped.is_some() {
-            let wheel = Rc::downgrade(&self.wheel);
-            scrollable.scroll_config_mut().ends = Some(ScrollEnds(Rc::new(move |offset| {
-                wheel
-                    .upgrade()
-                    .and_then(|wheel| wheel.run.get().ends(offset))
-                    .unwrap_or([offset; 2])
-            })));
-        }
+        scrollable.scroll_config_mut().items = Some(Rc::new(RunItems(Rc::clone(&self.wheel.run))));
         if let Some(physics) = &view.physics {
             scrollable = scrollable.physics(Rc::clone(physics));
         }

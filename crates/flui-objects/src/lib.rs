@@ -98,7 +98,7 @@ pub use proxy::{
     RenderLeaderLayer, RenderMask, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
     RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
     RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
-    TransformMotion, ValueTrack,
+    ScrollItems, ScrolledItem, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
