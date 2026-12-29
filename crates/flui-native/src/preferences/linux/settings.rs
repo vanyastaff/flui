@@ -6,6 +6,7 @@
 //! [`PortalSettings::preferences`] makes of it.
 
 use std::fmt;
+use std::time::Duration;
 
 use flui_platform::{
     Brightness, HourCycle, MotionPreference, ScrollBarVisibility, SrgbColor, SubpixelOrder,
@@ -20,8 +21,18 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
 const GNOME_A11Y: &str = "org.gnome.desktop.a11y.interface";
 
+/// GNOME's mouse settings.
+const GNOME_MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
+/// The group `KDE` of Plasma's `kdeglobals`, whose values the portal gives as the
+/// text of the file, and only those the user changed.
+const KDE: &str = "org.kde.kdeglobals.KDE";
+
+/// The longest double-click interval taken, in milliseconds: the longest Windows keeps
+/// (`SetDoubleClickTime`), past the 2000 the settings of Plasma go up to.
+const LONGEST_DOUBLE_CLICK: u64 = 5_000;
+
 /// The namespaces a read asks the portal for.
-pub(super) const NAMESPACES: [&str; 3] = [APPEARANCE, GNOME, GNOME_A11Y];
+pub(super) const NAMESPACES: [&str; 5] = [APPEARANCE, GNOME, GNOME_A11Y, GNOME_MOUSE, KDE];
 
 /// A setting of the portal the snapshot observes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +68,11 @@ pub(super) enum Setting {
     /// GNOME's `font-rgba-order`, the stripes of [`Self::FontAntialiasing`]'s
     /// `rgba` on an output the compositor does not know.
     FontRgbaOrder,
+    /// GNOME's `double-click`, in milliseconds.
+    DoubleClick,
+    /// Plasma's `DoubleClickInterval`, which answers before
+    /// [`Self::DoubleClick`]: only a Plasma session has it.
+    KdeDoubleClick,
 }
 
 impl Setting {
@@ -75,6 +91,8 @@ impl Setting {
             (GNOME, "font-antialiasing") => Self::FontAntialiasing,
             (GNOME, "font-rgba-order") => Self::FontRgbaOrder,
             (GNOME_A11Y, "high-contrast") => Self::HighContrast,
+            (GNOME_MOUSE, "double-click") => Self::DoubleClick,
+            (KDE, "DoubleClickInterval") => Self::KdeDoubleClick,
             _ => return None,
         })
     }
@@ -89,7 +107,11 @@ impl Setting {
 /// as they come instead, and [`PortalSettings::take`] lets the first of a
 /// setting win, as the portal's own `ReadOne` does.
 #[derive(Debug, Default)]
-pub(super) struct SettingsReply(Vec<(Setting, OwnedVariant)>);
+pub(super) struct SettingsReply {
+    entries: Vec<(Setting, OwnedVariant)>,
+    /// Plasma answered for its group [`KDE`], with whatever the user changed of it.
+    kde: bool,
+}
 
 impl zbus::Type for SettingsReply {
     const SIGNATURE: &'static zbus::Signature = &zbus::signature!("a{sa{sv}}");
@@ -110,6 +132,7 @@ impl<'de> Deserialize<'de> for SettingsReply {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SettingsReply, A::Error> {
                 let mut reply = SettingsReply::default();
                 while let Some(namespace) = map.next_key::<&str>()? {
+                    reply.kde |= namespace == KDE;
                     map.next_value_seed(Keys {
                         namespace,
                         reply: &mut reply,
@@ -143,7 +166,7 @@ impl<'de> Deserialize<'de> for SettingsReply {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
                 while let Some((key, value)) = map.next_entry::<&str, OwnedVariant>()? {
                     if let Some(setting) = Setting::of(self.namespace, key) {
-                        self.reply.0.push((setting, value));
+                        self.reply.entries.push((setting, value));
                     }
                 }
                 Ok(())
@@ -212,6 +235,8 @@ pub(super) struct PortalSettings {
     striped_text: Option<bool>,
     /// The order named for them; `None` for stripes one above another.
     stripes: Option<SubpixelOrder>,
+    double_click: Option<Duration>,
+    kde_double_click: Option<Duration>,
 }
 
 impl PortalSettings {
@@ -219,14 +244,20 @@ impl PortalSettings {
     /// that holds none changes nothing, whatever `missing` says: the portal
     /// folds a backend that has not started, or has gone, into no settings.
     pub(super) fn take(&mut self, reply: SettingsReply, missing: Missing) -> bool {
-        if reply.0.is_empty() {
+        if reply.entries.is_empty() {
             return false;
         }
         if missing == Missing::Withdraws {
             *self = Self::default();
         }
+        // Plasma lists what the user changed alone: a key a group it lists lacks is back at
+        // its default, where another setting's absence may be a backend that restarts.
+        let told = |of| reply.entries.iter().any(|(setting, _)| *setting == of);
+        if reply.kde && !told(Setting::KdeDoubleClick) {
+            self.kde_double_click = None;
+        }
         // From the last to the first, which so has the last word.
-        for (setting, value) in reply.0.into_iter().rev() {
+        for (setting, value) in reply.entries.into_iter().rev() {
             if let Err(error) = self.set(setting, value) {
                 tracing::warn!(?setting, %error, "the portal's value of a setting is refused");
             }
@@ -295,6 +326,17 @@ impl PortalSettings {
                     _ => None,
                 };
             }
+            Setting::DoubleClick => {
+                self.double_click = Some(interval(i32::try_from(value)?)?);
+            }
+            Setting::KdeDoubleClick => {
+                let written = String::try_from(value)?;
+                let millis = written
+                    .trim()
+                    .parse::<i32>()
+                    .map_err(|error| zbus::Error::Failure(error.to_string()))?;
+                self.kde_double_click = Some(interval(millis)?);
+            }
         }
         Ok(())
     }
@@ -319,6 +361,7 @@ impl PortalSettings {
             }
         });
         parts.regional.hour_cycle = self.clock_format.or(parts.regional.hour_cycle);
+        parts.gestures.double_click_interval = self.kde_double_click.or(self.double_click);
         parts
             .try_into_preferences()
             .expect("BUG: a text scale is checked as it is taken")
@@ -330,6 +373,21 @@ impl PortalSettings {
     pub(super) fn appearance(&self) -> Brightness {
         self.color_scheme.unwrap_or(Brightness::Light)
     }
+}
+
+/// The double-click interval of `millis`.
+///
+/// # Errors
+///
+/// None is zero or less, as no second press could come in time, nor over
+/// [`LONGEST_DOUBLE_CLICK`]: a single tap waits that long where a double one is
+/// listened for too.
+fn interval(millis: i32) -> zbus::Result<Duration> {
+    u64::try_from(millis)
+        .ok()
+        .filter(|millis| (1..=LONGEST_DOUBLE_CLICK).contains(millis))
+        .map(Duration::from_millis)
+        .ok_or_else(|| zbus::Error::Failure(format!("no interval lasts {millis} ms")))
 }
 
 #[cfg(test)]

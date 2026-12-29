@@ -1738,6 +1738,26 @@ mod tests {
         (window, handle.window.get())
     }
 
+    /// A window's title bar takes the double-click interval the desktop names, from the turn
+    /// that hears it: read on the X server `DISPLAY` names; passes as untested where none
+    /// answers.
+    #[test]
+    fn a_window_takes_the_desktops_double_click() {
+        let Ok(platform) = crate::X11Platform::try_new() else {
+            eprintln!("no X server answers: nothing to run");
+            return;
+        };
+        let (window, _) = hidden_window(&platform);
+        let x11 = (&*window as &dyn std::any::Any)
+            .downcast_ref::<crate::window::linux::x11::X11Window>()
+            .expect("the X11 platform opens X11 windows");
+        let default = std::time::Duration::from_millis(400);
+        assert_eq!(x11.double_click(), default, "no portal yet");
+        let desktop = crate::owner::linux::testing::DoubleClickDesktop::new(700);
+        platform.owner().windows.observe_preferences(&desktop);
+        assert_eq!(x11.double_click(), std::time::Duration::from_millis(700));
+    }
+
     /// A handler that applies a command while the turn's read announces the
     /// window's change has the command follow the window again inside the
     /// announcement; the turn's read then leaves the newer focus it told the

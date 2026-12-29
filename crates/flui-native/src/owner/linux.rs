@@ -45,6 +45,7 @@ mod session {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, Weak};
+    use std::time::Duration;
 
     use flui_platform::{Brightness, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
@@ -58,6 +59,9 @@ mod session {
 
         /// Whether the machine saves energy.
         fn saves_energy(&self) -> bool;
+
+        /// How long the desktop lets a double click take, where it says.
+        fn double_click_interval(&self) -> Option<Duration>;
     }
 
     /// A Linux loop as the sources of the host's notices reach it.
@@ -100,6 +104,13 @@ mod session {
             self.source().is_some_and(|source| source.saves_energy())
         }
 
+        /// How long the desktop lets a double click take; none while the
+        /// source is not running or names none.
+        #[cfg(wayland_host)]
+        pub(crate) fn double_click_interval(&self) -> Option<Duration> {
+            self.source()?.double_click_interval()
+        }
+
         /// The source, while the loop runs.
         pub(crate) fn source(&self) -> Option<Arc<dyn LinuxPreferences>> {
             self.0.borrow().as_ref().and_then(Weak::upgrade)
@@ -108,6 +119,56 @@ mod session {
         /// The loop started `source`, or stopped it with `None`.
         pub(crate) fn set(&self, source: Option<&Arc<dyn LinuxPreferences>>) {
             *self.0.borrow_mut() = source.map(Arc::downgrade);
+        }
+    }
+}
+
+/// A desktop's preferences for a test of a Linux host's windows.
+#[cfg(all(test, linux_host))]
+pub(crate) mod testing {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use flui_platform::{Brightness, SystemPreferences};
+
+    use super::LinuxPreferences;
+    use crate::PlatformError;
+    use crate::owner::sources::SystemPreferenceSource;
+
+    /// A desktop that names its double-click interval, in milliseconds, and nothing else.
+    pub(crate) struct DoubleClickDesktop(AtomicU64);
+
+    impl DoubleClickDesktop {
+        pub(crate) const fn new(millis: u64) -> Self {
+            Self(AtomicU64::new(millis))
+        }
+
+        /// The user sets another interval.
+        #[cfg(wayland_host)]
+        pub(crate) fn set(&self, millis: u64) {
+            self.0.store(millis, Ordering::SeqCst);
+        }
+    }
+
+    impl SystemPreferenceSource for DoubleClickDesktop {
+        fn sample(&self) -> Result<SystemPreferences, PlatformError> {
+            Ok(SystemPreferences::default())
+        }
+
+        fn delivered(&self, _: &SystemPreferences) {}
+    }
+
+    impl LinuxPreferences for DoubleClickDesktop {
+        fn appearance(&self) -> Brightness {
+            Brightness::Light
+        }
+
+        fn saves_energy(&self) -> bool {
+            false
+        }
+
+        fn double_click_interval(&self) -> Option<Duration> {
+            Some(Duration::from_millis(self.0.load(Ordering::SeqCst)))
         }
     }
 }
