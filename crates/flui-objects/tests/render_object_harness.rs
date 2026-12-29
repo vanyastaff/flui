@@ -5532,6 +5532,16 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 ///
 /// Red-check: draw the ink that rests at no alpha in `CustomPaintContext::draw_in_motion`, and a
 /// circle stays; put its clip outside the fades there, and the order of the layers is another.
+/// ```diff
+/// /crates/flui-rendering/src/delegates/custom_paint_context.rs
+/// -        if alpha <= 0.0 {
+/// +        if false {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/delegates/custom_paint_context.rs
+/// -                recorder.within(fades.chain(clip).chain(moves), |recorder| {
+/// +                recorder.within(clip.into_iter().chain(fades).chain(moves), |recorder| {
+/// ```
 fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
     use flui_layer::testing::inspect::structure;
     use flui_layer::{CubicBezier, CubicBezierTrack, SceneVersion, TrackTime, TransformTrack};

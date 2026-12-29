@@ -38,3 +38,49 @@ fn every_break_still_finds_its_code_and_its_test() {
         faults.join("\n")
     );
 }
+
+/// The packages whose comments still name breaks in words, which a machine cannot try. A package
+/// leaves the list with its last such comment, and no package enters it.
+const IN_WORDS: [&str; 8] = [
+    "crates/flui-app",
+    "crates/flui-assets",
+    "crates/flui-driver",
+    "crates/flui-engine",
+    "crates/flui-native",
+    "crates/flui-widgets",
+    "packages/flui-cupertino",
+    "packages/flui-material",
+];
+
+#[test]
+fn a_break_is_named_as_a_diff() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut faults = Vec::new();
+    let mut found = Vec::new();
+    for sources in Sources::of_checkout(&root).expect("the sources are read") {
+        let package = sources.package.to_string_lossy().replace('\\', "/");
+        // The tool's own files write such comments as text.
+        let in_words = sources.in_words();
+        if package == "tools/red-checks" || in_words.is_empty() {
+            continue;
+        }
+        if !IN_WORDS.contains(&package.as_str()) {
+            for (file, line) in in_words {
+                faults.push(format!("{package}/{}:{line}", file.display()));
+            }
+        }
+        found.push(package);
+    }
+    assert!(
+        faults.is_empty(),
+        "a `Red-check:` that names its break in words alone; write it as a diff \
+         (docs/testing.md, \"A break a test names\"):\n{}",
+        faults.join("\n")
+    );
+    for package in IN_WORDS {
+        assert!(
+            found.iter().any(|with| with == package),
+            "{package} has none left: take it off the list"
+        );
+    }
+}

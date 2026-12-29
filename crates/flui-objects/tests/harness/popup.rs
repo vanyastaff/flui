@@ -559,13 +559,29 @@ fn a_page_hides_what_is_under_it() {
 ///
 /// Red-check: paint the children with no layer, or give the scope's ink the reach it has in the
 /// window.
+/// ```diff
+/// /crates/flui-rendering/src/context/paint.rs
+/// -        self.rec.push_scope(FragmentScope::OverPopups);
+///          f(self);
+/// -        self.rec.pop_scope();
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/paint/reach.rs
+/// -            | FragmentScope::OverPopups => Self::Pinned,
+/// +            => Self::Pinned,
+/// +            FragmentScope::OverPopups => Self::Through,
+/// ```
 pub(crate) fn harness_over_popups_are_painted_past_the_window() {
     let run_at = |x| {
         let ink = box_node(RenderColoredBox::red(30.0, 20.0)).label("ink");
         let over = box_node(Mounted::new(RenderOverPopups)).child(ink);
         mounted(
-            box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
-                .child(box_node(RenderStack::new()).child(at(Point::new(x, 40.0), over))),
+            box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
+                box_node(RenderStack::new())
+                    // A clip leaves out one of several children, and never an only one.
+                    .child(box_node(RenderColoredBox::green(5.0, 5.0)))
+                    .child(at(Point::new(x, 40.0), over)),
+            ),
         )
     };
     let shown = |run: &FrameRun| {
