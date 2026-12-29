@@ -1,4 +1,4 @@
-# ADR-0563: One shell is one value of its nest prefix, compared by `==`
+# ADR-0578: One shell is one value of its nest prefix, compared by `==`
 
 - **Status:** Proposed (2026-12-29)
 - **Date:** 2026-12-29
