@@ -21,21 +21,31 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use common::{lay_out_animated, tight};
-use flui_material::{Drawer, DrawerHandle, Scaffold, ScaffoldScope, TextButton, Theme, ThemeData};
+use flui_material::{
+    Drawer, DrawerHandle, InputDecoration, Scaffold, ScaffoldScope, TextButton, TextField, Theme,
+    ThemeData,
+};
 use flui_objects::{RenderDecoratedBox, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::locator::Locator;
+use flui_protocol::wire;
 use flui_rendering::layout::Mounted;
 use flui_sdk::animation::Vsync;
+use flui_sdk::interaction::FocusNode;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Column, GestureDetector, SizedBox, Text};
+use flui_sdk::widgets::{
+    Column, Focus, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
+};
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::{Pointer, tap_at};
-use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{
+    FRAME, Find, HeldPointer, TestWindow, Tester, WindowSpec, find, matcher,
+};
 
 #[derive(Clone, StatelessView)]
 struct DrawerFlingProfile {
@@ -1526,4 +1536,147 @@ pub fn drawer_slides_without_rebuilding_per_frame() {
             "closing value ticks do not rebuild"
         );
     }
+}
+
+/// An open drawer has the focus as a dialog does: Tab goes round its controls and past none of the
+/// page it covers, Escape closes it, and the focus is back on the button that opened it.
+pub fn an_open_drawer_has_the_focus_until_it_closes() {
+    const ITEMS: [&str; 2] = ["Inbox", "Sent"];
+    let slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
+    let panel = || {
+        let item = |label| TextButton::new(Text::new(label)).on_pressed(|_ctx| {});
+        Drawer::new().child(Column::new(ITEMS.map(|label| item(label).boxed()).to_vec()))
+    };
+    let probe = HandleProbe {
+        slot: Rc::clone(&slot),
+    };
+    let page = Scaffold::new().drawer(panel()).body(probe);
+    let mut t = mount(WidgetsApp::new(light(page)), 400, 800);
+    let handle = slot.borrow().clone().expect("the page built");
+    let has_focus = |t: &mut Tester, label| t.expect(&find::button(label), matcher::focused());
+
+    t.press_keys(&["Tab"]);
+    has_focus(&mut t, MENU);
+    t.press_keys(&["Enter"]);
+    t.settle();
+    assert!(handle.is_drawer_open(), "Enter pressed the button");
+    for label in [ITEMS[0], ITEMS[1], ITEMS[0]] {
+        has_focus(&mut t, label);
+        t.press_keys(&["Tab"]);
+    }
+
+    t.press_keys(&["Escape"]);
+    assert!(!handle.is_drawer_open(), "Escape closed it");
+    has_focus(&mut t, MENU);
+    // The panel is still sliding out.
+    t.press_keys(&["Tab"]);
+    has_focus(&mut t, END_MENU);
+    t.settle();
+    has_focus(&mut t, END_MENU);
+
+    // One that closes before a frame mounted its panel takes nothing.
+    t.replace_root(WidgetsApp::new(light(
+        Scaffold::new()
+            .drawer(panel())
+            .body(TextButton::new(Text::new("Blink")).on_pressed(move |_ctx| {
+                handle.open_drawer();
+                handle.close_drawer();
+            })),
+    )));
+    t.settle();
+    t.press_keys(&["Tab", "Enter"]);
+    t.settle();
+    has_focus(&mut t, "Blink");
+    t.finish();
+}
+
+/// A panel a finger brought out gives the focus to the field that asks for it, once it is let go.
+/// A drawer whose opener is gone gives the focus to the page as it closes.
+pub fn a_drawer_swiped_out_focuses_its_field_and_then_the_page() {
+    let field = InputDecoration {
+        label_text: Some("Search".to_string()),
+        ..InputDecoration::default()
+    };
+    let page = |action: &'static str, archived: bool| {
+        let find_mail = TextField::new(TextEditingController::new())
+            .decoration(field.clone())
+            .autofocus(true);
+        let header = TextButton::new(Text::new("Account")).on_pressed(|_ctx| {});
+        let action = TextButton::new(Text::new(action)).on_pressed(|_ctx| {});
+        // Under another parent the page's button is another element.
+        let action = if archived {
+            action.boxed()
+        } else {
+            SizedBox::height(60.0).child(action).boxed()
+        };
+        WidgetsApp::new(light(
+            Scaffold::new()
+                .drawer(Drawer::new().child(Column::new((header, find_mail))))
+                .drawer_edge_drag_width(400.0)
+                .body(action),
+        ))
+    };
+    let mut t = mount(page("Archive", false), 400, 800);
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Archive"), matcher::focused());
+
+    let finger = finger();
+    finger.press(&mut t, LogicalPoint::new(5.0, 400.0));
+    for x in [30.0, 200.0, 395.0] {
+        finger.move_to(&mut t, LogicalPoint::new(x, 400.0));
+    }
+    t.expect(&find::button("Archive"), matcher::focused());
+    finger.release(&mut t);
+    t.settle();
+    let search = Find::from_locator(Locator::role(wire::Role::TextInput).name("Search"));
+    t.expect(&search, matcher::focused());
+
+    t.replace_root(page("Delete", true));
+    // A field keeps Escape to itself.
+    t.press_keys(&["Tab", "Escape"]);
+    t.settle();
+    t.expect(&find::button("Delete"), matcher::focused());
+    t.finish();
+}
+
+/// A listener that panics as the focus leaves a drawer that closes leaves no panel Tab goes into.
+pub fn a_closed_drawer_takes_no_focus_after_a_listener_that_panics() {
+    let slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
+    let probe = HandleProbe {
+        slot: Rc::clone(&slot),
+    };
+    let item = TextButton::new(Text::new("Inbox")).on_pressed(|_ctx| {});
+    let opener = FocusNode::with_debug_label("opener");
+    let page = Scaffold::new()
+        .drawer(Drawer::new().child(item))
+        .drawer_edge_drag_width(400.0)
+        .body(Focus::new(probe).focus_node(Rc::clone(&opener)));
+    let mut t = mount(WidgetsApp::new(light(page)), 400, 800);
+    let handle = slot.borrow().clone().expect("the page built");
+    let _ = opener.request_focus();
+    stroke(&mut t, (5.0, 400.0), &[30.0, 395.0]);
+    t.settle();
+    t.expect(&find::button("Inbox"), matcher::focused());
+
+    let watched = Rc::downgrade(&opener);
+    let defect = opener.subscribe(move || {
+        let has_it = watched
+            .upgrade()
+            .is_some_and(|node| node.has_primary_focus());
+        assert!(!has_it, "the application's defect");
+    });
+    let closed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.press_keys(&["Escape"])));
+    assert!(closed.is_err(), "the panic goes on");
+    assert!(!handle.is_drawer_open());
+    assert!(opener.has_primary_focus());
+    drop(defect);
+    // The panel is still sliding out.
+    for button in [MENU, END_MENU] {
+        t.press_keys(&["Tab"]);
+        t.expect(&find::button(button), matcher::focused());
+    }
+    t.press_keys(&["Tab"]);
+    assert!(opener.has_primary_focus(), "round, and not into the panel");
+    t.finish_unchecked("the listener's panic went through a step");
 }

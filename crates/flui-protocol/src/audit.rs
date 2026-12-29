@@ -37,6 +37,8 @@ vocabulary! {
         Unreachable => "unreachable",
         /// An interactive element that takes no focus, where nothing publishes the keys that do the same.
         NoKeyboard => "no_keyboard",
+        /// The label of a control stands a little above or below the centre of the box drawn around it.
+        OffCentre => "off_centre",
     }
 }
 

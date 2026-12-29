@@ -1686,9 +1686,12 @@ contrast audit), and its causes from the laid-out boxes as the window shows them
 (`presented_nodes`). A distance between two centres is the sum, over the steps up the tree, of a
 child's centre from its parent's, so the terms add up whatever paints or transforms in between and a
 render object an application writes needs no code for it.
+`PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
+only against a box the control draws or fills: a laid-out box nobody sees, such as
+the room for a finger around a tab, has no middle to be off.
 
 **Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
-`an_odd_gap_names_what_keeps_it`.
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
 
 ### Multi-source design references in this crate
 

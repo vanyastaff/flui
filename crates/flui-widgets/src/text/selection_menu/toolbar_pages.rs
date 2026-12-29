@@ -18,7 +18,7 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
 use crate::interaction::{ExcludeFocus, GestureDetector};
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
-use crate::{ExcludeSemantics, Padding, Semantics, Text};
+use crate::{Center, ExcludeSemantics, Padding, Semantics, Text};
 
 /// Which way a page button of a [`ToolbarPages`] steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -244,9 +244,12 @@ fn plain_look(step: ToolbarPageStep) -> BoxedView {
         ToolbarPageStep::Back => "\u{2039}",
         ToolbarPageStep::Next => "\u{203A}",
     };
-    Padding::symmetric(12.0, 8.0)
-        .child(Text::new(glyph))
-        .boxed()
+    // The toolbar may be taller than the glyph: a line of commands with icons.
+    let glyph = Center::new()
+        .width_factor(1.0)
+        .height_factor(1.0)
+        .child(Text::new(glyph));
+    Padding::symmetric(12.0, 8.0).child(glyph).boxed()
 }
 
 /// The render view of a [`ToolbarPages`]: the back button, its items, then the

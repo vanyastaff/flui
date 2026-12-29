@@ -4,6 +4,8 @@
 //!
 //! A tree of boxes leaves the reader to find the right two and to subtract them; a picture leaves
 //! them to measure it. [`PipelineOwner::standing`] answers the difference itself.
+//! [`PipelineOwner::labels_off_centre`] judges by the same reading: the labels a frame shows a little off
+//! the middle of their controls.
 //!
 //! # What is measured
 //!
@@ -37,8 +39,8 @@ use crate::storage::RenderNode;
 /// `f32` text widths, and nobody sees a fifth of the smallest device pixel (at a ratio of 4).
 const NONE: f64 = 0.05;
 
-/// Gaps closer than this, in logical pixels, are the same to the eye.
-const SAME_GAP: f64 = 0.5;
+/// Distances closer than this, in logical pixels, are the same to the eye.
+const TO_THE_EYE: f64 = 0.5;
 
 /// The most neighbours a [`Spacing`] holds on either side of the element.
 const MAX_BESIDE: usize = 8;
@@ -127,7 +129,7 @@ impl Gap {
     /// Whether it differs to the eye from a gap of `size`.
     #[must_use]
     fn differs_from(&self, size: f64) -> bool {
-        (self.size - size).abs() > SAME_GAP
+        (self.size - size).abs() > TO_THE_EYE
     }
 }
 
@@ -191,6 +193,79 @@ impl PipelineOwner {
             row: spacing(Side::Across),
             column: spacing(Side::Down),
         })
+    }
+}
+
+/// A label off by no more than this, in logical pixels, stands where an odd pixel or a border at one
+/// edge put it.
+const ODD_PIXEL: f64 = 1.0;
+
+/// A label further off than this, in logical pixels, stands there on purpose: at the top of a tall tile,
+/// over a second line.
+const MEANT: f64 = 4.0;
+
+impl PipelineOwner {
+    /// The labels of `controls` that the last frame shows a little off the middle of the height of
+    /// the box drawn around them, each with its control: what a fixed height does to a text it does
+    /// not centre. `version` is the scene of that frame; `None` where it holds no frame of this owner.
+    ///
+    /// A label is judged where the control shows one text and nothing else, upright, and a box is
+    /// drawn around it, by the control or by what the control fills: words with no box of
+    /// their own have no middle a person sees. It is off where both its lines and its letters
+    /// ([`Placed::letters_below`]) are, to the same side, by more than a pixel: one a person moved
+    /// until its letters stood in the middle is not. Off by more than 4 pixels it is taken for meant.
+    /// Both limits are in the label's own pixels, so a control shown scaled is judged as at rest. Left
+    /// and right are not judged, since buttons keep more room beside an icon than beside the words on
+    /// purpose.
+    ///
+    /// Reads the committed layout and `version`; changes nothing.
+    ///
+    /// # Panics
+    ///
+    /// When a render object does as it is asked how it paints
+    /// ([`Self::presented_nodes`]).
+    #[must_use]
+    pub fn labels_off_centre(
+        &self,
+        version: &SceneVersion,
+        controls: impl IntoIterator<Item = RenderId>,
+    ) -> Option<Vec<(RenderId, Placed)>> {
+        let frame = self.scene_frame_node()?;
+        let mut controls = controls.into_iter().peekable();
+        if controls.peek().is_none() {
+            return Some(Vec::new());
+        }
+        let drawn = drawn_by_each(version, frame)?;
+        let shown = Shown::read(self, &drawn);
+        let is_off = |placed: &Placed| {
+            let (Some(letters_below), Some(scale)) = (
+                placed.letters_below,
+                self.upright_scale(shown.node(placed.content).rect, placed.content),
+            ) else {
+                return false;
+            };
+            let lines = placed.off_centre.dy / scale;
+            let letters = lines + letters_below / scale;
+            lines.abs() <= MEANT
+                && lines.abs().min(letters.abs()) > ODD_PIXEL + NONE
+                && lines * letters > 0.0
+        };
+        Some(
+            controls
+                .filter(|&control| shown.shows(control))
+                .filter_map(|control| Some((control, shown.content_in_its_box(control)?)))
+                .filter(|(_, placed)| is_off(placed))
+                .collect(),
+        )
+    }
+
+    /// How many window pixels one of the pixels `id` is laid out in takes, `rect` its box in the window; `None`
+    /// where it is shown turned, or stretched one way.
+    fn upright_scale(&self, rect: Rect, id: RenderId) -> Option<f64> {
+        let laid_out = self.render_tree().get(id)?.laid_out_size()?;
+        let scale = rect.height() / laid_out.height;
+        let is_upright = (rect.width() - laid_out.width * scale).abs() <= TO_THE_EYE;
+        (scale > 0.0 && is_upright).then_some(scale)
     }
 }
 
@@ -456,6 +531,24 @@ impl<'d> Shown<'d> {
         Some(self.placed(content, drawing.content, against, around))
     }
 
+    /// How what `control` shows stands to the box a person sees it in: the nearest one drawn around
+    /// it and under it, by the control or below, or above by what the control fills. A focus ring is
+    /// drawn over the control and is there only for a while, and a page around one button is no part
+    /// of it. `None` where the control shows nothing or stands in no such box.
+    fn content_in_its_box(&self, control: RenderId) -> Option<Placed> {
+        let drawing = self.node(control).drawing?;
+        let content = drawing.holds_content;
+        let place = self.drawn.get(&content)?.place;
+        let (against, around) = self
+            .upward(content)
+            .take_while(|&id| !self.node(id).is_popup)
+            .filter(|id| self.drawn.get(id).is_some_and(|drawn| drawn.place < place))
+            .find_map(|id| Some((id, self.frame(id)?)))?;
+        let is_its_own = self.upward(against).any(|id| id == control)
+            || is_same(around, self.node(control).rect);
+        is_its_own.then(|| self.placed(content, drawing.content, against, around))
+    }
+
     /// How the box of `of` stands to the box of `to`.
     fn against(&self, of: RenderId, to: RenderId) -> Placed {
         self.placed(of, self.box_around(of, to), to, self.box_around(to, of))
@@ -549,7 +642,7 @@ impl<'d> Shown<'d> {
         let own = self.outer(neighbours.own);
         let is_apart = |rect: Rect| {
             let ((start, end), (first, last)) = (side.span(own), side.span(rect));
-            first >= end - SAME_GAP || last <= start + SAME_GAP
+            first >= end - TO_THE_EYE || last <= start + TO_THE_EYE
         };
         let mut line: Vec<RenderId> = neighbours
             .items

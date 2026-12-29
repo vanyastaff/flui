@@ -27,6 +27,8 @@ mod backdrops;
 mod recordings;
 mod scrolled_lists;
 mod wheel_offscreens;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+mod window_renderer;
 mod work_counts;
 
 const SIDE: u32 = 128;
@@ -98,15 +100,25 @@ impl Row {
 
 /// Queues `node`'s content, box `index`'s square of `color`.
 fn publish(writer: &mut SceneWriter<'_>, node: SceneNodeId, index: usize, color: Color) {
-    let version = writer.next_content_version().expect("a content version");
     let mut canvas = Canvas::new();
     canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), &Paint::fill(color));
+    publish_drawn(writer, node, index, canvas.finish());
+}
+
+/// Queues `node`'s content, `drawn` in box `index`.
+fn publish_drawn(
+    writer: &mut SceneWriter<'_>,
+    node: SceneNodeId,
+    index: usize,
+    drawn: flui_painting::DisplayList,
+) {
+    let version = writer.next_content_version().expect("a content version");
     let mut content = BoundaryContent::builder();
     content.chunk(Arc::new(Chunk::new(
         RenderId::new(index + 2),
         0,
         version,
-        canvas.finish(),
+        drawn,
     )));
     writer.push(SceneOp::Publish {
         node,

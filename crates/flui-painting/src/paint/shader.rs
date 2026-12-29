@@ -762,6 +762,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "clipAlpha"
             | "clipAlphaFromTable"
             | "clipShapeCoverage"
+            | "may_be_clipped"
             | "isInMiddle"
             | "placeInShape"
             | "LineCut"

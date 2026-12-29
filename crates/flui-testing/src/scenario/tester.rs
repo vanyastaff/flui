@@ -18,7 +18,7 @@ use flui_protocol::input::{
     ScrollUntilVisibleParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
-use flui_protocol::layout::{ExplainParams, LayoutReading};
+use flui_protocol::layout::{ExplainParams, LayoutReading, Placed, Spacing};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
     AuditScreen, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
@@ -545,6 +545,93 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn try_explain(&mut self, find: &Find<One>) -> Result<LayoutReading, TestError> {
         self.explained(find, None, Location::caller())
+    }
+
+    /// Expect the content of the one element `find` names in the centre of the box drawn around it, as the
+    /// frame shows it now: to half a pixel, a text up and down by its lines or by its letters.
+    ///
+    /// ```should_panic
+    /// # use flui_testing::scenario::{Tester, find};
+    /// # use flui_painting::styling::Color;
+    /// # use flui_widgets::{Center, ColoredBox, Padding, RawButton, Text};
+    /// # let face = |label| ColoredBox::new(Color::rgb(0, 0, 80)).child(label);
+    /// let label = Padding::only(16.0, 0.0, 4.0, 0.0).child(Text::new("Save"));
+    /// let button = RawButton::new(face(label)).on_pressed(|_| {});
+    /// let mut t = Tester::mount(Center::new().child(button));
+    /// // Fails: 6 right by RenderPadding (padding=left 16 right 4) at src/toolbar.rs:25:9
+    /// t.expect_centred(&find::button("Save"));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_expect_centred`] fails.
+    #[track_caller]
+    pub fn expect_centred(&mut self, find: &Find<One>) {
+        let result = self.try_expect_centred(find);
+        self.raised(result);
+    }
+
+    /// Expect the content of the one element `find` names in the centre of the box drawn around it.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Misplaced`] with the distance and by whose doing it is, or where nothing in the element is
+    /// drawn; else as [`Self::try_explain`].
+    #[track_caller]
+    pub fn try_expect_centred(&mut self, find: &Find<One>) -> Result<(), TestError> {
+        let expected = "is not in the centre of the box drawn around it";
+        self.stands(find, expected, Location::caller(), |reading| {
+            reading.placed.as_ref().is_some_and(Placed::is_centred)
+        })
+    }
+
+    /// Expect the gaps between the one element `find` names and its neighbours to be alike, as the
+    /// frame shows them now: to half a pixel, and in a grid across and down apart from one another.
+    /// Eight neighbours on either side are compared; ask again further along a longer line.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_expect_even_gaps`] fails.
+    #[track_caller]
+    pub fn expect_even_gaps(&mut self, find: &Find<One>) {
+        let result = self.try_expect_even_gaps(find);
+        self.raised(result);
+    }
+
+    /// Expect the gaps between the one element `find` names and its neighbours to be alike.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Misplaced`] with each gap that differs and what keeps it, or where there are no two gaps to
+    /// compare; else as [`Self::try_explain`].
+    #[track_caller]
+    pub fn try_expect_even_gaps(&mut self, find: &Find<One>) -> Result<(), TestError> {
+        let expected = "does not stand among neighbours with even gaps";
+        self.stands(find, expected, Location::caller(), |reading| {
+            let lines = || [&reading.row, &reading.column].into_iter().flatten();
+            lines().any(|line| line.gaps.len() > 1) && lines().all(Spacing::is_even)
+        })
+    }
+
+    /// Whether the element `find` names stands as `holds` asks, else the error that it does not.
+    fn stands(
+        &mut self,
+        find: &Find<One>,
+        expected: &'static str,
+        caller: &'static Location<'static>,
+        holds: impl FnOnce(&LayoutReading) -> bool,
+    ) -> Result<(), TestError> {
+        let reading = self.explained(find, None, caller)?;
+        if holds(&reading) {
+            return Ok(());
+        }
+        let step = self.step("expect", caller);
+        Err(TestError::Misplaced {
+            find: Box::new(find.locator().clone()),
+            expected,
+            reading: Box::new(reading),
+            diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
+        })
     }
 
     /// Where the one element `find` names stands against the one `to` names, and by whose doing.

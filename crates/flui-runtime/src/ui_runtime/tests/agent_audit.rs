@@ -157,6 +157,7 @@ fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
             AuditRule::TextCut,
             AuditRule::Unreachable,
             AuditRule::NoKeyboard,
+            AuditRule::OffCentre,
         ],
         "{every:#?}"
     );
