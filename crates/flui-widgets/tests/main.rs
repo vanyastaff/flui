@@ -236,6 +236,8 @@ mod menu_bar_system;
 mod menu_entries;
 #[path = "menu_page_actions.rs"]
 mod menu_page_actions;
+#[path = "mesh_gradient_box.rs"]
+mod mesh_gradient_box;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]
@@ -392,6 +394,7 @@ mod swipe_actions;
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
+mod tab_order;
 #[path = "table.rs"]
 mod table;
 #[path = "tap_region.rs"]

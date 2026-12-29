@@ -11,6 +11,7 @@
 //! - [`keys`]: the keyboard tables; public and hidden from the documentation
 //!   for the backend conformance table in `tests/`;
 //! - `force`: a Force Touch trackpad's pressure across one click;
+//! - `held`: the mouse presses held on a view, and the last event of each;
 //! - `tablet`: a tablet's proximity and pen-point readings;
 //! - `resting`: fingers that rest on a trackpad before a scroll;
 //! - `title_bar`: where a left press on a title bar the application draws
@@ -29,6 +30,8 @@
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod force;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod held;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) mod indirect;
 #[cfg(target_os = "ios")]

@@ -872,6 +872,16 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
+    /// Where this node is read among the children of its parent: a lower rank first, equal ranks
+    /// as they are declared.
+    ///
+    /// For a child whose place in the child list is its place in the paint order. The semantics
+    /// walk publishes siblings in this order and Tab visits them in it (ADR-0575). Nothing
+    /// outside the parent is affected. A change needs a semantics mark. Default: `0`.
+    fn reading_rank(&self) -> i32 {
+        0
+    }
+
     /// Whether the child in `child_slot` reaches the semantics tree at all.
     ///
     /// The per-CHILD counterpart of [`Self::excludes_semantics_subtree`], which

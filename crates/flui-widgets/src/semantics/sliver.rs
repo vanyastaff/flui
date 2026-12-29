@@ -10,11 +10,12 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 
 /// Annotates an entire sliver subtree while retaining the sliver protocol.
 /// Use [`Semantics`] for individual box children. A supplied configuration may
-/// carry ordinary typed actions, collection metadata, relations or sort keys.
+/// carry ordinary typed actions, collection metadata or relations.
 #[derive(Clone, Debug)]
 pub struct SliverSemantics {
     configuration: SemanticsConfiguration,
     exclude_descendants: bool,
+    reading_rank: i32,
     child: Child,
     site: CreationSite,
 }
@@ -39,6 +40,7 @@ impl SliverSemantics {
         Self {
             configuration,
             exclude_descendants: false,
+            reading_rank: 0,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -71,6 +73,14 @@ impl SliverSemantics {
         self
     }
 
+    /// Where this sliver is read among the slivers beside it, by a screen reader and by Tab: a lower
+    /// rank first, equal ranks as they are declared. See [`Semantics::reading_rank`].
+    #[must_use]
+    pub fn reading_rank(mut self, rank: i32) -> Self {
+        self.reading_rank = rank;
+        self
+    }
+
     /// Supplies the sliver child.
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
@@ -90,6 +100,7 @@ impl ConfiguredView for SliverSemantics {
     ) -> RenderSliverSemanticsAnnotations {
         RenderSliverSemanticsAnnotations::from_configuration(self.configuration.clone())
             .with_exclude_descendants(self.exclude_descendants)
+            .with_reading_rank(self.reading_rank)
     }
 
     flui_view::single_child_view_children!();

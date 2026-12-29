@@ -360,6 +360,7 @@ pub(super) fn build_field_view(
             flui_semantics::SemanticsRole::MultilineTextInput
         })
         .enabled(enabled)
+        .stands_for(focus_node)
         .focused(focused)
         .invalid(flui_semantics::Invalid::from_bool(
             appearance.semantics.invalid,

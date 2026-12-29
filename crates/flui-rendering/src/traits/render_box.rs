@@ -630,6 +630,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         false
     }
 
+    /// Where this child is read among its siblings.
+    ///
+    /// Default: `0`. See [`RenderObject::reading_rank`].
+    fn reading_rank(&self) -> i32 {
+        0
+    }
+
     /// Whether the child in `child_slot` reaches the semantics tree at all.
     ///
     /// Default: `true` — every child is visited. An object that keeps children
@@ -1021,6 +1028,10 @@ where
 
     fn excludes_semantics_subtree(&self) -> bool {
         <T as RenderBox>::excludes_semantics_subtree(self)
+    }
+
+    fn reading_rank(&self) -> i32 {
+        <T as RenderBox>::reading_rank(self)
     }
 
     fn describe_approximate_paint_clip(

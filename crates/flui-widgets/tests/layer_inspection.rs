@@ -105,6 +105,31 @@ pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
     );
 }
 
+/// The lens of a `BackdropFilter` is that of its layer, and goes where the widget lets go of it.
+pub(crate) fn a_backdrop_filter_hands_its_lens_to_its_layer() {
+    use flui_painting::paint::{FilterLength, GlassLens, ImageFilter};
+    use flui_widgets::{BackdropFilter, SizedBox};
+
+    let glass = |lens: Option<GlassLens>| {
+        let filter = BackdropFilter::new(ImageFilter::blur(FilterLength::new(4.0)));
+        lens.map_or(filter.clone(), |lens| filter.lens(lens))
+            .child(SizedBox::new(60.0, 10.0))
+    };
+    let lens_of = |laid: &crate::common::LaidOut| {
+        let tree = laid.layer_tree().expect("a pumped frame composites a tree");
+        tree.iter().find_map(|(_, node)| match node.layer() {
+            flui_layer::Layer::BackdropFilter(layer) => Some(layer.lens().copied()),
+            _ => None,
+        })
+    };
+    let lens = GlassLens::new(5.0).depth(FilterLength::new(9.0));
+    let mut laid = lay_out(glass(Some(lens)), tight(60.0, 10.0));
+    laid.pump();
+    assert_eq!(lens_of(&laid), Some(Some(lens)));
+    laid.pump_widget(glass(None));
+    assert_eq!(lens_of(&laid), Some(None));
+}
+
 /// Grouped filters under one `BackdropGroup` share its identity, which stays
 /// the same across a rebuild; an ungrouped filter, or a grouped one with no
 /// group above it, samples the live backdrop.

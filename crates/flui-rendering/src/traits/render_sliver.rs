@@ -294,6 +294,13 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         false
     }
 
+    /// Where this child is read among its siblings.
+    ///
+    /// Default: `0`. See [`RenderObject::reading_rank`].
+    fn reading_rank(&self) -> i32 {
+        0
+    }
+
     /// Whether the child in `child_slot` reaches the semantics tree at all.
     ///
     /// The per-CHILD counterpart of [`Self::excludes_semantics_subtree`]: that
@@ -504,6 +511,10 @@ where
 
     fn excludes_semantics_subtree(&self) -> bool {
         <T as RenderSliver>::excludes_semantics_subtree(self)
+    }
+
+    fn reading_rank(&self) -> i32 {
+        <T as RenderSliver>::reading_rank(self)
     }
 
     fn describe_approximate_paint_clip(

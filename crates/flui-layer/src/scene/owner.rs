@@ -202,6 +202,10 @@ pub struct SceneOwner {
     /// for the property test.
     #[cfg(feature = "testing")]
     planted: Option<usize>,
+    /// Whether the next apply loses what it publishes over nodes its version holds: a planted
+    /// defect ([`SceneOwner::plant_stale_nodes`]).
+    #[cfg(feature = "testing")]
+    stale: bool,
     /// Whether damage reads each version's own chains: an effect update by
     /// each version's own scope and chain, never by the inside and chain the
     /// versions share, and a republished content entry by entry, never
@@ -286,6 +290,8 @@ impl SceneOwner {
             patched: None,
             #[cfg(feature = "testing")]
             planted: None,
+            #[cfg(feature = "testing")]
+            stale: false,
             #[cfg(feature = "testing")]
             unshared: false,
             full: FullReason::FirstFrame,
@@ -536,6 +542,10 @@ impl SceneOwner {
         }
         // The lineage tells the old ids apart, so the slots start empty.
         self.slots = Slots::default();
+        #[cfg(feature = "testing")]
+        {
+            self.stale = false;
+        }
         // The renewed version keeps the background: it is the window's, not
         // the lineage's, and a frame that publishes the renewal clears to it.
         let background = self.current.background();
@@ -669,6 +679,30 @@ impl SceneOwner {
         self.planted = Some(op);
     }
 
+    /// Makes the next apply leave each node its version holds with the content it had, though the
+    /// patch publishes another: the stale scene node a comparison with a scene painted whole must
+    /// name (ADR-0406 §3). The patch's other operations stand, so it is planted under a repaint
+    /// that adds and removes no boundary.
+    #[cfg(feature = "testing")]
+    pub fn plant_stale_nodes(&mut self) {
+        self.stale = true;
+    }
+
+    /// Takes the publishes [`plant_stale_nodes`](Self::plant_stale_nodes) asked for out of `ops`.
+    #[cfg(feature = "testing")]
+    fn lose_publishes(&mut self, ops: &mut Vec<SceneOp>) {
+        if !std::mem::take(&mut self.stale) {
+            return;
+        }
+        let held = &self.slots.state;
+        let lost = ops.extract_if(.., |op| {
+            matches!(op, SceneOp::Publish { node, .. }
+                if held.get(node.key().slot() as usize) == Some(&SlotState::Live))
+        });
+        self.discarded
+            .extend(lost.filter_map(SceneOp::into_content));
+    }
+
     /// Makes every later apply read each version's own chains: an effect
     /// update damaged by each version's own scope and chain, as if the
     /// versions shared neither the effect's inside nor the chain above it,
@@ -706,6 +740,8 @@ impl SceneOwner {
         // A patch refused, or unwound, halfway leaves the scratch of neither version.
         self.patched = None;
         let mut ops = std::mem::take(&mut self.ops);
+        #[cfg(feature = "testing")]
+        self.lose_publishes(&mut ops);
         let built = Patch::build(
             &self.current,
             &self.slots,

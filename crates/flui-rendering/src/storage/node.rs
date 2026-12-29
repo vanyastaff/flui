@@ -237,6 +237,12 @@ impl RenderNode {
         }
     }
 
+    /// Where this node is read among its siblings (`RenderObject::reading_rank`).
+    #[inline]
+    pub(crate) fn reading_rank(&self) -> i32 {
+        with_entry!(self, entry => entry.render_object().reading_rank())
+    }
+
     /// What this node's render object keeps painted over the leading edge once the child in
     /// `child_slot` is scrolled to it.
     pub(crate) fn pinned_before_child(

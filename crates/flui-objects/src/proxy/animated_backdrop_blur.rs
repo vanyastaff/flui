@@ -102,6 +102,7 @@ impl Render for RenderAnimatedBackdropBlur {
             blur_motion::filter(&node.sigma, EDGES),
             BlendMode::SrcOver,
             node.group.clone(),
+            None,
             PaintContext::paint_children_in_order,
         );
     });

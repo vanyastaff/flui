@@ -11,7 +11,9 @@ use flui_foundation::DataTransferId;
 use flui_foundation::generation::Generation;
 use flui_platform::transfer::data::RepresentationDescriptor;
 #[cfg(any(media_types, test))]
-use flui_platform::transfer::data::{Mime, TransferFormat, TransferPayload};
+use flui_platform::transfer::data::TransferPayload;
+#[cfg(any(media_types, apple_host, test))]
+use flui_platform::transfer::data::{Mime, TransferFormat};
 
 // ============================================================================
 // The offer table: the single minting authority
@@ -350,14 +352,21 @@ mod uri_list {
 
 // The Wayland offers read them through `host`, which their transfer objects
 // share with the clipboard.
-#[cfg(any(windows, target_os = "android", target_arch = "wasm32", x11_host, test))]
+#[cfg(any(
+    windows,
+    apple_host,
+    target_os = "android",
+    target_arch = "wasm32",
+    x11_host,
+    test
+))]
 pub(crate) use crate::host::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
 
 /// The type names of `names`, in their order, an offer is read from: the
 /// first [`MAX_OFFERED_TYPES`], less those longer than [`MAX_TYPE_LEN`]
 /// bytes: the rule above, for the hosts that are handed their source's types
-/// as a list of names (Android, the Web).
-#[cfg(any(target_os = "android", target_arch = "wasm32", test))]
+/// as a list of names (macOS, Android, the Web).
+#[cfg(any(apple_host, target_os = "android", target_arch = "wasm32", test))]
 pub(crate) fn offered_types<'a>(
     names: impl IntoIterator<Item = &'a str>,
 ) -> impl Iterator<Item = &'a str> {
@@ -371,7 +380,7 @@ pub(crate) fn offered_types<'a>(
 /// (the browser's `Files`, a browser's private types, names that are not
 /// media types). FLUI's identity reads as itself: a custom type with its
 /// parameters.
-#[cfg(any(media_types, test))]
+#[cfg(any(media_types, apple_host, test))]
 #[must_use]
 pub(crate) fn format_of(media_type: &str) -> Option<TransferFormat> {
     match media_type {

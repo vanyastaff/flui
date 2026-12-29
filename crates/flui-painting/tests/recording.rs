@@ -3041,8 +3041,8 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
 /// ```
 /// ```diff
 /// src/display_list/finite.rs
-/// -            DrawOp::Vertices { paint, .. } => blurs(paint),
-/// +            DrawOp::Vertices { .. } => false,
+/// -            DrawOp::Vertices { paint, .. } | DrawOp::MeshGradient { paint, .. } => blurs(paint),
+/// +            DrawOp::Vertices { .. } | DrawOp::MeshGradient { .. } => false,
 /// ```
 ///
 /// Red-check: drop the call of `drops_mask_filter` from `record_parts` and no row is counted.

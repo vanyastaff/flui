@@ -76,6 +76,16 @@ impl GpuReplay {
         let Some((filtered, held)) = graph.filtered_backdrop(shown.run) else {
             return Ok(());
         };
+        if let (Some(lens), Some(reads)) = (&op.lens, shown.reads) {
+            return self.composite_pane(
+                (&filtered.view, held),
+                lens,
+                (shown.output, reads),
+                (&op.clip, op.scissor),
+                &mut ctx.for_attachment((backing.width(), backing.height())),
+                target,
+            );
+        }
         // A blur that ends the chain leaves its last doubling to this read.
         let foreground_sampling = if held.is_reduced() {
             wgpu::FilterMode::Linear
