@@ -225,7 +225,6 @@ fn a_wheel_heard_later_keeps_what_follows_it() {
     assert_eq!(heard(&mut app, wheel(ON)), Yes);
     assert_eq!(heard(&mut app, wheel(off)), Yes, "the list will turn on");
     draw(undrawn);
-    app.settle();
 }
 
 /// A swipe of a touchpad belongs to whichever it began on.

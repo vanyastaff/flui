@@ -71,7 +71,7 @@ impl Landings {
                 match swipe.phase {
                     TouchpadSwipePhase::Start => Step::Begins,
                     TouchpadSwipePhase::End | TouchpadSwipePhase::Cancelled => Step::Ends,
-                    _ => Step::GoesOn,
+                    TouchpadSwipePhase::Update(_) => Step::GoesOn,
                 },
             ),
             // It says where the pointer went, and both sides end a hover on it.
