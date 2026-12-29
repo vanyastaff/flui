@@ -1,7 +1,10 @@
 //! The renderer of a test's window ([`WindowRenderer`]): the image it keeps, held against the
 //! same version drawn by a renderer that has kept nothing.
 
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use flui_foundation::RasterCounters;
 use flui_layer::testing::{Present, WindowFrame};
@@ -362,4 +365,38 @@ fn a_renderer_that_drew_nothing_keeps_no_image() {
         matches!(refused, crate::Error::InvalidTargetSize { width: 0, .. }),
         "{refused:?}"
     );
+}
+
+/// A frame that unwound out of `present`, since the subscriber told of its panic panicked too,
+/// costs the next frame nothing.
+///
+/// Red-check: take the panic held at the start of `present` away, and the next frame is refused
+/// for it.
+#[test]
+fn a_frame_that_unwound_is_not_the_next_one_s_refusal() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let mut window = open(&renderers);
+    let nobody_s = texture_version(TextureId::new(99_999));
+    let panics = Arc::new(AtomicUsize::new(0));
+    // Said of the scope left out, then of the entry its panic keeps out of later frames.
+    let subscriber = PanicAtEvent::each("recording ", Arc::clone(&panics));
+    let unwound = tracing::subscriber::with_default(subscriber, || {
+        flui_foundation::panic::catch(|| {
+            window
+                .present(WindowFrame::new(
+                    &nobody_s,
+                    WHOLE,
+                    &TextureUpdates::default(),
+                ))
+                .is_ok()
+        })
+    });
+    assert!(unwound.is_err(), "precondition: the frame unwound");
+    assert_eq!(panics.load(Ordering::Relaxed), 2);
+
+    let version = Row::new([Color::GREEN; 4]).version();
+    present(&mut window, &version, DamageRegion::Unchanged);
+    assert_eq!(kept(&window), cold(&renderers, &version));
 }

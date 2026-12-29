@@ -208,16 +208,19 @@ impl Present for WindowRenderer {
 
     /// # Errors
     ///
-    /// The engine's own, and a panic the engine drew the frame around: of a display list or an
-    /// effect layer it left out, or of a fill it then drew another way (ADR-0540). An
-    /// application's window shows such a frame; a test hears of it. The renderer then keeps no
-    /// image, and draws the next frame whole.
+    /// The engine's own, and a panic of a display list or an effect layer the engine left out of
+    /// the frame (ADR-0540). An application's window shows such a frame; a test hears of it. The
+    /// renderer then keeps no image, and draws the next frame whole.
     fn present(
         &mut self,
         frame: WindowFrame<'_>,
     ) -> std::result::Result<RasterCounters, RasterizeError> {
+        if self.context.take_left_out_panic(self.slot).is_some() {
+            // Of a frame that unwound out of this call: a subscriber told of it panicked too.
+            self.start_over();
+        }
         let drawn = self.draw_frame(frame);
-        // Asked whatever the draw answered: the panic is this frame's.
+        // Asked whatever the draw answered.
         let panic = self.context.take_left_out_panic(self.slot);
         let refused: RasterizeError = match (drawn, panic) {
             (Ok(counters), None) => return Ok(counters),

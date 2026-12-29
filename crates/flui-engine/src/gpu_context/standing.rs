@@ -29,7 +29,9 @@ pub(crate) enum StandingUse {
     /// A test, as the image of a window: over the scene's background, and its fills always drawn
     /// as tiles. The route a window's fills take is chosen as a frame is drawn whole and followed
     /// by the partial ones after it (ADR-0515 §2), so an image kept and one drawn whole might have
-    /// other edges with nothing stale between them.
+    /// other edges with nothing stale between them. A path drawn from triangles all the same
+    /// (one that shares its edges, or that the tiles refuse) keeps the mesh of its first scale over
+    /// a sixteenth of an octave, and its edges may part by that.
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     TestWindow,
 }

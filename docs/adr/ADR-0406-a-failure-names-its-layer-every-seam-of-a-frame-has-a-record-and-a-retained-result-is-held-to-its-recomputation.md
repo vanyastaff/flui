@@ -418,12 +418,15 @@ impl TestWindow {
   background, where an application's standing image is clear. Its fills are drawn as tiles however
   many they are: the route ADR-0515 chooses at a whole frame and keeps through the partial ones
   after it is state of the window, by which an image kept and one drawn whole would part at every
-  edge with nothing stale. A frame the engine drew around a panic (ADR-0540) is refused, where an
-  application's window shows it. The capture of the engine's own readbacks
+  edge with nothing stale. A path drawn from triangles all the same (`Paint::shares_edges`, or one the
+  tiles refuse) keeps the mesh flattened at its first scale over a sixteenth of an octave, so while it
+  is scaled its edges may still part by that. A frame the engine drew around a panic (ADR-0540) is
+  refused, where an application's window shows it. The capture of the engine's own readbacks
   (`RetainedCapture`) stays `cfg(test)`: it is a second copy of the slot around the frame
   protocol, so a test through it would not reach the slot an application's frame goes through. What a
   surface adds (acquiring, the copy into it, the present, stripes in text, headroom, the opaque
   colour of a transparent background) stays with `window_present` and the engine's readbacks.
+- **The cold frame is drawn by a window's renderer that kept nothing.** `open` answers a renderer
   that has kept nothing at every call: one for the window, one for each frame computed whole, which
   is given the scene, full damage and every texture's newest image. Both run the frame protocol, so
   the two images differ only by what one of them kept, and a scene with external textures compares
