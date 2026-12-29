@@ -45,8 +45,7 @@ const SKIPPED: u32 = u32::MAX;
 
 /// Groups a scene's instances, then gives each its position in the
 /// instance array: [`Self::push`] or [`Self::skip`] once per instance in
-/// scene order, [`Self::arrange`], then [`Self::place`] once per instance
-/// in the same order.
+/// scene order, [`Self::arrange`], then [`Self::position`] of each.
 #[derive(Default)]
 pub(super) struct InstanceBatcher {
     material_index: FxHashMap<MaterialBinding, u32>,
@@ -57,6 +56,10 @@ pub(super) struct InstanceBatcher {
     order: Vec<u32>,
     /// Each instance's batch, in scene order, or `SKIPPED`.
     instance_batch: Vec<u32>,
+    /// Each instance's position in the instance array, in scene order, or `SKIPPED`, once arranged.
+    positions: Vec<u32>,
+    /// The distance and the index of each instance whose texture may cover a pixel in part.
+    textured: Vec<(f32, u32)>,
 }
 
 impl InstanceBatcher {
@@ -68,6 +71,8 @@ impl InstanceBatcher {
         self.batches.clear();
         self.order.clear();
         self.instance_batch.clear();
+        self.positions.clear();
+        self.textured.clear();
     }
 
     /// The index of `binding` among the scene's distinct material bindings.
@@ -108,6 +113,11 @@ impl InstanceBatcher {
             (Some(farthest), Some(distance)) => Some(farthest.max(distance)),
             (known, new) => known.or(new),
         };
+        if let Some(distance) = distance {
+            let instance = u32::try_from(self.instance_batch.len())
+                .expect("BUG: a scene's drawn instances fit a buffer, far below u32::MAX");
+            self.textured.push((distance, instance));
+        }
         self.instance_batch.push(index);
     }
 
@@ -116,8 +126,9 @@ impl InstanceBatcher {
         self.instance_batch.push(SKIPPED);
     }
 
-    /// Orders the batches by key and gives each its first position. Answers
-    /// how many instances the batches hold.
+    /// Orders the batches by key and gives each instance its position: in scene order within its
+    /// batch, or from the farthest where its texture may cover a pixel in part. Answers how many
+    /// instances the batches hold.
     pub(super) fn arrange(&mut self) -> u32 {
         self.order.clear();
         let count = u32::try_from(self.batches.len())
@@ -133,22 +144,34 @@ impl InstanceBatcher {
             batch.placed = 0;
             next += batch.count;
         }
+        self.positions.resize(self.instance_batch.len(), SKIPPED);
+        self.textured
+            .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for textured in 0..self.textured.len() {
+            self.place(self.textured[textured].1 as usize);
+        }
+        for instance in 0..self.instance_batch.len() {
+            self.place(instance);
+        }
         next
     }
 
-    /// The position in the instance array of instance `instance` (its index
-    /// in scene order), or `None` for a skipped one. Each instance is placed
-    /// once, after [`Self::arrange`].
-    pub(super) fn place(&mut self, instance: usize) -> Option<u32> {
-        let index = *self.instance_batch.get(instance)?;
-        let batch = self.batches.get_mut(index as usize)?;
-        debug_assert!(
-            batch.placed < batch.count,
-            "BUG: an instance is placed once"
-        );
-        let position = batch.first + batch.placed;
-        batch.placed += 1;
-        Some(position)
+    /// Gives instance `instance` the next position of its batch, unless it has one or is skipped.
+    fn place(&mut self, instance: usize) {
+        let position = &mut self.positions[instance];
+        let Some(batch) = self.batches.get_mut(self.instance_batch[instance] as usize) else {
+            return;
+        };
+        if *position == SKIPPED {
+            *position = batch.first + batch.placed;
+            batch.placed += 1;
+        }
+    }
+
+    /// The position in the instance array of instance `instance` (its index in scene order), or
+    /// `None` for a skipped one, once arranged.
+    pub(super) fn position(&self, instance: usize) -> Option<u32> {
+        (self.positions.get(instance).copied()).filter(|&position| position != SKIPPED)
     }
 
     /// The batches in layout order, each with its range of positions and the distance of its
@@ -195,7 +218,7 @@ mod tests {
         }
         batcher.skip();
         assert_eq!(batcher.arrange(), 5);
-        let positions: Vec<Option<u32>> = (0..6).map(|i| batcher.place(i)).collect();
+        let positions: Vec<Option<u32>> = (0..6).map(|i| batcher.position(i)).collect();
         assert_eq!(
             positions,
             [Some(2), Some(0), Some(4), Some(1), Some(3), None]
@@ -212,5 +235,28 @@ mod tests {
                 (key(2, 0, true), 4..5),
             ]
         );
+    }
+
+    /// The instances of a batch that a texture may cover in part are placed from the farthest, and
+    /// the batch is as far as that one; another batch keeps scene order and has no distance.
+    #[test]
+    fn textured_instances_are_placed_from_the_farthest_of_their_batch() {
+        let mut batcher = InstanceBatcher::default();
+        let (plain, textured) = (key(1, 0, false), key(2, 1, false));
+        for (key, distance) in [
+            (textured, Some(1.0)),
+            (plain, None),
+            (textured, Some(3.0)),
+            (plain, None),
+            (textured, Some(2.0)),
+            (textured, Some(3.0)),
+        ] {
+            batcher.push(key, distance);
+        }
+        batcher.arrange();
+        let positions: Vec<Option<u32>> = (0..6).map(|i| batcher.position(i)).collect();
+        assert_eq!(positions, [5, 0, 2, 1, 4, 3].map(Some));
+        let batches: Vec<_> = batcher.batches().collect();
+        assert_eq!(batches, [(plain, 0..2, None), (textured, 2..6, Some(3.0))]);
     }
 }

@@ -69,9 +69,12 @@ at zero and no backend needs `first_instance`.
 
 The opaque pass draws the batches without a base colour texture first, then the others from the
 farthest: an opaque material writes depth where its texture covers a pixel in part (a soft edge of a
-live surface, a cut-out of an image), and what is behind has to be there by then. The distance of a
-batch is the farthest middle of its meshes along the camera's sight, so two meshes that cross, and
-instances of one batch, are ordered as wholes.
+live surface, a cut-out of an image), and what is behind has to be there by then. The instances of such
+a batch lie from the farthest as well. The distance of an instance is that of its mesh's middle along the
+camera's sight, and that of a batch is its farthest. Meshes are ordered as wholes, so an order that
+differs from pixel to pixel, as of two that cross or of a small one over the far part of a large one, and
+two batches whose instances interleave, are not right at every pixel. A translucent instance behind a
+partly covered pixel does not show there: its pass comes after the opaque one and tests that depth.
 
 ### §2 One region per scene in a persistent frame buffer
 

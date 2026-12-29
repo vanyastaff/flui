@@ -115,7 +115,7 @@ impl SceneInstances {
         } = self;
         let places = instances.iter().zip(&*materials).enumerate().filter_map(
             |(index, (inst, material))| {
-                let position = batcher.place(index)?;
+                let position = batcher.position(index)?;
                 Some((position, mesh_instance(inst, material, samples_linear)))
             },
         );
@@ -165,5 +165,33 @@ fn fill_region(
     region.resize(start(count), 0);
     for (position, instance) in instances {
         region[start(position)..start(position + 1)].copy_from_slice(bytes_of(&instance));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_painting::scene3d::{Camera3d, Mesh3d, PbrMaterial, Vertex3d};
+
+    use super::*;
+
+    /// The distance is that of the middle of the mesh, not of its origin, along the camera's sight,
+    /// whichever way that points.
+    #[test]
+    fn the_distance_of_an_instance_is_that_of_its_middle_along_the_sight() {
+        let corner =
+            |x, y| Vertex3d::new([x, y, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], [0.0; 2]);
+        let mesh = Mesh3d::try_new(
+            vec![corner(2.0, 0.0), corner(4.0, 0.0), corner(4.0, 1.0)],
+            vec![0, 1, 2],
+        )
+        .expect("a triangle");
+        let instance = MeshInstance3d::new(
+            mesh,
+            PbrMaterial::default(),
+            Matrix4::translation(1.0, 0.0, 7.0),
+        );
+        let along_x = Camera3d::perspective([10.0, 0.5, 7.0], [0.0, 0.5, 7.0], 0.6);
+        let distance = distance_from_camera(&along_x.view_matrix(), &instance);
+        assert!((distance - 6.0).abs() < 1e-5, "{distance}");
     }
 }

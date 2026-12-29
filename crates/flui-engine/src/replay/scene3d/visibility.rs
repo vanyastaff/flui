@@ -63,15 +63,16 @@ impl Camera {
         for triangle in indices.as_chunks::<3>().0 {
             let corners = [0, 1, 2].map(|corner| {
                 let [x, y, z] = vertices[triangle[corner] as usize].position.map(f64::from);
-                transform(&to_view, [x, y, z, 1.0])
+                // The vertex stage divides by the last too, for a matrix with a perspective.
+                let [x, y, z, w] = transform(&to_view, [x, y, z, 1.0]);
+                transform(&self.projection, [x / w, y / w, z / w, 1.0])
             });
-            for corner in corners {
-                let [x, y, _, w] = transform(&self.projection, corner);
+            for [x, y, _, w] in corners {
                 for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
                     *beyond &= is_beyond;
                 }
             }
-            faces |= !culls || !self.is_behind(corners);
+            faces |= !culls || !is_behind(corners);
             if faces && beyond == [false; 4] {
                 return true;
             }
@@ -79,23 +80,19 @@ impl Camera {
         // What is not a number is beyond no side and turned no way, so it is seen.
         faces && beyond == [false; 4]
     }
+}
 
-    /// Whether the camera sees the back of a triangle at `corners` of its space, given
-    /// counterclockwise from the front.
-    fn is_behind(&self, [a, b, c]: [[f64; 4]; 3]) -> bool {
-        let side = |to: [f64; 4]| [to[0] - a[0], to[1] - a[1], to[2] - a[2]];
-        let normal = cross(side(b), side(c));
-        // From the triangle to the camera: at the origin of its space, or endlessly far behind
-        // it where the projection keeps parallels.
-        let is_perspective = self.projection.m[11] != 0.0;
-        let to_camera = if is_perspective {
-            [-a[0], -a[1], -a[2]]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
-        let lengths = dot(normal, normal).sqrt() * dot(to_camera, to_camera).sqrt();
-        dot(normal, to_camera) < TURNED_AWAY * lengths
-    }
+/// Whether the camera sees the back of a triangle whose corners the projection takes to `corners`,
+/// given counterclockwise from the front.
+///
+/// The sign of the determinant of their `[x, y, w]` is the side it shows: of a triangle partly
+/// behind the camera as well, and under a projection that keeps parallels.
+fn is_behind(corners: [[f64; 4]; 3]) -> bool {
+    let [a, b, c] = corners.map(|[x, y, _, w]| [x, y, w]);
+    let side = |to: [f64; 3]| [to[0] - a[0], to[1] - a[1], to[2] - a[2]];
+    let (ab, ac) = (side(b), side(c));
+    let lengths = (dot(a, a) * dot(ab, ab) * dot(ac, ac)).sqrt();
+    dot(cross(ab, ac), a) < TURNED_AWAY * lengths
 }
 
 /// `point` by `matrix`, without the division by the last.
@@ -201,5 +198,27 @@ mod tests {
             .with_instance(quad(PI));
         let seen = surfaces_seen(&scene, &[Some(0), Some(0), Some(1)], 3, 1.0);
         assert_eq!(seen[..], [true, false, false]);
+    }
+
+    /// The side a face shows is judged where it stands: turned most of the way about its middle, it
+    /// shows its front to a camera that looks along parallels and its back to one it stands beside.
+    /// A transform with a perspective of its own may turn it over.
+    #[test]
+    fn a_face_beside_the_axis_is_judged_by_its_projection() {
+        let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
+        let turned = Matrix4::translation(0.6, 0.0, 0.0) * Matrix4::rotation_y(1.45);
+        let mut perspective = Matrix4::IDENTITY;
+        // `x` goes to `(x + 2) / (x + 1)`, which falls as `x` grows.
+        perspective.m[3] = 1.0;
+        perspective.m[12] = 2.0;
+        let faces = [
+            (plain(), turned),
+            (plain(), perspective),
+            (plain(), perspective * Matrix4::rotation_y(PI)),
+        ];
+        let parallel = Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], 4.0);
+        assert_eq!(seen(parallel, &faces), [true, false, true]);
+        let converging = Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 1.5);
+        assert_eq!(seen(converging, &faces[..1]), [false]);
     }
 }

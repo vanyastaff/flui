@@ -146,7 +146,8 @@ base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chu
 is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
 reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A
 `DrawOp::Spatial` whose scene binds `SurfaceContent::Layer(surface)` takes the recording of that
-id into its live surfaces, once per id, which replay rasterises before the scene's pass as it does
+id into its live surfaces, once per id. Replay rasterises each that an instance shows the camera before the
+scene's pass, as it does
 a picture surface (ADR-0432), into a pool texture as a picture's offscreen is until a scene's
 surfaces lower onto the frame graph (the ADR-0429 entry in `docs/gaps.md`). A refused surface (no
 texel, a non-finite transform, more than eight surfaces nested) skips its subtree, and a scene
@@ -219,12 +220,13 @@ Scene3dView::new(scene)
   included, and stays among the nodes of assistive technology. A surface that no instance shows the camera,
   each turned away or beside the view, is not rasterised (`surfaces_seen`,
   `crates/flui-engine/src/replay/scene3d/visibility.rs`).
-- Bad, because a pixel a child covers in part shows what is behind its mesh only where the meshes are
-  ordered as wholes ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
-  where two cross, the soft pixels of one side show the background. A translucent material
-  (`PbrMaterial::alpha_blend`) writes no depth, and mixes by weight.
-- Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
-  size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
+- Bad, because a pixel a child covers in part writes the depth of its mesh, so it shows what is behind only
+  where that is opaque and its mesh, taken as a whole, is farther
+  ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
+  where two meshes cross or a small one stands over the far part of a large one, and before a translucent
+  mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
+  no depth, and mixes by weight.
+  size is magnified. Its levels cost a pass each in every frame that shows it, five for a surface
   of 32 texels a side or more.
 - Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene
   has no view to hold the child, and live content on a card is `Transform3d` (ADR-0436 §1).
