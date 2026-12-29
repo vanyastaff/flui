@@ -97,16 +97,17 @@ impl Tree {
         })
     }
 
-    /// Breaks the code of `passed`'s package as `named` says, runs `test`, and mends the code.
+    /// Breaks the code as `named`, of `passed`'s package, says, runs `test`, and mends the code.
     ///
     /// # Errors
     ///
     /// The break no longer applies, a file cannot be written, or cargo does not start.
     pub fn judge(&self, passed: &Passed, named: &Break, test: &str) -> Result<Verdict> {
         let package = &passed.package;
-        let file = self.root.join(package).join(&named.file);
-        let whole = std::fs::read_to_string(&file)
-            .with_context(|| format!("{}", package.join(&named.file).display()))?;
+        let changed = named.file_from_checkout(package);
+        let file = self.root.join(&changed);
+        let whole =
+            std::fs::read_to_string(&file).with_context(|| changed.display().to_string())?;
         std::fs::write(&file, named.apply(&whole)?)?;
         let run = output(
             self.nextest(package, "run")

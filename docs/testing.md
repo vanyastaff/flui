@@ -717,7 +717,8 @@ written against, as a diff in its comment, and a machine tries that one:
 fn an_image_in_memory_is_charged_its_encoded_bytes() {
 ```
 
-The first line is the file, from the root of the test's package. The lines without a sign and those
+The first line is the file, from the root of the test's package; a leading `/` counts from the root
+of the repository, for code of a crate under the test's. The lines without a sign and those
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
 places apart. A line `@@` starts another place of the same file, broken together with the first: two
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.

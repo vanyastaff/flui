@@ -50,7 +50,8 @@ fn main() -> Result<ExitCode> {
         }
         if options.list {
             for (label, named, _) in &chosen {
-                println!("{label} breaks {}", named.file.display());
+                let file = named.file_from_checkout(&sources.package);
+                println!("{label} breaks {}", file.display());
             }
             continue;
         }
