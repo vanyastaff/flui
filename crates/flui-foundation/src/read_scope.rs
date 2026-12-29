@@ -415,7 +415,7 @@ fn invoke_reader<T: 'static, R>(
     graph: &dyn ReadGraph,
     slot: SignalSlot,
     get: fn(&dyn Any) -> Option<&T>,
-    mismatch: Mismatch,
+    expected: fn() -> &'static str,
     f: &mut impl FnMut(&T) -> R,
 ) -> (
     ReaderInvocation<R>,
