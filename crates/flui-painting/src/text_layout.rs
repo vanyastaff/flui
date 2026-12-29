@@ -13,6 +13,7 @@
 use flui_foundation::geometry::{Rect, Size};
 
 use crate::display_list::{GlyphFill, UNFILLED};
+use crate::styling::Color;
 use crate::typography::{SpanPaint, TextFill, TextStyle};
 
 mod collection;
@@ -41,13 +42,14 @@ pub(crate) fn span_fill(style: &TextStyle) -> Option<&TextFill> {
 }
 
 /// What a paragraph is drawn with whose root is styled `root` and whose text has the box
-/// `bounds`: the default colour where the style names no fill.
+/// `bounds`: `unfilled`, or the default colour, where the style names no fill.
 pub(crate) fn drawn_fill(
     root: Option<&TextStyle>,
+    unfilled: Option<Color>,
     bounds: impl FnOnce() -> Option<Rect<f64>>,
 ) -> GlyphFill {
     root.and_then(span_fill)
-        .map_or(GlyphFill::Color(UNFILLED), |fill| {
+        .map_or(GlyphFill::Color(unfilled.unwrap_or(UNFILLED)), |fill| {
             GlyphFill::placed(fill, bounds)
         })
 }

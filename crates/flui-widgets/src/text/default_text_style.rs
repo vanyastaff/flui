@@ -17,7 +17,9 @@
 //!   sets every property it cares about.
 
 use flui_foundation::CreationSite;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
+use flui_painting::{LiveValue, PaintValue};
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
 
@@ -50,6 +52,8 @@ pub struct DefaultTextStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AmbientText {
     pub(crate) style: TextStyle,
+    /// The colour of the runs that name no fill, read at paint; `style` then names none.
+    pub(crate) live_color: Option<LiveValue<Color>>,
     pub(crate) text_align: Option<TextAlign>,
     pub(crate) max_lines: Option<u32>,
     pub(crate) overflow: Option<TextOverflow>,
@@ -67,6 +71,22 @@ impl DefaultTextStyle {
             child: BoxedView::new(child.into_view()),
             site: CreationSite::here(),
         }
+    }
+
+    /// The colour of descendant runs that name no fill, in place of the style's own.
+    ///
+    /// A live value is read from its source at each paint: a run repaints when the source tells
+    /// of a change, and nothing builds for it (ADR-0423 §4). The style then names no fill, so a
+    /// reader of [`data`](InheritedView::data) finds none there. A span that names a fill keeps
+    /// it, and a `DefaultTextStyle` inside this one replaces the colour with its own.
+    #[must_use]
+    pub fn live_color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
+        let style = std::mem::take(&mut self.ambient.style);
+        (self.ambient.style, self.ambient.live_color) = match color.into() {
+            PaintValue::Fixed(color) => (style.with_color(color), None),
+            PaintValue::Live(live) => (style.with_fill(None), Some(live)),
+        };
+        self
     }
 
     /// The alignment for descendant runs that set none.

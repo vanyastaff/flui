@@ -9,7 +9,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use super::ParagraphLayout;
-use crate::display_list::{GlyphFill, OwnFill, PlacedFills, UNFILLED};
+use crate::display_list::{GlyphFill, OwnFill, PlacedFills};
 use crate::styling::{Color, Gradient};
 use crate::text_layout::span_fill;
 use crate::typography::{InlineSpan, PlaceholderSpan, TextFill, TextSpan};
@@ -58,11 +58,11 @@ impl GlyphFills {
         let InlineSpan::Text(root) = text else {
             return Self::default();
         };
-        // One without a fill is drawn in the default colour.
+        // One without a fill is drawn in the default colour, or in the one a paint gives it
+        // (`paint_with_root_color`), so no colour a span names is known to be the paragraph's.
         let drawn = match root.style.as_ref().and_then(span_fill) {
-            None => Some(UNFILLED),
+            None | Some(TextFill::Gradient(_)) => None,
             Some(TextFill::Color(color)) => Some(*color),
-            Some(TextFill::Gradient(_)) => None,
         };
         // Most paragraphs are of one fill: they ask the heap for nothing here.
         let spans = shaped_under(root, drawn);

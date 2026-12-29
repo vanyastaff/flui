@@ -29,22 +29,24 @@ mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{FieldValue, Fields, Inspect, Payload, Seq, Untyped, Value};
-use flui_foundation::{RenderId, TextDirection, Variable};
+use flui_foundation::panic::FirstPanic;
+use flui_foundation::{TextDirection, Variable};
 use flui_interaction::events::CursorIcon;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{
     InlineSpan, LineMetrics, PlaceholderSpan, TextAffinity, TextAlign, TextBox, TextOverflow,
-    TextPosition, TextSpan,
+    TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
-    Invalidation, TextConstraints, TextPainter, paint::Paint,
+    Canvas, Invalidation, LiveValue, TextConstraints, TextPainter, paint::Paint,
     typography::TextBaseline as PainterBaseline,
 };
 
@@ -65,6 +67,7 @@ use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, 
 use super::leaders::{LaidOutText, TextLeader};
 
 use crate::SubtreeAnchor;
+use crate::paint_subscriptions::PaintSubscriptions;
 use crate::shown::InlineParts;
 use crate::text::inline_children::{
     boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
@@ -85,6 +88,21 @@ enum Reading {
     Regions,
 }
 
+/// The colour a source holds for the text whose root names none (ADR-0423 §4), and what marks the
+/// paragraph when it changes.
+#[derive(Debug)]
+struct LiveRootColor {
+    color: LiveValue<Color>,
+    subscriptions: PaintSubscriptions<1>,
+}
+
+impl LiveRootColor {
+    fn attach(&mut self, node: LocalRenderInvalidationHandle, failure: &mut FirstPanic) {
+        let source = [Some(self.color.listenable())];
+        self.subscriptions.attach(node, &source, failure);
+    }
+}
+
 /// Render object that lays out and paints a styled text span.
 #[derive(Debug)]
 pub struct RenderParagraph {
@@ -96,8 +114,10 @@ pub struct RenderParagraph {
     /// Where the paragraph publishes its own id while it is mounted, for
     /// whoever measures its glyphs.
     anchor: Option<SubtreeAnchor>,
-    /// The paragraph's id while it is mounted.
-    mounted: Option<RenderId>,
+    /// What marks the paragraph while it is mounted, and names it.
+    mounted: Option<LocalRenderInvalidationHandle>,
+    /// The colour read at paint for the text whose root names none.
+    root_color: Option<Box<LiveRootColor>>,
     /// What [`plain_text`](Self::plain_text) answers, once asked since the
     /// text last changed.
     plain_text: OnceCell<Rc<str>>,
@@ -106,7 +126,7 @@ pub struct RenderParagraph {
 }
 
 // A page holds one for every text on it.
-const _: () = assert!(size_of::<RenderParagraph>() <= 392);
+const _: () = assert!(size_of::<RenderParagraph>() <= 416);
 
 impl RenderParagraph {
     /// Creates a paragraph for `text` laid out in `direction`.
@@ -119,6 +139,7 @@ impl RenderParagraph {
                 .with_text_direction(direction),
             anchor: None,
             mounted: None,
+            root_color: None,
             plain_text: OnceCell::new(),
             inline_parts: InlineParts::new(),
         }
@@ -135,12 +156,55 @@ impl RenderParagraph {
             .get_or_insert_with(|| Box::new(Interaction::none()))
     }
 
+    /// Reads the colour of the text whose root span names no fill from `color`'s source at each
+    /// paint, and repaints when it changes; `None` paints such text in the default colour. A span
+    /// that names a fill keeps it.
+    pub fn set_root_color(
+        &mut self,
+        color: Option<LiveValue<Color>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.root_color.as_ref().map(|live| &live.color) == color.as_ref() {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        let mut failure = FirstPanic::new();
+        let mut replaced = self.root_color.take();
+        if let Some(live) = &mut replaced {
+            live.subscriptions.detach(&mut failure);
+        }
+        self.root_color = color.map(|color| {
+            let mut live = Box::new(LiveRootColor {
+                color,
+                subscriptions: PaintSubscriptions::default(),
+            });
+            if let Some(node) = &self.mounted {
+                live.attach(node.clone(), &mut failure);
+            }
+            live
+        });
+        // The replaced source may be its owner's last: its destructor runs what it captured.
+        failure.retire(replaced);
+        failure.resume();
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// The style of `span`, the root, with the colour it is painted in now.
+    fn shown_style<'a>(&self, span: &'a InlineSpan) -> Option<Cow<'a, TextStyle>> {
+        let style = span.style();
+        match &self.root_color {
+            Some(live) if style.is_none_or(|style| style.fill().is_none()) => {
+                let style = style.cloned().unwrap_or_default();
+                Some(Cow::Owned(style.with_color(live.color.get())))
+            }
+            _ => style.map(Cow::Borrowed),
+        }
+    }
+
     /// Publishes this paragraph's identity into `anchor` while it is mounted,
     /// so its owner can measure its glyphs; `None` publishes nowhere. The
     /// previous anchor stops naming this paragraph.
     pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
-        if let Some(id) = self.mounted {
-            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
+        if let Some(node) = &self.mounted {
+            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), node.id());
         }
         self.anchor = anchor;
     }
@@ -336,12 +400,23 @@ impl RenderParagraph {
         }
     }
 
+    /// Paints the text itself, a root without a fill in the colour its source holds now.
+    fn paint_glyphs(&self, canvas: &mut Canvas) {
+        match &self.root_color {
+            Some(live) => {
+                self.painter
+                    .paint_with_root_color(canvas, Offset::ZERO, live.color.get());
+            }
+            None => self.painter.paint(canvas, Offset::ZERO),
+        }
+    }
+
     /// Paints the glyphs over the highlight of those that are selected.
     fn paint_text(&self, ctx: &mut PaintContext<'_, Variable>) {
         self.paint_selection(ctx);
         match self.painter.ink_bounds() {
-            Some(ink) => ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO)),
-            None => self.painter.paint(ctx.canvas(), Offset::ZERO),
+            Some(ink) => ctx.draw_within(ink, |canvas| self.paint_glyphs(canvas)),
+            None => self.paint_glyphs(ctx.canvas()),
         }
     }
 
@@ -927,7 +1002,7 @@ impl Inspect for RenderParagraph {
                 deprecated,
                 reason = "TextStyle is a many-field record with no typed value"
             )]
-            out.value("style", Value::Debug(Untyped::new(&span.style())));
+            out.value("style", Value::Debug(Untyped::new(&self.shown_style(span))));
         }
     }
 }
@@ -1074,18 +1149,28 @@ impl RenderBox for RenderParagraph {
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.mounted = Some(handle.id());
         if let Some(anchor) = &self.anchor {
             anchor.publish(handle.id());
         }
+        let mut failure = FirstPanic::new();
+        if let Some(live) = &mut self.root_color {
+            live.attach(handle.clone(), &mut failure);
+        }
+        self.mounted = Some(handle);
+        failure.resume();
     }
 
     fn detach(&mut self) {
-        if let Some(id) = self.mounted.take()
+        if let Some(node) = self.mounted.take()
             && let Some(anchor) = &self.anchor
         {
-            anchor.withdraw(id);
+            anchor.withdraw(node.id());
         }
+        let mut failure = FirstPanic::new();
+        if let Some(live) = &mut self.root_color {
+            live.subscriptions.detach(&mut failure);
+        }
+        failure.resume();
     }
 
     fn perform_layout(
@@ -1291,7 +1376,7 @@ impl RenderBox for RenderParagraph {
                 ctx.canvas().save();
                 ctx.canvas().clip_rect(rect);
                 self.paint_selection(ctx);
-                self.painter.paint(ctx.canvas(), Offset::ZERO);
+                self.paint_glyphs(ctx.canvas());
                 ctx.canvas().restore();
                 if !self.interaction().leaders.is_empty() {
                     ctx.with_clip_rect(rect, Clip::HardEdge, |ctx| {

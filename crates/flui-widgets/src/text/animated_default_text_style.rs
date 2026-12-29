@@ -3,6 +3,8 @@
 
 use flui_animation::MotionSpec;
 use flui_foundation::CreationSite;
+use flui_painting::PaintValue;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
 use flui_view::prelude::{BuildContext, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt};
@@ -35,6 +37,7 @@ pub struct AnimatedDefaultTextStyle {
     text_align: Option<TextAlign>,
     max_lines: Option<u32>,
     overflow: Option<TextOverflow>,
+    live_color: Option<PaintValue<Color>>,
     motion: MotionSpec,
     child: BoxedView,
     #[view(site)]
@@ -51,10 +54,20 @@ impl AnimatedDefaultTextStyle {
             text_align: None,
             max_lines: None,
             overflow: None,
+            live_color: None,
             motion: MotionSpec::default(),
             child: child.into_view().boxed(),
             site: CreationSite::here(),
         }
+    }
+
+    /// The colour of the runs that name no fill, in place of the style's own, as
+    /// [`DefaultTextStyle::live_color`] gives it: it is carried through each step as it is, and the
+    /// rest of the style is animated.
+    #[must_use]
+    pub fn live_color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
+        self.live_color = Some(color.into());
+        self
     }
 
     /// The alignment for the subtree's text.
@@ -98,6 +111,7 @@ impl StatelessView for AnimatedDefaultTextStyle {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         let (text_align, max_lines, overflow) = (self.text_align, self.max_lines, self.overflow);
         let child = self.child.clone();
+        let live_color = self.live_color.clone();
         AnimatedLerp::new(self.style.clone(), move |style: &TextStyle| {
             let mut styled = DefaultTextStyle::new(style.clone(), child.clone());
             if let Some(text_align) = text_align {
@@ -108,6 +122,9 @@ impl StatelessView for AnimatedDefaultTextStyle {
             }
             if let Some(overflow) = overflow {
                 styled = styled.overflow(overflow);
+            }
+            if let Some(color) = &live_color {
+                styled = styled.live_color(color.clone());
             }
             styled
         })

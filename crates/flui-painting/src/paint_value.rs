@@ -249,6 +249,13 @@ impl<T> LiveValue<T> {
     }
 }
 
+/// Two live values are equal when they [read alike](LiveValue::reads_alike), whatever they hold now.
+impl<T> PartialEq for LiveValue<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.reads_alike(other)
+    }
+}
+
 impl<T: Copy + 'static> PaintValue<T> {
     /// The field `field` of `source`'s record, read at each paint.
     #[must_use]

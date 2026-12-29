@@ -3,8 +3,9 @@
 
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
-use flui_painting::TextSizing;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextAlign, TextOverflow};
+use flui_painting::{LiveValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{BoxedView, RenderObjectContext, RenderView, impl_render_view};
@@ -55,6 +56,9 @@ pub struct RichText {
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
     pub(super) font_weight_adjustment: i32,
+    /// The colour of the text whose spans name none, read at paint, which only
+    /// [`Text`](crate::Text) gives.
+    pub(super) root_color: Option<LiveValue<Color>>,
     pub(super) site: CreationSite,
 }
 
@@ -74,6 +78,7 @@ impl RichText {
             overflow: TextOverflow::Visible,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
+            root_color: None,
             site: CreationSite::here(),
         }
     }
@@ -151,6 +156,7 @@ impl RichText {
             | paragraph.set_overflow(self.overflow)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
+            | paragraph.set_root_color(self.root_color.clone())
     }
 }
 

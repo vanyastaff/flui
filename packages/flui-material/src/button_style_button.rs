@@ -351,10 +351,10 @@ struct BuildFields {
     padding: EdgeInsets,
     constraints: BoxConstraints,
     shape: MaterialShape,
-    /// The label's text style, the foreground folded into its colour: the
-    /// label reads its colour at build until it reads it at paint
-    /// (ADR-0423 §4).
+    /// The label's text style, without a fill where the style names a foreground.
     text_style: TextStyle,
+    /// Whether the label reads [`LABEL_COLOR`] at paint: the style names a foreground.
+    has_foreground: bool,
     /// Semantics and the node's switches read it (ADR-0322 §2).
     disabled: bool,
 }
@@ -371,6 +371,7 @@ struct Built {
     /// tiers.
     layout: Option<Box<(EdgeInsets, BoxConstraints, MaterialShape)>>,
     text_style: TextStyle,
+    has_foreground: bool,
     disabled: bool,
 }
 
@@ -390,6 +391,7 @@ impl Built {
         Self {
             layout,
             text_style: build.text_style.clone(),
+            has_foreground: build.has_foreground,
             disabled: build.disabled,
         }
     }
@@ -398,6 +400,7 @@ impl Built {
     fn differs(&self, build: &BuildFields) -> bool {
         self.disabled != build.disabled
             || self.text_style != build.text_style
+            || self.has_foreground != build.has_foreground
             || self
                 .layout
                 .as_deref()
@@ -419,6 +422,9 @@ struct PaintedFields {
     /// [`RenderPhysicalModel::shadow_elevation`] paints it, so the record
     /// notifies only for a change the surface paints.
     elevation: f64,
+    /// The label's colour, for a text or a span that names none; read only where the style
+    /// names a foreground.
+    foreground: Color,
 }
 
 impl PaintedFields {
@@ -427,32 +433,37 @@ impl PaintedFields {
     const UNRESOLVED: Self = Self {
         background: Color::TRANSPARENT,
         elevation: 0.0,
+        foreground: Color::TRANSPARENT,
     };
 
-    /// `background` and the elevation the surface paints for `elevation`.
-    fn new(background: Color, elevation: f64) -> Self {
+    /// `background`, `foreground` and the elevation the surface paints for `elevation`.
+    fn new(background: Color, elevation: f64, foreground: Color) -> Self {
         Self {
             background,
             elevation: RenderPhysicalModel::shadow_elevation(elevation),
+            foreground,
         }
     }
 
     /// The record the source holds, in the order [`SURFACE_FILL`] and
     /// [`SURFACE_ELEVATION`] read it.
     fn record(self) -> PaintedRecord {
-        (self.background, self.elevation)
+        (self.background, self.elevation, self.foreground)
     }
 }
 
 /// What the surface reads from the button's source at paint: its fill,
 /// then its elevation.
-type PaintedRecord = (Color, f64);
+type PaintedRecord = (Color, f64, Color);
 
 /// The surface's fill, read from the button's source at paint.
 const SURFACE_FILL: RecordField<0> = RecordField;
 
 /// The surface's elevation, read from the button's source at paint.
 const SURFACE_ELEVATION: RecordField<1> = RecordField;
+
+/// The label's colour, read from the button's source at paint.
+const LABEL_COLOR: RecordField<2> = RecordField;
 
 /// What the button's state, its controller's listener and its surface share: the
 /// painted record the surface reads at paint ([`SURFACE_FILL`],
@@ -531,12 +542,22 @@ impl StateStyle for RefCell<StyleTiers> {
         let text_style =
             resolve_field!(states, widget_style, theme_style, default_style, text_style);
 
-        let painted = PaintedFields::new(background, elevation).record();
+        let text_style = text_style.unwrap_or_default();
+        let painted = PaintedFields::new(
+            background,
+            elevation,
+            foreground.unwrap_or(Color::TRANSPARENT),
+        )
+        .record();
         let build = BuildFields {
             padding,
             constraints: effective_constraints(minimum_size, maximum_size, fixed_size),
             shape,
-            text_style: fold_foreground_into_text_style(text_style, foreground),
+            text_style: match foreground {
+                Some(_) => text_style.with_fill(None),
+                None => text_style,
+            },
+            has_foreground: foreground.is_some(),
             disabled: states.contains_state(WidgetState::Disabled),
         };
         (painted, build)
@@ -638,6 +659,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             constraints,
             shape,
             text_style,
+            has_foreground,
             disabled: _,
         } = self.source.compose(&self.states);
 
@@ -659,6 +681,11 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             (overlay_color, alignment)
         };
 
+        let mut label = DefaultTextStyle::new(text_style, view.child.clone());
+        if has_foreground {
+            label = label.live_color(PaintValue::live(Rc::clone(&self.source), LABEL_COLOR));
+        }
+
         // Flutter's `Semantics(container: true, button: true, enabled: …)`
         // around the button is the well's own node here: one element and one
         // semantics node, with the role, the identifier and the toggle state
@@ -677,7 +704,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
                     Align::new(alignment)
                         .width_factor(1.0)
                         .height_factor(1.0)
-                        .child(DefaultTextStyle::new(text_style, view.child.clone())),
+                        .child(label),
                 ),
             )
             .shape(shape)
@@ -699,21 +726,6 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
                 .shape(shape)
                 .child(ink_well),
         )
-    }
-}
-
-/// Folds `foreground_color` into `text_style`'s own `color`.
-/// `foreground_color` takes precedence over whatever color `text_style` already carries (see
-/// [`ButtonStyle::foreground_color`](crate::ButtonStyle::foreground_color)'s
-/// doc comment).
-fn fold_foreground_into_text_style(
-    text_style: Option<TextStyle>,
-    foreground_color: Option<Color>,
-) -> TextStyle {
-    let text_style = text_style.unwrap_or_default();
-    match foreground_color {
-        Some(color) => text_style.with_color(color),
-        None => text_style,
     }
 }
 
@@ -795,10 +807,11 @@ mod tests {
 
     impl Painted for ButtonStyleSource {
         fn painted(&self) -> PaintedFields {
-            let (background, elevation) = self.record();
+            let (background, elevation, foreground) = self.record();
             PaintedFields {
                 background,
                 elevation,
+                foreground,
             }
         }
     }

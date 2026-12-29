@@ -353,6 +353,7 @@ impl Text {
             overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
             text_sizing: sizing,
             font_weight_adjustment: weight,
+            root_color: ambient.live_color,
             site: self.site,
         }
     }

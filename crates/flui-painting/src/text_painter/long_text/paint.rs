@@ -134,7 +134,7 @@ impl LongTextPainter {
         }
 
         // One gradient over the whole text, whichever blocks are in view.
-        let fill = drawn_fill(Some(&self.style), || self.blocks.box_of_text());
+        let fill = drawn_fill(Some(&self.style), None, || self.blocks.box_of_text());
         let decorated: SmallVec<[_; INLINE_BLOCKS]> = blocks
             .iter()
             .map(|shown| {

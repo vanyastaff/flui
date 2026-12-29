@@ -14,6 +14,7 @@ use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::Canvas;
 use crate::display_list::PlacedFills;
+use crate::styling::Color;
 use crate::text_layout::drawn_fill;
 
 impl TextPainter {
@@ -203,7 +204,22 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     pub fn paint(&self, canvas: &mut Canvas, offset: Offset<f64>) {
-        self.paint_with_decorations(canvas, offset, &[]);
+        self.paint_text(canvas, offset, None, &[]);
+    }
+
+    /// Paints the text as [`paint`](Self::paint) does, in `color` where its root span names no
+    /// fill: every span that names one keeps it, one that names the very colour of a text
+    /// without a fill among them. A root that names a fill is painted in it.
+    ///
+    /// The colour may differ at each paint, and nothing is laid out or collected again for it: a
+    /// control's label takes the colour of the control's state this way (ADR-0423 §4).
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    pub fn paint_with_root_color(&self, canvas: &mut Canvas, offset: Offset<f64>, color: Color) {
+        self.paint_text(canvas, offset, Some(color), &[]);
     }
 
     /// Paints the text as [`paint`](Self::paint) does, and draws each
@@ -218,14 +234,26 @@ impl TextPainter {
     ///
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
-    #[expect(
-        clippy::expect_used,
-        reason = "documented precondition: `layout()` has run and the text is set"
-    )]
     pub fn paint_with_decorations(
         &self,
         canvas: &mut Canvas,
         offset: Offset<f64>,
+        ranges: &[(Range<usize>, TextDecoration)],
+    ) {
+        self.paint_text(canvas, offset, None, ranges);
+    }
+
+    /// Paints the text with the decorations of `ranges`, a root without a fill in `unfilled` where
+    /// that is given.
+    #[expect(
+        clippy::expect_used,
+        reason = "documented precondition: `layout()` has run and the text is set"
+    )]
+    fn paint_text(
+        &self,
+        canvas: &mut Canvas,
+        offset: Offset<f64>,
+        unfilled: Option<Color>,
         ranges: &[(Range<usize>, TextDecoration)],
     ) {
         // Check `text` first: it is the *root-cause* precondition.
@@ -242,7 +270,7 @@ impl TextPainter {
             .as_ref()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let fill = drawn_fill(text.style(), || cache.layout.box_of_text());
+        let fill = drawn_fill(text.style(), unfilled, || cache.layout.box_of_text());
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds(canvas, &cache.layout, offset);
