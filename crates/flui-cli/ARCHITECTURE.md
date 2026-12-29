@@ -319,7 +319,7 @@ generated-file header is refused untouched rather than overwritten
 
 The base names `FluiActivity` with `hasCode`, `singleTop` and the back flag
 (`the_base_names_flui_activity_with_the_code_it_needs`), whose comment says what the host does: it
-registers an `OnBackInvokedCallback` only while the route tree handles Back, so the root route's
+registers its callback for Back only while the route tree handles it, so the root route's
 back is the system's; a launch in another
 application's task is forwarded to the application's own task (ADR-0366). Its class comes from the dex
 `flui-native` declares (`android.dex`, schema 2), which the packager without Gradle stores in the

@@ -48,60 +48,129 @@ impl Tree {
         Ok(Self { root: tree })
     }
 
-    /// Runs `tests` of `package` on the code as it is.
+    /// Runs `tests` of `package` on the code as it is, and answers which binaries hold them.
     ///
     /// # Errors
     ///
     /// The tests do not build, or one fails: then its failure on broken code would say nothing.
-    pub fn passes(&self, package: &Path, tests: &[&str]) -> Result<()> {
-        let run = self.run(package, tests)?;
+    pub fn passes(&self, package: &Path, tests: &[&str]) -> Result<Passed> {
+        let filter = filter_of(tests);
+        let run = output(self.nextest(package, "run").args(RUN).args(["-E", &filter]))?;
         ensure!(
             run.status.success(),
             "{}: the tests do not pass on the code as it is\n{}",
             package.display(),
             tail(&run)
         );
-        Ok(())
+        let listed = output(self.nextest(package, "list").args([
+            "--run-ignored",
+            "all",
+            "--message-format",
+            "oneline",
+            "-E",
+            &filter,
+        ]))?;
+        ensure!(
+            listed.status.success(),
+            "{}: nextest does not list the tests\n{}",
+            package.display(),
+            tail(&listed)
+        );
+        Ok(Passed {
+            package: package.to_owned(),
+            listed: String::from_utf8_lossy(&listed.stdout)
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(binary, test)| (binary.to_owned(), test.to_owned()))
+                .collect(),
+        })
     }
 
-    /// Breaks the code of `package` as `named` says, runs `test`, and mends the code.
+    /// Breaks the code of `passed`'s package as `named` says, runs `test`, and mends the code.
     ///
     /// # Errors
     ///
     /// The break no longer applies, a file cannot be written, or cargo does not start.
-    pub fn judge(&self, package: &Path, named: &Break, test: &str) -> Result<Verdict> {
+    pub fn judge(&self, passed: &Passed, named: &Break, test: &str) -> Result<Verdict> {
+        let package = &passed.package;
         let file = self.root.join(package).join(&named.file);
         let whole = std::fs::read_to_string(&file)
             .with_context(|| format!("{}", package.join(&named.file).display()))?;
         std::fs::write(&file, named.apply(&whole)?)?;
-        let run = self.run(package, &[test]);
+        let run = output(
+            self.nextest(package, "run")
+                .args(RUN)
+                .args(passed.targets_of(test))
+                .args(["-E", &filter_of(&[test])]),
+        );
         std::fs::write(&file, whole)?;
         Ok(Verdict::of(&run?, package, &named.site, test))
     }
 
-    fn run(&self, package: &Path, tests: &[&str]) -> Result<Output> {
-        let filter = format!("test(/(^|::)({})$/)", tests.join("|"));
-        Command::new("cargo")
+    fn nextest(&self, package: &Path, command: &str) -> Command {
+        let mut nextest = Command::new("cargo");
+        nextest
             .current_dir(self.root.join(package))
             // The worktree's build is its own: the checkout's would hold broken code.
             .env_remove("CARGO_TARGET_DIR")
             .env("CARGO_TERM_COLOR", "never")
+            // Each break is an edit of a few lines, whatever CI sets for its one build.
+            .env("CARGO_INCREMENTAL", "1")
             // A break may leave an import or a parameter without use.
             .env("CARGO_BUILD_WARNINGS", "allow")
-            .args([
-                "nextest",
-                "run",
-                "--locked",
-                "--all-features",
-                "--no-fail-fast",
-            ])
-            // One left out of ordinary runs would pass unrun, and seem to notice nothing.
-            .args(["--run-ignored", "all"])
-            .args(["--status-level", "fail", "--final-status-level", "none"])
-            .args(["-E", &filter])
-            .output()
-            .context("cargo nextest starts")
+            .args(["nextest", command, "--locked", "--all-features"]);
+        nextest
     }
+}
+
+const RUN: [&str; 7] = [
+    "--no-fail-fast",
+    // One left out of ordinary runs would pass unrun, and seem to notice nothing.
+    "--run-ignored",
+    "all",
+    "--status-level",
+    "fail",
+    "--final-status-level",
+    "none",
+];
+
+/// The tests of a package that pass on the code as it is, each with the binary that holds it.
+#[derive(Debug)]
+pub struct Passed {
+    package: PathBuf,
+    /// The binary by nextest's id, and the test by its path in it.
+    listed: Vec<(String, String)>,
+}
+
+impl Passed {
+    /// The arguments that build the binaries holding `test` and no other of the package; none,
+    /// which builds them all, where one is neither the library's nor a file of `tests/`.
+    fn targets_of(&self, test: &str) -> Vec<String> {
+        let mut targets = Vec::new();
+        for (binary, path) in &self.listed {
+            if path.rsplit("::").next() != Some(test) {
+                continue;
+            }
+            match binary.split_once("::") {
+                None => targets.push("--lib".to_owned()),
+                Some((_, name)) if !name.contains('/') => {
+                    targets.push(format!("--test={name}"));
+                }
+                Some(_) => return Vec::new(),
+            }
+        }
+        targets.sort_unstable();
+        targets.dedup();
+        targets
+    }
+}
+
+fn filter_of(tests: &[&str]) -> String {
+    format!("test(/(^|::)({})$/)", tests.join("|"))
+}
+
+fn output(nextest: &mut Command) -> Result<Output> {
+    nextest.output().context("cargo nextest starts")
 }
 
 /// The last lines of what a run printed.

@@ -62,14 +62,14 @@ fn a_line_is_found_whatever_its_indentation() {
 #[test]
 fn a_break_the_code_outgrew_is_refused() {
     let gone = named("src/lib.rs\n-pixels * held\n+pixels").apply(CODE);
-    let gone = gone.expect_err("no such line").to_string();
+    let gone = format!("{:#}", gone.expect_err("no such line"));
     assert!(
         gone.contains("no longer has the lines:\npixels * held"),
         "{gone}"
     );
 
     let twice = named("src/lib.rs\n-return held;\n+return 0;").apply(&CODE.repeat(2));
-    let twice = twice.expect_err("two such lines").to_string();
+    let twice = format!("{:#}", twice.expect_err("two such lines"));
     assert!(twice.contains("more than once"), "{twice}");
 }
 
@@ -89,6 +89,30 @@ fn a_diff_that_breaks_nothing_is_refused() {
     let open = "/// Red-check: count one.\n/// ```diff\n/// src/lib.rs\n#[test]\nfn a() {\n}\n";
     let open = Break::all_in(Path::new("a.rs"), open).expect_err("not closed");
     assert!(format!("{open:#}").contains("not closed"), "{open:#}");
+}
+
+/// The words may follow a sentence on its line: a diff under them is not passed over in silence.
+#[test]
+fn a_red_check_inside_a_line_names_its_break() {
+    let text = "/// Both count. Red-check: count one.\n/// ```diff\n/// src/lib.rs\n/// -pixels + held\n\
+                /// +pixels\n/// ```\n#[test]\nfn both_count() {\n}\n";
+    let breaks = Break::all_in(Path::new("a.rs"), text).expect("read");
+    assert_eq!(breaks.len(), 1);
+}
+
+/// Two places of one file between `@@` are broken at once.
+#[test]
+fn a_break_of_two_places_changes_both() {
+    let broken = named("src/lib.rs\n-if pixels == 0 {\n+if held == 0 {\n@@\n-pixels + held\n+held")
+        .apply(CODE)
+        .expect("the lines are there");
+    assert_eq!(
+        broken,
+        CODE.replace("    if pixels == 0 {", "if held == 0 {")
+            .replace("    pixels + held", "held")
+    );
+    let refused = refusal("src/lib.rs\n-pixels + held\n+held\n@@\n if pixels == 0 {");
+    assert!(refused.contains("changes something"), "{refused}");
 }
 
 /// A comment in words alone names nothing that a machine can break.

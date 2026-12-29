@@ -239,7 +239,7 @@ pub(crate) trait ActivityWindow: crate::host_window::HostWindow {
     /// Takes the frame request when the window may run.
     fn take_deliverable_redraw_request(&self) -> bool;
 
-    /// Delivers any pending `OnBackInvokedCallback` invocations on the owner
+    /// Delivers what the callback for system Back was told, on the owner
     /// thread, through the window's FIFO.
     fn deliver_system_back(&self);
 
