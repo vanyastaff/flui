@@ -401,7 +401,7 @@ where
     /// `on_unmount` hooks (GlobalKey deregistration, dependent-set
     /// cleanup) still run through the unified `Element::unmount`.
     #[inline]
-    pub fn unmount(&mut self, _owner: &mut crate::ElementOwner<'_>) {
+    pub(crate) fn unmount(&mut self, _owner: &mut crate::ElementOwner<'_>) {
         self.state.unmount(TypeId::of::<V>());
     }
 
@@ -411,7 +411,7 @@ where
     /// (descendants are independent nodes), not a recursive walk from
     /// here.
     #[inline]
-    pub fn activate(&mut self) {
+    pub(crate) fn activate(&mut self) {
         self.state.activate(TypeId::of::<V>());
     }
 
@@ -421,7 +421,7 @@ where
     /// job (descendants are independent nodes), not a recursive walk from
     /// here.
     #[inline]
-    pub fn deactivate(&mut self) {
+    pub(crate) fn deactivate(&mut self) {
         self.state.deactivate(TypeId::of::<V>());
     }
 
@@ -510,7 +510,7 @@ where
     /// longer needs the `Arc<dyn Any>` erase-then-downcast dance the `_any`
     /// name used to flag -- it takes the handle directly.
     #[inline]
-    pub fn set_pipeline_owner(&mut self, owner: PipelineCell) {
+    pub(crate) fn set_pipeline_owner(&mut self, owner: PipelineCell) {
         self.state.set_pipeline_owner(owner, TypeId::of::<V>());
     }
 
@@ -570,14 +570,14 @@ where
     }
 
     /// Mark this element as needing a rebuild.
-    pub fn mark_dirty(&mut self) {
+    pub(crate) fn mark_dirty(&mut self) {
         self.state.mark_dirty();
     }
 
     /// Clear the dirty flag.
     ///
     /// Should be called after perform_build completes.
-    pub fn clear_dirty(&mut self) {
+    pub(crate) fn clear_dirty(&mut self) {
         self.state.clear_dirty();
     }
 

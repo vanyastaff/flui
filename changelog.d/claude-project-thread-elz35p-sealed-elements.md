@@ -1,0 +1,5 @@
+### Removed
+
+- No public path of `flui-view` hands out an element, its core, its behavior or its state for writing. `ElementTree::get_mut`, `ElementNode::element_mut` and `ElementKind::element_mut` are private to the crate; `Element::core_mut`, `behavior_mut`, `state_mut` and `set_pipeline_owner` and the `state_mut` of `StatefulBehavior` and `AnimatedBehavior` are gone, as nothing called them; the transitions of `ElementCore` (`activate`, `deactivate`, `unmount`, `mark_dirty`, `clear_dirty`, `set_pipeline_owner`) belong to the crate. To have an element built again call `RebuildHandle::schedule`, or `ElementTree::mark_needs_build` in a test; a state changes through its own cells and signals.
+- `ElementOwner`'s record keeping: `displace_global_key`, `note_dependency_change`, `clear_pending_dependency_change`, `push_inactive`, `is_inactive` and `inactive_len` belong to the crate; `finalize_inactive`, `global_key_count` and `global_key_reservation_is_empty` are gone.
+- `BoxedElement` and `IntoElement`, which nothing used: `View::create_element` makes an element.
