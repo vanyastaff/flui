@@ -83,7 +83,7 @@ impl Shader {
     /// read: by wgpu, or by naga for bytecode.
     pub(crate) fn wgsl(&self) -> Cow<'_, str> {
         match &self.0.text {
-            Text::Engine(text) => text.wgsl(),
+            Text::Engine(text) => Cow::Owned(mesh_trial(text.wgsl().into_owned())),
             Text::Program(wgsl) => Cow::Borrowed(wgsl),
         }
     }
@@ -153,4 +153,60 @@ impl Shaders {
     pub(super) fn forget(&self) {
         self.by_text.forget();
     }
+}
+
+/// Throwaway: `MESH_TRIAL` names the parts of the mesh gradient's shader that are changed.
+fn mesh_trial(mut text: String) -> String {
+    let trial = std::env::var("MESH_TRIAL").unwrap_or_default();
+    if trial.is_empty() || !text.contains("fn vs_patches") {
+        return text;
+    }
+    let mut change = |from: &str, to: &str| {
+        assert!(text.contains(from), "no {from}");
+        text = text.replace(from, to);
+    };
+    for part in trial.split(',') {
+        match part {
+            // The colour goes out as it came: what decoding costs.
+            "raw" => change(
+                "let decoded = decodeGradientColor(mixed, patches.grid.w & 7u);",
+                "let decoded = mixed.color;",
+            ),
+            // The transfer curve by square roots, one form for every channel.
+            "roots" => change(
+                "let srgb = linearToSrgbVec3(oklabToLinearSrgb(straight));",
+                "let line = oklabToLinearSrgb(straight); let far = abs(line); let r1 = sqrt(far); \
+                 let r2 = sqrt(r1); let r3 = sqrt(r2); \
+                 let curve = 0.585122381 * r1 + 0.783140355 * r2 - 0.368262736 * r3; \
+                 let srgb = sign(line) * select(curve, 12.92 * far, \
+                 far <= vec3<f32>(0.0031308));",
+            ),
+            // The colour is decoded in the vertex stage.
+            "early" => {
+                change(
+                    "return VertexOutput(vec4<f32>(clip_x, clip_y, 0.0, 1.0), world_pos, color, inside);",
+                    "let early = decodeGradientColor(GradientMix(color, patches.low.rgb, \
+                     patches.high.rgb), patches.grid.w & 7u); \
+                     return VertexOutput(vec4<f32>(clip_x, clip_y, 0.0, 1.0), world_pos, early, inside);",
+                );
+                change(
+                    "let decoded = decodeGradientColor(mixed, patches.grid.w & 7u);",
+                    "let decoded = mixed.color;",
+                );
+            }
+            // No clip and no edge.
+            "bare" => {
+                change(
+                    "let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, patches.clip);",
+                    "let clip_alpha = 1.0;",
+                );
+                change("return ShadedFragment(color, coverage * clip_alpha);",
+                    "return ShadedFragment(color, 1.0);");
+            }
+            "plain" => change("ditherGradientColor(vec4<f32>(bounded, decoded.a), in.clip_position.xy)",
+                "vec4<f32>(bounded, decoded.a)"),
+            _ => {}
+        }
+    }
+    text
 }

@@ -396,7 +396,11 @@ impl Grid {
         // A patch of `n` steps takes `n * (2n + 4)` vertices.
         let patches = ((self.columns - 1) * (rows - 1)) as u32;
         let most = f64::from(MAX_VERTICES / patches / 2 + 1).sqrt() as u32 - 1;
-        (steps.ceil() as u32).min(MAX_STEPS).min(most)
+        let taken = (steps.ceil() as u32).min(MAX_STEPS).min(most);
+        let trial = std::env::var("MESH_STEPS").ok().and_then(|n| n.parse().ok());
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| println!("mesh steps: wanted {steps:.1}, taken {taken}, trial {trial:?}"));
+        trial.unwrap_or(taken)
     }
 }
 
