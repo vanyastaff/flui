@@ -299,3 +299,38 @@ fn a_child_fitted_into_nothing_is_not_announced() {
     assert_eq!(announced(40.0), ["fitted"]);
     assert_eq!(announced(0.0), Vec::<String>::new());
 }
+
+/// One bound of an overflow box never ends below or above the other, which the box has from its
+/// room, and one that is no size counts as zero. The child takes the least or the most it may.
+#[test]
+fn one_bound_of_an_overflow_box_never_crosses_the_other() {
+    let nan = Some(f64::NAN);
+    for (min_width, max_width, max_height, least, most) in [
+        (None, Some(50.0), None, (50.0, 100.0), (50.0, 100.0)),
+        (Some(200.0), None, None, (200.0, 100.0), (200.0, 100.0)),
+        (nan, None, Some(-10.0), (0.0, 0.0), (100.0, 0.0)),
+    ] {
+        for (asks, (width, height)) in [(0.0, least), (1000.0, most)] {
+            let overflow = RenderConstrainedOverflowBox::new(
+                Alignment::CENTER,
+                min_width,
+                max_width,
+                None,
+                max_height,
+                OverflowBoxFit::Max,
+            );
+            let run = RenderTester::mount(
+                box_node(Mounted::new(overflow))
+                    .child(box_node(RenderColoredBox::red(asks, asks)).label("child")),
+            )
+            .with_constraints(BoxConstraints::tight(Size::new(100.0, 100.0)))
+            .run_layout();
+            let child = run.box_geometry(run.id("child"));
+            assert_eq!(
+                child,
+                Size::new(width, height),
+                "{min_width:?} to {max_width:?} over {asks}"
+            );
+        }
+    }
+}
