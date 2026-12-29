@@ -30,6 +30,7 @@ use crate::{
     record::texel_map::TexelMap,
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
+    resources::texture_pool::PooledTexture,
     resources::{
         GpuResources,
         generation::{Generation, PageGeneration},
@@ -48,17 +49,30 @@ pub(super) struct ShownImage {
     holds: TexelMap,
     /// Whether a pane of glass bends what it shows, which reads between the texels.
     is_bent: bool,
+    /// Whether the quad is mixed with a copy of what is under it.
+    reads_beneath: bool,
 }
 
-/// A texture, and whether it is read between its texels: tiles of either kind may lie in one, and a
-/// pane that bends its backdrop beside one that does not.
-pub(super) type MadeKey = (TextureHandle, bool);
+/// What tells apart the bindings of a segment to textures of the frame graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MadeKey {
+    texture: TextureHandle,
+    /// Tiles of either kind may lie in one texture, and a pane that bends its backdrop beside one that
+    /// does not.
+    between_texels: bool,
+    /// Whether the copy of what is under the quads is bound beside it.
+    reads_beneath: bool,
+}
 
 impl ShownImage {
     fn key(&self) -> MadeKey {
         // A blur that ends a chain leaves its last doubling to this read, and the tile of a wide
         // shadow is coarser than the pixels.
-        (self.texture, self.is_bent || self.holds.is_reduced())
+        MadeKey {
+            texture: self.texture,
+            between_texels: self.is_bent || self.holds.is_reduced(),
+            reads_beneath: self.reads_beneath,
+        }
     }
 }
 
@@ -70,6 +84,8 @@ enum QuadShader {
     Yuv,
     /// A pane of glass over its backdrop.
     Lens,
+    /// A texture mixed with a copy of what is under it.
+    Reading,
 }
 
 /// An open pass, and what the runs drawn in it read beside it.
@@ -269,6 +285,8 @@ impl ImageBindGroupCache {
 pub(super) struct PreparedImages {
     pub(super) instance_buffer: wgpu::Buffer,
     filters: ImageFilters,
+    /// What the quads that read what is under them are mixed with.
+    beneath: Option<PooledTexture>,
 }
 
 /// The colour filters of a segment's images, each with the first image it is of: the filtered images
@@ -487,6 +505,7 @@ impl GpuReplay {
         Ok(Some(PreparedImages {
             instance_buffer,
             filters,
+            beneath: None,
         }))
     }
 
@@ -610,14 +629,6 @@ impl GpuReplay {
         segment: &DrawSegment,
         ctx: &mut ReplayContext<'_>,
     ) -> crate::error::Result<Option<PreparedImages>> {
-        let ReplayContext {
-            device,
-            pipelines,
-            resources,
-            encoder,
-            replay_resources,
-            ..
-        } = ctx.reborrow();
         let draws = &segment.external_images;
         if draws.is_empty() {
             return Ok(None);
@@ -625,6 +636,17 @@ impl GpuReplay {
 
         self.external_bindings
             .retain(|_, captured| captured.allocation.is_alive());
+
+        let beneath = self.make_room_beneath(segment, ctx)?;
+        let ReplayContext {
+            viewport_size,
+            device,
+            pipelines,
+            resources,
+            encoder,
+            replay_resources,
+            ..
+        } = ctx.reborrow();
 
         // Pass 1: enroll every external image in the current submission epoch
         // before mutating `self.texture_batch`, so any early `?` error never
@@ -643,6 +665,7 @@ impl GpuReplay {
                         texture,
                         holds,
                         is_bent,
+                        reads_beneath: image.reads_beneath,
                     },
                 )
             });
@@ -651,22 +674,27 @@ impl GpuReplay {
                 if let Some((step, shown_image)) = shown
                     && let Err(place) = self.place_of_binding(shown_image)
                 {
-                    let (_, between_texels) = shown_image.key();
-                    let sampler = if between_texels {
+                    let key = shown_image.key();
+                    let sampler = if key.between_texels {
                         &self.linear_sampler
                     } else {
                         &self.nearest_sampler
                     };
                     resources.reserve_prepared(PreparedCost::objects(1))?;
                     encoder.count_bind_group_creations(1);
+                    let sdr = resources.texture_cache().sdr_range();
+                    let range = match &beneath {
+                        Some(copy) if key.reads_beneath => &sdr.with_map(copy.view()),
+                        _ => sdr,
+                    };
                     let binding = texture_bind_group(
                         device,
                         &pipelines.texture_bind_group_layout,
                         "Beneath Segment Binding",
                         (sampler, &graph.target(step).view),
-                        resources.texture_cache().sdr_range(),
+                        range,
                     );
-                    (self.made_bindings).insert(place, (shown_image.key(), binding));
+                    (self.made_bindings).insert(place, (key, binding));
                 }
                 continue;
             };
@@ -789,6 +817,7 @@ impl GpuReplay {
             let _ = self.texture_batch.add(instance);
         }
 
+        self.point_into_copies(segment, viewport_size);
         let instance_bytes = self.texture_batch.as_bytes();
         if instance_bytes.is_empty() {
             self.texture_batch.clear();
@@ -807,6 +836,7 @@ impl GpuReplay {
         Ok(Some(PreparedImages {
             instance_buffer,
             filters,
+            beneath,
         }))
     }
 
@@ -849,6 +879,8 @@ impl GpuReplay {
                 let place = self.place_of_binding(shown).ok()?;
                 let shader = if shown.is_bent {
                     QuadShader::Lens
+                } else if shown.reads_beneath {
+                    QuadShader::Reading
                 } else {
                     QuadShader::Texels(TexelRoute::Sampled)
                 };
@@ -857,6 +889,14 @@ impl GpuReplay {
         };
         let (vp_w, vp_h) = *size;
         let sources = BlendSources::of(device);
+        // One pipeline mixes by every mode with a copy.
+        let key_of = |image: &ExternalImage| {
+            if image.reads_beneath {
+                BlendKey::Fixed(BlendMode::SrcOver)
+            } else {
+                BlendKey::of_draw(image.blend, form, sources)
+            }
+        };
         let mut active_shader = None;
         let mut active_binding: Option<&wgpu::BindGroup> = None;
         let mut active_scissor: Option<TexelRect> = None;
@@ -865,13 +905,10 @@ impl GpuReplay {
         let mut idx = range.start;
         while idx < range.end {
             let ExternalImage {
-                scissor,
-                filter,
-                blend,
-                ..
+                scissor, filter, ..
             } = &segment.external_images[idx];
             let read = read_through(idx);
-            let key = BlendKey::of_draw(*blend, form, sources);
+            let key = key_of(&segment.external_images[idx]);
 
             let mut end = idx + 1;
             while end < range.end {
@@ -879,7 +916,7 @@ impl GpuReplay {
                 if read_through(end) == read
                     && next.scissor == *scissor
                     && next.filter == *filter
-                    && BlendKey::of_draw(next.blend, form, sources) == key
+                    && key_of(next) == key
                 {
                     end += 1;
                 } else {
@@ -904,6 +941,7 @@ impl GpuReplay {
                         ),
                         QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
                         QuadShader::Lens => pipelines.lens(device, samples, depth_use),
+                        QuadShader::Reading => pipelines.reading(device, samples, depth_use),
                     });
                     active_shader = Some((shader, filter.is_some(), key));
                 }
@@ -1035,6 +1073,7 @@ impl GpuReplay {
 }
 
 mod batch_clips;
+mod beneath;
 mod clip_stretch;
 mod coverage;
 pub(super) mod early_z;

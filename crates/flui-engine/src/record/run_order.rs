@@ -16,10 +16,13 @@
 //! second draws the first too (ADR-0509 §5). Letters on the device grid are a kind
 //! of their own.
 //!
+//! Where quads read what is under them, the draws are put in an order that takes few copies first ([`copy_levels`]).
+//!
 //! What cuts a draw is mostly in the draw itself, a scissor and the slot it
 //! names, so runs under different clips join as well ([`cut_alike`]).
 
 mod copies;
+mod copy_levels;
 
 use crate::{
     device::samples::SingleCoverage,
@@ -40,7 +43,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 15;
+const KINDS: usize = 16;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -131,6 +134,7 @@ pub(crate) struct RunOrder {
     copies: copies::CopyOrder,
     /// The boxes of one run's draws.
     drawn: Vec<PixelBox>,
+    levels: copy_levels::CopyLevels,
     /// What the spans of one arena share.
     shares: Vec<SpanShare>,
     /// Leaves [`Self::name_what_cuts`] out.
@@ -166,6 +170,7 @@ impl RunOrder {
         if !repeats_a_kind(&segment.runs) {
             return;
         }
+        self.levels.order(segment);
         self.boxes.clear();
         let mut latest: [Option<Latest>; KINDS] = [None; KINDS];
         let mut kept = 0;
@@ -301,6 +306,7 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::PathTiles(_) => 12,
         DrawRun::ShaderFill(_) => 13,
         DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => 14,
+        DrawRun::ReadingImage(_) => 15,
     }
 }
 
@@ -336,6 +342,8 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => true,
+        // Those one copy serves are in one run already (`CopyLevels`).
+        DrawRun::ReadingImage(_) => false,
     }
 }
 

@@ -733,7 +733,11 @@ pub(crate) enum DrawRun {
     /// (ADR-0512).
     PathTiles(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
+    /// Quads over textures made outside the segment, mixed by the blender.
     ExternalImage(std::ops::Range<usize>),
+    /// Quads of the same arena, each mixed with a copy of what is under it, which the pass before
+    /// theirs leaves (ADR-0429 §4). None of a run lies on another.
+    ReadingImage(std::ops::Range<usize>),
     /// Fills by image shaders and fragment programs.
     ShaderFill(std::ops::Range<usize>),
     /// Letters on whole device pixels, in one colour each or a colour image.
@@ -769,6 +773,7 @@ impl DrawRun {
             | Self::PathTiles(range)
             | Self::CachedImage(range)
             | Self::ExternalImage(range)
+            | Self::ReadingImage(range)
             | Self::ShaderFill(range)
             | Self::Glyph(range)
             | Self::PlacedGlyph(range)
@@ -804,6 +809,7 @@ impl DrawRun {
             Self::PathTiles(_) => Self::PathTiles(range),
             Self::CachedImage(_) => Self::CachedImage(range),
             Self::ExternalImage(_) => Self::ExternalImage(range),
+            Self::ReadingImage(_) => Self::ReadingImage(range),
             Self::ShaderFill(_) => Self::ShaderFill(range),
             Self::Glyph(_) => Self::Glyph(range),
             Self::PlacedGlyph(_) => Self::PlacedGlyph(range),
@@ -862,6 +868,7 @@ impl DrawSegment {
             | DrawRun::Shadow(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)
+            | DrawRun::ReadingImage(_)
             | DrawRun::ShaderFill(_)
             | DrawRun::Glyph(_)
             | DrawRun::PlacedGlyph(_)
@@ -1206,7 +1213,7 @@ impl DrawSegment {
                     visit(draw.scissor);
                 }
             }
-            DrawRun::ExternalImage(range) => {
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
                 for image in &self.external_images[range.clone()] {
                     visit(image.scissor);
                 }

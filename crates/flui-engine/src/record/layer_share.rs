@@ -302,6 +302,7 @@ fn join(one: &mut PendingOpacityLayer, two: &mut PendingOpacityLayer) -> bool {
         bounds: two.bounds,
         opacity: two.opacity,
         blend: two.blend,
+        never_clamps: two.half.is_some(),
         coloring: two.coloring.take(),
         clip: two.composite_clip.take(),
     });

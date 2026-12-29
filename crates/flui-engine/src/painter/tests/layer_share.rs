@@ -95,8 +95,12 @@ fn layers_in_one_target_look_as_in_their_own() {
                             // Of some the content is wider than the layer.
                             let cut = [0.0, 0.0, -2.5][random.below(3) as usize];
                             let opacity = [0.3, 0.7, 1.0][random.below(3) as usize];
-                            let modes = [BlendMode::SrcOver, BlendMode::Multiply];
-                            let mode = modes[usize::from(random.below(8) == 0)];
+                            let mode = match random.below(8) {
+                                0 => BlendMode::Multiply,
+                                1 => BlendMode::Overlay,
+                                2 => BlendMode::Luminosity,
+                                _ => BlendMode::SrcOver,
+                            };
                             let paint = Paint::fill(Color::BLACK)
                                 .with_opacity(opacity)
                                 .with_blend_mode(mode);
@@ -120,7 +124,9 @@ fn layers_in_one_target_look_as_in_their_own() {
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
         // A gradient is dithered by its place in the target, so two on each other may be two levels off.
-        assert!(worst.0 <= 2, "seed {seed}: {worst:?} levels off, x, y");
+        // A layer that reads what is under it is cut by a mask where it is composited apart, which
+        // tells its coverage in steps of 1/64.
+        assert!(worst.0 <= 4, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
             "seed {seed}"
@@ -543,7 +549,7 @@ fn a_layer_is_under_the_pane_after_it_that_captures() {
     assert_eq!(items, read);
 }
 
-/// A layer under a mode the blender mixes is drawn in the pass around it, whole, faded and cut to a
+/// A layer under any mode is drawn in the passes around it, whole, faded and cut to a
 /// rounded box, on a device with one blend source and with two, and looks as one composited by a pass of
 /// its own.
 ///
@@ -591,12 +597,13 @@ fn a_blended_layer_is_drawn_in_the_pass_around_it() {
                 let (own, shared) = (frame(true), frame(false));
                 let about = format!("{mode:?} at {opacity}, round {is_round}, {sources:?}");
                 let worst = farthest(&own.pixels, &shared.pixels);
-                assert!(worst.0 <= 1, "{about}: {worst:?} levels off, x, y");
-                let is_shown_there =
-                    sources.draws_in_place(mode) && !(is_round && sources.needs_portable(mode));
-                assert_eq!(
+                // A pass of its own reads a mask then, which tells the share of a cut pixel in steps of 1/64.
+                let is_masked_apart =
+                    is_round && (!sources.draws_in_place(mode) || sources.needs_portable(mode));
+                let tolerance = if is_masked_apart { 4 } else { 1 };
+                assert!(worst.0 <= tolerance, "{about}: {worst:?} levels off, x, y");
+                assert!(
                     shared.work.render_passes < own.work.render_passes,
-                    is_shown_there,
                     "{about}"
                 );
             }
