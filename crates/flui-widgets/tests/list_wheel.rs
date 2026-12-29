@@ -694,3 +694,36 @@ fn a_callback_that_moves_the_wheel_hears_of_it_after_the_next_frame() {
     assert_eq!(*told.borrow(), [20, 21]);
     t.finish();
 }
+
+#[test]
+fn a_replaced_controller_keeps_its_item_of_the_old_data() {
+    let first = ListWheelController::with_initial_item(50);
+    let second = ListWheelController::with_initial_item(3);
+    let mut t = mount(wheel(&first, 60, ITEM));
+    show(&mut t, wheel(&second, 5, ITEM));
+    rests_on(&mut t, &second, 3);
+    show(&mut t, wheel(&first, 60, ITEM));
+    rests_on(&mut t, &first, 50);
+    t.finish();
+}
+
+#[test]
+fn a_wheel_pulled_past_its_last_item_stays_on_it_when_more_follow() {
+    for extent in [ITEM, 40.0] {
+        let controller = ListWheelController::with_initial_item(9);
+        let view = |count, extent| {
+            wheel(&controller, count, extent).physics(Rc::new(BouncingScrollPhysics::new()))
+        };
+        let mut t = mount(view(10, ITEM));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(100.0, 210.0));
+        finger.move_to(&mut t, pt(100.0, 180.0));
+        finger.move_to(&mut t, pt(100.0, 5.0));
+        let pulled = off_centre(&mut t, 9);
+        assert!(pulled < -ITEM, "more than an item past: {pulled}");
+        show(&mut t, view(60, extent));
+        rests_on(&mut t, &controller, 9);
+        finger.release(&mut t);
+        t.finish();
+    }
+}

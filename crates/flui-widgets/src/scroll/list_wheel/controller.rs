@@ -60,7 +60,8 @@ impl ListWheelController {
     }
 
     fn wheel(&self) -> Option<Rc<Wheel>> {
-        self.inner.wheels.borrow().last()?.upgrade()
+        let wheels = self.inner.wheels.borrow();
+        wheels.iter().rev().find_map(Weak::upgrade)
     }
 
     /// The item nearest to the centre; `None` while no wheel is mounted on this controller or
