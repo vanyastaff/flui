@@ -1,0 +1,358 @@
+//! A gradient over a grid of coloured points (`Canvas::draw_mesh_gradient`, ADR-0569): its points
+//! as `gradient_patches.wgsl` reads them, and how finely the vertex stage cuts its patches.
+
+use std::iter::zip;
+
+use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_painting::{
+    paint::Paint,
+    styling::{GradientAlpha, MeshGradient, MeshHandles},
+};
+
+use super::{DrawBatcher, GRADIENT_STOPS_PER_SEGMENT, RecordTarget, shader_fills::ShaderFillShape};
+use crate::{
+    error::GeometryError,
+    record::{
+        command_ir::{GradientPatches, RecordError, ShaderFillGeometry, ShaderFillPaint},
+        effects::GradientStop,
+        ramps::StopEncoding,
+        state_stack::GpuStateStack,
+    },
+};
+
+/// How far, in device pixels, a straight cell of a patch may stand from the curve it is for.
+const PLACE_TOLERANCE: f64 = 0.125;
+
+/// How far a colour may be off, as its gradient encodes it: half a step of eight bits.
+const COLOR_TOLERANCE: f64 = 1.0 / 512.0;
+
+/// The fewest pixels the side of a cell takes.
+const CELL_PIXELS: f64 = 2.0;
+
+/// The most steps along the side of a patch.
+const MAX_STEPS: f64 = 64.0;
+
+impl DrawBatcher {
+    /// Fills `rect` with `mesh`, whose points are in units of it, at the alpha and in the blend mode
+    /// of `paint`.
+    pub(crate) fn draw_mesh_gradient(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        mesh: &MeshGradient,
+        rect: Rect<f64>,
+        paint: &Paint,
+    ) {
+        if target.segment.recording_result().is_err() {
+            return;
+        }
+        let place = |point: Point<f64>| {
+            Point::new(
+                rect.left() + point.x * rect.width(),
+                rect.top() + point.y * rect.height(),
+            )
+        };
+        let unit = mesh.bounds();
+        let bounds = Rect::from_points(
+            place(Point::new(unit.left(), unit.top())),
+            place(Point::new(unit.right(), unit.bottom())),
+        );
+        let grid = Grid::of(mesh, rect, bounds);
+        if !(grid.points.iter().flat_map(GridPoint::texels).flatten()).all(f32::is_finite) {
+            (target.segment.budget).record_error(RecordError::Geometry(GeometryError::NonFinite {
+                context: "mesh gradient points",
+            }));
+            return;
+        }
+        let stops = grid.points.len() * GridPoint::STOPS;
+        if target.segment.current_gradient_stops.len() + stops > GRADIENT_STOPS_PER_SEGMENT {
+            target.seal();
+        }
+        let segment = &mut *target.segment;
+        let first_stop = segment.current_gradient_stops.len() as u32;
+        for point in &grid.points {
+            let [place, sides, below, color, across, down] = point.texels();
+            for pair in [[place, sides], [below, color], [across, down]] {
+                (segment.current_gradient_stops)
+                    .push(&mut segment.budget, GradientStop::of_points(pair));
+            }
+        }
+
+        // An extended colour keeps its range (ADR-0470 §1).
+        let (mut low, mut high) = ([0.0_f32; 3], [1.0_f32; 3]);
+        for point in mesh.points() {
+            let channels = point.color.to_rgba_f32_array();
+            for ((low, high), channel) in zip(zip(&mut low, &mut high), channels) {
+                (*low, *high) = (low.min(channel), high.max(channel));
+            }
+        }
+        let patches = GradientPatches {
+            first_stop,
+            columns: mesh.columns() as u16,
+            rows: mesh.rows() as u16,
+            steps: grid.steps(f64::from(state.max_scale())),
+            encoding: StopEncoding::of_colors(mesh.color_space(), GradientAlpha::Premultiplied)
+                .bits(),
+            low,
+            high,
+        };
+        let paint_as = ShaderFillPaint::Patches(patches);
+        Self::push_shader_fill(segment, state, bounds, paint, paint_as, |_, _| {
+            Some(ShaderFillShape::of(ShaderFillGeometry::Patches))
+        });
+    }
+}
+
+/// A point of the grid as the vertex stage takes it, in the units of the draw: `GridPoint` of
+/// `gradient_patches.wgsl`.
+#[derive(Clone, Copy, Debug)]
+struct GridPoint {
+    /// From the top-left corner of the box of the patches.
+    at: Offset<f64>,
+    handles: MeshHandles,
+    /// How far the next point of the row and of the column stand; nothing at the last.
+    ways: [f64; 2],
+    /// As the gradient encodes it.
+    color: [f64; 4],
+    /// How the colour changes over a unit of the way along the row and along the column.
+    slopes: [[f64; 4]; 2],
+}
+
+impl GridPoint {
+    /// The entries of the table of stops one takes, of two texels each.
+    const STOPS: usize = 3;
+
+    fn texels(&self) -> [[f32; 4]; 2 * Self::STOPS] {
+        let MeshHandles {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.handles;
+        let pair = |a: Offset<f64>, b: Offset<f64>| [a.dx, a.dy, b.dx, b.dy];
+        let [across, down] = self.ways;
+        [
+            pair(self.at, left),
+            pair(right, top),
+            [bottom.dx, bottom.dy, across, down],
+            self.color,
+            self.slopes[0],
+            self.slopes[1],
+        ]
+        .map(|texel| texel.map(|number| number as f32))
+    }
+}
+
+/// The points of a mesh gradient in the units of the draw.
+struct Grid {
+    columns: usize,
+    /// By rows.
+    points: Vec<GridPoint>,
+}
+
+impl Grid {
+    /// The points of `mesh` over `rect`, from the corner of `bounds`.
+    fn of(mesh: &MeshGradient, rect: Rect<f64>, bounds: Rect<f64>) -> Self {
+        let scaled =
+            |offset: Offset<f64>| Offset::new(offset.dx * rect.width(), offset.dy * rect.height());
+        let columns = mesh.columns();
+        let origin = Offset::new(rect.left() - bounds.left(), rect.top() - bounds.top());
+        let points = (mesh.points().iter().enumerate()).map(|(index, point)| {
+            let MeshHandles {
+                left,
+                top,
+                right,
+                bottom,
+            } = mesh.handles(index % columns, index / columns);
+            GridPoint {
+                at: scaled(Offset::new(point.at.x, point.at.y)) + origin,
+                handles: MeshHandles {
+                    left: scaled(left),
+                    top: scaled(top),
+                    right: scaled(right),
+                    bottom: scaled(bottom),
+                },
+                ways: [0.0; 2],
+                color: mesh.encoded(point.color).map(f64::from),
+                slopes: [[0.0; 4]; 2],
+            }
+        });
+        let mut grid = Self {
+            columns,
+            points: points.collect(),
+        };
+        for row in 0..mesh.rows() {
+            grid.slope(0, row * columns, 1, columns);
+        }
+        for column in 0..columns {
+            grid.slope(1, column, columns, mesh.rows());
+        }
+        grid
+    }
+
+    /// Sets the ways and the slopes along `axis` of a line of `count` points, `stride` apart from
+    /// `first` on.
+    fn slope(&mut self, axis: usize, first: usize, stride: usize, count: usize) {
+        let place = |index: usize| first + index * stride;
+        for index in 0..count - 1 {
+            let next = self.points[place(index + 1)].at;
+            let point = &mut self.points[place(index)];
+            point.ways[axis] = (next - point.at).distance();
+        }
+        for channel in 0..4 {
+            // The way to the next point and how the channel changes over a unit of it.
+            let step = |index: usize| {
+                let (from, to) = (&self.points[place(index)], &self.points[place(index + 1)]);
+                let way = from.ways[axis];
+                let change = to.color[channel] - from.color[channel];
+                (way, if way > 0.0 { change / way } else { 0.0 })
+            };
+            let mut slopes: Vec<f64> = (0..count)
+                .map(|index| {
+                    if index == 0 || index == count - 1 {
+                        return 0.0;
+                    }
+                    let ((back, before), (ahead, after)) = (step(index - 1), step(index));
+                    inner_slope(back, before, ahead, after)
+                })
+                .collect();
+            // At an end the curve has no bend beside the point.
+            let (first_change, last_change) = (step(0).1, step(count - 2).1);
+            if count == 2 {
+                slopes.fill(first_change);
+            } else {
+                slopes[0] = 1.5 * first_change - 0.5 * slopes[1];
+                slopes[count - 1] = 1.5 * last_change - 0.5 * slopes[count - 2];
+            }
+            for (index, slope) in slopes.into_iter().enumerate() {
+                self.points[place(index)].slopes[axis][channel] = slope;
+            }
+        }
+    }
+
+    /// The steps along the side of each patch that keep it within the tolerances at `scale` device
+    /// pixels for a unit of the draw.
+    fn steps(&self, scale: f64) -> u32 {
+        let rows = self.points.len() / self.columns;
+        let mut steps = 1.0_f64;
+        for row in 0..rows - 1 {
+            for column in 0..self.columns - 1 {
+                let first = row * self.columns + column;
+                let [a, b, c, d] = [
+                    first,
+                    first + 1,
+                    first + self.columns,
+                    first + self.columns + 1,
+                ]
+                .map(|index| &self.points[index]);
+                let corner = |point: &GridPoint, across: Offset<f64>, down: Offset<f64>| Corner {
+                    value: [point.at.dx, point.at.dy],
+                    across: [across.dx, across.dy],
+                    down: [down.dx, down.dy],
+                };
+                let places = control_net([
+                    corner(a, a.handles.right, a.handles.bottom),
+                    corner(b, b.handles.left, b.handles.bottom),
+                    corner(c, c.handles.right, c.handles.top),
+                    corner(d, d.handles.left, d.handles.top),
+                ]);
+                // The handles of a colour, at a third of the way.
+                let shade = |point: &GridPoint, across: f64, down: f64| Corner {
+                    value: point.color,
+                    across: point.slopes[0].map(|slope| slope * across / 3.0),
+                    down: point.slopes[1].map(|slope| slope * down / 3.0),
+                };
+                let colors = control_net([
+                    shade(a, a.ways[0], a.ways[1]),
+                    shade(b, -a.ways[0], b.ways[1]),
+                    shade(c, c.ways[0], -a.ways[1]),
+                    shade(d, -c.ways[0], -b.ways[1]),
+                ]);
+                let wanted = f64::max(
+                    bend(&places) * scale / PLACE_TOLERANCE,
+                    bend(&colors) / COLOR_TOLERANCE,
+                )
+                .sqrt();
+                let cells = extent(&places) * scale / CELL_PIXELS;
+                steps = steps.max(wanted.min(cells));
+            }
+        }
+        steps.min(MAX_STEPS).ceil() as u32
+    }
+}
+
+/// The slope at a point between two others that no value beside it overshoots: the harmonic mean of
+/// the changes `before` and `after` over the ways `back` and `ahead` (F. N. Fritsch, J. Butland, "A
+/// Method for Constructing Local Monotone Piecewise Cubic Interpolants", 1984), and none where the
+/// values turn.
+fn inner_slope(back: f64, before: f64, ahead: f64, after: f64) -> f64 {
+    if before * after <= 0.0 {
+        return 0.0;
+    }
+    let (near, far) = (2.0 * ahead + back, ahead + 2.0 * back);
+    (near + far) / (near / before + far / after)
+}
+
+/// A corner of a patch: its value, and those of its handles from it.
+struct Corner<const N: usize> {
+    value: [f64; N],
+    across: [f64; N],
+    down: [f64; N],
+}
+
+/// The sixteen control points of the patch with no twist at the corners `[a, b, c, d]`, by rows.
+fn control_net<const N: usize>([a, b, c, d]: [Corner<N>; 4]) -> [[[f64; N]; 4]; 4] {
+    let of = |corner: &Corner<N>, across: f64, down: f64| {
+        std::array::from_fn(|n| corner.value[n] + across * corner.across[n] + down * corner.down[n])
+    };
+    let row = |left: &Corner<N>, right: &Corner<N>, down: f64| {
+        [
+            of(left, 0.0, down),
+            of(left, 1.0, down),
+            of(right, 1.0, down),
+            of(right, 0.0, down),
+        ]
+    };
+    [
+        row(&a, &b, 0.0),
+        row(&a, &b, 1.0),
+        row(&c, &d, 1.0),
+        row(&c, &d, 0.0),
+    ]
+}
+
+/// How far the patch of `net` stands from two triangles over its corners, at most: a bound by its
+/// second derivatives, which `n` steps along each side divide by `n * n`.
+fn bend<const N: usize>(net: &[[[f64; N]; 4]; 4]) -> f64 {
+    let length = |of: &dyn Fn(usize) -> f64| (0..N).map(|n| of(n) * of(n)).sum::<f64>().sqrt();
+    let (mut across, mut down, mut twist) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for i in 0..4 {
+        for j in 0..2 {
+            across = across.max(length(&|n| {
+                net[i][j][n] - 2.0 * net[i][j + 1][n] + net[i][j + 2][n]
+            }));
+            down = down.max(length(&|n| {
+                net[j][i][n] - 2.0 * net[j + 1][i][n] + net[j + 2][i][n]
+            }));
+        }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            twist = twist.max(length(&|n| {
+                net[i][j][n] - net[i + 1][j][n] - net[i][j + 1][n] + net[i + 1][j + 1][n]
+            }));
+        }
+    }
+    (6.0 * across + 18.0 * twist + 6.0 * down) / 8.0
+}
+
+/// The longer side of the box of `net`.
+fn extent(net: &[[[f64; 2]; 4]; 4]) -> f64 {
+    let side = |axis: usize| {
+        let along = net.iter().flatten().map(|point| point[axis]);
+        let (low, high) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+            (low.min(at), high.max(at))
+        });
+        high - low
+    };
+    side(0).max(side(1))
+}

@@ -729,6 +729,15 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
+    /// A gradient over a grid of coloured points (`pipelines::fragment_program`, ADR-0569).
+    GRADIENT_PATCHES = assembly![
+        CLIP_CARRIED,
+        gradient_lookup!(1, 0),
+        COVERAGE_PREMULTIPLIED,
+        wgsl_source!("gradient_patches.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).

@@ -392,6 +392,19 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
+        DrawOp::MeshGradient { rect, mesh, paint } => {
+            let mesh = cmd.payload(*mesh);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawMeshGradient rect={} points={}x{} {}",
+                    fmt_rect(*rect),
+                    mesh.columns(),
+                    mesh.rows(),
+                    summarize_paint(paint),
+                ),
+            }
+        }
+
         DrawOp::Vertices {
             mesh,
             blend_mode,

@@ -794,6 +794,16 @@ impl Walk<'_> {
                         self.paint_other(Some(transform.transform_rect(&local)), &current);
                     }
                 }
+                DrawOp::MeshGradient { rect, mesh, .. } => {
+                    let unit = command.payload(*mesh).bounds();
+                    let local = Rect::from_ltrb(
+                        rect.left() + unit.left() * rect.width(),
+                        rect.top() + unit.top() * rect.height(),
+                        rect.left() + unit.right() * rect.width(),
+                        rect.top() + unit.bottom() * rect.height(),
+                    );
+                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                }
                 // Its sprites land where their own transforms put them: anywhere its clip leaves.
                 DrawOp::ImageRegion { .. } | DrawOp::Atlas { .. } => {
                     self.paint_other(None, &current);

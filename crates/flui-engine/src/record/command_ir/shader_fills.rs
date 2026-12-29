@@ -34,6 +34,8 @@ pub(crate) enum ShaderFillPaint {
     /// A gradient, which fills a [`ShaderFillGeometry::TexturedMesh`] alone: over any other
     /// shape it is an instance of a gradient's own arena.
     Gradient(MeshGradient),
+    /// A gradient over a grid of points, which fills a [`ShaderFillGeometry::Patches`] alone.
+    Patches(GradientPatches),
     /// A program that masks what its target holds (`ProgramUse::Mask`,
     /// ADR-0467 §2).
     Mask(FragmentShader),
@@ -56,6 +58,35 @@ pub(crate) struct MeshGradient {
     pub(crate) focal: [f32; 4],
 }
 
+/// A gradient over a grid of coloured points, as `gradient_patches.wgsl` takes it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GradientPatches {
+    /// Where the first of its points stands among the stops of the segment.
+    pub(crate) first_stop: u32,
+    /// The points in a row and in a column, two or more each.
+    pub(crate) columns: u16,
+    pub(crate) rows: u16,
+    /// The steps along a side of each patch.
+    pub(crate) steps: u32,
+    /// How its colours are encoded, as `gradientEncoding` answers.
+    pub(crate) encoding: u32,
+    /// The range its colours keep in straight sRGB.
+    pub(crate) low: [f32; 3],
+    pub(crate) high: [f32; 3],
+}
+
+impl GradientPatches {
+    /// The vertices of a patch, one strip.
+    pub(crate) const fn vertices(&self) -> u32 {
+        self.steps * (2 * self.steps + 4)
+    }
+
+    /// The patches there are.
+    pub(crate) const fn count(&self) -> u32 {
+        (self.columns as u32 - 1) * (self.rows as u32 - 1)
+    }
+}
+
 impl ShaderFillPaint {
     /// The paint with the place of its first stop moved by `by`; `None` where `by` has no answer.
     pub(crate) fn with_first_stop(&self, by: impl Fn(u32) -> Option<u32>) -> Option<Self> {
@@ -63,6 +94,10 @@ impl ShaderFillPaint {
             Self::Gradient(gradient) => Self::Gradient(MeshGradient {
                 first_stop: by(gradient.first_stop)?,
                 ..*gradient
+            }),
+            Self::Patches(patches) => Self::Patches(GradientPatches {
+                first_stop: by(patches.first_stop)?,
+                ..*patches
             }),
             other => other.clone(),
         })
@@ -100,24 +135,29 @@ pub(crate) enum ShaderFillGeometry {
     },
     /// The tiles the path cache keeps at `slot`, whose pieces are its coverage (ADR-0555).
     Tiles(PlacedPath),
+    /// The patches of a gradient over a grid of points, which lie in the bounds and are placed by
+    /// the vertex stage (ADR-0569).
+    Patches,
 }
 
 impl ShaderFillGeometry {
-    /// The pipeline geometry that draws this.
-    pub(crate) const fn kind(&self) -> ShaderGeometryKind {
-        match self {
+    /// The pipeline geometry an image or a program fills this by; `None` for the patches of a
+    /// gradient, which has a pipeline of its own.
+    pub(crate) const fn kind(&self) -> Option<ShaderGeometryKind> {
+        Some(match self {
             Self::Box => ShaderGeometryKind::Quad,
             Self::Mesh(_) => ShaderGeometryKind::Mesh,
             Self::Tiles(_) => ShaderGeometryKind::Tiles,
             Self::TexturedMesh { .. } => ShaderGeometryKind::TexturedMesh,
-        }
+            Self::Patches => return None,
+        })
     }
 
     /// The tiles it covers, where it is a path's.
     pub(crate) const fn tiles(&self) -> Option<&PlacedPath> {
         match self {
             Self::Tiles(placed) => Some(placed),
-            Self::Box | Self::Mesh(_) | Self::TexturedMesh { .. } => None,
+            Self::Box | Self::Mesh(_) | Self::TexturedMesh { .. } | Self::Patches => None,
         }
     }
 
@@ -125,7 +165,7 @@ impl ShaderFillGeometry {
     pub(crate) const fn vertex_blend(&self) -> Option<VertexBlendMode> {
         match self {
             Self::TexturedMesh { blend, .. } => *blend,
-            Self::Box | Self::Mesh(_) | Self::Tiles(_) => None,
+            Self::Box | Self::Mesh(_) | Self::Tiles(_) | Self::Patches => None,
         }
     }
 
@@ -142,6 +182,7 @@ impl ShaderFillGeometry {
             |indices: &Range<u32>, base| Some(by(indices.start, base)?..by(indices.end, base)?);
         Some(match self {
             Self::Box => Self::Box,
+            Self::Patches => Self::Patches,
             Self::Tiles(placed) => Self::Tiles(*placed),
             Self::Mesh(indices) => Self::Mesh(moved(indices, mesh)?),
             Self::TexturedMesh { indices, blend } => Self::TexturedMesh {
@@ -247,7 +288,9 @@ impl ShaderFill {
     /// The bytes it holds on the heap beside the pixels of its images.
     pub(crate) fn heap_bytes(&self) -> usize {
         match &self.paint {
-            ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) => 0,
+            ShaderFillPaint::Image(_)
+            | ShaderFillPaint::Gradient(_)
+            | ShaderFillPaint::Patches(_) => 0,
             ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
                 shader.uniform_bytes().len()
             }

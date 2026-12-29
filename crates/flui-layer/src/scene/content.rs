@@ -1422,6 +1422,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::DRRect { paint: p, .. }
         | DrawOp::Points { paint: p, .. }
         | DrawOp::Vertices { paint: p, .. }
+        | DrawOp::MeshGradient { paint: p, .. }
         | DrawOp::Paint { paint: p }
         | DrawOp::SaveLayer { paint: p, .. } => paint(p),
         DrawOp::Image { paint: p, .. }

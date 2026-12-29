@@ -44,8 +44,8 @@ pub(crate) use filter::{
 };
 
 pub(crate) use shader_fills::{
-    FillPass, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
-    TexturedMeshVertex,
+    FillPass, GradientPatches, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
+    ShaderFillPaint, TexturedMeshVertex,
 };
 pub(crate) use silhouette::{Silhouette, TilePlacement};
 

@@ -35,7 +35,8 @@ use crate::record::{
 use crate::resources::{
     texture_cache::{CachedTexture, TexelRoute},
     uniform_pool::{
-        IMAGE_FILL_UNIFORM_BYTES, MESH_GRADIENT_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES,
+        GRADIENT_PATCHES_UNIFORM_BYTES, IMAGE_FILL_UNIFORM_BYTES, MESH_GRADIENT_UNIFORM_BYTES,
+        PROGRAM_HOST_UNIFORM_BYTES,
     },
 };
 use crate::shaders::keys::ShaderGeometryKind;
@@ -85,6 +86,25 @@ pub(crate) struct MeshGradientUniforms {
 
 const _: () =
     assert!(std::mem::size_of::<MeshGradientUniforms>() as u64 == MESH_GRADIENT_UNIFORM_BYTES);
+
+/// GPU uniform block matching `GradientPatches` in `gradient_patches.wgsl` (176 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct GradientPatchesUniforms {
+    pub(crate) transform: [f32; 4],
+    /// Where the origin of the points lands, the opacity and nothing.
+    pub(crate) placed: [f32; 4],
+    /// The first texel of the points among those of the frame, the points in a row, the steps along
+    /// a side of a patch, and the encoding of the colours below the points in a column, `<< 16`.
+    pub(crate) grid: [u32; 4],
+    pub(crate) low: [f32; 4],
+    pub(crate) high: [f32; 4],
+    pub(crate) clip: ClipSlot,
+}
+
+const _: () = assert!(
+    std::mem::size_of::<GradientPatchesUniforms>() as u64 == GRADIENT_PATCHES_UNIFORM_BYTES
+);
 
 /// How `blendVertexColor` (`include/vertex_blend.wgsl`) weighs what a mesh's paint is at a pixel,
 /// `s`, and its vertex colour, `d`: each Porter-Duff mode is
@@ -466,6 +486,10 @@ pub(crate) struct FragmentProgramPipelines {
     pub(crate) mesh_gradient_block: GroupLayout,
     mesh_gradient_pipe_layout: PipelineLayout,
     mesh_gradient_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
+    /// Group 2 of a gradient over a grid of points, [`GradientPatchesUniforms`].
+    pub(crate) gradient_patches_block: GroupLayout,
+    gradient_patches_pipe_layout: PipelineLayout,
+    gradient_patches_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
@@ -610,6 +634,14 @@ impl FragmentProgramPipelines {
             "FLUI Mesh Gradient Pipeline Layout",
             &[viewport_layout, &gradient_stops, &mesh_gradient_block].map(Some),
         );
+        let gradient_patches_block = block(
+            "FLUI Gradient Patches Layout",
+            GRADIENT_PATCHES_UNIFORM_BYTES,
+        );
+        let gradient_patches_pipe_layout = gpu.pipeline_layout(
+            "FLUI Gradient Patches Pipeline Layout",
+            &[viewport_layout, &gradient_stops, &gradient_patches_block].map(Some),
+        );
 
         let program_textures =
             gpu.bind_group_layout("FLUI FragmentProgram Textures Layout", &PROGRAM_TEXTURES);
@@ -657,6 +689,9 @@ impl FragmentProgramPipelines {
             mesh_gradient_block,
             mesh_gradient_pipe_layout,
             mesh_gradient_pipelines: FxHashMap::default(),
+            gradient_patches_block,
+            gradient_patches_pipe_layout,
+            gradient_patches_pipelines: FxHashMap::default(),
             tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
@@ -747,6 +782,39 @@ impl FragmentProgramPipelines {
                         ShaderGeometryKind::TexturedMesh,
                         PassDepth::None,
                     ),
+                )
+            })
+    }
+
+    /// The pipeline that draws the patches of a gradient over a grid of points, leaving `output`.
+    pub(crate) fn gradient_patches(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        output: FillOutput,
+    ) -> &wgpu::RenderPipeline {
+        self.gradient_patches_pipelines
+            .entry(output)
+            .or_insert_with(|| {
+                let shader = gpu.shader(
+                    "FLUI Gradient Patches Module",
+                    crate::shaders::GRADIENT_PATCHES,
+                );
+                let entry = output.entry_point(self.surface_format);
+                let targets = fill_targets(self.surface_format, output);
+                gpu.render_pipeline(
+                    &self.gradient_patches_pipe_layout,
+                    &PipelineDescriptor {
+                        label: "FLUI Gradient Patches Pipeline",
+                        vertex: Stage::new(&shader, "vs_patches"),
+                        buffers: &[],
+                        fragment: Some((Stage::new(&shader, entry), &targets)),
+                        primitive: wgpu::PrimitiveState {
+                            topology: wgpu::PrimitiveTopology::TriangleStrip,
+                            ..wgpu::PrimitiveState::default()
+                        },
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                    },
                 )
             })
     }

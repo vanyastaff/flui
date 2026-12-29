@@ -22,6 +22,28 @@ pub enum GradientColorSpace {
     Srgb,
 }
 
+impl GradientColorSpace {
+    /// `color` as a blend in this space takes it: its components, multiplied by its alpha where
+    /// `weighed` is premultiplied, and its alpha.
+    pub(super) fn encoded(self, weighed: GradientAlpha, color: Color) -> [f32; 4] {
+        let [red, green, blue, alpha] = color.to_rgba_f32_array();
+        let components = match self {
+            Self::Srgb => [red, green, blue],
+            Self::LinearSrgb => [red, green, blue].map(srgb_to_linear),
+            Self::Oklab => {
+                let Oklab { l, a, b } = color.to_oklab();
+                [l, a, b]
+            }
+        };
+        let weight = match weighed {
+            GradientAlpha::Premultiplied => alpha,
+            GradientAlpha::Straight => 1.0,
+        };
+        let [first, second, third] = components.map(|component| component * weight);
+        [first, second, third, alpha]
+    }
+}
+
 /// Whether a stop's colour weighs in a blend by its alpha.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -212,21 +234,7 @@ impl ColorRamp {
     /// alpha where that is premultiplied, and its alpha. What a renderer interpolates.
     #[must_use]
     pub fn encoded(&self, color: Color) -> [f32; 4] {
-        let [red, green, blue, alpha] = color.to_rgba_f32_array();
-        let components = match self.color_space {
-            GradientColorSpace::Srgb => [red, green, blue],
-            GradientColorSpace::LinearSrgb => [red, green, blue].map(srgb_to_linear),
-            GradientColorSpace::Oklab => {
-                let Oklab { l, a, b } = color.to_oklab();
-                [l, a, b]
-            }
-        };
-        let weight = match self.alpha {
-            GradientAlpha::Premultiplied => alpha,
-            GradientAlpha::Straight => 1.0,
-        };
-        let [first, second, third] = components.map(|component| component * weight);
-        [first, second, third, alpha]
+        self.color_space.encoded(self.alpha, color)
     }
 
     /// The colour between `from` and `to` that is encoded as `mixed`, each channel clipped as
