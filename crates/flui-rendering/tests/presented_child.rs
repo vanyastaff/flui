@@ -11,7 +11,7 @@ use flui_objects::{RenderColoredBox, RenderSemanticsAnnotations};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::layout::{
-    BoxLayout, Hooks, Kept, KidsOf, Mounted, One, Presented, Render, RenderConfig, Room,
+    BoxLayout, Cx, Hooks, Kept, KidsOf, Mounted, One, Presented, Render, RenderConfig, Room,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -41,7 +41,12 @@ impl Render for Shows {
 }
 
 impl BoxLayout for Shows {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         if let Some(child) = child {
             child.layout(room.loosen())?.place(Offset::new(10.0, 20.0));
         }
@@ -210,7 +215,12 @@ impl Render for Watches {
 }
 
 impl BoxLayout for Watches {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         if let Some(child) = child {
             child
                 .layout(room.loosen())?

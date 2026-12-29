@@ -1,16 +1,11 @@
 //! [`AnimatedSize`] driven deterministically through the headless binding: a
 //! child whose natural size changes animates the container toward it over
-//! frames instead of snapping — mirroring `implicit_animations.rs`'s pattern
+//! frames instead of snapping, in `implicit_animations.rs`'s pattern
 //! for the sibling implicitly-animated widgets.
 //!
-//! The second test is the regression guard for this widget's one deliberate
-//! structural divergence from every sibling (`AnimatedOpacity`, `AnimatedAlign`,
-//! …): `AnimatedSizeRenderView::update_render_object` must reach the
-//! persistent `RenderAnimatedSize` through targeted setters, never by
-//! replacing the render object (the `Align`/`RenderAlign` convention) — doing
-//! the latter would silently reset the in-flight retarget state on every
-//! unrelated rebuild.
-
+//! The second test guards what the box remembers across rebuilds: an unrelated
+//! rebuild in the middle of a resize brings a new configuration, and the resize
+//! goes on.
 use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
 use std::rc::Rc;

@@ -816,7 +816,8 @@ motion and take only the builder.
 `AnimatedSize` moves during layout, so its owner lives in the view state, not
 the render object (ADR-0190): the state binds the `SizeMotion` to the
 ambient `VsyncScope` in `did_change_dependencies`, and the render object holds
-a non-owning `SizeMotionHandle` it retargets from `perform_layout`. It moves on
+a non-owning `SizeMotionHandle`, by which its layout proposes a run and the end of the
+frame's layout starts it (ADR-0521 §5). It moves on
 a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the

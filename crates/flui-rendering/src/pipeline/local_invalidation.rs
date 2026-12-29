@@ -118,6 +118,9 @@ pub(crate) struct LocalDirtyInbox {
     attachments: RefCell<PagedVec<Option<Attachment>>>,
     /// The nodes whose attachment holds marks not yet drained, each once.
     pending: RefCell<Vec<RenderId>>,
+    /// The attachments in which a layout left a draft since they were last
+    /// taken, each once.
+    drafts: RefCell<Vec<(RenderId, AttachmentEpoch)>>,
     notifier: SharedNotifier,
     /// Set while the owner paints. Paint must not change geometry, so a
     /// layout mark in that window is a bug in the render object that made it.
@@ -131,6 +134,7 @@ impl LocalDirtyInbox {
         Rc::new(Self {
             attachments: RefCell::new(PagedVec::new()),
             pending: RefCell::new(Vec::new()),
+            drafts: RefCell::new(Vec::new()),
             notifier,
             painting: Cell::new(false),
             layout_during_paint: Cell::new(None),
@@ -165,6 +169,18 @@ impl LocalDirtyInbox {
             id,
             epoch,
         }
+    }
+
+    /// Takes the attachments in which a draft may wait.
+    pub(crate) fn take_drafts(&self) -> Vec<(RenderId, AttachmentEpoch)> {
+        self.drafts.take()
+    }
+
+    /// Puts back the attachments whose draft waits on, before those noted since.
+    pub(crate) fn keep_drafts(&self, mut waiting: Vec<(RenderId, AttachmentEpoch)>) {
+        let mut drafts = self.drafts.borrow_mut();
+        waiting.append(&mut drafts);
+        *drafts = waiting;
     }
 
     pub(crate) fn begin_paint(&self) {
@@ -394,6 +410,14 @@ impl LocalRenderInvalidationHandle {
     /// Asks the next drain to read the animations of the node, and requests a frame.
     pub(crate) fn request_sample(&self) -> Result<(), SendError> {
         self.retain(SAMPLE)
+    }
+
+    /// Tells the owner that a layout left a draft in the node. The frame that lays it out takes it
+    /// up, so nothing is woken.
+    pub(crate) fn note_draft(&self) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.drafts.borrow_mut().push((self.id, self.epoch));
+        }
     }
 
     pub(crate) fn withdraw(&self) {

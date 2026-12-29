@@ -3,6 +3,7 @@
 use std::any::TypeId;
 
 use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::inspect::Fields;
 use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_layer::TrackTime;
@@ -12,10 +13,11 @@ use flui_semantics::SemanticsConfiguration;
 use super::box_layout::{Commit, Question, Walk, line_seen_from_above};
 use super::children::InBox;
 use super::hooks::Outside;
+use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
 use super::shown::{ChildPlace, Presented};
 use super::{
-    Boundary, BoxLayout, Children, End, Hit, Line, Mounted, Render, Room, Sampling, Shown, Targets,
-    Through,
+    Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Render, Room, Sampling, Shown,
+    Targets, Through, Verdict,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -56,17 +58,27 @@ impl<T: Render> Mounted<T> {
         if self.is_offstage() {
             return Ok(room.clamp(Size::ZERO));
         }
-        self.size_in(room, question, count)
+        // Nothing follows from a question.
+        self.size_in(room, question, count, &mut Draft::new())
     }
 
-    /// The size of a box in `room`, by one run of its layout over `count` children.
-    fn size_in(&self, room: Room, walk: &dyn Walk, count: usize) -> RenderResult<Size>
+    /// The size of a box in `room`, by one run of its layout over `count` children, which leaves
+    /// `draft`.
+    fn size_in(
+        &self,
+        room: Room,
+        walk: &dyn Walk,
+        count: usize,
+        draft: &mut Draft<MemoryOf<T>>,
+    ) -> RenderResult<Size>
     where
         T: BoxLayout,
     {
-        let size = self
-            .configuration()
-            .layout(room, T::Children::lend(walk, count))?;
+        let size = self.configuration().layout(
+            room,
+            T::Children::lend(walk, count),
+            &mut Cx::new(self.memory(), draft),
+        )?;
         // Out of the picture the child is laid out as it would be shown, and takes no room.
         if self.is_offstage() {
             return Ok(room.clamp(Size::ZERO));
@@ -305,6 +317,18 @@ macro_rules! answers_of_both_protocols {
             self.sample(sampling)
         }
 
+        fn take_draft(&mut self) -> Option<DueDraft> {
+            Self::take_draft(self)
+        }
+
+        fn settle_draft(&mut self, draft: DueDraft, verdict: Verdict) -> Option<Settled> {
+            Self::settle_draft(self, draft, verdict)
+        }
+
+        fn inspect_layout(&self, out: &mut Fields<'_>) {
+            self.inspect_memory(out);
+        }
+
         fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
             self.settle(at)
         }
@@ -361,16 +385,18 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
             ctx.leave_out_child(slot);
         }
         let walk = Commit::new(ctx, self.configuration().kind());
-        let size = self.size_in(room, &walk, count)?;
+        let mut draft = Draft::new();
+        let size = self.size_in(room, &walk, count, &mut draft)?;
         let rect = walk.placed();
 
-        if T::Children::KNOWS_PLACE
+        if (T::Children::KNOWS_PLACE || T::Recall::KEEPS_DRAFTS)
             && BoxProtocol::validate_layout_output("Mounted", &constraints, &size).is_ok()
         {
             // Over a stand-in for a failed descendant the child is shown where it was placed, and
             // what it really takes is not known.
             let is_sound = !ctx.descendant_layout_degraded();
             self.end_layout(ChildPlace { rect, is_sound });
+            self.leave(draft);
         }
         Ok(size)
     }
@@ -524,7 +550,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
             return ctx.child_dry_baseline(0, constraints, baseline);
         }
         let question = Question::about_line(ctx.route());
-        self.size_in(Room::from(constraints), &question, count)?;
+        self.size_in(Room::from(constraints), &question, count, &mut Draft::new())?;
         question.line_of_child(baseline)
     }
 

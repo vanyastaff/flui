@@ -806,26 +806,19 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
     use flui_animation::__runtime::VsyncDriver;
     use flui_animation::{MotionClock, SharedCurve, curves};
     use flui_objects::{RenderAnimatedSize, SizeMotion};
-    use flui_painting::{Alignment, paint::Clip};
     use std::time::Duration;
 
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(
-        flui_animation::MotionSpec::Curve {
-            duration: Duration::from_secs(1),
-            curve: SharedCurve::new(curves::LINEAR),
-        },
-        Some(driver.vsync()),
-    );
+    let size = SizeMotion::new(Some(driver.vsync()));
+    let motion = flui_animation::MotionSpec::Curve {
+        duration: Duration::from_secs(1),
+        curve: SharedCurve::new(curves::LINEAR),
+    };
     let (mut owner, labels) = mount(
         &ui_runtime_text(),
-        box_node(RenderAnimatedSize::new(
-            size.handle(),
-            Alignment::CENTER,
-            Clip::HardEdge,
-        ))
-        .child(paragraph("measured")),
+        box_node(Mounted::new(RenderAnimatedSize::new(size.handle(), motion)))
+            .child(paragraph("measured")),
     );
     let paragraph = labels.get("paragraph").expect("labelled paragraph");
     let root = owner.root_id().expect("mounted size animation");

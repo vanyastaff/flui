@@ -4,6 +4,7 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
 
+use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
 use super::shown::{ChildPlace, ChildRecord};
 use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
@@ -35,16 +36,19 @@ pub struct Mounted<T: Render> {
     /// The node, from its insertion to its removal.
     node: Option<LocalRenderInvalidationHandle>,
     child: <T::Children as Children>::Record,
+    /// What the configuration `#[remembers(..)]`, and the draft of its last layout.
+    recall: T::Recall,
 }
 
 impl<T: Render> Mounted<T> {
     /// A node of `configuration`, to be inserted into a render tree.
     #[must_use]
-    pub const fn new(configuration: T) -> Self {
+    pub fn new(configuration: T) -> Self {
         Self {
             configuration,
             node: None,
             child: <T::Children as Children>::Record::EMPTY,
+            recall: T::Recall::default(),
         }
     }
 
@@ -68,6 +72,12 @@ impl<T: Render> Mounted<T> {
         };
         let impact = update.mounted.configuration.update(next);
         drop(update);
+        // The draft that waits may name a listener the update has replaced.
+        let impact = if self.recall.drop_draft() {
+            impact | RenderUpdateImpact::LAYOUT
+        } else {
+            impact
+        };
         impact | self.listen()
     }
 
@@ -86,6 +96,31 @@ impl<T: Render> Mounted<T> {
         self.child.commit(place);
     }
 
+    pub(super) fn memory(&self) -> &MemoryOf<T> {
+        self.recall.memory()
+    }
+
+    /// Keeps what a layout left, in place of what the one before it did.
+    pub(super) fn leave(&mut self, draft: Draft<MemoryOf<T>>) {
+        if self.recall.leave(draft)
+            && let Some(node) = &self.node
+        {
+            node.note_draft();
+        }
+    }
+
+    pub(super) fn take_draft(&mut self) -> Option<DueDraft> {
+        self.recall.take_draft()
+    }
+
+    pub(super) fn settle_draft(&mut self, draft: DueDraft, verdict: Verdict) -> Option<Settled> {
+        self.recall.settle(draft, verdict)
+    }
+
+    pub(super) fn inspect_memory(&self, out: &mut Fields<'_>) {
+        self.recall.inspect(out);
+    }
+
     /// Names the inserted node to whoever its configuration says, and listens to its sources.
     pub(super) fn mount(&mut self, node: LocalRenderInvalidationHandle) {
         if let Some(anchor) = self.anchor() {
@@ -98,6 +133,7 @@ impl<T: Render> Mounted<T> {
 
     /// Takes back the name of the node that leaves the tree, and ends its subscriptions.
     pub(super) fn unmount(&mut self) {
+        self.recall.part();
         if let Some(node) = self.node.take()
             && let Some(anchor) = self.anchor()
         {

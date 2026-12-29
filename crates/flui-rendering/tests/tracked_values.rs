@@ -20,8 +20,8 @@ use flui_rendering::RenderResult;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling, Through,
-    Tracked,
+    BoxLayout, Cx, Hooks, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room, Sampling,
+    Through, Tracked,
 };
 use flui_rendering::pipeline::{NotedLayouts, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
@@ -293,7 +293,12 @@ impl Render for Bar {
 }
 
 impl BoxLayout for Bar {
-    fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let size = room.clamp(Size::new(*self.width.value(), 10.0));
         if let Some(child) = child {
             child.overlay(room, |_| Offset::ZERO)?;

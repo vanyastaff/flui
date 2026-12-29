@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 
 use super::children::InBox;
-use super::{Render, Room, Through};
+use super::{Cx, Render, Room, Through};
 use crate::constraints::BoxConstraints;
 use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::error::{RenderError, RenderResult};
@@ -27,7 +27,7 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// use flui_foundation::geometry::{Offset, Size};
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, KidsOf, One, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
 /// use flui_rendering::protocol::BoxProtocol;
 ///
 /// /// Shows its child twice as high as it is, at the bottom.
@@ -39,7 +39,7 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// }
 ///
 /// impl BoxLayout for RenderHeadroom {
-///     fn layout(&self, room: Room, child: KidsOf<'_, Self>) -> RenderResult<Size> {
+///     fn layout(&self, room: Room, child: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
 ///         let Some(child) = child else {
 ///             return Ok(room.clamp(Size::ZERO));
 ///         };
@@ -51,7 +51,8 @@ pub type KidsOf<'p, T> = <<T as Render>::Children as InBox>::Kids<'p>;
 /// }
 /// ```
 ///
-/// The configuration is all a body reads beside its arguments, and its result all it leaves: a run
+/// The configuration is all a body reads beside its arguments, and its result and what it leaves in
+/// [`Cx`] are all it answers with: a run
 /// may be repeated, or thrown away with a question.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no layout as a box",
@@ -64,12 +65,22 @@ pub trait BoxLayout: Render<Children: InBox> {
     /// # Errors
     ///
     /// The errors of a child's layout, passed on by `?`, and those of the body.
-    fn layout(&self, room: Room, children: KidsOf<'_, Self>) -> RenderResult<Size>;
+    fn layout(
+        &self,
+        room: Room,
+        children: KidsOf<'_, Self>,
+        cx: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size>;
 }
 
 /// The child decides everything, and without one the box is an area or nothing.
 impl<T: Render<Children = Through>> BoxLayout for T {
-    fn layout(&self, room: Room, child: Option<Kid<'_>>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        child: Option<Kid<'_>>,
+        _: &mut Cx<'_, Self>,
+    ) -> RenderResult<Size> {
         let Some(child) = child else {
             return Ok(if T::HOOKS.fills_without_child {
                 room.fill(Size::ZERO)
@@ -168,6 +179,13 @@ impl Laid<'_> {
         self.size
     }
 
+    /// Whether the size is what the child takes. It is not where the layout of a descendant failed and
+    /// its last size stands in: nothing is to be remembered or proposed of it.
+    #[must_use]
+    pub fn is_sound(&self) -> bool {
+        self.kid.walk.is_sound()
+    }
+
     /// The distance from the top of the child to its line of `kind`, or `None` where it has
     /// none.
     ///
@@ -202,6 +220,9 @@ pub(super) trait Walk: std::fmt::Debug {
         room: BoxConstraints,
         kind: TextBaseline,
     ) -> RenderResult<Option<f64>>;
+
+    /// Whether no child laid out so far rests on a stand-in for a failed descendant.
+    fn is_sound(&self) -> bool;
 
     /// Whether the run answers nothing but the size of the box.
     fn asks_size_alone(&self) -> bool;
@@ -274,6 +295,10 @@ impl Walk for Commit<'_> {
         self.walk
             .borrow()
             .child_distance_to_actual_baseline(slot, kind)
+    }
+
+    fn is_sound(&self) -> bool {
+        !self.walk.borrow().descendant_layout_degraded()
     }
 
     fn asks_size_alone(&self) -> bool {
@@ -373,6 +398,10 @@ impl Walk for Question<'_> {
     ) -> RenderResult<Option<f64>> {
         let request = DryLayoutChildRequest::Baseline(room, kind);
         (self.ask.borrow_mut())(slot, request)?.baseline()
+    }
+
+    fn is_sound(&self) -> bool {
+        true
     }
 
     fn asks_size_alone(&self) -> bool {

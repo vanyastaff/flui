@@ -63,6 +63,12 @@
   live and predicted alike; `Kid::overlay`, a child that decides nothing of the size and is not asked
   for one; and `Room::OPEN`, `open`, `flipped` and `clamp_keeping_ratio`.
 
+- **`flui-rendering`**: what a node remembers from frame to frame, `#[remembers(M)]` on a configuration, and
+  `layout::Cx`, the third argument of a `BoxLayout` body. `memory` reads it, `remember` and
+  `remember_settled` leave the next one, and `propose` asks something outside, a `Decides`, to start a
+  motion or move a position. Both are taken over once a frame, after its last layout, however often the
+  body ran, and a question leaves neither.
+
 ### Changed
 
 - **`flui-objects`**: `RenderPhysicalModel` takes its outline as one value, a `SurfaceOutline` (a
@@ -163,11 +169,13 @@
 - **`flui-objects`**: `RenderAnimatedAlign` and `RenderAnimatedInset` are configurations: `new` takes the
   `Rc<dyn Animation<_>>` itself, and that of the inset the clip as well. `RenderAnimatedSizeFactor` is the
   box as large along one axis as its child times an animated factor, which the former had as a mode.
+- **`flui-objects`**: `RenderAnimatedSize` is a configuration as well, and what it follows is a memory of its
+  node.
 - **`flui-widgets`**: `AlignTransition`, `SizeTransition` and `PositionedTransition` have no state.
 - **`flui-objects`**: a `RenderRotatedBox` is hit inside its size alone, as a padding is: a child that
   shows itself elsewhere is out of its reach there. A child fitted into a box without an area is not
   announced to assistive technology, as it is not seen.
-- **`flui-testing`**: `has_visual_overflow` of a widget test answers for a `FittedBox` and an
+- **`flui-testing`**: `has_visual_overflow` of a widget test answers for a `FittedBox`, an `AnimatedSize` and an
   `UnconstrainedBox` whether the box cuts a child, so `false` where it clips nothing.
 
 ### Fixed
@@ -279,6 +287,7 @@
 - **`flui-objects`**: the setters of the fifteen boxes of one child that are configurations now, and
   `has_visual_overflow` of `RenderConstraintsTransformBox` and `RenderFittedBox`, and `scale_factors`,
   `align_offset`, `source_offset` and `effective_transform` of the latter.
+- **`flui-objects`**: the setters of `RenderAnimatedSize`, and its `state` and `has_visual_overflow`.
 - **`flui-testing`**: `fitted_box_transform` of a widget test, which nothing read.
 - **`flui-objects`**: `RenderLimitedBox::DEFAULT_MAX_WIDTH` and `DEFAULT_MAX_HEIGHT`, which were `None`.
 - **`flui-rendering`**: `context::DryBaselineChildRequest` and `context::DryBaselineChildResponse`: a dry

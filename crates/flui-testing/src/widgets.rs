@@ -1303,7 +1303,8 @@ impl LaidOut {
     /// `RenderAnimatedInset`). It is `true` when a child of the last layout
     /// that committed an answer lies outside the box, and before the first
     /// layout and after a layout that failed, that a descendant degraded or
-    /// whose size the walk refused. `RenderFittedBox`, `RenderConstraintsTransformBox`
+    /// whose size the walk refused. `RenderFittedBox`, `RenderAnimatedSize`,
+    /// `RenderConstraintsTransformBox`
     /// and `RenderAnimatedInset` answer by the clip they report, so `false` under `Clip::None`. Panics
     /// if `id` is none of them.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
@@ -1330,8 +1331,11 @@ impl LaidOut {
             {
                 return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderAnimatedSize>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderAnimatedSize>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if node
                 .downcast_render_object::<Mounted<RenderConstraintsTransformBox>>()

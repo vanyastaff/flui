@@ -1,20 +1,10 @@
 //! [`AnimatedSize`] — animates its own size toward its child's natural size
 //! whenever that size changes.
 //!
-//! This widget is
-//! structurally different from every sibling in this module
-//! (`AnimatedOpacity`, `AnimatedAlign`, `AnimatedPadding`): those all delegate
-//! their `build` to an existing plain widget (`Opacity`, `Align`, `Padding`)
-//! wrapped in [`AnimatedBuilder`](crate::AnimatedBuilder), rebuilding the tree
-//! every tick over a stateless render object. `RenderAnimatedSize` cannot work
-//! that way — it must **persist** across rebuilds (it owns the retarget state
-//! machine and drives its own layout via a self-dirty handle, per
-//! `docs/adr/ADR-0013-render-object-attach-self-dirty-handle.md`), so this
-//! widget's `build` returns a private [`RenderView`] directly, and
-//! `update_render_object` reaches the persistent render object through
-//! **targeted setters** — never `*render_object = ...` (that convention, used
-//! by `Align`, would silently wipe the in-flight animation state on every
-//! unrelated rebuild).
+//! Its siblings (`AnimatedOpacity`, `AnimatedAlign`, `AnimatedPadding`) know where they go when they
+//! are built. This one learns it from the layout of its child, so the box itself follows the child
+//! and asks for each resize ([`RenderAnimatedSize`]). The state owns the motion that carries them out
+//! ([`SizeMotion`]): it binds it to the frame registry and disposes it.
 
 use flui_animation::{MotionSpec, SpringDescription};
 use flui_foundation::CreationSite;
@@ -24,7 +14,7 @@ use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{
-    Child, EventContext, EventOutcome, IntoView, RenderView, ViewState, impl_render_view,
+    Child, ConfiguredView, EventContext, EventOutcome, IntoView, ViewState, impl_render_view,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -41,8 +31,7 @@ use flui_view::handler::event_callback;
 /// The first build sits at the child's size with no motion; each later
 /// layout whose child reports a different size animates toward it from the
 /// size shown, by a critically damped spring unless [`MotionBuilder`] says
-/// otherwise. See the module docs for why this widget does not follow the
-/// sibling `AnimatedBuilder` convention.
+/// otherwise.
 #[derive(Clone, StatefulView)]
 pub struct AnimatedSize {
     alignment: Alignment,
@@ -134,10 +123,8 @@ impl std::fmt::Debug for AnimatedSize {
     }
 }
 
-/// State for [`AnimatedSize`] — owns the [`SizeMotion`] that moves the shown
-/// size. `RenderAnimatedSize` receives only a handle: it retargets the size
-/// from layout and subscribes to it in its own `attach`, but never sees a
-/// `Vsync`, and the state binds, reconfigures and disposes it.
+/// State for [`AnimatedSize`]: owns the [`SizeMotion`] that moves the shown size, of which the box is
+/// given a handle.
 pub struct AnimatedSizeState {
     size: SizeMotion,
     mounted: Rc<Cell<bool>>,
@@ -158,7 +145,7 @@ impl StatefulView for AnimatedSize {
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         AnimatedSizeState {
-            size: SizeMotion::new(self.motion.clone(), None),
+            size: SizeMotion::new(None),
             mounted: Rc::new(Cell::new(true)),
             on_end: Rc::new(RefCell::new(self.on_end.clone())),
             child: self.child.clone(),
@@ -212,6 +199,7 @@ impl ViewState<AnimatedSize> for AnimatedSizeState {
     fn build(&self, view: &AnimatedSize, _ctx: &dyn BuildContext) -> impl IntoView {
         AnimatedSizeRenderView {
             size: self.size.handle(),
+            motion: view.motion.clone(),
             alignment: view.alignment,
             clip_behavior: view.clip_behavior,
             child: self.child.clone(),
@@ -219,10 +207,6 @@ impl ViewState<AnimatedSize> for AnimatedSizeState {
     }
 
     fn did_update_view(&mut self, _old_view: &AnimatedSize, new_view: &AnimatedSize) {
-        // The render object admits the motion at its next layout, together
-        // with any resize that layout starts: a motion-only change carries a
-        // resize in flight on from the size and velocity shown.
-        self.size.set_motion(new_view.motion.clone());
         let previous = self.on_end.replace(new_view.on_end.clone());
         drop(previous);
         self.child = new_view.child.clone();
@@ -235,56 +219,28 @@ impl ViewState<AnimatedSize> for AnimatedSizeState {
     }
 }
 
-/// Private render-view wrapper around the persistent [`RenderAnimatedSize`].
-///
-/// See the module docs: unlike every sibling, this does not delegate through
-/// `AnimatedBuilder`, and [`update_render_object`](RenderView::update_render_object)
-/// uses targeted setters (never replaces the render object), because
-/// `RenderAnimatedSize` persists its retarget state and listener
-/// subscriptions across rebuilds.
-#[derive(Clone)]
+/// The box itself, which keeps what it follows across rebuilds.
+#[derive(Debug, Clone)]
 struct AnimatedSizeRenderView {
     size: SizeMotionHandle,
+    motion: MotionSpec,
     alignment: Alignment,
     clip_behavior: Clip,
     child: Child,
 }
 
-impl std::fmt::Debug for AnimatedSizeRenderView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnimatedSizeRenderView")
-            .field("alignment", &self.alignment)
-            .field("clip_behavior", &self.clip_behavior)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RenderView for AnimatedSizeRenderView {
+impl ConfiguredView for AnimatedSizeRenderView {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderAnimatedSize;
+    type Render = RenderAnimatedSize;
 
-    fn create_render_object(
+    fn configure(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderAnimatedSize::new(self.size.clone(), self.alignment, self.clip_behavior)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // Targeted setters only: `render_object` is the SAME persistent
-        // instance across every rebuild (only `create_render_object` builds a
-        // new one). The size handle is not re-passed; the state's
-        // `SizeMotion` behind it is the same, and the state carries motion
-        // changes to it.
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_alignment(self.alignment);
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.sync_motion();
-        impact
+        _shown: Option<&RenderAnimatedSize>,
+    ) -> RenderAnimatedSize {
+        RenderAnimatedSize::new(self.size.clone(), self.motion.clone())
+            .with_alignment(self.alignment)
+            .with_clip_behavior(self.clip_behavior)
     }
 
     flui_view::single_child_view_children!();
