@@ -146,10 +146,9 @@ base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chu
 is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
 reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A
 `DrawOp::Spatial` whose scene binds `SurfaceContent::Layer(surface)` takes the recording of that
-id into its live surfaces, once per id. Replay rasterises each that an instance shows the camera before the
-scene's pass, as it does
-a picture surface (ADR-0432), into a pool texture as a picture's offscreen is until a scene's
-surfaces lower onto the frame graph (the ADR-0429 entry in `docs/gaps.md`). A refused surface (no
+id into its live surfaces, once per id. Before the scene's pass, replay rasterises each of them that an
+instance shows the camera, as it does a picture surface (ADR-0432), into a pool texture as a picture's
+offscreen is until a scene's
 texel, a non-finite transform, more than eight surfaces nested) skips its subtree, and a scene
 that names an id no walk recorded binds the material's fallback texture. A guard in `record_scene` ends every surface still open when the walk
 leaves, a panic included, and drops recordings no scene took; the same call runs when a walk

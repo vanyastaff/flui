@@ -31,8 +31,7 @@ pub(super) fn surfaces_seen(
         return seen;
     }
     let camera = Camera {
-        view: scene.camera().view_matrix(),
-        projection: scene.camera().projection_matrix(aspect),
+        view_projection: scene.camera().projection_matrix(aspect) * scene.camera().view_matrix(),
     };
     for (instance, surface) in scene.instances().iter().zip(instance_surfaces) {
         let Some(seen) = surface.and_then(|surface| seen.get_mut(usize::from(surface))) else {
@@ -44,8 +43,7 @@ pub(super) fn surfaces_seen(
 }
 
 struct Camera {
-    view: Matrix4,
-    projection: Matrix4,
+    view_projection: Matrix4,
 }
 
 impl Camera {
@@ -55,7 +53,7 @@ impl Camera {
             return true;
         }
         let vertices = instance.mesh.vertices();
-        let to_view = self.view * instance.transform;
+        let to_clip = self.view_projection * instance.transform;
         let culls = !instance.material.double_sided && !is_translucent(&instance.material);
         // The sides of the view that every corner so far stands beyond.
         let mut beyond = [true; 4];
@@ -63,9 +61,7 @@ impl Camera {
         for triangle in indices.as_chunks::<3>().0 {
             let corners = [0, 1, 2].map(|corner| {
                 let [x, y, z] = vertices[triangle[corner] as usize].position.map(f64::from);
-                // The vertex stage divides by the last too, for a matrix with a perspective.
-                let [x, y, z, w] = transform(&to_view, [x, y, z, 1.0]);
-                transform(&self.projection, [x / w, y / w, z / w, 1.0])
+                transform(&to_clip, [x, y, z, 1.0])
             });
             for [x, y, _, w] in corners {
                 for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
