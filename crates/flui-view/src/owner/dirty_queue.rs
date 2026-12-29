@@ -45,23 +45,25 @@ impl DirtyElement {
 pub(crate) struct DirtyQueue {
     heap: BinaryHeap<Reverse<DirtyElement>>,
     next_order: u64,
-    /// Whether a subtree has changed its depth since the entries were keyed.
-    depths_moved: bool,
+    /// Whether a subtree has moved since the entries were keyed.
+    subtree_moved: bool,
 }
 
 impl DirtyQueue {
-    /// Note that a subtree moved to another depth, so that its entries, and
-    /// their order against the rest, are stale until the next
-    /// [`rekey`](Self::rekey).
+    /// Note that a subtree moved under another parent, so that the depths of
+    /// its entries are stale, and the layout-builder scope each was sorted
+    /// into. An entry of the subtree may wait outside this heap, so an empty
+    /// one is noted too.
     ///
     /// A parent that takes in many moved children notes each of them, and the
-    /// queue is keyed again once, before the next element is built.
-    pub(crate) fn note_depths_moved(&mut self) {
-        self.depths_moved |= !self.heap.is_empty();
+    /// entries are sorted again once, before the next element is built.
+    pub(crate) fn note_subtree_moved(&mut self) {
+        self.subtree_moved = true;
     }
 
-    pub(crate) fn has_moved_depths(&self) -> bool {
-        self.depths_moved
+    /// Whether a subtree moved since this was last asked.
+    pub(crate) fn take_subtree_moved(&mut self) -> bool {
+        std::mem::take(&mut self.subtree_moved)
     }
 
     /// Queue `id` behind every entry already queued at `depth`.
@@ -85,7 +87,6 @@ impl DirtyQueue {
     /// Re-key every entry to `depth_of` its id, in place: the heap keeps its
     /// allocation and each entry its queue order.
     pub(crate) fn rekey(&mut self, mut depth_of: impl FnMut(ElementId) -> usize) {
-        self.depths_moved = false;
         if self.heap.is_empty() {
             return;
         }

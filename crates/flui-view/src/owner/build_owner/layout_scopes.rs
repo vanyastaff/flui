@@ -192,6 +192,15 @@ impl BuildOwner {
         }
     }
 
+    /// Sort every dirty element into the scope it stands in now, at its depth
+    /// there, and go on with those of `target`.
+    pub(super) fn repartition_for(&mut self, tree: &ElementTree, target: BuildScopeTarget) {
+        let live_scopes = self.take_live_layout_scope_ids(tree);
+        self.repartition_dirty(tree, &live_scopes);
+        self.activate_build_target(target);
+        self.recycle_live_layout_scope_ids(live_scopes);
+    }
+
     pub(crate) fn activate_build_target(&mut self, target: BuildScopeTarget) {
         let Some(queues) = self.build_scope_queues.as_mut() else {
             return;

@@ -337,7 +337,7 @@ fn retake_active_global_key(
 }
 
 /// Name `parent` and `slot` in the node of the retaken `id`, with the depth it
-/// has there. The build queue learns of a new depth, since elements of the
+/// has there. The build queue learns of the move, since elements of the
 /// subtree may wait in it. `None` where the element is gone.
 fn put_under(
     tree: &mut ElementTree,
@@ -348,9 +348,7 @@ fn put_under(
 ) -> Option<()> {
     let depth = tree.get(parent).map_or(0, ElementNode::depth) + 1;
     let node = tree.get_mut(id)?;
-    if node.depth() != depth {
-        owner.dirty_elements.note_depths_moved();
-    }
+    owner.dirty_elements.note_subtree_moved();
     node.parent = Some(parent);
     node.slot = slot;
     node.set_depth(depth);

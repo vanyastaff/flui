@@ -7,6 +7,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{ElementId, Single, TextScaleProfile, TextSize, TextSizeRequest, ViewKey};
+use flui_objects::RenderFlex;
 use flui_painting::TextSizing;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
@@ -300,6 +301,108 @@ fn a_layout_builder_claims_a_place_that_the_build_let_go() {
 
     assert_eq!(place.builds.get(), 2, "the layout reached the builder");
     assert_eq!(place.states.get(), 1, "the state moved with its element");
+}
+
+/// A [`Row`] that lays out its children, for a builder among them to build.
+#[derive(Clone)]
+struct Laid(Vec<BoxedView>);
+
+impl RenderView for Laid {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderFlex;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderFlex {
+        RenderFlex::column()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderFlex,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        for child in &self.0 {
+            visitor(child);
+        }
+    }
+}
+
+impl View for Laid {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+}
+
+/// A window whose layout builder shows `outer`, which reads its ancestry and has `inner` under it.
+/// `outer` is to lose `inner` and waits to be built, in the queue of the builder.
+fn outer_waits_in_a_builder(outer: &Place, builder: LayoutBuilder) -> Window {
+    let window = Window::showing(Laid(vec![builder.boxed()]));
+    *outer.shown.borrow_mut() = Reads(Vec::new()).boxed();
+    let (element, depth) = window.binding.with_element_tree(|tree| {
+        let mut places = tree.iter_nodes().filter(|(_, node)| {
+            let key = node.element().current_key();
+            key.is_some_and(|key| key.key_eq(&outer.key))
+        });
+        let (id, node) = places.next().expect("the place stands");
+        (id, node.depth())
+    });
+    window.binding.with_build_owner_mut(|owner| {
+        owner.schedule_build_for(element, depth, RebuildReason::StateChange)
+    });
+    window
+}
+
+/// The builder wraps `outer` while `inner` leaves it for the page. The turn of `outer` to build
+/// comes while it is out of the tree; claimed, it is built before what stands under it, which
+/// would take `inner` back by the old view.
+#[test]
+fn a_place_whose_turn_came_out_of_the_tree_is_built_before_what_stands_under_it() {
+    let inner = Place::over(Row::default());
+    let outer = Place::over(Reads(vec![inner.clone().boxed()]).boxed());
+    let builder = |wrapped: bool| {
+        let outer = outer.clone();
+        LayoutBuilder::new(move |_ctx, _constraints| {
+            if wrapped {
+                Reads(vec![outer.clone().boxed()]).boxed()
+            } else {
+                outer.clone().boxed()
+            }
+        })
+    };
+    let window = outer_waits_in_a_builder(&outer, builder(false));
+
+    window.show(Laid(vec![builder(true).boxed(), inner.clone().boxed()]));
+    window.lay_out().expect("the page is laid out");
+
+    assert_eq!((outer.states.get(), inner.states.get()), (1, 1));
+    assert_eq!(inner.builds.get(), 2, "it was built where it went, once");
+}
+
+/// `outer` and `inner` leave the builder for the page. The builder's queue holds `outer` still,
+/// and the build of the page takes it from there before it comes to what stands under it.
+#[test]
+fn a_place_that_left_a_layout_builder_is_built_before_what_stands_under_it() {
+    let inner = Place::over(Row::default());
+    let outer = Place::over(Reads(vec![inner.clone().boxed()]).boxed());
+    let window = outer_waits_in_a_builder(&outer, claims(&outer));
+
+    let empty = LayoutBuilder::new(|_ctx, _constraints| Row::default());
+    window.show(Laid(vec![
+        empty.boxed(),
+        outer.clone().boxed(),
+        inner.clone().boxed(),
+    ]));
+    window.lay_out().expect("the page is laid out");
+
+    assert_eq!((outer.states.get(), inner.states.get()), (1, 1));
+    assert_eq!(inner.builds.get(), 2, "it was built where it went, once");
 }
 
 /// Asks for text to be prepared while `waits`, then lays out its child.
