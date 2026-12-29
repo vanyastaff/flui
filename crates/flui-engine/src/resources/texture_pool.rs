@@ -486,6 +486,22 @@ mod tests {
         assert_eq!((memory.pinned, memory.transient), (0, 64 * 64 * 4));
     }
 
+    /// A chain counts the bytes of each of its levels, and is lent to who asks for as many.
+    #[test]
+    fn a_texture_with_levels_counts_them_and_is_lent_apart() {
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
+        let chain = pool.acquire_chain(8, 4, FORMAT, 3);
+        assert_eq!(chain.texture().mip_level_count(), 3);
+        drop(chain);
+        let memory = MemoryLedger::default().measure(&mut [&mut pool]);
+        assert_eq!((memory.pinned, memory.transient), (0, (32 + 8 + 2) * 4));
+        let _plain = pool.acquire(8, 4, FORMAT);
+        assert_eq!(pool.take_creations(), 2);
+        let _chain = pool.acquire_chain(8, 4, FORMAT, 3);
+        assert_eq!(pool.take_creations(), 0);
+    }
+
     /// Whatever ends the frame that held a texture, the next one draws in it.
     ///
     /// Red-check: with nothing done in the drop of `PooledTexture`, the pool
