@@ -44,7 +44,7 @@ Targets, each held by a test in Confirmation unless it says otherwise:
 | A read under a branch on the fragment | the same pixel as outside it |
 | Textures held for an image a program and an image shader read at one quality, `Low` or better | 1 |
 | A texel read at `None` | its own four bytes, whatever its alpha |
-| The HLSL naga writes of a program that reads one image | no longer than before; measured, not gated, as is the time Direct3D takes over it, which this machine cannot run |
+| The HLSL naga writes of a program that reads one image | no longer than before: missed, 47.1 KB for 45.0 KB, with none of the integer remainders the compiler spent its time on. Direct3D's own time over it was not measured, as this machine cannot run it |
 
 ## Decision drivers
 
