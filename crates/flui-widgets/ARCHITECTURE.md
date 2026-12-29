@@ -1766,7 +1766,7 @@ and begin another history.
 
 `DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
 a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
-pins the steps, the bounds and the chords, and `tests/editing_model.rs` holds any edits in any order
+pins the steps, the bounds and the chords, and `tests/editing_model.rs` holds the public calls in any order
 to a plain model of the controller.
 
 **Rejected:** a history of whole texts taken on a timer, which keeps a copy of the text for each

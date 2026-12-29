@@ -1,18 +1,22 @@
 //! A field's controller beside a model of what its documentation promises.
 //!
-//! A case is a list of edits, moves and steps through the history. After each one the controller
-//! must hold the text, the placeholders, the selection and its direction, and the steps to undo and
-//! redo that the model holds, and must have told its listeners once if anything changed and never
-//! otherwise. `proptest` cuts a failing case down to the few steps it needs, and those are what to
-//! put in a table test of `editable_text_history` or `editing_value`.
+//! A case is a list of edits, moves and steps through the history, each a public call. After each
+//! one the controller must hold the text, the placeholders, the selection and its direction, and the
+//! steps to undo and redo that the model holds, and must have told its listeners once if anything
+//! changed or something was inserted, an empty text included, and never otherwise. `proptest` cuts a
+//! failing case down to the few steps it needs, and those are what to put in a table test of
+//! `editable_text_history` or `editing_value`.
 //!
 //! The model is slow and plain on purpose. It finds a boundary by listing all of them, a step of
 //! its history holds the whole field before and after, and whether an edit joins the step before it
 //! is read from what the edit was. The controller works from the line around the caret and the
-//! shortest difference between two texts.
+//! shortest difference between two texts. Both take the characters and words of a text from
+//! `flui_painting::text_boundaries`, whose own tests hold those.
 //!
-//! No composition: only a mounted field's text store makes one. The limits of the history, a
-//! thousand steps and a mebibyte, are further than a case goes.
+//! What only a mounted field does is not here: what its text store writes for an input method, a
+//! composition included, for autocorrect or for assistive technology, a paste where a press landed,
+//! and the keys that delete, open or transpose by lines. The limits of the history, a thousand steps
+//! and a mebibyte, are further than a case goes.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +35,7 @@ use proptest::{collection::vec, prelude::*, sample::select};
 
 const MARK: char = '\u{FFFC}';
 
-/// One call of the controller. A place is a share of the text in 256ths, so that it lands inside
+/// One call of the controller. A place is a share of the text in 255ths, so that it lands inside
 /// characters too and stays in the text as the text shrinks.
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -395,15 +399,25 @@ impl Model {
 struct Reached {
     inside: Goal,
     joined: Goal,
+    nearly_the_same: Goal,
     chip_back: Goal,
     chip_gone: Goal,
     redone: Goal,
     whole_history: Goal,
 }
 
-/// The share `part` of `whole`, in 256ths.
+/// The share `part` of `whole`, in 255ths.
 fn share(part: u8, whole: usize) -> usize {
     usize::from(part) * whole / 255
+}
+
+/// Whether one of the two texts is the other with a character more at an end.
+fn one_apart(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    [long.strip_prefix(short), long.strip_suffix(short)]
+        .into_iter()
+        .flatten()
+        .any(|rest| graphemes(rest).count() == 1)
 }
 
 /// Does `step` on the controller and on the model, and answers what the controller returned and
@@ -419,6 +433,10 @@ fn both(
     let mut answers = (true, true);
     match step {
         Step::Insert(text) => {
+            let selected = &model.field.text[model.field.selected()];
+            reached
+                .nearly_the_same
+                .reach_if(!selected.is_empty() && !text.is_empty() && one_apart(selected, text));
             controller.insert_str(text);
             model.write(model.field.selected(), text);
         }
@@ -603,6 +621,7 @@ fn a_controller_does_what_the_model_of_editing_says() {
     let reached = Reached {
         inside: goals.must("a caret was asked for inside a character"),
         joined: goals.must("an edit joined the step before it"),
+        nearly_the_same: goals.must("a selection was replaced by a text one character away"),
         chip_back: goals.must("an undo brought a placeholder back"),
         chip_gone: goals.must("the content of a placeholder was let go"),
         redone: goals.must("a step was made again"),
