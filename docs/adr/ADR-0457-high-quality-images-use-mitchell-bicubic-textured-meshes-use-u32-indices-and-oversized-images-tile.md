@@ -183,7 +183,7 @@ Targets, each held by a test in Confirmation:
   texels it covers, weighed by the part covered and by alpha, as `mipmap_downsample.wgsl` makes
   a level of the one before. It goes out by bands and takes no second image in memory. The levels
   after it are made on the GPU. One entry serves every reader of premultiplied texels at every
-  `FilterQuality`; a program and a 3D material read them as given, and an image of a byte a channel
+  `FilterQuality`; a program and a material's data maps read them as given, and an image of a byte a channel
   has a second entry for those (ADR-0501 §1).
 - A gain map past the side is averaged the same way, each channel by itself, and admitted at what
   it is held in (`HeldMap`, ADR-0477).
