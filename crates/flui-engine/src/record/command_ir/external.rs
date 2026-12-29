@@ -2,6 +2,7 @@
 //! backdrop a pane of glass shows, or the content of a layer.
 
 use flui_foundation::geometry::Rect;
+use smallvec::SmallVec;
 
 use super::{
     BackdropOp, BlendMode, DrawRun, DrawSegment, LayerQuad, PendingOpacityLayer, RecordedRun,
@@ -49,7 +50,7 @@ pub(crate) struct ShownBackdrop {
 
 /// A layer whose quads a segment draws, by its number among those of its frame
 /// ([`crate::record::layer_place`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ShownLayer(pub(crate) u32);
 
 /// A quad of a layer as a segment is to draw it.
@@ -66,7 +67,7 @@ pub(crate) struct PlacedQuad {
 #[derive(Debug)]
 pub(crate) struct ShownQuads {
     pub(crate) layer: ShownLayer,
-    pub(crate) quads: Vec<PlacedQuad>,
+    pub(crate) quads: SmallVec<[PlacedQuad; 1]>,
 }
 
 impl SealedSegment {
@@ -133,11 +134,11 @@ impl PendingOpacityLayer {
     /// The quads that composite the layer from a target that holds the root pixels `held`, without
     /// those that write none; `None` where one takes a pass of its own: a mask cuts it, or it is mixed
     /// otherwise than over what is there.
-    pub(crate) fn placed_quads(&self, held: PixelBox) -> Option<Vec<PlacedQuad>> {
+    pub(crate) fn placed_quads(&self, held: PixelBox) -> Option<SmallVec<[PlacedQuad; 1]>> {
         if self.blend != BlendMode::SrcOver {
             return None;
         }
-        let mut placed = Vec::new();
+        let mut placed = SmallVec::new();
         for quad in self.quads() {
             let chain = quad.clip.map(|clip| &clip.chain);
             // Replay is to report a clip whose bounds are refused.

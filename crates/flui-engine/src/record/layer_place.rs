@@ -6,8 +6,10 @@
 
 use std::ops::Range;
 
+use smallvec::SmallVec;
+
 use super::{
-    batches::{SegmentPool, reads_what_is_drawn},
+    batches::SegmentPool,
     command_ir::{
         BackdropOp, DrawItem, DrawSegment, PendingOpacityLayer, SealedSegment, ShownLayer,
         ShownQuads,
@@ -42,18 +44,19 @@ pub(crate) fn place_layers(
         return held.end;
     }
     let after = items.split_off(held.end);
-    let part = items.split_off(held.start);
+    let mut part = std::mem::take(&mut pool.moved);
+    part.extend(items.drain(held.start..));
     let mut order = Order {
         items,
         first: held.start,
         open: None,
-        waiting: Vec::new(),
+        waiting: SmallVec::new(),
         texels: 0.0,
         attachment: pixels,
         pool,
         next,
     };
-    for item in part {
+    for item in part.drain(..) {
         match item {
             DrawItem::Segment(segment) => order.segment(segment),
             DrawItem::OpacityLayer(layer) => order.layer(layer),
@@ -62,6 +65,7 @@ pub(crate) fn place_layers(
         }
     }
     order.end(tail);
+    pool.moved = part;
     let end = items.len();
     items.extend(after);
     end
@@ -78,7 +82,7 @@ enum Samples {
 }
 
 impl Samples {
-    fn of(segment: &DrawSegment) -> Self {
+    fn of(segment: &mut SealedSegment) -> Self {
         if segment.draws_tessellated_edges() {
             Self::Four
         } else {
@@ -102,7 +106,7 @@ struct Order<'a> {
     /// Where the last item is a segment that takes the draws that follow, how its pass opens.
     open: Option<Samples>,
     /// The layers whose quads the next segment draws first: a pane of glass stands before them.
-    waiting: Vec<ShownQuads>,
+    waiting: SmallVec<[ShownQuads; 1]>,
     /// How many pixels the layers hold whose quads the open segment, or the next, draws.
     texels: f64,
     attachment: PixelBox,
@@ -112,7 +116,7 @@ struct Order<'a> {
 
 impl Order<'_> {
     fn segment(&mut self, mut segment: SealedSegment) {
-        let samples = Samples::of(&segment);
+        let samples = Samples::of(&mut segment);
         if !self.waiting.is_empty() {
             if segment.show_layers(&self.waiting, true) {
                 self.waiting.clear();
@@ -185,8 +189,13 @@ impl Order<'_> {
             (waiting.quads.iter())
                 .any(|quad| written.is_some_and(|pane| pane.meets(pixels_of(quad.output))))
         };
-        if reads_what_is_drawn(&pane, &self.items[self.first..]) || self.waiting.iter().any(covers)
-        {
+        let shown = self.attachment.rect();
+        let captures = |item: &DrawItem| {
+            matches!(item, DrawItem::Backdrop(earlier)
+                if pane.is_in_the_group_of(earlier) && shown.is_some_and(|shown| earlier.captures_in(shown)))
+        };
+        let is_led = pane.group.is_some() && self.items[self.first..].iter().rev().any(captures);
+        if !is_led || self.waiting.iter().any(covers) {
             self.settle();
         }
         if self.waiting.is_empty() {

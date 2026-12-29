@@ -75,9 +75,13 @@ fn layers_in_one_target_look_as_in_their_own() {
                         }
                         if random.below(6) == 0 {
                             let blur = ImageFilter::blur(FilterLength::new(3.0));
+                            // Some panes lie past their clip, and capture nothing.
+                            let aside = 45.0 * f64::from(random.below(3) / 2);
+                            let pane =
+                                Rect::from_xywh(area.left() + aside, area.top(), width, height);
                             painter
                                 .record_backdrop_filter(
-                                    area,
+                                    pane,
                                     &blur,
                                     BlendMode::SrcOver,
                                     Some(&group),
@@ -503,4 +507,36 @@ fn cards_with_a_group_in_them_share_a_target() {
         }
     });
     assert_eq!(items, ["target of 6", "segment with 6"]);
+}
+
+/// A pane its clip leaves nothing of captures no backdrop, so the next of its group does, and reads a
+/// layer drawn between them.
+#[test]
+fn a_layer_is_under_the_pane_after_it_that_captures() {
+    let items = items_of(|painter| {
+        let group = BackdropGroupKey::new();
+        let glass = |painter: &mut FramePainter, area: Rect<f64>| {
+            let blur = ImageFilter::blur(FilterLength::new(4.0));
+            painter
+                .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(&group))
+                .expect("the backdrop records");
+        };
+        label(painter, card(0).union(&card(5)));
+        painter.save();
+        painter.clip_rect(card(4), Clip::HardEdge);
+        glass(painter, card(0));
+        painter.restore();
+        fading(painter, card(1), 0.5);
+        glass(painter, card(2));
+        label(painter, card(3));
+    });
+    let read = [
+        "segment with 0",
+        "other",
+        "target of 1",
+        "segment with 1",
+        "other",
+        "segment with 0",
+    ];
+    assert_eq!(items, read);
 }

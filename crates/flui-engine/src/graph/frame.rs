@@ -658,7 +658,7 @@ impl FrameGraphBuilder<'_> {
         for image in &*segment.external_images {
             if let ExternalSource::Layer(layer, _) = image.texture
                 && let Some(Some(shown)) = self.frame.shown_layers.get(layer.0 as usize)
-                && !textures.contains(&shown.step.texture)
+                && textures.last() != Some(&shown.step.texture)
             {
                 textures.push(shown.step.texture);
             }

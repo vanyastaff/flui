@@ -103,6 +103,8 @@ pub(crate) struct SegmentPool {
     )>,
     /// The scratch of [`Self::join_runs`].
     run_order: RunOrder,
+    /// The items that [`super::layer_share`] and [`super::layer_place`] put in another order, while they do.
+    pub(crate) moved: Vec<DrawItem>,
 }
 
 impl SegmentPool {
@@ -111,6 +113,7 @@ impl SegmentPool {
             segments: Vec::with_capacity(4),
             path_shadow_buffers: Vec::with_capacity(4),
             run_order: RunOrder::default(),
+            moved: Vec::new(),
         }
     }
 
@@ -120,6 +123,7 @@ impl SegmentPool {
         self.path_shadow_buffers.clear();
         self.path_shadow_buffers.shrink_to_fit();
         self.run_order.release();
+        self.moved = Vec::new();
     }
 
     /// Whether draws keep the slot of a clip that holds them whole, to compare with.
@@ -349,7 +353,7 @@ impl RecordTarget<'_> {
 
 /// Whether `pane` reads what was drawn before it: the first of its group does. `earlier` is the order
 /// it follows.
-pub(crate) fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
+fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
     pane.group.is_none()
         || !(earlier.iter().rev())
             .any(|item| matches!(item, DrawItem::Backdrop(one) if pane.is_in_the_group_of(one)))

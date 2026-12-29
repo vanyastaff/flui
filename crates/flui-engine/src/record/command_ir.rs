@@ -555,6 +555,8 @@ pub(crate) struct DrawSegment {
     /// Whether a glyph takes the stripes of the display, so that all of the segment are drawn by
     /// the pipelines that know them: told once the frame is recorded (ADR-0528 §3).
     pub(crate) takes_stripes: bool,
+    /// What [`Self::draws_tessellated_edges`] is, once it was asked of the recorded segment.
+    pub(crate) has_edges: Option<bool>,
     /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
     pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
@@ -614,6 +616,11 @@ impl SealedSegment {
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
     pub(crate) fn append(&mut self, other: &Self) -> bool {
         self.0.append(&other.0)
+    }
+
+    /// [`DrawSegment::draws_tessellated_edges`].
+    pub(crate) fn draws_tessellated_edges(&mut self) -> bool {
+        self.0.draws_tessellated_edges()
     }
 
     /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
@@ -860,18 +867,29 @@ impl DrawSegment {
         }
     }
 
-    /// Whether a pass of the segment opens at four samples: one of its runs does
-    /// [`Self::run_draws_tessellated_edges`].
-    pub(crate) fn draws_tessellated_edges(&self) -> bool {
+    /// Whether a pass of the segment, into which no path is recorded any more, opens at four samples: one
+    /// of its runs does [`Self::run_draws_tessellated_edges`]. Every batch is looked at once, however
+    /// often segments are appended ([`Self::append`]).
+    pub(crate) fn draws_tessellated_edges(&mut self) -> bool {
+        if let Some(known) = self.has_edges {
+            return known;
+        }
         let is_mesh = |batch: &ResidentMeshBatch| {
             batch.geometry == PathGeometry::Mesh && batch.instance_count > 0
         };
-        !self.gradient_mesh_indices.is_empty()
+        let spans = [
+            &self.linear_gradient_runs,
+            &self.radial_gradient_runs,
+            &self.sweep_gradient_runs,
+        ];
+        let has_edges = (spans.iter()).any(|spans| spans.iter().any(|span| span.mesh.is_some()))
             || self
                 .batches_with_edges(0..self.tess_batches.len())
                 .next()
                 .is_some()
-            || self.resident_mesh_batches.iter().any(is_mesh)
+            || self.resident_mesh_batches.iter().any(is_mesh);
+        self.has_edges = Some(has_edges);
+        has_edges
     }
 
     /// How the batches of `run` draw, which are all drawn alike until the frame joins its runs, for
@@ -997,6 +1015,7 @@ impl DrawSegment {
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             placed_glyph_scissors: crate::record::budget::BudgetVec::new(),
             takes_stripes: false,
+            has_edges: None,
             clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
             parted: parted::PartedDraws::default(),
@@ -1008,6 +1027,7 @@ impl DrawSegment {
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
+        self.has_edges = None;
         self.parted.clear();
         self.shown_beneath = 0;
         self.clip_table.clear();
@@ -1050,6 +1070,7 @@ impl DrawSegment {
     /// charging their retained capacities against a fresh default frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) {
         self.takes_stripes = false;
+        self.has_edges = None;
         self.parted.clear();
         self.shown_beneath = 0;
         self.clip_table.clear();
@@ -1743,6 +1764,15 @@ impl BackdropOp {
                 written.intersect(&shown)
             })
             .filter(|written| !written.is_empty())
+    }
+
+    /// Whether the pane takes the backdrop its group shares, being the first of it, of an attachment
+    /// that holds `shown`: one that its clips leave no pixel of captures nothing, nor does one whose clip
+    /// replay refuses.
+    pub(crate) fn captures_in(&self, shown: Rect<f64>) -> bool {
+        self.clip.chain.root_pixels().is_ok()
+            && (self.written().and_then(|written| written.intersect(&shown)))
+                .is_some_and(|written| !written.is_empty())
     }
 }
 

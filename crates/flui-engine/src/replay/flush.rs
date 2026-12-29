@@ -38,7 +38,7 @@ use crate::{
 use flui_painting::paint::BlendMode;
 
 /// A texture of the frame graph that a quad of a segment shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ShownTexture {
     /// The last texture of the frame's run of a backdrop chain.
     Backdrop(u32),
@@ -672,9 +672,10 @@ impl GpuReplay {
         self.beneath_bindings.clear();
         for image in draws {
             if let Some(shown) = ShownTexture::of(&image.texture) {
-                if self.beneath_binding(shown).is_some() {
+                let place = self.place_of_binding(shown);
+                let Err(place) = place else {
                     continue;
-                }
+                };
                 let graph = replay_resources.frame_graph();
                 let made = match shown {
                     ShownTexture::Backdrop(run) => graph.filtered_backdrop(run),
@@ -691,17 +692,20 @@ impl GpuReplay {
                 };
                 resources.reserve_prepared(PreparedCost::objects(1))?;
                 encoder.count_bind_group_creations(1);
-                self.beneath_bindings.push(BeneathBinding {
-                    shown,
-                    holds,
-                    binding: texture_bind_group(
-                        device,
-                        &pipelines.texture_bind_group_layout,
-                        "Beneath Segment Binding",
-                        (sampler, &target.view),
-                        resources.texture_cache().sdr_range(),
-                    ),
-                });
+                self.beneath_bindings.insert(
+                    place,
+                    BeneathBinding {
+                        shown,
+                        holds,
+                        binding: texture_bind_group(
+                            device,
+                            &pipelines.texture_bind_group_layout,
+                            "Beneath Segment Binding",
+                            (sampler, &target.view),
+                            resources.texture_cache().sdr_range(),
+                        ),
+                    },
+                );
                 continue;
             }
             let ExternalSource::Application(lease, sampling) = &image.texture else {
@@ -836,10 +840,14 @@ impl GpuReplay {
     /// The binding of `shown`, `None` where the chain of a backdrop failed closed: its panes show
     /// nothing.
     fn beneath_binding(&self, shown: ShownTexture) -> Option<&BeneathBinding> {
+        let place = self.place_of_binding(shown).ok()?;
+        Some(&self.beneath_bindings[place])
+    }
+
+    /// Where the binding of `shown` stands, or is to, among those of the segment, which are in order.
+    fn place_of_binding(&self, shown: ShownTexture) -> Result<usize, usize> {
         self.beneath_bindings
-            .iter()
-            .rev()
-            .find(|beneath| beneath.shown == shown)
+            .binary_search_by_key(&shown, |beneath| beneath.shown)
     }
 
     fn replay_external_images_in_pass(

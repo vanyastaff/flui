@@ -142,8 +142,9 @@ fn share_in(
         return held.end;
     }
     let after = items.split_off(held.end);
-    let part = items.split_off(held.start);
-    for mut item in part {
+    let mut part = std::mem::take(&mut pool.moved);
+    part.extend(items.drain(held.start..));
+    for mut item in part.drain(..) {
         if let DrawItem::OpacityLayer(layer) = &mut item
             && may_share(layer, pixels)
         {
@@ -161,6 +162,7 @@ fn share_in(
             join_layers(items, held.start, pool);
         }
     }
+    pool.moved = part;
     let end = items.len();
     items.extend(after);
     end
@@ -192,7 +194,7 @@ fn join_segments(items: &mut Vec<DrawItem>, first: usize, at: usize, pool: &mut 
     let (before, after) = items.split_at_mut(at);
     if at > first
         && let (Some(DrawItem::Segment(one)), Some(DrawItem::Segment(two))) =
-            (before.last_mut(), after.first())
+            (before.last_mut(), after.first_mut())
         && one.draws_tessellated_edges() == two.draws_tessellated_edges()
         && one.append(two)
     {
@@ -231,7 +233,7 @@ fn partner(items: &mut [DrawItem]) -> Option<usize> {
 }
 
 /// Whether `layer` may draw with others: it is composited over what is there from its content alone,
-/// which is one segment, by a quad the segment after it can draw, and that content stays in the
+/// which is one segment, by a quad the segment around it can draw, and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
 /// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
 /// target.
