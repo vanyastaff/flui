@@ -7,12 +7,12 @@ use crate::{
     pipelines::variants::{coverage_must_not_fold, needs_portable},
     pixel_space::RootRect,
     record::{
-        blur_plan::Texels,
         clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
         command_ir::{GroupClip, ScissorRect},
         instancing::TextureInstance,
         lens::PaneLens,
+        texel_map::TexelMap,
         texel_read::TexelRead,
     },
     resources::uniform_pool::RingBlock,
@@ -181,7 +181,7 @@ impl GpuReplay {
     /// no segment follows it.
     pub(crate) fn composite_pane(
         &mut self,
-        (texture, held): (&wgpu::TextureView, Texels),
+        (texture, held): (&wgpu::TextureView, TexelMap),
         lens: &PaneLens,
         (output, reads): (Rect<f64>, Rect<f64>),
         (clip, scissor): (&GroupClip, ScissorRect),

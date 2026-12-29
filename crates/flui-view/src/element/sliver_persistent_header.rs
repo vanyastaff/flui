@@ -600,7 +600,7 @@ impl<R: PersistentHeaderRenderObject> ElementBehavior<PersistentHeaderView<R>, V
         core: &mut ElementCore<PersistentHeaderView<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        if !should_build_with_trace(core, "PersistentHeaderBehavior") {
+        if !should_build_with_trace(core.state(), "PersistentHeaderBehavior") {
             return crate::view::ChildViews::none();
         }
         if self.inner.render_id.is_none() {
@@ -620,14 +620,19 @@ impl<R: PersistentHeaderRenderObject> ElementBehavior<PersistentHeaderView<R>, V
             return crate::view::ChildViews::none();
         };
 
-        let ctx_choice = make_build_ctx(core, owner);
+        let ctx_choice = make_build_ctx(core.state(), owner);
         let ctx = ctx_choice.as_ctx();
-        let view = std::rc::Rc::clone(core.shared_view());
-        let child_view = build_or_recover(core, owner, "PersistentHeaderElement", move || {
-            view.delegate
-                .build(ctx, shrink.shrink_offset, shrink.overlaps_content)
-        });
-        single_child_views(core, child_view, "PersistentHeaderBehavior")
+        let view = core.view();
+        let child_view = build_or_recover(
+            core.building(),
+            owner,
+            "PersistentHeaderElement",
+            &mut || {
+                view.delegate
+                    .build(ctx, shrink.shrink_offset, shrink.overlaps_content)
+            },
+        );
+        single_child_views(core.state(), child_view, "PersistentHeaderBehavior")
     }
 
     /// Unregister before the render object is disposed.
