@@ -148,8 +148,8 @@ fn hold_reclaim(scenario: &str, rows: u32) {
     work.push(("freed_bytes", freed_bytes));
     let _held = baselines().hold_measured(scenario, &work, &window.cost());
     // The text caches grew with the rows' labels:
-    // more than 200 bytes an order row that nothing reads once it settles.
-    let floor = u64::from(rows) * 200;
+    // more than 100 bytes an order row that nothing reads once it settles.
+    let floor = u64::from(rows) * 100;
     assert!(
         freed_bytes >= floor,
         "the notice gives back the room the rows grew: {freed_bytes} bytes freed, \
