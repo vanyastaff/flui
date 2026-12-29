@@ -714,10 +714,21 @@ impl UiRuntime {
         recording: bool,
         origin: InputOrigin,
     ) -> Applied {
-        let journalled_before = self.agent_side.get().map_or(0, |agent| {
-            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent)
+        let journal = self.agent_side.get().map(|agent| {
+            agent.journal_input(
+                self,
+                presentation,
+                target.surface,
+                &input,
+                origin == InputOrigin::Agent,
+            )
         });
-        self.route_platform_input(target, presentation, input, recording, journalled_before)
+        let (journalled_before, mut first) = journal.unwrap_or_else(|| (0, FirstPanic::new()));
+        let applied = first.contain(|| {
+            self.route_platform_input(target, presentation, input, recording, journalled_before)
+        });
+        first.resume();
+        applied.expect("BUG: input whose routing panicked resumed the panic")
     }
 
     /// Route `input`, which `presentation` accepts, at `target`.

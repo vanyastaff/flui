@@ -211,6 +211,8 @@ impl InspectTree for SemanticsTree {
             out.field("reveal_rect", &node.reveal_rect().translate_offset(origin));
             out.field("clips_children", &node.clips_children())
                 .default(&false);
+            out.field("popup_page", &node.is_popup_page())
+                .default(&false);
         }
     }
 }
