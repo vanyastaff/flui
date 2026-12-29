@@ -2058,8 +2058,13 @@ fn a_slot_that_is_not_shown_settles_not_shown_and_redraws_in_full_when_shown() {
 /// A window hidden and shown again with no frame between is painted in full:
 /// what its system kept of it while it was hidden is not known.
 ///
-/// Red-check: with the shown window owing nothing, its frame paints its damage
-/// alone.
+/// Red-check: the shown window owes nothing, and its frame paints its damage alone.
+/// ```diff
+/// src/executor/turn.rs
+///              if !self.slot.visibility.is_shown() && visibility.is_shown() {
+/// -                self.slot.owe_full(RESET);
+///              }
+/// ```
 #[test]
 fn a_window_shown_again_with_no_frame_between_redraws_in_full() {
     let mut rig = rig();
