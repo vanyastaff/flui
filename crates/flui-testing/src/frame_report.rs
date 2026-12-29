@@ -504,8 +504,13 @@ mod tests {
     /// them list the same baseline counters, so a perf scenario's baseline
     /// never holds one (ADR-0459 §2).
     ///
-    /// Red-check: add a key that reads `raster.phases.total_micros()` to
-    /// `counters` and the two lists differ.
+    /// Red-check: add `raster.phases.total_micros()` into one of the counters
+    /// and the two lists differ.
+    /// ```diff
+    /// src/frame_report.rs
+    /// -        Counter::new("damage_full", Scene, |r| r.scene.damage_full),
+    /// +        Counter::new("damage_full", Scene, |r| r.scene.damage_full + r.raster.as_ref().map_or(0, |raster| raster.phases.total_micros())),
+    /// ```
     #[test]
     fn perf_baselines_ignore_phase_times() {
         use flui_foundation::{PhaseTime, RasterCounters};
