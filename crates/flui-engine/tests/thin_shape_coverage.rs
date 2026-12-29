@@ -20,6 +20,7 @@
 //! - strokes 0.05 to 0.7 wide of a rounded rectangle with four independent
 //!   corners, and the strokes and a ring of boxes under three pixels across,
 //!   on either side of the band instance's bound;
+//! - boxes 20 by 14 sheared across, whose corners two sides cut unequally;
 //! - circles of radius 0.1 to 0.5 and a 0.6 by 0.2 oval;
 //! - shapes one to two pixels across their longer axis and under one across
 //!   their shorter, where the point coverage blends into the field;
@@ -113,6 +114,9 @@ enum Placement {
     /// Turned by 17 degrees, then scaled by 1.5 across and 0.75 down, so its
     /// axes are no longer perpendicular on the device.
     Stretched,
+    /// Sheared across by twice its height, so a pixel is wider across its upright sides than
+    /// across its level ones.
+    Sheared,
 }
 
 impl Placement {
@@ -123,6 +127,7 @@ impl Placement {
             Self::Halved => (0.5, 0.0, 0.0, 0.5),
             Self::Turned => (cos, sin, -sin, cos),
             Self::Stretched => (1.5 * cos, 0.75 * sin, -1.5 * sin, 0.75 * cos),
+            Self::Sheared => (1.0, 0.0, 2.0, 1.0),
         };
         Affine {
             a,
@@ -767,6 +772,31 @@ fn a_circle_or_oval_covers_its_area_at_any_size_and_map() {
         Placement::Stretched,
     ];
     let found = failures_within(&renderer, &shapes, &placements, SUM, LEVELS);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A sheared box is cut by both sides that meet at a corner, by the one that cuts deeper as well
+/// where the other is nearer in the box's own units.
+#[test]
+fn a_sheared_corner_is_cut_by_both_its_sides() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let rect = Rect::from_ltrb(-10.0, -7.0, 10.0, 7.0);
+    let square = [Radius::circular(0.0); 4];
+    let shapes = [
+        thin_rrect("rect 20 by 14", rect, square),
+        thin_rrect("rrect 20 by 14", rect, [Radius::circular(4.0); 4]),
+        thin_rrect(
+            "rrect 20 by 14 with elliptical corners",
+            rect,
+            [Radius::elliptical(5.0, 3.0); 4],
+        ),
+        thin_rsuperellipse("superellipse 20 by 14", rect, 4.0),
+        thin_ring("rect 20 by 14", rect, 0.0, 4.0),
+        stroked_rrect("rrect 20 by 14", rect, [2.0; 4], 6.0),
+    ];
+    let found = failures_within(&renderer, &shapes, &[Placement::Sheared], 0.02, 255.0 / 6.0);
     assert!(found.is_empty(), "{found:#?}");
 }
 

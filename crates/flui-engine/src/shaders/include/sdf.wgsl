@@ -296,6 +296,10 @@ struct SubpixelShape {
     /// one device pixel across both axes, falling to 0 at two pixels across
     /// its longer one.
     point_weight: f32,
+    /// The least coverage any side of `grown` leaves the pixel. A field answers for one side, the
+    /// nearest in the units of `p`; where a skew makes a pixel wider across another side, that one
+    /// may cut deeper into the pixel.
+    side_coverage: f32,
 }
 
 /// Measures the shape `SubpixelShape` describes; `round` states that it is
@@ -316,6 +320,11 @@ fn subpixelShape(
     let pixel = axisPixels(derivatives);
     var shape: SubpixelShape;
     shape.grown = max(half, 0.5 * pixel);
+    let past_sides = abs(p) - shape.grown;
+    shape.side_coverage = min(
+        edgeCoverage(past_sides.x, pixel.x),
+        edgeCoverage(past_sides.y, pixel.y),
+    );
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
     shape.scale = ratio.x * ratio.y;
     let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
@@ -352,7 +361,7 @@ fn subpixelShape(
 /// shrinks below two device pixels. A shape two device pixels across its
 /// longer axis and one across its shorter draws `coverage` exactly.
 fn subpixelCoverage(shape: SubpixelShape, coverage: f32) -> f32 {
-    let grown = coverage * shape.scale;
+    let grown = min(coverage, shape.side_coverage) * shape.scale;
     return select(
         mix(grown, shape.point_coverage, shape.point_weight),
         grown,
