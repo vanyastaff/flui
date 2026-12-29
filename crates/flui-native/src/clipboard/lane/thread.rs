@@ -1,11 +1,13 @@
-//! The thread every Apple clipboard of the process does its pasteboard work on
-//! (`NSPasteboard` on macOS, `UIPasteboard` on iOS), through the queue of
-//! [`clipboard::lane`](crate::clipboard::lane).
+//! A clipboard a thread of its own serves, for the hosts whose clipboard any
+//! thread may talk to: `NSPasteboard` on macOS, `UIPasteboard` on iOS and
+//! `ClipboardManager` on Android. The process has one such thread, behind the
+//! queue of [`lane`](super). Win32's clipboard wants a window and tries again
+//! to open, so it has a thread of its own kind.
 //!
 //! Off the owner thread a lazy `NSPasteboardItemDataProvider`, an
-//! `NSItemProvider` or a Universal Clipboard handoff never stalls the UI loop,
-//! while reads, writes and conditional clears keep the order they were asked
-//! in.
+//! `NSItemProvider`, a Universal Clipboard handoff or an Android content
+//! provider never stalls the UI loop, while reads, writes and conditional
+//! clears keep the order they were asked in.
 
 #![forbid(unsafe_code)]
 
@@ -20,42 +22,40 @@ use flui_platform::{
     ClipboardWritten, capability::Resolver,
 };
 
-use crate::clipboard::lane::{
-    Queued, Requests, ServedClipboard, Task, clear_before_exit, refuse, report,
-};
+use super::{Queued, Requests, ServedClipboard, Task, clear_before_exit, refuse, report};
 use crate::host::{ExpiredClear, ExpiredEntry};
 
-/// One clipboard's pasteboard work. Only the thread locks it, one request at a
+/// What serves one clipboard. Only the thread locks it, one request at a
 /// time, so the lock is never contended: it is how the work reaches the thread.
 type Shared = Arc<CrossThreadMutex<dyn ServedClipboard + Send>>;
 
-/// The process's one pasteboard thread's queue, `None` when the thread could not
+/// The process's one clipboard thread's queue, `None` when the thread could not
 /// be started.
 ///
-/// The pasteboard server is one resource of the process, and AppKit does not
+/// The system's clipboard is one resource of the process, and AppKit does not
 /// serialize two threads talking to it: two threads writing one named
-/// `NSPasteboard` at once crash inside AppKit. Every [`Pasteboard`] therefore
+/// `NSPasteboard` at once crash inside AppKit. Every [`QueuedClipboard`] therefore
 /// queues here, however many clipboards the process makes. The bounds and the
 /// order are the process's too: in a process with several clipboards one's burst
 /// can fill the queue for another, and a clear before exit waits behind the
 /// reads queued before it.
-/// ADR-0097 class `process`: the static mirrors the process's pasteboard
+/// ADR-0097 class `process`: the static mirrors the process's clipboard
 /// connection.
 fn process_queue() -> Option<Requests<Shared>> {
     static QUEUE: OnceLock<Option<Requests<Shared>>> = OnceLock::new();
     QUEUE.get_or_init(start).clone()
 }
 
-/// Start a pasteboard thread, which ends with the last end of its queue.
+/// Start a clipboard thread, which ends with the last end of its queue.
 fn start() -> Option<Requests<Shared>> {
     let (requests, taken) = Requests::new();
     match std::thread::Builder::new()
-        .name("flui-pasteboard".to_owned())
+        .name("flui-clipboard".to_owned())
         .spawn(move || serve(&taken))
     {
         Ok(_handle) => Some(requests),
         Err(error) => {
-            tracing::error!(%error, "failed to start the pasteboard thread");
+            tracing::error!(%error, "failed to start the clipboard thread");
             None
         }
     }
@@ -78,15 +78,15 @@ fn serve(requests: &Receiver<Queued<Shared>>) {
     }
 }
 
-/// One clipboard, its pasteboard work done on the process's pasteboard thread.
-pub(crate) struct Pasteboard {
+/// One clipboard, whose requests the process's clipboard thread serves.
+pub(crate) struct QueuedClipboard {
     queue: Option<Requests<Shared>>,
     work: Shared,
 }
 
-impl Pasteboard {
+impl QueuedClipboard {
     /// A clipboard whose requests `work` serves, in order with every other
-    /// Apple clipboard's.
+    /// clipboard's of the process.
     pub(crate) fn new(work: impl ServedClipboard + Send + 'static) -> Self {
         Self::on(process_queue(), work)
     }
@@ -136,6 +136,7 @@ mod tests {
     use flui_platform::{ClipboardFormat, transfer::data::TransferLimits};
 
     use super::*;
+    use crate::clipboard::lane::PayloadRead;
     use crate::clipboard::queued::MAX_QUEUED_BYTES;
     use crate::testing::clipboard::SettlingOwner;
 
@@ -167,8 +168,8 @@ mod tests {
             Ok(Some(Arc::from("rendered")))
         }
 
-        fn read(&mut self, _: &ClipboardAsk) -> ClipboardPayloadRead {
-            Ok(None)
+        fn read(&mut self, _: &ClipboardAsk) -> PayloadRead {
+            Ok(None).into()
         }
 
         fn write(&mut self, _: ClipboardWrite) -> ClipboardWritten {
@@ -192,7 +193,7 @@ mod tests {
     fn a_provider_that_takes_its_time_never_holds_the_owner() {
         let (work, written) = Provided::new();
         let gate = Arc::clone(&work.gate);
-        let pasteboard = Pasteboard::on(start(), work);
+        let pasteboard = QueuedClipboard::on(start(), work);
         let owner = SettlingOwner::new();
         let within = Duration::from_secs(5);
 
@@ -232,9 +233,10 @@ mod tests {
     /// Several clipboards of one process write one after another on one
     /// thread: AppKit crashes when two threads write one pasteboard at once.
     #[test]
-    fn every_apple_clipboard_of_the_process_shares_one_thread() {
+    fn every_clipboard_of_the_process_shares_one_thread() {
         let (work, written) = Provided::new();
-        let clipboards: Vec<Pasteboard> = (0..8).map(|_| Pasteboard::new(work.clone())).collect();
+        let clipboards: Vec<QueuedClipboard> =
+            (0..8).map(|_| QueuedClipboard::new(work.clone())).collect();
         let owner = SettlingOwner::new();
         for clipboard in clipboards.iter().chain(&clipboards) {
             let (_completion, answer) = owner.pending::<ClipboardWritten>();
@@ -252,7 +254,7 @@ mod tests {
     #[test]
     fn a_lone_write_past_the_byte_bound_reaches_the_pasteboard() {
         let (work, _written) = Provided::new();
-        let pasteboard = Pasteboard::on(start(), work);
+        let pasteboard = QueuedClipboard::on(start(), work);
         let owner = SettlingOwner::new();
         let (mut written, answer) = owner.pending::<ClipboardWritten>();
         let text = "x".repeat(MAX_QUEUED_BYTES + 1);

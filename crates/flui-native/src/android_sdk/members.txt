@@ -10,10 +10,7 @@ Landroid/app/Activity;->getWindowManager()Landroid/view/WindowManager;
 Landroid/app/Activity;->isInMultiWindowMode()Z
 Landroid/app/Activity;->setRequestedOrientation(I)V
 Landroid/app/UiModeManager;->getContrast()F
-Landroid/content/ClipData$Item;->getText()Ljava/lang/CharSequence;
 Landroid/content/ClipData;->getDescription()Landroid/content/ClipDescription;
-Landroid/content/ClipData;->getItemAt(I)Landroid/content/ClipData$Item;
-Landroid/content/ClipData;->getItemCount()I
 Landroid/content/ClipData;->newPlainText(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;
 Landroid/content/ClipDescription;->getExtras()Landroid/os/PersistableBundle;
 Landroid/content/ClipDescription;->setExtras(Landroid/os/PersistableBundle;)V

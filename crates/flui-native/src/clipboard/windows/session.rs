@@ -39,7 +39,7 @@ use windows::Win32::{
 };
 
 use crate::clipboard::cf_html;
-use crate::clipboard::lane::ServedClipboard;
+use crate::clipboard::lane::{PayloadRead, ServedClipboard};
 use crate::host::{
     ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, admit_payload_bytes, admit_text,
     host_text,
@@ -98,15 +98,8 @@ impl<'thread> Opened<'thread> {
     }
 }
 
-impl ServedClipboard for Opened<'_> {
-    fn read_text(&mut self) -> ClipboardRead {
-        let text = self.session.text(admit_text)?;
-        text.map_or(Ok(None), host_text)
-    }
-
-    /// The first format in `ask` that the clipboard holds, measured against
-    /// `ask.limits()` before it is copied (ADR-0312 §7).
-    fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+impl Opened<'_> {
+    fn payload(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
         for format in ask.formats() {
             let found = match format {
                 ClipboardFormat::Text => self
@@ -122,6 +115,19 @@ impl ServedClipboard for Opened<'_> {
             }
         }
         Ok(None)
+    }
+}
+
+impl ServedClipboard for Opened<'_> {
+    fn read_text(&mut self) -> ClipboardRead {
+        let text = self.session.text(admit_text)?;
+        text.map_or(Ok(None), host_text)
+    }
+
+    /// The first format in `ask` that the clipboard holds, measured against
+    /// `ask.limits()` before it is copied (ADR-0312 §7).
+    fn read(&mut self, ask: &ClipboardAsk) -> PayloadRead {
+        self.payload(ask).into()
     }
 
     fn write(&mut self, write: ClipboardWrite) -> ClipboardWritten {
