@@ -50,7 +50,7 @@ impl Workload {
     }
 }
 
-/// [`Linear`] that no motion track states: the fade stays an animation, a frame of the tree at each
+/// [`Linear`] that no motion track states: the colour and the fade stay animations, a frame of the tree at each
 /// refresh, as this bench measures it.
 #[derive(Debug)]
 struct Untold;
@@ -106,7 +106,7 @@ impl ViewState<Population> for PopulationState {
                         .child(SizedBox::square(10.0))
                         .color(view.workload.color(target))
                         .duration(RUN)
-                        .curve(Linear)
+                        .curve(Untold)
                         .boxed()
                 } else {
                     ColoredBox::new(Color::BLUE)

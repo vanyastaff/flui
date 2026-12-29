@@ -323,9 +323,9 @@ fn warm_path_recording(c: &mut Criterion) {
         }
     }
     path.close();
-    // An aliased stroke takes the tessellated route, so the benchmark measures the path
+    // A stroke that shares its edges takes the tessellated route, so the benchmark measures the path
     // cache that route consumes.
-    let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
+    let paint = Paint::stroke(Color::RED, 2.0).with_shared_edges(true);
     let mut painter = FramePainter::with_shared_device(
         device,
         queue,

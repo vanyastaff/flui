@@ -60,7 +60,8 @@ bitflags! {
     /// Bit 16: CHILDREN_STAY_IN_SIZE
     /// Bit 17: LAYOUT_UNSETTLED
     /// Bit 18: LAYOUT_UNCOMMITTED
-    /// Bits 19-31: Reserved for future use
+    /// Bit 19: PLACED_UNDER_TRANSFORM
+    /// Bits 20-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -196,6 +197,13 @@ bitflags! {
         /// is when a clean node fails under changed constraints and when a
         /// node poisons. Raised at the start, so no error or unwind can skip it.
         const LAYOUT_UNCOMMITTED = 1 << 18;
+
+        /// The parent placed this node under a transform beside its offset
+        /// (`LayoutContext::place_child_under`), which the tree keeps for it.
+        ///
+        /// Written with that transform when the parent's layout commits, and
+        /// tested by every reader of the placement before it asks the tree.
+        const PLACED_UNDER_TRANSFORM = 1 << 19;
     }
 }
 

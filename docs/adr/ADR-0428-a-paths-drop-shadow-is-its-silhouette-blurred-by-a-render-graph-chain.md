@@ -94,7 +94,7 @@ the path cache keeps for it ([ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-
 blur leaves the texel of the mask at a device pixel. A wide blur makes the texel coarser
 (`ShadowTile::texel_of`), and the tiles are cut for that texel, so its box stays inside a tile's reach.
 A path the tiles refuse (a transform that leans its axes past ADR-0512's bound, a contour past its
-limits) and a paint without anti-aliasing are tessellated once at the transform's scale into the segment
+limits) is tessellated once at the transform's scale into the segment
 pool's recycled buffers, on the frame's budget. A frame that draws its fills from triangles
 ([ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md))
 still cuts its masks from tiles, whose pages it uploads with those of its shaded paths. The segment is
@@ -140,7 +140,8 @@ outruns the warm-up builds it through `PipelineDevice::on_frame` and counts it.
   the transients pooled, and the pipelines prebuilt.
 - Bad, because a path shadow is three passes and a composite where the copies were one batch, and
   its chunk is recorded again each frame. No frame time has been measured on any device.
-- Bad, because a path the tiles refuse and one drawn without anti-aliasing keep a mask of whole texels:
+- Bad, because a path the tiles refuse, and one drawn without anti-aliasing, whose tiles have whole pixels,
+  keep a mask of whole texels:
   below a sigma of about half a pixel its edge shows the pixel grid.
 - Bad, because a tile past the device's texture limit has a texel wider than its tiles were cut for, and a
   pixel's box is held to a tile's reach (`pathHalfBox`): the edge there is that of a narrower box.

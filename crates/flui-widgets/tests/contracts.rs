@@ -1802,6 +1802,7 @@ fn animation_and_visibility() {
             ("implicit_animations::container_property_motion_settles_and_unmounts_independently", crate::implicit_animations::container_property_motion_settles_and_unmounts_independently),
             ("implicit_animations::container_refused_property_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_property_motion_preserves_the_admitted_goals),
             ("implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix", crate::implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix),
+            ("implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals),
             ("implicit_animations::an_absent_container_transform_owns_no_frame_registration", crate::implicit_animations::an_absent_container_transform_owns_no_frame_registration),
             ("implicit_animations::container_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::container_registry_migration_finishes_before_a_wake_failure),
             ("implicit_animations::align_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::align_registry_migration_finishes_before_a_wake_failure),
@@ -2621,6 +2622,10 @@ fn motion_tracks() {
             (
                 "motion_tracks::a_clip_opens_with_no_frame_of_the_tree",
                 crate::motion_tracks::a_clip_opens_with_no_frame_of_the_tree,
+            ),
+            (
+                "motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree",
+                crate::motion_tracks::a_container_changes_its_colour_with_no_frame_of_the_tree,
             ),
             (
                 "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",
