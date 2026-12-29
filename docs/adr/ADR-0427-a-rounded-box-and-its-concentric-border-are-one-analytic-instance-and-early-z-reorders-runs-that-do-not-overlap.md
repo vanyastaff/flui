@@ -175,7 +175,8 @@ Such a draw goes by the ordered pass's pipeline in a twin that tests the depth a
 puts all of its fragments at one depth, so its instances and shaders are the ordered pass's. Changing
 the pipeline costs what a run costs there, so the pass is taken where the opaque boxes after the first
 add up to a 32nd of the attachment and at least 4096 pixels (`hides_enough`, an estimate: it does not ask
-what lies under each); a segment of compact instances alone takes it from four boxes or two runs on.
+what lies under each); a segment of compact instances alone, a box among them, takes it from four boxes or
+two runs on.
 Of a run of boxes in which compact ones and others alternate, what follows the fourth change is one draw,
 whose opaque boxes hide only what is painted before it. The ordered pass
 keeps a segment that holds a draw at four samples, a mesh, a shader fill, a blend mode other than
@@ -242,7 +243,8 @@ fails the stroke.
 - `every_kind_beside_a_card_is_drawn_in_its_pass_and_changes_no_pixel` and
   `the_kinds_follow_each_other_in_one_pass` (`crates/flui-engine/src/painter/tests/among_occluders.rs`)
   read back each kind of draw the pass takes beside a card that hides some of it, and all of them
-  together, from this pass and from the ordered one.
+  together, from this pass and from the ordered one, but for a picture in Y'CbCr, whose twin only the
+  warm-up's tests build.
 - `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
   compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
   the 8x8 supersampled oracle.

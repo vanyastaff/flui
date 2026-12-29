@@ -15,7 +15,7 @@
 //!
 //! Every other run the pass takes ([`is_drawn_among_occluders`]) is drawn as the ordered pass
 //! draws it, by pipelines that test the depth, at the one depth the viewport gives it. A segment
-//! of compact draws alone takes the pass where it has more than a few boxes or a second run; any
+//! of compact draws alone, a box among them, takes the pass from a few boxes or a second run on; any
 //! other where enough is hidden
 //! ([`hides_enough`]).
 
@@ -202,6 +202,19 @@ fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
 /// device pixels: a smaller one hides less than its vertices cost.
 const LEAST_SOLID_AREA: f32 = 1024.0;
 
+/// The least whole number not under `value`. `f32::ceil` is a call where the target has no
+/// instruction for it, four times a box. Past the range of `i32` the answer stops at its end,
+/// which lies outside every attachment.
+fn ceil(value: f32) -> f32 {
+    let whole = value as i32 as f32;
+    if whole < value { whole + 1.0 } else { whole }
+}
+
+/// The greatest whole number not over `value`, as [`ceil`].
+fn floor(value: f32) -> f32 {
+    -ceil(-value)
+}
+
 /// The whole pixels a compact rounded box covers with its opaque colour, as one rectangle
 /// `[x, y, width, height]`: the box inset at each side by what its longer corner there takes,
 /// `r (1 - 1/√2)`, where a square between two arcs touches both. The centre of a pixel within it
@@ -215,10 +228,10 @@ fn solid_part(inst: &RectInstance) -> Option<[f32; 4]> {
     }
     let [x, y, width, height] = inst.bounds;
     let [top_left, top_right, bottom_right, bottom_left] = inst.corner_radii;
-    let left = (x + top_left.max(bottom_left) * CORNER).ceil();
-    let top = (y + top_left.max(top_right) * CORNER).ceil();
-    let right = (x + width - top_right.max(bottom_right) * CORNER).floor();
-    let bottom = (y + height - bottom_right.max(bottom_left) * CORNER).floor();
+    let left = ceil(x + top_left.max(bottom_left) * CORNER);
+    let top = ceil(y + top_left.max(top_right) * CORNER);
+    let right = floor(x + width - top_right.max(bottom_right) * CORNER);
+    let bottom = floor(y + height - bottom_right.max(bottom_left) * CORNER);
     let (width, height) = (right - left, bottom - top);
     (width > 0.0 && height > 0.0).then_some([left, top, width, height])
 }
@@ -312,7 +325,18 @@ fn add_stretches(
 
 /// Whether the pass has instances of its own for `rect`.
 fn is_compact_rect(rect: &RectInstance) -> bool {
-    is_strictly_opaque_rect(rect) || is_compact_rounded_rect(rect)
+    // Most boxes are, and by the shorter of the two rules.
+    is_compact_rounded_rect(rect) || is_strictly_opaque_rect(rect)
+}
+
+/// How many of the boxes `rects` begins with are all compact ([`is_compact_rect`]) or all not.
+fn stretch_len(rects: &[RectInstance]) -> usize {
+    let is_compact = rects.first().is_some_and(is_compact_rect);
+    let end = rects
+        .iter()
+        .skip(1)
+        .position(|rect| is_compact_rect(rect) != is_compact);
+    end.map_or(rects.len(), |at| at + 1)
 }
 
 /// Whether the compact pipelines draw `run` under `clip`: all of it, or of a run of boxes those
@@ -394,8 +418,15 @@ fn area([_, _, width, height]: [f32; 4]) -> f32 {
     width * height
 }
 
-/// The part of `rect` that hides what is beneath it, cut by its scissor, in root pixels; `None`
-/// where it is less than [`LEAST_SOLID_AREA`].
+/// `part` cut by its scissor, in root pixels, where at least [`LEAST_SOLID_AREA`] is left of it.
+fn worth_hiding(part: [f32; 4], scissor: TexelRect, origin: AttachmentOrigin) -> Option<[f32; 4]> {
+    if area(part) < LEAST_SOLID_AREA {
+        return None;
+    }
+    cut_by_scissor(part, scissor, origin).filter(|&part| area(part) >= LEAST_SOLID_AREA)
+}
+
+/// The part of `rect` that hides what is beneath it ([`worth_hiding`]).
 fn occluder(rect: &RectInstance, scissor: TexelRect, origin: AttachmentOrigin) -> Option<[f32; 4]> {
     let solid = if is_strictly_opaque_rect(rect) {
         Some(rect.bounds)
@@ -404,9 +435,7 @@ fn occluder(rect: &RectInstance, scissor: TexelRect, origin: AttachmentOrigin) -
     } else {
         None
     };
-    solid
-        .and_then(|part| cut_by_scissor(part, scissor, origin))
-        .filter(|&part| area(part) >= LEAST_SOLID_AREA)
+    solid.and_then(|part| worth_hiding(part, scissor, origin))
 }
 
 /// The least part of the attachment that occluders cover, by the estimate of [`hides_enough`], for a
@@ -501,10 +530,12 @@ impl EarlyZState {
             match run {
                 DrawRun::Rect(range) => {
                     let mut start = range.start;
-                    let stretches = segment.rect_batch.instances[range.clone()]
-                        .chunk_by(|one, next| is_compact_rect(one) == is_compact_rect(next));
-                    for (number, stretch) in stretches.enumerate() {
-                        let draws = start..start + stretch.len();
+                    let rects = &segment.rect_batch.instances;
+                    for number in 0.. {
+                        if start == range.end {
+                            break;
+                        }
+                        let draws = start..start + stretch_len(&rects[start..range.end]);
                         start = draws.end;
                         if number == MOST_STRETCHES && draws.end < range.end {
                             let rest = draws.start..range.end;
@@ -532,7 +563,7 @@ impl EarlyZState {
                             }));
                             break;
                         }
-                        if !is_compact_rect(&stretch[0]) {
+                        if !is_compact_rect(&rects[draws.start]) {
                             self.steps.push(Step::Ordinary(OrdinaryDraws {
                                 run: index,
                                 draws,
@@ -564,8 +595,9 @@ impl EarlyZState {
                                 // farther than whatever stands on it. The first box painted has
                                 // nothing beneath it to hide.
                                 let solid = (depth_z < depth_of(1))
-                                    .then(|| occluder(rect, scissor, origin))
-                                    .flatten();
+                                    .then(|| solid_part(rect))
+                                    .flatten()
+                                    .and_then(|part| worth_hiding(part, scissor, origin));
                                 if let Some(bounds) = solid {
                                     self.opaque_rects.push(CompactOpaqueRectInstance {
                                         bounds,
@@ -717,19 +749,21 @@ impl GpuReplay {
         target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
-        let is_compact = |recorded: &RecordedRun| {
+        let has_compact = |recorded: &RecordedRun| {
             let clip = run_clip(ctx.device, segment, recorded);
             has_compact_draws(segment, &recorded.kind, clip)
-                && match &recorded.kind {
-                    DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
-                        .iter()
-                        .all(is_compact_rect),
-                    _ => true,
-                }
+        };
+        // A run of rectangles may hold some that go by the ordered pass's pipelines.
+        let is_compact = |recorded: &RecordedRun| match &recorded.kind {
+            DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
+                .iter()
+                .all(is_compact_rect),
+            _ => true,
         };
         if !self.early_z.takes_segments()
             || segment.rect_batch.is_empty()
             || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
+            || !segment.runs.iter().all(has_compact)
             || !segment.runs.iter().all(is_compact)
         {
             return Ok(false);

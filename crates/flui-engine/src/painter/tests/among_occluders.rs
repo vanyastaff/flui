@@ -297,6 +297,19 @@ fn a_small_cover_and_a_draw_without_a_twin_stay_in_the_ordered_pass() {
     assert_eq!(passes(&sharing_edges), 0, "a path at four samples");
 }
 
+/// `rows` upright boxes, a turned one on each, every pair over a part of the last.
+fn boxes(painter: &mut FramePainter, rows: u32) {
+    for row in 0..rows {
+        let top = f64::from(row) * 20.0;
+        painter.draw_rrect(round(4.0, top, 200.0, top + 60.0, 5.0), &fill(200, 30, 30));
+        painter.save();
+        painter.translate(Offset::new(30.0, top + 10.0));
+        painter.rotate(0.2);
+        painter.draw_rect(Rect::from_ltrb(0.0, 0.0, 70.0, 12.0), &fill(20, 90, 200));
+        painter.restore();
+    }
+}
+
 /// Upright and turned boxes in turn, whose run would be a draw for each: past a few stretches the rest
 /// is one, and its boxes hide what is painted before it, not each other.
 ///
@@ -311,15 +324,7 @@ fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
             page(painter);
             let whole = Rect::from_ltrb(0.0, 0.0, 256.0, 192.0);
             painter.draw_image(picture, whole, BlendMode::SrcOver);
-            for row in 0..rows {
-                let top = f64::from(row) * 20.0;
-                painter.draw_rrect(round(4.0, top, 200.0, top + 60.0, 5.0), &fill(200, 30, 30));
-                painter.save();
-                painter.translate(Offset::new(30.0, top + 10.0));
-                painter.rotate(0.2);
-                painter.draw_rect(Rect::from_ltrb(0.0, 0.0, 70.0, 12.0), &fill(20, 90, 200));
-                painter.restore();
-            }
+            boxes(painter, rows);
         }
     };
     let mut stage = Stage::new(SIZE);
@@ -331,6 +336,19 @@ fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
         shared.work.draws
     });
     assert_eq!(four, six, "four rows and six take the same calls");
+
+    // In the first run too, whose first stretches hide each other: the rectangles, two stretches of
+    // each kind in turn, the rest and the picture.
+    let first_run = |painter: &mut FramePainter| {
+        page(painter);
+        boxes(painter, 6);
+        let corner = Rect::from_ltrb(220.0, 160.0, 244.0, 184.0);
+        painter.draw_image(&picture, corner, BlendMode::SrcOver);
+    };
+    let shared = stage.frame(first_run).expect("the frame renders");
+    assert_eq!((shared.early_z_passes, shared.work.draws), (1, 7));
+    let ordered = stage.in_order(first_run);
+    assert_same("boxes in turn on the page", &shared.pixels, &ordered.pixels);
 }
 
 /// Cards and every kind of draw laid over each other at random, open, under a rounded clip or
