@@ -57,7 +57,7 @@ fn motion(rng: &mut Rng, from: f64, to: f64) -> MotionTrack {
     }
 }
 
-fn slide(rng: &mut Rng, base: Matrix4) -> TransformLayer {
+pub(crate) fn slide(rng: &mut Rng, base: Matrix4) -> TransformLayer {
     let (across, down) = (rng.coord(300) - 150.0, rng.coord(300) - 150.0);
     let track = TransformTrack::translation(motion(rng, across, 0.0), motion(rng, 0.0, down));
     TransformLayer::tracked(base, track)

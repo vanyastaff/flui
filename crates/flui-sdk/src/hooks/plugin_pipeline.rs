@@ -260,7 +260,7 @@ impl PluginPipeline {
                 scene
                     .apply(surface)
                     .map_err(PluginFrameError::PatchRefused)?;
-                applied = guard.scene_applied(scene.current());
+                applied = guard.scene_applied(&scene);
                 Ok(guard.scene_frame_node().map(|_| scene.current().clone()))
             });
             if let Some(applied) = applied {

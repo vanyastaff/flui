@@ -10,11 +10,17 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::super::{AppliedScene, PipelineOwner};
-use super::{
-    AnchorFrame,
-    effect_layers::{EffectSlots, conjugate},
-    reach::Reach,
-};
+use super::{AnchorFrame, effect_layers::EffectSlots, reach::Reach};
+
+/// The followers of a content just painted or already placed.
+#[derive(Clone, Debug, Default)]
+pub(in crate::pipeline::owner) struct RecordedFollowers {
+    /// Each follower effect, with the origin its subtree paints at.
+    pub(in crate::pipeline::owner) entries: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
+    /// Whether each has its place in the scene last applied
+    /// ([`FollowerPlaces`](super::super::follower_places::FollowerPlaces)).
+    pub(in crate::pipeline::owner) placed: bool,
+}
 
 /// What the owner keeps for each repaint boundary it published (ADR-0304 §8):
 /// its node, the content it published there, and the values a walk from the
@@ -29,9 +35,8 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     /// those layers, and the origin they were built at: what a
     /// composited-layer update rebuilds; `None` when there are none.
     pub(super) effect_slots: Option<Vec<(RenderId, EffectSlots)>>,
-    /// Each follower effect in the content, with the origin its subtree paints
-    /// at, for hit-testing and input regions.
-    pub(super) followers: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
+    /// The followers in the content, for hit-testing and input regions.
+    pub(in crate::pipeline::owner) followers: RecordedFollowers,
     /// The boundaries the content slots.
     pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
     /// How far what the content holds reaches, in its own space: what a parent's clips are held
@@ -154,7 +159,7 @@ pub(in crate::pipeline::owner) struct FrameRecord {
     pub(super) node: SceneNodeId,
     pub(super) root: RenderId,
     pub(super) root_is_boundary: bool,
-    pub(super) followers: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
+    pub(super) followers: RecordedFollowers,
     pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
     /// The content published at `node`, whose chunks the frame's next paint
     /// keeps the unchanged ones of.
@@ -214,10 +219,11 @@ impl PipelineOwner {
     }
 
     /// Takes in what the patch this owner's last paint buffered became: the
-    /// version it was applied as (ADR-0304 §8).
+    /// version it was applied as, the current one of `scene` (ADR-0304 §8).
     ///
-    /// Commits the paint's records, then places followers for hit-testing
-    /// and input regions and reads the leaders for watches off `version`.
+    /// Commits the paint's records, then places the followers the patch moved or this owner
+    /// painted for hit-testing and input regions, and reads the leaders for watches, off
+    /// `scene`'s current version.
     /// A patch never applied is never reported: the next paint finds it
     /// staged still, drops every record, and repaints from the root, as it
     /// does after a refused patch renews the owner's lineage (ADR-0304 §10).
@@ -226,7 +232,8 @@ impl PipelineOwner {
     /// runs code the owner does not own: [`AppliedScene::announce`]. `None` when no
     /// patch was staged.
     #[must_use = "announce it once no borrow of the pipeline is held"]
-    pub fn scene_applied(&mut self, version: &flui_layer::SceneVersion) -> Option<AppliedScene> {
+    pub fn scene_applied(&mut self, scene: &flui_layer::SceneOwner) -> Option<AppliedScene> {
+        let version = scene.current();
         let staged = self.staged_scene.take()?;
         let StagedScene {
             mut records,
@@ -255,16 +262,13 @@ impl PipelineOwner {
                     orphans.push(record.into_orphan());
                 }
                 Some(Refreshed::Repainted(record)) => {
-                    if record.followers.is_empty() {
+                    if record.followers.entries.is_empty() {
                         self.follower_boundaries.remove(&id);
                     } else {
                         self.follower_boundaries.insert(id);
                     }
-                    if let Some(mut replaced) = self.boundary_records.insert(id, record)
-                        && let Some(scratch) = self.paint_scratch.as_mut()
-                    {
-                        scratch.composer.reuse_lists(&mut replaced);
-                    }
+                    let replaced = self.boundary_records.insert(id, record);
+                    self.let_go_of_record(replaced);
                 }
                 Some(Refreshed::Patched { content, placed }) => {
                     if let Some(record) = self.boundary_records.get_mut(&id) {
@@ -274,11 +278,8 @@ impl PipelineOwner {
                 }
                 None => {
                     self.follower_boundaries.remove(&id);
-                    if let Some(mut gone) = self.boundary_records.remove(&id)
-                        && let Some(scratch) = self.paint_scratch.as_mut()
-                    {
-                        scratch.composer.reuse_lists(&mut gone);
-                    }
+                    let left = self.boundary_records.remove(&id);
+                    self.let_go_of_record(left);
                 }
             }
         }
@@ -308,52 +309,26 @@ impl PipelineOwner {
         }
         if let Some(frame) = frame
             && let Some(replaced) = self.scene_frame.replace(frame)
-            && let Some(scratch) = self.paint_scratch.as_mut()
         {
-            scratch.composer.child_lists.give_back(replaced.children);
+            self.follower_places.forget(&replaced.followers);
+            if let Some(scratch) = self.paint_scratch.as_mut() {
+                scratch.composer.child_lists.give_back(replaced.children);
+            }
         }
 
-        // Follower hit-testing: each follower's composite-resolved transform,
-        // read off the applied version the engine resolves against, one
-        // algorithm for pixels and hit-tests.
-        self.last_follower_transforms.clear();
-        self.last_hidden_follower_ids.clear();
         self.hit_records_revision += 1;
         // The tracks a hit test reads at the time it asks about (ADR-0439 §4).
         self.tracks_settle_at = version.tracks_settle_at();
-        let frame_followers = self.scene_frame.iter().flat_map(|frame| {
-            frame
-                .followers
-                .iter()
-                .map(|follower| (frame.node, follower))
-        });
-        let boundary_followers = self.follower_boundaries.iter().filter_map(|id| {
-            let record = self.boundary_records.get(id)?;
-            Some(
-                record
-                    .followers
-                    .iter()
-                    .map(|follower| (record.node, follower)),
-            )
-        });
-        for (node, &(render_id, entry, origin)) in
-            frame_followers.chain(boundary_followers.flatten())
-        {
-            match version.follower_transform(flui_layer::EntryAddress { node, entry }) {
-                // The subtree is recorded with its accumulated origin baked
-                // in and the engine applies `transform` outside it, while the
-                // hit-test walk and input regions have already subtracted that
-                // origin: conjugating by it gives them the mapping paint
-                // applies.
-                Some(transform) => {
-                    self.last_follower_transforms
-                        .insert(render_id, conjugate(transform, -origin));
-                }
-                None => {
-                    self.last_hidden_follower_ids.insert(render_id);
-                }
+        let mut reading = self.follower_places.read(scene);
+        if let Some(frame) = &mut self.scene_frame {
+            reading.place(frame.node, &mut frame.followers);
+        }
+        for id in &self.follower_boundaries {
+            if let Some(record) = self.boundary_records.get_mut(id) {
+                reading.place(record.node, &mut record.followers);
             }
         }
+        reading.finish();
         // A scene is applied only after the root's layout, so the root has a
         // size. The empty window that stands in otherwise leaves every leader
         // the clip `Rect::ZERO`: nothing of it is read as shown until a frame
@@ -368,6 +343,17 @@ impl PipelineOwner {
             self.leader_watches
                 .check(version, self.device_pixel_ratio(), window),
         )
+    }
+
+    /// Takes back what the record of a boundary painted again, or no longer published, kept.
+    fn let_go_of_record(&mut self, record: Option<BoundaryRecord>) {
+        let Some(mut record) = record else {
+            return;
+        };
+        self.follower_places.forget(&record.followers);
+        if let Some(scratch) = self.paint_scratch.as_mut() {
+            scratch.composer.reuse_lists(&mut record);
+        }
     }
 
     /// Gives up a patch that was never applied: its contents go to `writer`,
@@ -423,6 +409,7 @@ impl PipelineOwner {
         self.abandoned_nodes
             .extend(self.orphans.drain(..).map(|orphan| orphan.node));
         self.follower_boundaries.clear();
+        self.follower_places.forget_scene();
         self.staged_scene = None;
         // A kept reach is the extent of a recording the scene held; with the
         // recordings gone (another pixel ratio records other ink) none is read.
