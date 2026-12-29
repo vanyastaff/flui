@@ -15,8 +15,11 @@ use crate::record::{
     batches::SegmentPool,
     clip_chain::ClipForm,
     clip_table::MAX_SEGMENT_CLIPS,
-    command_ir::{DrawItem, GroupClip, LayerQuad, OwnedQuad, PendingOpacityLayer, SharedTarget},
+    command_ir::{
+        DrawItem, GroupClip, LayerQuad, OwnedQuad, PendingOpacityLayer, SealedSegment, SharedTarget,
+    },
     ink::PixelBox,
+    layer_place::place_layers,
 };
 
 /// How many items a layer is held against, the latest first. With the boxes a segment is held apart by,
@@ -34,44 +37,30 @@ pub(crate) struct Part<'a> {
     pub(crate) pixels: PixelBox,
 }
 
-/// Joins the layers of `items` that may share a target, those of nested groups and surfaces included,
-/// once the frame is recorded: what the list of a scene part that faults takes back is told by its
-/// place in the order. A layer joins no other over the end of one of `parts`, which are the rects of a
-/// partial frame in their order, or the whole, and then name the items left.
+/// Joins the layers of `items` that may share a target and has the segments around them draw what they
+/// show ([`place_layers`]), those of nested groups and surfaces included, once the frame is recorded:
+/// what the list of a scene part that faults takes back is told by its place in the order. A layer
+/// goes past no end of `parts`, which are the rects of a partial frame in their order, or the whole,
+/// and then name the items left.
 pub(crate) fn share_targets<'a>(
     items: &mut Vec<DrawItem>,
     parts: impl IntoIterator<Item = Part<'a>>,
     pool: &mut SegmentPool,
 ) {
-    let mut gone = 0;
+    let mut sharing = Sharing { pool, shown: 0 };
+    // How many places the parts before took or gave back.
+    let mut moved = 0;
     for part in parts {
-        let held = part.items.start - gone..part.items.end - gone;
-        let end = share_in(items, held.clone(), part.pixels, pool);
-        gone += held.end - end;
+        let shift = |place: usize| {
+            place
+                .checked_add_signed(moved)
+                .expect("BUG: parts are in order")
+        };
+        let held = shift(part.items.start)..shift(part.items.end);
+
+        let end = sharing.list(items, held.clone(), None, part.pixels);
+        moved += end as isize - held.end as isize;
         *part.items = held.start..end;
-    }
-    for item in items {
-        match item {
-            DrawItem::OpacityLayer(layer) => {
-                let pixels = pixels_of(layer.target());
-                share_all(&mut layer.items, pixels, pool);
-            }
-            DrawItem::Filter(op) => {
-                let (x, y) = (op.fb_origin.x as f32, op.fb_origin.y as f32);
-                let pixels = PixelBox::of_size(op.fb_dim).offset(x, y);
-                share_all(&mut op.items, pixels, pool);
-            }
-            DrawItem::Spatial(op) => {
-                for surface in op.payload.surfaces_mut() {
-                    let pixels = PixelBox::of_size((surface.width, surface.height));
-                    share_all(&mut surface.items, pixels, pool);
-                }
-            }
-            DrawItem::Segment(_)
-            | DrawItem::Backdrop(_)
-            | DrawItem::AdvancedShape(_)
-            | DrawItem::PathShadow(_) => {}
-        }
     }
 }
 
@@ -83,6 +72,61 @@ pub(crate) fn share_all(items: &mut Vec<DrawItem>, pixels: PixelBox, pool: &mut 
         pixels,
     };
     share_targets(items, [part], pool);
+}
+
+struct Sharing<'a> {
+    pool: &'a mut SegmentPool,
+    /// How many layers of the frame have their quads in a segment.
+    shown: u32,
+}
+
+impl Sharing<'_> {
+    /// Shares the layers in the range `held` of `items` and those inside them, and answers where the
+    /// range ends then. `tail` is the segment drawn after `items`, and `pixels` those the attachment
+    /// holds.
+    fn list(
+        &mut self,
+        items: &mut Vec<DrawItem>,
+        held: Range<usize>,
+        tail: Option<&mut SealedSegment>,
+        pixels: PixelBox,
+    ) -> usize {
+        let end = share_in(items, held.clone(), pixels, self.pool);
+        for item in &mut items[held.start..end] {
+            self.inside(item, pixels);
+        }
+        let (pool, shown) = (&mut *self.pool, &mut self.shown);
+        place_layers(items, held.start..end, tail, pixels, pool, shown)
+    }
+
+    fn inside(&mut self, item: &mut DrawItem, pixels: PixelBox) {
+        match item {
+            DrawItem::OpacityLayer(layer) => {
+                let pixels = pixels_of(layer.target()).cut_to(pixels);
+                self.whole(&mut layer.items, &mut layer.final_segment, pixels);
+            }
+            DrawItem::Filter(op) => {
+                let (x, y) = (op.fb_origin.x as f32, op.fb_origin.y as f32);
+                let pixels = PixelBox::of_size(op.fb_dim).offset(x, y);
+                self.whole(&mut op.items, &mut op.input, pixels);
+            }
+            DrawItem::Spatial(op) => {
+                for surface in op.payload.surfaces_mut() {
+                    let pixels = PixelBox::of_size((surface.width, surface.height));
+                    self.whole(&mut surface.items, &mut surface.final_segment, pixels);
+                }
+            }
+            DrawItem::Segment(_)
+            | DrawItem::Backdrop(_)
+            | DrawItem::AdvancedShape(_)
+            | DrawItem::PathShadow(_) => {}
+        }
+    }
+
+    fn whole(&mut self, items: &mut Vec<DrawItem>, tail: &mut SealedSegment, pixels: PixelBox) {
+        let held = 0..items.len();
+        self.list(items, held, Some(tail), pixels);
+    }
 }
 
 /// Joins the layers in the range `held` of `items`, and answers where it ends then.
@@ -202,7 +246,7 @@ fn may_share(layer: &PendingOpacityLayer, pixels: PixelBox) -> bool {
         })
 }
 
-fn pixels_of(bounds: Rect<f64>) -> PixelBox {
+pub(crate) fn pixels_of(bounds: Rect<f64>) -> PixelBox {
     PixelBox::of(bounds).rounded_out()
 }
 

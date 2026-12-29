@@ -5,11 +5,12 @@ use flui_foundation::geometry::Rect;
 
 use super::{
     BackdropOp, BlendMode, DrawRun, DrawSegment, LayerQuad, PendingOpacityLayer, RecordedRun,
-    ScissorRect, SealedSegment, StageId,
+    ScissorRect, SealedSegment,
 };
 use crate::{
     record::{
         clip_chain::{ClipChain, ClipForm, pixels_centred_in},
+        clip_slot::ClipSlot,
         ink::PixelBox,
         instancing::TextureInstance,
         texel_read::TexelRead,
@@ -21,8 +22,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(crate) struct ExternalImage {
     pub(crate) texture: ExternalSource,
-    /// Of a pane of glass without the texels it reads, which replay knows once the backdrop is
-    /// filtered.
+    /// Without the texels it reads where the frame graph makes the texture: replay knows them then.
     pub(crate) instance: TextureInstance,
     pub(crate) scissor: ScissorRect,
 }
@@ -34,8 +34,8 @@ pub(crate) enum ExternalSource {
     Application(ExternalAllocationLease, ExternalSampling),
     /// The frame's run of a backdrop chain a pane shows its part of.
     Backdrop(ShownBackdrop),
-    /// The last texture of the layer lowered as this stage.
-    Layer(StageId),
+    /// The last texture of the layer, and the root pixels the quad writes, whole ones.
+    Layer(ShownLayer, Rect<f64>),
 }
 
 /// The part of a run of a backdrop chain that one read shows.
@@ -47,29 +47,26 @@ pub(crate) struct ShownBackdrop {
     pub(crate) output: Rect<f64>,
 }
 
-/// What a segment draws under its own draws in place of a pass of its own.
-pub(crate) enum Beneath<'a> {
-    /// A pane of glass and what it shows.
-    Pane(&'a BackdropOp, ShownBackdrop),
-    /// A layer whose content is drawn already.
-    Layer {
-        layer: &'a PendingOpacityLayer,
-        stage: StageId,
-        /// The root pixels its texture holds.
-        held: Rect<f64>,
-    },
+/// A layer whose quads a segment draws, by its number among those of its frame
+/// ([`crate::record::layer_place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShownLayer(pub(crate) u32);
+
+/// A quad of a layer as a segment is to draw it.
+#[derive(Debug)]
+pub(crate) struct PlacedQuad {
+    /// The root pixels it writes, whole ones.
+    pub(crate) output: Rect<f64>,
+    opacity: f32,
+    /// The one shape that cuts it, and the chain it is of.
+    clip: Option<(ClipSlot, ClipChain)>,
 }
 
-/// A quad under a segment's own draws.
-struct Quad<'a> {
-    texture: ExternalSource,
-    output: Rect<f64>,
-    /// Where `output` lies in the texture, as parts of its sides.
-    texels: [f32; 4],
-    opacity: f32,
-    blend: BlendMode,
-    chain: Option<&'a ClipChain>,
-    scissor: ScissorRect,
+/// The quads of one layer, in their order.
+#[derive(Debug)]
+pub(crate) struct ShownQuads {
+    pub(crate) layer: ShownLayer,
+    pub(crate) quads: Vec<PlacedQuad>,
 }
 
 impl SealedSegment {
@@ -85,70 +82,35 @@ impl SealedSegment {
         }
     }
 
-    /// Has the segment draw what `beneath` lists, last to first, under its own draws, and answers
-    /// how much of it it took: it stops at what needs a pass of its own.
-    pub(crate) fn show_beneath<'a>(&mut self, beneath: impl Iterator<Item = Beneath<'a>>) -> usize {
+    /// Has the segment draw what the panes in `beneath` show, last to first, under its own draws, and
+    /// answers how many of them it took: it stops at one that needs a pass of its own.
+    pub(crate) fn show_beneath<'a>(
+        &mut self,
+        beneath: impl Iterator<Item = (&'a BackdropOp, ShownBackdrop)>,
+    ) -> usize {
         debug_assert_eq!(
             self.0.shown_beneath, 0,
             "BUG: a segment is given what is beneath it once"
         );
         let segment = &mut *self.0;
         let first = segment.external_images.len();
-        let mut run = RecordedRun {
-            kind: DrawRun::ExternalImage(first..first),
-            clip: ClipChain::default(),
-            single_coverage_steps: 0,
-            ink: Some(PixelBox::EMPTY),
-            form: ClipForm::Scissor,
-        };
-        let mut taken = 0;
-        for shown in beneath {
-            let before = (
-                segment.external_images.len(),
-                segment.clip_table.len(),
-                run.clone(),
-            );
-            let is_taken = match shown {
-                Beneath::Pane(op, shown) => segment.push_quad(
-                    Quad {
-                        texture: ExternalSource::Backdrop(shown),
-                        output: shown.output,
-                        // Replay knows them once the backdrop is filtered.
-                        texels: [0.0; 4],
-                        opacity: 1.0,
-                        blend: op.blend,
-                        chain: Some(&op.clip.chain),
-                        scissor: op.scissor,
-                    },
-                    &mut run,
-                ),
-                Beneath::Layer { layer, stage, held } => layer.quads().all(|part| {
-                    // Replay is to report a clip whose bounds are refused.
-                    let Ok(output) = part.shown_of(held) else {
-                        return false;
-                    };
-                    let Some(output) = output else {
-                        return true;
-                    };
-                    let quad = Quad {
-                        texture: ExternalSource::Layer(stage),
-                        output,
-                        texels: texels_of(output, held),
-                        opacity: part.opacity.clamp(0.0, 1.0),
-                        blend: layer.blend,
-                        chain: part.clip.map(|clip| &clip.chain),
-                        scissor: None,
-                    };
-                    segment.push_quad(quad, &mut run)
-                }),
-            };
-            if !is_taken {
-                segment.external_images.truncate_unbounded(before.0);
-                segment.clip_table.truncate(before.1);
-                run = before.2;
+        let mut run = segment.run_of_quads();
+        for (op, shown) in beneath {
+            let chain = &op.clip.chain;
+            let (form, slot) = chain.cut_over(shown.output);
+            if form == ClipForm::Mask || op.blend != BlendMode::SrcOver {
                 break;
             }
-            taken += 1;
+            let quad = Quad {
+                texture: ExternalSource::Backdrop(shown),
+                output: shown.output,
+                opacity: 1.0,
+                clip: slot.map(|slot| (slot, chain)),
+                scissor: op.scissor,
+            };
+            if !segment.push_quad(quad, &mut run) {
+                break;
+            }
         }
         let quads = segment.external_images.len() - first;
         if quads > 0 {
@@ -158,7 +120,47 @@ impl SealedSegment {
             segment.runs.rotate_right(1);
             segment.shown_beneath = quads;
         }
-        taken
+        quads
+    }
+
+    /// [`DrawSegment::show_layers`], once nothing is recorded into the segment any more.
+    pub(crate) fn show_layers(&mut self, layers: &[ShownQuads], first: bool) -> bool {
+        self.0.show_layers(layers, first)
+    }
+}
+
+impl PendingOpacityLayer {
+    /// The quads that composite the layer from a target that holds the root pixels `held`, without
+    /// those that write none; `None` where one takes a pass of its own: a mask cuts it, or it is mixed
+    /// otherwise than over what is there.
+    pub(crate) fn placed_quads(&self, held: PixelBox) -> Option<Vec<PlacedQuad>> {
+        if self.blend != BlendMode::SrcOver {
+            return None;
+        }
+        let mut placed = Vec::new();
+        for quad in self.quads() {
+            let chain = quad.clip.map(|clip| &clip.chain);
+            // Replay is to report a clip whose bounds are refused.
+            let cut = chain.map_or(Ok(None), ClipChain::root_pixels).ok()?;
+            let Some(shown) = (cut.iter()).try_fold(quad.bounds, |shown, cut| shown.intersect(cut))
+            else {
+                continue;
+            };
+            let Some(output) = PixelBox::of(pixels_centred_in(shown)).cut_to(held).rect() else {
+                continue;
+            };
+            let clip = match chain.map(|chain| (chain, chain.cut_over(output))) {
+                Some((_, (ClipForm::Mask, _))) => return None,
+                Some((chain, (_, Some(slot)))) => Some((slot, chain.clone())),
+                _ => None,
+            };
+            placed.push(PlacedQuad {
+                output,
+                opacity: quad.opacity.clamp(0.0, 1.0),
+                clip,
+            });
+        }
+        Some(placed)
     }
 }
 
@@ -167,69 +169,90 @@ impl LayerQuad<'_> {
     pub(crate) fn takes_a_slot(&self) -> bool {
         (self.clip).is_some_and(|clip| clip.chain.cut_over(self.bounds).0 == ClipForm::Slot)
     }
+}
 
-    /// The pixels the part writes of a target that holds the root pixels `held`, `None` where there
-    /// are none.
-    fn shown_of(&self, held: Rect<f64>) -> crate::error::Result<Option<Rect<f64>>> {
-        let cut = match self.clip {
-            Some(clip) => clip.chain.root_pixels()?,
-            None => None,
-        };
-        let shown = (std::iter::once(held).chain(cut))
-            .try_fold(self.bounds, |shown, cut| shown.intersect(&cut));
-        Ok(shown
-            .map(pixels_centred_in)
-            .filter(|shown| !shown.is_empty()))
-    }
+/// A quad over a texture of the frame graph, read texel by texel.
+struct Quad<'a> {
+    texture: ExternalSource,
+    output: Rect<f64>,
+    opacity: f32,
+    clip: Option<(ClipSlot, &'a ClipChain)>,
+    scissor: ScissorRect,
 }
 
 impl DrawSegment {
-    /// Adds `quad` to the ones `run` draws, and answers whether it did: not where a mask cuts it, the
-    /// table of clips has no room for the shape that does, or it is mixed otherwise than over what
-    /// is there.
-    fn push_quad(&mut self, quad: Quad<'_>, run: &mut RecordedRun) -> bool {
-        if quad.blend != BlendMode::SrcOver {
-            return false;
+    /// Draws the quads of `layers`, in their order, before what the segment holds where `first`, else
+    /// after it, and answers whether it does: not where its table of clips has no room for the shapes
+    /// that cut them, and then the segment is as it was.
+    pub(crate) fn show_layers(&mut self, layers: &[ShownQuads], first: bool) -> bool {
+        let held = (
+            self.external_images.len(),
+            self.clip_table.len(),
+            self.runs.len(),
+        );
+        for ShownQuads { layer, quads } in layers {
+            for placed in quads {
+                let quad = Quad {
+                    texture: ExternalSource::Layer(*layer, placed.output),
+                    output: placed.output,
+                    opacity: placed.opacity,
+                    clip: (placed.clip.as_ref()).map(|(slot, chain)| (*slot, chain)),
+                    scissor: None,
+                };
+                // Each in a run of its own, which has one clip until runs are joined.
+                let mut run = self.run_of_quads();
+                if !self.push_quad(quad, &mut run) {
+                    self.external_images.truncate_unbounded(held.0);
+                    self.clip_table.truncate(held.1);
+                    self.runs.truncate_unbounded(held.2);
+                    return false;
+                }
+                self.runs.push_unbounded(run);
+            }
         }
-        let (form, slot) = (quad.chain).map_or((ClipForm::Scissor, None), |chain| {
-            chain.cut_over(quad.output)
-        });
-        let clip = match (form, slot) {
-            (ClipForm::Mask, _) => None,
-            (_, Some(slot)) => self.clip_table.intern(slot),
-            (_, None) => Some(0),
-        };
-        let Some(clip) = clip else {
+        if first {
+            let shown = self.runs.len() - held.2;
+            self.runs.rotate_right(shown);
+        }
+        true
+    }
+
+    /// An empty run of the quads that come next.
+    fn run_of_quads(&self) -> RecordedRun {
+        let first = self.external_images.len();
+        RecordedRun {
+            kind: DrawRun::ExternalImage(first..first),
+            clip: ClipChain::default(),
+            single_coverage_steps: 0,
+            ink: Some(PixelBox::EMPTY),
+            form: ClipForm::Scissor,
+        }
+    }
+
+    /// Adds `quad` to the ones `run` draws, and answers whether it did: not where the table of clips
+    /// has no room for the shape that cuts it.
+    fn push_quad(&mut self, quad: Quad<'_>, run: &mut RecordedRun) -> bool {
+        let Some(clip) = (quad.clip).map_or(Some(0), |(slot, _)| self.clip_table.intern(slot))
+        else {
             return false;
         };
         self.external_images.push_unbounded(ExternalImage {
             texture: quad.texture,
-            instance: TextureInstance::new(quad.output, quad.texels, [quad.opacity; 4])
-                .with_read(TexelRead::WHOLE.blended(quad.blend))
+            // Replay knows the texels once the texture is made.
+            instance: TextureInstance::new(quad.output, [0.0; 4], [quad.opacity; 4])
+                .with_read(TexelRead::WHOLE.blended(BlendMode::SrcOver))
                 .with_clip_id(clip),
             scissor: quad.scissor,
         });
+        run.kind = DrawRun::ExternalImage(run.kind.range().start..self.external_images.len());
         run.reach_further(Some(PixelBox::of(quad.output)));
         // Replay reads the clip of each quad. The run tells that one of them is cut smoothly, by
         // the first such.
-        if form == ClipForm::Slot
+        if let Some((_, chain)) = quad.clip
             && !run.is_cut_smoothly()
-            && let Some(chain) = quad.chain
         {
-            (run.form, run.clip) = (form, chain.clone());
+            (run.form, run.clip) = (ClipForm::Slot, chain.clone());
         }
         true
     }
-}
-
-/// Where `output` lies in a texture that holds the root pixels `held`, as parts of its sides.
-fn texels_of(output: Rect<f64>, held: Rect<f64>) -> [f32; 4] {
-    let across = |x: f64| ((x - held.left()) / held.width()) as f32;
-    let down = |y: f64| ((y - held.top()) / held.height()) as f32;
-    [
-        across(output.left()),
-        down(output.top()),
-        across(output.right()),
-        down(output.bottom()),
-    ]
 }

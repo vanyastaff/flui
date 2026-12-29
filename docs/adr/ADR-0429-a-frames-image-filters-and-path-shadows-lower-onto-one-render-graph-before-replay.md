@@ -148,14 +148,19 @@ returns, on every exit.
 A layer composited over what is there costs a pass for its content and one for its composite, and the
 second ends the pass of the draws around it. Two rules take most of both away.
 
-**The segment after a layer draws its composite.** `FrameGraphBuilder::show_beneath` gives the segment
-the quads of the panes and the layers that end the items before it, and `RecordTarget::close` seals an
-empty segment behind two such items that no draw follows. Replay then draws the content of the layer
-in its turn and leaves the attachment alone. The layer keeps its texture until the segment draws, so
-the textures one segment waits for hold at most the pixels of the attachment, or one layer's. A layer
-keeps a composite pass of its own where that limit is spent, a mask cuts it, it is mixed by another
-mode than `SrcOver`, the segment's table of clips has no room for its shape, no segment follows it, it
-ends a rect of a partial frame, or its attachment is backed by a texture of another size.
+**The segment around a layer draws its composite.** The content of a layer reads nothing of the
+attachment, so every content is drawn first, and `record::layer_place` puts the quads of the layer
+among the draws of the segment before it and adds the segment after it to that one: a ground, the
+layers on it and what follows are one pass. The runs on both sides of the quads join like others
+([ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)). Where no segment stands beside a layer, one of its own draws it. A layer after a pane of glass is
+drawn by the segment that draws the pane, past the panes that read nothing drawn and cover none of it.
+
+The textures of the layers one segment draws are held until it does, which are as many pixels as the
+attachment has at most, or one layer's; the layer past that begins another segment. So does one whose
+shape has no room in the segment's table of clips. A layer that a mask cuts, or that is mixed by
+another mode than `SrcOver`, keeps a composite pass of its own, and nothing is joined past it, nor
+past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
+quads that end its items.
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
@@ -166,16 +171,19 @@ where the later one does or read the target. A layer is left alone that holds it
 segment, has a filter, is cut by a mask, is mixed by another mode, or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
 At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
-two such full targets the segment draws one, and the other is composited by itself. The pattern that
+two such full targets each is drawn by a segment of its own. The pattern that
 dithers a gradient starts at the corner of its target, so it lies differently in a shared one.
 
-A page of 24 cards that fade in is three passes with the one of the ground under them, in place of 49.
+A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
+place of 49.
 
 Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds
 the arenas of every segment, where one segment has its runs joined
 ([ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)); a target for each layer with only the composites
 joined, which keeps every texture bound at once; and joining while recording, since a part of the
-scene that faults is taken back by its place in the order.
+scene that faults is taken back by its place in the order. One pass kept open over two segments with
+arenas of their own was rejected too: every buffer of the second has to be written before the pass
+begins, and the runs of the two stay apart.
 
 ### Consequences
 

@@ -22,7 +22,8 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::blur_plan::Texels,
     record::command_ir::{
-        CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect, StageId,
+        CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect,
+        ShownBackdrop, ShownLayer,
     },
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
@@ -41,7 +42,7 @@ use flui_painting::paint::BlendMode;
 enum ShownTexture {
     /// The last texture of the frame's run of a backdrop chain.
     Backdrop(u32),
-    Layer(StageId),
+    Layer(ShownLayer),
 }
 
 impl ShownTexture {
@@ -49,7 +50,7 @@ impl ShownTexture {
         match source {
             ExternalSource::Application(..) => None,
             ExternalSource::Backdrop(shown) => Some(Self::Backdrop(shown.run)),
-            ExternalSource::Layer(stage) => Some(Self::Layer(*stage)),
+            ExternalSource::Layer(layer, _) => Some(Self::Layer(*layer)),
         }
     }
 }
@@ -57,8 +58,8 @@ impl ShownTexture {
 /// Such a texture as the segment being flushed reads it.
 pub(super) struct BeneathBinding {
     shown: ShownTexture,
-    /// The texels it holds, where the quad does not name the ones it reads.
-    holds: Option<Texels>,
+    /// The texels it holds.
+    holds: Texels,
     binding: wgpu::BindGroup,
 }
 
@@ -675,17 +676,15 @@ impl GpuReplay {
                     continue;
                 }
                 let graph = replay_resources.frame_graph();
-                let (target, holds) = match shown {
-                    ShownTexture::Backdrop(run) => {
-                        let Some((filtered, holds)) = graph.filtered_backdrop(run) else {
-                            continue;
-                        };
-                        (filtered, Some(holds))
-                    }
-                    ShownTexture::Layer(stage) => (graph.layer_texture(stage), None),
+                let made = match shown {
+                    ShownTexture::Backdrop(run) => graph.filtered_backdrop(run),
+                    ShownTexture::Layer(layer) => graph.shown_layer(layer),
+                };
+                let Some((target, holds)) = made else {
+                    continue;
                 };
                 // A blur that ends the chain leaves its last doubling to this read.
-                let sampler = if holds.is_some_and(Texels::is_reduced) {
+                let sampler = if holds.is_reduced() {
                     &self.linear_sampler
                 } else {
                     &self.nearest_sampler
@@ -807,10 +806,11 @@ impl GpuReplay {
             let mut instance = image.instance;
             let beneath =
                 ShownTexture::of(&image.texture).and_then(|shown| self.beneath_binding(shown));
-            if let ExternalSource::Backdrop(shown) = &image.texture
-                && let Some(holds) = beneath.and_then(|beneath| beneath.holds.as_ref())
+            if let ExternalSource::Backdrop(ShownBackdrop { output, .. })
+            | ExternalSource::Layer(_, output) = &image.texture
+                && let Some(beneath) = beneath
             {
-                instance.src_uv = holds.uv(shown.output);
+                instance.src_uv = beneath.holds.uv(*output);
             }
             let _ = self.texture_batch.add(instance);
         }
@@ -865,7 +865,7 @@ impl GpuReplay {
                 let route = is_whole.then(|| lease.descriptor().alpha.route());
                 Some((route, &captured.binding))
             }
-            ExternalSource::Backdrop(_) | ExternalSource::Layer(_) => ShownTexture::of(texture)
+            ExternalSource::Backdrop(_) | ExternalSource::Layer(..) => ShownTexture::of(texture)
                 .and_then(|shown| self.beneath_binding(shown))
                 .map(|beneath| (Some(TexelRoute::Sampled), &beneath.binding)),
         };

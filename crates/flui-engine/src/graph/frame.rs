@@ -41,9 +41,9 @@ use crate::{
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
         clip_chain::pixels_centred_in,
         command_ir::{
-            AdvancedShapeOp, BackdropOp, Beneath, ChainStep, DrawItem, FilterOp, ImageFilterPass,
-            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer, SealedSegment,
-            ShownBackdrop, blur_kernel,
+            AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
+            FilterOp, ImageFilterPass, LayerFilter, LayerFilterChain, PathShadowOp,
+            PendingOpacityLayer, SealedSegment, ShownBackdrop, ShownLayer, blur_kernel,
         },
         morph_plan::MorphPlan,
         spatial::IsolatedSurface,
@@ -151,8 +151,6 @@ enum StagePlan {
         content: Step,
         /// One step of `steps` per entry of the layer's filter chain.
         filters: Range<u32>,
-        /// Whether a later segment of its attachment draws its last texture.
-        beneath_a_segment: bool,
     },
     Foreground {
         /// The pass an advanced shape's geometry draws in and its texture.
@@ -165,6 +163,14 @@ enum StagePlan {
         /// What the read shows, when it writes.
         shows: Option<ShownBackdrop>,
     },
+}
+
+/// The texture a segment draws the quads of a layer from.
+#[derive(Clone, Copy, Debug)]
+struct LayerTexture {
+    step: Step,
+    /// The texels it holds.
+    holds: Texels,
 }
 
 /// A read of the group being lowered.
@@ -209,6 +215,8 @@ pub(crate) struct FrameGraph {
     /// Leaves each pane of glass and each layer passes of its own where it stands, to compare with.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) keeps_composites_apart: bool,
+    /// The textures of the layers that segments draw, by their number.
+    shown_layers: Vec<Option<LayerTexture>>,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -272,6 +280,7 @@ impl FrameGraph {
         self.chain.clear();
         self.pass_slots.clear();
         self.backdrops.clear();
+        self.shown_layers.clear();
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -293,6 +302,7 @@ impl FrameGraph {
     /// Gives back every bound texture and what the backdrop chains hold.
     pub(crate) fn release(&mut self) {
         self.backdrops.clear();
+        self.shown_layers.clear();
         self.bindings.release();
     }
 
@@ -402,23 +412,11 @@ impl FrameGraph {
         )
     }
 
-    /// The last texture of the layer lowered as `stage`.
-    pub(crate) fn layer_texture(&self, stage: StageId) -> PassTarget {
-        let (content, filters) = self.layer(Some(stage));
-        self.target(filters.last().copied().unwrap_or(content))
-    }
-
-    /// Whether a later segment of its attachment composites the layer lowered as `stage`, so its own
-    /// turn draws nothing into the attachment.
-    pub(crate) fn layer_is_beneath_a_segment(&self, stage: Option<StageId>) -> bool {
-        stage.is_some()
-            && matches!(
-                self.plan(stage),
-                StagePlan::Layer {
-                    beneath_a_segment: true,
-                    ..
-                }
-            )
+    /// The last texture of `layer` and the texels it holds, `None` where none of it is in the
+    /// attachment.
+    pub(crate) fn shown_layer(&self, layer: ShownLayer) -> Option<(PassTarget, Texels)> {
+        let shown = (*self.shown_layers.get(layer.0 as usize)?)?;
+        Some((self.target(shown.step), shown.holds))
     }
 
     /// The runs the backdrop read lowered as `stage` captures the backdrop
@@ -589,84 +587,70 @@ impl FrameGraphBuilder<'_> {
         }
     }
 
-    /// Has `segment` draw what the panes of glass and the layers that end `items` show, under its own
-    /// draws and in its pass, in place of a pass for each. A pane that captures the backdrop of its
-    /// group reads what was drawn before it, so nothing earlier goes past it. The layers keep their
-    /// textures until then, which are held to the pixels of the attachment, or to one layer's.
+    /// Has `segment` draw what the panes of glass that end `items` show, under its own draws and in
+    /// its pass, in place of a pass for each. A pane that captures the backdrop of its group reads what
+    /// was drawn before it, so nothing earlier goes past it. The layers among them draw in no pass of
+    /// `items`.
     fn show_beneath(
         &mut self,
         items: &[DrawItem],
         segment: &mut SealedSegment,
         context: LowerContext,
     ) {
+        self.hold_layers(segment, context.attachment);
         // Of any other backing the composite is laid out on its own.
         if !self.frame.joins_composites() || context.backing != Some(context.size) {
             return;
         }
         let plans = &mut self.frame.plans;
-        let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
-        let mut held = 0;
         let mut reads_what_is_drawn = false;
-        let beneath = items.iter().rev().map_while(|item| {
+        let panes = (items.iter().rev())
+            .filter(
+                |item| !matches!(item, DrawItem::OpacityLayer(layer) if layer.shown_as.is_some()),
+            )
+            .map_while(|item| match item {
+                DrawItem::Backdrop(op) if !op.ends_a_rect => Some(op),
+                _ => None,
+            });
+        let beneath = panes.clone().map_while(|op| {
             if reads_what_is_drawn {
                 return None;
             }
-            match item {
-                DrawItem::Backdrop(op) if !op.ends_a_rect => {
-                    let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
-                        return None;
-                    };
-                    reads_what_is_drawn = !makes.is_empty();
-                    Some(Beneath::Pane(op, (*shows)?))
-                }
-                DrawItem::OpacityLayer(layer) if !layer.ends_a_rect => {
-                    let (origin, size) =
-                        tight_attachment_bounds(layer.target(), context.origin, context.size)?;
-                    if held > 0 && held + pixels(size) > pixels(context.size) {
-                        return None;
-                    }
-                    held += pixels(size);
-                    Some(Beneath::Layer {
-                        layer,
-                        stage: layer.stage?,
-                        held: held_by(origin, size),
-                    })
-                }
-                _ => None,
-            }
+            let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
+                return None;
+            };
+            reads_what_is_drawn = !makes.is_empty();
+            Some((op, (*shows)?))
         });
         let taken = segment.show_beneath(beneath);
+        for op in panes.take(taken) {
+            if let Some(StageId(stage)) = op.stage
+                && let StagePlan::Backdrop { shows, .. } = &mut plans[stage as usize]
+            {
+                *shows = None;
+            }
+        }
+    }
+
+    /// Declares the read that keeps the texture of each layer `segment` draws its own until then.
+    fn hold_layers(&mut self, segment: &SealedSegment, attachment: TextureHandle) {
         let mut textures = SmallVec::<[TextureHandle; 8]>::new();
-        for item in items.iter().rev().take(taken) {
-            let stage = match item {
-                DrawItem::Backdrop(op) => op.stage,
-                DrawItem::OpacityLayer(layer) => layer.stage,
-                _ => None,
-            };
-            match stage.map(|stage| &mut plans[stage.0 as usize]) {
-                Some(StagePlan::Backdrop { shows, .. }) => *shows = None,
-                Some(StagePlan::Layer {
-                    content,
-                    filters,
-                    beneath_a_segment,
-                }) => {
-                    *beneath_a_segment = true;
-                    let last =
-                        self.frame.steps[filters.start as usize..filters.end as usize].last();
-                    textures.push(last.unwrap_or(content).texture);
-                }
-                _ => {}
+        for image in &*segment.external_images {
+            if let ExternalSource::Layer(layer, _) = image.texture
+                && let Some(Some(shown)) = self.frame.shown_layers.get(layer.0 as usize)
+                && !textures.contains(&shown.step.texture)
+            {
+                textures.push(shown.step.texture);
             }
         }
         if !textures.is_empty() {
-            // The read that keeps each texture its own until the segment draws.
             self.frame
                 .graph
-                .add_pass("Layers Beneath A Segment", PassKind::Composite, |pass| {
+                .add_pass("Layers In A Segment", PassKind::Composite, |pass| {
                     for texture in textures {
                         pass.read(texture);
                     }
-                    pass.write_color(context.attachment, None);
+                    pass.write_color(attachment, None);
                 });
         }
     }
@@ -825,7 +809,19 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(size),
             },
         );
-        layer.stage = Some(self.layer_chain(content, &layer.filters, size, context.attachment));
+        let stage = self.layer_chain(content, &layer.filters, size, context.attachment);
+        layer.stage = Some(stage);
+        if let Some(ShownLayer(shown)) = layer.shown_as {
+            let (content, filters) = self.frame.layer(layer.stage);
+            let step = filters.last().copied().unwrap_or(content);
+            let shown = shown as usize;
+            let layers = &mut self.frame.shown_layers;
+            layers.resize(layers.len().max(shown + 1), None);
+            layers[shown] = Some(LayerTexture {
+                step,
+                holds: Texels::of(FilterFrame { origin, dim: size }),
+            });
+        }
     }
 
     /// Declares one filter step for a single entry of `filters`, or one fused
@@ -862,7 +858,6 @@ impl FrameGraphBuilder<'_> {
         self.push_plan(StagePlan::Layer {
             content,
             filters: first..self.frame.steps.len() as u32,
-            beneath_a_segment: false,
         })
     }
 
@@ -1050,16 +1045,6 @@ impl FrameGraphBuilder<'_> {
         self.frame.plans.push(plan);
         id
     }
-}
-
-/// The root pixels an attachment of `size` at `origin` holds.
-fn held_by(origin: AttachmentOrigin, (width, height): (u32, u32)) -> Rect<f64> {
-    Rect::from_xywh(
-        origin.x as f64,
-        origin.y as f64,
-        f64::from(width),
-        f64::from(height),
-    )
 }
 
 /// The backdrop read among `items` at `at`, `None` where another item is.

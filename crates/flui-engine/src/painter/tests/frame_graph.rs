@@ -390,8 +390,8 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let (_, schedule) = graph.textures_and_schedule();
     let [
         DrawItem::OpacityLayer(first),
-        DrawItem::Segment(_),
         DrawItem::OpacityLayer(second),
+        DrawItem::Segment(_),
         DrawItem::AdvancedShape(shape),
     ] = items.as_slice()
     else {
@@ -628,7 +628,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
         .iter()
         .filter_map(|image| match image.texture {
             ExternalSource::Backdrop(shown) => Some(shown.run),
-            ExternalSource::Application(..) | ExternalSource::Layer(_) => None,
+            ExternalSource::Application(..) | ExternalSource::Layer(..) => None,
         });
     shown.collect()
 }
@@ -766,8 +766,8 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
-    let Some(DrawItem::OpacityLayer(layer)) = items.last() else {
-        panic!("the layer is recorded last");
+    let Some([DrawItem::OpacityLayer(layer), DrawItem::Segment(_)]) = items.last_chunk() else {
+        panic!("a segment draws the layer");
     };
     let backdrop = layer
         .items

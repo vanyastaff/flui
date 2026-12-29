@@ -379,10 +379,8 @@ impl FramePainter {
     /// the pass's `draw_order` range is exact (ADR-0454 §3, ADR-0464 §4).
     pub(crate) fn end_region_pass(&mut self) {
         self.recording().target.close();
-        match self.draw_order.last_mut() {
-            Some(DrawItem::Backdrop(pane)) => pane.ends_a_rect = true,
-            Some(DrawItem::OpacityLayer(layer)) => layer.ends_a_rect = true,
-            _ => {}
+        if let Some(DrawItem::Backdrop(pane)) = self.draw_order.last_mut() {
+            pane.ends_a_rect = true;
         }
         if let Some(last) = self.partial_rects.last_mut() {
             last.items.end = self.draw_order.len();

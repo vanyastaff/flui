@@ -506,7 +506,7 @@ impl FramePainter {
                                 blend: composite.blend(),
                                 filters: inner.filters,
                                 composite_clip,
-                                ends_a_rect: false,
+                                shown_as: None,
                                 shared: None,
                                 stage: None,
                             }
@@ -520,7 +520,7 @@ impl FramePainter {
                                 blend: composite.blend(),
                                 filters: layer_filter,
                                 composite_clip,
-                                ends_a_rect: false,
+                                shown_as: None,
                                 shared: None,
                                 stage: None,
                             }

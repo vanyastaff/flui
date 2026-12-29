@@ -38,7 +38,7 @@ pub(crate) mod shared_scissors;
 mod shared_target;
 mod silhouette;
 
-pub(crate) use external::{Beneath, ExternalImage, ExternalSource, ShownBackdrop};
+pub(crate) use external::{ExternalImage, ExternalSource, ShownBackdrop, ShownLayer, ShownQuads};
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
@@ -600,7 +600,7 @@ pub(crate) struct DrawSegment {
     /// Quads over textures made outside the segment. Texel contents remain live: writes into an
     /// application's allocation are visible at submission.
     pub(crate) external_images: crate::record::budget::BudgetVec<ExternalImage>,
-    /// How many of the last of them are panes of glass and layers its first run draws beneath the others
+    /// How many of the last of them are panes of glass its first run draws beneath the others
     /// ([`SealedSegment::show_beneath`]).
     pub(crate) shown_beneath: usize,
     /// Fills by image shaders and fragment programs.
@@ -1836,8 +1836,9 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
-    /// Whether it is the last item of a rect of a partial frame, whose pass the next rect's is not.
-    pub(crate) ends_a_rect: bool,
+    /// Its number where a segment draws its quads (`record::layer_place`), so that its own turn draws
+    /// nothing into the attachment.
+    pub(crate) shown_as: Option<ShownLayer>,
     /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
     pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer

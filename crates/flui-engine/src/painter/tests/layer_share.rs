@@ -7,12 +7,16 @@ use super::{
     *,
 };
 use crate::{
-    record::{clip_table::MAX_SEGMENT_CLIPS, command_ir::DrawItem},
+    record::{
+        clip_table::MAX_SEGMENT_CLIPS,
+        command_ir::{DrawItem, ExternalImage, ExternalSource},
+    },
     tests::support::Numbers,
 };
 use flui_foundation::geometry::{RRect, Vec2};
+use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, Paint},
+    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint},
     styling::Color,
 };
 
@@ -44,6 +48,7 @@ fn layers_in_one_target_look_as_in_their_own() {
     for seed in 1..=60 {
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
+            let group = BackdropGroupKey::new();
             stage
                 .frame(|painter| {
                     painter
@@ -64,6 +69,17 @@ fn layers_in_one_target_look_as_in_their_own() {
                                 .clip_rrect(RRect::from_rect_circular(area, 6.0), Clip::AntiAlias),
                             2 => painter.rotate(0.02),
                             _ => {}
+                        }
+                        if random.below(6) == 0 {
+                            let blur = ImageFilter::blur(FilterLength::new(3.0));
+                            painter
+                                .record_backdrop_filter(
+                                    area,
+                                    &blur,
+                                    BlendMode::SrcOver,
+                                    Some(&group),
+                                )
+                                .expect("the backdrop records");
                         }
                         let layered = random.below(5) != 0;
                         if layered {
@@ -117,7 +133,12 @@ fn items_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<String> {
     let (mut painter, items) = lowered_onto(WINDOW, draw);
     painter.release_frame_graph_for_test();
     let describe = |item: &DrawItem| match item {
-        DrawItem::Segment(segment) => format!("segment over {}", segment.shown_beneath),
+        DrawItem::Segment(segment) => {
+            let is_a_layer =
+                |image: &&ExternalImage| matches!(image.texture, ExternalSource::Layer(..));
+            let layers = segment.external_images.iter().filter(is_a_layer).count();
+            format!("segment with {layers}")
+        }
         DrawItem::OpacityLayer(layer) => format!("target of {}", layer.quads().count()),
         _ => "other".to_owned(),
     };
@@ -152,31 +173,25 @@ fn a_page_of_fading_cards_is_one_target_and_one_segment() {
             }
         })
     };
-    assert_eq!(page(false), ["target of 24", "segment over 24"]);
-    assert_eq!(page(true), ["target of 24", "segment over 24"]);
+    assert_eq!(page(false), ["target of 24", "segment with 24"]);
+    assert_eq!(page(true), ["target of 24", "segment with 24"]);
 }
 
-/// A layer that lies on another, or on what was drawn after it, is drawn in its turn.
+/// A layer that lies on another, or on what was drawn after it, keeps its own target, and one segment
+/// draws them and what is between, in their order.
 #[test]
 fn a_layer_over_another_has_its_own_target() {
     let on_a_layer = items_of(|painter| {
         fading(painter, card(0), 0.5);
         fading(painter, card(0).inflate(-20.0, -20.0), 0.5);
     });
-    assert_eq!(on_a_layer, ["target of 1", "target of 1", "segment over 2"]);
+    assert_eq!(on_a_layer, ["target of 1", "target of 1", "segment with 2"]);
     let on_a_draw = items_of(|painter| {
         fading(painter, card(0), 0.5);
         label(painter, card(1));
         fading(painter, card(1), 0.5);
     });
-    let in_turn = [
-        "target of 1",
-        "segment over 1",
-        "target of 1",
-        "segment over 1",
-    ];
-    // The last one ends the frame alone: its composite is a pass of its own as before.
-    assert_eq!(on_a_draw, in_turn[..3]);
+    assert_eq!(on_a_draw, ["target of 1", "target of 1", "segment with 2"]);
 }
 
 /// Records rect `pass` of a partial frame, which encloses `area`.
@@ -207,7 +222,7 @@ fn layers_stay_in_their_rect_of_a_partial_frame() {
             });
         }
     });
-    let rect = ["target of 2", "segment over 2"];
+    let rect = ["target of 2", "segment with 2"];
     assert_eq!(items, [rect, rect].concat());
 }
 
@@ -248,7 +263,7 @@ fn a_pile_of_layers_ends_in_one_segment() {
         }
     });
     let mut pile = vec!["target of 1"; 4];
-    pile.push("segment over 4");
+    pile.push("segment with 4");
     assert_eq!(items, pile);
 }
 
@@ -260,7 +275,7 @@ fn a_layer_that_ends_a_rect_is_drawn_in_it() {
         rect_of_a_partial_frame(painter, 1, card(0), |painter| fading(painter, card(0), 0.5));
         rect_of_a_partial_frame(painter, 2, card(3), |painter| label(painter, card(3)));
     });
-    assert_eq!(items, ["target of 1", "segment over 0"]);
+    assert_eq!(items, ["target of 1", "segment with 1", "segment with 0"]);
 }
 
 /// Cards that the edge of the window cuts join, and one whose draws go past its bounds inside the
@@ -273,7 +288,7 @@ fn a_layer_that_cannot_share_leaves_its_neighbours_to() {
             fading(painter, card(at).translate(cut), 0.5);
         }
     });
-    assert_eq!(at_the_edge, ["target of 6", "segment over 6"]);
+    assert_eq!(at_the_edge, ["target of 6", "segment with 6"]);
     let one_is_wider = items_of(|painter| {
         for at in 0..3 {
             let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
@@ -286,14 +301,14 @@ fn a_layer_that_cannot_share_leaves_its_neighbours_to() {
     });
     assert_eq!(
         one_is_wider,
-        ["target of 2", "target of 1", "segment over 3"]
+        ["target of 2", "target of 1", "segment with 3"]
     );
 }
 
-/// Each target costs one pass and the attachment one more, with the ground under the layers in a pass
-/// before it. Layers inside a group share a target like those outside.
+/// Each target costs one pass and the attachment one more, with the ground under the layers and the
+/// labels between them. Layers inside a group share a target like those outside.
 #[test]
-fn a_page_of_layers_costs_two_passes_and_its_ground_a_third() {
+fn a_page_of_layers_and_its_ground_cost_two_passes() {
     let mut stage = Stage::new(WINDOW);
     let mut drawn = |apart: bool, draw: &dyn Fn(&mut FramePainter)| {
         let frame = stage.frame(|painter| {
@@ -309,8 +324,9 @@ fn a_page_of_layers_costs_two_passes_and_its_ground_a_third() {
     let on_ground = |painter: &mut FramePainter| {
         painter.draw_rect(Rect::from_xywh(0.0, 0.0, 640.0, 480.0), &ground);
         page(painter);
+        label(painter, Rect::from_xywh(0.0, 95.0, 640.0, 3.0));
     };
-    assert_eq!(drawn(false, &on_ground).work.render_passes, 3);
+    assert_eq!(drawn(false, &on_ground).work.render_passes, 2);
     let in_a_group = |painter: &mut FramePainter| {
         let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
         painter.save_layer(Some(card(0).union(&card(5))), &paint);
@@ -319,8 +335,8 @@ fn a_page_of_layers_costs_two_passes_and_its_ground_a_third() {
     };
     let (own, shared) = (drawn(true, &in_a_group), drawn(false, &in_a_group));
     assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
-    // The six cards, the group, the clear of the attachment and the group on it.
-    assert_eq!(shared.work.render_passes, 4);
+    // The six cards, the group and the attachment.
+    assert_eq!(shared.work.render_passes, 3);
 }
 
 /// Records `count` small cards that fade, each cut by what `clip` adds for it.
@@ -346,7 +362,7 @@ fn clipped_layers_share_as_far_as_the_table_of_clips_goes() {
         painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::AntiAlias);
     };
     let few = clipped_cards(half as u32, round);
-    let whole = [format!("target of {half}"), format!("segment over {half}")];
+    let whole = [format!("target of {half}"), format!("segment with {half}")];
     assert_eq!(few, whole);
     let many = clipped_cards(half as u32 + 1, round);
     assert_eq!(many[..2], [whole[0].as_str(), "target of 1"]);
@@ -359,4 +375,64 @@ fn clipped_layers_share_as_far_as_the_table_of_clips_goes() {
         round(painter, area.translate(Vec2::new(5.0, 5.0)));
     });
     assert_eq!(masked[..2], ["target of 1", "target of 1"]);
+}
+
+/// One segment holds the textures of its layers up to the pixels of the attachment. The layer past
+/// that is drawn by the segment after it.
+#[test]
+fn one_segment_holds_an_attachment_of_layers() {
+    let whole = Rect::from_xywh(0.0, 0.0, f64::from(WINDOW.0), f64::from(WINDOW.1));
+    let items = items_of(|painter| {
+        label(painter, whole);
+        fading(painter, whole, 0.5);
+        fading(painter, card(0), 0.5);
+        label(painter, card(1));
+    });
+    let parts = [
+        "target of 1",
+        "segment with 1",
+        "target of 1",
+        "segment with 1",
+    ];
+    assert_eq!(items, parts);
+}
+
+/// A layer on a pane of glass is drawn by the segment that draws the pane, past the panes of its group
+/// that cover none of it.
+#[test]
+fn a_layer_on_glass_waits_for_the_segment_of_the_glass() {
+    let badge = |at: u32| card(at).inflate(-30.0, -30.0);
+    let glass = |painter: &mut FramePainter, area: Rect<f64>, group: &BackdropGroupKey| {
+        let blur = ImageFilter::blur(FilterLength::new(4.0));
+        painter
+            .record_backdrop_filter(area, &blur, BlendMode::SrcOver, Some(group))
+            .expect("the backdrop records");
+    };
+    let page = |second: Rect<f64>| {
+        items_of(|painter| {
+            let group = BackdropGroupKey::new();
+            label(painter, card(0).union(&card(5)));
+            glass(painter, card(0), &group);
+            fading(painter, badge(0), 0.5);
+            glass(painter, second, &group);
+            label(painter, badge(1));
+        })
+    };
+    let beside = [
+        "segment with 0",
+        "other",
+        "target of 1",
+        "other",
+        "segment with 1",
+    ];
+    assert_eq!(page(card(1)), beside);
+    let over = [
+        "segment with 0",
+        "other",
+        "target of 1",
+        "segment with 1",
+        "other",
+        "segment with 0",
+    ];
+    assert_eq!(page(card(0).union(&card(1))), over);
 }
