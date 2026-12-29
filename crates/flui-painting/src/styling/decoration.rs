@@ -127,6 +127,23 @@ pub trait Decoration: std::fmt::Debug {
         Self: Sized;
 }
 
+/// The two parts of a [`BoxDecoration`] a control changes with its states: what
+/// fills the box and the border over it, as one `Copy` value.
+///
+/// A field of a [`PaintSource`](crate::PaintSource) whose value is this lets a
+/// decorated box read both at paint through one subscription.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a value written out by the control that resolved both of its parts"
+)]
+pub struct FillAndBorder {
+    /// The colour the box is filled with, beneath an image; a gradient takes its place.
+    pub fill: Color,
+    /// The border drawn above the background, or none.
+    pub border: Option<Border>,
+}
+
 /// Box decoration with borders, shadows, and gradients.
 ///
 /// Generic over unit type `T` for full type safety.

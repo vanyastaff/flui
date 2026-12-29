@@ -727,7 +727,7 @@ nightly = { windows = "contract::test_window_lifecycle_contract", macos = "the_p
 unheld = { ios = "the Simulator has no pointer" }
 feature = 'Mouse: buttons, hover, capture'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "partial", android = "partial", web = "yes", headless = "yes" }
-note = 'The iPad pointer hovers, scrolls, pinches, rotates and reads its secondary button, type-checked only, never run on an iPad; Android ran no hardware mouse, hover or capture.'
+note = 'The iPad pointer hovers, scrolls, pinches, rotates and reads its secondary button, type-checked only, never run on an iPad; Android ran no hardware mouse, hover or capture: owed, a click of a mouse wheel, which eases a list over 150 ms and turns a `ListWheelScrollView` by an item, and a high-resolution wheel, whose slow turn scrolls without easing (ADR-0544 §4).'
 evidence = "The iPad pointer hovers, scrolls with phases, pinches, rotates and reads its secondary button through UIKit's indirect-input recognizers, type-checked only, never run on an iPad. Runs: a manual Windows run (`SendInput` clicks, a double click, a chord, a Control-held click and both wheels, recorded and replayed as one mouse pointer), the Windows contract row `a_pointer_routed_mouse_hovers_the_window` (`SendInput` moves on the `WM_POINTER` route: the window's hover enters and leaves once each, and a drag released outside the window delivers its release there), macOS CGEvent clicks, XTest's pointer, buttons and wheel through the native X11 host under openbox on Xvfb (`x11_input`), a cursor, a click and a wheel notch through the native Wayland host from a Weston 13 seat driven through XTest (2026-10-28), both recorded and replayed, the Web counter, and a manual Web run (trusted clicks, a double click, a drag and a secondary click over WebDriver BiDi in headless Chrome, recorded and replayed). Android runs an `input mouse` click on the gesture pad and a wheel notch over the collapsing header (a manual Android run); no hardware mouse, hover or capture."
 
 [[group.section.row]]
@@ -970,8 +970,9 @@ note = "`UIEditMenuInteraction` (its Paste avoids the iOS paste prompt), Android
 [[group.section.row]]
 id = "spell-check"
 feature = 'Spell check'
-status = { windows = "missing", macos = "missing", wayland = "na", x11 = "na", ios = "missing", android = "missing", web = "na", headless = "missing" }
-note = '`ISpellChecker`, `NSSpellChecker`, `UITextChecker`, `SpellCheckerSession`'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "yes" }
+note = "A field underlines the words no language of the user takes and offers their spellings in its menu ([ADR-0566](adr/ADR-0566-a-field-marks-the-words-no-language-of-the-user-knows-and-asks-for-other-spellings-as-its-menu-opens.md)), behind the facade's `system` feature. Windows: `ISpellChecker` per language of the user; macOS: `NSSpellChecker`; iOS: `UITextChecker`; Android: `SpellCheckerSession`; all four type-checked, none run on its system. Linux: the Hunspell dictionaries on the disk, read by `spellbook` and run over the English, German, Russian and Ukrainian ones. The spellings are in the menu of a mouse or a key: the toolbar over a touch selection does not offer them. Owed on each system: a misspelled word marked, replaced, taught and ignored; two languages in one text."
+evidence = "The field: `spelling_of_a_field` (`flui-widgets`), against a scripted checker. Linux: the `spelling` tests of `flui-system`; one line of 4 KiB is checked in 0.2 to 1.9 ms."
 
 [[group.section.row]]
 id = "autofill-passwords-one-time-codes"

@@ -72,7 +72,7 @@ impl Render for RenderAnimatedDecoratedBox {
         .paint(|shown, ctx| {
             let node = shown.node;
             let options = DecorationPaintOptions::default();
-            paint_around_child(ctx, node.decoration(), node.position, options);
+            paint_around_child(ctx, node.decoration(), None, node.position, options);
         })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
         .hit_self(|shown, at| shown.node.decoration().hit_test(decorated(shown.size), at));

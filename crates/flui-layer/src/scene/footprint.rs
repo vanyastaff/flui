@@ -11,9 +11,7 @@ use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
 use super::content::{BoundaryContent, Entry, EntryIndex};
-use super::geometry::{
-    ContentLanding, Geometry, Links, Reach, Scope, ToSurface, Watch, map_out_spread,
-};
+use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, Watch, map_out_spread};
 use super::holders::Feature;
 use super::id::NodeKey;
 use super::table::TableCost;
@@ -898,9 +896,9 @@ fn effects_damage(
             } else {
                 old.entry_chain(key, index)
             };
-            let reach = |geometry: Geometry<'_>, chain: Option<&Links<'_>>| {
+            let reach = |geometry, chain: Option<&_>| {
                 chain.map_or(Reach::Nothing, |chain| {
-                    geometry.effect_reach(chain, key, index, inside)
+                    Geometry::effect_reach(geometry, chain, key, index, inside)
                 })
             };
             (
@@ -1100,7 +1098,10 @@ pub(crate) fn close_filtered(
                         closures.push_moving(layer, &space.ctm, content, &space.sweeps);
                     }
                     Reach::Nothing => {}
-                    Reach::Unbounded | Reach::NonFinite => closures.push(Closure::Unbounded),
+                    // Under a camera the kernel has no one size: the whole of what the filter shows.
+                    Reach::Unbounded | Reach::NonFinite => {
+                        closures.push(over_all_of(geometry.entry_reach(at.node, at.entry)));
+                    }
                 }
             }
             false
@@ -1160,17 +1161,22 @@ fn direct_closures(
             Entry::Slot { .. } => false,
         };
         if whole {
-            match geometry.entry_reach(key, index) {
-                Reach::Rect(bounds) => out.push(Closure::Bounded {
-                    reads: bounds,
-                    writes: bounds,
-                }),
-                Reach::Nothing => {}
-                Reach::Unbounded | Reach::NonFinite => out.push(Closure::Unbounded),
-            }
+            out.push(over_all_of(geometry.entry_reach(key, index)));
         }
     }
     foreground
+}
+
+/// The closure of an entry that shows in `reach` and reads any of it.
+fn over_all_of(reach: Reach) -> Closure {
+    match reach {
+        Reach::Rect(bounds) => Closure::Bounded {
+            reads: bounds,
+            writes: bounds,
+        },
+        Reach::Nothing => Closure::None,
+        Reach::Unbounded | Reach::NonFinite => Closure::Unbounded,
+    }
 }
 
 /// Whether `reach`, grown by a pixel of rounding on each side, meets a rect

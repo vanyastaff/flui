@@ -184,6 +184,26 @@ application withdraws what an earlier one posted, a page's reload excepted.
 | macOS, iOS | the system calls the listener `SystemPlugin` puts on the notification centre as it registers, before the launch ends; it opens the link with the run's `AppLinks` (`CapabilityRegistrar::app_links`) | starts it, and then the same |
 | Web | the browser calls a function of the page, which opens the link with `AppLinks` | nothing |
 
+## Spelling (`spelling`)
+
+The providers of `flui_platform::text::spelling`
+([ADR-0566](../../docs/adr/ADR-0566-a-field-marks-the-words-no-language-of-the-user-knows-and-asks-for-other-spellings-as-its-menu-opens.md)).
+The crate adds no surface: a field takes the handle from the contract crate, and `ScriptedSystem::with_spelling`
+puts a scripted checker behind it.
+
+- `checker_thread` runs a `Dictionary` that blocks (Windows, Linux) on one thread, started with the first request and
+  ended with the runtime. It is not a `lane`: that thread ends as the lane rests, and the dictionaries with it.
+- `languages` joins what the checkers of several languages say of one text (`refused_by_all`), and the spellings they
+  offer (`in_turn`), where the system has a checker per language.
+- `hunspell` reads the dictionaries of the disk. It parts the words itself, by UAX #29 with ICU4X's segmenter for
+  scripts that need no dictionary, and judges a word by the dictionaries that have its letters. A panic of
+  `spellbook` costs the text or the dictionary it was at, and no other.
+- On Android `android::spelling::Questions` is the order in which a session is asked, tested on every host; the JNI
+  calls are `android::java::spelling`.
+
+The crate logs neither a word nor a text: both are the user's. The panic hook still prints the message of a panic in
+`spellbook`, which it cannot be kept from.
+
 ## Status icons (`status_icon`)
 
 [ADR-0534](../../docs/adr/ADR-0534-a-native-menu-is-a-value-and-a-status-icon-is-a-menu-with-a-picture.md)

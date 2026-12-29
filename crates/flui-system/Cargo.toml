@@ -27,11 +27,16 @@ web-time = { workspace = true }
 # The Linux providers: the XDG desktop portal over the session bus, on zbus's
 # own runtime (no Tokio, ADR-0154 §1).
 [target.'cfg(target_os = "linux")'.dependencies]
+# The encodings of older dictionaries.
+encoding_rs = "0.8.44"
 futures-util = { workspace = true }
+icu_segmenter = { workspace = true }
 libc = { workspace = true }
 raw-window-handle = { workspace = true }
 rustix = { workspace = true, features = ["system"] }
 serde = { workspace = true }
+# The dictionaries of Hunspell (ADR-0566 §6).
+spellbook = "0.4.2"
 tracing = { workspace = true }
 zbus = { workspace = true }
 zruntime = { version = "0.2", default-features = false, features = ["runtime", "event", "unblock"] }
@@ -49,11 +54,15 @@ windows = { workspace = true, features = [
     "Foundation_Collections",
     "Storage",
     "Storage_Streams",
+    # The languages of the user's settings, for the spell checkers.
+    "System_UserProfile",
     # Toasts.
     "UI_Notifications",
     # `RtlGetVersion`: the real OS build, which the manifest does not shim.
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    # The spell checkers, and the scripts of a word.
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     # A secret under the user's key (`CryptProtectData`).
@@ -108,11 +117,15 @@ objc2-foundation = { workspace = true, features = [
     "NSError",
     "NSFileManager",
     "NSGeometry",
+    # What the spell checker answers with.
+    "NSOrthography",
     "NSObject",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSRange",
     "NSSet",
     "NSString",
+    "NSTextCheckingResult",
     "NSURL",
     "NSValue",
 ] }
@@ -141,6 +154,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSSavePanel",
     "NSSharingService",
     "NSSharingServicePickerTouchBarItem",
+    "NSSpellChecker",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
@@ -201,6 +215,8 @@ objc2-foundation = { workspace = true, features = [
     "block2",
     "NSArray",
     "NSBundle",
+    # The letters of a language, for the spelling.
+    "NSCharacterSet",
     # A pick's bookmark, the grant that outlasts the process.
     "NSData",
     "NSDictionary",
@@ -208,9 +224,11 @@ objc2-foundation = { workspace = true, features = [
     "NSError",
     "NSFileCoordinator",
     "NSFileManager",
+    "NSLocale",
     "NSObject",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSRange",
     "NSSet",
     "NSString",
     "NSURL",
@@ -234,6 +252,7 @@ objc2-ui-kit = { workspace = true, features = [
     "UIPopoverSupport",
     "UIPresentationController",
     "UIResponder",
+    "UITextChecker",
     "UIView",
     "UIViewController",
     # A dismissal under way, whose end a request waits for.

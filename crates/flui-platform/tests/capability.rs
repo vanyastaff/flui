@@ -24,14 +24,14 @@ use flui_platform::{
 };
 
 /// A hand-run owner: posted jobs queue until [`Owner::turn`].
-struct Owner {
+pub(crate) struct Owner {
     queue: Arc<CrossThreadMutex<Option<Vec<OwnerJob>>>>,
     pending: PendingCompletions,
-    source: CompletionSource,
+    pub(crate) source: CompletionSource,
 }
 
 impl Owner {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let queue = Arc::new(CrossThreadMutex::new(Some(Vec::new())));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| match sink.lock().as_mut() {
@@ -51,7 +51,7 @@ impl Owner {
     }
 
     /// One owner turn: run what was posted before it began.
-    fn turn(&self) {
+    pub(crate) fn turn(&self) {
         let jobs = std::mem::take(self.queue.lock().as_mut().expect("live"));
         let scope = OwnerScope::new(&self.pending);
         for job in jobs {

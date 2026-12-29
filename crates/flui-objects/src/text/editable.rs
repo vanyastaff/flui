@@ -34,6 +34,7 @@
 //! (ADR-0030), with a caret-rect fallback.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 mod field_text;
 mod inline_children;
@@ -54,7 +55,10 @@ use flui_painting::{
 };
 use flui_painting::{
     styling::Color,
-    typography::{TextAffinity, TextAlign, TextBox, TextDecoration, TextPosition, TextStyle},
+    typography::{
+        TextAffinity, TextAlign, TextBox, TextDecoration, TextDecorationSkipInk,
+        TextDecorationStyle, TextPosition, TextStyle,
+    },
 };
 
 use flui_foundation::panic::FirstPanic;
@@ -71,6 +75,7 @@ use flui_rendering::{
     view::ScrollPosition,
 };
 use flui_semantics::SemanticsConfiguration;
+use smallvec::SmallVec;
 
 use crate::shown::InlineParts;
 use crate::text::inline_children::{boxes_of_widths, dry_boxes, lay_out_children};
@@ -86,6 +91,13 @@ const CARET_GAP: f64 = 1.0;
 /// The width of the highlight on a selected line break, as a share of its
 /// line's height: about a space of the text.
 const BREAK_MARK_WIDTH: f64 = 0.25;
+
+/// The line under a misspelled word. Its red has a contrast of 3.9 to white and of 5.4 to
+/// black, so it is seen on the ground of either.
+const MISSPELLED: TextDecoration = TextDecoration::UNDERLINE
+    .with_style(TextDecorationStyle::Wavy)
+    .with_color(Color::rgb(229, 72, 77))
+    .with_skip_ink(TextDecorationSkipInk::None);
 
 /// Render object that lays out editable text and paints a collapsed caret.
 #[derive(Debug)]
@@ -120,6 +132,8 @@ pub struct RenderEditable {
     /// [`Self::caret_byte_offset`]'s own clamping — see
     /// [`Self::clamp_text_range`].
     composing_range: Option<Range<usize>>,
+    /// The misspelled words of [`Self::plain_text`], in their order: a wavy line under each.
+    misspelled: Rc<[Range<usize>]>,
     /// The selected byte range into [`Self::plain_text`], if any — paints the
     /// highlight behind the glyphs. Clamped through the same
     /// [`Self::clamp_text_range`] as the composing range.
@@ -162,6 +176,7 @@ impl RenderEditable {
             handle: None,
             reveals_caret: false,
             composing_range: None,
+            misspelled: Rc::default(),
             selection: None,
             selection_color: Color::TRANSPARENT,
             leaders: TextLeaders::NONE,
@@ -396,6 +411,26 @@ impl RenderEditable {
             self.composing_range = clamped;
             flui_rendering::RenderUpdateImpact::PAINT
         }
+    }
+
+    /// Replaces the misspelled words, which are in the order of the text and apart from each
+    /// other, and returns the invalidation level: paint alone. Each has a wavy red line under
+    /// it, but for one the composing region touches, which has the region's.
+    pub fn set_misspelled(
+        &mut self,
+        words: Rc<[Range<usize>]>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if Rc::ptr_eq(&words, &self.misspelled) || *words == *self.misspelled {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.misspelled = words;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// The misspelled words that have a line under them.
+    #[must_use]
+    pub fn misspelled(&self) -> &[Range<usize>] {
+        &self.misspelled
     }
 
     /// Replaces the selected range and returns the invalidation level —
@@ -1254,14 +1289,15 @@ impl RenderEditable {
 
         // The composing region is underlined as a span would be: where its
         // font puts an underline, in its glyphs' fill (ADR-0310 §5).
-        let composing = self
-            .composing_range
-            .clone()
-            .map(|range| (range, TextDecoration::UNDERLINE));
         let scroll = self.scroll();
         let shown = scroll.dy..scroll.dy + ctx.size().height;
-        self.text
-            .paint(ctx.canvas(), -scroll, shown, composing.as_slice());
+        let mut underlined = self.misspelled_between(shown.clone());
+        if let Some(composing) = self.composing_range.clone() {
+            underlined.retain(|(word, _)| word.end < composing.start || word.start > composing.end);
+            let at = underlined.partition_point(|(word, _)| word.end < composing.start);
+            underlined.insert(at, (composing, TextDecoration::UNDERLINE));
+        }
+        self.text.paint(ctx.canvas(), -scroll, shown, &underlined);
         self.paint_inline_children(ctx);
 
         if self.show_caret && self.caret_width > 0.0 && self.resolved_caret_height() > 0.0 {
@@ -1272,6 +1308,35 @@ impl RenderEditable {
 }
 
 impl RenderEditable {
+    /// The misspelled words of the lines between two heights of the text, each with its line: a
+    /// frame costs the words it shows, not those of the text.
+    fn misspelled_between(
+        &self,
+        shown: Range<f64>,
+    ) -> SmallVec<[(Range<usize>, TextDecoration); 2]> {
+        if self.misspelled.is_empty() {
+            return SmallVec::new();
+        }
+        let lines = self.text.lines_between(shown.start, shown.end);
+        let line = |at| self.text.line_bounds(at);
+        let ends = lines
+            .end
+            .checked_sub(1)
+            .filter(|last| lines.contains(last))
+            .and_then(|last| line(lines.start).zip(line(last)));
+        let Some((first, last)) = ends else {
+            return SmallVec::new();
+        };
+        let from = self
+            .misspelled
+            .partition_point(|word| word.end <= first.text.start);
+        self.misspelled[from..]
+            .iter()
+            .take_while(|word| word.start < last.text.end)
+            .map(|word| (self.clamp_text_range(word.clone()), MISSPELLED))
+            .collect()
+    }
+
     /// The selected bytes that are to be highlighted: `None` for a caret and in a colour that
     /// shows nothing.
     fn highlighted(&self) -> Option<Range<usize>> {

@@ -9,7 +9,7 @@ use crate::typography::{
 };
 use flui_foundation::geometry::{Offset, Rect};
 
-use super::decoration::{self, Drawn, Fills, Pass, Ruled};
+use super::decoration::{self, Fills, Pass, Ruled};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::Canvas;
@@ -226,7 +226,8 @@ impl TextPainter {
     /// fill of the glyphs it runs along unless it names a colour, and in the
     /// same order (ADR-0310 §5). An input method's composing region is drawn
     /// this way. A range's decoration is drawn beside any its span already
-    /// has, and along an ellipsis that stands for some of the range.
+    /// has, and along an ellipsis that stands for some of the range. The
+    /// ranges are in the order of the text and apart from each other.
     ///
     /// # Panics
     ///
@@ -275,16 +276,9 @@ impl TextPainter {
             decor.paint_shadows(canvas, &cache.layout, offset);
             stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
         }
-        for (range, decoration) in ranges {
-            if range.is_empty() || decoration.is_none() {
-                continue;
-            }
-            stretches
-                .to_mut()
-                .extend(Ruled::along(&cache.layout, &|site| {
-                    let drawn = Drawn::of(*decoration, site.span, &cache.fills, fill.color());
-                    drawn.filter(|_| site.is_in(range))
-                }));
+        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, fill.color());
+        if !ranged.is_empty() {
+            stretches.to_mut().extend(ranged);
         }
         let spans = if stretches.iter().any(Ruled::takes_a_spans_gradient) {
             cache.fills.placed(&cache.layout)

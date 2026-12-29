@@ -18,7 +18,7 @@ use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
     CancelReason, MotionAcceleration, PanZoomPhase, PenTool, PointerButton, PointerButtons,
-    PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+    PointerEvent, PointerKind, ScrollDelta, ScrollEvent, ScrollPhase, ScrollPrecision,
 };
 use web_time::Instant;
 
@@ -582,9 +582,8 @@ fn lifecycle_cancellation_retires_contacts() {
     );
 }
 
-/// A wheel reports through the projection the backend hands in, from where
-/// the cursor hovers, with no phase.
-fn a_wheel_scrolls_unphased_from_the_cursor() {
+/// What one packet of a mouse wheel at (40, 20) physical pixels scrolls by, in lines.
+fn wheel(hscroll: f32, vscroll: f32) -> ScrollEvent {
     let mut motion = decoder();
     let events = motion.decode(
         &Motion {
@@ -601,7 +600,8 @@ fn a_wheel_scrolls_unphased_from_the_cursor() {
                 0,
                 Tool::Mouse,
                 Axes {
-                    vscroll: 1.0,
+                    hscroll,
+                    vscroll,
                     ..at(40.0, 20.0)
                 },
             )],
@@ -622,12 +622,35 @@ fn a_wheel_scrolls_unphased_from_the_cursor() {
         Some(PointerEvent::Scroll(scroll)) => Some(*scroll),
         _ => None,
     });
-    let scroll = scroll.expect("a wheel step");
+    scroll.expect("a wheel step")
+}
+
+/// A wheel reports through the projection the backend hands in, from where
+/// the cursor hovers, with no phase.
+fn a_wheel_scrolls_unphased_from_the_cursor() {
+    let scroll = wheel(0.0, 1.0);
     assert_eq!(
         (scroll.delta.y(), scroll.phase),
         (-1.0, None::<ScrollPhase>)
     );
     assert_eq!(scroll.position.get().x, 20.0);
+}
+
+/// A whole detent on the larger axis is a click of the wheel, several at once too; a part of one, as
+/// a high-resolution wheel sends, is not.
+fn an_android_wheel_packet_of_a_whole_detent_is_notched() {
+    for (hscroll, vscroll, precision) in [
+        (0.0, 1.0, ScrollPrecision::Notched),
+        (0.0, -1.0, ScrollPrecision::Notched),
+        (-1.0, 0.0, ScrollPrecision::Notched),
+        (0.25, 4.0, ScrollPrecision::Notched),
+        (0.0, 0.5, ScrollPrecision::Unknown),
+        (-0.99, 0.99, ScrollPrecision::Unknown),
+    ] {
+        let scroll = wheel(hscroll, vscroll);
+        assert_eq!(scroll.precision, precision, "{hscroll}, {vscroll}");
+        assert_eq!(scroll.delta.y(), f64::from(-vscroll), "the distance stays");
+    }
 }
 
 /// Two fingers' moves with batched samples are one frame, each move with its
@@ -954,6 +977,10 @@ fn android_motion_translation() {
             (
                 "a_wheel_scrolls_unphased_from_the_cursor",
                 a_wheel_scrolls_unphased_from_the_cursor,
+            ),
+            (
+                "an_android_wheel_packet_of_a_whole_detent_is_notched",
+                an_android_wheel_packet_of_a_whole_detent_is_notched,
             ),
             (
                 "a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests",

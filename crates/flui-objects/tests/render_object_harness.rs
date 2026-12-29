@@ -19474,6 +19474,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_count_in_the_height_of_its_text,
             ),
             (
+                "editable_lines_underline_the_misspelled_words_in_view",
+                editable_lines::harness_editable_lines_underline_the_misspelled_words_in_view,
+            ),
+            (
                 "editable_lines_wrap_at_its_width",
                 editable_lines::harness_editable_lines_wrap_at_its_width,
             ),
@@ -19785,6 +19789,14 @@ fn family_clips_and_effects() {
             (
                 "physical_shape_swapped_live_value_resubscribes_once",
                 harness_physical_shape_swapped_live_value_resubscribes_once,
+            ),
+            (
+                "decorated_box_live_fill_and_border_repaint_without_layout",
+                live_paint::harness_decorated_box_live_fill_and_border_repaint_without_layout,
+            ),
+            (
+                "decorated_box_swapped_live_value_follows_the_new_source",
+                live_paint::harness_decorated_box_swapped_live_value_follows_the_new_source,
             ),
             (
                 "physical_shape_values_of_one_source_subscribe_once",

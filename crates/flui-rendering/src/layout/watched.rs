@@ -5,6 +5,7 @@ use std::fmt;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Subscription};
 use flui_layer::TrackTime;
+use flui_painting::LiveValue;
 
 use super::Sampling;
 use crate::RenderUpdateImpact;
@@ -40,6 +41,26 @@ impl Source for ChangeNotifier {
     ) -> Subscription {
         let node = node.clone();
         self.listen(std::rc::Rc::new(move || {
+            // A node that left the tree refuses the mark, and shows nothing.
+            let _ = node.request_update(impact);
+        }))
+    }
+}
+
+/// A value read from its source at paint: `#[affects(paint)]` repaints the node at each commit of
+/// the source, and the node's paint reads [`LiveValue::get`].
+impl<T: 'static> Source for LiveValue<T> {
+    fn is_same(&self, other: &Self) -> bool {
+        self.reads_alike(other)
+    }
+
+    fn mark_on_change(
+        &self,
+        node: &LocalRenderInvalidationHandle,
+        impact: RenderUpdateImpact,
+    ) -> Subscription {
+        let node = node.clone();
+        self.listenable().listen(std::rc::Rc::new(move || {
             // A node that left the tree refuses the mark, and shows nothing.
             let _ = node.request_update(impact);
         }))

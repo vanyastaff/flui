@@ -167,8 +167,8 @@ fn themed_fab(elevation: f64, enabled: bool) -> Theme {
 /// differs from the last one.
 /// ```diff
 /// src/floating_action_button.rs
-/// -        (RenderPhysicalModel::shadow_elevation(elevation),)
-/// +        (elevation,)
+/// -        ((RenderPhysicalModel::shadow_elevation(elevation),), ())
+/// +        ((elevation,), ())
 /// ```
 pub fn a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build() {
     let mut t = Tester::mount_in(themed_fab(f64::NAN, true), fab_window());
@@ -191,6 +191,14 @@ pub fn a_fab_with_an_elevation_that_shows_none_is_not_repainted_by_a_build() {
 ///
 /// Red-check: give the surface the elevation the build resolves, and the hover
 /// leaves the shadow at rest.
+/// ```diff
+/// src/floating_action_button.rs
+/// -                .elevation(PaintValue::live(
+/// -                    Rc::clone(self.control.source()),
+/// -                    SURFACE_ELEVATION,
+/// -                ))
+/// +                .elevation(enabled_elevation)
+/// ```
 pub fn hovering_and_pressing_a_fab_repaints_without_building() {
     let themed = |elevation| themed_fab(elevation, true);
     let shadow = |t: &mut Tester| {

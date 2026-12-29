@@ -12,7 +12,7 @@ use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BlurTrack, BoundaryContent, Bounds, ClipMotion,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack,
-    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
+    CubicBezier, CubicBezierTrack, DamageRect, DamageRegion, Effect, FollowerLayer,
     ImageFilterLayer, Layer, LayerLink, LeaderLayer, MotionTrack, OpacityLayer, RedrawScratch,
     Region, SceneNodeId, SceneOwner, SceneVersion, Spring, SpringTrack, SubtreeBounds, TrackSample,
     TrackTime, TransformLayer, TransformTrack,
@@ -22,7 +22,7 @@ use flui_painting::paint::{
 };
 
 use crate::scene_damage::{
-    Item, Model, Rng, SURFACE, chunk, covered, covering, effect, initial, place, publish,
+    Item, Model, Rng, SURFACE, chunk, covered, covering, effect, initial, place, publish, shown,
 };
 
 const START: TrackTime = TrackTime::from_nanos(5_000_000);
@@ -821,8 +821,9 @@ pub(crate) fn a_follower_stands_where_its_leader_stops() {
     );
 }
 
-/// A slide under a perspective has no bound: an offset is no one distance there.
-pub(crate) fn a_slide_under_a_perspective_damages_the_window() {
+/// A slide under a perspective is told in the flat picture the camera shows: a tick damages
+/// where the card was and is shown, and leaves the rest of the window.
+pub(crate) fn a_slide_under_a_perspective_damages_where_it_is_shown() {
     let mut perspective = Matrix4::IDENTITY;
     perspective.m[3] = 0.001;
     let owner = scene(|content, version| {
@@ -831,9 +832,27 @@ pub(crate) fn a_slide_under_a_perspective_damages_the_window() {
         content.push_effect(from_the_left(), RenderId::new(2), 0);
         content.chunk(chunk(3, version, CARD));
     });
-    assert_eq!(
-        tick(&owner, START, after(50)),
-        DamageRegion::Full(FullReason::Unbounded)
+    let damage = shown(tick(&owner, START, after(50)));
+    // The slide is 200 px from its place at the start and 100 halfway.
+    let mut most = SURFACE.size;
+    for by in [-200.0, -100.0] {
+        let shown_at = |x: f64, y: f64| {
+            let x = x + by;
+            (x / (1.0 + 0.001 * x), y / (1.0 + 0.001 * x))
+        };
+        let (left, bottom) = shown_at(CARD.left(), CARD.bottom());
+        let (right, top) = shown_at(CARD.right(), CARD.top());
+        assert!(
+            covered(&damage, covering(left, top, right, bottom)),
+            "{damage:?} leaves the card {by} px from its place"
+        );
+        most.0 = most.0.min(covering(left, top, right, bottom).left());
+    }
+    assert!(
+        damage
+            .iter()
+            .all(|rect| rect.left() + 6 >= most.0 && rect.right() <= 262),
+        "{damage:?} is where the card is shown"
     );
 }
 

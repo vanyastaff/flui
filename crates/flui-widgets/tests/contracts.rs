@@ -383,6 +383,68 @@ fn undo_and_redo() {
     );
 }
 
+/// The spelling of a text field: which are checked, what they ask, which words they mark.
+#[test]
+fn spelling_of_a_field() {
+    run_cases(
+        "spelling_of_a_field",
+        &[
+            (
+                "editable_text_spelling::a_word_is_marked_once_it_is_written",
+                crate::editable_text_spelling::a_word_is_marked_once_it_is_written as fn(),
+            ),
+            (
+                "editable_text_spelling::an_edit_asks_about_its_line_alone",
+                crate::editable_text_spelling::an_edit_asks_about_its_line_alone,
+            ),
+            (
+                "editable_text_spelling::an_answer_finds_its_words_in_the_text_as_it_is_now",
+                crate::editable_text_spelling::an_answer_finds_its_words_in_the_text_as_it_is_now,
+            ),
+            (
+                "editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked",
+                crate::editable_text_spelling::only_a_field_the_user_writes_words_in_is_checked,
+            ),
+            (
+                "editable_text_spelling::a_field_edited_again_waits_for_no_old_answer",
+                crate::editable_text_spelling::a_field_edited_again_waits_for_no_old_answer,
+            ),
+            (
+                "editable_text_spelling::a_text_that_was_hidden_is_never_checked",
+                crate::editable_text_spelling::a_text_that_was_hidden_is_never_checked,
+            ),
+            (
+                "editable_text_spelling::a_checker_that_never_answers_is_asked_again",
+                crate::editable_text_spelling::a_checker_that_never_answers_is_asked_again,
+            ),
+            (
+                "editable_text_spelling::a_menu_that_waited_opens_for_the_press_that_asked_for_it",
+                crate::editable_text_spelling::a_menu_that_waited_opens_for_the_press_that_asked_for_it,
+            ),
+            (
+                "editable_text_spelling::another_controller_is_checked_as_it_comes",
+                crate::editable_text_spelling::another_controller_is_checked_as_it_comes,
+            ),
+            (
+                "editable_text_spelling::a_word_that_is_learned_is_marked_no_more",
+                crate::editable_text_spelling::a_word_that_is_learned_is_marked_no_more,
+            ),
+            (
+                "editable_text_spelling::a_spelling_chosen_in_the_menu_replaces_the_word",
+                crate::editable_text_spelling::a_spelling_chosen_in_the_menu_replaces_the_word,
+            ),
+            (
+                "editable_text_spelling::the_menu_teaches_or_ignores_the_word",
+                crate::editable_text_spelling::the_menu_teaches_or_ignores_the_word,
+            ),
+            (
+                "editable_text_spelling::a_menu_waits_for_the_spellings_a_moment",
+                crate::editable_text_spelling::a_menu_waits_for_the_spellings_a_moment,
+            ),
+        ],
+    );
+}
+
 /// The keys of a text field on macOS and iOS.
 #[test]
 fn apple_text_keys() {
