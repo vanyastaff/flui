@@ -696,6 +696,7 @@ mod tests {
                     "com.example.notes",
                 ),
                 names_languages: true,
+                orientation: None,
             },
             &crate::declarations::Declarations::of_table(
                 "flui-system",

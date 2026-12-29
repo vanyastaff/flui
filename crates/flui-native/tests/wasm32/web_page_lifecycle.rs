@@ -521,10 +521,13 @@ async fn web_window_reports_what_a_page_can_do() {
     // confinement, level, resize steps or proportion (`NONE`'s absence).
     expected.cursor_image = flui_platform::Availability::Native;
     expected.locks_cursor = flui_platform::WindowCapability::Native;
-    // The page has no `navigator.wakeLock`.
-    expected.keeps_screen_on = flui_platform::WindowCapability::Absent(
+    // The page has no `navigator.wakeLock` and no `screen.orientation`.
+    let not_here = flui_platform::WindowCapability::Absent(
         flui_platform::CapabilityAbsence::NOT_ON_THIS_DEVICE,
     );
+    expected.keeps_screen_on = not_here;
+    expected.turns_screen = not_here;
+    expected.locks_orientation = not_here;
     let expected = expected.into_capabilities();
     assert_eq!(window.state().capabilities, expected);
     assert_eq!(

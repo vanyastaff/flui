@@ -721,6 +721,13 @@ fn a_flush_measures_a_pinch_once_with_every_contact_moved() {
 /// nothing: the move the frame still held goes with the contact.
 ///
 /// Red-check: apply the held moves before the cancel, and the scale starts, updates and cancels.
+/// ```diff
+/// src/gesture/recognizers/scale.rs
+/// -        self.frame_moves.borrow_mut().clear();
+/// +        drop(state);
+/// +        self.settle_frame_moves();
+/// +        let mut state = self.gesture_state.borrow_mut();
+/// ```
 fn a_cancel_in_the_frame_of_the_move_begins_no_scale() {
     let rig = Rig::new();
     let heard = Rc::new(Cell::new(0));
@@ -754,6 +761,22 @@ fn a_cancel_in_the_frame_of_the_move_begins_no_scale() {
 ///
 /// Red-check: settle the held moves before the contact is removed, and the scale takes the second
 /// finger from its rival, starts, updates and cancels.
+/// ```diff
+/// src/gesture/recognizers/scale.rs
+/// -        let now = self.membership.arena().sample_now();
+/// -        let mut state = self.gesture_state.borrow_mut();
+/// -        let Some(index) = state.index_of(pointer) else {
+/// +        self.settle_frame_moves();
+/// +        let now = self.membership.arena().sample_now();
+/// +        let mut state = self.gesture_state.borrow_mut();
+/// +        let Some(index) = state.index_of(pointer) else {
+///              return;
+///          };
+///          if state.contacts[index].id != id {
+///              return;
+///          }
+///          if state.phase == ScalePhase::Started {
+/// ```
 fn a_loss_in_the_frame_of_the_move_begins_no_scale() {
     let rig = Rig::new();
     let arena = rig.binding.arena().clone();
@@ -788,6 +811,13 @@ fn a_loss_in_the_frame_of_the_move_begins_no_scale() {
 /// Up: the finger is lifted, and the next gesture starts with two contacts.
 ///
 /// Red-check: let the failure leave before the contact is lifted, and the next pinch counts three.
+/// ```diff
+/// src/gesture/recognizers/scale.rs
+/// -        let mut first = caught(|| self.settle_frame_moves());
+/// -        keep_first(&mut first, caught(then), "scale contact change");
+/// +        self.settle_frame_moves();
+/// +        let mut first = caught(then);
+/// ```
 fn a_failed_start_from_held_moves_still_lifts_the_finger() {
     let rig = Rig::new();
     let counts = Rc::new(RefCell::new(Vec::new()));

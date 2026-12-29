@@ -4,6 +4,7 @@ mod band_parts;
 mod carousel;
 mod child_sized_header;
 mod floating_header_state;
+mod item_effect;
 mod item_extent;
 mod key_slots;
 mod max_paint_rect;
@@ -42,6 +43,7 @@ pub use child_sized_header::{
     RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
 pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
+pub use item_effect::{ItemAppearance, ItemEffect, ItemProgress};
 pub use item_extent::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_clip::{

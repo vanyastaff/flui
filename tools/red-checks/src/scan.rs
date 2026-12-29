@@ -7,14 +7,17 @@ use anyhow::{Context as _, Result, bail, ensure};
 
 /// What opens the comment that names a break.
 const RED_CHECK: &str = "Red-check:";
+/// What opens the diff of a break.
+const DIFF: &str = "```diff";
 
 /// One break a test's comment names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Break {
     /// The function under the comment: a test, or a case that a test of its package runs.
     pub site: Site,
-    /// The file it changes, from the root of the test's package.
-    pub file: PathBuf,
+    /// The file it changes, from the root of the test's package, or from the checkout's.
+    file: PathBuf,
+    is_from_checkout: bool,
     /// The places of the file it changes, all at once: two guards that answer alike fall together.
     hunks: Vec<Hunk>,
 }
@@ -50,16 +53,21 @@ impl Break {
         let mut breaks = Vec::new();
         let mut at = 0;
         while at < lines.len() {
-            let is_named = comment(lines[at]).is_some_and(|said| said.contains(RED_CHECK));
+            let said = lines[at..].iter().map_while(|line| comment(line));
+            let end = at + said.clone().count();
+            let is_named = said.clone().any(|said| said.contains(RED_CHECK));
             if !is_named {
-                at += 1;
+                ensure!(
+                    !(said.clone().any(|said| said.contains("Red-check"))
+                        && said.clone().any(|said| said.trim_end() == DIFF)),
+                    "{}:{}: a comment with a break's diff says `{RED_CHECK}`",
+                    file.display(),
+                    at + 1
+                );
+                at = end + 1;
                 continue;
             }
-            let end = at
-                + lines[at..]
-                    .iter()
-                    .take_while(|line| comment(line).is_some())
-                    .count();
+            at += said.take_while(|said| !said.contains(RED_CHECK)).count();
             let diffs =
                 diffs(&lines[at..end]).with_context(|| format!("{}:{}", file.display(), at + 1))?;
             if !diffs.is_empty() {
@@ -91,19 +99,37 @@ impl Break {
                     .is_some_and(|kind| kind == "rs" || kind == "wgsl")
             })
             .context("the first line of a break's diff is the file it changes")?;
-        let file = PathBuf::from(file.trim());
-        // Only a file of the package is written, and only in the worktree.
+        let file = file.trim();
+        let from_checkout = file.strip_prefix('/');
+        let is_from_checkout = from_checkout.is_some();
+        let file = PathBuf::from(from_checkout.unwrap_or(file));
+        // A run writes to the file: it is one of the worktree's.
         ensure!(
             file.components()
                 .all(|part| matches!(part, Component::Normal(_))),
-            "a break changes a file of its package, not {}",
+            "a break changes a file of the checkout, not {}",
             file.display()
         );
         let hunks = hunks
             .split(|line| line.starts_with("@@"))
             .map(Hunk::of)
             .collect::<Result<_>>()?;
-        Ok(Self { site, file, hunks })
+        Ok(Self {
+            site,
+            file,
+            is_from_checkout,
+            hunks,
+        })
+    }
+
+    /// The file it changes, from the root of the checkout, where its test is one of `package`'s.
+    #[must_use]
+    pub fn file_from_checkout(&self, package: &Path) -> PathBuf {
+        if self.is_from_checkout {
+            self.file.clone()
+        } else {
+            package.join(&self.file)
+        }
     }
 
     /// `text`, the file it changes, broken.
@@ -276,7 +302,7 @@ fn diffs<'a>(comment_lines: &[&'a str]) -> Result<Vec<Vec<&'a str>>> {
     let mut open: Option<Vec<&str>> = None;
     for said in comment_lines.iter().filter_map(|line| comment(line)) {
         match (&mut open, said.trim_end()) {
-            (None, "```diff") => open = Some(Vec::new()),
+            (None, DIFF) => open = Some(Vec::new()),
             (Some(_), "```") => diffs.extend(open.take()),
             (Some(diff), line) => diff.push(line),
             (None, _) => {}

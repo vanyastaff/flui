@@ -2,10 +2,13 @@
 # for a method or constructor, `Lpkg/Class;->NAME:type` for a field). `tools/android-sdk-bindings.sh`
 # generates the bindings beside this file from it; a member missing from `android.jar` stops it.
 Landroid/R$attr;->listPreferredItemHeight:I
+Landroid/app/Activity;->getComponentName()Landroid/content/ComponentName;
 Landroid/app/Activity;->getIntent()Landroid/content/Intent;
 Landroid/app/Activity;->getOnBackInvokedDispatcher()Landroid/window/OnBackInvokedDispatcher;
 Landroid/app/Activity;->getWindow()Landroid/view/Window;
 Landroid/app/Activity;->getWindowManager()Landroid/view/WindowManager;
+Landroid/app/Activity;->isInMultiWindowMode()Z
+Landroid/app/Activity;->setRequestedOrientation(I)V
 Landroid/app/UiModeManager;->getContrast()F
 Landroid/content/ClipData$Item;->getText()Ljava/lang/CharSequence;
 Landroid/content/ClipData;->getDescription()Landroid/content/ClipDescription;
@@ -23,12 +26,15 @@ Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
 Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
 Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
 Landroid/content/Context;->getDisplay()Landroid/view/Display;
+Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
 Landroid/content/Context;->getPackageName()Ljava/lang/String;
 Landroid/content/Context;->getResources()Landroid/content/res/Resources;
 Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
 Landroid/content/Context;->getTheme()Landroid/content/res/Resources$Theme;
 Landroid/content/Intent;-><init>()V
 Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
+Landroid/content/pm/ActivityInfo;->screenOrientation:I
+Landroid/content/pm/PackageManager;->getActivityInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;
 Landroid/content/res/Configuration;->fontWeightAdjustment:I
 Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
 Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
@@ -125,6 +131,7 @@ Landroid/view/Window;->getDecorView()Landroid/view/View;
 Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;
 Landroid/view/Window;->setColorMode(I)V
 Landroid/view/Window;->setFlags(II)V
+Landroid/view/Window;->setNavigationBarContrastEnforced(Z)V
 Landroid/view/WindowInsets$Type;->displayCutout()I
 Landroid/view/WindowInsets$Type;->ime()I
 Landroid/view/WindowInsets$Type;->systemBars()I
@@ -136,7 +143,10 @@ Landroid/view/WindowInsets;->getStableInsetRight()I
 Landroid/view/WindowInsets;->getStableInsetTop()I
 Landroid/view/WindowInsets;->getSystemGestureInsets()Landroid/graphics/Insets;
 Landroid/view/WindowInsets;->getSystemWindowInsetBottom()I
+Landroid/view/WindowInsetsController;->hide(I)V
 Landroid/view/WindowInsetsController;->setSystemBarsAppearance(II)V
+Landroid/view/WindowInsetsController;->setSystemBarsBehavior(I)V
+Landroid/view/WindowInsetsController;->show(I)V
 Landroid/view/WindowManager;->getDefaultDisplay()Landroid/view/Display;
 Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
 Landroid/view/accessibility/AccessibilityEvent;->TYPE_WINDOW_STATE_CHANGED:I

@@ -1197,10 +1197,6 @@
         {
           "const": "unreachable",
           "type": "string"
-        },
-        {
-          "const": "no_keyboard",
-          "type": "string"
         }
       ]
     },
@@ -7563,6 +7559,9 @@
         "locks_cursor": {
           "$ref": "#/$defs/Capability"
         },
+        "locks_orientation": {
+          "$ref": "#/$defs/Capability"
+        },
         "material": {
           "$ref": "#/$defs/Capability"
         },
@@ -7630,6 +7629,9 @@
           "$ref": "#/$defs/Capability"
         },
         "shows": {
+          "$ref": "#/$defs/Capability"
+        },
+        "turns_screen": {
           "$ref": "#/$defs/Capability"
         }
       },

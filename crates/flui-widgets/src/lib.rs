@@ -150,7 +150,8 @@ mod wrap;
 
 // Application composition.
 pub use app::{
-    AppBuilder, KeepScreenOn, KeepScreenOnState, SafeArea, WidgetsApp, WidgetsAppState, app_root,
+    AppBuilder, Fullscreen, FullscreenState, HoldOrientation, HoldOrientationState, KeepScreenOn,
+    KeepScreenOnState, SafeArea, WidgetsApp, WidgetsAppState, app_root,
 };
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
@@ -272,6 +273,7 @@ pub use overlay::{InsertPosition, Overlay, OverlayEntry, OverlayEntryId, Overlay
 // A floating child (a menu, a selection toolbar) laid out against its anchor,
 // inside the overlay less the keyboard and the safe area, and the placement it
 // takes, which the platform states (ADR-0536 §1).
+pub use flui_platform::ScreenOrientation;
 pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide, PopupPlacement};
 pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
@@ -342,8 +344,8 @@ pub use scroll::{
     TreeRowExtent, TreeSliver, TreeSliverController, TreeSliverState,
 };
 pub use scroll::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
-    StickyRows, StickyRowsError,
+    EAGER_EXTENT_LIMIT, ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions,
+    ItemProgress, SliverVariedExtentList, StickyRows, StickyRowsError,
 };
 pub use scroll::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState,
@@ -420,33 +422,34 @@ pub mod prelude {
         DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
         ExcludeSemantics, Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible,
         FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup, Form, FormField,
-        FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox, FutureBuilder,
-        GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo, HandleSide, Hero,
-        HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme, IconThemeData,
-        IgnoreBaseline, IgnorePointer, Image, ImageFiltered, ImageProvider, IndexedSemantics,
-        IndexedStack, InheritedTheme, InlineContent, InlineContentBuilder, Intent, IntrinsicHeight,
-        IntrinsicWidth, KeepScreenOn, LayoutBuilder, LayoutId, LeaderPart, LimitedBox, LinkedText,
-        ListBody, ListView, Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics,
-        MouseRegion, Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet,
-        OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
-        PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
-        PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
-        PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
-        RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
-        Router, RouterHandle, Row, SafeArea, Scene3dView, ScrollController, ScrollListener,
-        ScrollView, Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
-        SelectionController, SelectionHandles, SelectionStyle, Semantics, Shortcuts,
-        ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox,
-        Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
-        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
-        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
-        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding, SliverTable,
-        SliverToBoxAdapter, SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table,
-        TableCell, TableRow, Text, TextAnchor, TextAnchorObserver, TextEditingController,
-        TextFollower, TickerMode, Transform, Transform3d, UnconstrainedBox, ValueListenableBuilder,
-        Viewport, Visibility, VisibilityGate, VisibilityObserver, WidgetState,
-        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
-        WidgetsApp, WidgetsLocalizations, Wrap,
+        FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox, Fullscreen,
+        FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
+        HandleSide, Hero, HeroController, HeroMode, HitSlop, HoldOrientation, Icon, IconData,
+        IconTheme, IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageFiltered,
+        ImageProvider, IndexedSemantics, IndexedStack, InheritedTheme, InlineContent,
+        InlineContentBuilder, Intent, IntrinsicHeight, IntrinsicWidth, KeepScreenOn, LayoutBuilder,
+        LayoutId, LeaderPart, LimitedBox, LinkedText, ListBody, ListView, Listener, Localizations,
+        LocalizationsDelegate, Mask, MergeSemantics, MouseRegion, Nested, NextFocusAction,
+        NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar, OverflowBox, Overlay,
+        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
+        PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
+        PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
+        PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
+        RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle, Row, SafeArea,
+        Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar,
+        SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
+        SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
+        SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
+        SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
+        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
+        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
+        SliverOffstage, SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter,
+        SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow,
+        Text, TextAnchor, TextAnchorObserver, TextEditingController, TextFollower, TickerMode,
+        Transform, Transform3d, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
+        VisibilityGate, VisibilityObserver, WidgetState, WidgetStateConstraint,
+        WidgetStateProperty, WidgetStates, WidgetStatesController, WidgetsApp,
+        WidgetsLocalizations, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.

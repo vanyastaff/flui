@@ -48,6 +48,7 @@ const SCENARIOS: &[&str] = &[
     "spinner_over_300_observed_rows",
     "texture_frame",
     "varied_extent_list_eager_layout",
+    "wheel_scroll_within_an_item",
 ];
 
 /// This target's baseline files.

@@ -34,6 +34,8 @@ use flui_platform::{CapabilityAbsence, WindowCapabilities, WindowCapability};
 use crate::version::gate::android::{
     AndroidApi, BackgroundBlur, PointerCapture, PointerIcons, SystemGestureInsets,
 };
+#[cfg(any(target_os = "ios", test))]
+use crate::version::gate::apple::AppleVersion;
 #[cfg(any(target_os = "macos", test))]
 use crate::version::gate::apple::MacOSVersion;
 #[cfg(any(target_os = "macos", test))]
@@ -41,19 +43,55 @@ use crate::version::gate::{Gate, OsVersion};
 
 // ---- UIKit -------------------------------------------------------------------
 
+/// What the device leaves a scene's window without; `None` where it has it.
+#[cfg(any(target_os = "ios", test))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SceneFacts {
+    /// Why the pointer is not locked ([`pointer_lock_absence`]).
+    pub(crate) pointer_lock: Option<CapabilityAbsence>,
+    /// Why the screen does not turn at the application's word
+    /// ([`orientation_absences`](crate::window::apple::scene_screen::orientation_absences)).
+    pub(crate) turning: Option<CapabilityAbsence>,
+    /// Why the screen is not locked as it stands.
+    pub(crate) orientation_lock: Option<CapabilityAbsence>,
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl SceneFacts {
+    /// The facts of a device whose UIKit is `version`'s: an iPad shows a
+    /// pointer.
+    pub(crate) fn of(is_ipad: bool, tells_locks: bool, version: AppleVersion) -> Self {
+        let (turning, orientation_lock) =
+            crate::window::apple::scene_screen::orientation_absences(is_ipad, version);
+        Self {
+            pointer_lock: pointer_lock_absence(is_ipad, tells_locks),
+            turning,
+            orientation_lock,
+        }
+    }
+}
+
 /// What a scene's window honours: `UIWindow` has no title, frame, position or
 /// commands, and observes nothing; the app may only ask the system to destroy
 /// its scene session, and the display link takes a refresh-rate request.
 /// UIKit draws a material behind a view (`UIVisualEffectView`), which this
 /// host does not place yet. The window reports the keyboard's occlusion from
 /// `UIKeyboardWillChangeFrameNotification`; UIKit names no system gesture
-/// insets, only edges an app may defer. The pointer is locked where
-/// `pointer_lock` names no absence ([`pointer_lock_absence`]).
+/// insets, only edges an app may defer. The status bar and the home indicator
+/// go while the window is fullscreen. The pointer is locked, and the screen
+/// turned and held, where `facts` name no absence.
 #[cfg(any(target_os = "ios", test))]
-pub(crate) const fn scene_capabilities(
-    pointer_lock: Option<CapabilityAbsence>,
-) -> WindowCapabilities {
+pub(crate) const fn scene_capabilities(facts: SceneFacts) -> WindowCapabilities {
+    const fn unless(absence: Option<CapabilityAbsence>) -> WindowCapability {
+        match absence {
+            Some(absence) => WindowCapability::Absent(absence),
+            None => WindowCapability::Native,
+        }
+    }
     let mut capabilities = WindowCapabilities::NONE.into_parts();
+    capabilities.enters_fullscreen = WindowCapability::Native;
+    capabilities.turns_screen = unless(facts.turning);
+    capabilities.locks_orientation = unless(facts.orientation_lock);
     capabilities.material = WindowCapability::Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
     capabilities.reports_presentation = WindowCapability::Absent(PRESENTATION);
     capabilities.reports_keyboard_inset = WindowCapability::Native;
@@ -64,10 +102,7 @@ pub(crate) const fn scene_capabilities(
     // The root view controller prefers the pointer locked
     // (`prefersPointerLocked`); UIKit keeps no pointer inside a window short
     // of that.
-    capabilities.locks_cursor = match pointer_lock {
-        Some(absence) => WindowCapability::Absent(absence),
-        None => WindowCapability::Native,
-    };
+    capabilities.locks_cursor = unless(facts.pointer_lock);
     capabilities.confines_cursor =
         WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_PLATFORM);
     // A scene's window is not stacked among others, and the system sizes it.
@@ -309,9 +344,10 @@ pub(crate) struct ActivityFacts {
     pub(crate) captures: Option<CapabilityAbsence>,
 }
 
-/// What an Activity's window honours: no command but to keep its content out
-/// of captures (`FLAG_SECURE`), as the system owns the surface and the
-/// Activity's lifetime, and a refresh-rate request where the system takes one.
+/// What an Activity's window honours: to keep its content out of captures
+/// (`FLAG_SECURE`), to have the screen without the system bars and to hold its
+/// orientation, and a refresh-rate request where the system takes one. No other
+/// command, as the system owns the surface and the Activity's lifetime.
 /// The material is missing for the reason
 /// [`material_absence`] gives. The window reports the keyboard's occlusion,
 /// and the system gesture regions from API 29.
@@ -350,6 +386,11 @@ pub(crate) fn activity_capabilities(facts: ActivityFacts) -> WindowCapabilities 
         None => WindowCapability::Native,
     };
     capabilities.keeps_screen_on = WindowCapability::Native;
+    // Asked of the Activity, which a large display may leave as it is
+    // (ADR-0567 §2): the content's size is the answer.
+    capabilities.enters_fullscreen = WindowCapability::Native;
+    capabilities.turns_screen = WindowCapability::Native;
+    capabilities.locks_orientation = WindowCapability::Native;
     // The window sets no pointer icon at all (`pointer_icon_absence`).
     capabilities.cursor_image = Availability::Unavailable;
     capabilities.into_capabilities()
@@ -414,9 +455,9 @@ mod tests {
     use super::CapabilityReading as _;
 
     use super::{
-        ActivityFacts, AppKitFacts, MacOSVersion, ViewDisplayLink, activity_capabilities,
-        appkit_presentation, appkit_window_capabilities, capture_absence, frame_rate_absence,
-        pointer_absence, pointer_icon_absence, pointer_lock_absence, scene_capabilities,
+        ActivityFacts, AppKitFacts, MacOSVersion, SceneFacts, ViewDisplayLink,
+        activity_capabilities, appkit_presentation, appkit_window_capabilities, capture_absence,
+        frame_rate_absence, pointer_absence, pointer_icon_absence, scene_capabilities,
     };
     use crate::version::gate::android::AndroidApi;
     use crate::version::gate::apple::AppleVersion;
@@ -484,31 +525,64 @@ mod tests {
         let macos = MacOSVersion::new;
         let api = AndroidApi::from_level;
         const PLATFORM: CapabilityAbsence = CapabilityAbsence::NOT_ON_THIS_PLATFORM;
-        let rows: [(&str, Option<CapabilityAbsence>, Option<CapabilityAbsence>); 31] = [
+        let scene = |is_ipad, tells_locks| {
+            SceneFacts::of(is_ipad, tells_locks, AppleVersion::new(18, 0, 0))
+        };
+        let rows: [(&str, Option<CapabilityAbsence>, Option<CapabilityAbsence>); 35] = [
+            (
+                "an iPad turns with the user alone",
+                scene_capabilities(scene(true, true))
+                    .turns_screen()
+                    .absence(),
+                Some(DEVICE),
+            ),
+            (
+                "an iPad locks no orientation before iPadOS 26",
+                scene_capabilities(scene(true, true))
+                    .locks_orientation()
+                    .absence(),
+                Some(DEVICE),
+            ),
+            (
+                "an iPhone turns",
+                scene_capabilities(scene(false, true))
+                    .turns_screen()
+                    .absence(),
+                None,
+            ),
+            (
+                "an iPhone locks its orientation",
+                scene_capabilities(scene(false, true))
+                    .locks_orientation()
+                    .absence(),
+                None,
+            ),
             (
                 "UIKit pointer lock on an iPad",
-                scene_capabilities(pointer_lock_absence(true, true))
+                scene_capabilities(scene(true, true))
                     .locks_cursor()
                     .absence(),
                 None,
             ),
             (
                 "UIKit pointer lock on an iPhone",
-                scene_capabilities(pointer_lock_absence(false, true))
+                scene_capabilities(scene(false, true))
                     .locks_cursor()
                     .absence(),
                 Some(DEVICE),
             ),
             (
                 "UIKit pointer lock where UIKit tells no lock",
-                scene_capabilities(pointer_lock_absence(true, false))
+                scene_capabilities(scene(true, false))
                     .locks_cursor()
                     .absence(),
                 Some(DEVICE),
             ),
             (
                 "UIKit pointer confinement",
-                scene_capabilities(None).confines_cursor().absence(),
+                scene_capabilities(SceneFacts::default())
+                    .confines_cursor()
+                    .absence(),
                 Some(PLATFORM),
             ),
             (
@@ -541,7 +615,9 @@ mod tests {
             ),
             (
                 "UIKit material",
-                scene_capabilities(None).material().absence(),
+                scene_capabilities(SceneFacts::default())
+                    .material()
+                    .absence(),
                 Some(HOST),
             ),
             ("UIKit pointer on an iPad", pointer_absence(true), None),
@@ -595,12 +671,16 @@ mod tests {
             ),
             (
                 "UIKit keyboard inset",
-                scene_capabilities(None).reports_keyboard_inset().absence(),
+                scene_capabilities(SceneFacts::default())
+                    .reports_keyboard_inset()
+                    .absence(),
                 None,
             ),
             (
                 "UIKit presentation report",
-                scene_capabilities(None).reports_presentation().absence(),
+                scene_capabilities(SceneFacts::default())
+                    .reports_presentation()
+                    .absence(),
                 Some(HOST),
             ),
             (
