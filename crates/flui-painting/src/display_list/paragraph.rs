@@ -385,7 +385,7 @@ impl ShapedParagraph {
         let down = first
             .filter(|_| is_words)
             .and_then(|(_, top)| Some((top?, last)))
-            .filter(|(top, bottom)| top.is_finite() && top < bottom);
+            .filter(|(top, bottom)| top.is_finite() && bottom.is_finite() && top < bottom);
         (left.is_finite() && left < right && right.is_finite()).then_some(Letters {
             left,
             right,
@@ -692,9 +692,7 @@ mod tests {
     use super::ShapedParagraph;
     use crate::parley_text::ParagraphSpec;
     use crate::text_layout::{FontCollection, TextContext};
-    use crate::typography::{
-        BaselineShift, Hyphens, TextAlign, TextOverflow, TextStyle, TextWrap,
-    };
+    use crate::typography::{BaselineShift, Hyphens, TextAlign, TextOverflow, TextStyle, TextWrap};
 
     /// Lines moved down their box are found where they were moved to, and ink there.
     #[test]

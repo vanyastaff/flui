@@ -264,6 +264,12 @@ impl ShownNode {
             ..drawing
         })
     }
+
+    /// Whether its parent lets all of its drawing be seen.
+    fn is_whole(&self) -> bool {
+        let seen = self.drawing_in_clip().map(|drawing| drawing.outer);
+        seen == self.drawing.map(|drawing| drawing.outer)
+    }
 }
 
 /// What a render object and all below it draw.
@@ -645,7 +651,8 @@ impl<'d> Shown<'d> {
             let node = self.node(id);
             let mut drawn = self.drawn_children(id);
             let within = match (node.own, drawn.next(), drawn.next()) {
-                (None, Some(only), None) => Some(only),
+                // A viewport shows a part of what is in it, so what is in it does not say where that ends.
+                (None, Some(only), None) if self.node(only).is_whole() => Some(only),
                 _ => None,
             };
             let inner = within.map_or_else(|| self.outer(id), |only| self.node(only).rect);

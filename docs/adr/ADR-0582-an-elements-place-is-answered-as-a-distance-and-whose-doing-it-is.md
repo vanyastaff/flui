@@ -1,6 +1,6 @@
 # ADR-0582: An element's place is answered as a distance and whose doing it is, measured on what is drawn
 
-- **Status:** Accepted (2026-12-29)
+- **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   §5 (a check of layout has one evaluator, over facts of the frame);

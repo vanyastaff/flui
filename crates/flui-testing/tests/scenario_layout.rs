@@ -2,23 +2,26 @@
 //! centre of what is drawn around it, which gap is the odd one, and the render object and the line
 //! that made either.
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_foundation::{IdMint, PopupId, TextDirection};
 use flui_interaction::focus::FocusNode;
 use flui_painting::Alignment;
-use flui_painting::styling::{BoxDecoration, BoxShadow, Color};
+use flui_painting::paint::Paint;
+use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color};
 use flui_painting::typography::{TextAlign, TextStyle};
 use flui_protocol::act::ActionabilityCheck;
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::layout::{Gap, LayoutPart, Spacing};
 use flui_protocol::locator::Locator;
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
 use flui_view::Child;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Align, Center, ColoredBox, Column, DecoratedBox, Directionality, EditableText,
+    Align, Center, ColoredBox, Column, CustomPaint, DecoratedBox, Directionality, EditableText,
     InlineContentBuilder, ListView, Opacity, Padding, Positioned, RawButton, Row, Scrollbar,
-    Semantics, SizedBox, Stack, Text, TextEditingController, Transform, Wrap,
+    Semantics, SingleChildScrollView, SizedBox, Stack, Text, TextEditingController, Transform,
+    Wrap,
 };
 
 use crate::popups::Page;
@@ -427,6 +430,25 @@ fn the_largest_shares_are_told_of() {
     );
 }
 
+/// Draws a line and a ring, both in no colour.
+#[derive(Debug)]
+struct Unseen;
+
+impl CustomPainter for Unseen {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let box_of = |inset: f64| Rect::from_ltrb(inset, inset, 4.0 - inset, 40.0 - inset);
+        let ring = |inset: f64| RRect::from_rect(box_of(inset));
+        let none = Paint::fill(Color::TRANSPARENT);
+        let canvas = ctx.canvas();
+        canvas.draw_line(Point::new(0.0, 0.0), Point::new(4.0, 40.0), &none);
+        canvas.draw_drrect(ring(0.0), ring(1.0), &none);
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+}
+
 /// A gap is kept by what stands in it: not by a spacer of another line, nor by a layer that lies
 /// under all of it and draws nothing. A transparent text is no neighbour.
 #[test]
@@ -457,6 +479,25 @@ fn a_gap_is_kept_by_what_stands_in_it() {
     let row = on(row, |t| t.explain(&find::id("a"))).row.expect("a row");
     assert_eq!(row.gaps.len(), 1, "{row:#?}");
     assert_eq!(row.gaps[0].parts[0].by.kind, "RenderParagraph");
+
+    // What a viewport shows ends where it does, not where its content would.
+    let long = ColoredBox::new(Color::WHITE).child(SizedBox::new(40.0, 800.0));
+    let view = SizedBox::new(40.0, 100.0).child(SingleChildScrollView::new().child(long));
+    let below = Column::new((view, square("b"))).spacing(8.0);
+    let column = on(below, |t| t.explain(&find::id("b")))
+        .column
+        .expect("a column");
+    assert_eq!(kinds(&column.gaps[0]), [("RenderFlex", 8.0)]);
+
+    // What is drawn in no colour is no neighbour.
+    let side = BorderSide::new(Color::TRANSPARENT, 1.0, BorderStyle::Solid);
+    let unseen = BoxDecoration::new().set_border(Some(Border::all(side)));
+    let line = CustomPaint::new()
+        .painter(Unseen)
+        .child(DecoratedBox::new(unseen).child(SizedBox::new(4.0, 40.0)));
+    let row = Row::new((square("a"), line, square("b")));
+    let row = on(row, |t| t.explain(&find::id("a"))).row.expect("a row");
+    assert_eq!(sizes(&row), [4.0], "{row:#?}");
 }
 
 /// How a field is configured is told by its measures: where the caret stands in it says how long

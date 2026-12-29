@@ -841,7 +841,10 @@ impl Walk<'_> {
                     // A line is stroked whatever the style.
                     let width = paint.stroke_width.abs();
                     let line = Rect::from_points(*p1, *p2);
-                    self.drew(transform.transform_rect(&line.inflate(width / 2.0, width / 2.0)));
+                    if draws_ink(paint) {
+                        let ink = line.inflate(width / 2.0, width / 2.0);
+                        self.drew(transform.transform_rect(&ink));
+                    }
                     let reach = width + blur_reach(paint);
                     self.push(
                         Some(transform.transform_rect(&line.inflate(reach, reach))),
@@ -853,6 +856,9 @@ impl Walk<'_> {
                     let bounds = command.payload(*path).compute_bounds();
                     self.paint_shape(&transform, bounds, paint, &current);
                 }
+                // The ring keeps what it draws and what it may touch in one, and only that asks for ink.
+                DrawOp::DRRect { paint, .. }
+                    if self.reads == Reads::Drawings && !draws_ink(paint) => {}
                 DrawOp::DRRect { rrects, paint } => {
                     let rrects = command.payload(*rrects);
                     let reach = reach(paint);
@@ -866,6 +872,11 @@ impl Walk<'_> {
                 }
                 DrawOp::Border { band } => {
                     let band = command.payload(*band);
+                    if self.reads == Reads::Drawings
+                        && band.colors.iter().all(|color| color.is_transparent())
+                    {
+                        continue;
+                    }
                     self.paint_ring(&transform, band.outer.rect, band.hole(), 0.0, &current);
                 }
                 DrawOp::Shadow {
@@ -1005,8 +1016,7 @@ impl Walk<'_> {
         paint: &Paint,
         current: &Scope,
     ) {
-        let is_seen = paint.shader.is_some() || !paint.color.is_transparent();
-        if is_seen && blur_reach(paint) == 0.0 {
+        if draws_ink(paint) {
             // A stroke stands half inside its shape.
             let half = match paint.style {
                 PaintStyle::Stroke => paint.stroke_width.abs() / 2.0,
@@ -1252,6 +1262,11 @@ fn blur_reach(paint: &Paint) -> f64 {
     paint
         .mask_filter
         .map_or(0.0, |filter| SHADOW_SPREAD_PER_SIGMA * filter.sigma().abs())
+}
+
+/// Whether `paint` draws a shape a person sees the edges of: in a colour, and not as a blur.
+fn draws_ink(paint: &Paint) -> bool {
+    (paint.shader.is_some() || !paint.color.is_transparent()) && blur_reach(paint) == 0.0
 }
 
 /// The colour `paint` fills with when it is one solid colour composited source-over.
