@@ -776,28 +776,68 @@ fn a_circle_or_oval_covers_its_area_at_any_size_and_map() {
 }
 
 /// A sheared box is cut by both sides that meet at a corner, by the one that cuts deeper as well
-/// where the other is nearer in the box's own units.
+/// where the other is nearer in the box's own units: no pixel has more coverage than a slab
+/// between two opposite sides leaves it, and a hole takes no more than its own two slabs do.
 #[test]
 fn a_sheared_corner_is_cut_by_both_its_sides() {
     let Some(renderer) = renderer_or_skip() else {
         return;
     };
+    const LEVEL: f64 = 1.0 / 255.0;
     let rect = Rect::from_ltrb(-10.0, -7.0, 10.0, 7.0);
     let square = [Radius::circular(0.0); 4];
-    let shapes = [
-        thin_rrect("rect 20 by 14", rect, square),
-        thin_rrect("rrect 20 by 14", rect, [Radius::circular(4.0); 4]),
-        thin_rrect(
-            "rrect 20 by 14 with elliptical corners",
+    let round = [Radius::circular(4.0); 4];
+    let elliptical = [Radius::elliptical(5.0, 3.0); 4];
+    let cases = [
+        (thin_rrect("rect", rect, square), rect, None),
+        (thin_rrect("rrect", rect, round), rect, None),
+        (thin_rrect("elliptical", rect, elliptical), rect, None),
+        (thin_rsuperellipse("superellipse", rect, 4.0), rect, None),
+        (
+            thin_ring("rect", rect, 0.0, 4.0),
             rect,
-            [Radius::elliptical(5.0, 3.0); 4],
+            Some(rect.inflate(-4.0, -4.0)),
         ),
-        thin_rsuperellipse("superellipse 20 by 14", rect, 4.0),
-        thin_ring("rect 20 by 14", rect, 0.0, 4.0),
-        stroked_rrect("rrect 20 by 14", rect, [2.0; 4], 6.0),
+        (
+            stroked_rrect("rrect", rect, [2.0; 4], 6.0),
+            rect.inflate(3.0, 3.0),
+            Some(rect.inflate(-3.0, -3.0)),
+        ),
     ];
-    let found = failures_within(&renderer, &shapes, &[Placement::Sheared], 0.02, 255.0 / 6.0);
-    assert!(found.is_empty(), "{found:#?}");
+    let mut failures = Vec::new();
+    for phase in PHASES {
+        let affine = Placement::Sheared.at(phase);
+        let sides_of = |rect: Rect<f64>| -> Vec<f64> {
+            let far = 200.0;
+            let level = Rect::from_ltrb(-far, rect.top(), far, rect.bottom());
+            let upright = Rect::from_ltrb(rect.left(), -far, rect.right(), far);
+            let [level, upright] = [level, upright]
+                .map(|slab| drawn_coverage(&renderer, &thin_rrect("slab", slab, square), affine));
+            level.iter().zip(upright).map(|(&a, b)| a.min(b)).collect()
+        };
+        for (shape, outer, hole) in &cases {
+            let drawn = drawn_coverage(&renderer, shape, affine);
+            let outer = sides_of(*outer);
+            let hole = hole.map(&sides_of);
+            for (at, &coverage) in drawn.iter().enumerate() {
+                let pixel = (at as u32 % SIDE, at as u32 / SIDE);
+                if coverage > outer[at] + 1.5 * LEVEL {
+                    failures.push(format!(
+                        "{} at {phase:?}: pixel {pixel:?} has {coverage:.3}, its sides leave {:.3}",
+                        shape.name, outer[at]
+                    ));
+                }
+                let taken = hole.as_ref().map_or(0.0, |hole| hole[at]);
+                if taken > 0.0 && coverage < 1.0 - taken - 1.5 * LEVEL {
+                    failures.push(format!(
+                        "{} at {phase:?}: pixel {pixel:?} has {coverage:.3}, its hole takes {taken:.3}",
+                        shape.name
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// A filled oval of the semi-axes `rx` and `ry`; one of equal ones is drawn as a circle.

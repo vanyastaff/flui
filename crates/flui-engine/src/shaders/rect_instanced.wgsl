@@ -181,7 +181,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         let dist = sdRoundedSuperellipse(p, half, in.corner_radii);
         let normal = sdRoundedSuperellipseNormal(p, half, in.corner_radii);
-        let coverage = bandCoverage(dist, in.stroke_width, derivatives, normal);
+        let coverage = bandCoverage(dist, in.stroke_width, p, half, derivatives, normal);
         if (band) {
             alpha = coverage;
         } else {

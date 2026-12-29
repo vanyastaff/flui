@@ -711,6 +711,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "screenDerivatives"
             | "normalPixel"
             | "edgeCoverage"
+            | "sideCoverage"
             | "spanInPixel"
             | "CIRCLE_CORNER_CUT"
             | "SQUIRCLE_CORNER_CUT"
