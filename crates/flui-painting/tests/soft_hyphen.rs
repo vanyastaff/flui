@@ -201,17 +201,17 @@ fn a_cut_line_has_no_hyphen_inside_it() {
 /// Texts whose lines are not told by their width alone: blank lines after a hyphen, a mark on the
 /// space a line ends with, a soft hyphen inside a ligature, two in a row, one that ends the text.
 ///
-/// Red-check: tell a line that ends at a hard break by its width, which that of blank lines is too.
+/// Red-check: tell no line that ends with a hyphen, and one leaves its box.
 /// ```diff
 /// src/parley_text/shape/hyphen.rs
-/// -            BreakReason::Explicit => rest.iter().find(|end| end.is_hard_break),
-/// +            BreakReason::Explicit => rest.iter().rfind(|end| end.is_hard_break),
+/// -        let may = line.reason == BreakReason::Regular && line.metrics.hanging_advance == 0.0;
+/// +        let may = false;
 /// ```
 #[test]
 fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
     let texts = [
         "inter\u{ad}national\n\n\n",
-        "inter\u{ad}national\r\n\r\n\n\nin\u{ad}ter",
+        "in\u{ad}ter\u{ad}na\u{ad}tion\r\n\r\n\n\nin\u{ad}ter\u{ad}na\u{ad}tion\u{ad}al",
         "an inter\u{ad}na \u{301}yyyy",
         "stuf\u{ad}fy of\u{ad}fice waf\u{ad}fle ef\u{ad}fi\u{ad}cient",
         "in\u{ad}\u{ad}ter \u{200b}\u{ad}na",
@@ -233,8 +233,10 @@ fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
             for step in 0..60 {
                 let width = f64::from(step).mul_add(2.7, 1.0);
                 let mut fresh = set();
-                moved.layout(&mut ctx, 0.0, width).expect("lays out");
-                fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+                moved.layout(&mut ctx, width, width).expect("lays out");
+                fresh
+                    .layout(&mut fresh_ctx, width, width)
+                    .expect("lays out");
                 assert_eq!(
                     everything(&moved, &mut ctx, text.len()),
                     everything(&fresh, &mut fresh_ctx, text.len()),
@@ -247,6 +249,15 @@ fn every_text_stands_in_every_box_as_it_does_laid_out_there() {
                     width < narrowest || widest <= width + 0.01,
                     "{text:?} {align:?}: a line {widest} wide in a box of {width}"
                 );
+                if align == TextAlign::End && width >= narrowest {
+                    for line in lines.iter().filter(|line| line.width > 0.0) {
+                        let right = line.left + line.width;
+                        assert!(
+                            (right - width).abs() < 0.01,
+                            "{text:?}: a line ends at {right} in a box of {width}"
+                        );
+                    }
+                }
             }
         }
     }
