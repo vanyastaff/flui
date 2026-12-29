@@ -624,6 +624,8 @@ mod tests {
         is_view_value::<flui_painting::styling::BorderGeometry>();
         is_view_value::<flui_painting::styling::BorderRadiusGeometry>();
         is_view_value::<flui_painting::styling::DecorationGeometry>();
+        is_view_value::<flui_painting::styling::BoxDecoration<f64, flui_painting::styling::Logical>>(
+        );
         is_view_value::<flui_painting::styling::Gradient<flui_painting::AlignmentDirectional>>();
         is_view_value::<flui_painting::styling::DecorationImage<flui_painting::AlignmentGeometry>>(
         );

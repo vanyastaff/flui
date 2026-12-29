@@ -78,7 +78,7 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
         false
     }
 
-    fn skip_paint(&self) -> bool {
+    fn skip_paint(&self, _: Size) -> bool {
         self.skip_paint
     }
 

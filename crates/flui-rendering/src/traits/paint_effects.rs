@@ -10,7 +10,7 @@
 //! producer-facing contract is the same: describe the layer, don't
 //! imperatively push and pop it.
 
-use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size};
 use flui_layer::{GroupComposite, LayerClip, Motion, MotionTrack, RoundedShape, TrackTime};
 use flui_painting::paint::{BlendMode, Clip, Path};
 
@@ -68,7 +68,7 @@ use super::PaintFilter;
 /// The value is read from three places — the paint walk (building a real
 /// layer), the composited-layer-update patch arm (rebuilding just the
 /// layer's properties without re-recording the node's content), and the
-/// default `apply_paint_transform` (`.transform` only, used by coordinate
+/// defaults of `apply_paint_transform` and `drawn_transform` (`.transform` only, used by coordinate
 /// queries such as `transform_to` outside any paint walk). Purity is what
 /// makes reading the value safe from all three call sites.
 ///
@@ -207,12 +207,22 @@ impl PaintEffects {
     }
 }
 
+/// `matrix`, that of a node's effects, over `own_move`, the plain move inside them
+/// ([`RenderObject::own_move`](super::RenderObject::own_move)), which is none unless finite; `None`
+/// without either.
+pub(crate) fn with_move(matrix: Option<Matrix4>, own_move: Option<Offset>) -> Option<Matrix4> {
+    let Some(by) = own_move.filter(|by| by.is_finite()) else {
+        return matrix;
+    };
+    let by = Matrix4::translation(by.dx, by.dy, 0.0);
+    Some(matrix.map_or(by, |matrix| matrix * by))
+}
+
 /// The transform a node applies to its content, with the [`Motion`] its driver states
 /// (ADR-0425 §2).
 ///
 /// It reaches the scene as a [`TransformLayer`](flui_layer::TransformLayer) of the same matrix
-/// and motion. No constructor takes a bare matrix: [`Self::at_rest`] and [`Self::moving`] each
-/// state the motion.
+/// and motion. No constructor takes a bare matrix: each states the motion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintTransform {
     matrix: Matrix4,
@@ -220,6 +230,12 @@ pub struct PaintTransform {
 }
 
 impl PaintTransform {
+    /// `matrix` changing as `motion` states.
+    #[must_use]
+    pub const fn new(matrix: Matrix4, motion: Motion) -> Self {
+        Self { matrix, motion }
+    }
+
     /// A transform that holds its value: content snaps to the device grid through it.
     #[must_use]
     pub const fn at_rest(matrix: Matrix4) -> Self {
@@ -248,6 +264,52 @@ impl PaintTransform {
     #[must_use]
     pub const fn motion(&self) -> Motion {
         self.motion
+    }
+
+    /// Whether what is painted through the matrix cannot occupy a pixel: the map it makes of the
+    /// plane ([`Matrix4::flattened`]) has a zero determinant, which presses it to a line or a
+    /// point, or a non-finite one, which leaves no geometry. A scale of depth alone, a zero one
+    /// included, hides nothing, since a layer is drawn on the plane (ADR-0437).
+    ///
+    /// The answer is the same for a matrix taken about any origin, `T(o) · M · T(-o)`, since a
+    /// translation has a determinant of one, so what skips a paint needs no size. A hit test asks
+    /// more: that the inverse it computes is finite (ADR-0113).
+    #[must_use]
+    pub fn is_collapsed(&self) -> bool {
+        let determinant = self.matrix.flattened().determinant();
+        determinant == 0.0 || !determinant.is_finite()
+    }
+
+    /// Whether the matrix is carried by a layer: while moving, every matrix but the identity, a
+    /// pure translation included, so that a frame of the motion patches the layer; at rest, every
+    /// matrix that is not a pure translation (ADR-0425 §2). One that is collapsed
+    /// ([`Self::is_collapsed`]) paints nothing and has none.
+    ///
+    /// A change of the matrix or the motion between two that have a layer is a change of that
+    /// layer; one that brings the layer or takes it is a change of paint.
+    ///
+    /// The answer is the same for a matrix taken about any origin, `T(o) · M · T(-o)`: a
+    /// translation is itself there, and nothing else becomes one.
+    #[must_use]
+    pub fn needs_layer(&self) -> bool {
+        if self.is_collapsed() {
+            return false;
+        }
+        match self.motion {
+            Motion::AtRest => self.matrix.as_translation().is_none(),
+            Motion::Moving => self.matrix.as_translation() != Some((0.0, 0.0)),
+        }
+    }
+
+    /// How far a matrix that has no layer ([`Self::needs_layer`]) moves what is painted through
+    /// it: [`RenderObject::own_move`](super::RenderObject::own_move). `None` for one that has a
+    /// layer, and for a collapsed one.
+    #[must_use]
+    pub fn move_without_layer(&self) -> Option<Offset> {
+        if self.is_collapsed() || self.needs_layer() {
+            return None;
+        }
+        (self.matrix.as_translation()).map(|(dx, dy)| Offset::new(dx, dy))
     }
 }
 

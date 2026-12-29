@@ -239,9 +239,13 @@ impl StatelessView for SliverDataTable {
         ));
         let style = &look.style;
         // The rows pass under the heading, so its colour lies over that of the table and the page.
-        let decoration = style.decoration.clone().unwrap_or_default();
-        let decoration =
-            decoration.resolve_with(|| Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr));
+        let decoration = style
+            .decoration
+            .as_ref()
+            .map_or_else(BoxDecoration::new, |decoration| {
+                decoration
+                    .resolve_with(|| Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr))
+            });
         let fill = decoration.color.filter(|_| decoration.gradient.is_none());
         let surface = Theme::of(ctx).color_scheme.surface;
         let heading = [fill, style.heading_row_color]
