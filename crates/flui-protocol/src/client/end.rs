@@ -64,6 +64,7 @@ impl EndChecks {
         AuditRule::ContentOverflow,
         AuditRule::TextCut,
         AuditRule::Unreachable,
+        AuditRule::NoKeyboard,
     ];
 
     /// No check: the connection only releases what it holds.

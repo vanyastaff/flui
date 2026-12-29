@@ -216,6 +216,14 @@ fn shows_on_purpose(slug: &str) -> &'static [(AuditRule, &'static str)] {
             ),
         ],
         "rich-text" => &[LINES],
+        "scene3d-view" => &[(
+            AuditRule::NoKeyboard,
+            "a pick is of the point a pointer names, and a story turns the scene by a drag",
+        )],
+        "toolbar-items" | "toolbar-pages" => &[(
+            AuditRule::NoKeyboard,
+            "a selection's toolbar stands alone here, without the text whose keys do the same",
+        )],
         _ => &[],
     }
 }

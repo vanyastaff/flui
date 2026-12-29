@@ -40,6 +40,8 @@ pub(super) fn viewer_semantics(
     };
     let mut semantics = Semantics::new()
         .value(format!("{percent}%"))
+        // The zoom keys, which the focused row inside the viewer hears (`zoom_keys`).
+        .keyboard_shortcut("Plus -")
         .on_increment(zoom(ZoomIntent::In))
         .on_decrement(zoom(ZoomIntent::Out))
         .on_scroll_left(pan(Vec2::new(-1.0, 0.0)))

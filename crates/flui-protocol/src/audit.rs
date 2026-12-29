@@ -35,6 +35,8 @@ vocabulary! {
         TextCut => "text_cut",
         /// An interactive element of no size, or outside the window where nothing scrolls it into view.
         Unreachable => "unreachable",
+        /// An interactive element that takes no keyboard focus, with no control above it that acts for it.
+        NoKeyboard => "no_keyboard",
     }
 }
 

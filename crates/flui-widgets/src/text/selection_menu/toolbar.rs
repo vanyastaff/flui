@@ -9,11 +9,14 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_layer::LayerLink;
+use flui_platform::TargetPlatform;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
+use flui_semantics::SemanticsRole;
 use flui_view::BoxedView;
+use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 
 use super::SelectionMenu;
@@ -25,7 +28,7 @@ use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
     AnchoredLayout, CustomSingleChildLayout, NoFit, Placed, PlacementArea, PlacementMemory,
-    PlacementSide, PopupPlacement, Positioned, SizedBox,
+    PlacementSide, PopupPlacement, Positioned, Semantics, SizedBox,
 };
 
 /// How far the toolbar stands off the line it goes over, and off the
@@ -211,7 +214,16 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
             ),
             watch: self.watch.clone(),
         };
-        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, &self.watch, ctx))
+        let look = view.look.toolbar(&view.items, &self.watch, ctx);
+        // The keys stay with the text, so no item takes the focus: the menu key opens the same
+        // items as a popup whose rows do.
+        let keyed = Semantics::new()
+            .container(true)
+            .explicit_child_nodes(true)
+            .role(SemanticsRole::Toolbar)
+            .keyboard_shortcut(menu_keys(PlatformConvention::of(ctx)))
+            .child(look);
+        CustomSingleChildLayout::new(layout).child(keyed)
     }
 }
 
@@ -256,5 +268,15 @@ impl SingleChildLayoutDelegate for WatchedLayout {
         (old_delegate as &dyn std::any::Any)
             .downcast_ref::<Self>()
             .is_none_or(|old| self.placed.should_relayout(&old.placed))
+    }
+}
+
+/// The keys that open a selection's menu on `platform`, in the `aria-keyshortcuts` grammar: those of
+/// [`ShowContextMenuIntent::default_keys`](crate::ShowContextMenuIntent::default_keys).
+fn menu_keys(platform: TargetPlatform) -> &'static str {
+    match platform {
+        TargetPlatform::MacOS | TargetPlatform::iOS => "Control+Enter",
+        TargetPlatform::Android => "ContextMenu",
+        _ => "ContextMenu Shift+F10",
     }
 }

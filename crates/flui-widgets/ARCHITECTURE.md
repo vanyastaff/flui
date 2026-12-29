@@ -1193,7 +1193,7 @@ offered to nobody and does nothing on any path. A command's key that the platfor
 Escape, Back, closing a window or tab, typing and text editing, including the
 Cocoa Control-letter bindings) is dropped with a `flui.a11y` warning;
 `ShowContextMenuIntent`'s keys are root bindings of `DefaultFocusTraversal`
-(Menu and Shift+F10, none on Apple platforms), and the in-crate
+(Menu and Shift+F10, Control+Enter on Apple platforms), and the in-crate
 `gesture_key_collision_table` checks every platform's defaults against the
 reserved table, which only the running platform's mounted tree could reach:
 the menu keys and `RefreshIntent`'s keys take nothing reserved, and the keys

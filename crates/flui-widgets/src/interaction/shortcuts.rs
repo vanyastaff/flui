@@ -620,7 +620,7 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// | Escape | [`DismissIntent`] | no |
 /// | Alt+Left, `BrowserBack`, `GoBack` (Cmd+[, `BrowserBack`, `GoBack` on macOS and iOS) | [`BackIntent`] | no |
 /// | unmodified arrows | [`DirectionalFocusIntent`] | yes |
-/// | Menu, Shift+F10 (neither on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
+/// | Menu, Shift+F10 (Control+Enter on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
 ///
 /// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS) copy, cut and paste in
 /// the focused text field ([`CopySelectionTextIntent`], [`PasteTextIntent`]),
@@ -724,16 +724,18 @@ fn back_activators(platform: TargetPlatform) -> [SingleActivator; 3] {
 
 impl ShowContextMenuIntent {
     /// The keys [`DefaultFocusTraversal`] binds to this intent on
-    /// `platform`: the Menu key everywhere but Apple platforms, which have
-    /// none, and Shift+F10 on the desktop platforms that use it (Windows,
-    /// Linux, Fuchsia). Where the list is empty, a menu's keyboard path is its
-    /// focus-revealed control (ADR-0216 §2). A menu shows these as its
-    /// shortcut hint.
+    /// `platform`: Shift+F10 and the Menu key on the desktop platforms that
+    /// use them (Windows, Linux, Fuchsia), the Menu key alone on Android,
+    /// and Control+Enter on Apple platforms, whose keyboards have no Menu
+    /// key: macOS 15 opens a contextual menu with it. A menu shows these as
+    /// its shortcut hint.
     #[must_use]
     pub fn default_keys(platform: TargetPlatform) -> Vec<SingleActivator> {
         let once = |activator: SingleActivator| activator.allow_repeats(false);
         match platform {
-            TargetPlatform::MacOS | TargetPlatform::iOS => Vec::new(),
+            TargetPlatform::MacOS | TargetPlatform::iOS => {
+                vec![once(SingleActivator::named(NamedKey::Enter).control())]
+            }
             TargetPlatform::Android => vec![once(SingleActivator::named(NamedKey::ContextMenu))],
             _ => vec![
                 once(SingleActivator::named(NamedKey::ContextMenu)),
@@ -780,6 +782,12 @@ pub(crate) fn reserved_key(
     }
     match &activator.trigger {
         Key::Named(NamedKey::Escape) => Some(ReservedKey::Escape),
+        // Control+Enter opens the context menu on Apple platforms.
+        Key::Named(NamedKey::Enter)
+            if apple && activator.control && !activator.alt && !activator.meta && !shift =>
+        {
+            None
+        }
         Key::Named(NamedKey::Tab | NamedKey::Enter | NamedKey::Select) => {
             Some(ReservedKey::Traversal)
         }
@@ -1153,12 +1161,7 @@ mod collision_tests {
                     "{platform:?}: the menu key {key:?} takes nothing reserved"
                 );
             }
-            let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
-            assert_eq!(
-                menu_keys.is_empty(),
-                apple,
-                "{platform:?}: only Apple platforms have no menu key"
-            );
+            assert!(!menu_keys.is_empty(), "{platform:?}: no key opens a menu");
 
             // A widget's command keys bind through its command, which drops
             // a reserved one: each must survive on every platform.

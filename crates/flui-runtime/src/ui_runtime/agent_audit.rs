@@ -197,6 +197,7 @@ fn run(
         },
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
         AuditRule::Unreachable => unreachable(state, placement),
+        AuditRule::NoKeyboard => semantics_rule(state, |owner| owner.audit_no_keyboard(placement)),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),
     }
 }

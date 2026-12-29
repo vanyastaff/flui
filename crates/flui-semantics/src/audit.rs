@@ -322,6 +322,45 @@ impl SemanticsOwner {
         })
     }
 
+    /// Every interactive element the keyboard does not reach, in tree order: it takes no focus,
+    /// so Tab passes it by, and nothing above it acts for it (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::audit_unnamed`].
+    pub fn audit_no_keyboard(
+        &self,
+        placement: Placement,
+    ) -> Result<Vec<AuditFinding>, WireReadError> {
+        let filter = AgentFilter::of(self);
+        self.audit(|state, _| {
+            let mut findings = Vec::new();
+            for node in agent_nodes(state, filter) {
+                let Some(id) = element_id(&node) else {
+                    continue;
+                };
+                let wire = wire_node(&node, id, false);
+                if !is_target(&node, &wire)
+                    || wire.focusable
+                    || wire.disabled
+                    || has_keys_elsewhere(&node)
+                {
+                    continue;
+                }
+                findings.push(AuditFinding::new(
+                    AuditRule::NoKeyboard,
+                    ElementRef::new(placement.window, id),
+                    format!(
+                        "this {} answers a pointer and takes no focus, so the keyboard does not \
+                         reach it: give it a `Focus` and the action its key runs",
+                        role_name(wire.role)
+                    ),
+                ));
+            }
+            findings
+        })
+    }
+
     /// `element` when an agent reads it, else the nearest element above it that one does: a node a
     /// clip hides and a plain container are in the published tree and in no agent's snapshot.
     /// `None` when the tree holds no such element.
@@ -392,6 +431,16 @@ fn is_in_a_larger_target(node: &NodeRef<'_>, admitted: impl Fn(ElementId) -> boo
     std::iter::successors(node.parent(), NodeRef::parent).any(|above| {
         element_id(&above)
             .is_some_and(|id| is_target(&above, &wire_node(&above, id, false)) && admitted(id))
+    })
+}
+
+/// Whether `node`, or something above it, publishes the keys that do what a pointer does here
+/// (module docs).
+fn has_keys_elsewhere(node: &NodeRef<'_>) -> bool {
+    std::iter::successors(Some(*node), NodeRef::parent).any(|at| {
+        at.data()
+            .keyboard_shortcut()
+            .is_some_and(|keys| !keys.trim().is_empty())
     })
 }
 
