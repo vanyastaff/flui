@@ -1028,7 +1028,7 @@ impl<R: Routable> RouterShared<R> {
                 .collect();
             (released, left)
         };
-        self.keep_pages_inside(old, &unparked, &released);
+        self.keep_pages_inside(old, &released);
         for (_, record) in &released {
             if let Some(placement) = &record.outlet {
                 self.release_placement(&**placement);
@@ -1045,11 +1045,10 @@ impl<R: Routable> RouterShared<R> {
     /// entry of it gone from the stack at once, for the scopes that hear the
     /// shell leave: from the top entry down, the pages a stack with no nest
     /// would pop in turn, each shell between after the last page inside it.
-    /// The entries of `old` leave before the `parked` ones.
+    /// Parked entries are dropped, not popped (ADR-0443 §4), and are not told.
     fn keep_pages_inside(
         &self,
         old: &[RouterEntry<R>],
-        parked: &[RouterEntry<R>],
         released: &[(RunKey, RunRecord)],
     ) {
         let pages = self.pages.borrow();
@@ -1066,8 +1065,7 @@ impl<R: Routable> RouterShared<R> {
             let page = pages.iter().find(|(_, it)| **it == shown)?.0;
             Some((navigator.downgrade(), *page))
         };
-        let leaving: Vec<&RouterEntry<R>> = old.iter().rev().chain(parked.iter().rev()).collect();
-        for (at, entry) in leaving.iter().enumerate() {
+        for (at, entry) in old.iter().enumerate().rev() {
             let Some(first) = entry
                 .runs
                 .iter()
@@ -1081,7 +1079,7 @@ impl<R: Routable> RouterShared<R> {
             };
             let innermost = entry.runs[entry.runs.len() - 1];
             let page = page_in(innermost, Shown::Entry(entry.key));
-            let stays = |run: &RunKey| leaving[at + 1..].iter().any(|it| it.runs.contains(run));
+            let stays = |run: &RunKey| old[..at].iter().any(|it| it.runs.contains(run));
             let shells = entry.runs[first..]
                 .windows(2)
                 .rev()
