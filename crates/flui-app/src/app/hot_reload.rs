@@ -40,6 +40,7 @@ use std::{rc::Rc, sync::Arc};
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_foundation::UiRuntimeId;
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::DevReloadHook;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::ReloadWake;

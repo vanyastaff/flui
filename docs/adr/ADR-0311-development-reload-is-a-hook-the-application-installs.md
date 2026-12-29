@@ -134,7 +134,7 @@ impl AppConfig {
 }
 ```
 
-- `AppConfig` holds the factory erased (`Rc<dyn Fn() -> Box<dyn DevReloadHook>>`). The configuration
+- `AppConfig` holds the factory erased, behind an `Rc`. The configuration
   stays on the owner thread, which its `Rc` fields state, so neither the factory nor the hook has a
   `Send` or `Sync` position (ADR-0323 §1). Its clones share the factory, not an instance. A later call
   replaces the factory.
@@ -153,6 +153,9 @@ impl AppConfig {
   when it next draws. A version whose layout differs restarts the loop instead (ADR-0393 §4).
 - When the loop ends it detaches the instance and destroys it. A `detach` that arrives while a call
   has the instance lent runs when that call returns.
+- A development launcher (ADR-0394 §1) has no configuration until the first image's entry hands one
+  over, and the hook that ran that entry holds the image. The launcher gives that instance to its one
+  loop, in place of a factory's.
 - With no factory installed nothing is built, and the frame boundary costs one `Option` check.
 
 §3. **A scene frame is a hook of its own.**
@@ -279,10 +282,9 @@ user code:
 
 ### Confirmation
 
-- **The compiler.** Both hooks are `'static` alone. The doctest of `AppConfig::dev_scene` installs a
-  hook that holds an `Rc`, and compiles only without `Send`; the change that gives `dev_reload` its
-  factory adds the same doctest there. `tests/ui/scene_frame_is_unsafe.rs` refuses a safe
-  `scene_frame` call (E0133).
+- **The compiler.** Both hooks are `'static` alone. The doctests of `AppConfig::dev_reload` and
+  `AppConfig::dev_scene` each install a hook that holds an `Rc`, and compile only without `Send`.
+  `tests/ui/scene_frame_is_unsafe.rs` refuses a safe `scene_frame` call (E0133).
 - **`cargo xtask reach`.** The facts `flui-hot-reload must be absent from flui-app's default graph`
   and `flui-hot-reload must be absent from flui-app's graph with every feature` hold §6 for the
   host, and `flui-hot-reload must be absent from the facade's graph with every feature` holds it
@@ -309,11 +311,11 @@ user code:
   `a_factory_that_panics_leaves_the_window_its_widgets` and
   `a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets`; the lend's
   `a_call_inside_a_hooks_own_call_finds_no_hook`.
-- **Tests the reload hook's factory adds.** The factory is called once per loop and never by a host
-  that does not drive its hook; a panicking factory leaves that loop without reload and the next
-  loop calls it again; two loops started from clones of one configuration each attach an instance of
-  their own, which replaces the refusal half of
-  `attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused`.
+- **The reload hook's factory.** `dev_reload` (`crates/flui-app/tests/dev_reload.rs`):
+  `each_loop_builds_a_hook_of_its_own_for_every_window`,
+  `a_factory_that_panics_leaves_its_loop_without_reload` and
+  `a_restart_never_calls_the_later_applications_factory`; the matrix's
+  `each_loop_attaches_and_detaches_a_hook_of_its_own`.
 
 ## Pros and cons of the options
 
