@@ -751,6 +751,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   makes every call over one connection, so a trace holds them in their order, starts the trace of
   each connection before its first call, and closes none for being idle: it takes what the app sent
   between two calls instead, since what a person does in the app meanwhile waits in a bounded queue.
+- **What a session may reach is asked where it reaches it** (ADR-0421 §9). `Driver::restrict_to` takes
+  authorities from a session, and nothing gives one back. `Driver::agent_reply_within`, which every
+  call to the app goes through, refuses a row whose `needs` is gone, and `Driver::lane`, the one way to
+  the lane, answers none without `os`. The list of the MCP server's tools is what a model is shown,
+  not what holds it. The server closes its two connections for `session.close` itself.
 - **A handle says which run it is of** (`rows::arguments`, ADR-0502), since each run numbers its
   windows and elements from the start: `w1/e12@7f2m`, with four characters of the run's epoch.
   `Row::read` takes the marks off a call's parameters, and the `Arguments` it answers give them out

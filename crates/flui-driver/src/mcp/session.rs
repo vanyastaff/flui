@@ -10,9 +10,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
-use flui_protocol::method::ServedBy;
+use flui_protocol::method::{Authority, Method as _, ServedBy, SessionClose};
 use flui_protocol::report::Report;
-use flui_protocol::session::{ClientRole, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds};
+use flui_protocol::session::{
+    ClientRole, Closed, Empty, Epoch, Holds, Qualified, RunMark, WindowHolds,
+};
 use serde_json::Value;
 
 use super::calls::Call;
@@ -187,6 +189,8 @@ pub(super) struct Session<H> {
     app: Option<Epoch>,
     /// What happened to the connections, while no result has said so.
     news: News,
+    /// What each connection may reach beside the app.
+    authorities: Vec<Authority>,
     /// How long a connection that had no call and holds nothing is kept, where it has no trace.
     idle_timeout: Option<Duration>,
     /// Raised once nobody waits for what it does: the client, for the call it makes, and the server,
@@ -211,6 +215,7 @@ impl<H: Host> Session<H> {
             },
             app: None,
             news: News::default(),
+            authorities: grant.authorities.clone(),
             idle_timeout: grant.idle_timeout,
             interrupt: left,
             traces: Traces::of(grant),
@@ -280,6 +285,9 @@ impl<H: Host> Session<H> {
                 });
             return (answer, News::default());
         }
+        if row.name == SessionClose::NAME {
+            return self.let_the_app_go();
+        }
         if row.name == "session.holds" {
             return (self.holds(), News::default());
         }
@@ -319,6 +327,29 @@ impl<H: Host> Session<H> {
         } else {
             ClientRole::Driver
         }
+    }
+
+    /// Closes the two connections, as `session.close` asks. The app releases what the calls left in it
+    /// and runs on, and the next call connects anew. A wait under way has a connection of its own, and
+    /// goes on.
+    fn let_the_app_go(&mut self) -> (Outcome, News) {
+        for role in ROLES {
+            self.close(role);
+        }
+        // Nothing is held for the model any more, so one that broke before took nothing from it.
+        self.news.lost.take_if(|lost| *lost == Lost::Connection);
+        let answer = serde_json::to_value(Closed::default())
+            .map(|value| Answer {
+                value,
+                image: None,
+                run: None,
+            })
+            .map_err(|error| ErrorObject::new(ErrorCode::Platform, error.to_string()));
+        let news = News {
+            lost: None,
+            trace: self.news.trace.take(),
+        };
+        (answer, news)
     }
 
     /// What the two connections hold, as one lease: a model asks what its calls left, whichever
@@ -525,6 +556,7 @@ impl<H: Host> Session<H> {
     fn connect(&self, app: &App, role: ClientRole) -> Result<(Driver, Option<PathBuf>), NotOpen> {
         let mut connection = Driver::connect(&app.endpoint, &app.token, role, TRY, &self.interrupt)
             .map_err(NotOpen::App)?;
+        connection.restrict_to(&self.authorities);
         connection.hold_out_for_a_window(CONNECT_WAIT);
         let trace = match &self.traces {
             Some(traces) => Some(

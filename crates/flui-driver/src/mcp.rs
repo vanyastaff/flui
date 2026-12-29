@@ -47,7 +47,7 @@ mod traces;
 mod turns;
 mod waits;
 
-pub use grant::{Grant, IDLE_TIMEOUT, groups};
+pub use grant::{Grant, IDLE_TIMEOUT, authorities, groups};
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -576,6 +576,11 @@ impl Tools {
                  its text and place, so read it when a call did not do what you expected.",
             ),
             (
+                "dialog.answer_path",
+                " The person let you name files of the machine the app runs on: \
+                 `dialog_answer_path` gives an open file dialog their absolute paths.",
+            ),
+            (
                 "app.reload",
                 " After an edit to the app's sources, `app_reload` rebuilds it and answers with \
                  the compiler's errors when it fails.",
@@ -584,6 +589,12 @@ impl Tools {
                 "app.process",
                 " When the app stops answering, `app_process` says how its process ended and the \
                  last lines it wrote.",
+            ),
+            (
+                "session.close",
+                " `session_close` lets the app go once you are done with it: what your calls left in \
+                 it ends, a person or a test may drive it, and it runs on. A call after it connects \
+                 again.",
             ),
             (
                 "app.explore",

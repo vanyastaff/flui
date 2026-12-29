@@ -16,7 +16,7 @@ use flui_protocol::events::Event;
 use flui_protocol::explore::ExploreParams;
 use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
 use flui_protocol::locator::{DerivedLocator, LocatorParams};
-use flui_protocol::method::{self, ElementLocator, Method, ServedBy};
+use flui_protocol::method::{self, Authority, ElementLocator, Method, ServedBy};
 use flui_protocol::session::{
     AppDescription, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
 };
@@ -84,6 +84,9 @@ pub struct Driver {
     target_isolation: Isolation,
     policy: InputPolicy,
     lane: Option<LaneWorker>,
+    /// What the person let the front end reach beside the app: every authority until
+    /// [`Self::restrict_to`] takes some away.
+    authorities: Vec<Authority>,
     /// The OS-input lock's file, when not this user's default.
     os_lock_path: Option<PathBuf>,
     /// Held from the session's first OS event to its end.
@@ -357,6 +360,7 @@ impl Driver {
             target_isolation,
             policy: InputPolicy::default(),
             lane: None,
+            authorities: Authority::ALL.to_vec(),
             os_lock_path: None,
             os_lock: None,
             scenario: None,
@@ -428,6 +432,22 @@ impl Driver {
         Ok(self)
     }
 
+    /// Leave this session only those of its authorities that `granted` holds, for a front end that
+    /// makes the calls of somebody the person did not let do everything: a model. A session starts with
+    /// all of them, since a person wrote the program or typed the command, and none comes back.
+    ///
+    /// From here on a method that needs one of the others is refused before it reaches the app
+    /// ([`Error::NotSupported`], capability `authority.<name>`). Without [`Authority::Os`] the session
+    /// has no lane, one attached before or after included.
+    pub fn restrict_to(&mut self, granted: &[Authority]) {
+        self.authorities.retain(|held| granted.contains(held));
+    }
+
+    /// Whether [`Self::restrict_to`] left this session `authority`.
+    pub(crate) fn allows(&self, authority: Authority) -> bool {
+        self.authorities.contains(&authority)
+    }
+
     /// Take the desktop's OS-input lock at `path` instead of this user's default.
     #[must_use]
     pub fn with_os_input_lock(mut self, path: impl Into<PathBuf>) -> Self {
@@ -458,8 +478,7 @@ impl Driver {
     /// Where OS input lands: the lane's isolation when one is attached, else the target's.
     #[must_use]
     pub fn isolation(&self) -> Isolation {
-        self.lane
-            .as_ref()
+        self.lane()
             .map_or(self.target_isolation, |lane| lane.capabilities().isolation)
     }
 
@@ -562,7 +581,7 @@ impl Driver {
         } else {
             Vec::new()
         };
-        if let Some(lane) = &self.lane {
+        if let Some(lane) = self.lane() {
             paths.push(InputPath::Os);
             for device in &lane.capabilities().pointers {
                 if !pointers.contains(device) {
@@ -777,6 +796,15 @@ impl Driver {
         params: Value,
         budget: Duration,
     ) -> Result<Reply> {
+        if let Some(needed) = method::find(method).and_then(|row| row.needs)
+            && !self.allows(needed)
+        {
+            let needed = needed.name();
+            return Err(Error::not_supported(
+                format!("authority.{needed}"),
+                format!("`{method}` needs the authority `{needed}`, which was not granted"),
+            ));
+        }
         let interrupts = self.interrupts.clone();
         if !self.outlasts_interrupts && interrupts.iter().any(Interrupt::is_raised) {
             return Err(crate::connection::not_sent(method));
@@ -1444,17 +1472,18 @@ impl Driver {
     /// The OS lane the session's OS input goes through, when it has one.
     #[must_use]
     pub fn lane_name(&self) -> Option<&str> {
-        self.lane.as_ref().map(LaneWorker::name)
+        self.lane().map(LaneWorker::name)
     }
 
     /// What the session's OS lane can do, when it has one.
     #[must_use]
     pub fn lane_capabilities(&self) -> Option<&crate::lane::LaneCapabilities> {
-        self.lane.as_ref().map(LaneWorker::capabilities)
+        self.lane().map(LaneWorker::capabilities)
     }
 
+    /// The lane, where the session may use one.
     pub(crate) fn lane(&self) -> Option<&LaneWorker> {
-        self.lane.as_ref()
+        self.lane.as_ref().filter(|_| self.allows(Authority::Os))
     }
 
     pub(crate) fn scenario(&self) -> Option<&Scenario> {
