@@ -181,8 +181,9 @@ impl WatchedLeaders {
             return;
         } else if old.shares_stream(new) {
             let mut end = 0;
-            for (at, effect) in old.effects().iter().enumerate() {
-                if effect.entry.get() >= end && !old.layer_at(at).same_effect(new.layer_at(at)) {
+            for at in old.changed_effects(new) {
+                let effect = old.effect_scope(at);
+                if effect.entry.get() >= end {
                     end = effect.end();
                     for (_, &held) in over.holds.range(effect.entry..EntryIndex::at(end)) {
                         held.mark(&mut self.leaders, &mut self.walk);

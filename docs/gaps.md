@@ -1117,14 +1117,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. The controller has no converter to state a unit, so [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md), which decides rest for an `AnimatedValue` and the scroll physics, leaves it out, and no record decides its rest.
 - The entry closes when a record decides the controller's rest, with a test of it.
 
-### An update of one effect reads the effects beside it
+### A frame resolves the followers its patch did not move
 
-> **Environments:** all · **Who it hurts:** Apps whose boundary holds many effects (the leaders of a `GeometryObserver` or `VisibilityObserver`, clips, opacities) while one of them turns or fades in every frame · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps that show many followers (menus, tooltips and handles held to what they stand by) while anything on the screen moves in every frame · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `BoundaryContent::effects_into` copies every effect of the content, and `effects_damage` (`crates/flui-layer/src/scene/footprint.rs`) and `WatchedLeaders::node_changed` (`crates/flui-layer/src/scene/watched.rs`) each compare every effect to find the one that changed, though the patch names it.
 - After every apply `PipelineOwner` resolves each follower of the scene for its hit tests (`crates/flui-rendering/src/pipeline/owner/paint/records.rs`), though the patch moved none.
-- An effect in a boundary of its own does not read the effects of another: `perf_scaling_observers_under_a_spinner_report_nothing_while_nothing_moves` (`crates/flui-widgets/tests/perf.rs`) holds a spinner over 100 and over 300 observed rows to one cost.
-- The entry closes when an update of one effect costs that effect and a frame resolves for hit tests the followers its patch moved, and two scenarios hold two sizes each with `Baselines::hold_scaling`: a turning effect among others in one boundary, and one beside followers.
+- The entry closes when a frame resolves for hit tests the followers its patch moved, and a scenario of an effect that turns beside followers holds two sizes with `Baselines::hold_scaling`.
 
 ### A bound above a 3D card is every pixel its clips show
 
