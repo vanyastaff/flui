@@ -637,8 +637,7 @@ fn a_program_answers_an_extended_colour() {
     use flui_foundation::geometry::Point;
     use flui_painting::{
         VertexMesh,
-        paint::{FragmentProgram, ImageFilter, VertexBlendMode, VertexMode},
-        path::Path,
+        paint::{FragmentProgram, ImageFilter, Path, VertexBlendMode, VertexMode},
     };
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
