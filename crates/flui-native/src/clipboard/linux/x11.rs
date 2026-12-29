@@ -37,8 +37,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flui_platform::{
-    ClipboardAsk, ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite,
-    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver,
+    ClipboardAsk, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,
+    Concealment, ExpiryClearing, capability::Resolver,
 };
 use rustix::event::{EventfdFlags, eventfd};
 
@@ -216,17 +216,12 @@ impl host::NativeClipboard for X11Clipboard {
         ));
     }
 
-    /// The thread reads text alone: an ask that lists no text format is
-    /// answered `Ok(None)` without a word to the selection's owner.
+    /// Read by the thread: what the selection holds of the first format the
+    /// ask names, under its limit.
     fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
-        if !ask.formats().contains(&ClipboardFormat::Text) {
-            // A retired owner has nobody left to answer.
-            let _ = answer.resolve(Ok(None));
-            return;
-        }
         self.send(Command::Read(
             Name::Clipboard,
-            Reader::Payload(Owed::new(answer), ask.limits()),
+            Reader::Payload(Owed::new(answer), ask),
         ));
     }
 

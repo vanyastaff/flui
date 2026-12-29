@@ -101,11 +101,10 @@ impl ViewState<Surface> for SurfaceState {
         let count = self.count;
         let face = ColoredBox::new(swatch::OTHER).child(
             Center::new().child(
-                GestureDetector::new()
-                    .on_tap(move |ctx| count.update(ctx, |count| *count += 1))
-                    .child(ColoredBox::new(swatch::SUBJECT).child(
-                        Padding::all(12.0).child(Text::new(format!("Tapped {}", count.get(ctx)))),
-                    )),
+                RawButton::new(ColoredBox::new(swatch::SUBJECT).child(
+                    Padding::all(12.0).child(Text::new(format!("Tapped {}", count.get(ctx)))),
+                ))
+                .on_pressed(move |ctx| count.update(ctx, |count| *count += 1)),
             ),
         );
         stage::ground(
@@ -174,15 +173,14 @@ impl ViewState<Face> for FaceState {
         } else {
             swatch::OTHER
         };
-        GestureDetector::new()
-            .on_tap(move |ctx| count.update(ctx, |count| *count += 1))
-            .child(
-                ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
-                    "Face {}: {}",
-                    view.index + 1,
-                    count.get(ctx)
-                )))),
-            )
+        RawButton::new(
+            ColoredBox::new(ground).child(Center::new().child(Text::new(format!(
+                "Face {}: {}",
+                view.index + 1,
+                count.get(ctx)
+            )))),
+        )
+        .on_pressed(move |ctx| count.update(ctx, |count| *count += 1))
     }
 }
 

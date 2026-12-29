@@ -305,6 +305,10 @@ fn an_inline_widget_keeps_its_state_when_the_text_around_it_changes() {
             ["Many more words in bold ", "taps 1", " and ", "taps 0"],
             "{name}"
         );
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoKeyboard,
+            "its detector stands alone, with no focus of its own",
+        );
         t.finish();
     }
 }
