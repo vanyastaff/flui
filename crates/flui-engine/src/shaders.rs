@@ -530,6 +530,13 @@ shader_texts! {
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
     ];
+    /// A pane of glass that bends the backdrop it shows (`record::lens`, ADR-0576).
+    TEXTURE_LENS = assembly![
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        wgsl_source!("texture_instanced.wgsl"),
+        wgsl_source!("texture_lens.wgsl")
+    ];
     /// Letters on whole device pixels (`GlyphInstance`).
     GLYPH_INSTANCED = assembly![
         CLIP_CARRIED,

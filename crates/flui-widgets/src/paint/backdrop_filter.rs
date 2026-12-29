@@ -4,7 +4,7 @@
 use flui_foundation::CreationSite;
 use flui_layer::BackdropGroupKey;
 use flui_objects::RenderBackdropFilter;
-use flui_painting::paint::{BlendMode, ImageFilter};
+use flui_painting::paint::{BlendMode, GlassLens, ImageFilter};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::LifecycleContext;
 use flui_view::prelude::{BuildContext, BuildContextExt, StatefulView, StatelessView, ViewState};
@@ -19,12 +19,25 @@ use flui_view::{
 /// The filter covers the child's laid-out box. Layout is a pass-through. With
 /// [`grouped`](Self::grouped), the filter samples the backdrop shared by its
 /// nearest [`BackdropGroup`] instead of the live one.
+///
+/// With a [`lens`](Self::lens) it is a pane of glass: rounded, its rim bending what lies behind it
+/// and returning light.
+///
+/// ```
+/// use flui_painting::paint::{FilterLength, GlassLens, ImageFilter};
+/// use flui_widgets::{BackdropFilter, Text};
+///
+/// let pane = BackdropFilter::new(ImageFilter::blur(FilterLength::new(4.0)))
+///     .lens(GlassLens::new(24.0))
+///     .child(Text::new("Now playing"));
+/// ```
 #[derive(Clone, Debug, StatelessView)]
 pub struct BackdropFilter {
     filter: ImageFilter,
     blend_mode: BlendMode,
     enabled: bool,
     grouped: bool,
+    lens: Option<GlassLens>,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -39,6 +52,7 @@ impl BackdropFilter {
             blend_mode: BlendMode::SrcOver,
             enabled: true,
             grouped: false,
+            lens: None,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -66,6 +80,15 @@ impl BackdropFilter {
         self
     }
 
+    /// Shows the filtered backdrop through a pane of glass as large as the child's box, inside the
+    /// corners of `lens` alone, over what is there whatever the [`blend_mode`](Self::blend_mode).
+    /// The child itself is not cut by them.
+    #[must_use]
+    pub fn lens(mut self, lens: impl Into<Option<GlassLens>>) -> Self {
+        self.lens = lens.into();
+        self
+    }
+
     /// Set the child painted over the filtered backdrop.
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
@@ -81,6 +104,7 @@ impl StatelessView for BackdropFilter {
             blend_mode: self.blend_mode,
             enabled: self.enabled,
             group: self.grouped.then(|| BackdropGroup::maybe_of(ctx)).flatten(),
+            lens: self.lens,
             child: self.child.clone(),
         }
     }
@@ -93,6 +117,7 @@ struct RawBackdropFilter {
     blend_mode: BlendMode,
     enabled: bool,
     group: Option<BackdropGroupKey>,
+    lens: Option<GlassLens>,
     child: Child,
 }
 
@@ -109,6 +134,7 @@ impl ConfiguredView for RawBackdropFilter {
             .with_blend_mode(self.blend_mode)
             .with_enabled(self.enabled)
             .with_group(self.group.clone())
+            .with_lens(self.lens)
     }
 
     flui_view::single_child_view_children!();

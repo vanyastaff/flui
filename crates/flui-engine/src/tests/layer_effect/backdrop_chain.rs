@@ -833,6 +833,7 @@ pub(super) mod oracle {
                 filter,
                 BlendMode::Src,
                 None,
+                None,
             )
             .expect("record the backdrop chain");
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
