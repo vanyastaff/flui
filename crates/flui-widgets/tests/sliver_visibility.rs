@@ -125,6 +125,12 @@ fn a_hidden_sliver_that_maintains_semantics_is_still_published() {
             }
             assert_eq!(presses.get(), 0, "no press reached the hidden sliver");
         }
+        if interactive {
+            t.expect_finding(
+                flui_protocol::audit::AuditRule::NoKeyboard,
+                "its detector stands alone, with no focus of its own",
+            );
+        }
         t.finish();
     }
 }

@@ -5667,7 +5667,18 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// no target.
 ///
 /// Red-check: draw the ink that rests at no alpha in `CustomPaintContext::draw_in_motion`, and a
-/// circle stays; put its clip outside the fades there, and the order of the layers is another.
+/// circle stays; put its clip outside the fades in `InkMotion::scopes`, and the order of the
+/// layers is another.
+/// ```diff
+/// /crates/flui-rendering/src/delegates/custom_paint_context.rs
+/// -        if alpha <= 0.0 {
+/// +        if false {
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/delegates/ink_motion.rs
+/// -        fades.chain(clip).chain(moves)
+/// +        clip.into_iter().chain(fades).chain(moves)
+/// ```
 fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
     use flui_layer::testing::inspect::structure;
     use flui_layer::{CubicBezier, CubicBezierTrack, SceneVersion, TrackTime, TransformTrack};
@@ -8294,6 +8305,26 @@ fn harness_skeleton_tick_repaints_without_layout() {
 ///
 /// Red-check: paint the band at `self.phase()`, over the shape alone or with no clip, or answer the
 /// way of `LeftToRight` for each direction in `ShimmerBand::travel`.
+/// ```diff
+/// src/proxy/skeleton.rs
+/// -            let phase = if swept.is_some() { 0.0 } else { self.phase() };
+/// +            let phase = self.phase();
+/// ```
+/// ```diff
+/// src/proxy/skeleton.rs
+/// -        Some((motion, shape.rect.union(&start)))
+/// +        Some((motion, shape.rect))
+/// ```
+/// ```diff
+/// src/proxy/skeleton.rs
+/// -        let motion = InkMotion::new().transformed(moves).clipped(shape);
+/// +        let motion = InkMotion::new().transformed(moves);
+/// ```
+/// ```diff
+/// src/shimmer.rs
+/// -        match self.direction {
+/// +        match AxisDirection::LeftToRight {
+/// ```
 fn harness_skeleton_sweep_shows_what_the_phase_paints() {
     use flui_layer::{RepeatTrack, SceneVersion, TrackTime};
     use flui_painting::DrawOp;
@@ -14223,6 +14254,81 @@ fn harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails() {
     }
 }
 
+/// A sliver of `extent` that counts its layouts.
+#[derive(Debug)]
+struct CountedExtent {
+    extent: f64,
+    layouts: Rc<Cell<usize>>,
+}
+
+inspect_nothing!(CountedExtent);
+
+impl flui_rendering::traits::RenderSliver for CountedExtent {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::SliverLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_rendering::constraints::SliverGeometry> {
+        self.layouts.set(self.layouts.get() + 1);
+        let shown = self.extent.min(ctx.constraints().remaining_paint_extent);
+        Ok(flui_rendering::constraints::SliverGeometry::new(
+            self.extent,
+            shown,
+            0.0,
+        ))
+    }
+}
+
+/// A viewport lays out again the slivers a change reaches: the one that asked, and those its new
+/// geometry moves. The others in the window keep their settled geometry, in either viewport.
+fn harness_viewport_lays_out_only_the_slivers_a_change_reaches() {
+    for shrink_wrapping in [false, true] {
+        let layouts: [Rc<Cell<usize>>; 3] = std::array::from_fn(|_| Rc::default());
+        let viewport = if shrink_wrapping {
+            box_node(RenderShrinkWrappingViewport::new(
+                AxisDirection::TopToBottom,
+            ))
+        } else {
+            box_node(RenderViewport::new(AxisDirection::TopToBottom))
+        };
+        let slivers = ["first", "second", "third"].into_iter().zip(&layouts);
+        let mut run = RenderTester::mount(viewport.label("viewport").children(slivers.map(
+            |(label, layouts)| {
+                sliver_node(CountedExtent {
+                    extent: 50.0,
+                    layouts: Rc::clone(layouts),
+                })
+                .label(label)
+            },
+        )))
+        .with_size(Size::new(300.0, 400.0))
+        .run_frame();
+        let counted = || layouts.each_ref().map(|layouts| layouts.replace(0));
+        assert_eq!(counted(), [1, 1, 1], "shrink-wrapping {shrink_wrapping}");
+
+        let (viewport, second, third) = (run.id("viewport"), run.id("second"), run.id("third"));
+        run.owner_mut().mark_needs_layout(second);
+        run.pump();
+        assert_eq!(
+            counted(),
+            [0, 1, 0],
+            "the second asked and answers the same"
+        );
+
+        run.owner_mut().mark_needs_layout(viewport);
+        run.pump();
+        assert_eq!(counted(), [0, 0, 0], "the viewport alone asked");
+
+        run.update::<CountedExtent>(second, |sliver| sliver.extent = 80.0);
+        run.owner_mut().mark_needs_layout(second);
+        run.pump();
+        assert_eq!(counted(), [0, 1, 1], "the second grew and moved the third");
+        assert_eq!(run.offset(third).dy, 130.0);
+    }
+}
+
 /// A viewport at 250 px over a lazy list of 100 px items, with `item1` built
 /// from `fragile`. The anchor (the first visible item) is `item2`, painted at
 /// -50.
@@ -20030,6 +20136,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_follow_a_position_written_elsewhere,
             ),
             (
+                "editable_lines_keep_a_place_a_line_past_the_caret",
+                editable_lines::harness_editable_lines_keep_a_place_a_line_past_the_caret,
+            ),
+            (
                 "editable_lines_change_while_mounted",
                 editable_lines::harness_editable_lines_change_while_mounted,
             ),
@@ -21289,6 +21399,10 @@ fn family_sliver_layout_builder() {
             (
                 "sliver_layout_builder_passes_its_dimensions_to_its_cell",
                 sliver_layout_builder::harness_sliver_layout_builder_passes_its_dimensions_to_its_cell,
+            ),
+            (
+                "sliver_layout_builder_unbuilt_holds_the_range_over_every_pass",
+                sliver_layout_builder::harness_sliver_layout_builder_unbuilt_holds_the_range_over_every_pass,
             ),
             (
                 "sliver_constraints_report_the_logical_scroll_direction",
@@ -22559,6 +22673,10 @@ fn family_recovery() {
                 harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails,
             ),
             (
+                "viewport_lays_out_only_the_slivers_a_change_reaches",
+                harness_viewport_lays_out_only_the_slivers_a_change_reaches,
+            ),
+            (
                 "viewport_does_not_serve_a_cache_built_by_a_degraded_pass",
                 harness_viewport_does_not_serve_a_cache_built_by_a_degraded_pass,
             ),
@@ -22947,13 +23065,16 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
 fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations() {
     use flui_foundation::testing::heap::HeapCounts;
 
-    // Repainting a 16 KiB single-line paragraph with an active selection and both handle leaders
+    // Repainting a 16 KiB line of two spans, whose texts are joined to be read, with an active selection and both handle leaders
     // costs what the highlight and the two leader layers take beside the repaint without them,
     // and no copy of the text (`InlineSpan::to_plain_text`), which is 16 KiB each.
     let text = format!("alpha beta {}", "x".repeat(16_384));
     let copy = text.len() as u64;
-    let mut paragraph =
-        RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).with_wrap(false);
+    let mut paragraph = RenderParagraph::new(
+        TextSpan::new("> ").with_child(TextSpan::new(text)),
+        TextDirection::Ltr,
+    )
+    .with_wrap(false);
     let _ = paragraph.set_selection_color(Color::BLUE);
     let links = [LayerLink::new(), LayerLink::new()];
     let select = |p: &mut RenderParagraph, range: Option<std::ops::Range<usize>>| {

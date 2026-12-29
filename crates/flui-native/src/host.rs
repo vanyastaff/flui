@@ -38,14 +38,21 @@ mod drag;
 #[cfg(any(windows, target_os = "android", linux_host, test))]
 mod transfer_bounds;
 
-#[cfg(any(linux_host, windows, apple_host, test))]
+#[cfg(any(linux_host, windows, apple_host, target_os = "android", test))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
-#[cfg(any(windows, apple_host, target_arch = "wasm32", wayland_host, test))]
+#[cfg(any(
+    windows,
+    apple_host,
+    target_os = "android",
+    target_arch = "wasm32",
+    linux_host,
+    test
+))]
 pub(crate) use clipboard::admit_payload_bytes;
 #[cfg(any(target_arch = "wasm32", linux_host, test))]
 pub(crate) use clipboard::owned_text;
-#[cfg(x11_host)]
+#[cfg(linux_host)]
 pub(crate) use clipboard::text_read_as_payload;
 #[cfg(any(windows, target_os = "android", apple_host))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};

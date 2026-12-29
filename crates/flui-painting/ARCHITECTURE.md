@@ -292,6 +292,15 @@ A registration (the collection's generation) and `reclaim` drop them all.
 that a kept text lays out what one shaped for its box does, what leaves and what stays, and both
 resets; `a_page_taken_away_leaves_the_context_its_bound_of_texts` (`flui-rendering`) the trim.
 
+A line broken at a soft hyphen (U+00AD) ends with the hyphen of the face it is in there, U+2010 or else `-`
+(`parley_text/shape/hyphen.rs`). Parley takes the break and draws nothing, so the hyphen is drawn for the
+glyph without advance the character has, in its run, size and fill, and nothing is shaped for it. The line is
+as wide as with it, for the break, the alignment, the caret and the least intrinsic width alike: a break
+whose hyphen leaves the box is not taken. Parley does not say where a line it has just broken ends, so
+`ClusterEnds` tells it from the line's width and asks the broken layout once at the end; an end told wrong
+is corrected and the lines are broken again. A text with such a line is broken at each new width, since no range of
+widths is known to keep its lines.
+
 A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
 (`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
 painter's layout makes it of the layout Parley built, a measurement never does, and `KeptLine` is what
@@ -793,7 +802,7 @@ tests load them.
 
 **Choice:** [`TextPainter`](src/text_painter/measure.rs) min and max intrinsic widths are read off the
 shaping (`ParagraphLayout::content_widths`): the widest run no line may break in and the whole text on
-the lines its hard breaks give it. `max_lines` and the height of a box do not reach them. Where an
+the lines its hard breaks give it; a part that ends at a soft hyphen counts with its hyphen. `max_lines` and the height of a box do not reach them. Where an
 ellipsis may stand for some of the text, the least width has room for it, or for the whole text where
 that is narrower. `layout`, `dry_size`, `intrinsic_height` and `dry_baseline` are cut as the layout is.
 

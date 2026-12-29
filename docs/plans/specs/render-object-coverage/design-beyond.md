@@ -482,7 +482,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   start line to the bottom of its end line, reaching down by the clearance of the handle
   under the end, so a toolbar is centred between the x of the selection's two ends rather
   than on its start.
-  `packages/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
+  `crates/flui-cupertino/src/navigation_toolbar.rs` has a type of its own named
   `ToolbarLayout`, a multi-child delegate for a navigation bar; it is another concept and
   stays.
 - **Crates.** `flui-widgets` only. No render object.
@@ -655,7 +655,7 @@ Not built by this spec; each has the condition under which it returns.
 | Candidate | Why not now | Returns when |
 |-----------|-------------|--------------|
 | Child-declared scroll snap | `SnapPolicy` is an open trait with three implementors, so a settle rule is already pluggable. A child-declared target for lazy items needs "the snap offset of item `i`" from the offset index | A third scrollable needs targets declared by its children |
-| Typed `Layout` trait with a cache and per-child values | It replaces `CustomMultiChildLayout`, whose delegate lives in `flui-rendering` (frozen) and has two production users (`packages/flui-material/src/scaffold.rs`, `packages/flui-cupertino/src/navigation_toolbar.rs`). The rule it would enforce for hidden children is the shown answer's | The freeze lifts; the shown answer's record is the result type it returns |
+| Typed `Layout` trait with a cache and per-child values | It replaces `CustomMultiChildLayout`, whose delegate lives in `flui-rendering` (frozen) and has two production users (`crates/flui-material/src/scaffold.rs`, `crates/flui-cupertino/src/navigation_toolbar.rs`). The rule it would enforce for hidden children is the shown answer's | The freeze lifts; the shown answer's record is the result type it returns |
 | Masonry sliver | An item's lane depends on every earlier extent: a lane index beside the offset index, stable in both scroll directions | The varied-extent list and sticky rows have shown the walk's shape holds for a second index |
 | Multi-slot build during layout | Generalises ADR-0017 from one slot to keyed slots: an ADR, a `flui-view` element, a bound on passes | A catalog widget needs "build as many as fit" and `LayoutBuilder` cannot give it |
 | Flex shrink and basis; wrap with grow | Wanted by code ported from the web; nothing is blocked. `flex.rs` is 1,166 lines, so it is a module beside it | After the grid, which removes the commonest reason to want it |

@@ -193,8 +193,19 @@ mod tests {
         );
     }
 
-    /// Red-check: compare the two colours of a `BC1` block the other way, or take index 6 of a
-    /// `BC3` block of two ends of 255 for opaque.
+    /// Red-check: compare the two colours of a `BC1` block the other way.
+    /// ```diff
+    /// src/paint/ktx2/opacity.rs
+    /// -    u16::from_le_bytes([c0, c1]) > u16::from_le_bytes([c2, c3])
+    /// +    u16::from_le_bytes([c0, c1]) < u16::from_le_bytes([c2, c3])
+    /// ```
+    ///
+    /// Red-check: take index 6 of a `BC3` block of two ends of 255 for opaque.
+    /// ```diff
+    /// src/paint/ktx2/opacity.rs
+    /// -            (0..16).all(|at| bits(u128::from_le_bytes(*block), 16 + at * 3, 3) != 6)
+    /// +            true
+    /// ```
     #[test]
     fn bc1_and_bc3_blocks_are_opaque_as_they_decode() {
         let mut blocks = Blocks(1);
@@ -222,8 +233,26 @@ mod tests {
         agrees_with_the_decoder(Ktx2Format::Bc3RgbaUnorm, near_one, 20_000, 1.0);
     }
 
-    /// Red-check: shift a field of `bc7_is_opaque`, a row of the modifiers or the place of the
-    /// encodings in `astc_is_opaque` by one bit.
+    /// Red-check: read a field of `bc7_is_opaque` one bit low.
+    /// ```diff
+    /// src/paint/ktx2/opacity.rs
+    /// -        6 => all_ones(word, 49, 16),
+    /// +        6 => all_ones(word, 48, 16),
+    /// ```
+    ///
+    /// Red-check: turn a row of the modifiers by one place.
+    /// ```diff
+    /// src/paint/ktx2/opacity.rs
+    /// -        [-3, -6, -9, -15, 2, 5, 8, 14],
+    /// +        [14, -3, -6, -9, -15, 2, 5, 8],
+    /// ```
+    ///
+    /// Red-check: read the encoding of the ends of one partition a bit off.
+    /// ```diff
+    /// src/paint/ktx2/astc.rs
+    /// -            ends[0] = bits(word, 13, 4);
+    /// +            ends[0] = bits(word, 14, 4);
+    /// ```
     #[cfg(feature = "ktx2-software-decode")]
     #[test]
     fn bc7_etc2_and_astc_blocks_are_opaque_as_they_decode() {

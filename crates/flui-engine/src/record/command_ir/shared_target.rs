@@ -1,0 +1,54 @@
+//! A target that several layers draw their contents into, and what each of them shows of it.
+
+use flui_foundation::geometry::Rect;
+
+use super::{GroupClip, PendingOpacityLayer};
+
+/// The target of layers that share one ([`crate::record::layer_share`]).
+#[derive(Debug, Clone)]
+pub(crate) struct SharedTarget {
+    /// The region it holds, in device coordinates: every layer's.
+    pub(crate) bounds: Rect<f64>,
+    /// The layers that joined the first.
+    pub(crate) others: Vec<OwnedQuad>,
+}
+
+/// A layer that draws in the target of another.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnedQuad {
+    pub(crate) bounds: Rect<f64>,
+    pub(crate) opacity: f32,
+    pub(crate) clip: Option<GroupClip>,
+}
+
+/// The part of its target one layer shows, and how.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LayerQuad<'a> {
+    pub(crate) bounds: Rect<f64>,
+    pub(crate) opacity: f32,
+    pub(crate) clip: Option<&'a GroupClip>,
+}
+
+impl PendingOpacityLayer {
+    /// The region its target holds: its own, or that of every layer that shares it.
+    pub(crate) fn target(&self) -> Rect<f64> {
+        self.shared
+            .as_ref()
+            .map_or(self.bounds, |shared| shared.bounds)
+    }
+
+    /// What is composited from its target: its own part, and that of each layer that shares it.
+    pub(crate) fn quads(&self) -> impl Iterator<Item = LayerQuad<'_>> {
+        let own = LayerQuad {
+            bounds: self.bounds,
+            opacity: self.opacity,
+            clip: self.composite_clip.as_ref(),
+        };
+        let others = self.shared.iter().flat_map(|shared| &shared.others);
+        std::iter::once(own).chain(others.map(|other| LayerQuad {
+            bounds: other.bounds,
+            opacity: other.opacity,
+            clip: other.clip.as_ref(),
+        }))
+    }
+}

@@ -801,7 +801,7 @@ impl UiRuntime {
             crate::presentation_scene::Produced::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.
-                presentation.pipeline().scene_applied(&version);
+                presentation.pipeline().scene_applied(scene.owner());
                 presentation
                     .overlay_style
                     .stage(&version, constraints.biggest());

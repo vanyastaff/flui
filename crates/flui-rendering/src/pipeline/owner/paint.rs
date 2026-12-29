@@ -36,13 +36,14 @@ use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
 use composer::{FragmentComposer, PaintOutcome};
+pub(super) use effect_layers::conjugate;
 use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
 use layer_updates::LayerPatch;
 use measure::Look;
 use node::{Entered, Recorded, RecordedFor};
 use reach::{Cull, FragmentReach, Reach, Walked};
-pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, StagedScene};
+pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, RecordedFollowers, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
 

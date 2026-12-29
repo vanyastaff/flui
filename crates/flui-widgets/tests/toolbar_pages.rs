@@ -94,6 +94,10 @@ pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
     assert_eq!(shown(&mut t), ["Back", "c", "d", "More"]);
     t.tap(&find::button("Back"));
     assert_eq!(shown(&mut t), ["a", "b", "More"]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
     t.finish();
 }
 
@@ -112,6 +116,10 @@ pub(crate) fn a_toolbar_starts_from_its_first_page_when_its_items_change() {
 
     t.replace_root(app(narrow_buttons(ToolbarPages::new(items(2)))));
     assert_eq!(shown(&mut t), ["a", "b"]);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
     t.finish();
 }
 
@@ -151,5 +159,9 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
     assert_eq!(t.rect(&find::button("Back")).x, 90.0);
     assert_eq!(t.rect(&find::button("c")).x, 50.0);
     assert_eq!(t.rect(&find::button("More")).x, 0.0);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
     t.finish();
 }

@@ -1336,8 +1336,18 @@ pub(crate) fn a_provider_sees_the_activity_the_host_offers() {
 /// A headless window's application reads the assets its test names, and
 /// none without them: the checkout is never a bundle (ADR-0384 §5).
 ///
-/// Red-check: register the host's bundle over `DirectoryAssets::new(".")`,
-/// or drop `with_assets`'s source on the way to the registry.
+/// Red-check: register the host's bundle over `DirectoryAssets::new(".")`.
+/// ```diff
+/// src/host.rs
+/// -        let assets = window.assets.clone();
+/// +        let assets = flui_platform::assets::AssetBundle::new(Arc::new(flui_platform::assets::DirectoryAssets::new(".")));
+/// ```
+/// Red-check: drop `with_assets`'s source on the way to the registry.
+/// ```diff
+/// src/host/window.rs
+/// -        self.assets = flui_platform::assets::AssetBundle::new(Arc::new(assets));
+/// +        drop(assets);
+/// ```
 pub(crate) fn a_headless_window_serves_only_the_assets_its_test_names() {
     use flui_platform::assets::{AssetBundleCapability, AssetKey, AssetLoadError};
     use flui_platform::testing::MemoryAssets;

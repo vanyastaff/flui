@@ -29,7 +29,7 @@
 ## Context and problem statement
 
 `DataTable` takes every row as a value and lays it out with `RenderTable`, one box that holds every
-cell (`packages/flui-material/src/data_table.rs:299-320`,
+cell (`crates/flui-material/src/data_table.rs:299-320`,
 `crates/flui-widgets/src/layout/table.rs:230-248`). A page that shows a table is then a scroll view
 over a box as tall as the data, and every interaction costs the rows nobody sees. A page can already
 be written with lazy rows from `CustomScrollView` and `SliverFixedExtentList`, but that page has no

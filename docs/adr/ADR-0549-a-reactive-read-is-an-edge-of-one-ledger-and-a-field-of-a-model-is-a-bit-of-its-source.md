@@ -1082,7 +1082,7 @@ asserts `CountingAllocator::is_installed()` first: in any other binary every cou
 | A clean frame over 10 000 mounted readers | no element built, 0 allocations, and the same instructions over 100 readers and over 10 000 (`hold_scaling`'s 5%) | `perf_scaling_a_clean_frame_costs_the_same_over_any_number_of_readers`; the bench's idle row (4.14 µs in ADR-0074 §8.1) |
 | Sizes | `Edge` at most 48 bytes, `Source` 64, `Touched` 24, `Model<M>` and `ModelSender<M>` 12, `Field<M, T>` 24, `ReadSignal<T>` 24 | a `const` assertion beside each type |
 | A provider that changed | the work counts of the two existing scenarios equal their files | `perf_scaling_an_inherited_change_rebuilds_only_its_dependents`, `perf_scaling_a_published_value_change_rebuilds_only_its_readers` |
-| Field reads of `MediaQuery` and `Theme` | every assertion of the two acceptance files holds; the one call that passes a mask (`media_query_fields.rs:93`) passes the field's `FieldOf` | `crates/flui-widgets/tests/media_query_fields.rs`, `packages/flui-material/tests/theme_fields.rs` |
+| Field reads of `MediaQuery` and `Theme` | every assertion of the two acceptance files holds; the one call that passes a mask (`media_query_fields.rs:93`) passes the field's `FieldOf` | `crates/flui-widgets/tests/media_query_fields.rs`, `crates/flui-material/tests/theme_fields.rs` |
 | Code size | a read through `ReadSignal<T>` is compiled per value type, and a field adds its constant and two accessors: the gallery's size stays inside the `size` job's 2% | the `size` job on the branch |
 
 ### The forms and the records this decision replaces
@@ -1145,7 +1145,7 @@ finishes in its own change").
   `environment/media_query.rs`, `RenderObjectContext::depend_on_field` (`view/render.rs:141`),
   and the tests `tests/provided_values.rs:1248` and `tests/derive_hygiene.rs`. In `flui-widgets`:
   `text/text.rs:301`, `overlay/placement.rs:83`, `app/widgets_app.rs:302-310` and
-  `tests/media_query_fields.rs:93`. In `flui-material` (`packages/flui-material/src/`):
+  `tests/media_query_fields.rs:93`. In `flui-material` (`crates/flui-material/src/`):
   `theme.rs:111-161`, `theme_data.rs:773` and `material.rs:214`. In `flui-sdk`:
   `tests/surface.rs:222-226`, which names the trait through the SDK's paths. In `flui-macros`:
   the derive, its docs in `src/lib.rs`, its rows in `README.md` and `ARCHITECTURE.md:138`.

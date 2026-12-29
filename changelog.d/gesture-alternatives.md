@@ -10,7 +10,7 @@
   the same intent. Controls mirror in right-to-left locales and are drawn at least the minimum
   target; `WidgetsLocalizations::context_menu_button_label` names the menu control's target.
 - **`ShowContextMenuIntent`** (`flui-widgets`): `DefaultFocusTraversal` binds the Menu key and
-  Shift+F10 to it (Menu alone on Android, nothing on macOS and iOS);
+  Shift+F10 to it (Menu alone on Android, Control+Enter on macOS and iOS);
   `ShowContextMenuIntent::default_keys` lists them per platform.
 - **`SingleActivator::trigger` and `modifiers`** (`flui-widgets`): what a
   menu shows as a shortcut hint.

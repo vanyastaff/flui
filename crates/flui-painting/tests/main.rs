@@ -466,8 +466,12 @@ mod placeholder_spans;
 mod shape_cache;
 #[path = "shapes_contract.rs"]
 mod shapes_contract;
+#[path = "shared_text.rs"]
+mod shared_text;
 #[path = "skip_ink.rs"]
 mod skip_ink;
+#[path = "soft_hyphen.rs"]
+mod soft_hyphen;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]

@@ -125,6 +125,19 @@ fn a_diff_under_misspelled_words_is_refused() {
     );
 }
 
+/// The same beside words that are read: their diff would be the only one tried.
+#[test]
+fn misspelled_words_over_a_break_that_is_read_are_refused() {
+    let text = "/// Red-check (count one): 1.\n/// ```diff\n/// src/lib.rs\n/// -pixels\n/// ```\n\
+                /// Red-check: count none.\n/// ```diff\n/// src/lib.rs\n/// -held\n/// ```\n\
+                #[test]\nfn both_count() {\n}\n";
+    let refused = Break::all_in(Path::new("a.rs"), text).expect_err("unread");
+    assert!(
+        format!("{refused:#}").contains("says `Red-check:`"),
+        "{refused:#}"
+    );
+}
+
 /// Two places of one file between `@@` are broken at once.
 #[test]
 fn a_break_of_two_places_changes_both() {
