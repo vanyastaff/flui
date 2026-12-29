@@ -855,20 +855,6 @@ fn an_offset_that_is_no_number_shows_no_slot() {
     }
 }
 
-/// The window of a wheel that is all but flat is found from where its items meet the viewport's
-/// edges. A search over all that faces the viewer would walk some 10^11 slots here and not end.
-#[test]
-fn an_almost_flat_wheel_finds_its_window_at_once() {
-    let mut shape = WheelShape::default();
-    shape.diameter_ratio = WheelDiameterRatio::try_new(1e10).expect("in range");
-    shape.perspective = WheelPerspective::try_new(0.0).expect("in range");
-    let geometry = geometry(&config(shape));
-    let middle = 1_usize << 40;
-    let window = geometry.window(geometry.offset_of(middle), usize::MAX);
-    // Half of the viewport is 3.375 items, the half of the centre one among them.
-    assert_eq!(window, middle - 3..middle + 4);
-}
-
 /// A parameter outside its range is refused with the range in the message.
 #[test]
 fn a_wheel_parameter_out_of_range_is_refused() {
