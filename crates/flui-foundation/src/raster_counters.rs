@@ -425,7 +425,7 @@ pub enum MemoryHolderKind {
     Buffers,
     /// The uniform buffers and gradient-stop ramp kept for reuse.
     Uniforms,
-    /// The 3D scenes' shadow map, and the targets a later pass of a scene reads,
+    /// The 3D scenes' shadow atlases, and the targets a later pass of a scene reads,
     /// kept for reuse.
     SceneAttachments,
     /// The recordings of chunks kept for replay.

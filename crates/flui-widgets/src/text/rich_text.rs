@@ -25,7 +25,9 @@ use crate::Directionality;
 /// It reads the ambient [`Directionality`] when it names no direction of its
 /// own, as Flutter's does, while it configures its render object
 /// (`basic.dart:6665` and `:6687`), so a direction change reconfigures the
-/// same render object.
+/// same render object. It is drawn in the language of the nearest
+/// [`Localizations`](crate::Localizations), except where a style names
+/// [another](flui_painting::typography::TextStyle::with_language) (ADR-0574).
 /// The ambient [`DefaultTextStyle`](crate::DefaultTextStyle), the
 /// [`MediaQuery`](flui_view::environment::MediaQuery) text sizing and weight
 /// adjustment, a [`SelectionArea`](crate::SelectionArea) and link handling
@@ -181,6 +183,8 @@ impl RenderView for RichText {
         // Configured in place: each builder method moves the paragraph.
         let mut paragraph =
             RenderParagraph::new(self.content.span.clone(), self.resolved_direction(ctx));
+        let _: RenderUpdateImpact =
+            paragraph.set_language(Directionality::language_of_render_object(ctx));
         let _: RenderUpdateImpact = self.configure(&mut paragraph);
         paragraph
     }
@@ -192,6 +196,7 @@ impl RenderView for RichText {
     ) -> RenderUpdateImpact {
         paragraph.set_text(self.content.span.clone())
             | paragraph.set_text_direction(self.resolved_direction(ctx))
+            | paragraph.set_language(Directionality::language_of_render_object(ctx))
             | self.configure(paragraph)
     }
 

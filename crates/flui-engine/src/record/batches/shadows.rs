@@ -150,6 +150,7 @@ impl DrawBatcher {
             color: style.color,
             blur_style: style.blur_style,
             blend_mode: style.blend_mode,
+            shown_as: None,
             scissor: state.current_scissor(),
             clip: (!chain.is_unclipped()).then(|| GroupClip {
                 chain: chain.clone(),

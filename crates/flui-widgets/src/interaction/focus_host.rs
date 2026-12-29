@@ -22,9 +22,8 @@ use std::{
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{RenderId, Subscription};
 use flui_interaction::focus::{
-    FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration,
+    FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition,
     FocusRequestOutcome, FocusTraversalOverrides, KeyEventHandler, KeyEventResult, NodeContext,
-    RectProvider,
 };
 use flui_platform::input::keyboard::KeyEvent;
 use flui_semantics::ActionOutcome;
@@ -422,7 +421,7 @@ pub(crate) type RenderIdProvider = Rc<dyn Fn() -> Option<RenderId>>;
 #[derive(Default)]
 struct RevealSlot {
     target: Cell<Option<SharedRevealTarget>>,
-    rect: Cell<Option<RectProvider>>,
+    rect: Cell<Option<Rc<dyn FocusPosition>>>,
     render_id: Cell<Option<RenderIdProvider>>,
 }
 
@@ -437,7 +436,7 @@ impl RevealSlot {
         let (Some(target), Some(provider)) = (target, provider) else {
             return;
         };
-        if let Some(rect) = provider() {
+        if let Some(rect) = provider.rect() {
             target.reveal(rect, render_id);
         }
     }
@@ -464,7 +463,7 @@ pub(crate) struct FocusHost {
     parent: Option<Rc<FocusNode>>,
     /// Generation-checked ownership of the geometry source installed on the
     /// current node.
-    rect_provider_registration: Option<FocusNodeRegistration>,
+    position_registration: Option<FocusNodeRegistration>,
     /// Generation-checked ownership of the node's context: the shared
     /// state, whose record is the bindings in force at the element.
     context_registration: Option<FocusNodeRegistration>,
@@ -513,7 +512,7 @@ impl FocusHost {
             rare,
             focus_manager: ctx.focus_manager(),
             parent: None,
-            rect_provider_registration: None,
+            position_registration: None,
             context_registration: None,
             focus_subscription: None,
             autofocus: config.autofocus,
@@ -651,7 +650,7 @@ impl FocusHost {
     /// Listen, attach, autofocus — in that order, so a focus request queued
     /// on an external node before mount is observed when attach fulfills it.
     ///
-    /// `rect_provider` measures the node: traversal order and the reveal on
+    /// `position` says where the node is: arrow keys, Tab and the reveal on
     /// focus read it. The owner builds it from whatever it lays out — an
     /// anchor over its child, or its own render object.
     /// `record` is what [`record`](Self::record) takes: the bindings in force
@@ -659,20 +658,19 @@ impl FocusHost {
     pub(crate) fn init(
         &mut self,
         ctx: &dyn LifecycleContext,
-        rect_provider: RectProvider,
+        position: Rc<dyn FocusPosition>,
         render_id_provider: RenderIdProvider,
         record: Option<FocusRecord>,
     ) {
         let parent = enclosing_focus_parent(ctx);
         self.install_focus_listener();
-        let rect_provider_registration =
-            self.node.register_rect_provider(Rc::clone(&rect_provider));
+        let position_registration = self.node.register_position(Rc::clone(&position));
         // Kept here for the reveal, and for a replacement node to receive
         // the same one without reacquiring lifecycle-only context.
-        self.shared.reveal.rect.set(Some(rect_provider));
+        self.shared.reveal.rect.set(Some(position));
         self.shared.reveal.render_id.set(Some(render_id_provider));
         self.shared.reveal.target.set(FocusRevealScope::of(ctx));
-        self.rect_provider_registration = Some(rect_provider_registration);
+        self.position_registration = Some(position_registration);
         let attachment = parent
             .attach_node(&self.node)
             .unwrap_or_else(|error| crate::interaction::focus::refused_focus_node("Focus", &error));
@@ -740,8 +738,8 @@ impl FocusHost {
             config.configure(&replacement, &mut replacement_rare, &self.shared);
             // The provider the reveal reads is the one registered on the node.
             let provider = cloned(&self.shared.reveal.rect);
-            let replacement_rect_provider_registration =
-                provider.map(|provider| replacement.register_rect_provider(provider));
+            let replacement_position_registration =
+                provider.map(|provider| replacement.register_position(provider));
             let replacement_context_registration = cloned(&self.shared.record)
                 .is_some()
                 .then(|| self.shared.register_on(&replacement));
@@ -778,7 +776,7 @@ impl FocusHost {
                     drop((
                         replacement_focus_subscription,
                         replacement_rare,
-                        replacement_rect_provider_registration,
+                        replacement_position_registration,
                         replacement_context_registration,
                     ));
                     self.autofocus = config.autofocus;
@@ -791,7 +789,7 @@ impl FocusHost {
             // the old node, so ancillary state can now be removed without
             // touching a newer host.
             drop(std::mem::take(&mut self.rare));
-            self.rect_provider_registration.take();
+            self.position_registration.take();
             self.context_registration.take();
             let previous_subscription = self
                 .focus_subscription
@@ -799,7 +797,7 @@ impl FocusHost {
             self.node = replacement;
             self.owns_node = matches!(config.node_ownership(), FocusNodeOwnership::Internal);
             self.rare = replacement_rare;
-            self.rect_provider_registration = replacement_rect_provider_registration;
+            self.position_registration = replacement_position_registration;
             self.context_registration = replacement_context_registration;
             drop(self.shared.attachment.replace(Some(replacement_attachment)));
             drop(previous_subscription);
@@ -827,7 +825,7 @@ impl FocusHost {
         // property only while the node still holds this host's write of it,
         // so a newer host or the caller keeps whatever it installed since.
         drop(std::mem::take(&mut self.rare));
-        drop(self.rect_provider_registration.take());
+        drop(self.position_registration.take());
         drop(self.context_registration.take());
         drop(self.focus_subscription.take());
         drop(self.shared.reveal.target.take());

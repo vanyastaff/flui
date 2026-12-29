@@ -7,13 +7,13 @@ use std::{
     rc::Rc,
 };
 
-use flui_foundation::{TextDirection, geometry::Rect, panic::payload_text};
+use flui_foundation::{ReadingPlace, geometry::Rect, panic::payload_text};
 use flui_interaction::{
     __runtime::{CloseMode, close_focus, mark_widget_owned, withdraw_focus},
     focus::{
-        EntryTarget, FocusDetachOutcome, FocusDirection, FocusManager, FocusNode,
+        EntryTarget, FocusDetachOutcome, FocusDirection, FocusManager, FocusNode, FocusPosition,
         FocusRequestOutcome, FocusScopeNode, FocusTraversalOverrides, FocusTraversalPolicy,
-        KeyEventResult, ReadingOrderPolicy, TraversalEdgeBehavior,
+        KeyEventResult, ReadingOrderPolicy, RectOnly, TraversalEdgeBehavior,
     },
 };
 use flui_platform::{
@@ -529,9 +529,22 @@ fn orphan_marker_restores_enclosing_scope_history_when_scope_detached() {
     }
 }
 
+/// Runs the closure for either question, an arrow's for the rectangle and Tab's for the place.
+struct Placed<F>(F);
+
+impl<F: Fn() -> Option<Rect<f64>>> FocusPosition for Placed<F> {
+    fn rect(&self) -> Option<Rect<f64>> {
+        (self.0)()
+    }
+
+    fn reading_place(&self) -> Option<ReadingPlace> {
+        (self.0)().map(|_| ReadingPlace::default())
+    }
+}
+
 #[test]
 fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
-    // Subcase A: A panicking sibling `RectProvider` during `settle_orphaned_focus` must still
+    // Subcase A: A panicking position of a sibling during `settle_orphaned_focus` must still
     // clear `primary_focus` to `None` instead of stranding focus on the detached node forever.
     {
         let manager = FocusManager::new();
@@ -542,10 +555,10 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
 
         let should_panic = Rc::new(Cell::new(false));
         let panic_cb = Rc::clone(&should_panic);
-        let _rect_reg = node_a.register_rect_provider(Rc::new(move || {
-            assert!(!panic_cb.get(), "rect-provider-panic");
+        let _position = node_a.register_position(Rc::new(Placed(move || {
+            assert!(!panic_cb.get(), "position-panic");
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
-        }));
+        })));
         node_b.set_rect(Rect::from_xywh(20.0, 0.0, 10.0, 10.0));
 
         let _ = node_b.request_focus();
@@ -557,8 +570,8 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let failed = catch_unwind(AssertUnwindSafe(|| {
             manager.settle_orphaned_focus();
         }));
-        let err = failed.expect_err("rect provider panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("rect-provider-panic"));
+        let err = failed.expect_err("position panic must propagate");
+        assert_eq!(payload_text(err.as_ref()), Some("position-panic"));
         assert!(
             !manager.has_orphaned_focus(),
             "orphan marker is consumed after settle attempt"
@@ -666,7 +679,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         assert_eq!(payload_text(err.as_ref()), Some("enter-first"));
     }
     {
-        // Double panic: `RectProvider` panics in `sorted_traversal_order` AND fallback
+        // Double panic: a position panics in `sorted_traversal_order` AND fallback
         // `set_primary_focus(None)` listener panics; first panic stays authoritative and
         // `primary_focus` is cleared to `None`.
         let manager = FocusManager::new();
@@ -674,7 +687,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let node_b = FocusNode::with_debug_label("node_b");
         let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
         let att_b = manager.root_scope().attach_node(&node_b).expect("b");
-        let _rect = node_a.register_rect_provider(Rc::new(|| panic!("order-first")));
+        let _rect = node_a.register_position(Rc::new(Placed(|| panic!("order-first"))));
         let _sub = manager.listen(|prev, next| {
             assert!(!(prev.is_some() && next.is_none()), "fallback-second");
         });
@@ -696,7 +709,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
             scope_slot: Rc<RefCell<Option<Rc<FocusScopeNode>>>>,
         }
         impl FocusTraversalPolicy for PanicOnOrderAndDrop {
-            fn order(&self, _nodes: &mut [Rc<FocusNode>], _direction: TextDirection) {
+            fn order(&self, _nodes: &mut [Rc<FocusNode>]) {
                 let _ = self.scope_slot.borrow_mut().take();
                 panic!("policy-order-first");
             }
@@ -746,10 +759,10 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let att_g = manager.root_scope().attach_node(&gone).expect("g");
         let rect_calls = Rc::new(Cell::new(0_u32));
         let rect_cb = Rc::clone(&rect_calls);
-        let _rect = sibling.register_rect_provider(Rc::new(move || {
+        let _rect = sibling.register_position(Rc::new(Placed(move || {
             rect_cb.set(rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
-        }));
+        })));
         let listener_calls = Rc::new(Cell::new(0_u32));
         let listener_cb = Rc::clone(&listener_calls);
         let _sub = manager.listen(move |_, _| listener_cb.set(listener_cb.get() + 1));
@@ -763,7 +776,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         assert_eq!(
             rect_calls.get(),
             0,
-            "withdrawn manager must not run rect providers"
+            "withdrawn manager must not run positions"
         );
         assert_eq!(
             listener_calls.get(),
@@ -772,7 +785,7 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         );
     }
     {
-        // Withdrawing the manager mid-settlement (from a `RectProvider` inside
+        // Withdrawing the manager mid-settlement (from a position inside
         // `sorted_traversal_order`) must also suppress the fallback `set_primary_focus(None)`
         // transition and its listeners.
         let manager = FocusManager::new();
@@ -781,10 +794,10 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let _att_s = manager.root_scope().attach_node(&sibling).expect("s");
         let att_g = manager.root_scope().attach_node(&gone).expect("g");
         let mgr_cb = Rc::clone(&manager);
-        let _rect = sibling.register_rect_provider(Rc::new(move || {
+        let _rect = sibling.register_position(Rc::new(Placed(move || {
             withdraw_focus(&mgr_cb);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
-        }));
+        })));
         let listener_calls = Rc::new(Cell::new(0_u32));
         let listener_cb = Rc::clone(&listener_calls);
         let _sub = manager.listen(move |_, _| listener_cb.set(listener_cb.get() + 1));
@@ -1119,7 +1132,6 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
         let _att_out = manager.root_scope().attach_node(&outside).expect("outside");
         let _grp = group.register_traversal_group(
             Rc::new(ReadingOrderPolicy),
-            TextDirection::Ltr,
             TraversalEdgeBehavior::ClosedLoop,
         );
 
@@ -1270,10 +1282,10 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
             .expect("other");
         let other_rect_calls = Rc::new(Cell::new(0_u32));
         let other_rect_cb = Rc::clone(&other_rect_calls);
-        let _reg = other_node.register_rect_provider(Rc::new(move || {
+        let _reg = other_node.register_position(Rc::new(Placed(move || {
             other_rect_cb.set(other_rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
-        }));
+        })));
         assert!(!scope_b.focus_next_in_scope(&other_node));
         assert_eq!(other_rect_calls.get(), 0);
 
@@ -1295,19 +1307,19 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
             "focus_next_in_scope must settle orphaned primary to a2 even when the step stops"
         );
 
-        // Withdrawn manager returns false without running rect providers on attached children.
+        // Withdrawn manager returns false without running positions on attached children.
         let b1_rect_calls = Rc::new(Cell::new(0_u32));
         let b1_rect_cb = Rc::clone(&b1_rect_calls);
-        let _reg_b1 = b1.register_rect_provider(Rc::new(move || {
+        let _reg_b1 = b1.register_position(Rc::new(Placed(move || {
             b1_rect_cb.set(b1_rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 20.0, 10.0, 10.0))
-        }));
+        })));
         withdraw_focus(&manager);
         assert!(!scope_b.focus_next_in_scope(&b1));
         assert_eq!(
             b1_rect_calls.get(),
             0,
-            "withdrawn manager must not invoke rect providers during focus_next_in_scope"
+            "withdrawn manager must not invoke positions during focus_next_in_scope"
         );
         close_focus(&manager, CloseMode::Ordinary);
         assert!(!scope_b.focus_next_in_scope(&b1));
@@ -1338,7 +1350,7 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
             node: Rc<FocusNode>,
         }
         impl FocusTraversalPolicy for ReparentingPolicy {
-            fn order(&self, _nodes: &mut [Rc<FocusNode>], _direction: TextDirection) {
+            fn order(&self, _nodes: &mut [Rc<FocusNode>]) {
                 let _ = self.target_scope.adopt_node(&self.node);
             }
         }
@@ -1377,7 +1389,7 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
     }
     {
         // If `settle_orphaned_focus` inside `focus_in_scope` moves `scope` to `manager2`,
-        // `focus_in_scope` must return `false` without invoking `c`'s rect provider under
+        // `focus_in_scope` must return `false` without invoking `c`'s position under
         // `manager1`.
         let manager1 = FocusManager::new();
         let manager2 = FocusManager::new();
@@ -1393,10 +1405,10 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
 
         let rect_calls = Rc::new(Cell::new(0_u32));
         let rect_cb = Rc::clone(&rect_calls);
-        let _rect = c.register_rect_provider(Rc::new(move || {
+        let _rect = c.register_position(Rc::new(Placed(move || {
             rect_cb.set(rect_cb.get() + 1);
             Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
-        }));
+        })));
 
         let _ = orphan.request_focus();
         let att_scope_slot = Rc::new(RefCell::new(Some(att_scope)));
@@ -1435,10 +1447,10 @@ fn public_linear_traversal_uses_linear_step_for_groups_overrides_and_units() {
             let _att_keep = manager.root_scope().attach_node(&keep).expect("keep");
             let rect_calls = Rc::new(Cell::new(0_u32));
             let rect_cb = Rc::clone(&rect_calls);
-            let _rect = keep.register_rect_provider(Rc::new(move || {
+            let _rect = keep.register_position(Rc::new(Placed(move || {
                 rect_cb.set(rect_cb.get() + 1);
                 Some(Rect::from_xywh(0.0, 0.0, 10.0, 10.0))
-            }));
+            })));
             let _ = orphan.request_focus();
             let mgr_cb = Rc::clone(&manager);
             let _sub = manager.listen(move |_, _| withdraw_focus(&mgr_cb));
@@ -1481,7 +1493,7 @@ impl CallbackPolicy {
 }
 
 impl FocusTraversalPolicy for CallbackPolicy {
-    fn order(&self, nodes: &mut [Rc<FocusNode>], _direction: TextDirection) {
+    fn order(&self, nodes: &mut [Rc<FocusNode>]) {
         if let Some(hook) = self.on_order.borrow().as_ref() {
             hook(nodes);
         }
@@ -1494,7 +1506,7 @@ fn rect_at(x: f64, y: f64) -> Rect<f64> {
 
 #[test]
 fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_view() {
-    // Subcase A: `RectProvider` reparents `current` OR an ancestor container of `current`
+    // Subcase A: `FocusPosition` reparents `current` OR an ancestor container of `current`
     // into sibling `scope_b`. Reparenting the ancestor keeps `current.attachment_generation()`
     // unchanged, pinning the `selected_boundary` ancestor check directly.
     for reparent_ancestor in [false, true] {
@@ -1519,7 +1531,7 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         let a2 = FocusNode::with_debug_label("a2");
         let _att_a1 = holder.attach_node(&a1).expect("a1");
         let _att_a2 = scope_a.attach_node(&a2).expect("a2");
-        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let _r1 = a1.register_position(Rc::new(RectOnly(|| Some(rect_at(0.0, 0.0)))));
         let to_move = if reparent_ancestor {
             Rc::clone(&holder)
         } else {
@@ -1528,13 +1540,13 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         let scope_b_cb = Rc::clone(&scope_b);
         let reparented = Rc::new(RefCell::new(None));
         let reparented_cb = Rc::clone(&reparented);
-        let _r2 = a2.register_rect_provider(Rc::new(move || {
+        let _r2 = a2.register_position(Rc::new(RectOnly(move || {
             if reparented_cb.borrow().is_none() {
                 let moved = scope_b_cb.adopt_node(&to_move).expect("adopt into scope_b");
                 *reparented_cb.borrow_mut() = Some(moved);
             }
             Some(rect_at(100.0, 0.0))
-        }));
+        })));
 
         let _ = a1.request_focus();
         assert!(a1.has_primary_focus());
@@ -1551,7 +1563,7 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         );
     }
 
-    // Subcase B: `RectProvider` detaches `current` (leaving an OrphanMarker and
+    // Subcase B: `FocusPosition` detaches `current` (leaving an OrphanMarker and
     // `primary_focus == Some(a1)`). `focus_in_direction` must return `false`.
     {
         let manager = FocusManager::new();
@@ -1565,21 +1577,21 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         let a2 = FocusNode::with_debug_label("a2");
         let att_a1 = Rc::new(RefCell::new(Some(scope_a.attach_node(&a1).expect("a1"))));
         let _att_a2 = scope_a.attach_node(&a2).expect("a2");
-        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let _r1 = a1.register_position(Rc::new(RectOnly(|| Some(rect_at(0.0, 0.0)))));
         let att_a1_cb = Rc::clone(&att_a1);
-        let _r2 = a2.register_rect_provider(Rc::new(move || {
+        let _r2 = a2.register_position(Rc::new(RectOnly(move || {
             if let Some(att) = att_a1_cb.borrow_mut().take() {
                 let _ = att.detach();
             }
             Some(rect_at(100.0, 0.0))
-        }));
+        })));
 
         let _ = a1.request_focus();
         assert!(a1.has_primary_focus());
         let moved = manager.focus_in_direction(FocusDirection::Right);
         assert!(
             !moved,
-            "directional_step must discard step after RectProvider detached current"
+            "directional_step must discard step after the position detached current"
         );
         assert!(
             manager
@@ -1619,13 +1631,13 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         let scope_b_cb = Rc::clone(&scope_b);
         let reparented = Rc::new(RefCell::new(None));
         let reparented_cb = Rc::clone(&reparented);
-        let _r1 = a1.register_rect_provider(Rc::new(move || {
+        let _r1 = a1.register_position(Rc::new(RectOnly(move || {
             if reparented_cb.borrow().is_none() {
                 let moved = scope_b_cb.adopt_node(&to_move).expect("adopt into scope_b");
                 *reparented_cb.borrow_mut() = Some(moved);
             }
             Some(rect_at(0.0, 0.0))
-        }));
+        })));
 
         let _ = a1.request_focus();
         assert!(a1.has_primary_focus());
@@ -1642,7 +1654,7 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         );
     }
 
-    // Subcase D: `RectProvider` withdraws the manager; `target`'s `TraversalEntry`
+    // Subcase D: `FocusPosition` withdraws the manager; `target`'s `TraversalEntry`
     // must never run on a withdrawn manager.
     {
         let manager = FocusManager::new();
@@ -1663,12 +1675,12 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
             entry_calls_cb.set(entry_calls_cb.get() + 1);
             EntryTarget::Node(Rc::clone(&a2_entry))
         }));
-        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let _r1 = a1.register_position(Rc::new(RectOnly(|| Some(rect_at(0.0, 0.0)))));
         let mgr_cb = Rc::clone(&manager);
-        let _r2 = a2.register_rect_provider(Rc::new(move || {
+        let _r2 = a2.register_position(Rc::new(RectOnly(move || {
             withdraw_focus(&mgr_cb);
             Some(rect_at(100.0, 0.0))
-        }));
+        })));
 
         let _ = a1.request_focus();
         assert!(a1.has_primary_focus());
@@ -1684,7 +1696,7 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         );
     }
 
-    // Subcase E: `RectProvider` bounces focus away and back (`a1 -> b1 -> a1`),
+    // Subcase E: `FocusPosition` bounces focus away and back (`a1 -> b1 -> a1`),
     // advancing `manager.transitions()`. `directional_step` must discard the stale step.
     {
         let manager = FocusManager::new();
@@ -1700,17 +1712,17 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         let _att_a1 = scope_a.attach_node(&a1).expect("a1");
         let _att_a2 = scope_a.attach_node(&a2).expect("a2");
         let _att_b1 = manager.root_scope().attach_node(&b1).expect("b1");
-        let _r1 = a1.register_rect_provider(Rc::new(|| Some(rect_at(0.0, 0.0))));
+        let _r1 = a1.register_position(Rc::new(RectOnly(|| Some(rect_at(0.0, 0.0)))));
         let a1_cb = Rc::clone(&a1);
         let b1_cb = Rc::clone(&b1);
         let bounced = Cell::new(false);
-        let _r2 = a2.register_rect_provider(Rc::new(move || {
+        let _r2 = a2.register_position(Rc::new(RectOnly(move || {
             if !bounced.replace(true) {
                 let _ = b1_cb.request_focus();
                 let _ = a1_cb.request_focus();
             }
             Some(rect_at(100.0, 0.0))
-        }));
+        })));
 
         let _ = a1.request_focus();
         assert!(a1.has_primary_focus());
@@ -2072,7 +2084,6 @@ fn linear_step_none_validates_post_callback_and_group_skips_ineligible() {
                     }
                 }
             }),
-            TextDirection::Ltr,
             TraversalEdgeBehavior::ClosedLoop,
         );
 

@@ -22,7 +22,7 @@ pub use crate::anchored_box::AnchoredBox;
 pub use crate::form::text_form_field_core::{
     TextFormFieldConfig, TextFormFieldCore, TextFormFieldInput,
 };
-pub use crate::interaction::focus::{enclosing_focus_parent, install_rect_provider};
+pub use crate::interaction::focus::{enclosing_focus_parent, install_position};
 // `InteractiveNode`, the one element a catalog control mounts for its
 // behaviours (ADR-0322 §1).
 pub use crate::interaction::node;

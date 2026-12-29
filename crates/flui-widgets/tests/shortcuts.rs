@@ -164,7 +164,6 @@ pub(crate) mod tab_tests {
     use std::cell::Cell;
     use std::rc::{Rc, Weak};
 
-    use flui_foundation::TextDirection;
     use flui_interaction::focus::{
         FocusAttachment, FocusDetachOutcome, FocusNode, FocusScopeNode, FocusTraversalPolicy,
         ReadingOrderPolicy,
@@ -201,12 +200,12 @@ pub(crate) mod tab_tests {
     }
 
     impl FocusTraversalPolicy for ReplacingPolicy {
-        fn order(&self, nodes: &mut [Rc<FocusNode>], direction: TextDirection) {
+        fn order(&self, nodes: &mut [Rc<FocusNode>]) {
             self.scope
                 .upgrade()
                 .expect("the mounted scope remains alive")
                 .set_traversal_policy(Rc::new(ReadingOrderPolicy));
-            ReadingOrderPolicy.order(nodes, direction);
+            ReadingOrderPolicy.order(nodes);
             nodes.reverse();
         }
     }
@@ -318,7 +317,7 @@ pub(crate) mod tab_tests {
     }
 
     impl FocusTraversalPolicy for UnwindingPolicy {
-        fn order(&self, nodes: &mut [Rc<FocusNode>], _: TextDirection) {
+        fn order(&self, nodes: &mut [Rc<FocusNode>]) {
             let _ = &self.capture;
             self.scope
                 .upgrade()

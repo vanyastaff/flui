@@ -108,7 +108,7 @@ impl TextPainter {
         shaped: ShapedBox,
     ) -> crate::parley_text::ParagraphSpec<'a> {
         crate::parley_text::ParagraphSpec {
-            font_weight_adjustment: self.font_weight_adjustment,
+            font_weight_adjustment: i32::from(self.font_weight_adjustment),
             spans: &text.spans,
             inline_boxes: &text.inline_boxes,
             default_style: text.default_style.as_ref(),
@@ -118,6 +118,7 @@ impl TextPainter {
             text_align: self.text_align,
             line_height: None,
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
+            language: self.language,
             max_lines: self.max_lines.map(|lines| lines.get() as usize),
             wrap: self.wrap,
             overflow: self.overflow,

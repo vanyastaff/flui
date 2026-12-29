@@ -479,7 +479,8 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Record a gradient over a grid of points, in units of `rect`.
+    /// Record a gradient over a grid of points, in units of `rect`: `mesh`, or the one a layer above
+    /// shows in its place.
     pub(crate) fn render_mesh_gradient(
         &mut self,
         mesh: &flui_painting::styling::MeshGradient,
@@ -487,6 +488,8 @@ impl LayerDispatcher<'_> {
         paint: &Paint,
         transform: &Matrix4,
     ) {
+        let moving = self.painter.moving_mesh().cloned();
+        let mesh = moving.as_ref().unwrap_or(mesh);
         self.with_transform(transform, |painter| {
             painter.draw_mesh_gradient(mesh, rect, paint);
         });

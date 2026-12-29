@@ -7,9 +7,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Axis, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{Leaf, Optional, Single};
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderConstrainedOverflowBox,
@@ -697,4 +699,65 @@ impl RenderSliver for UnboundedCrossAxisSliver {
     ) -> bool {
         ctx.hit_test_child_at_layout_offset(0)
     }
+}
+
+/// Keeps the fields of every error event.
+#[derive(Clone, Default)]
+struct ErrorLog(Arc<CrossThreadMutex<String>>);
+
+impl tracing::Subscriber for ErrorLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Fields<'a>(&'a mut String);
+        impl tracing::field::Visit for Fields<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                let _ = std::fmt::Write::write_fmt(self.0, format_args!("{field}={value:?} "));
+            }
+        }
+        event.record(&mut Fields(&mut self.0.lock()));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// What `run` returns, and the errors reported while it ran. A layout that fails below the root
+/// reaches its caller nowhere else: the pipeline reports the error and serves what the object
+/// last committed.
+pub(super) fn reported<T>(run: impl FnOnce() -> T) -> (T, String) {
+    let log = ErrorLog::default();
+    let result = tracing::subscriber::with_default(log.clone(), run);
+    let reported = log.0.lock().clone();
+    (result, reported)
+}
+
+/// Asserts that `log` holds one refusal, of the answer `extent` for the item at `index`, charged
+/// to `render_object`.
+pub(super) fn assert_refused_extent(
+    log: &str,
+    render_object: &str,
+    index: usize,
+    extent: f64,
+    case: &str,
+) {
+    let named = format!(
+        "RefusedExtent {{ render_object: {render_object:?}, index: {index}, extent: {extent:?} }}"
+    );
+    assert_eq!(
+        log.matches(&named).count(),
+        1,
+        "{case}: one report names the item and its answer: {log}"
+    );
 }

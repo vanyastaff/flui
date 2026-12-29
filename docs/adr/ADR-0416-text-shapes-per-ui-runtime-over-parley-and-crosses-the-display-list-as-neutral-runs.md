@@ -46,7 +46,7 @@
   (the GPU context whose painter owns the atlas), [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md)
   (decorations), [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   §4 (a restart renews the collection)
-- **Revised:** 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
+- **Revised:** 2026-12-29: §7 lets the language of a text pick its Han list (ADR-0574). 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
   finds a text by what shapes it, without its colours and its box; its largest entry is 36 KiB, with the table of
   where a paragraph's lines may end in it
 - **Sources:** `linebender/parley@v0.13.0` (the version of the record) and
@@ -299,7 +299,10 @@ built, since it reaches `windows`, which tier S forbids).
   family never takes its space from an emoji face.
 - **One fallback order.** Past that family, each script's list is the host's answer for the
   script, FLUI's table for it, the host's common list, FLUI's common list, then the sans-serif
-  generic's family, each face once (ADR-0271). The emoji generic is the host's emoji faces, then
+  generic's family, each face once (ADR-0271). A text in a language with Han faces of its own starts
+  its Han list with them
+  ([ADR-0574](ADR-0574-a-text-names-its-language-and-the-language-picks-its-glyph-forms-and-its-han-faces.md) §3).
+  The emoji generic is the host's emoji faces, then
   `fallback_tables::emoji`, then that common list (ADR-0270). A face with colour glyph tables
   that the host's answer names in a script or common list moves to the emoji generic; FLUI's
   common table is not filtered, so the colour emoji face it names (`Noto Color Emoji`,

@@ -233,8 +233,12 @@ pub(super) struct GpuReplay {
     pub(super) edges: edge_rects::EdgePolicy,
     /// Scratch room for what the fills of the segment being flushed bind.
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
-    /// The filtered backdrops the panes of the segment being flushed show.
-    beneath_bindings: Vec<flush::BeneathBinding>,
+    /// The textures of the frame graph the segment being flushed shows, bound.
+    made_bindings: Vec<(flush::MadeKey, wgpu::BindGroup)>,
+    /// What each image of that segment shows of them.
+    shown_images: Vec<Option<flush::ShownImage>>,
+    /// Scratch room for what the passes of path shadows draw.
+    shadow_instances: path_shadow::ShadowInstances,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -308,7 +312,9 @@ impl GpuReplay {
             external_linear_sampler: device
                 .create_sampler(&crate::pipelines::samplers::EXTERNAL_LINEAR),
             external_bindings: rustc_hash::FxHashMap::default(),
-            beneath_bindings: Vec::new(),
+            made_bindings: Vec::new(),
+            shown_images: Vec::new(),
+            shadow_instances: path_shadow::ShadowInstances::default(),
             yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
@@ -364,6 +370,9 @@ impl GpuReplay {
             + self.gradient_stops.scratch_capacity()
             + self.clips.retained_scratch_capacity()
             + self.external_bindings.capacity()
+            + self.made_bindings.capacity()
+            + self.shown_images.capacity()
+            + self.shadow_instances.capacity()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -390,7 +399,9 @@ impl GpuReplay {
         self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
         self.shader_fills = Vec::new();
-        self.beneath_bindings = Vec::new();
+        self.made_bindings = Vec::new();
+        self.shown_images = Vec::new();
+        self.shadow_instances = path_shadow::ShadowInstances::default();
         self.unclipped_path_bind_group = None;
     }
 
@@ -398,7 +409,7 @@ impl GpuReplay {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bindings = None;
-        self.beneath_bindings.clear();
+        self.made_bindings.clear();
         self.external_bindings.retain(|_, captured| {
             if captured.allocation.is_alive() {
                 captured.charge = None;

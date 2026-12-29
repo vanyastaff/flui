@@ -396,6 +396,7 @@ mod swipe_actions;
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
+mod tab_order;
 #[path = "table.rs"]
 mod table;
 #[path = "tap_region.rs"]

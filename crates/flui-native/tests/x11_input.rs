@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cursor_icon::CursorIcon;
+#[cfg(all(debug_assertions, feature = "native-capture"))]
 use flui_foundation::{IdMint, PressId};
 use flui_native::testing::keyboard_layout;
 use flui_native::testing::x11::run_for;

@@ -269,6 +269,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAnimatedBlur", || {
         box_node(Mounted::new(RenderAnimatedBlur::new(Rc::new(held(2.0))))).child(leaf())
     }),
+    ("RenderAnimatedMeshGradient", || {
+        let mesh = MeshGradient::try_even(2, [Color::WHITE; 4]).expect("a grid of 2 by 2");
+        let source = Rc::new(held(mesh.clone()));
+        box_node(Mounted::new(RenderAnimatedMeshGradient::new(source, mesh))).child(leaf())
+    }),
     ("RenderAnimatedClipRRect", || {
         box_node(Mounted::new(RenderAnimatedClipRRect::new(
             Rc::new(held(inset_clip())),

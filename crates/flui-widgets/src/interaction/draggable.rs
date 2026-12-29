@@ -20,14 +20,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
-use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_interaction::drag::{
     AllowedActions, DragAndDrop, DragError, DragItem, DragObserver, DragOutcome, DragPoint,
     DragReach, DragSession, DragStage, DragStart, DragTrigger,
 };
 use flui_interaction::{
     events::PointerEvent,
-    focus::RectProvider,
     gesture::{
         GestureRecognizer, LongPressGestureRecognizer, MultiDragAxis, MultiDragEndDetails,
         MultiDragGestureRecognizer, MultiDragHandle, MultiDragLiftStart, MultiDragUpdateDetails,
@@ -48,7 +47,7 @@ use flui_view::{EventContext, EventOutcome, RebuildHandle, WriterSource};
 use flui_view::{KeepAliveHandle, KeepAliveLease};
 
 use super::actions::{Action, ActionOutcome, Actions, CopySelectionTextIntent};
-use super::focus::box_rect_provider;
+use super::focus::{box_bounds, in_root};
 use super::gesture_alternatives::{
     AlternativeKind, CommandAppearance, GestureAlternatives, GestureAlternativesError,
     MenuHoldScope,
@@ -400,8 +399,6 @@ struct Capabilities {
     pipeline: Option<flui_rendering::pipeline::PipelineCell>,
     /// The render node the draggable stands in, which says on what surface its contacts are.
     node: Option<flui_foundation::RenderId>,
-    /// Where the child is in the window, once laid out.
-    bounds: Option<RectProvider>,
 }
 
 /// A contact pressed on the child: who pressed, and the press sequence its
@@ -415,6 +412,8 @@ struct PressedContact {
 /// One draggable as its drags, recognizers and actions share it. Owner-local;
 /// no borrow of it is held while user code runs.
 struct Source {
+    /// The child as laid out: the picture a platform lifts is of it.
+    child: SubtreeAnchor,
     config: RefCell<SourceConfig>,
     capabilities: RefCell<Capabilities>,
     rebuild_handle: RebuildHandle,
@@ -482,6 +481,15 @@ impl Source {
         }
     }
 
+    /// Where the child is in the window, once laid out.
+    fn child_in_window(&self) -> Option<Rect> {
+        let id = self.child.get()?;
+        let pipeline = self.capabilities.borrow().pipeline.clone()?;
+        pipeline
+            .try_with_layout(|owner| in_root(owner, id, &box_bounds(owner, id)?))
+            .flatten()
+    }
+
     /// What a drag of `pointer`'s contact is of: its items, who hears of it, and where it may go.
     ///
     /// `menu` is the hold the contact came through, whose menu a lifted item closes as it leaves.
@@ -525,8 +533,7 @@ impl Source {
         if let Some(hit_test) = hit_test {
             start = start.hit_test(hit_test);
         }
-        let bounds = self.capabilities.borrow().bounds.clone();
-        if let Some(bounds) = bounds.and_then(|bounds| bounds()) {
+        if let Some(bounds) = self.child_in_window() {
             start = start.bounds(bounds);
         }
         start
@@ -973,8 +980,6 @@ pub struct DraggableState {
     built_for: Option<BuiltFor>,
     drag_attachment: Rc<RecognizerAttachment<MultiDragGestureRecognizer>>,
     hold_attachment: Rc<RecognizerAttachment<LongPressGestureRecognizer>>,
-    /// The child as laid out: the picture a platform lifts is of it.
-    anchor: SubtreeAnchor,
 }
 
 impl std::fmt::Debug for DraggableState {
@@ -991,6 +996,7 @@ impl StatefulView for Draggable {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         DraggableState {
             source: Rc::new(Source {
+                child: SubtreeAnchor::new(),
                 config: RefCell::new(SourceConfig::of(self)),
                 capabilities: RefCell::new(Capabilities::default()),
                 rebuild_handle: ctx.rebuild_handle(),
@@ -1016,7 +1022,6 @@ impl StatefulView for Draggable {
             built_for: None,
             drag_attachment: Rc::new(RecognizerAttachment::default()),
             hold_attachment: Rc::new(RecognizerAttachment::default()),
-            anchor: SubtreeAnchor::default(),
         }
     }
 }
@@ -1059,7 +1064,6 @@ impl DraggableState {
         capabilities.haptics = ctx.haptics();
         capabilities.pipeline = ctx.pipeline_owner();
         capabilities.node = ctx.find_render_object();
-        capabilities.bounds = Some(box_rect_provider(&self.anchor, ctx));
     }
 
     /// Build the recognizers for `trigger` under `settings`, retiring the ones
@@ -1265,7 +1269,7 @@ impl ViewState<Draggable> for DraggableState {
         };
         let grab = MouseRegion::new()
             .cursor(CursorIcon::Grab)
-            .child(listener.child(AnchoredBox::new(self.anchor.clone(), content)));
+            .child(listener.child(AnchoredBox::new(self.source.child.clone(), content)));
         match &view.alternatives {
             Some(alternatives) => {
                 Actions::new(alternatives.clone().hold(self.own_hold.clone()).child(grab))

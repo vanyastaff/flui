@@ -399,6 +399,21 @@ pub(crate) fn clock_of(ctx: &dyn LifecycleContext) -> Option<ClockSource> {
     ctx.timer().map(|timer| timer.clock().clone())
 }
 
+/// The run by `motion` from `from` to `to` that starts at `start`, where the raster side evaluates it.
+pub(crate) fn raster_track(
+    motion: &MotionSpec,
+    start: TrackTime,
+    from: TrackSample,
+    to: f64,
+) -> Option<MotionTrack> {
+    let form = match motion {
+        MotionSpec::Spring(spring) => Form::Spring(*spring),
+        MotionSpec::Curve { duration, curve } => Form::Curve(bezier(curve)?, *duration),
+        _ => return None,
+    };
+    form.track(start, from, to).ok()
+}
+
 /// A motion the raster side evaluates.
 enum Form {
     Spring(SpringDescription),
