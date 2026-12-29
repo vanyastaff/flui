@@ -84,7 +84,7 @@ type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 
-/// The optional behaviour of a [`Render`](super::Render): a constant built from
+/// The optional behaviour of a [`Render`]: a constant built from
 /// [`NONE`](Self::NONE), one method for each hook.
 ///
 /// ```
