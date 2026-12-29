@@ -397,8 +397,9 @@ impl PipelineOwner {
   now.
   The local inbox stores a `Generation` today
   (`pipeline/local_invalidation.rs:27`, `:44-46`): it stores a `TaggedSealedCount`, whose tag is
-  its two flags and its four mark bits, beside the epoch and stays 16 bytes, which its `const`
-  assertion holds (`:41`). A later table cannot store less by mistake, since a sealed key
+  its two flags and its five mark bits (the four phases and the sample mark of ADR-0521), beside
+  the epoch, and stays 16 bytes, which its `const` assertion holds (`:41`). A later table cannot
+  store less by mistake, since a sealed key
   offers no count but as a name.
 - **What the owner keeps of an argument is a `Held`.** `Held` has no constructor but
   `RenderTree::held`, which resolves, and one read, `id`. The three entries that keep an id
