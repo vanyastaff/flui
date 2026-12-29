@@ -1093,10 +1093,10 @@ impl<R: Routable> RouterShared<R> {
         let pages = self.pages.borrow();
         let mut kept = self.left_inside.borrow_mut();
         kept.retain(|(shell, _)| pages.contains_key(shell));
-        let mut slots = PagesInside::new();
         if released.is_empty() {
             return Vec::new();
         }
+        let mut slots = PagesInside::new();
         let mut told = RunPath::new();
         for entry in old.iter().rev() {
             let left = |run: &RunKey| released.iter().any(|(key, _)| key == run);
@@ -1125,7 +1125,8 @@ impl<R: Routable> RouterShared<R> {
                 Self::slot_under(branched, run, old, released, &pages, &mut slots);
             }
         }
-        slots.iter().filter_map(Inside::scopes).collect()
+        let scopes = slots.iter().filter_map(Inside::scopes);
+        scopes.flat_map(|scopes| scopes.hearers()).collect()
     }
 
     /// Whether the edit of `old` left `within` the entries it had without those

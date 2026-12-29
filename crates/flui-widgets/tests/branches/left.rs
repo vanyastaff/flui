@@ -115,8 +115,7 @@ impl Opened {
     }
 
     fn push(&mut self, location: &str) {
-        let route = Site::from_url(&location.parse().expect("a location"));
-        let route = route.expect("a location of the site");
+        let route = Site::parse(location).expect("a location of the site");
         assert_eq!(self.router().push(route), Ok(()));
         self.settle();
     }

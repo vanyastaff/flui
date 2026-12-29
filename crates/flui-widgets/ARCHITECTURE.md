@@ -3816,9 +3816,10 @@ A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
 route's, and, for a shell that leaves with its run's last entry, those of the
 pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
 too. A `go` that takes a whole run off tells the scopes of every page of the run, from
-the top one down, then the shell's; in a branched run `Branches` shows, not of every slot
-([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
-one `FirstPanic`, so a scope that panics keeps neither the next one nor the
+the top one down, then the shell's. No page stands for a slot of `Branches`, so the Router
+tells the scopes in the slots an edit cuts from a branched run that stays, once the navigators
+are without them (`RouterShared::tell_slots`); of a slot another entry takes the place of it
+tells none, as of any page a `go` replaces. Each runs under
 result from its turn. A scope of another type than its page returns hears no
 value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
 
