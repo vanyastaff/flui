@@ -590,3 +590,64 @@ pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
     );
     t.finish();
 }
+
+/// An image and a container placed from the side the text starts at draw in either direction what
+/// an alignment of that side draws, and only such an alignment takes the dependency.
+pub(crate) fn an_image_and_a_container_align_by_the_direction() {
+    use flui_painting::paint::Image as Pixels;
+    use flui_painting::styling::Color;
+    use flui_painting::{AlignmentGeometry, BoxFit, ImagePlacement};
+    use flui_view::{BoxedView, ViewExt};
+    use flui_widgets::{ColoredBox, Container, Image};
+
+    type Aligned = fn(AlignmentGeometry) -> BoxedView;
+    let widgets: [(&str, Aligned); 3] = [
+        ("Image::alignment", |alignment| {
+            Image::from_image(Pixels::solid_color(10, 10, Color::RED))
+                .alignment(alignment)
+                .boxed()
+        }),
+        ("Image::placement", |alignment| {
+            Image::from_image(Pixels::solid_color(10, 10, Color::RED))
+                .placement(ImagePlacement::fitted(BoxFit::None, alignment))
+                .boxed()
+        }),
+        ("Container::alignment", |alignment| {
+            let child = SizedBox::square(10.0).child(ColoredBox::new(Color::RED));
+            Container::new().alignment(alignment).child(child).boxed()
+        }),
+    ];
+    let drawn = |direction, view: BoxedView| {
+        let page = Constrain::tight(Size::new(100.0, 40.0));
+        let mut t = Tester::mount(page.child(Directionality::new(direction, view)));
+        t.pump();
+        let list = t.frame().draw_list();
+        let drawn: Vec<_> = list.iter().map(|command| format!("{command:?}")).collect();
+        assert!(!drawn.is_empty(), "something is drawn");
+        drawn
+    };
+    let start = || AlignmentDirectional::TOP_START.into();
+    for (widget, aligned) in widgets {
+        let left = drawn(TextDirection::Ltr, aligned(Alignment::TOP_LEFT.into()));
+        let right = drawn(TextDirection::Rtl, aligned(Alignment::TOP_RIGHT.into()));
+        assert_ne!(left, right, "{widget}: the two sides differ");
+        assert_eq!(
+            drawn(TextDirection::Ltr, aligned(start())),
+            left,
+            "{widget}"
+        );
+        assert_eq!(
+            drawn(TextDirection::Rtl, aligned(start())),
+            right,
+            "{widget}"
+        );
+
+        let physical = render_dependents(aligned(Alignment::TOP_LEFT.into()));
+        let logical = render_dependents(aligned(start()));
+        assert_eq!(
+            (physical, logical),
+            (0, 1),
+            "{widget}: who hears of the direction"
+        );
+    }
+}

@@ -7,8 +7,8 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_layer::ColorTrack;
 use flui_objects::RenderContainer;
-use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, Color, DecorationGeometry, Logical};
+use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::Motion;
@@ -106,7 +106,7 @@ impl SharedDecoration {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Container {
-    alignment: Option<Alignment>,
+    alignment: Option<AlignmentGeometry>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
     color_track: Option<ColorTrack>,
@@ -152,11 +152,13 @@ impl Container {
         }
     }
 
-    /// Align the child within the container (also makes a childless container
+    /// Align the child within the container, by an [`Alignment`] or by an
+    /// [`AlignmentDirectional`](flui_painting::AlignmentDirectional), which follows the direction of
+    /// the [`Directionality`] around it (also makes a childless container
     /// expand to fill).
     #[must_use]
-    pub fn alignment(mut self, alignment: Alignment) -> Self {
-        self.alignment = Some(alignment);
+    pub fn alignment(mut self, alignment: impl Into<AlignmentGeometry>) -> Self {
+        self.alignment = Some(alignment.into());
         self
     }
 
@@ -250,6 +252,12 @@ impl Container {
         self
     }
 
+    /// The alignment in the direction around the container, which only one that follows it reads.
+    fn resolved_alignment(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Option<Alignment> {
+        self.alignment
+            .map(|alignment| Directionality::resolve_alignment(ctx, alignment))
+    }
+
     /// `width`/`height` fold into the additional constraints as
     /// follows: tighten the explicit constraints when present, else
     /// tight-for the given size.
@@ -277,7 +285,7 @@ impl RenderView for Container {
             .as_ref()
             .map(|decoration| decoration.resolved(ctx));
         let mut render_object = RenderContainer::new();
-        let _ = render_object.set_alignment(self.alignment);
+        let _ = render_object.set_alignment(self.resolved_alignment(ctx));
         let _ = render_object.set_padding(self.padding);
         let _ = render_object.set_margin(self.margin.unwrap_or_default());
         let _ = render_object.set_color(self.color);
@@ -299,7 +307,7 @@ impl RenderView for Container {
             .as_ref()
             .map(|decoration| decoration.resolved(ctx));
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_alignment(self.alignment);
+        impact |= render_object.set_alignment(self.resolved_alignment(ctx));
         impact |= render_object.set_padding(self.padding);
         impact |= render_object.set_margin(self.margin.unwrap_or_default());
         impact |= render_object.set_color(self.color);
