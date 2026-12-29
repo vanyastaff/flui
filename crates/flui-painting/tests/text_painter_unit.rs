@@ -910,12 +910,13 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
     }
 }
 
-/// A text that names its family asks the heap for as much as one that names none: the name is
-/// read where the style holds it, and the list of properties keeps its room from the text before.
+/// A text that names its family and sets its size, weight, slant and spacing asks the heap for as much as one that sets nothing:
+/// the name is read where the style holds it, and the list of properties keeps its room from the
+/// text before.
 #[test]
 fn a_named_family_costs_a_shaping_no_allocation() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
-    use flui_painting::typography::TextStyle;
+    use flui_painting::typography::{FontStyle, FontWeight, TextStyle};
 
     assert!(
         CountingAllocator::is_installed(),
@@ -940,10 +941,17 @@ fn a_named_family_costs_a_shaping_no_allocation() {
         lay_out("bbbb cccc");
         lay_out("cccc dddd")
     };
-    let sized = TextStyle::new().with_font_size(14.0);
-    let (unnamed, _) = shaped(&sized);
-    let (named, size) = shaped(&sized.with_font_family("Roboto"));
+    let set = TextStyle::new()
+        .with_font_size(14.0)
+        .with_font_weight(FontWeight::W500)
+        .with_font_style(FontStyle::Italic)
+        .with_letter_spacing(0.5)
+        .with_word_spacing(0.5);
+    let (unstyled, _) = shaped(&TextStyle::new());
+    let (unnamed, _) = shaped(&set);
+    let (named, size) = shaped(&set.with_font_family("Roboto"));
     assert!(size.width > 0.0, "the text is shaped: {size:?}");
+    assert_eq!(unnamed, unstyled, "allocations of a text with settings");
     assert_eq!(named, unnamed, "allocations of a text with a named family");
 }
 
