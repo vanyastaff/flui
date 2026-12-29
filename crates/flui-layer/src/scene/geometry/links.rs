@@ -291,8 +291,8 @@ mod tests {
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
         ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, GroupComposite,
         ImageFilterLayer, LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer,
-        PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime,
-        TransformTrack,
+        OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack,
+        TrackSample, TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -320,6 +320,7 @@ mod tests {
             Layer::AnnotatedRegion(_) => 14,
             Layer::MeshSurface(_) => 15,
             Layer::Popup(_) => 16,
+            Layer::OverPopups(_) => 17,
         }
     }
 
@@ -462,6 +463,7 @@ mod tests {
             Layer::from(AnnotatedRegionLayer::new(BOX, Arc::new(1_u8))),
             Layer::from(MeshSurfaceLayer::new(MeshSurfaceId::mint(), BOX, BOX)),
             Layer::from(PopupLayer::new(IdMint::new().next().expect("an id"), BOX)),
+            Layer::from(OverPopupsLayer),
         ];
         layers.extend(
             filters()

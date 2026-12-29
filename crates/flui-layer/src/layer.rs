@@ -26,6 +26,7 @@ mod leader;
 mod mesh_surface;
 mod offset;
 mod opacity;
+mod over_popups;
 mod picture;
 mod popup;
 mod shader_mask;
@@ -51,6 +52,7 @@ pub use leader::{LeaderLayer, LeaderPart, LeaderParts};
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
+pub use over_popups::OverPopupsLayer;
 pub use picture::PictureLayer;
 pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
@@ -127,6 +129,8 @@ pub enum Layer {
     MeshSurface(Arc<MeshSurfaceLayer>),
     /// Diverts the subtree onto a popup's own surface (ADR-0536).
     Popup(Arc<PopupLayer>),
+    /// Draws the subtree in the window and over the popups it crosses (ADR-0536).
+    OverPopups(OverPopupsLayer),
 }
 
 const _: () = assert!(std::mem::size_of::<Layer>() <= 64);
@@ -156,7 +160,8 @@ impl Layer {
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
             | Layer::ImageFilter(_)
-            | Layer::Follower(_) => None,
+            | Layer::Follower(_)
+            | Layer::OverPopups(_) => None,
         }
     }
 
@@ -189,7 +194,8 @@ impl Layer {
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => None,
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => None,
         }
     }
 
@@ -226,7 +232,8 @@ impl Layer {
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)
             | Layer::MeshSurface(_)
-            | Layer::Popup(_) => Offset::ZERO,
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => Offset::ZERO,
         }
     }
 
@@ -282,6 +289,7 @@ impl Layer {
             Layer::AnnotatedRegion(_) => "AnnotatedRegion",
             Layer::MeshSurface(_) => "MeshSurface",
             Layer::Popup(_) => "Popup",
+            Layer::OverPopups(_) => "OverPopups",
         }
     }
 
@@ -313,6 +321,7 @@ impl Layer {
             (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_)) => true,
             (Layer::MeshSurface(a), Layer::MeshSurface(b)) => a == b,
             (Layer::Popup(a), Layer::Popup(b)) => a == b,
+            (Layer::OverPopups(_), Layer::OverPopups(_)) => true,
             _ => false,
         }
     }
@@ -370,6 +379,7 @@ layer_from_impls! {
         ColorFilter => ColorFilterLayer;
         ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
+        OverPopups => OverPopupsLayer;
     }
     shared {
         ClipRRect => ClipRRectLayer;
