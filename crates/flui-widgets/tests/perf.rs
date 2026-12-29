@@ -51,6 +51,8 @@
     reason = "ADR-0400: moves to Tester::measure with its lay_out harness"
 )]
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_layer::TextureRegistration;
