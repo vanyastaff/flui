@@ -99,7 +99,7 @@ fn a_drag_offers_no_more_types_than_every_host_reads() {
     let read = offered(names.iter().map(String::as_str));
     assert_eq!(read.len(), crate::host::MAX_OFFERED_TYPES);
     let long = format!("application/{}", "x".repeat(crate::host::MAX_TYPE_LEN));
-    assert!(offered([long.as_str()]).is_empty());
+    assert_eq!(offered([long.as_str()]), []);
 }
 
 #[test]

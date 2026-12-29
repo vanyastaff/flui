@@ -10,8 +10,10 @@ use std::sync::Arc;
 use flui_foundation::DataTransferId;
 use flui_foundation::generation::Generation;
 use flui_platform::transfer::data::RepresentationDescriptor;
+#[cfg(any(media_types, test))]
+use flui_platform::transfer::data::TransferPayload;
 #[cfg(any(media_types, target_os = "macos", test))]
-use flui_platform::transfer::data::{Mime, TransferFormat, TransferPayload};
+use flui_platform::transfer::data::{Mime, TransferFormat};
 
 // ============================================================================
 // The offer table: the single minting authority
@@ -416,7 +418,7 @@ pub(crate) fn format_of(media_type: &str) -> Option<TransferFormat> {
 /// for `format`: the bytes of an image's container, as announced, and of the
 /// type's essence otherwise (`application/octet-stream` for a format a file
 /// never announces).
-#[cfg(any(media_types, target_os = "macos", test))]
+#[cfg(any(media_types, test))]
 #[must_use]
 pub(crate) fn payload_of_bytes(format: &TransferFormat, bytes: Vec<u8>) -> TransferPayload {
     let mime = match format {

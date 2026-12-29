@@ -231,6 +231,9 @@ mod tests {
             owner.settle_within(&mut cleared, within),
             Some(Ok(ExpiredClear::Cleared))
         );
+        // A drop's read waits for the same thread on one of its own.
+        let ask = ClipboardAsk::new(vec![ClipboardFormat::Html], TransferLimits::default());
+        assert_eq!(pasteboard.wait_for(ask), Ok(None));
         assert_eq!(
             pasteboard.clear_expired_before_exit(within),
             ExpiredClear::Cleared
