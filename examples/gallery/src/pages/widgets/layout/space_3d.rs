@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use flui::geometry::Matrix4;
 use flui::prelude::*;
+use flui::rendering::Motion;
+use flui::widgets::Animated;
 
 use crate::page::{Page, Story};
 use crate::pages::{motion, stage, swatch};

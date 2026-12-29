@@ -57,7 +57,7 @@ impl Placement3d {
 ///
 /// The nearest plane is hit first. Which of two is nearer is asked where their boxes share the screen,
 /// so a wide one behind a narrow one is drawn before it, whichever has the nearer middle. Two that cross
-/// are drawn whole, the one that is nearer over the most of that last. What a child draws past its box
+/// are drawn whole, the one that is nearer on the whole there last. What a child draws past its box
 /// is not asked about. The line of its text is that of the highest child, before any pose.
 #[derive(Debug)]
 pub struct RenderSpace3d {

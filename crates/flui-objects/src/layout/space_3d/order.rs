@@ -10,7 +10,8 @@ type Seen = [f64; 3];
 /// two of those share ten.
 type Shape = SmallVec<[Seen; 10]>;
 
-/// Two planes nearer to each other than this are one, in logical pixels at the plane of the screen.
+/// Two planes that differ by less than this after the division by `w` are one. It is in logical pixels at
+/// the plane of the screen, and more behind it.
 const ONE_PLANE: f64 = 1e-3;
 
 /// Planes that share less of the screen than this, in square pixels, do not cover each other. Faces
@@ -234,7 +235,7 @@ fn lowest_circle(covers: &[SmallVec<[usize; 8]>], is_drawn: &[bool]) -> Vec<usiz
         }
         under
     };
-    // Those with the fewest under them have themselves alone there.
+    // The fewest are under one of the circle itself, or under one that covers it alone: the circle.
     let left = (0..covers.len()).filter(|&index| !is_drawn[index]);
     left.map(all_under).min_by_key(Vec::len).unwrap_or_default()
 }

@@ -68,9 +68,9 @@ they share, and its signs at the corners of that part say all: one sign, and tha
 other wherever both are seen; both signs, and the planes cross. A box is cut in front of the camera
 first. One that is behind it, or is seen from its edge, is not drawn, hit or spoken, and orders nothing.
 
-Two in one plane, within a thousandth of a logical pixel, stand in the order of the list. Of two that
-cross, the one that is nearer over the most of the shared corners, by the sum of the differences, is
-drawn later. The boxes are drawn in a topological order of these relations, which takes the earliest of
+Two that differ by less than a thousandth of a logical pixel after that division, which is more in the
+space the farther they are, stand in the order of the list. Of two that cross, the one that is nearer by
+the sum of the differences at those corners is drawn later. The boxes are drawn in a topological order of these relations, which takes the earliest of
 the list where several can be next. Where three or more go round in a circle, as woven bars do, the
 farthest of that circle is drawn first. The hit walk goes through the same order backwards.
 
@@ -92,7 +92,8 @@ children before any pose.
 ### Consequences
 
 - Good, because a hit, a coordinate, a semantics rect and the damage follow with no change to any of
-  their readers.
+  their readers. What a reader gets wrong for one tilted card, it gets wrong here: the semantics rect of
+  a plane that goes on past the camera (`docs/gaps.md`).
 - Good, because the order is exact for boxes that neither cross nor go round in a circle.
 - Bad, because those are drawn whole. Cutting them takes a
   composite of one plane's picture in parts, before and after another's (`docs/gaps.md`).
