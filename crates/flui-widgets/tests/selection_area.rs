@@ -943,9 +943,9 @@ pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
 /// label (the text holds its runs itself, so no region holds "Hi ").
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -        } else if is_overridden() {
+/// -        } else if is_read_in_parts() {
 /// -            Reading::Regions
-/// +        } else if is_overridden() {
+/// +        } else if is_read_in_parts() {
 /// +            Reading::Label
 /// ```
 /// Red-check: publish no region for a silenced span (its runs have no owner,
@@ -1270,7 +1270,7 @@ fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
 /// no region holds runs).
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -            self.interaction().runs.region_edges()
+/// -            self.interaction().runs.region_edges(self.cuts())
 /// +            Vec::new()
 /// ```
 /// Red-check: leave the runs on the paragraph (a link holds none).
