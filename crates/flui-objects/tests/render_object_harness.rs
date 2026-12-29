@@ -10794,6 +10794,35 @@ fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
     }
 }
 
+/// A raised surface whose shadow is transparent records no shadow, however its color channels are
+/// set, and still paints its fill; a shadow barely there is recorded.
+fn harness_physical_model_transparent_shadow_records_nothing() {
+    for (shadow, recorded) in [
+        (Color::TRANSPARENT, 0),
+        (Color::rgba(255, 0, 0, 0), 0),
+        (Color::rgba(255, 0, 0, 1), 1),
+    ] {
+        let run = RenderTester::mount(box_node(
+            rounded_surface()
+                .with_elevation(4.0)
+                .with_shadow_color(shadow),
+        ))
+        .with_size(Size::new(96.0, 64.0))
+        .run_frame();
+        let commands = run.draw_list();
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+            recorded,
+            "{shadow:?}; commands:\n{commands:#?}",
+        );
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::RRect { .. })),
+            1,
+            "{shadow:?}; commands:\n{commands:#?}",
+        );
+    }
+}
+
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
@@ -20635,6 +20664,10 @@ fn family_clips_and_effects() {
             (
                 "physical_model_unusable_elevation_casts_no_shadow",
                 harness_physical_model_unusable_elevation_casts_no_shadow,
+            ),
+            (
+                "physical_model_transparent_shadow_records_nothing",
+                harness_physical_model_transparent_shadow_records_nothing,
             ),
             (
                 "physical_shape_live_values_repaint_without_layout",
