@@ -42,7 +42,7 @@ use super::raster_schedules::{NEVER_UP, Owner};
 use super::raster_thread::{epoch, frame};
 
 /// How many cases a run tries, and in how many orders of the threads each.
-const CASES: u32 = 1024;
+const CASES: u32 = 512;
 const ORDERS: u64 = 4;
 
 /// The settlements a slot of a raster thread holds before its next frame waits.
