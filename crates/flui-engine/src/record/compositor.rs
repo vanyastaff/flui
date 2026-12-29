@@ -22,97 +22,86 @@ use flui_foundation::geometry::Rect;
 use flui_layer::GroupComposite;
 
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, ImageFilterSpec, LayerFilterChain, SavedLayer,
+    DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
 };
 
-/// Outcome returned by [`LayerCompositor::pop_layer`].
+/// The recording a layer interrupted, which goes on once the layer closes.
+pub(crate) struct ParentRecording {
+    pub(crate) draw_order: Vec<DrawItem>,
+    pub(crate) segment: Box<DrawSegment>,
+}
+
+/// An open layer: what `save_layer` was asked for, and the recording it interrupted.
 ///
-/// The painter matches on this value to decide which draw-record mutation and
-/// GPU-emission path to follow.  All payloads are owned values so the painter
-/// can mutate its own fields after the compositor call returns — no aliasing.
-// `DrawSegment` / `Vec<DrawItem>` contain `wgpu::TextureView` which is not `Debug`.
-pub(crate) enum RestoreOutcome {
-    /// The layer needs a premultiplied offscreen composite (a composite that is
-    /// not the identity, a filter or a composite clip) and either has content or a
-    /// mode that replaces the destination under its empty, transparent offscreen.
-    /// The painter should finalize the parent segment, then queue a
-    /// `DrawItem::OpacityLayer`.
-    Composite {
-        /// Offscreen draw items accumulated inside the layer.
-        offscreen_items: Vec<DrawItem>,
-        /// Final offscreen segment accumulated after the last draw item.
-        offscreen_final_segment: Box<DrawSegment>,
-        /// How the offscreen composites onto the parent.
-        composite: GroupComposite,
-        /// Compositing bounds (provided or viewport-derived, pre-resolved by the painter).
-        composite_bounds: Rect<f64>,
-        /// Color-filter chain to apply before compositing.
-        ///
-        /// Forwarded from [`SavedLayer::filters`] so the painter can pass it into
-        /// [`crate::record::command_ir::PendingOpacityLayer`] without coupling the flush path.
-        layer_filter: LayerFilterChain,
-        /// The clip to apply to the COMPOSITE, when a
-        /// `Clip::AntiAliasWithSaveLayer` layer opened this one.
-        ///
-        /// Forwarded from [`SavedLayer::composite_clip`]; see that field for
-        /// why explicit composite isolation is meaningful.
-        composite_clip: Option<crate::record::command_ir::GroupClip>,
-        /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: Box<DrawSegment>,
-        /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
-        saved_draw_order: Vec<DrawItem>,
-    },
-    /// The layer opened an image filter: the painter queues its content as a
-    /// `DrawItem::Filter`, which draws it through the filter's passes and
-    /// composites the result, instead of a `DrawItem::OpacityLayer`.
-    ImageFiltered {
-        /// The filter, from [`SavedLayer::image_filter`].
-        spec: ImageFilterSpec,
-        /// Offscreen draw items accumulated inside the layer.
-        offscreen_items: Vec<DrawItem>,
-        /// Final offscreen segment accumulated after the last draw item.
-        offscreen_final_segment: Box<DrawSegment>,
-        /// The clip to apply to the filtered composite.
-        composite_clip: Option<crate::record::command_ir::GroupClip>,
-        /// Parent segment saved before `save_layer`: spliced back into `current_segment`.
-        saved_segment: Box<DrawSegment>,
-        /// Parent draw order saved before `save_layer`: spliced back into `draw_order`.
-        saved_draw_order: Vec<DrawItem>,
-    },
-    /// The layer had content and composites nothing of its own: no offscreen
-    /// composite needed; the painter should re-integrate the offscreen items.
-    Reintegrate {
-        /// Offscreen draw items to merge back into the parent draw order.
-        offscreen_items: Vec<DrawItem>,
-        /// Final offscreen segment to merge back into the parent draw order.
-        offscreen_final_segment: Box<DrawSegment>,
-        /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: Box<DrawSegment>,
-        /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
-        saved_draw_order: Vec<DrawItem>,
-    },
-    /// The layer was empty (both `offscreen_items` and `offscreen_final_segment`
-    /// had no content) and its mode keeps the destination under a transparent
-    /// source.  The painter restores draw-record state but emits nothing.
-    Empty {
-        /// The layer's own segment, which recorded nothing and goes back to the pool.
-        offscreen_final_segment: Box<DrawSegment>,
-        /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: Box<DrawSegment>,
-        /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
-        saved_draw_order: Vec<DrawItem>,
-    },
-    /// `layer_stack` was empty when `pop_layer` was called.
+/// All drawing after it goes into a segment and a draw order of the layer's own, until
+/// `restore_layer` composites them onto the parent.
+pub(crate) struct SavedLayer {
+    pub(crate) parent: ParentRecording,
+    /// How the offscreen composites onto the parent.
+    pub(crate) composite: GroupComposite,
+    /// The layer's region in device space `[x, y, w, h]`: its bounds mapped
+    /// through the transform and already cut by the clip, which a composite
+    /// changes in full (`ARCHITECTURE.md`, "Layers, effects and compositing"). `None` falls back
+    /// to the full
+    /// viewport, which only filter layers ask for.
+    pub(crate) bounds: Option<[f32; 4]>,
+    /// Color-filter chain applied to the rendered layer before compositing.
     ///
-    /// The draw records passed to `pop_layer` are returned unchanged so the
-    /// painter can restore `current_segment`/`draw_order` to their pre-call
-    /// state.
-    Underflow {
-        /// `offscreen_final_segment` parameter handed back unchanged.
-        current_segment: Box<DrawSegment>,
-        /// `offscreen_items` parameter handed back unchanged.
-        draw_order: Vec<DrawItem>,
+    /// Empty chain = a plain premultiplied composite (the common fast path).
+    /// A non-empty chain is folded left-to-right in `flush_opacity_layer`:
+    /// each filter reads the previous output and writes into a fresh pooled
+    /// texture (ping-pong, ≤2 live textures regardless of chain length N).
+    /// `LayerFilter::ColorMatrix(_)` routes through the color-matrix GPU pass.
+    pub(crate) filters: LayerFilterChain,
+    /// Image filter (bounds-GROWING) to apply via `DrawItem::Filter` instead of
+    /// the normal `DrawItem::OpacityLayer` path.
+    ///
+    /// When `Some`, `restore_layer` emits a `DrawItem::Filter` carrying the
+    /// layer's content and the pass chain derived from this spec: such a layer
+    /// is never [`ClosedLayer::Spliced`].
+    pub(crate) image_filter: Option<ImageFilterSpec>,
+    /// The clip a layer applies to its COMPOSITE rather than to the draws
+    /// inside it: a `Clip::AntiAliasWithSaveLayer` layer's own clip, or, for a
+    /// layer whose mode replaces the destination, the ambient rounded clip or
+    /// its rotated bounds as a hard clip, without which the composite would
+    /// change pixels outside its region.
+    ///
+    /// `Some` marks the layer as one that must composite: for a clip-opened layer the
+    /// whole point of the mode is that the offscreen exists, so its content is never
+    /// spliced into the parent draw order.
+    ///
+    /// A chain that clips nothing is a real value, not an empty one: a rectangular clip is
+    /// the hardware scissor, which already applied to every draw inside the offscreen and is
+    /// binary. `None` means the composite needs no clip beyond its region.
+    pub(crate) composite_clip: Option<GroupClip>,
+}
+
+/// How a closed layer's content is drawn onto its parent.
+pub(crate) struct LayerComposite {
+    pub(crate) group: GroupComposite,
+    /// The colour filters its picture goes through first ([`SavedLayer::filters`]).
+    pub(crate) filters: LayerFilterChain,
+    /// The clip of the composite ([`SavedLayer::composite_clip`]).
+    pub(crate) clip: Option<GroupClip>,
+}
+
+/// What becomes of the content of a closed layer ([`LayerCompositor::pop_layer`]).
+pub(crate) enum ClosedLayer {
+    /// It is composited as one premultiplied picture: the composite is not the identity, or
+    /// has a filter or a clip. It has content, or a mode that replaces the destination under
+    /// an empty, transparent picture.
+    Composited(LayerComposite),
+    /// It is drawn through the passes of an image filter, whose result is composited, as a
+    /// `DrawItem::Filter`.
+    Filtered {
+        spec: ImageFilterSpec,
+        /// The clip of the filtered composite.
+        clip: Option<GroupClip>,
     },
+    /// It composites nothing of its own and goes on in the parent's draw order.
+    Spliced,
+    /// It has no content, and its mode keeps the destination under a transparent source.
+    Dropped,
 }
 
 /// Opacity/layer save-state machine.
@@ -194,7 +183,7 @@ impl LayerCompositor {
         self.layer_stack
             .iter_mut()
             .skip(depth)
-            .map(|layer| &mut *layer.saved_segment)
+            .map(|layer| &mut *layer.parent.segment)
     }
 
     /// Assert that the layer stack is empty — every `save_layer` was balanced
@@ -212,36 +201,12 @@ impl LayerCompositor {
         );
     }
 
-    /// Push a new layer.
-    ///
-    /// The painter takes `saved_draw_order` and `saved_segment` from its own
-    /// fields via `mem::take`/`mem::replace` before calling this, then passes
-    /// the owned values in so the compositor can store them in the `SavedLayer`.
-    ///
-    /// `bounds` is the layer's device region, already mapped and clipped by the
-    /// painter.
+    /// Opens `layer`.
     ///
     /// Children inside the layer draw at full opacity, and the layer's
     /// opacity is applied when it composites.
-    pub(crate) fn push_layer(
-        &mut self,
-        saved_draw_order: Vec<DrawItem>,
-        saved_segment: Box<DrawSegment>,
-        composite: GroupComposite,
-        bounds: Option<[f32; 4]>,
-        filters: LayerFilterChain,
-        composite_clip: Option<crate::record::command_ir::GroupClip>,
-    ) {
-        let saved = SavedLayer {
-            saved_draw_order,
-            saved_segment,
-            composite,
-            bounds,
-            filters,
-            image_filter: None, // set by save_layer_impl after the push
-            composite_clip,
-        };
-        self.layer_stack.push(saved);
+    pub(crate) fn push_layer(&mut self, layer: SavedLayer) {
+        self.layer_stack.push(layer);
     }
 
     pub(crate) fn depth(&self) -> usize {
@@ -299,117 +264,48 @@ impl LayerCompositor {
         self.layer_stack.last().and_then(|saved| saved.bounds)
     }
 
-    /// Mark the top-of-stack `SavedLayer` with an image filter spec.
+    /// Closes the innermost layer, and answers the recording it interrupted and what
+    /// becomes of its content: `None` where no layer is open.
     ///
-    /// Called by `FramePainter::save_layer_impl` immediately after it
-    /// pushes the new entry.  Panics in debug mode if the stack
-    /// is empty (which would indicate a caller ordering bug — `push_layer` must
-    /// precede this call).
-    pub(crate) fn set_top_image_filter(&mut self, spec: ImageFilterSpec) {
-        debug_assert!(
-            !self.layer_stack.is_empty(),
-            "LayerCompositor::set_top_image_filter called on empty layer_stack"
-        );
-        if let Some(top) = self.layer_stack.last_mut() {
-            top.image_filter = Some(spec);
-        }
-    }
-
-    /// Pop the top layer and decide the compositing branch.
-    ///
-    /// Returns a [`RestoreOutcome`] describing which path the painter should
-    /// follow.  The painter then performs all draw-record mutations
-    /// (`draw_order`, `current_segment`) and GPU emission calls per the matched
-    /// variant.
-    ///
-    /// `offscreen_final_segment` and `offscreen_items` are the draw records the
-    /// painter captured from `current_segment`/`draw_order` via `mem::replace`
-    /// for the offscreen subtree.
-    ///
-    /// `composite_bounds` is the fully-resolved compositing rect — either from
-    /// `SavedLayer::bounds` or the viewport fallback — computed by the painter
-    /// before calling this.
+    /// `has_content` is whether the layer recorded anything. Glyphs are a batch of its
+    /// segment like any other, so a layer of text alone has content.
     pub(crate) fn pop_layer(
         &mut self,
-        offscreen_final_segment: Box<DrawSegment>,
-        offscreen_items: Vec<DrawItem>,
-        composite_bounds: Rect<f64>,
-    ) -> RestoreOutcome {
-        let Some(saved) = self.layer_stack.pop() else {
-            tracing::warn!("LayerCompositor::pop_layer: layer_stack underflow");
-            // Hand the captured records straight back so the painter can restore
-            // current_segment/draw_order to their pre-call state unchanged.
-            return RestoreOutcome::Underflow {
-                current_segment: offscreen_final_segment,
-                draw_order: offscreen_items,
-            };
-        };
-
-        // Glyphs are a batch of the segment like any other, so a text-only
-        // layer is non-empty here and reaches the Composite/Reintegrate
-        // paths, where its text is composited WITH the layer's opacity.
-        let has_offscreen_content =
-            !offscreen_final_segment.is_empty() || !offscreen_items.is_empty();
-
+        has_content: bool,
+    ) -> Option<(ParentRecording, ClosedLayer)> {
+        let SavedLayer {
+            parent,
+            composite,
+            bounds: _,
+            filters,
+            image_filter,
+            composite_clip,
+        } = self.layer_stack.pop()?;
         // An empty layer composites nothing only when its mode leaves the
         // destination alone under a transparent source. A destination-
         // replacing one (`Clear`, `Src`, …) still changes its whole region:
         // its offscreen is cleared transparent, and compositing that is the
         // result the mode asks for.
-        let filter_modifies_transparent = saved
-            .filters
-            .iter()
-            .any(crate::record::command_ir::LayerFilter::modifies_transparent_black)
-            || saved.image_filter.as_ref().is_some_and(
-                crate::record::command_ir::ImageFilterSpec::modifies_transparent_black,
-            );
-
-        if !has_offscreen_content
-            && !filter_modifies_transparent
-            && !saved.composite.reaches_past_its_content()
-        {
-            return RestoreOutcome::Empty {
-                offscreen_final_segment,
-                saved_segment: saved.saved_segment,
-                saved_draw_order: saved.saved_draw_order,
-            };
-        }
-
-        if let Some(spec) = saved.image_filter {
-            return RestoreOutcome::ImageFiltered {
+        let reaches_past_its_content = composite.reaches_past_its_content()
+            || filters.iter().any(LayerFilter::modifies_transparent_black)
+            || (image_filter.as_ref()).is_some_and(ImageFilterSpec::modifies_transparent_black);
+        let closed = if !has_content && !reaches_past_its_content {
+            ClosedLayer::Dropped
+        } else if let Some(spec) = image_filter {
+            ClosedLayer::Filtered {
                 spec,
-                offscreen_items,
-                offscreen_final_segment,
-                composite_clip: saved.composite_clip,
-                saved_segment: saved.saved_segment,
-                saved_draw_order: saved.saved_draw_order,
-            };
-        }
-
-        if composites(
-            saved.composite,
-            &saved.filters,
-            false,
-            saved.composite_clip.is_some(),
-        ) {
-            RestoreOutcome::Composite {
-                offscreen_items,
-                offscreen_final_segment,
-                composite: saved.composite,
-                composite_bounds,
-                layer_filter: saved.filters,
-                composite_clip: saved.composite_clip,
-                saved_segment: saved.saved_segment,
-                saved_draw_order: saved.saved_draw_order,
+                clip: composite_clip,
             }
+        } else if composites(composite, &filters, false, composite_clip.is_some()) {
+            ClosedLayer::Composited(LayerComposite {
+                group: composite,
+                filters,
+                clip: composite_clip,
+            })
         } else {
-            RestoreOutcome::Reintegrate {
-                offscreen_items,
-                offscreen_final_segment,
-                saved_segment: saved.saved_segment,
-                saved_draw_order: saved.saved_draw_order,
-            }
-        }
+            ClosedLayer::Spliced
+        };
+        Some((parent, closed))
     }
 }
 
