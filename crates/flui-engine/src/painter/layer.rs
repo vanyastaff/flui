@@ -16,10 +16,7 @@ use super::FramePainter;
 use crate::record::{
     clip_chain::{ClipChain, ClipOp},
     clip_geometry::{ValidatedAffine, ValidatedClip},
-    command_ir::{
-        DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
-        RecordError,
-    },
+    command_ir::{GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError},
     compositor::{ParentRecording, SavedLayer},
 };
 
@@ -326,8 +323,8 @@ impl FramePainter {
     /// The regions of the groups queued in targets of their own, in draw order.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn queued_group_regions(&self) -> Vec<Rect<f64>> {
-        let region = |item: &DrawItem| match item {
-            DrawItem::OpacityLayer(group) => Some(group.bounds),
+        let region = |item: &crate::record::command_ir::DrawItem| match item {
+            crate::record::command_ir::DrawItem::OpacityLayer(group) => Some(group.bounds),
             _ => None,
         };
         self.draw_order.iter().filter_map(region).collect()
@@ -337,7 +334,7 @@ impl FramePainter {
     pub(crate) fn queued_opacity_layer_count(&self) -> usize {
         self.draw_order
             .iter()
-            .filter(|item| matches!(item, DrawItem::OpacityLayer(_)))
+            .filter(|item| matches!(item, crate::record::command_ir::DrawItem::OpacityLayer(_)))
             .count()
     }
 }
