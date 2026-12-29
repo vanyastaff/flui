@@ -163,3 +163,8 @@ pub use sliver::{
     RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
 pub use sliver::{Placement, PlacementSlot};
+pub use sliver::{
+    RenderSliverWheel, WheelConfig, WheelDiameterRatio, WheelGeometry, WheelItemExtent,
+    WheelMagnification, WheelOffAxisFraction, WheelOpacity, WheelParameterError, WheelPerspective,
+    WheelPose, WheelShape, WheelSqueeze,
+};
