@@ -942,7 +942,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **ADR-0544.** Built: §1, a sliver's layout places a child under a transform (`SliverLayoutContext::place_child_under`), §2, the wheel sliver `RenderSliverWheel`, with the opacity of a part in `SliverParts`, and of §3 and §4 `ListWheelScrollView` with its loop.
   - **ADR-0544 §1.10.** The refusal of a viewport with a transformed child by a scroller off the owner thread, which `main` does not have.
   - **ADR-0544, two of its targets.** The perf scenario `wheel_scroll_within_an_item` and the engine readback `a_wheel_frame_opens_an_offscreen_for_its_fade_alone`, written with the widget (RC28).
-  - **ADR-0544 §3.** A reveal that centres an item, and the position a platform hears in items: the viewport of a looping wheel still publishes the offset and the extents of its run of slots. A wheel saves no item for restoration: nothing in FLUI restores the state of a widget yet.
+  - **ADR-0544 §3.** A wheel saves no item for restoration: nothing in FLUI restores the state of a widget yet.
   - **ADR-0544 §4.** Android's packets marked `Notched`.
   - **ADR-0544 §5.** `ItemEffect` on the four lazy slivers.
 - **[ADR-0547](adr/ADR-0547-predictive-back-drives-the-active-transition-route-animation-from-platform-gesture-progress.md) §3, Android API 34+ predictive-back JNI callback.** Built: §1 and §2 (`BackGestureEvent`, `WindowHandler::back_gesture`, `PredictiveBackState`, `UiRuntime::handle_back_gesture`, `HeadlessHost::simulate_back_gesture`, and the `BackStacks` transition animation driver). Not built: Android API 34+ `OnBackAnimationCallback` registration in `FluiCallback` (`classes.dex` and `crates/flui-native/src/window/android/back_invoked.rs`).

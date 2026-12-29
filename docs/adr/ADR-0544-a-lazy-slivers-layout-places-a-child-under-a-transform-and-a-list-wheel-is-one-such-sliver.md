@@ -37,8 +37,8 @@
 
 A list wheel draws each item under a transform that depends on where the item stands. An item
 effect (a scale, a fade or a tilt by an item's place in the viewport) does the same for a list
-or a grid. The seam of §1, the wheel sliver of §2 and the wheel widget of §3 with its loop are built. A
-reveal to an item, a position told in items and the effects of the other lazy slivers are still open:
+or a grid. The seam of §1, the wheel sliver of §2 and the wheel widget of §3 are built. The effects of the
+other lazy slivers are still open:
 
 | Fact | Evidence |
 |---|---|
@@ -431,7 +431,7 @@ items again as the eye sees them again, and what is painted, hit and published s
 **Going to an item** goes to its nearest copy. *Home and End* go to the first and the last item: on a loop
 those of the turn the wheel is in, so from item 3 of 7 Home moves 3 back and End 3 on, and neither
 leads to an end of the run. The scrollable asks its configuration for the two offsets
-(`ScrollViewConfig::ends`, inside the crate); the default answers the extents.
+(`ScrollViewConfig::items`, inside the crate); one that counts no items answers the extents.
 
 **A reveal goes to an item.** Keyboard focus and an assistive reveal move a scroll view by the hidden
 part of the target's rectangle. On a wheel that asks for too little: at `V` 216, `e` 32, a ratio of 2 and
