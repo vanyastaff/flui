@@ -942,7 +942,7 @@ becomes a cannot-verify check, never a failure.
   - **Core (listed by default):** `window_log`, `window_list`, `window_snapshot`, `element_locate`,
     `element_perform_action`, `element_tap`, `element_type_text`, `element_press_keys`,
     `element_scroll_into_view`, `wait_until`, `window_screenshot`, `audit_screen`, and `session_close`
-    once the driver composes it (`docs/gaps.md`). Acting tools answer a snapshot
+    (it lets the app go, which runs on). Acting tools answer a snapshot
     delta by default.
   - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_attach`, `session_capabilities`,
     `app_reload`, `window_placement`, `wait_frames`, `wait_settled`, `clock_set`,

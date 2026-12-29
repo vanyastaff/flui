@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use flui_driver::Interrupt;
-use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, groups, serve};
+use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, authorities, groups, serve};
 use flui_driver::trace::{TraceOptions, TraceSummary};
 use flui_protocol::error::ErrorObject;
-use flui_protocol::method::Tier;
+use flui_protocol::method::{Authority, Tier};
 use serde_json::Value;
 
 use crate::agent::{Credentials, run};
@@ -44,6 +44,17 @@ pub(crate) struct McpArgs {
     /// Leave these tools out
     #[arg(long, value_name = "TOOL", value_delimiter = ',')]
     exclude_tools: Vec<String>,
+
+    /// Let the model reach past the app: `files` lets it name files of the machine the app runs on,
+    /// for the app to read or write (`dialog_answer_path`, of the group `control`)
+    #[arg(
+        long,
+        value_name = "AUTHORITY",
+        value_delimiter = ',',
+        value_parser = PossibleValuesParser::new(authorities().into_iter().map(Authority::name))
+            .map(|name| authority(&name)),
+    )]
+    allow: Vec<Authority>,
 
     /// Serve only the tools that read the app, and never take the driver's
     /// seat, so a person or a test can drive it meanwhile
@@ -83,6 +94,13 @@ fn tier(name: &str) -> Tier {
         .into_iter()
         .find(|tier| tier.name() == name)
         .expect("BUG: clap takes the names of `groups` alone")
+}
+
+fn authority(name: &str) -> Authority {
+    authorities()
+        .into_iter()
+        .find(|authority| authority.name() == name)
+        .expect("BUG: clap takes the names of `authorities` alone")
 }
 
 /// How long an idle connection is kept; `None` keeps it.
@@ -148,6 +166,7 @@ pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
         tiers: args.caps,
         only: args.tools,
         except: args.exclude_tools,
+        authorities: args.allow,
         read_only: args.read_only,
         idle_timeout: args.idle_timeout.0,
         traces: args.traces.map(|dir| {

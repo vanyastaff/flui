@@ -742,7 +742,7 @@ mod tests {
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     const UNLIKELY_ENTRIES: usize = 477;
-    const UNLIKELY_PIPELINES: u32 = 495;
+    const UNLIKELY_PIPELINES: u32 = 496;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial
