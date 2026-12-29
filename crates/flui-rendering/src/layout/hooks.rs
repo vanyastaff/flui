@@ -346,7 +346,8 @@ impl<T: Render> Hooks<T> {
     /// }
     /// ```
     ///
-    /// The type has no [`paint`](Self::paint), which would paint the child itself, and its kind of
+    /// The type has no [`paint`](Self::paint), which would paint the child itself, no
+    /// [`only_drawn`](Self::only_drawn) and no [`clip_in_paint`](Self::clip_in_paint), and its kind of
     /// children says where the child lies: [`Through`](super::Through), or [`One`](super::One)
     /// with [`Kept`](super::Kept). It serves a box tree alone. Anything else does not compile.
     #[must_use]
