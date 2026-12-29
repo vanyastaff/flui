@@ -1096,7 +1096,24 @@ fn a_drag_over_a_popup_is_the_windows() {
     target.answer(Some(TransferActions::COPY));
     let source = Source::new();
     let atoms = &source.atoms;
-    let popup = target.connection.xcb().generate_id().expect("an X id");
+    let xcb = target.connection.xcb();
+    let popup = xcb.generate_id().expect("an X id");
+    xcb.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        popup,
+        target.connection.root(),
+        210,
+        120,
+        200,
+        200,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        COPY_FROM_PARENT,
+        &CreateWindowAux::new(),
+    )
+    .expect("the popup's window is asked for");
+    let answered = xcb.get_input_focus().expect("the request is sent").reply();
+    answered.expect("the server made it");
     let window = WindowRef {
         xid: target.xid,
         id: WindowId::try_from_raw(1).expect("a nonzero window id"),

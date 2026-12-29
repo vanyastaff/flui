@@ -49,13 +49,7 @@ mod cases {
     use std::num::NonZeroU64;
     use std::rc::Rc;
 
-    use flui_foundation::geometry::{Rect, Size};
-    use flui_foundation::{DataTransferId, DragSessionId, PopupId, UiRuntimeId};
-    use flui_native::testing::wayland::present_popup;
-    use flui_platform::popup::{
-        PlacementAlignment, PlacementSide, PopupCommand, PopupEvent, PopupPage, PopupPlacement,
-        PopupShow,
-    };
+    use flui_foundation::{DataTransferId, DragSessionId, UiRuntimeId};
     use flui_platform::transfer::data::{
         DropConclusion, DropFeedback, RepresentationDescriptor, RepresentationIndex,
         TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
@@ -64,11 +58,8 @@ mod cases {
     use flui_platform::transfer::drag::{
         DragSessionKey, OsDragEnd, OsDragRequest, OsDragTerms, ProcessNonce,
     };
-    use flui_platform::{
-        DragDropEvent, PlatformInput, WindowCommand, WindowExtent, input::pointer::PointerEvent,
-    };
+    use flui_platform::{DragDropEvent, PlatformInput, input::pointer::PointerEvent};
     use flui_testing::window_commands::AdmitAndApply as _;
-    use flui_testing::window_handler::HandlerCall;
     use wayland_client::protocol::wl_data_device_manager::DndAction;
 
     use super::sway_x11::Session;
@@ -108,10 +99,6 @@ mod cases {
             trial(
                 "an_accepted_drop_is_fetched_and_finished",
                 an_accepted_drop_is_fetched_and_finished,
-            ),
-            trial(
-                "a_drag_over_a_popup_is_its_windows",
-                a_drag_over_a_popup_is_its_windows,
             ),
             trial(
                 "a_refused_drop_cancels_its_source",
@@ -441,72 +428,6 @@ mod cases {
             "a concluded offer is stale: {stale:?}"
         );
         target.window.close_for_cleanup();
-    }
-
-    /// A drag over a popup is told to its window, at the point of the window's content the pointer
-    /// is on; one over a popup that goes leaves the window.
-    ///
-    /// Red-check: leave out the call of `WaylandDrag::popup_placed`.
-    fn a_drag_over_a_popup_is_its_windows(_: &Session) {
-        let target = Client::open("target");
-        let pointer = Pointer::new();
-        let offered = Offered {
-            types: vec![(TEXT.to_owned(), Some(b"dragged text".to_vec()))],
-            actions: DndAction::Copy,
-        };
-        let source = open_peer(&target, Role::Source(offered));
-        drag_over(&target, &pointer, &source);
-        let last = || {
-            (drags(&target).into_iter().rev()).find_map(|event| match event {
-                DragDropEvent::Entered { position, .. } => position,
-                DragDropEvent::Moved { position, .. } => Some(position),
-                _ => None,
-            })
-        };
-        // The drag's first place may be one on the way to where the pointer rests.
-        for _ in 0..20 {
-            target.turn();
-        }
-        let rests = last().expect("the drag is somewhere");
-        // A place the drag rests over opens one: no press did.
-        let id = PopupId::from_wire(NonZeroU64::MIN);
-        let anchor = Rect::from_ltrb(rests.x + 40.0, rests.y, rests.x + 60.0, rests.y + 20.0);
-        let size = WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent");
-        let placement = PopupPlacement::new(PlacementSide::Below)
-            .alignment(PlacementAlignment::Start)
-            .gap(4.0);
-        let popup = |command| {
-            let command = WindowCommand::Popup(command);
-            target.window.admit_and_apply(command).expect("admitted");
-        };
-        let page = PopupPage::new(size, anchor, placement);
-        popup(PopupCommand::Show(Box::new(PopupShow::new(id, page))));
-        let placed = || {
-            (target.handler.calls().into_iter()).find_map(|call| match call {
-                HandlerCall::Popup(_, PopupEvent::Placed { rect, .. }) => Some(rect),
-                _ => None,
-            })
-        };
-        target.until("the popup's place", || placed().is_some());
-        let middle = placed().expect("placed above").center();
-        assert!(present_popup(target.window.as_ref(), id));
-        for _ in 0..20 {
-            target.turn();
-        }
-        #[expect(clippy::cast_possible_truncation, reason = "a point of a small output")]
-        let on_popup = (
-            ON_WINDOW.0 + (middle.x - rests.x) as i16,
-            ON_WINDOW.1 + (middle.y - rests.y) as i16,
-        );
-        pointer.glide(&target, ON_WINDOW, on_popup);
-        target.until("the drag over the popup", || last() == Some(middle));
-        popup(PopupCommand::Close(id));
-        let left = || {
-            let exits = |event: &DragDropEvent| matches!(event, DragDropEvent::Exited { .. });
-            drags(&target).iter().any(exits)
-        };
-        target.until("the drag to leave with the popup", left);
-        pointer.release();
     }
 
     /// A drag that leaves the window ends its offer there; one dropped where
