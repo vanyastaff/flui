@@ -267,6 +267,12 @@ fn left(names: &[&'static str]) -> Vec<Heard> {
     names.iter().map(|name| popped(name, None)).collect()
 }
 
+/// Red-check: the shell that leaves is told alone.
+/// ```diff
+/// src/router/placement.rs
+/// -         self.keep_pages_inside(old, &released);
+/// +         self.keep_pages_inside(&[], &released);
+/// ```
 #[test]
 fn a_go_that_takes_a_whole_run_off_tells_the_scopes_of_its_pages() {
     let sold = Site::Shop(Nested::new(Shop::Sold));

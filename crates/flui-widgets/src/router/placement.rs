@@ -1046,11 +1046,7 @@ impl<R: Routable> RouterShared<R> {
     /// shell leave: from the top entry down, the pages a stack with no nest
     /// would pop in turn, each shell between after the last page inside it.
     /// Parked entries are dropped, not popped (ADR-0443 §4), and are not told.
-    fn keep_pages_inside(
-        &self,
-        old: &[RouterEntry<R>],
-        released: &[(RunKey, RunRecord)],
-    ) {
+    fn keep_pages_inside(&self, old: &[RouterEntry<R>], released: &[(RunKey, RunRecord)]) {
         let pages = self.pages.borrow();
         let mut kept = self.left_inside.borrow_mut();
         kept.retain(|(shell, _)| pages.contains_key(shell));
