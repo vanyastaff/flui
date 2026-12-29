@@ -196,6 +196,7 @@ impl fmt::Debug for ToolbarItems {
         f.debug_struct("ToolbarItems")
             .field("items", &self.items.len())
             .field("button", &self.button.is_some())
+            .field("row_height", &self.row_height)
             .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
@@ -352,6 +353,7 @@ impl fmt::Debug for ToolbarRow {
         f.debug_struct("ToolbarRow")
             .field("expanded", &self.expanded)
             .field("direction", &self.direction)
+            .field("row_height", &self.row_height)
             .field("children", &self.children.len())
             .finish_non_exhaustive()
     }
