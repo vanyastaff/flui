@@ -284,7 +284,7 @@ impl WindowViews {
     /// transaction the frame was presented in.
     pub(super) fn settled(&self, presented: bool) {
         let _at_once = Unanimated::new(self.window.root.mtm());
-        self.window.view.present_with_transaction(false);
+        self.window.view.native_views_settled();
         if presented {
             // They keep the last picture on the screen, and with it what a view is to show through.
             self.window.view.remove_covered_layers();

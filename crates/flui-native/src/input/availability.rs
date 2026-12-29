@@ -29,7 +29,8 @@ pub const fn windows(direct_manipulation: bool) -> InputCapabilities {
         .outgoing_drag(Native)
         .window_move(Native)
         .window_resize(Native)
-        .caption_buttons(Native);
+        .caption_buttons(Native)
+        .native_views(Native);
     if direct_manipulation {
         builder
             .precise_scroll(Native)
