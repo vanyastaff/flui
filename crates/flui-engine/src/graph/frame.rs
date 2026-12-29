@@ -565,7 +565,7 @@ impl FrameGraphBuilder<'_> {
 
     /// Lowers the backdrop read `items[first]` and the later ones of its group
     /// in its attachment and region pass, whose backdrop it captures
-    /// (ADR-0230): the runs that serve them all ([`backdrop_share`]) copy
+    /// (ADR-0230): the runs that serve them all ([`SharedRuns`]) copy
     /// what they read from the attachment here and filter it, each into the
     /// targets its plan sizes, before a later item draws over it.
     fn capture(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
