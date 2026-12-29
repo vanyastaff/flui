@@ -25,6 +25,8 @@
 //! `rendering::layout` is where a render object written as its configuration lives (ADR-0521).
 //! `rendering::Motion` and `rendering::PaintTransform` let a package state a transform's
 //! motion (ADR-0425 §2).
+//! `rendering::objects::WheelShape`, `WheelOpacity` and the values they are made of shape a
+//! `ListWheelScrollView` (ADR-0544 §2).
 //! `painting::ColorTrack` and `painting::TrackTime` are what a package's painter that states a
 //! moving colour names (ADR-0439 §2).
 //! `custom_recognizer` proves the extension surface with a recognizer written
@@ -193,7 +195,9 @@ mod measured {
     use flui_sdk::rendering::objects::{
         CarouselLayout as _, CrossAxisAlignment as _, FloatingHeaderSnapConfiguration as _,
         FocusRingStyle as _, HitShape as _, MainAxisAlignment as _, MainAxisSize as _,
-        StackFit as _, TrackSize as _,
+        StackFit as _, TrackSize as _, WheelDiameterRatio as _, WheelItemExtent as _,
+        WheelMagnification as _, WheelOffAxisFraction as _, WheelOpacity as _,
+        WheelParameterError as _, WheelPerspective as _, WheelShape as _, WheelSqueeze as _,
     };
     use flui_sdk::rendering::{
         BoxConstraints as _, BoxProtocol as _, HitTestBehavior as _, RenderError as _,
@@ -484,6 +488,8 @@ fn the_re_exports_are_the_facades_types() {
         flui::rendering::objects::TranslationFraction,
     ) -> flui_sdk::rendering::objects::TranslationFraction = |x| x;
     let _: fn(flui::rendering::objects::StackFit) -> flui_sdk::rendering::objects::StackFit = |x| x;
+    let _: fn(flui::rendering::objects::WheelShape) -> flui_sdk::rendering::objects::WheelShape =
+        |x| x;
     let _: fn(
         flui::rendering::objects::FocusRingStyle,
     ) -> flui_sdk::rendering::objects::FocusRingStyle = |x| x;
@@ -689,6 +695,15 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::MainAxisSize;",
         "pub use flui_objects::StackFit;",
         "pub use flui_objects::TrackSize;",
+        "pub use flui_objects::WheelDiameterRatio;",
+        "pub use flui_objects::WheelItemExtent;",
+        "pub use flui_objects::WheelMagnification;",
+        "pub use flui_objects::WheelOffAxisFraction;",
+        "pub use flui_objects::WheelOpacity;",
+        "pub use flui_objects::WheelParameterError;",
+        "pub use flui_objects::WheelPerspective;",
+        "pub use flui_objects::WheelShape;",
+        "pub use flui_objects::WheelSqueeze;",
         "pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};",
         "pub use flui_painting::Alignment;",
         "pub use flui_painting::AlignmentDirectional;",

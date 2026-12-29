@@ -24,8 +24,8 @@
 //! `apple::version`.
 //!
 //! iOS has no form of revealing or trashing a file, of opening a document
-//! in its default application, of starting at login, of a shortcut heard
-//! while another application is in front or of a jump list: those answer
+//! in its default application, of starting at login or of a shortcut heard
+//! while another application is in front: those answer
 //! `NotOnThisPlatform`. Its form of the launcher entry is the count on the
 //! application's icon, which the user allows with the notifications. The
 //! rules of each provider (what a request becomes, what an answer means) are
@@ -66,6 +66,7 @@ mod uikit {
     use crate::off_owner::OffOwner;
     use crate::os::{Os, OsCapability};
     use crate::providers::{Providers, Provision};
+    use crate::quick_actions::{QuickActionCapability, QuickActions};
     use crate::secrets::Secrets;
     use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
@@ -137,11 +138,14 @@ mod uikit {
                     ctx,
                 ))
             }),
-            // iOS has no form of autostart, of a shortcut heard while another
-            // application is in front or of a jump list.
+            // iOS has no form of autostart and of a shortcut heard while another
+            // application is in front.
             autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
             global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let mtm = main_thread::<QuickActionCapability>()?;
+                QuickActions::try_new(crate::apple::quick_actions::IconActions(mtm), ctx)
+            }),
             taskbar: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<TaskbarCapability>()?;
                 Ok::<_, Unsupported>(TaskbarEntry::new(

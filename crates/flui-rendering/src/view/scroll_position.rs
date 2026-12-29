@@ -1064,6 +1064,42 @@ impl ScrollOffsetWriter {
         tracing::trace!(pixels, ?cause, "scroll offset written");
     }
 
+    /// Say the same content by another offset: it now ranges over `0..=max_scroll_extent`, and
+    /// what is shown stands at `pixels` of it. The owner changed what an offset means (the
+    /// extent of each of its items), so nothing scrolled. As a layout that corrects the offset
+    /// does, it tells the nodes that describe the position, and the viewport to lay out;
+    /// listeners hear after the frame, and only of a changed extent. Values that are not finite,
+    /// or an extent below 0, change nothing.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a host a mark woke, with the offset committed.
+    pub fn restate(&self, pixels: f64, max_scroll_extent: f64) {
+        if !(pixels.is_finite() && max_scroll_extent.is_finite() && max_scroll_extent >= 0.0) {
+            return;
+        }
+        let extents_changed = {
+            let mut state = self.inner.state.borrow_mut();
+            // Before the offset, which may stand past them, pulled there by a finger.
+            let (changed, _) = state.apply_content_dimensions(0.0, max_scroll_extent);
+            state.pixels = pixels;
+            changed
+        };
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        if extents_changed {
+            // No later layout proposes these extents as new ones.
+            recovery.run(|| self.inner.schedule_metrics_flush());
+        }
+        self.inner
+            .described
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        self.inner
+            .offset_listeners
+            .notifier()
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        recovery.finish();
+    }
+
     /// Notify both listener channels once, now, whether or not anything
     /// changed: the owner changed what its listeners act on without moving
     /// the offset (new extents it applied itself, a request it queued). A

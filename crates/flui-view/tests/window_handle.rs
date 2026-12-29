@@ -715,6 +715,15 @@ fn popup_commands(
 }
 
 /// Red-check: send the generation `show` carries, or drop the close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        let mut show = PopupShow::new(entry.id, page).generation(generation);
+/// +        let mut show = PopupShow::new(entry.id, page);
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                shared.close_popup(self.entry.id);
+/// ```
 #[test]
 fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
     let control = StubControl::default();
@@ -747,6 +756,16 @@ fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
 }
 
 /// Red-check: hear a placement of any generation, of any popup, or with no area.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            } if generation != last || !has_area(rect) => {}
+/// +            } if generation != generation || !has_area(rect) => {}
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            } if generation != last || !has_area(rect) => {}
+/// +            } if generation != last => {}
+/// ```
 #[test]
 fn a_placed_answer_of_an_older_generation_is_dropped() {
     let (source, handle) = mount(Some(StubControl::default()));
@@ -788,6 +807,16 @@ fn a_placed_answer_of_an_older_generation_is_dropped() {
 /// would open the popup again.
 ///
 /// Red-check: leave the stage as it was on a dismissal, or send no close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        let before = entry.stage.replace(Stage::Dismissed);
+/// +        let before = entry.stage.get();
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+///  // popup again.
+/// -            first.contain(|| self.close_popup(entry.id));
+/// ```
 #[test]
 fn a_dismissed_popup_is_told_once_and_stays_closed() {
     let control = StubControl::default();
@@ -810,6 +839,10 @@ fn a_dismissed_popup_is_told_once_and_stays_closed() {
 }
 
 /// Red-check: leave the generation of the refused request as the last one.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                    entry.stage.set(before);
+/// ```
 #[test]
 fn a_refused_request_leaves_the_popup_as_it_was_asked_for_last() {
     let control = StubControl::default();
@@ -832,6 +865,14 @@ fn a_refused_request_leaves_the_popup_as_it_was_asked_for_last() {
 }
 
 /// Red-check: note the request after the window took it.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        entry.stage.set(Stage::Asked(generation));
+///  let asked_before = entry.asked.replace(Some(show.page.size));
+///  self.control
+///  .submit(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
+/// +            .inspect(|_| entry.stage.set(Stage::Asked(generation)))
+/// ```
 #[test]
 fn a_window_may_answer_inside_the_request() {
     let control = StubControl::default();
@@ -856,6 +897,14 @@ fn a_window_may_answer_inside_the_request() {
 /// let go of as the window closes or goes.
 ///
 /// Red-check: keep `heard` past the close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            let heard = entry.heard.take();
+/// +            let heard = entry.heard.borrow().clone();
+///  first.contain(|| drop(heard));
+/// -            first.contain(|| drop(entry));
+/// +            std::mem::forget(entry);
+/// ```
 #[test]
 fn a_closed_window_lets_go_of_what_hears_of_its_popups() {
     for drops_the_source in [false, true] {
@@ -963,6 +1012,20 @@ fn shows(submitted: &RefCell<Vec<WindowCommand>>) -> Vec<(PopupPage, PopupGenera
 /// back.
 ///
 /// Red-check: compare neither the page nor its corner, translate no anchor, or ask a hidden window.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if entry.followed.borrow().as_ref() == Some(&page) {
+/// +        if entry.followed.borrow().is_some() {
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        page.anchor = page.anchor.translate(moved + (Point::ZERO - parent));
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if !on_screen(&state) {
+/// +        if false {
+/// ```
 #[test]
 fn a_laid_out_popup_is_asked_for_as_it_changes() {
     let control = StubControl::default();
@@ -1012,6 +1075,15 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
 /// parent does not have yet, and goes before its parent, whose owner hears last.
 ///
 /// Red-check: leave the parent's corner out, ask for the child first, or close the parent first.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        page.anchor = page.anchor.translate(moved + (Point::ZERO - parent));
+/// +        page.anchor = page.anchor.translate(moved);
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                    .filter(|parent| matches!(parent.stage.get(), Stage::Asked(_)))
+/// ```
 #[test]
 fn a_popup_of_a_popup_stands_by_its_page() {
     let control = StubControl::default();
@@ -1109,6 +1181,10 @@ fn a_popup_stands_on_an_older_one() {
 /// its page had no area is a new one to the window system, which refuses a press it answered.
 ///
 /// Red-check: name the press for each request, or for the first alone.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                entry.opened_by.set(None);
+/// ```
 #[test]
 fn a_popup_shown_again_names_no_press() {
     let control = StubControl::default();
@@ -1144,6 +1220,10 @@ fn a_popup_shown_again_names_no_press() {
 /// A page the window refuses to show leaves no popup that is open and shown nowhere.
 ///
 /// Red-check: log the refusal alone.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                first.contain(|| self.dismiss_popup(entry, PopupDismissal::System));
+/// ```
 #[test]
 fn a_laid_out_popup_the_window_refuses_is_dismissed() {
     let (source, handle) = mount(Some(StubControl::default()));
@@ -1165,6 +1245,23 @@ fn a_laid_out_popup_the_window_refuses_is_dismissed() {
 ///
 /// Red-check: drop any one comparison of the window with what it was, or compare positions across
 /// displays.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        self.size == state.content_size
+/// +        true
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            && on_screen(state) == self.on_screen
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            && !self.moved_to(state)
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            && self.has_its_monitor_in(&state.popup_area)
+/// ```
 #[test]
 fn a_window_that_changed_under_its_popup_takes_it_away() {
     let displays = DisplayRegistry::new();
@@ -1254,6 +1351,11 @@ fn a_window_that_changed_under_its_popup_takes_it_away() {
 /// the turn that would tell it or by what hears of another.
 ///
 /// Red-check: take the displaced popups away whether the window closed or not.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                if !self.closed.get() {
+/// +                if true {
+/// ```
 #[test]
 fn a_closed_window_tells_no_popup_it_displaced() {
     let displays = DisplayRegistry::new();
@@ -1293,6 +1395,17 @@ fn a_closed_window_tells_no_popup_it_displaced() {
 /// window as it was then: that window keeps it, and one that changes after takes it away.
 ///
 /// Red-check: note how the window stood after any request it took, or forget it after any close.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if entry.stage.get() == Stage::Asked(generation) {
+/// +        if true {
+///  entry.window.replace(Some(standing));
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        if entry.stage.get() == Stage::Emptied(last) {
+/// +        if true {
+/// ```
 #[test]
 fn a_popup_shown_again_inside_a_request_stands_by_the_newer_window() {
     let displays = DisplayRegistry::new();
@@ -1339,6 +1452,12 @@ fn a_popup_shown_again_inside_a_request_stands_by_the_newer_window() {
 }
 
 /// Red-check: ask for every popup of the frame, though the window closed at one.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            if self.shared.closed.get() {
+/// +            if false {
+///  break;
+/// ```
 #[test]
 fn a_window_closed_as_a_popup_is_refused_is_asked_for_no_other() {
     let control = StubControl::default();
@@ -1362,6 +1481,15 @@ fn a_window_closed_as_a_popup_is_refused_is_asked_for_no_other() {
 ///
 /// Red-check: compare each state with the one the popup was asked for in, or call a late position a
 /// move.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                window.went_on_to(state);
+/// ```
+/// ```diff
+/// src/window_handle/popup.rs
+/// -            _ => before != now && self.area != state.popup_area,
+/// +            _ => before != now,
+/// ```
 #[test]
 fn a_window_measured_again_and_again_keeps_its_popup() {
     let displays = DisplayRegistry::new();
@@ -1407,6 +1535,10 @@ fn a_window_measured_again_and_again_keeps_its_popup() {
 /// dropped.
 ///
 /// Red-check: note the popup as closed before the window took the request.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -                entry.stage.set(Stage::Asked(last));
+/// ```
 #[test]
 fn an_emptied_popup_the_window_failed_to_close_is_closed_later() {
     let control = StubControl::default();
@@ -1430,6 +1562,11 @@ fn an_emptied_popup_the_window_failed_to_close_is_closed_later() {
 }
 
 /// Red-check: leave a dropped popup's stage as it was.
+/// ```diff
+/// src/window_handle/popup.rs
+/// -        let before = self.entry.stage.replace(Stage::Dismissed);
+/// +        let before = self.entry.stage.get();
+/// ```
 #[test]
 fn a_popup_dropped_by_what_hears_of_another_stays_closed() {
     let control = StubControl::default();
@@ -1479,6 +1616,11 @@ fn source_state(handle: &WindowHandle) -> WindowState {
 ///
 /// Red-check: note the page as asked for before the window took it, or close before the listener
 /// is taken.
+/// ```diff
+/// src/window_handle/popup.rs
+/// +        entry.followed.replace(Some(page.clone()));
+///  match self.show_popup(entry, page.clone(), state) {
+/// ```
 #[test]
 fn a_failed_request_is_made_again_and_costs_no_other_popup() {
     let control = StubControl::default();

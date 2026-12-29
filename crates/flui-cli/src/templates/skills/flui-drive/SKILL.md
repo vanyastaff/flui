@@ -50,7 +50,8 @@ application does and survives the application restarting.
    its elements are not in the tree. Call `dialog_set_answerer` with `client` before the act that opens it:
    `window_dialog` then reads the question, `dialog_answer` answers it by a button, by files you write in
    the call or by a name to save as, and `wait_until` `{"dialog": true}` holds until one is open. Under an
-   open dialog an act is refused `not_actionable`: answer it first.
+   open dialog an act is refused `not_actionable`: answer it first. `dialog_answer_path`, which names files
+   already on the disk, is listed only where the person started the server with `--allow files`.
 7. `window_screenshot` shows what the window looks like, for a check of layout or colour. A pixel of
    it is a point of the window, the unit a tool's point and rectangle are in; where its `scale` is
    not 1, divide by it, and one of a `region` starts at the corner of the `region` it answers with.

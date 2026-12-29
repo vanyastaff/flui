@@ -998,7 +998,7 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
         box_node(Mounted::new(RenderIntrinsicWidth::new(None, None))).child(
             box_node(RenderWrap::new().with_direction(Axis::Vertical))
                 .label("wrap")
-                .child(box_node(RenderRotatedBox::new(1)).child(wide())),
+                .child(box_node(Mounted::new(RenderRotatedBox::new(1))).child(wide())),
         ),
         BoxConstraints::new(0.0, 1000.0, 0.0, 100.0),
     );
@@ -1929,7 +1929,11 @@ pub(super) fn harness_fitted_box_maps_its_child_for_each_fit() {
         ] {
             let run = frame(
                 over(
-                    box_node(RenderFittedBox::new(fit, Alignment::CENTER, Clip::None)),
+                    box_node(Mounted::new(RenderFittedBox::new(
+                        fit,
+                        Alignment::CENTER,
+                        Clip::None,
+                    ))),
                     vec![leaf(width, height)],
                 ),
                 BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -1999,7 +2003,11 @@ pub(super) fn harness_fitted_box_alignment_places_the_fitted_child() {
     for (name, fit, alignment, (width, height), expected) in cases {
         let run = frame(
             over(
-                box_node(RenderFittedBox::new(fit, alignment, Clip::None)),
+                box_node(Mounted::new(RenderFittedBox::new(
+                    fit,
+                    alignment,
+                    Clip::None,
+                ))),
                 vec![leaf(width, height)],
             ),
             BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -2112,7 +2120,7 @@ pub(super) fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
     for (turns, size, corners) in cases {
         let run = frame(
             over(
-                box_node(RenderRotatedBox::new(turns)),
+                box_node(Mounted::new(RenderRotatedBox::new(turns))),
                 vec![leaf(60.0, 40.0)],
             ),
             BoxConstraints::loose(Size::new(200.0, 200.0)),
@@ -2133,7 +2141,10 @@ pub(super) fn harness_rotated_box_turns_swap_size_and_rotate_its_child() {
     // child [0, 200] × [0, 50], so a 60×100 leaf becomes 60×50 and the box
     // reports 50×60.
     let run = frame(
-        over(box_node(RenderRotatedBox::new(1)), vec![leaf(60.0, 100.0)]),
+        over(
+            box_node(Mounted::new(RenderRotatedBox::new(1))),
+            vec![leaf(60.0, 100.0)],
+        ),
         BoxConstraints::loose(Size::new(50.0, 200.0)),
     );
     mismatches.check(
@@ -2225,11 +2236,11 @@ pub(super) fn harness_constraints_transform_box_drops_the_free_axes() {
     for (name, axis, alignment, constraints, size, child) in cases {
         let run = frame(
             over(
-                box_node(RenderConstraintsTransformBox::new(
+                box_node(Mounted::new(RenderConstraintsTransformBox::new(
                     alignment,
                     axis,
                     Clip::None,
-                )),
+                ))),
                 vec![leaf(150.0, 30.0)],
             ),
             constraints,
@@ -2538,9 +2549,9 @@ pub(super) fn harness_transform_and_fractional_translation_move_only_paint() {
         // fraction (0.5, 0.25) of 40×40: origin at (20, 10)
         (
             "fractional translation",
-            box_node(RenderFractionalTranslation::translated(
+            box_node(Mounted::new(RenderFractionalTranslation::translated(
                 TranslationFraction::new(0.5, 0.25),
-            )),
+            ))),
             (20.0, 10.0),
             (50.0, 45.0),
             (5.0, 5.0),
@@ -4118,10 +4129,10 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
     for (name, alignment) in NINE_ALIGNMENTS {
         let run = frame(
             over(
-                box_node(RenderSizedOverflowBox::new(
+                box_node(Mounted::new(RenderSizedOverflowBox::new(
                     alignment,
                     Size::new(60.0, 40.0),
-                )),
+                ))),
                 vec![leaf(100.0, 20.0)],
             ),
             BoxConstraints::loose(Size::new(200.0, 200.0)),
@@ -4145,7 +4156,7 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
     // the requested size is constrained: 300×300 under a loose 200
     let run = frame(
         over(
-            box_node(RenderSizedOverflowBox::centered(300.0, 300.0)),
+            box_node(Mounted::new(RenderSizedOverflowBox::centered(300.0, 300.0))),
             vec![leaf(100.0, 20.0)],
         ),
         BoxConstraints::loose(Size::new(200.0, 200.0)),
@@ -4166,7 +4177,7 @@ pub(super) fn harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowi
     // a tight parent sizes the child too: both 80×80
     let run = frame(
         over(
-            box_node(RenderSizedOverflowBox::centered(60.0, 40.0)),
+            box_node(Mounted::new(RenderSizedOverflowBox::centered(60.0, 40.0))),
             vec![leaf(100.0, 20.0)],
         ),
         BoxConstraints::tight(Size::new(80.0, 80.0)),
@@ -4279,9 +4290,9 @@ pub(super) fn harness_constrained_overflow_box_fits_and_aligns_for_each_fit() {
     {
         let run = frame(
             over(
-                box_node(RenderConstrainedOverflowBox::new(
+                box_node(Mounted::new(RenderConstrainedOverflowBox::new(
                     alignment, min_width, max_width, min_height, max_height, fit,
-                )),
+                ))),
                 vec![leaf(150.0, 30.0)],
             ),
             at_most_100,
@@ -4378,7 +4389,7 @@ pub(super) fn harness_baseline_moves_its_child_baseline_to_the_offset() {
     for (name, kind, offset, alphabetic, constraints, size, top) in cases {
         let run = frame(
             over(
-                box_node(RenderBaseline::new(kind, offset)),
+                box_node(Mounted::new(RenderBaseline::new(kind, offset))),
                 vec![box_node(SizedBaselineProbe {
                     box_size: Size::new(40.0, 30.0),
                     alphabetic_offset: alphabetic,

@@ -62,6 +62,12 @@ pub struct Room {
 const _: () = assert!(size_of::<Room>() == 32);
 
 impl Room {
+    /// The room without a bound along either axis.
+    pub const OPEN: Self = Self {
+        width: Span::OPEN,
+        height: Span::OPEN,
+    };
+
     /// The room that holds `size` and no other.
     #[must_use]
     pub fn tight(size: Size) -> Self {
@@ -115,6 +121,19 @@ impl Room {
         Size::new(self.width.clamp(size.width), self.height.clamp(size.height))
     }
 
+    /// `size` brought into the bounds as [`clamp`](Self::clamp) does, scaled as a whole while they
+    /// allow it, so that it keeps its ratio. A size without an area is clamped.
+    #[must_use]
+    pub fn clamp_keeping_ratio(&self, size: Size) -> Size {
+        BoxConstraints::new(
+            self.width.lower(),
+            self.width.upper(),
+            self.height.lower(),
+            self.height.upper(),
+        )
+        .constrain_size_and_attempt_to_preserve_aspect_ratio(size)
+    }
+
     /// The largest size of the room, and `or` along an axis that has none, brought into the
     /// bounds as [`clamp`](Self::clamp) does.
     #[must_use]
@@ -153,6 +172,22 @@ impl Room {
         }
     }
 
+    /// The room without bounds along `axis`: what a box that lets its child leave it gives. A
+    /// question about the content stays one.
+    #[must_use]
+    pub fn open(self, axis: Axis) -> Self {
+        self.map_along(axis, |span| span.with_bounds(0.0, f64::INFINITY))
+    }
+
+    /// The room with its two axes exchanged, for a child that is turned by a quarter.
+    #[must_use]
+    pub const fn flipped(self) -> Self {
+        Self {
+            width: self.height,
+            height: self.width,
+        }
+    }
+
     /// The room with the box's `own` limits along `axis`, which hold as far as its bounds allow.
     ///
     /// Where the room asks about the content, [`clamp`](Self::clamp) and [`fill`](Self::fill) keep
@@ -188,6 +223,18 @@ impl Room {
             width: hand_on(self.width),
             height: hand_on(self.height),
         }
+    }
+
+    /// The bounds a child that answered `size` here is asked for its line in: that size along an
+    /// axis whose content the room asks for.
+    pub(super) fn answered_by(self, size: Size) -> BoxConstraints {
+        let settle = |span: Span, extent: f64| match span.asks() {
+            Some(_) => Span::between(extent, extent),
+            None => span,
+        };
+        let width = settle(self.width, size.width);
+        let height = settle(self.height, size.height);
+        BoxConstraints::new(width.least, width.most, height.least, height.most)
     }
 
     const fn along(&self, axis: Axis) -> Span {
@@ -247,6 +294,11 @@ impl PartialEq for Span {
 impl Eq for Span {}
 
 impl Span {
+    const OPEN: Self = Self {
+        least: 0.0,
+        most: f64::INFINITY,
+    };
+
     /// The bounds, ordered and 0 or more, of a room that asks nothing.
     fn between(least: f64, most: f64) -> Self {
         // `max` answers the number beside a NaN, and either of two zeros: the sum with 0 is the

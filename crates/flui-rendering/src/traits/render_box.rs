@@ -345,7 +345,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// An object that overrides `compute_distance_to_actual_baseline` to a real
     /// value, or deliberately to `None`, must
     /// leave this `false`.
-    fn forwards_baseline_to_only_child(&self) -> bool {
+    fn forwards_baseline_to_only_child(&self, _baseline: TextBaseline) -> bool {
         false
     }
 
@@ -875,8 +875,8 @@ where
         T::compute_distance_to_actual_baseline(self, baseline)
     }
 
-    fn forwards_baseline_to_only_child(&self) -> bool {
-        <T as RenderBox>::forwards_baseline_to_only_child(self)
+    fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
+        <T as RenderBox>::forwards_baseline_to_only_child(self, baseline)
     }
 
     // Effect-layer and lifecycle forwards — mirror the `actual_baseline_raw`

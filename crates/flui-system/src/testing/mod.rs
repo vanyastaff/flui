@@ -2,7 +2,7 @@
 //! (ADR-0154 §10, ADR-0243): [`ScriptedSystem`], over a
 //! [`ScriptedLauncher`], [`ScriptedFileDialogs`], [`ScriptedMessageBoxes`],
 //! [`ScriptedShare`], [`ScriptedAutostart`], [`ScriptedUserDirs`] and
-//! [`ScriptedJumpList`] on the scenario primitive
+//! [`ScriptedQuickActions`] on the scenario primitive
 //! ([`flui_platform::capability::scripted`]), and a [`ScriptedShortcuts`],
 //! a [`ScriptedTaskbar`] and a [`ScriptedOs`] the test speaks for directly.
 //!
@@ -27,6 +27,7 @@ pub(crate) mod window;
 
 mod grants;
 mod notifications;
+mod quick_actions;
 mod secrets;
 mod status_icon;
 
@@ -47,10 +48,10 @@ use crate::dialog::{
     MessageBoxResult, MessageBoxes, OpenRequest, OpenResult, SaveRequest, SaveResult,
 };
 use crate::grant::Grants;
-use crate::jump_list::{JumpList, JumpListBackend, JumpListResult, JumpListTask};
 use crate::notifications::Notifications;
 use crate::os::{Architecture, Os, OsBackend, OsInfo, OsVersion};
 use crate::providers::{Providers, Provision};
+use crate::quick_actions::QuickActions;
 use crate::secrets::Secrets;
 use crate::share::{Share, ShareBackend, ShareRequest, ShareResult};
 use crate::shortcuts::{
@@ -61,6 +62,7 @@ use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarEntry};
 use crate::user_dirs::{UserDir, UserDirBackend, UserDirResult, UserDirs};
 pub use grants::{GrantStore, ScriptedGrants};
 pub use notifications::ScriptedNotifications;
+pub use quick_actions::ScriptedQuickActions;
 pub use secrets::{ScriptedSecrets, SecretVault};
 pub use status_icon::ScriptedStatusArea;
 
@@ -476,34 +478,6 @@ impl ShareBackend for ScriptedShare {
     }
 }
 
-/// A jump list whose system is a [`Script`] of task lists.
-#[derive(Clone, Debug)]
-pub struct ScriptedJumpList {
-    script: Script<Vec<JumpListTask>, JumpListResult>,
-}
-
-impl ScriptedJumpList {
-    /// A jump list whose script is on `scenario`, with nothing scripted.
-    #[must_use]
-    pub fn on(scenario: &Scenario) -> Self {
-        Self {
-            script: scenario.script("jump list"),
-        }
-    }
-
-    /// The script.
-    #[must_use]
-    pub fn script(&self) -> &Script<Vec<JumpListTask>, JumpListResult> {
-        &self.script
-    }
-}
-
-impl JumpListBackend for ScriptedJumpList {
-    fn set_tasks(&self, tasks: Vec<JumpListTask>, answer: Resolver<JumpListResult>) {
-        self.script.receive(tasks, answer);
-    }
-}
-
 /// A system that says it is the [`OsInfo`] the test set: "Scripted OS"
 /// 1.0.0 on x86-64 until [`set_info`](Self::set_info). Cheap to clone;
 /// clones share the answer.
@@ -554,7 +528,7 @@ pub struct ScriptedSystem {
     shortcuts: ScriptedShortcuts,
     taskbar: ScriptedTaskbar,
     user_dirs: ScriptedUserDirs,
-    jump_list: ScriptedJumpList,
+    quick_actions: ScriptedQuickActions,
     os: ScriptedOs,
     grants: ScriptedGrants,
     secrets: ScriptedSecrets,
@@ -593,7 +567,7 @@ impl ScriptedSystem {
             shortcuts: ScriptedShortcuts::default(),
             taskbar: ScriptedTaskbar::default(),
             user_dirs: ScriptedUserDirs::on(scenario),
-            jump_list: ScriptedJumpList::on(scenario),
+            quick_actions: ScriptedQuickActions::default(),
             os: ScriptedOs::default(),
             grants: ScriptedGrants::default(),
             secrets: ScriptedSecrets::default(),
@@ -650,10 +624,10 @@ impl ScriptedSystem {
         &self.user_dirs
     }
 
-    /// The jump list the plugin provides over.
+    /// The quick actions the plugin provides over.
     #[must_use]
-    pub fn jump_list(&self) -> &ScriptedJumpList {
-        &self.jump_list
+    pub fn quick_actions(&self) -> &ScriptedQuickActions {
+        &self.quick_actions
     }
 
     /// The operating system the plugin provides over.
@@ -697,7 +671,7 @@ impl Plugin for ScriptedSystem {
         let shortcuts = self.shortcuts.clone();
         let taskbar = self.taskbar.clone();
         let user_dirs = self.user_dirs.clone();
-        let jump_list = self.jump_list.clone();
+        let quick_actions = self.quick_actions.clone();
         let os = self.os.clone();
         let grants = self.grants.clone();
         let secrets = self.secrets.clone();
@@ -728,8 +702,8 @@ impl Plugin for ScriptedSystem {
             user_dirs: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(UserDirs::new(user_dirs.clone(), ctx))
             }),
-            jump_list: Provision::provided(move |ctx: &ProviderContext<'_>| {
-                Ok::<_, Unsupported>(JumpList::new(jump_list.clone(), ctx))
+            quick_actions: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                QuickActions::try_new(quick_actions.of(ctx), ctx)
             }),
             os: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Os::new(os.clone(), ctx))

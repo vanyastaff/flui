@@ -534,7 +534,7 @@ fn bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds() {
 /// unevenly scaled placement matches the `f64` kernel within two codes, with `rgb <= alpha` at
 /// every pixel. The nine fetches are the sampler's, each to 1/256 of a texel.
 ///
-/// Red-check: drop the `FLAG_BICUBIC` branch of `fs_main` in `image_shader.wgsl` and
+/// Red-check: answer `false` for `is_cubic` in `footprintOf` of `include/tiled_read.wgsl` and
 /// the comparison fails.
 #[test]
 fn image_shader_high_quality_matches_mitchell_weights() {

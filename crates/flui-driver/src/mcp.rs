@@ -47,7 +47,7 @@ mod traces;
 mod turns;
 mod waits;
 
-pub use grant::{Grant, IDLE_TIMEOUT, groups};
+pub use grant::{Grant, IDLE_TIMEOUT, authorities, groups};
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -576,6 +576,11 @@ impl Tools {
                  its text and place, so read it when a call did not do what you expected.",
             ),
             (
+                "dialog.answer_path",
+                " The person let you name files of the machine the app runs on: \
+                 `dialog_answer_path` gives an open file dialog their absolute paths.",
+            ),
+            (
                 "app.reload",
                 " After an edit to the app's sources, `app_reload` rebuilds it and answers with \
                  the compiler's errors when it fails.",
@@ -584,6 +589,12 @@ impl Tools {
                 "app.process",
                 " When the app stops answering, `app_process` says how its process ended and the \
                  last lines it wrote.",
+            ),
+            (
+                "session.close",
+                " `session_close` lets the app go once you are done with it: what your calls left in \
+                 it ends, a person or a test may drive it, and it runs on. A call after it connects \
+                 again.",
             ),
             (
                 "app.explore",
@@ -630,7 +641,7 @@ fn kept(mut result: Value) -> Value {
 
 /// Refuses a parameter the method does not have, which reading its parameters would pass over.
 fn check(row: &Row, arguments: &Value) -> Result<(), String> {
-    let schema = row.params_schema();
+    let schema = schema::taken(row);
     let Some(key) = Shape::root(&schema).unknown_key(arguments) else {
         return Ok(());
     };
@@ -638,6 +649,9 @@ fn check(row: &Row, arguments: &Value) -> Result<(), String> {
         .properties()
         .map(|property| property.name)
         .collect();
+    if known.is_empty() {
+        return Err(format!("there is no `{key}`; it takes no parameters"));
+    }
     Err(format!(
         "there is no `{key}`; the parameters are {}",
         known.join(", ")

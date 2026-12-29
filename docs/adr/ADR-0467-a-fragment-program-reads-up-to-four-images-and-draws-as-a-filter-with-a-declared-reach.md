@@ -4,9 +4,12 @@
 - **Date:** 2026-12-16
 - **Revised:** 2026-12-24: §1 gives the textures of a program and its uniform block a group each (ADR-0524).
 - **Revised:** 2026-12-29: §5 states the range of a program's answer, which the host cut to `0..=1`.
+- **Revised:** 2026-12-29: §1 states the images of a slot as ADR-0564 has them.
 - **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for `ProgramDraws`' fields only: `ProgramDraws` and
   `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`)
+- **Superseded-by:** [ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md)
+  §1 only for where a slot's texels lie, how they are tiled and which level is read
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§1, a program registered and built off the frame: its `ProgramDraws` gains the program's use),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
@@ -79,19 +82,19 @@ under it changes. Option 5 gives up the one layout.
 A program binds four `texture_2d<f32>` slots, their samplers and the input of §2 at group 1, which is kept
 while they stand, and its host block at group 2, at an offset of the frame's uniform ring
 ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §1).
-The block holds one 64-byte record per slot (its atlas `uv_rect`, its inverse 2×3 transform,
-the two tile modes and the filter quality): 4560 bytes, held by a `const` size assertion, of which a draw
+The block holds one 48-byte record per slot (its inverse 2×3 transform, the two tile modes, the filter
+quality and the levels it reads): 4512 bytes, held by a `const` size assertion, of which a draw
 writes those up to the last uniform its program was given. A slot is an `ImageShader`, the
 type an image paint already uses, so a slot has per-axis tile modes, a transform and a filter
-quality, and is placed in the atlas as a small image draw is.
+quality, and reads the texture an image shader of its quality reads (ADR-0564 §1).
 
 A program reads a slot through `flui_image(slot: u32, uv: vec2<f32>) -> vec4<f32>`:
 - `uv` is normalised to the slot image, 0 to 1 over its width and height, before the slot's
   transform;
 - the read uses `textureSampleLevel` with an explicit level, so it is legal in non-uniform
   control flow;
-- tile modes, `Decal` included, are applied in the shader, texel by texel, since a slot is a rectangle of
-  the atlas; an image without a range, read at level zero, is the picture its image shader draws (ADR-0501 §6).
+- the sampler tiles it, the footprint of the fill's own `uv` names the level at `Medium` and `High`, and a
+  program names another footprint by `flui_image_grad` ([ADR-0564](ADR-0564-a-fragment-programs-image-is-tiled-by-the-sampler-and-read-at-the-footprint-it-names.md) §3).
 
 A slot that is not given reads a 1 × 1 transparent texture.
 

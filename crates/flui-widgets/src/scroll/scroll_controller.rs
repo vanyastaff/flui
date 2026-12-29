@@ -289,6 +289,14 @@ impl ScrollController {
     /// the run under way, or the offset it is at. A fling, whose end its physics finds, counts as
     /// being where it is.
     pub(super) fn heading(&self) -> f64 {
+        self.bound_for().map_or(self.pixels(), |target| {
+            target.clamp(self.min_scroll_extent(), self.max_scroll_extent())
+        })
+    }
+
+    /// The offset a command that waits asks for, or the target of the run under way; `None`
+    /// where nothing takes the position anywhere it can name.
+    pub(super) fn bound_for(&self) -> Option<f64> {
         let asked = match &self.pending_command.borrow().pending {
             Some(
                 PendingScrollCommand::AnimateTo { target_pixels, .. }
@@ -296,11 +304,7 @@ impl ScrollController {
             ) => Some(*target_pixels),
             Some(PendingScrollCommand::Cancel) | None => None,
         };
-        asked
-            .or_else(|| (self.hooks()?.heading)())
-            .map_or(self.pixels(), |target| {
-                target.clamp(self.min_scroll_extent(), self.max_scroll_extent())
-            })
+        asked.or_else(|| (self.hooks()?.heading)())
     }
 
     /// The wheel handling of the scrollable this controller is attached to:
@@ -459,6 +463,21 @@ impl ScrollController {
         // Pixel publication precedes pending-curve destruction, so a newer jump
         // or animation cannot be overwritten by this jump's accepted tail.
         failure.retire(retired);
+        failure.resume();
+    }
+
+    /// Say the content by another offset, in a range that ends at `max_scroll_extent`
+    /// ([`ScrollOffsetWriter::restate`]). A motion in flight ends, since its offsets mean
+    /// nothing now, and a command that waits is dropped; both after the new offset is in place.
+    pub(super) fn restate(&self, pixels: f64, max_scroll_extent: f64) {
+        let mut failure = FirstPanic::new();
+        let waiting = self.take_pending_command();
+        failure.contain(|| self.writer.restate(pixels, max_scroll_extent));
+        if let Some(hooks) = self.hooks() {
+            failure.contain(|| (hooks.stop)());
+            failure.retire(hooks);
+        }
+        failure.retire(waiting);
         failure.resume();
     }
 
