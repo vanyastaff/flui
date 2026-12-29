@@ -20,21 +20,14 @@
 //! `flui test --goldens` and `flui test --bless` say which of the first two they mean in one
 //! variable, `FLUI_GOLDENS` (`required` or `blessed`), whatever the shell they are run in has set.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
+
+use flui_foundation::testing::references::{BLESS, HoldOutcome, REQUIRE, ReferenceRun};
 
 use super::golden::{AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore};
 
-/// The variable that makes a run bless.
-const BLESS: &str = "FLUI_BLESS";
-/// The variable that makes a frame a run cannot verify fail it.
-const REQUIRE: &str = "FLUI_REQUIRE_GOLDENS";
-/// The variable in which `flui test` names the policy, before either of those.
-const POLICY: &str = "FLUI_GOLDENS";
 /// The variable naming where a failure's images go.
 const DUMP_DIR: &str = "FLUI_READBACK_DUMP_DIR";
-/// The variable naming the file each hold adds a line to.
-const LOG: &str = "FLUI_GOLDENS_LOG";
 /// The variable that fixes lavapipe's rasteriser thread count.
 const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
 
@@ -63,10 +56,8 @@ pub struct HoldFailure(String);
 /// The policy of one golden run, read from its environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoldenRun {
-    bless: bool,
-    require: bool,
+    run: ReferenceRun,
     failures: PathBuf,
-    log: Option<PathBuf>,
     rasterizer_threads: Option<u32>,
 }
 
@@ -83,17 +74,9 @@ impl GoldenRun {
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
         default_failures: impl Into<PathBuf>,
     ) -> Self {
-        let policy = var(POLICY);
-        let (bless, require) = match policy.as_deref().and_then(|policy| policy.to_str()) {
-            Some("blessed") => (true, false),
-            Some("required") => (false, true),
-            _ => (var(BLESS).is_some(), var(REQUIRE).is_some()),
-        };
         Self {
-            bless,
-            require,
+            run: ReferenceRun::from_vars(&var),
             failures: var(DUMP_DIR).map_or_else(|| default_failures.into(), PathBuf::from),
-            log: var(LOG).map(PathBuf::from),
             rasterizer_threads: var(RASTERIZER_THREADS)
                 .and_then(|value| value.to_str()?.parse::<u32>().ok()),
         }
@@ -118,7 +101,7 @@ impl GoldenRun {
         dir: impl Into<PathBuf>,
         adapter: &AdapterIdentity,
     ) -> Result<GoldenStore, GoldenError> {
-        if self.bless {
+        if self.run.bless {
             GoldenStore::open_or_begin(dir, adapter)
         } else {
             GoldenStore::open(dir)
@@ -137,9 +120,10 @@ impl GoldenRun {
         name: &str,
         reason: &str,
     ) -> Result<Held, HoldFailure> {
-        self.log(Outcome::Unverified, &dir.join(format!("{name}.png")));
+        self.run
+            .log(HoldOutcome::Unverified, &dir.join(format!("{name}.png")));
         let report = format!("{name}: no renderer draws the frame: {reason}");
-        if self.require || self.bless {
+        if self.run.require || self.run.bless {
             return Err(HoldFailure(format!(
                 "{report}\nThe run requires goldens ({REQUIRE} or {BLESS} is set)."
             )));
@@ -162,13 +146,13 @@ impl GoldenRun {
         frame: &GoldenFrame<'_>,
     ) -> Result<Held, HoldFailure> {
         let name = frame.name();
-        let outcome = if self.bless {
+        let outcome = if self.run.bless {
             store.bless(adapter, frame)
         } else {
             store.compare(adapter, frame)
         }
         .map_err(|error| HoldFailure(format!("{name}: {error}")))?;
-        self.log(Outcome::of(&outcome), &store.reference_path(name));
+        self.run.log(told(&outcome), &store.reference_path(name));
         match outcome {
             GoldenOutcome::Matches { .. } => Ok(Held::Matches),
             GoldenOutcome::Unchanged => Ok(Held::Unchanged),
@@ -191,12 +175,12 @@ impl GoldenRun {
                      verified.\nnamed:\n{named}\nthis run:\n{run}\ncandidate: {written}",
                     store.record_path().display()
                 );
-                if self.bless {
+                if self.run.bless {
                     return Err(HoldFailure(format!(
                         "{report}\nA bless writes nothing off the named adapter."
                     )));
                 }
-                if self.require {
+                if self.run.require {
                     return Err(HoldFailure(report));
                 }
                 Ok(Held::Skipped(report))
@@ -205,52 +189,13 @@ impl GoldenRun {
     }
 }
 
-/// The word a line of the log opens with.
-#[derive(Debug, Clone, Copy)]
-enum Outcome {
-    Matches,
-    Unchanged,
-    Blessed,
-    Differs,
-    Unverified,
-}
-
-impl Outcome {
-    fn of(outcome: &GoldenOutcome) -> Self {
-        match outcome {
-            GoldenOutcome::Matches { .. } => Self::Matches,
-            GoldenOutcome::Unchanged => Self::Unchanged,
-            GoldenOutcome::Blessed { .. } => Self::Blessed,
-            GoldenOutcome::Differs(_) => Self::Differs,
-            GoldenOutcome::CannotVerify { .. } => Self::Unverified,
-        }
-    }
-
-    const fn word(self) -> &'static str {
-        match self {
-            Self::Matches => "matches",
-            Self::Unchanged => "unchanged",
-            Self::Blessed => "blessed",
-            Self::Differs => "differs",
-            Self::Unverified => "unverified",
-        }
-    }
-}
-
-impl GoldenRun {
-    /// Adds the line of one hold to the run's log, in one write, as the tests of a run hold
-    /// their frames at once. A log that cannot be written costs the run its summary, not a test.
-    fn log(&self, outcome: Outcome, reference: &Path) {
-        let Some(log) = &self.log else { return };
-        let line = format!("{}\t{}\n", outcome.word(), reference.display());
-        let added = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .and_then(|mut log| log.write_all(line.as_bytes()));
-        if let Err(error) = added {
-            tracing::debug!(log = %log.display(), %error, "the golden log was not written");
-        }
+fn told(outcome: &GoldenOutcome) -> HoldOutcome {
+    match outcome {
+        GoldenOutcome::Matches { .. } => HoldOutcome::Matches,
+        GoldenOutcome::Unchanged => HoldOutcome::Unchanged,
+        GoldenOutcome::Blessed { .. } => HoldOutcome::Blessed,
+        GoldenOutcome::Differs(_) => HoldOutcome::Differs,
+        GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
     }
 }
 
@@ -268,7 +213,9 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{BLESS, DUMP_DIR, GoldenRun, Held, LOG, POLICY, RASTERIZER_THREADS, REQUIRE};
+    use flui_foundation::testing::references::{BLESS, LOG, POLICY, REQUIRE};
+
+    use super::{DUMP_DIR, GoldenRun, Held, RASTERIZER_THREADS};
     use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
 
     const NAMED: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
@@ -308,10 +255,10 @@ mod tests {
     fn the_environment_names_the_policy() {
         let dir = Path::new("/scratch");
         let plain = run(&[], dir);
-        assert!(!plain.bless && !plain.require);
+        assert!(!plain.run.bless && !plain.run.require);
         assert_eq!(plain.failures, dir.join("failures"));
-        assert!(run(&[BLESS], dir).bless && !run(&[BLESS], dir).require);
-        assert!(run(&[REQUIRE], dir).require && !run(&[REQUIRE], dir).bless);
+        assert!(run(&[BLESS], dir).run.bless && !run(&[BLESS], dir).run.require);
+        assert!(run(&[REQUIRE], dir).run.require && !run(&[REQUIRE], dir).run.bless);
         // The word of `flui test` stands, whatever the shell left set.
         for (policy, blesses) in [("blessed", true), ("required", false)] {
             let told = GoldenRun::from_vars(
@@ -322,7 +269,11 @@ mod tests {
                 },
                 dir,
             );
-            assert_eq!((told.bless, told.require), (blesses, !blesses), "{policy}");
+            assert_eq!(
+                (told.run.bless, told.run.require),
+                (blesses, !blesses),
+                "{policy}"
+            );
         }
         let set = |value: &'static str| {
             GoldenRun::from_vars(

@@ -7,6 +7,9 @@
 //! text is as wide as its letters and as tall as its lines.
 
 mod lines;
+mod pin;
+
+pub use pin::{LayoutPin, LayoutShift, LayoutShifts, PinnedElement, ShiftedPlace};
 
 use crate::geometry::{LogicalInsets, LogicalRect};
 use crate::inspect::InspectHandle;

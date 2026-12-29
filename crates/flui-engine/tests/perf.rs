@@ -2,6 +2,9 @@
 //! in `crates/flui-engine/perf/baseline/` (ADR-0396): a frame with no path
 //! takes no four-sample pass, and a frame of paths draws them in its content
 //! passes at four samples with no downgrade (ADR-0454 §2 and §3).
+//!
+//! The module `window_frames` holds what a window's renderer does for a scene of 1 000 chunks:
+//! its first frame, two partial ones and a scroll.
 
 #![cfg(feature = "testing")]
 
@@ -22,6 +25,9 @@ use flui_painting::{
 };
 use flui_testing::perf::Baselines;
 
+#[path = "perf/window_frames.rs"]
+mod window_frames;
+
 const SIZE: u32 = 512;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -32,6 +38,10 @@ const SCENARIOS: &[&str] = &[
     "path_free_frame",
     "path_heavy_frame",
     "resident_path_mesh",
+    "window_first_frame",
+    "window_panel_under_chunks",
+    "window_recolored_chunk",
+    "window_scrolled_one_screen",
 ];
 
 fn baselines() -> Baselines {
@@ -331,6 +341,8 @@ fn warm_frame(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>, scene: &Scen
     work
 }
 
+/// The keys the files of the frames a [`FramePainter`] draws hold; a scenario of a window's
+/// renderer holds every raster key (`flui_testing::raster_counters`).
 fn counts(work: &GpuWork) -> [(&'static str, u64); 6] {
     [
         ("draws", work.draws),

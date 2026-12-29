@@ -195,6 +195,8 @@ pub struct FluiViewIvars {
     native_parts: RefCell<Vec<Rect<f64>>>,
     /// The window's native views, which hear that the keyboard may have moved.
     native_views: std::cell::OnceCell<std::rc::Weak<WindowViews>>,
+    /// A frame of a new size is drawn, which the transaction of the turn shows.
+    is_turning: Cell<bool>,
 }
 
 /// The process's lock owner and the window a content view tells it about:
@@ -735,6 +737,7 @@ impl FluiView {
             pointer_lock,
             native_parts: RefCell::default(),
             native_views: std::cell::OnceCell::new(),
+            is_turning: Cell::new(false),
         }));
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; the
         // `super(this)` receiver is the partially-initialized allocation with
@@ -1168,9 +1171,19 @@ impl FluiView {
     /// wait holds it, so the flag is cleared after the frame. The text sizes the frame lacks are answered
     /// on this thread, and the runtime draws it again inside this one delivery (ADR-0183).
     fn run_resized_frame(&self) {
+        self.ivars().is_turning.set(true);
         self.present_with_transaction(true);
-        let _after = std::mem::DropGuard::new(self, |view| view.present_with_transaction(false));
+        let _after = std::mem::DropGuard::new(self, |view| {
+            view.ivars().is_turning.set(false);
+            view.present_with_transaction(false);
+        });
         self.run_asked_frame();
+    }
+
+    /// The frame that moved native views is presented. One of a new size may be drawn again in the
+    /// same delivery, and goes the way of the first.
+    fn native_views_settled(&self) {
+        self.present_with_transaction(self.ivars().is_turning.get());
     }
 
     /// Has the frames presented in the Core Animation transaction they are drawn in, or as soon as

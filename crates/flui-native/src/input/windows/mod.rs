@@ -29,6 +29,8 @@ pub mod direct_manipulation;
 mod history;
 pub mod keys;
 #[cfg(windows)]
+mod native_views;
+#[cfg(windows)]
 mod popups;
 #[cfg(windows)]
 mod raw;
@@ -78,6 +80,8 @@ use flui_foundation::geometry::{DevicePixelRatio, Point};
 #[cfg(windows)]
 use flui_platform::input::keyboard::Modifiers;
 
+#[cfg(windows)]
+use self::native_views::OfAView;
 #[cfg(windows)]
 use self::raw::Origin;
 #[cfg(windows)]
@@ -493,6 +497,11 @@ impl WindowMessages for InputWindows {
                 input.left_non_client(hwnd);
             }
             return None;
+        }
+        if let Some(input) = &input
+            && let Some(OfAView(answer)) = input.view_takes(hwnd, msg, wparam, lparam)
+        {
+            return answer;
         }
         match msg {
             DM_POINTERHITTEST => {
@@ -1281,6 +1290,8 @@ impl InputWindow {
             scale: self.scale_factor(),
             clock: &self.message_clock,
             registry: &self.registry,
+            takes_whole_frames: !crate::owner::windows::window_chrome()
+                .is_some_and(|chrome| chrome.shares_contacts(self.window)),
         };
         let mut reads = self.pointer_reads.take();
         let inputs = reads.input(window, message, pointer);
