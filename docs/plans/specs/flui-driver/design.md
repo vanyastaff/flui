@@ -171,7 +171,7 @@ placed by that record's procedure.
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
-| layout | examination | `layout.explain` (A; ADR-0582); `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
+| layout | examination | `layout.explain` (A; ADR-0582); `layout.snapshot` (A); `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
 | pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
@@ -768,27 +768,21 @@ neighbours, and the render object each part of either comes from. The background
 text comes from the scene's paints; when they do not determine it (an image or gradient behind, an
 effect over it), the text is not checked and the report lists it under `not_checked` (ADR-0400 §5).
 
-**Assertions** (`layout.expect`, D) are methods of the CLI and MCP `layout` group, and a `Tester`
-reads the same facts through `Tester::rect` and the layout reads of ADR-0400 §5. Each assertion
-below is one `layout.expect` check:
-
-- the label's ink bounds are centred in the button's content box on both axes;
-- the name and email fields are aligned at the leading edge;
-- the title's contrast is at least 4.5;
-- the row's children have equal gaps;
-- the price is not truncated.
-
-The default tolerance is 0.5 logical px. A failure says what was measured: "ink centre (164.0,
-22.5) vs container centre (158.0, 22.0): 6.0 px right, 0.5 px down".
+**Assertions** are reads of a `Tester` over the same facts (ADR-0400 §5): `Tester::expect_centred` (the
+content in the centre of the box drawn around it) and `Tester::expect_even_gaps` (the gaps to its
+neighbours alike), to half a pixel, else a failure with the lines of `layout.explain`: how far, by whose
+doing, at which line. There is no method that asserts: a model reads the same lines, and what it would
+state it can compare. A shared edge, a contrast and a cut text are read by `Tester::rect` and
+`audit.screen`.
 
 **Lint** (rules of `audit.screen`, A). The rules live in `flui-rendering::audit` (geometry) and
 `flui-semantics::audit` (roles), as pure functions over facts:
 
 | Rule | Fires when | Default threshold |
 |---|---|---|
-| `off_centre` | text whose `TextAlign` or parent alignment is centre has ink centre ≠ container content centre | > 0.5 px |
+| `off_centre` | built: the one text of a control stands above or below the middle of the box the control draws or fills (ADR-0238 §10) | more than 1 px and at most 4 |
 | `near_miss_alignment` | sibling leading or trailing edges, centres or baselines differ but by little | tolerance (0.5 px, shared with assertions) < Δ ≤ 4 px |
-| `uneven_gap` | in a row, column or wrap, one gap differs from the others while the rest are equal | > 0.5 px |
+| `uneven_gap` | no rule: 138 lines of the gallery's 110 pages have one on purpose; `Tester::expect_even_gaps` asks | |
 | `text_cut` | lines are clipped or left out past `max_lines` with no ellipsis; a text that is painted past its box is `content_overflow` (siblings that overlap and an ellipsis are no rule: ADR-0238 §10) | more than a tenth of a line, or 0.5 px at a side |
 | `outside_window` / `outside_safe_area` | content past the window or the safe-area insets | > 0 px |
 | `low_contrast` | WCAG 2.2 relative-luminance contrast below 4.5, or 3 for large text: ≥ 24 logical px, or ≥ 18.66 logical px bold (18 pt and 14 pt, a logical px taken as a CSS px). Disabled controls are skipped and listed in `not_checked` | ratio, compared exactly: the colours come from the scene, not from sampled pixels |
@@ -1142,7 +1136,7 @@ fixture, with an identifier on every interactive widget.
     fails, an app that ends or hangs) is found, shortened to the steps it needs, and fails again when
     they are taken again.
 - **Layout and parity.**
-  - Layout rules: one table over fixtures with a label off centre by 6 px, near-miss leading edges
+  - Layout rules: one table over fixtures with a label off centre by 3.6 px, near-miss leading edges
     2 px apart, one uneven gap, a text clipped with no ellipsis, content past the
     safe area, and contrast 4.4 vs 4.6 at the WCAG boundary. Each fixture also has a corrected
     twin, which must produce no finding.
@@ -1180,8 +1174,8 @@ fixture, with an identifier on every interactive widget.
   the Simulator's window through the macOS lane, on the shared desktop and guarded as that lane
   is, with the screen's place in the window published by no API; and an XCUITest runner, which
   D5's "no Swift" forbids.
-- **Layout intent is inferred.** `off_centre` and `near_miss_alignment` infer intent from alignment
-  and geometry, so a deliberate optical offset is a false positive. That is why waivers exist, and
+- **Layout intent is inferred.** `off_centre` and `near_miss_alignment` infer intent from the drawn
+  geometry, so a deliberate offset can be a false positive. That is why waivers exist, and
   why findings carry their numbers and are reported, not silently fixed. The thresholds start
   strict and are tuned on the gallery and Notes before the lint becomes a default check.
 - **A user-activity guard can miss input.** Low-level hooks see what the OS routes through them;

@@ -166,8 +166,8 @@ Headless-окно отдаёт кадры приёмнику, который н�
   рисуются в покое, поэтому картинка не зависит от часов.
 - **Где живут трейты.** Кит стоит в ярусе K над движком (ярус R) и называть движок не может,
   движок не может называть крейт над собой. Оба трейта объявлены в `flui_layer::testing`,
-  который называют оба; кит их реэкспортирует, фича `testing` движка реализует поверх
-  `RetainedCapture`, захвата, которым движок уже проверяет себя сам.
+  который называют оба; кит их реэкспортирует. Фича `testing` движка реализует `Present` на слоте
+  `Standing` (ADR-0554 §5): это путь приложения, а `RetainedCapture` второй экземпляр слота.
 - **Одно правило damage.** Правило приёмника, который хранит картинку, это `RasterBase`:
   `damage_for` складывает damage публикации с damage пользователей обновлённых текстур и держит
   порог над суммой, поэтому хосты и приёмник кита составляют damage кадра одной функцией.
@@ -266,7 +266,7 @@ layout, сухой baseline), сверяется с тем, что он раск
 | `flui_layer::testing` | трейты `Rasterize` (с `record`) и `Present`, `WindowFrame`, `RasterImage` | `testing` |
 | `flui-layer`, `flui-app` | damage пользователей текстур кадра переезжает из `RasterHost` в `RasterBase` | продуктовый код, перенос |
 | `flui_testing::frame`, `TestWindow::drawn_by` | реэкспорт `Present`; приёмник окна с рендерером (`host::window_renderer`) | всегда |
-| `flui_engine::testing` | реализация трейтов над `RetainedCapture`; печать Command IR | `testing` |
+| `flui_engine::testing` | `WindowRenderers`: `Present` на слоте `Standing`; печать Command IR | `testing` |
 | `flui-engine`, цель `perf` | сценарии движка без слоёв над ним | тесты |
 | `flui-engine`, цель `golden` | набор примитивов | TP20 |
 | `flui-objects/tests` | корпус чисел Flutter и табличный тест | тесты |

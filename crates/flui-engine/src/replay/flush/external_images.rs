@@ -20,6 +20,7 @@ use crate::{
         variants::BlendKey,
     },
     record::{
+        clip_chain::ClipForm,
         command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop},
         instancing::TextureInstance,
         texel_map::TexelMap,
@@ -396,6 +397,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         prepared: &PreparedImages,
         range: Range<usize>,
+        form: ClipForm,
         open: &mut OpenPass<'_, '_>,
     ) {
         let OpenPass {
@@ -411,7 +413,7 @@ impl GpuReplay {
             let image = &segment.external_images[at];
             (
                 self.external_images.read_through(at, image),
-                BlendKey::of_mode(image.blend, sources),
+                BlendKey::of_draw(image.blend, form, sources),
                 image.filter,
                 image.scissor,
             )

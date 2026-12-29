@@ -179,7 +179,7 @@ impl PendingOpacityLayer {
 
 impl PendingOpacityLayer {
     /// Leaves the last filters of the layer to the quad that shows it, where a segment draws that quad
-    /// over an attachment that holds `pixels`.
+    /// over the attachment `on`.
     pub(crate) fn color_in_its_quad(&mut self, on: Onto) {
         if !self.filters.is_empty() && self.placed_quads(on).is_some() {
             self.coloring = Some(Box::new(ImageColoring::take_last_of(&mut self.filters)));

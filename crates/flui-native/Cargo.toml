@@ -227,6 +227,8 @@ objc2-app-kit = { workspace = true, features = [
     "NSAccessibility",
     "NSWorkspace",
     "NSScreen",
+    # What a native view shows before its first picture (ADR-0577 §4).
+    "NSBox",
     "NSPasteboard",
     # Drops on a window (`drag::apple`).
     "NSDragging",
@@ -598,6 +600,9 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIWindowSceneGeometryPreferencesIOS",
     "UITouch",
     "UIView",
+    # Whether a native view's field is edited (ADR-0577 §6).
+    "UITextField",
+    "UITextView",
     "UIViewController",
     "UIWindow",
     "UIPasteboard",
@@ -1091,7 +1096,8 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 ] }
 # The AppKit activation case finds its other application by process id
 # (`NSRunningApplication.runningApplicationWithProcessIdentifier:`).
-objc2-app-kit = { workspace = true, features = ["libc"] }
+# A native view of the tests is a text field.
+objc2-app-kit = { workspace = true, features = ["libc", "NSControl", "NSText", "NSTextField"] }
 
 # Tier H, the hosts: it programs the OS cycles directly, so the tier forbids
 # only the render spine above it (`reach-forbid`). The `flui-semantics` edge

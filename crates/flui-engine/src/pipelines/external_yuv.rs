@@ -69,6 +69,7 @@ pub(crate) fn create_pipeline(
             shader: crate::shaders::TEXTURE_YUV,
             blend_state: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             entry_point: "fs_main",
+            constants: &[],
         },
         "External YUV Pipeline",
         samples,

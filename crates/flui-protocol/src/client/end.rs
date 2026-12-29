@@ -62,8 +62,8 @@ impl Default for EndChecks {
 
 impl EndChecks {
     /// The rules every test's last frame is held to: a control has a name and can be reached, by the
-    /// keyboard too, in the order the screen is read, content has its room, and a cut text says that it is
-    /// cut. Each is a defect on any
+    /// keyboard too, in the order the screen is read, content has its room, a cut text says that it is
+    /// cut, and the label of a control stands in the middle of its height. Each is as a rule a defect on any
     /// platform and in any theme, so a test that leaves one on its screen on purpose says so
     /// ([`EndChecks::expect_finding`]).
     pub const RULES: &'static [AuditRule] = &[
@@ -73,6 +73,7 @@ impl EndChecks {
         AuditRule::Unreachable,
         AuditRule::NoKeyboard,
         AuditRule::FocusOrder,
+        AuditRule::OffCentre,
     ];
 
     /// No check: the connection only releases what it holds.

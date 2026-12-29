@@ -18,6 +18,7 @@ use crate::{
     pipelines::textures::{TextureCompositeKey, texture_bind_group},
     pipelines::variants::BlendKey,
     pixel_space::{AttachmentOrigin, TexelRect},
+    record::clip_chain::ClipForm,
     record::command_ir::{CachedImageDraw, DrawRun, DrawSegment, ScissorRect},
     record::image_source::ImageSourceFilter,
     replay::pipeline_set::PipelineSet,
@@ -455,6 +456,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         prepared: &PreparedImages,
         range: std::ops::Range<usize>,
+        form: ClipForm,
         open: &mut OpenPass<'_, '_>,
     ) {
         let OpenPass {
@@ -472,7 +474,7 @@ impl GpuReplay {
 
         let (vp_w, vp_h) = *size;
         let sources = BlendSources::of(device);
-        let blend_of = |draw: &CachedImageDraw| BlendKey::of_mode(draw.mode, sources);
+        let blend_of = |draw: &CachedImageDraw| BlendKey::of_draw(draw.mode, form, sources);
         let mut active_composite: Option<TextureCompositeKey> = None;
         let mut bound_texture = BoundTexture::None;
         let mut active_scissor: Option<TexelRect> = None;

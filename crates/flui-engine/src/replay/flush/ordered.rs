@@ -26,7 +26,10 @@ use crate::{
         samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::Result,
-    pipelines::{runs::RunPipeline, variants::needs_portable},
+    pipelines::{
+        runs::RunPipeline,
+        variants::{BlendKey, needs_portable},
+    },
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
@@ -47,6 +50,7 @@ use crate::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
+    shaders::keys::BlendSources,
 };
 
 // Render-pass state is local: barriers start a fresh cache. Pipeline families
@@ -60,7 +64,7 @@ pub(super) struct QuadReplayState {
     /// stops; `None` when unknown.
     secondary: Option<u8>,
     instanced_pipeline: Option<RunPipeline>,
-    gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode, PassDepth)>,
+    gradient_pipeline: Option<(GradientKind, BlendKey, PassDepth)>,
     /// What slot 1 holds: `0..=8` the typed arena of that index, `9` the
     /// external images' instances, `10` the cached images'.
     vertex_slot: Option<usize>,
@@ -1678,7 +1682,13 @@ impl GpuReplay {
                         &mut open.pass,
                         state,
                     );
-                    self.replay_cached_images_in_pass(segment, images, range.clone(), open);
+                    self.replay_cached_images_in_pass(
+                        segment,
+                        images,
+                        range.clone(),
+                        recorded.form,
+                        open,
+                    );
                 }
             }
             DrawRun::ExternalImage(range) => {
@@ -1690,7 +1700,13 @@ impl GpuReplay {
                         &mut open.pass,
                         state,
                     );
-                    self.replay_external_images_in_pass(segment, images, range.clone(), open);
+                    self.replay_external_images_in_pass(
+                        segment,
+                        images,
+                        range.clone(),
+                        recorded.form,
+                        open,
+                    );
                 }
             }
             DrawRun::Rect(_)
@@ -1711,7 +1727,7 @@ impl GpuReplay {
                 };
                 self.bind_instances(slot, buffer, &mut open.pass, state);
                 if let Some((kind, _)) = gradient_arena(run) {
-                    self.replay_gradient_run(inputs, kind, run, open, state);
+                    self.replay_gradient_run(inputs, kind, run, recorded.form, open, state);
                 } else {
                     let form = run_clip(open.device, segment, recorded);
                     if form == ClipForm::Slot {
@@ -1882,6 +1898,7 @@ impl GpuReplay {
         inputs: &PreparedSegment<'_>,
         kind: GradientKind,
         draw: &DrawRun,
+        form: ClipForm,
         open: &mut OpenPass<'_, '_>,
         state: &mut QuadReplayState,
     ) {
@@ -1893,6 +1910,7 @@ impl GpuReplay {
             ..
         } = open;
         let mesh = inputs.gradient_mesh;
+        let sources = BlendSources::of(device);
         let (samples, pass_depth) = (pass.samples(), pass.depth_use());
         for (piece, run) in inputs.segment.gradient_spans(draw) {
             // A bounded pass lends its one-sample pass no mesh: the rects
@@ -1901,9 +1919,10 @@ impl GpuReplay {
                 continue;
             }
             let depth = PassDepth::for_draw(pass_depth, run.single_coverage);
-            if state.gradient_pipeline != Some((kind, run.blend, depth)) {
-                pass.set_pipeline(pipelines.gradient(device, kind, run.blend, samples, depth));
-                state.gradient_pipeline = Some((kind, run.blend, depth));
+            let blend = BlendKey::of_draw(run.blend, form, sources);
+            if state.gradient_pipeline != Some((kind, blend, depth)) {
+                pass.set_pipeline(pipelines.gradient(device, kind, blend, samples, depth));
+                state.gradient_pipeline = Some((kind, blend, depth));
                 state.instanced_pipeline = None;
             }
             if state.clip_table_family != Some(3) {

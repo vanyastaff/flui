@@ -22,6 +22,7 @@ use std::time::Duration;
 use super::{Check, Fix, Status};
 use crate::build::apple_signing::{ProfilePrefix, Settings, TeamId};
 use crate::build::error::{BuildError, BuildResult};
+use crate::build::platform::BuiltPackage;
 use crate::build::util::cargo;
 use crate::commands::build::UnitSelection;
 use crate::config::FluiConfig;
@@ -274,7 +275,7 @@ struct ApplicationDomains {
 /// The associated domains of the application `flui build` compiles in
 /// `dir` when `unit` selects it, for its Apple targets and for its Android
 /// ones: those the crates of the member the build selects declare, as the
-/// build reads them (`Selection::of_built`), so a workspace member's
+/// build reads them (`Build::of_built`), so a workspace member's
 /// domains are the ones a build of it signs. When `unit` names nothing and
 /// no one binary is selectable (a workspace of several applications), the
 /// domains of every workspace member, joined.
@@ -293,14 +294,16 @@ fn application_domains(dir: &Path, unit: &UnitSelection) -> BuildResult<Applicat
         Err(error) => return Err(error),
     };
     let package = selected.built_package();
-    let declarations = |kind: ManifestKind| {
-        Declarations::collect(
-            Build::at(dir).selecting(Selection::of_built(Some(&package))),
-            kind.targets(),
-        )
+    // The Android build compiles the library, which the features the binary requires are not on for.
+    let library = BuiltPackage {
+        required_features: Vec::new(),
+        ..package.clone()
     };
-    let apple = declarations(ManifestKind::AppleInfo)?;
-    let android = declarations(ManifestKind::Android)?;
+    let declarations = |package: &BuiltPackage, kind: ManifestKind| {
+        Declarations::collect(Build::at(dir).of_built(Some(package)), kind.targets())
+    };
+    let apple = declarations(&package, ManifestKind::AppleInfo)?;
+    let android = declarations(&library, ManifestKind::Android)?;
     Ok(ApplicationDomains {
         apple: domain_names(&apple),
         android: domain_names(&android),
@@ -1185,6 +1188,45 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// A domain declared under a feature the binary requires is asked of the Apple file alone: the
+    /// Android build compiles the library, without that feature.
+    #[test]
+    fn a_domain_of_a_required_feature_is_not_asked_of_android() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = dir.path();
+        std::fs::create_dir(root.join("src")).expect("src");
+        for (file, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
+                 [features]\nlinks = []\n\
+                 [[bin]]\nname = \"notes\"\npath = \"src/main.rs\"\nrequired-features = [\"links\"]\n\
+                 [package.metadata.flui.declares]\nschema = 3\n\
+                 [package.metadata.flui.declares.features.links]\n\
+                 associated-domains = [\"notes.example.com\"]\n",
+            ),
+            ("src/lib.rs", ""),
+            ("src/main.rs", "fn main() {}\n"),
+            (
+                "flui.toml",
+                "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+            ),
+        ] {
+            std::fs::write(root.join(file), text).expect(file);
+        }
+        let answers = Answers {
+            answers: Vec::new(),
+            asked: std::cell::RefCell::default(),
+        };
+        let checks = checks_of(root, &answers);
+        assert_eq!(
+            *answers.asked.borrow(),
+            ["https://notes.example.com/.well-known/apple-app-site-association"],
+            "{:?}",
+            checks.iter().map(|check| &check.detail).collect::<Vec<_>>()
+        );
     }
 
     /// In a workspace the domains checked are those of the member `flui

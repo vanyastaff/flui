@@ -109,6 +109,19 @@ struct ShaderImage {
 
 /// What `fill` leaves of a pixel.
 fn output_of(fill: &ShaderFill) -> FillOutput {
+    if fill.is_unclipped {
+        // A gradient of a mesh has such a pipeline too, with no program that compiles more for it.
+        let geometry = match fill.paint {
+            ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) => {
+                Some(ShaderGeometryKind::Quad)
+            }
+            _ => fill.geometry.kind(),
+        };
+        let unclipped = geometry.and_then(|geometry| FillOutput::unclipped(fill.blend, geometry));
+        if let Some(output) = unclipped {
+            return output;
+        }
+    }
     if fill.whole_pixels {
         FillOutput::of_whole_pixels(fill.blend)
     } else {
