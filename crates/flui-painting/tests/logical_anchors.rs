@@ -138,7 +138,7 @@ pub(crate) fn a_logical_decoration_resolves_every_part() {
         ));
     let mut expected = physical.clone();
     expected.image = Some(Box::new(image.with_alignment(Alignment::TOP_LEFT)));
-    assert_eq!(logical.clone().resolve(Rtl), expected);
+    assert_eq!(logical.resolve(Rtl), expected);
 
     let either = DecorationGeometry::from(logical);
     assert_eq!(either.resolve_with(|| Rtl), expected);
@@ -146,8 +146,8 @@ pub(crate) fn a_logical_decoration_resolves_every_part() {
     let either = DecorationGeometry::from(physical.clone());
     assert_eq!(either.resolve_with(|| unreachable!()), physical);
     let kept = BoxDecoration::<f64, _>::directional()
-        .border(physical.border.unwrap())
-        .border_radius(physical.border_radius.unwrap())
+        .border(physical.border.expect("set above"))
+        .border_radius(physical.border_radius.expect("set above"))
         .resolve(Rtl);
     assert_eq!(
         (kept.border, kept.border_radius),

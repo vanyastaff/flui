@@ -9,7 +9,7 @@ use super::super::{
     light::{PointLight3d, SpotLight3d},
     scene::{DirectionalLight3d, Scene3d},
 };
-use super::{GlbError, JsonObject, JsonValue};
+use super::{GlbError, JsonObject, JsonValue, extension};
 
 const EXTENSION: &str = "KHR_lights_punctual";
 
@@ -83,7 +83,7 @@ pub(super) struct Lights(Vec<Option<Light>>);
 
 impl Lights {
     pub(super) fn read(root: &JsonObject) -> Self {
-        let listed = extension(root)
+        let listed = extension(root, EXTENSION)
             .and_then(|lights| lights.get("lights"))
             .and_then(JsonValue::as_arr)
             .unwrap_or_default();
@@ -100,7 +100,7 @@ impl Lights {
         node: &JsonObject,
         world: &Matrix4,
     ) -> Result<Option<PlacedLight>, GlbError> {
-        let light = extension(node)
+        let light = extension(node, EXTENSION)
             .and_then(|named| named.get("light"))
             .and_then(JsonValue::as_usize)
             .and_then(|index| *self.0.get(index)?);
@@ -174,10 +174,6 @@ pub(super) fn light_scene(mut scene: Scene3d, lights: Vec<PlacedLight>) -> Scene
         }
     }
     scene.with_lights(directional)
-}
-
-fn extension(of: &JsonObject) -> Option<&JsonObject> {
-    of.get("extensions")?.as_obj()?.get(EXTENSION)?.as_obj()
 }
 
 /// The unit direction `world` turns `-z` to, which a glTF light shines along; `None` where the

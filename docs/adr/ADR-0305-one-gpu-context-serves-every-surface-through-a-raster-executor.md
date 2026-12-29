@@ -738,7 +738,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   every build (`desktop_placement` in `crates/flui-app/src/app/runner/raster_host.rs`), by the runs
   the Confirmation records. macOS stays inline until a run on it meets the
   budget; the headless host and every run of `flui_app::testing` stay inline, and so does an
-  application whose development hook draws scenes (ADR-0391 §2). No other switch chooses the
+  application with a development scene hook (ADR-0391 §2). No other switch chooses the
   placement. On Win32 a step of a live resize returns once its frame is drawn (ADR-0523). On X11 the
   manager's request to resize is answered once the server has completed the present of a frame drawn
   for it, whichever thread made it, or after 100 ms.

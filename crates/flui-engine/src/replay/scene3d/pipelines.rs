@@ -29,6 +29,10 @@ pub(crate) struct Scene3dPipelines {
 }
 
 impl Scene3dPipelines {
+    /// The textures the fragment stage of a mesh reads: the shadow atlas, the DFG table and the
+    /// environment of the scene, the five maps of its material and the gain map of its base colour.
+    pub(crate) const SAMPLED_TEXTURES: u32 = 9;
+
     /// The pipelines over targets of `color_format`, or `None` where the device cannot blend into
     /// it.
     pub(crate) fn try_new(
@@ -172,6 +176,8 @@ impl MeshPipelines {
                 range_map,
                 range_params,
                 texture(5, FILTERABLE),
+                texture(6, FILTERABLE),
+                texture(7, FILTERABLE),
             ],
         );
         let layout = gpu.pipeline_layout(

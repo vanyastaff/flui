@@ -1,7 +1,7 @@
 //! A desktop host for a scene plugin.
 //!
 //! The window is a FLUI application that installs
-//! [`flui_hot_reload::ScenePluginHook`] through [`flui::app::AppConfig::dev_reload`]:
+//! [`flui_hot_reload::ScenePluginHook`] through [`flui::app::AppConfig::dev_scene`]:
 //! while the plugin library is loaded, the runner draws the plugin's scene in
 //! place of the widget tree, and reloads it when the library is rebuilt. Until
 //! then the window shows the root view below, which says what to build.
@@ -116,7 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::new()
         .title("FLUI Scene Plugin")
         .size(800, 600)
-        .dev_reload(ScenePluginHook::new(plugin_path));
+        .dev_scene(move || ScenePluginHook::new(&plugin_path));
     Application::new().config(config).run(root)?;
     Ok(())
 }

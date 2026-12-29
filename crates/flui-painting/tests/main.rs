@@ -410,6 +410,8 @@ mod scene3d_contract;
 mod scene3d_environment_map;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
+#[path = "scene3d_glb_maps.rs"]
+mod scene3d_glb_maps;
 
 #[test]
 fn scene3d_contract() {
