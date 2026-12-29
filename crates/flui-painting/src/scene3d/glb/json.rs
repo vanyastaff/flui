@@ -1,10 +1,11 @@
 //! The JSON of a `.glb`: a reader of untrusted text with a bound on its depth.
 
-use rustc_hash::FxHashMap;
+use super::GlbError;
 
 const MAX_JSON_DEPTH: usize = 32;
 
-pub(super) type JsonObject = FxHashMap<String, JsonValue>;
+#[expect(clippy::disallowed_types, reason = "the file names the keys")]
+pub(super) type JsonObject = std::collections::HashMap<String, JsonValue>;
 
 pub(super) enum JsonValue {
     Null,
@@ -67,11 +68,11 @@ impl JsonValue {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "checked non-negative integer range"
+        reason = "checked to be a whole number a `usize` holds"
     )]
     pub(super) fn as_usize(&self) -> Option<usize> {
         let v = self.as_f64()?;
-        (v.is_finite() && v >= 0.0 && v <= (usize::MAX as f64)).then_some(v as usize)
+        (v.fract() == 0.0 && v >= 0.0 && v < usize::MAX as f64).then_some(v as usize)
     }
 
     #[expect(
@@ -81,7 +82,7 @@ impl JsonValue {
     )]
     pub(super) fn as_u32(&self) -> Option<u32> {
         let v = self.as_f64()?;
-        (v.is_finite() && v >= 0.0 && v <= f64::from(u32::MAX)).then_some(v as u32)
+        (v.fract() == 0.0 && v >= 0.0 && v <= f64::from(u32::MAX)).then_some(v as u32)
     }
 
     pub(super) fn as_f32_n<const N: usize>(&self) -> Option<[f32; N]> {
@@ -298,4 +299,12 @@ fn parse_hex4(bytes: &[u8], pos: &mut usize) -> Option<u16> {
 /// The extension `name` of `of`.
 pub(super) fn extension<'a>(of: &'a JsonObject, name: &str) -> Option<&'a JsonObject> {
     of.get("extensions")?.as_obj()?.get(name)?.as_obj()
+}
+
+/// The index, count or offset `object` states as `name`, and `None` where it states none. One that is no
+/// whole number, or past what this target can address, refuses the file.
+pub(super) fn whole_number(object: &JsonObject, name: &str) -> Result<Option<usize>, GlbError> {
+    let stated = object.get(name);
+    let number = |value: &JsonValue| value.as_usize().ok_or(GlbError::InvalidAccessor);
+    stated.map(number).transpose()
 }

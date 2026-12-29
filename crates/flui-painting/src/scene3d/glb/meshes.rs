@@ -7,12 +7,12 @@ use super::super::{
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
     buffers::Buffers,
-    json::{JsonObject, JsonValue},
+    json::{JsonObject, JsonValue, whole_number},
     materials::gltf_default_material,
 };
 
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
-const TRIANGLES: u32 = 4;
+const TRIANGLES: usize = 4;
 
 /// A mesh of a file: the triangles of each material.
 pub(super) type Parts = Vec<(Mesh3d, PbrMaterial)>;
@@ -58,15 +58,14 @@ pub(super) fn read_meshes(
         let mut parts = Vec::new();
         for primitive in primitives.unwrap_or(&[]) {
             let primitive = primitive.as_obj().ok_or(GlbError::MalformedChunk)?;
-            let mode = primitive.get("mode").and_then(JsonValue::as_u32);
+            let mode = whole_number(primitive, "mode")?;
             if mode.is_some_and(|mode| mode != TRIANGLES) {
                 continue;
             }
             let triangles = read_triangles(primitive, buffers, &mut allowance)?;
-            let material = primitive
-                .get("material")
-                .and_then(|at| materials.get(at.as_usize()?).cloned())
-                .unwrap_or_else(gltf_default_material);
+            let material = whole_number(primitive, "material")?;
+            let material = material.and_then(|at| materials.get(at).cloned());
+            let material = material.unwrap_or_else(gltf_default_material);
             parts.push((triangles, material));
         }
         read.push(parts);
@@ -82,16 +81,16 @@ fn read_triangles(
     allowance.take_primitive()?;
     let attributes = primitive.get("attributes").and_then(JsonValue::as_obj);
     let attributes = attributes.ok_or(GlbError::InvalidAccessor)?;
-    let named = |name| attributes.get(name).and_then(JsonValue::as_usize);
+    let named = |name| whole_number(attributes, name);
 
-    let positions = named("POSITION").ok_or(GlbError::InvalidAccessor)?;
+    let positions = named("POSITION")?.ok_or(GlbError::InvalidAccessor)?;
     allowance.take_vertices(buffers.count(positions)?)?;
     let positions = buffers.floats::<3>(positions)?;
-    let normals = named("NORMAL").map(|at| buffers.floats::<3>(at));
+    let normals = named("NORMAL")?.map(|at| buffers.floats::<3>(at));
     let normals = normals.transpose()?;
-    let tangents = named("TANGENT").map(|at| buffers.floats::<4>(at));
+    let tangents = named("TANGENT")?.map(|at| buffers.floats::<4>(at));
     let tangents = tangents.transpose()?;
-    let uvs = named("TEXCOORD_0").map(|at| buffers.texture_coordinates(at));
+    let uvs = named("TEXCOORD_0")?.map(|at| buffers.texture_coordinates(at));
     let uvs = uvs.transpose()?;
     let count = positions.len();
     let lengths = [
@@ -103,7 +102,7 @@ fn read_triangles(
         return Err(GlbError::InvalidAccessor);
     }
 
-    let indices = match primitive.get("indices").and_then(JsonValue::as_usize) {
+    let indices = match whole_number(primitive, "indices")? {
         Some(at) => buffers.indices(at)?,
         None => (0..count as u32).collect(),
     };
