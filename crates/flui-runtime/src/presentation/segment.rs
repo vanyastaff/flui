@@ -1,6 +1,7 @@
 //! Per-segment bookkeeping of a presentation: the completion scope, the last
 //! segment's span, the tree revision, the segment phase and its probes.
 
+use flui_foundation::CreationSite;
 use flui_scheduler::{FramePhaseDurations, PresentationFrameError, PresentationFrameScope};
 use flui_view::__runtime::FramePhaseMarker;
 use web_time::Instant;
@@ -56,6 +57,14 @@ impl PresentationState {
                 .as_ref()
                 .is_some_and(PresentationFrameScope::has_completion_demand)
             && self.pipeline.try_with_layout(|_| ()).is_some()
+    }
+
+    /// Where the report whose callback asked for this presentation's next frame was created.
+    pub(crate) fn frame_asked_by(&self) -> CreationSite {
+        self.completion_scope.as_ref().map_or(
+            CreationSite::unknown(),
+            PresentationFrameScope::frame_asked_by,
+        )
     }
 
     pub(crate) fn rearm_completion(&self) {
