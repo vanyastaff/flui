@@ -186,8 +186,8 @@ and the engine draws no fragment of it, so the button seen through a card is the
 The children share the scene's depth buffer, so the faces of a cube and cards that cross each other cover
 each other at each pixel where their surfaces are opaque. This is what an application writes where CSS has
 `transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and splitting their
-planes. A pixel that a child covers in part, a soft corner or a translucent ground, is not ordered by
-distance (Consequences).
+planes. A pixel that a child covers in part, a soft corner or a translucent ground, takes the order of its
+mesh as a whole, not of its own depth (Consequences).
 
 A binding whose size is not finite or has no area is left out of the scene shown, since the engine draws
 no scene that names such a surface: its instance keeps its own texture and the other children show.
@@ -217,9 +217,10 @@ Scene3dView::new(scene)
 - Good, because several children stand in one 3D space, seen and hit by the depth the scene draws by.
 - Bad, because every child is recorded and rasterised in each frame that draws the scene, one on a face
   that is culled included, and stays among the nodes of assistive technology.
-- Bad, because a pixel a child covers in part shows what is behind its mesh only when that was drawn before
-  it: an opaque material writes depth there, and the scene draws its batches by mesh and material, not by
-  distance. A translucent material (`PbrMaterial::alpha_blend`) writes none, and mixes by weight.
+- Bad, because a pixel a child covers in part shows what is behind its mesh only where the meshes are
+  ordered as wholes ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
+  where two cross, the soft pixels of one side show the background. A translucent material
+  (`PbrMaterial::alpha_blend`) writes no depth, and mixes by weight.
 - Bad, because the surface's resolution is the device scale of the view: a surface shown larger than its
   size is magnified. Its levels cost a pass each in every frame that draws the scene, five for a surface
   of 32 texels a side or more.
