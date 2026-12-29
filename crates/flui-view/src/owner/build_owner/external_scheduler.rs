@@ -138,16 +138,10 @@ impl std::fmt::Debug for ExternalBuildScheduler {
 }
 
 impl BuildOwner {
-    /// The owner's [`ExternalBuildScheduler`], over its shared inbox and frame-request hook.
-    ///
-    /// [`ElementOwner::external_scheduler`](super::super::ElementOwner::external_scheduler) lends the
-    /// same one, so there is exactly one inbox and one frame-request path.
-    pub(crate) fn external_scheduler(&self) -> ExternalBuildScheduler {
-        self.scheduler.clone()
-    }
-
     /// The [`BuildAdmission`] the owner's reactive graph holds: the inbox and frame hook of the
-    /// owner's [`ExternalBuildScheduler`], so there is exactly one inbox and one frame-request
+    /// owner's [`ExternalBuildScheduler`], which
+    /// [`ElementOwner::external_scheduler`](super::super::ElementOwner::external_scheduler) lends, so
+    /// there is exactly one inbox and one frame-request
     /// path.
     pub(crate) fn build_admission(&self) -> BuildAdmission {
         BuildAdmission::clone(&self.scheduler.0)
