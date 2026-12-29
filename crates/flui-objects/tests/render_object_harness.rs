@@ -5358,13 +5358,8 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
 /// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
 /// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
 /// ```
-/// Red-check: do not wrap the settled ink, and the ink after it stands at 5.
-/// ```diff
-/// ../flui-rendering/src/delegates/custom_paint_context.rs
-/// -        canvas.save();
-///          draw(canvas);
-/// -        canvas.restore();
-/// ```
+/// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
+/// after the settled one stands at 5.
 /// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
 /// ```diff
 /// src/proxy/custom_paint.rs
