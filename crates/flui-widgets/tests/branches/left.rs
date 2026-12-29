@@ -138,9 +138,7 @@ impl Opened {
     }
 
     fn settle(&mut self) {
-        for _ in 0..10 {
-            self.t.pump_for(FRAME);
-        }
+        self.t.settle();
     }
 
     fn go(&mut self, location: &str) {
