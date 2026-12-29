@@ -41,7 +41,7 @@ pub(super) fn order_number(paragraph: &RenderParagraph) -> Option<String> {
     digits
         .bytes()
         .all(|byte| byte.is_ascii_digit())
-        .then_some(text)
+        .then(|| text.to_string())
 }
 
 /// Whether `paragraph` shows an order's number.

@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextBaseline, TextSpan, TextStyle,
+    InlineSpan, PlaceholderAlignment, PlaceholderSpan, SharedText, TextBaseline, TextSpan,
+    TextStyle,
 };
 use flui_view::{BoxedView, IntoView, ViewExt};
 
@@ -118,7 +119,7 @@ impl InlineContentBuilder {
     }
 
     /// Appends text in the current style.
-    pub fn text(&mut self, text: impl Into<String>) -> &mut Self {
+    pub fn text(&mut self, text: impl Into<SharedText>) -> &mut Self {
         self.span(TextSpan::new(text))
     }
 

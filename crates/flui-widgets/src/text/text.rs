@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{AnchoredText, RenderParagraph, SubtreeAnchor, TextLeader, TextLinkFocus};
 use flui_painting::typography::{
-    InlineSpan, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
+    InlineSpan, SharedText, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -106,7 +106,7 @@ pub(super) struct ReachedLinks {
 #[derive(Clone, Debug, PartialEq)]
 enum Content {
     /// A string, in the run's style.
-    Plain(String),
+    Plain(SharedText),
     /// A span tree and the widgets among its words, beneath the run's style.
     Rich(InlineContent),
 }
@@ -131,7 +131,7 @@ impl Text {
     /// Display `data` in the ambient style, with its alignment, in the
     /// ambient [`Directionality`](crate::Directionality)'s reading direction.
     #[track_caller]
-    pub fn new(data: impl Into<String>) -> Self {
+    pub fn new(data: impl Into<SharedText>) -> Self {
         Self::with_content(Content::Plain(data.into()))
     }
 

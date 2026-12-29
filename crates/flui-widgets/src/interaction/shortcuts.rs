@@ -620,7 +620,7 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// | Escape | [`DismissIntent`] | no |
 /// | Alt+Left, `BrowserBack`, `GoBack` (Cmd+[, `BrowserBack`, `GoBack` on macOS and iOS) | [`BackIntent`] | no |
 /// | unmodified arrows | [`DirectionalFocusIntent`] | yes |
-/// | Menu, Shift+F10 (neither on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
+/// | Menu, Shift+F10 (Control+Enter on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
 ///
 /// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS) copy, cut and paste in
 /// the focused text field ([`CopySelectionTextIntent`], [`PasteTextIntent`]),
@@ -724,16 +724,18 @@ fn back_activators(platform: TargetPlatform) -> [SingleActivator; 3] {
 
 impl ShowContextMenuIntent {
     /// The keys [`DefaultFocusTraversal`] binds to this intent on
-    /// `platform`: the Menu key everywhere but Apple platforms, which have
-    /// none, and Shift+F10 on the desktop platforms that use it (Windows,
-    /// Linux, Fuchsia). Where the list is empty, a menu's keyboard path is its
-    /// focus-revealed control (ADR-0216 §2). A menu shows these as its
-    /// shortcut hint.
+    /// `platform`: Shift+F10 and the Menu key on the desktop platforms that
+    /// use them (Windows, Linux, Fuchsia), the Menu key alone on Android,
+    /// and Control+Enter on Apple platforms, whose keyboards have no Menu
+    /// key: macOS 15 opens a contextual menu with it. A menu shows these as
+    /// its shortcut hint.
     #[must_use]
     pub fn default_keys(platform: TargetPlatform) -> Vec<SingleActivator> {
         let once = |activator: SingleActivator| activator.allow_repeats(false);
         match platform {
-            TargetPlatform::MacOS | TargetPlatform::iOS => Vec::new(),
+            TargetPlatform::MacOS | TargetPlatform::iOS => {
+                vec![once(SingleActivator::named(NamedKey::Enter).control())]
+            }
             TargetPlatform::Android => vec![once(SingleActivator::named(NamedKey::ContextMenu))],
             _ => vec![
                 once(SingleActivator::named(NamedKey::ContextMenu)),
@@ -752,6 +754,8 @@ pub(crate) enum ReservedKey {
     Escape,
     /// Goes back one page.
     Back,
+    /// Opens the context menu of what has the focus.
+    ContextMenu,
     /// Closes the window or the tab.
     Close,
     /// Types, moves the caret or edits in a focused text field.
@@ -759,7 +763,7 @@ pub(crate) enum ReservedKey {
 }
 
 /// The reserved meaning `activator` already has on `platform`, if any: a
-/// gesture command bound to it would steal traversal, Escape, Back, closing
+/// gesture command bound to it would steal traversal, Escape, Back, the context menu, closing
 /// or text editing (ADR-0216 §1).
 pub(crate) fn reserved_key(
     platform: TargetPlatform,
@@ -777,6 +781,12 @@ pub(crate) fn reserved_key(
         .any(|back| back.trigger == activator.trigger && same_modifiers(back, activator))
     {
         return Some(ReservedKey::Back);
+    }
+    if ShowContextMenuIntent::default_keys(platform)
+        .iter()
+        .any(|menu| menu.trigger == activator.trigger && same_modifiers(menu, activator))
+    {
+        return Some(ReservedKey::ContextMenu);
     }
     match &activator.trigger {
         Key::Named(NamedKey::Escape) => Some(ReservedKey::Escape),
@@ -846,7 +856,7 @@ pub(crate) fn reserved_key(
 pub(crate) fn works_the_interface(platform: TargetPlatform, activator: &SingleActivator) -> bool {
     match reserved_key(platform, activator) {
         None | Some(ReservedKey::Back | ReservedKey::Close) => false,
-        Some(ReservedKey::Traversal | ReservedKey::Escape) => true,
+        Some(ReservedKey::Traversal | ReservedKey::Escape | ReservedKey::ContextMenu) => true,
         Some(ReservedKey::TextEditing) => {
             matches!(activator.trigger, Key::Character(_)) && !activator.control && !activator.meta
         }
@@ -1149,16 +1159,11 @@ mod collision_tests {
             for key in &menu_keys {
                 assert_eq!(
                     reserved_key(platform, key),
-                    None,
-                    "{platform:?}: the menu key {key:?} takes nothing reserved"
+                    Some(ReservedKey::ContextMenu),
+                    "{platform:?}: the menu key {key:?} opens the menu and nothing else"
                 );
             }
-            let apple = matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS);
-            assert_eq!(
-                menu_keys.is_empty(),
-                apple,
-                "{platform:?}: only Apple platforms have no menu key"
-            );
+            assert!(!menu_keys.is_empty(), "{platform:?}: no key opens a menu");
 
             // A widget's command keys bind through its command, which drops
             // a reserved one: each must survive on every platform.
@@ -1202,7 +1207,7 @@ mod collision_tests {
 
         let command = |key: &str| SingleActivator::character(key).control();
         let apple_command = |key: &str| SingleActivator::character(key).meta();
-        let rows: [(TargetPlatform, SingleActivator, Option<ReservedKey>); 22] = [
+        let rows: [(TargetPlatform, SingleActivator, Option<ReservedKey>); 26] = [
             (
                 TargetPlatform::Windows,
                 SingleActivator::named(NamedKey::Escape),
@@ -1222,6 +1227,26 @@ mod collision_tests {
                 TargetPlatform::Linux,
                 SingleActivator::named(NamedKey::Enter),
                 Some(ReservedKey::Traversal),
+            ),
+            (
+                TargetPlatform::iOS,
+                SingleActivator::named(NamedKey::Enter).control(),
+                Some(ReservedKey::ContextMenu),
+            ),
+            (
+                TargetPlatform::MacOS,
+                SingleActivator::named(NamedKey::Enter).control().shift(),
+                Some(ReservedKey::Traversal),
+            ),
+            (
+                TargetPlatform::Windows,
+                SingleActivator::named(NamedKey::Enter).control(),
+                Some(ReservedKey::Traversal),
+            ),
+            (
+                TargetPlatform::Linux,
+                SingleActivator::named(NamedKey::F10).shift(),
+                Some(ReservedKey::ContextMenu),
             ),
             (
                 TargetPlatform::Android,

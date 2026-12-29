@@ -32,7 +32,7 @@ fn shown(t: &mut Tester) -> (Size, String, usize) {
     let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
         let painter = paragraph.painter();
         let text = painter.text().expect("a paragraph has a text");
-        let mut text = text.to_plain_text();
+        let mut text = text.to_plain_text().to_string();
         let hidden: Vec<Range<usize>> = painter.hidden_text().collect();
         for range in hidden.into_iter().rev() {
             text.replace_range(range, "…");

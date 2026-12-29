@@ -17,7 +17,7 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 fn glyphs_of(text: &str) -> Vec<u16> {
     let fonts = FontCollection::new();
     let style = TextStyle::new().with_font_family("Material Icons");
-    let spans = [(text.to_owned(), None)];
+    let spans = [(text.into(), None)];
     let paragraph = TextContext::new(&fonts)
         .shape(&ParagraphSpec::new(&spans, 24.0, TextDirection::Ltr).default_style(&style))
         .expect("the text shapes")

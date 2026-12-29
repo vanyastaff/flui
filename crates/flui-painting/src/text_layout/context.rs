@@ -10,24 +10,22 @@ use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FontCollection;
 use crate::parley_text::Unpainted;
+use crate::typography::{SharedText, TextStyle};
 
 /// How many moderate trims a loaded font file may go unused before one drops it.
 const TRIM_MAX_AGE: u64 = 4;
 
-/// A measurement's resolved spans: each one's text and its style merged
-/// over its ancestors', in order. They stay on the heap, one span too: a span is
-/// a few hundred bytes, a measurement hands its spans on several times, and the
-/// context keeps their room for the next one ([`TextContext::keep_spans`]).
-pub(crate) type AuthoredSpans = Vec<(String, Option<crate::typography::TextStyle>)>;
+/// A measurement's resolved spans: each one's text, shared with the span it was authored in, and
+/// its style merged over its ancestors', in order. A measurement hands its spans on several times, and
+/// the context keeps their room for the next one ([`TextContext::keep_spans`]).
+pub(crate) type AuthoredSpans = Vec<(SharedText, Option<TextStyle>)>;
 
-/// The room of span text [`TextContext::keep_spans`] keeps between
-/// measurements: a paragraph of a few lines fits.
+/// The longest text whose room is kept for the next one: a paragraph of a few lines fits.
 pub(crate) const SPARE_SPAN_TEXT: usize = 4096;
 
-/// The spans [`TextContext::keep_spans`] keeps room for after a longer text: what a
-/// `Vec` takes for its first, so that a long paragraph of a few spans asks the heap for
-/// their texts alone.
-pub(crate) const SPARE_SPANS: usize = 4;
+/// The spans [`TextContext::keep_spans`] keeps room for at most, 12 KB of them: a line of
+/// highlighted code is measured again in the room it had.
+pub(crate) const SPARE_SPANS: usize = 128;
 
 /// One UI runtime's text service: Parley's font and layout contexts over a clone
 /// of the app's [`FontCollection`].
@@ -52,9 +50,8 @@ pub struct TextContext {
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,
-    /// The spans the last measurement resolved, given back with their styles
-    /// dropped ([`Self::keep_spans`]): the next one copies its spans' texts into
-    /// their room.
+    /// The spans the last measurement resolved, given back ([`Self::keep_spans`]): empty, their
+    /// room for the next one's.
     spare_spans: AuthoredSpans,
     /// The room a paragraph of several spans has its text joined in before it
     /// is shared ([`Self::joined_text`]); empty between shapings.
@@ -96,51 +93,32 @@ impl TextContext {
         }
     }
 
-    /// The spans the last measurement gave back, for the next one to resolve
-    /// its spans into ([`Self::keep_spans`]); empty when none were kept.
+    /// The room of the spans the last measurement gave back, for the next one to resolve
+    /// its spans into ([`Self::keep_spans`]).
     pub(crate) fn spare_spans(&mut self) -> AuthoredSpans {
         std::mem::take(&mut self.spare_spans)
     }
 
-    /// Keep `spans`, a measurement's resolved spans, for the next measurement
-    /// to copy its spans' texts into. Their styles are dropped now; their texts
-    /// are kept while they hold no more than [`SPARE_SPAN_TEXT`] bytes of room
-    /// between them, so one long paragraph's text does not stay held. Past that
-    /// the room of [`SPARE_SPANS`] spans is kept.
+    /// Keep the room of `spans`, a measurement's resolved spans, for the next measurement: that of
+    /// [`SPARE_SPANS`] of them, so one long tree's does not stay held.
     pub(crate) fn keep_spans(&mut self, mut spans: AuthoredSpans) {
-        if spans.iter().map(|(text, _)| text.capacity()).sum::<usize>() > SPARE_SPAN_TEXT {
-            spans.clear();
-            spans.shrink_to(SPARE_SPANS);
-        }
-        for (text, style) in &mut spans {
-            text.clear();
-            *style = None;
-        }
+        spans.clear();
+        spans.shrink_to(SPARE_SPANS);
         self.spare_spans = spans;
     }
 
     /// `spans`' texts, one after another, in the one allocation the shaping
-    /// and every paragraph painted from it share. A paragraph of several spans
-    /// joins them in the context's room first, kept while it is no larger
+    /// and every paragraph painted from it share: the span's own where there is one span. A
+    /// paragraph of several joins them in the context's room first, kept while it is no larger
     /// than [`SPARE_SPAN_TEXT`]; an empty text allocates nothing.
-    pub(crate) fn joined_text(
-        &mut self,
-        spans: &[(String, Option<crate::typography::TextStyle>)],
-    ) -> Arc<str> {
-        let shared = |text: &str| {
-            if text.is_empty() {
-                Arc::default()
-            } else {
-                Arc::from(text)
-            }
-        };
+    pub(crate) fn joined_text(&mut self, spans: &[(SharedText, Option<TextStyle>)]) -> Arc<str> {
         if let [(only, _)] = spans {
-            return shared(only);
+            return Arc::clone(only.as_arc());
         }
         // The room is kept empty, so it holds only these spans.
         let mut joined = std::mem::take(&mut self.text_scratch);
         joined.extend(spans.iter().map(|(text, _)| text.as_str()));
-        let text = shared(&joined);
+        let text = Arc::<str>::from(SharedText::from(&*joined));
         if joined.capacity() <= SPARE_SPAN_TEXT {
             joined.clear();
             self.text_scratch = joined;
@@ -219,15 +197,15 @@ impl fmt::Debug for TextContext {
 mod tests {
     use std::sync::Arc;
 
-    use super::{FontCollection, MemoryPressureLevel, TextContext};
+    use super::{AuthoredSpans, FontCollection, MemoryPressureLevel, TextContext};
     use crate::parley_text::ParagraphSpec;
-    use crate::typography::{TextOverflow, TextStyle};
+    use crate::typography::{SharedText, TextOverflow, TextStyle};
     use flui_foundation::TextDirection;
 
-    fn owned(texts: &[&str]) -> Vec<(String, Option<TextStyle>)> {
+    fn owned(texts: &[&str]) -> AuthoredSpans {
         texts
             .iter()
-            .map(|text| ((*text).to_owned(), None))
+            .map(|text| (SharedText::from(*text), None))
             .collect()
     }
 
@@ -303,7 +281,7 @@ mod tests {
         registry: Option<&mut crate::glyphs::FontRegistry>,
     ) -> crate::glyphs::FaceKey {
         let style = TextStyle::new().with_font_family("Roboto");
-        let spans: Vec<(String, Option<TextStyle>)> = vec![("Hamburg".to_owned(), Some(style))];
+        let spans: Vec<(SharedText, Option<TextStyle>)> = vec![("Hamburg".into(), Some(style))];
         let paragraph = ctx
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,

@@ -71,7 +71,8 @@ use web_time::Instant;
 
 use self::reads::{Admitted, Reads};
 use super::owners::Owners;
-use crate::clipboard::text::{CONCEALED_HINT, CONCEALED_HINT_VALUE, TextForm};
+use super::rich::{ExtraPayloads, HTML, extra_from_payloads, read_owned_payload};
+use crate::clipboard::text::{CONCEALED_HINT, CONCEALED_HINT_VALUE, TextForm, decode_html};
 use crate::host::{
     ExpiredClear, ExpiredEntry, MAX_TEXT, NativeClipboard, NativePrimarySelection,
     admit_payload_bytes, admit_text, owned_text,
@@ -83,28 +84,6 @@ use crate::transfer::linux::wayland::{DataDevices, DeviceListener, OfferTold};
 
 mod primary;
 mod reads;
-
-/// Additional non-text MIME representations carried by a Wayland clipboard write.
-type ExtraPayloads = Arc<[(String, Arc<[u8]>)]>;
-
-fn extra_from_payloads(payloads: Vec<TransferPayload>) -> ExtraPayloads {
-    let mut out: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(payloads.len());
-    for payload in payloads {
-        let (mime, bytes) = match payload {
-            TransferPayload::Text(_) => continue,
-            TransferPayload::Html(html) => {
-                ("text/html".to_owned(), Arc::<[u8]>::from(html.into_bytes()))
-            }
-            TransferPayload::Custom { mime, bytes } => (mime.as_str().to_owned(), bytes),
-        };
-        if let Some((_, existing)) = out.iter_mut().find(|(m, _)| *m == mime) {
-            *existing = bytes;
-        } else {
-            out.push((mime, bytes));
-        }
-    }
-    Arc::from(out)
-}
 
 /// The selection's bytes through `reader`, at most `limit` and within
 /// [`TRANSFER_TIMEOUT`], a failure told as the clipboard tells it.
@@ -143,7 +122,7 @@ impl PayloadForm {
         };
         ask.formats().iter().find_map(|format| match format {
             ClipboardFormat::Text => preferred(offer).map(|(form, mime)| (Self::Text(form), mime)),
-            ClipboardFormat::Html => spelling("text/html").map(|mime| (Self::Html, mime)),
+            ClipboardFormat::Html => spelling(HTML).map(|mime| (Self::Html, mime)),
             ClipboardFormat::Media(wanted) => {
                 spelling(wanted.as_str()).map(|mime| (Self::Media(wanted.clone()), mime))
             }
@@ -166,7 +145,8 @@ impl PayloadForm {
             }
             Self::Html => {
                 let bytes = read_selection(reader, limit)?;
-                let html = String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?;
+                let html = decode_html(bytes)?;
+                admit_payload_bytes(html.len() as u64, limits)?;
                 TransferPayload::Html(html)
             }
             Self::Media(mime) => TransferPayload::Custom {
@@ -176,45 +156,6 @@ impl PayloadForm {
         };
         Ok(Some(payload))
     }
-}
-
-/// Answer a rich read from FLUI's own Wayland clipboard selection.
-fn read_owned_payload(
-    text: &Arc<str>,
-    extra: &ExtraPayloads,
-    ask: &ClipboardAsk,
-) -> ClipboardPayloadRead {
-    for fmt in ask.formats() {
-        match fmt {
-            ClipboardFormat::Text => {
-                admit_payload_bytes(text.len() as u64, ask.limits())?;
-                return Ok(Some(TransferPayload::Text(text.to_string())));
-            }
-            ClipboardFormat::Html => {
-                if let Some((_, bytes)) = extra.iter().find(|(m, _)| m == "text/html") {
-                    admit_payload_bytes(bytes.len() as u64, ask.limits())?;
-                    let html = std::str::from_utf8(bytes)
-                        .map_err(|_| ClipboardError::Malformed)?
-                        .to_owned();
-                    return Ok(Some(TransferPayload::Html(html)));
-                }
-            }
-            ClipboardFormat::Media(want) => {
-                if let Some((_, bytes)) = extra
-                    .iter()
-                    .find(|(m, _)| m.eq_ignore_ascii_case(want.as_str()))
-                {
-                    admit_payload_bytes(bytes.len() as u64, ask.limits())?;
-                    return Ok(Some(TransferPayload::Custom {
-                        mime: want.clone(),
-                        bytes: Arc::clone(bytes),
-                    }));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
 }
 
 /// The seats' clipboard: the loop's clipboard hook. See the module docs.
