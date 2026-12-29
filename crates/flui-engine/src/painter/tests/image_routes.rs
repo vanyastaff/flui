@@ -702,3 +702,58 @@ fn a_turned_image_costs_what_a_level_one_does() {
         "an isolation and its composite for each image"
     );
 }
+
+/// An image shader and a program read an image of one quality from one texture.
+///
+/// Red-check: load `TextureKey::as_given` for every slot in `resolve_program_slots`.
+#[test]
+fn a_program_and_an_image_shader_share_a_texture() {
+    use flui_painting::paint::{FragmentProgram, ImageShader, ImageSlot, Shader, TileMode};
+
+    let program = FragmentProgram::try_new(
+        "shows its image",
+        "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return flui_image(0u, uv); }",
+        0,
+    )
+    .expect("a valid program");
+    let (device, queue) = test_device_and_queue();
+    let texels = (0..20 * 20).flat_map(|at| [at as u8, 7, 90, 120]);
+    let image = Image::from_rgba8(20, 20, texels.collect());
+    for quality in [
+        FilterQuality::Low,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ] {
+        let shader = || {
+            ImageShader::from_image(image.clone(), TileMode::Repeat, TileMode::Clamp)
+                .with_filter_quality(quality)
+        };
+        let slotted = program
+            .shader()
+            .try_image(ImageSlot::SLOT_0, shader())
+            .expect("the first slot is there");
+        let mut painter = painter(&device, &queue);
+        let mut fill = |shader| {
+            let paint = Paint::fill(Color::WHITE).with_shader(shader);
+            render(
+                &mut painter,
+                &device,
+                &queue,
+                wgpu::Color::WHITE,
+                |canvas| canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), &paint),
+            );
+            let reads_levels = quality != FilterQuality::Low;
+            let cache = painter.texture_cache_mut();
+            let key = TextureKey::standalone(&image, reads_levels);
+            let held = cache.get(&key).expect("the image has a texture of its own");
+            let as_given = TextureKey::as_given(&image, reads_levels);
+            (held.generation, cache.textures_contains_test(&as_given))
+        };
+        let (first, _) = fill(Shader::Image(shader()));
+        assert_eq!(
+            fill(Shader::fragment(slotted)),
+            (first, false),
+            "{quality:?}"
+        );
+    }
+}

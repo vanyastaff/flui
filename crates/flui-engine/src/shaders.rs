@@ -164,6 +164,9 @@ const CUBIC: ShaderText = wgsl_source!("cubic.wgsl");
 /// The texels a cubic kernel weighs.
 const CUBIC_FETCH: ShaderText = wgsl_source!("include/cubic_fetch.wgsl");
 
+/// The read of an image the sampler tiles, for a paint and for a slot of a program.
+const TILED_READ: ShaderText = wgsl_source!("include/tiled_read.wgsl");
+
 /// How a glyph is read off the atlas in its colour, in group 1.
 const GLYPH_PAGE: ShaderText = assembly![
     wgsl_source!("include/glyph_coverage.wgsl"),
@@ -291,6 +294,7 @@ const IMAGE_FILL: ShaderText = assembly![
     CLIP_CARRIED,
     CUBIC,
     CUBIC_FETCH,
+    TILED_READ,
     image_sample_in_group!(1),
     COVERAGE_PREMULTIPLIED,
     wgsl_source!("image_shader.wgsl"),
@@ -803,12 +807,8 @@ pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
 ];
 
 /// What the host of a program calls.
-const PROGRAM_HOST_BELOW: ShaderText = assembly![
-    CLIP_CARRIED,
-    COVERAGE,
-    CUBIC,
-    wgsl_source!("include/tiled_image.wgsl")
-];
+const PROGRAM_HOST_BELOW: ShaderText =
+    assembly![CLIP_CARRIED, COVERAGE, CUBIC, CUBIC_FETCH, TILED_READ,];
 
 const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 
