@@ -42,10 +42,10 @@ use flui_platform::{
     WindowOptions, WindowPosition, WindowReveal, WindowState,
 };
 
+use flui_platform::native_view::{NativeViewLayer, NativeViewsOfFrame};
 use flui_platform::window::os_options::WindowsCornerPreference;
 
 use super::fullscreen::FullscreenExit;
-use super::layers::WindowLayers;
 use super::material::SystemBackdrop;
 use super::mode::NativeMode;
 use super::proc::{
@@ -131,7 +131,10 @@ pub struct WindowsWindow {
     /// The room in the swap chain its surface presents to, shared with its
     /// context, whose frames wait for it.
     room: Arc<SwapChainRoom>,
-
+    /// What its swap chains and its native views are shown by.
+    composition: Arc<super::layers::Composition>,
+    /// Asks the owner to follow where a frame has its native views.
+    views_post: super::proc::WindowPost,
     /// The owner thread's COM apartment, kept entered while any wrapper of the
     /// window lives. Declared last: the last wrapper's drop detaches the UIA
     /// bridge and destroys the window, whose `WM_DESTROY` revokes its drop
@@ -192,7 +195,7 @@ pub(crate) const fn window_capabilities(
     // A tablet shows a touch keyboard (`InputPane`), whose occlusion this host
     // does not read yet.
     capabilities.reports_keyboard_inset = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
-    capabilities.native_views = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    capabilities.native_views = Native;
     capabilities.sets_title = Native;
     capabilities.sets_position = Native;
     capabilities.sets_size = Native;
@@ -574,6 +577,13 @@ impl WindowsWindow {
                 super::occlusion::COVERING_CHANGED,
                 queue.clone(),
             );
+            let composition = super::native_views::composition_of(hwnd);
+            let views_post = super::proc::WindowPost::new(
+                hwnd,
+                identity,
+                super::native_views::FOLLOW_NATIVE_VIEWS,
+                queue.clone(),
+            );
             delivery.resume_through(super::proc::deliver_queued_turn(deliveries.clone()));
             // Each fact the window reports, its input's hover included, is
             // published from the owner context of this very window before its
@@ -619,6 +629,10 @@ impl WindowsWindow {
                     identity,
                     super::popups::SETTLE_POPUPS,
                     queue,
+                ),
+                native_views: super::native_views::WindowViews::new(
+                    Arc::clone(&composition),
+                    views_post.clone(),
                 ),
                 timed_frame: std::cell::RefCell::default(),
                 in_ole_drag: std::cell::Cell::new(false),
@@ -707,6 +721,8 @@ impl WindowsWindow {
                 delivery: Rc::clone(&delivery),
                 frame_post,
                 room,
+                composition,
+                views_post,
                 apartment: Rc::clone(&apartment),
             });
             // The wrapper owns the window from here: a panic out of a hook
@@ -921,6 +937,8 @@ impl WindowsWindow {
             frame_post: self.frame_post.clone(),
             room: Arc::clone(&self.room),
             tracker: CrossThreadMutex::default(),
+            composition: Arc::clone(&self.composition),
+            views_post: self.views_post.clone(),
         }
     }
 
@@ -1747,6 +1765,12 @@ impl PlatformWindow for WindowsWindow {
                 .ok_or(ApplyError::Closed)?
                 .map_err(ApplyError::Platform);
             }
+            WindowCommand::NativeView(command) => {
+                return super::proc::with_window_context(self.hwnd, "native view", |ctx| {
+                    ctx.ask_native_view(self.hwnd, command);
+                })
+                .ok_or(ApplyError::Closed);
+            }
             // The snapshot says nothing of a popup.
             WindowCommand::Popup(command) => {
                 return super::proc::with_window_context(self.hwnd, "popup", |ctx| {
@@ -2088,6 +2112,10 @@ pub(crate) struct Win32Surface {
     frame_post: super::frames::FramePost,
     /// The room in the swap chain the renderer makes for it.
     room: Arc<SwapChainRoom>,
+    /// What the window's swap chains and its native views are shown by.
+    composition: Arc<super::layers::Composition>,
+    /// Asks the owner to follow where a frame has the views.
+    views_post: super::proc::WindowPost,
 }
 
 impl Win32Surface {
@@ -2291,12 +2319,39 @@ impl flui_platform::SurfaceTarget for Win32Surface {
         if !self.is_live() {
             return None;
         }
-        match WindowLayers::try_new(self.hwnd()) {
+        match self.composition.layers() {
             Ok(layers) => Some(Box::new(layers)),
             Err(error) => {
                 tracing::warn!(%error, "the window's swap chains go on the window itself");
                 None
             }
+        }
+    }
+
+    /// A swap chain on the window itself hides the views, whose visuals it is not among.
+    fn native_view_layer(&self) -> Option<NativeViewLayer> {
+        let layer = self.composition.places().layer()?;
+        Some(if self.composition.is_shown() {
+            layer
+        } else {
+            layer.covered()
+        })
+    }
+
+    fn native_views_of_frame(&self, frame: NativeViewsOfFrame<'_>) {
+        self.composition.places().announce(frame);
+    }
+
+    /// The views move right behind the present: the compositor takes both for the same picture
+    /// unless it starts one in between.
+    fn native_views_settled(&self, presented: bool) {
+        let moved = self.composition.places().settle(presented);
+        let owes_the_owner = moved.is_some() || !presented;
+        if let Some(frame) = moved {
+            self.composition.place(frame);
+        }
+        if owes_the_owner {
+            self.views_post.ask();
         }
     }
 
@@ -2343,6 +2398,8 @@ impl Clone for WindowsWindow {
             delivery: Rc::clone(&self.delivery),
             frame_post: self.frame_post.clone(),
             room: Arc::clone(&self.room),
+            composition: Arc::clone(&self.composition),
+            views_post: self.views_post.clone(),
             apartment: Rc::clone(&self.apartment),
         }
     }

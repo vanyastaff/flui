@@ -3,6 +3,7 @@
 
 use std::{ops::Range, sync::Arc};
 
+use flui_painting::paint::BlendMode;
 use rustc_hash::FxHashMap;
 
 use super::{ImageFilters, OpenPass, PreparedImages, scissor_texels};
@@ -30,6 +31,7 @@ use crate::{
         GpuResources,
         external_textures::{ExternalAllocationLease, ExternalSampling, ExternalWeakAllocation},
         texture_cache::TexelRoute,
+        texture_pool::PooledTexture,
     },
     shaders::keys::BlendSources,
 };
@@ -42,17 +44,30 @@ struct ShownImage {
     holds: TexelMap,
     /// Whether a pane of glass bends what it shows, which reads between the texels.
     is_bent: bool,
+    /// Whether the quad is mixed with a copy of what is under it.
+    reads_beneath: bool,
 }
 
-/// A texture, and whether it is read between its texels: tiles of either kind may lie in one, and a
-/// pane that bends its backdrop beside one that does not.
-type MadeKey = (TextureHandle, bool);
+/// What tells apart the bindings of a segment to textures of the frame graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct MadeKey {
+    texture: TextureHandle,
+    /// Tiles of either kind may lie in one texture, and a pane that bends its backdrop beside one that
+    /// does not.
+    between_texels: bool,
+    /// Whether the copy of what is under the quads is bound beside it.
+    reads_beneath: bool,
+}
 
 impl ShownImage {
     fn key(&self) -> MadeKey {
         // A blur that ends a chain leaves its last doubling to this read, and the tile of a wide
         // shadow is coarser than the pixels.
-        (self.texture, self.is_bent || self.holds.is_reduced())
+        MadeKey {
+            texture: self.texture,
+            between_texels: self.is_bent || self.holds.is_reduced(),
+            reads_beneath: self.reads_beneath,
+        }
     }
 }
 
@@ -64,6 +79,8 @@ enum QuadShader {
     Yuv,
     /// A pane of glass over its backdrop.
     Lens,
+    /// A texture mixed with a copy of what is under it.
+    Reading,
 }
 
 /// The binding of an application's texture, kept while its allocation lives.
@@ -169,8 +186,13 @@ impl ExternalImages {
     }
 
     /// Binds the textures `images` show, and enrolls those of applications in the submission in
-    /// progress.
-    fn bind(&mut self, images: &[ExternalImage], ctx: &mut ReplayContext<'_>) -> Result<()> {
+    /// progress; a quad that reads what is under it reads it in `beneath`.
+    fn bind(
+        &mut self,
+        images: &[ExternalImage],
+        beneath: Option<&PooledTexture>,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<()> {
         self.drop_unleased();
         self.finish_segment();
         for image in images {
@@ -178,45 +200,52 @@ impl ExternalImages {
                 self.bind_leased(lease, *sampling, ctx)?;
                 None
             } else {
-                self.bind_made(&image.texture, ctx)?
+                self.bind_made(image, beneath, ctx)?
             };
             self.shown.push(shown);
         }
         Ok(())
     }
 
-    /// Binds the texture of the frame graph `source` shows; `None` where the frame made none.
+    /// Binds the texture of the frame graph `image` shows; `None` where the frame made none.
     fn bind_made(
         &mut self,
-        source: &ExternalSource,
+        image: &ExternalImage,
+        beneath: Option<&PooledTexture>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<ShownImage>> {
         let graph: &FrameGraph = ctx.replay_resources.frame_graph();
-        let Some((step, holds)) = graph.shown(source) else {
+        let Some((step, holds)) = graph.shown(&image.texture) else {
             return Ok(None);
         };
         let shown = ShownImage {
             texture: step.texture(),
             holds,
-            is_bent: matches!(source, ExternalSource::Backdrop(shown) if shown.reads.is_some()),
+            is_bent: matches!(&image.texture, ExternalSource::Backdrop(shown) if shown.reads.is_some()),
+            reads_beneath: image.reads_beneath,
         };
         if let Err(place) = self.place_of(shown) {
-            let (_, between_texels) = shown.key();
-            let sampler = if between_texels {
+            let key = shown.key();
+            let sampler = if key.between_texels {
                 &self.linear
             } else {
                 &self.nearest
             };
             ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
             ctx.encoder.count_bind_group_creations(1);
+            let sdr = ctx.resources.texture_cache().sdr_range();
+            let range = match beneath {
+                Some(copy) if key.reads_beneath => &sdr.with_map(copy.view()),
+                _ => sdr,
+            };
             let binding = texture_bind_group(
                 ctx.device,
                 &ctx.pipelines.texture_bind_group_layout,
                 "Beneath Segment Binding",
                 (sampler, &graph.target(step).view),
-                ctx.resources.texture_cache().sdr_range(),
+                range,
             );
-            self.made.insert(place, (shown.key(), binding));
+            self.made.insert(place, (key, binding));
         }
         Ok(Some(shown))
     }
@@ -325,6 +354,8 @@ impl ExternalImages {
         let place = self.place_of(shown).ok()?;
         let shader = if shown.is_bent {
             QuadShader::Lens
+        } else if shown.reads_beneath {
+            QuadShader::Reading
         } else {
             QuadShader::Texels(TexelRoute::Sampled)
         };
@@ -364,7 +395,8 @@ impl GpuReplay {
             return Ok(None);
         }
         // What can be refused comes first, so that a refusal leaves no quad in the shared batch.
-        self.external_images.bind(images, ctx)?;
+        let beneath = self.make_room_beneath(segment, ctx)?;
+        self.external_images.bind(images, beneath.as_ref(), ctx)?;
         let filters = ImageFilters::upload(
             images.iter().map(|image| image.filter),
             ctx.device,
@@ -376,6 +408,7 @@ impl GpuReplay {
         for (image, shown) in images.iter().zip(&self.external_images.shown) {
             let _ = self.texture_batch.add(placed_instance(image, *shown));
         }
+        self.point_into_copies(segment, ctx.viewport_size);
         let instance_buffer = (ctx.resources.buffer_pool_mut())
             .acquire_vertex_buffer_with_belt(
                 ctx.device,
@@ -388,6 +421,7 @@ impl GpuReplay {
         Ok(Some(PreparedImages {
             instance_buffer,
             filters,
+            beneath,
         }))
     }
 
@@ -411,9 +445,15 @@ impl GpuReplay {
         // What the images of one call have in common.
         let state = |at: usize| {
             let image = &segment.external_images[at];
+            // One pipeline mixes by every mode with a copy.
+            let blend = if image.reads_beneath {
+                BlendKey::Fixed(BlendMode::SrcOver)
+            } else {
+                BlendKey::of_draw(image.blend, form, sources)
+            };
             (
                 self.external_images.read_through(at, image),
-                BlendKey::of_draw(image.blend, form, sources),
+                blend,
                 image.filter,
                 image.scissor,
             )
@@ -448,6 +488,7 @@ impl GpuReplay {
                         ),
                         QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
                         QuadShader::Lens => pipelines.lens(device, samples, depth_use),
+                        QuadShader::Reading => pipelines.reading(device, samples, depth_use),
                     });
                     active_pipeline = Some(pipeline);
                 }

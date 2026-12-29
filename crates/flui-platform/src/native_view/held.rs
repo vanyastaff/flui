@@ -6,14 +6,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use flui_foundation::NativeViewId;
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Point, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 
 use super::{
     FocusSide, FramePlaces, MountedNativeView, NativeContainer, NativeViewCommand, NativeViewError,
-    NativeViewEvent, NativeViewEvents, NativeViewMount, NativeViewMounting, NativeViewPlacement,
-    NativeViewPlaces, NativeViewReport, NotPlaced,
+    NativeViewEvent, NativeViewEvents, NativeViewMessage, NativeViewMount, NativeViewMounting,
+    NativeViewPlacement, NativeViewPlaces, NativeViewReport, NotPlaced,
 };
 
 /// A window whose host puts native views under its surface.
@@ -40,11 +40,15 @@ pub trait NativeViewHost {
     /// Has `container` stand as `place` says, over those placed since the frame's first; out of
     /// sight with `None`. One that has the keyboard then keeps it: taking it runs code of the
     /// source, and this is called in the middle of a frame. [`Self::take_keyboard`] comes at the
-    /// owner's next turn, and this once more after it.
+    /// owner's next turn, and this once more after it, with nothing in it that has the keyboard.
     fn place(&self, container: &Self::Container, place: Option<&NativeViewPlacement>);
 
     /// The window lets go of `container`, whose view is gone.
     fn close_container(&self, container: Self::Container);
+
+    /// The view in `container` is about to take the keyboard by code of its own, if it has any:
+    /// for a host that the system does not tell which view has it.
+    fn give_keyboard(&self, _container: &Self::Container) {}
 
     /// Brings the keyboard back to the window's own content from what is in `container`: `false`
     /// where the keyboard was elsewhere, which stays there.
@@ -80,7 +84,7 @@ pub struct NativeViews<C> {
     asked: RefCell<VecDeque<NativeViewCommand>>,
     held: RefCell<Vec<Held<C>>>,
     heard: Arc<CrossThreadMutex<Vec<(NativeViewId, NativeViewReport)>>>,
-    /// A follow is under way, and what it runs may ask for another.
+    /// Code of a view may run, inside which no other view is brought up to date.
     is_following: Cell<bool>,
     /// Another was asked for meanwhile.
     is_asked_again: Cell<bool>,
@@ -109,6 +113,8 @@ struct Held<C> {
     is_unmounted: bool,
     /// The size and the scale the view was told last.
     told_size: (Size<f64>, f64),
+    /// Where its top left corner is, as it was told last.
+    told_origin: Option<Point<f64>>,
     /// Whether it is placed, as the window was told last.
     told_place: Option<Result<(), NotPlaced>>,
 }
@@ -121,7 +127,7 @@ impl<C> fmt::Debug for NativeViews<C> {
     }
 }
 
-/// Clears the flag of a follow, one that unwinds too.
+/// Clears the flag of a view's code, one that unwinds too.
 struct Following<'a>(&'a Cell<bool>);
 
 impl Drop for Following<'_> {
@@ -201,6 +207,41 @@ impl<C: Clone> NativeViews<C> {
         host.waker()();
     }
 
+    /// Hands `message` to view `id`, from inside the call the system makes with it: the view's
+    /// answer, `None` too for a view that is gone, going, or running its own code already.
+    pub fn message(
+        &self,
+        host: &impl NativeViewHost<Container = C>,
+        id: NativeViewId,
+        message: &NativeViewMessage,
+        failure: &mut FirstPanic,
+    ) -> Option<isize> {
+        let mut answer = None;
+        // The view may open a menu inside the call, whose loop brings the owner's next turn.
+        let is_outermost = !self.is_following.replace(true);
+        let following = is_outermost.then(|| Following(&self.is_following));
+        self.run(host, id, failure, |view| answer = view.message(message));
+        drop(following);
+        if is_outermost {
+            self.follow_again(host);
+        }
+        answer
+    }
+
+    /// The window itself moved on the screen, on a host whose views have no window of their own
+    /// that would tell them: each hears at the owner's next turn where it is.
+    pub fn window_moved(&self, host: &impl NativeViewHost<Container = C>) {
+        let mut held = self.held.borrow_mut();
+        if held.is_empty() {
+            return;
+        }
+        for held in held.iter_mut() {
+            held.told_origin = None;
+        }
+        drop(held);
+        host.waker()();
+    }
+
     /// Takes a command of the window, for the owner's next turn. A window that closed takes none.
     pub fn ask(&self, host: &impl NativeViewHost<Container = C>, command: NativeViewCommand) {
         if self.is_closed.get() {
@@ -277,6 +318,9 @@ impl<C: Clone> NativeViews<C> {
                         | NativeViewReport::Leaves(_)
                         | NativeViewReport::Failed(_) => false,
                     });
+                    if let Some(container) = self.with_held(id, |held| held.container.clone()) {
+                        host.give_keyboard(&container);
+                    }
                     self.run(host, id, failure, |view| view.focus(from));
                 }
                 NativeViewCommand::Unfocus(id) => {
@@ -319,6 +363,11 @@ impl<C: Clone> NativeViews<C> {
         self.let_go(host, failure);
         self.places.hold_views(!self.held.borrow().is_empty());
         drop(following);
+        self.follow_again(host);
+    }
+
+    /// Asks for the turn that was put off while the code of a view ran.
+    fn follow_again(&self, host: &impl NativeViewHost<Container = C>) {
         if self.is_asked_again.replace(false) {
             host.waker()();
         }
@@ -405,6 +454,7 @@ impl<C: Clone> NativeViews<C> {
                     view: Some(view),
                     is_unmounted: false,
                     told_size: (mount.size, scale),
+                    told_origin: None,
                     told_place: None,
                 });
                 self.places.hold_views(true);
@@ -463,8 +513,8 @@ impl<C: Clone> NativeViews<C> {
         }
     }
 
-    /// Tells each view of the size the frame on the screen has it at, and the window which of
-    /// them that frame shows.
+    /// Tells each view of the size and the place the frame on the screen has it at, and the window
+    /// which of them that frame shows.
     fn tell_of_the_frame(
         &self,
         host: &impl NativeViewHost<Container = C>,
@@ -482,6 +532,18 @@ impl<C: Clone> NativeViews<C> {
             });
             if let Some((size, scale)) = resized.filter(|_| is_news == Some(true)) {
                 self.run(host, id, failure, |view| view.resized(size, scale));
+            }
+            let origin = place.map(|place| {
+                let (x, y) = place.transform.transform_point(0.0, 0.0);
+                Point::new(x / scale, y / scale)
+            });
+            let is_news = self.with_held(id, |held| {
+                let is_news = origin.is_some() && origin != held.told_origin;
+                held.told_origin = origin.or(held.told_origin);
+                is_news && !held.is_unmounted
+            });
+            if let Some(origin) = origin.filter(|_| is_news == Some(true)) {
+                self.run(host, id, failure, |view| view.moved(origin));
             }
             let now = match (place, seen.is_opaque) {
                 (Some(_), _) => Ok(()),
@@ -501,10 +563,10 @@ impl<C: Clone> NativeViews<C> {
             });
             let (is_news, left) = news.unwrap_or_default();
             // The frame took it out of sight, perhaps with the keyboard in it, which nothing may
-            // have told of. `NotPlaced` says that it is with the window.
-            if let Some(container) = left
-                && self.take_keyboard(host, id)
-            {
+            // have told of, or which has gone from it since. `NotPlaced` says that it is with the
+            // window.
+            if let Some(container) = left {
+                self.take_keyboard(host, id);
                 host.place(&container, None);
             }
             if is_news {

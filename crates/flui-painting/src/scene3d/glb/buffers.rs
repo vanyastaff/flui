@@ -4,10 +4,12 @@
 use super::super::mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES};
 use super::{
     GlbError,
-    json::{JsonObject, JsonValue},
+    json::{JsonObject, JsonValue, whole_number},
 };
 
+const BYTE: u32 = 5120;
 const UNSIGNED_BYTE: u32 = 5121;
+const SHORT: u32 = 5122;
 const UNSIGNED_SHORT: u32 = 5123;
 const UNSIGNED_INT: u32 = 5125;
 const FLOAT: u32 = 5126;
@@ -21,7 +23,8 @@ struct View {
 
 /// `count` elements of `components` numbers in a view.
 struct Accessor {
-    /// `None` where the file names no view, which no reader here takes.
+    /// `None` where the file names no view, or puts other values over some of its elements (`sparse`): no
+    /// reader here takes either.
     view: Option<usize>,
     offset: usize,
     component_type: u32,
@@ -102,6 +105,27 @@ impl<'a> Buffers<'a> {
         }
     }
 
+    /// Quaternions: floats, or integers whose largest is `1`.
+    pub(super) fn rotations(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
+        let accessor = self.vertices(at, 4)?;
+        let (size, part): (usize, fn(&[u8]) -> f32) = match accessor.component_type {
+            FLOAT => return self.floats(at),
+            BYTE => (1, |part| {
+                (f32::from(part[0].cast_signed()) / 127.0).max(-1.0)
+            }),
+            UNSIGNED_BYTE => (1, |part| f32::from(part[0]) / 255.0),
+            SHORT => (2, |part| {
+                (f32::from(i16::from_le_bytes([part[0], part[1]])) / 32_767.0).max(-1.0)
+            }),
+            UNSIGNED_SHORT => (2, |part| {
+                f32::from(u16::from_le_bytes([part[0], part[1]])) / 65_535.0
+            }),
+            _ => return Err(GlbError::InvalidAccessor),
+        };
+        let read = |turn: &[u8]| std::array::from_fn(|at| part(&turn[at * size..]));
+        Ok(self.elements(accessor, size)?.map(read).collect())
+    }
+
     /// The indices of a mesh.
     pub(super) fn indices(&self, at: usize) -> Result<Vec<u32>, GlbError> {
         let accessor = self.accessor(at)?;
@@ -166,11 +190,11 @@ impl<'a> Buffers<'a> {
 impl View {
     fn read(item: &JsonValue) -> Result<Self, GlbError> {
         let view = item.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let number = |name| view.get(name).and_then(JsonValue::as_usize);
+        let number = |name| whole_number(view, name);
         Ok(Self {
-            offset: number("byteOffset").unwrap_or(0),
-            length: number("byteLength").ok_or(GlbError::MalformedChunk)?,
-            stride: number("byteStride"),
+            offset: number("byteOffset")?.unwrap_or(0),
+            length: number("byteLength")?.ok_or(GlbError::MalformedChunk)?,
+            stride: number("byteStride")?,
         })
     }
 }
@@ -178,7 +202,7 @@ impl View {
 impl Accessor {
     fn read(item: &JsonValue) -> Result<Self, GlbError> {
         let accessor = item.as_obj().ok_or(GlbError::InvalidAccessor)?;
-        let number = |name| accessor.get(name).and_then(JsonValue::as_usize);
+        let number = |name| whole_number(accessor, name);
         let component_type = accessor.get("componentType").and_then(JsonValue::as_u32);
         let components = match accessor.get("type").and_then(JsonValue::as_str) {
             Some("SCALAR") => 1,
@@ -189,11 +213,11 @@ impl Accessor {
             _ => return Err(GlbError::InvalidAccessor),
         };
         Ok(Self {
-            view: number("bufferView"),
-            offset: number("byteOffset").unwrap_or(0),
+            view: number("bufferView")?.filter(|_| !accessor.contains_key("sparse")),
+            offset: number("byteOffset")?.unwrap_or(0),
             component_type: component_type.ok_or(GlbError::InvalidAccessor)?,
             components,
-            count: number("count").ok_or(GlbError::InvalidAccessor)?,
+            count: number("count")?.ok_or(GlbError::InvalidAccessor)?,
         })
     }
 }

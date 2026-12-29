@@ -849,6 +849,10 @@ fn text_input_contracts() {
             selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
         ),
         (
+            "selection_toolbar::a press on a toolbar button is shown",
+            selection_toolbar::a_press_on_a_toolbar_button_is_shown,
+        ),
+        (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
             text_field::tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator,
         ),

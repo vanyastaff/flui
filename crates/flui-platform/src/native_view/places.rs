@@ -71,6 +71,13 @@ impl NativeViewPlaces {
         });
     }
 
+    /// Where the announced frame shows the views; `None` once it settled. For a host that puts a
+    /// surface on the screen for the first time together with the views of its frame.
+    #[must_use]
+    pub fn announced(&self) -> Option<FramePlaces> {
+        self.state.lock().announced.clone()
+    }
+
     /// Whether the announced frame shows the views elsewhere than the one on the screen: for a
     /// host that presents such a frame in one step with the move.
     #[must_use]

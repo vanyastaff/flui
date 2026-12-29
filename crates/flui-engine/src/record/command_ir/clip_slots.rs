@@ -55,9 +55,10 @@ impl DrawSegment {
             DrawRun::CachedImage(range) => self.cached_images[range.clone()]
                 .iter()
                 .all(|draw| draw.instance.clip_and_read[0] != 0),
-            DrawRun::ExternalImage(range) => self.external_images[range.clone()]
-                .iter()
-                .all(|image| image.instance.clip_and_read[0] != 0),
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => self.external_images
+                [range.clone()]
+            .iter()
+            .all(|image| image.instance.clip_and_read[0] != 0),
             DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
                 .iter()
                 .all(|fill| holds(&fill.clip)),
@@ -260,7 +261,7 @@ impl DrawSegment {
             DrawRun::CachedImage(_) => each(&mut self.cached_images[range], name, |draw, name| {
                 draw.instance.clip_and_read[0] = name.id;
             }),
-            DrawRun::ExternalImage(_) => {
+            DrawRun::ExternalImage(_) | DrawRun::ReadingImage(_) => {
                 each(&mut self.external_images[range], name, |image, name| {
                     image.instance.clip_and_read[0] = name.id;
                 });
@@ -309,7 +310,8 @@ const fn has_a_box_a_draw(run: &DrawRun) -> bool {
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::CachedImage(_)
-        | DrawRun::ExternalImage(_) => true,
+        | DrawRun::ExternalImage(_)
+        | DrawRun::ReadingImage(_) => true,
         // A batch or a span may draw nothing, or several boxes.
         DrawRun::LinearGradient(_)
         | DrawRun::RadialGradient(_)

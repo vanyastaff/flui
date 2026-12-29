@@ -66,6 +66,9 @@ mod scalar;
 #[path = "geometry/lerp.rs"]
 mod lerp;
 
+#[path = "geometry/unit_quaternion.rs"]
+mod unit_quaternion;
+
 #[path = "geometry/matrix4_lerp.rs"]
 mod matrix4_lerp;
 

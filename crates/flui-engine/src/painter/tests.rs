@@ -48,6 +48,7 @@ mod oversized_levels;
 mod packed_levels;
 mod path_shape;
 mod projective;
+mod reading_quads;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;

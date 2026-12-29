@@ -6,12 +6,14 @@ use flui_foundation::panic::FirstPanic;
 use smallvec::SmallVec;
 
 use super::handle::RouterError;
+use super::placement::Inside;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::Shown;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::maybe_pop::{PopAnswer, PopRequest};
 use crate::navigator::page_stack::PageStack;
+use crate::navigator::pop_scope::PopEntryRegistry;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
@@ -88,6 +90,25 @@ impl<R: Routable> RouterShared<R> {
             .take_while(|held| **held != run)
             .chain(std::iter::once(&run))
             .filter_map(|&run| self.outlet_of(run))
+            .collect()
+    }
+
+    /// The pages inside `route`, innermost first, that a dismissal of it takes
+    /// off: those the `Outlet`s of a shell show for its last entry, or for every
+    /// entry an edit took off before it leaves.
+    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        if self.ends_of(route).is_none() {
+            let left = self.left_inside.borrow();
+            let inside = left.iter().find(|(shell, _)| *shell == route);
+            let inside = inside.map_or(&[][..], |(_, inside)| inside);
+            return inside.iter().filter_map(Inside::page).collect();
+        }
+        self.outlets_inside(route)
+            .into_iter()
+            .filter_map(|inner| {
+                let page = inner.current().filter(|page| self.owns(*page))?;
+                Some((inner, page))
+            })
             .collect()
     }
 
@@ -364,23 +385,16 @@ impl<R: Routable> PageStack for RouterShared<R> {
         Ok(removed)
     }
 
-    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+    fn scopes_inside(&self, route: RouteId) -> Vec<PopEntryRegistry> {
         if self.ends_of(route).is_none() {
-            // An edit took every entry of the shell off before it leaves.
             let left = self.left_inside.borrow();
             let inside = left.iter().find(|(shell, _)| *shell == route);
-            let pages = inside.map_or(&[][..], |(_, pages)| pages);
-            return pages
-                .iter()
-                .filter_map(|(inner, page)| Some((inner.upgrade()?, *page)))
-                .collect();
+            let inside = inside.map_or(&[][..], |(_, inside)| inside);
+            return inside.iter().filter_map(Inside::scopes).collect();
         }
-        self.outlets_inside(route)
-            .into_iter()
-            .filter_map(|inner| {
-                let page = inner.current().filter(|page| self.owns(*page))?;
-                Some((inner, page))
-            })
+        let pages = self.pages_inside(route).into_iter();
+        pages
+            .filter_map(|(inner, page)| inner.route_scopes(page))
             .collect()
     }
 

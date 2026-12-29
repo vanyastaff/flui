@@ -35,6 +35,7 @@ mod rotated_box;
 pub(crate) mod shifted_box;
 mod sized_box;
 mod sliver_constraints_cell;
+mod space_3d;
 mod stack;
 mod stack_fit;
 mod table;
@@ -86,6 +87,7 @@ pub use sized_box::*;
 pub use sliver_constraints_cell::{
     SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions,
 };
+pub use space_3d::{BackFace, Placement3d, RenderSpace3d};
 pub use stack::*;
 pub use table::*;
 pub use theater::*;

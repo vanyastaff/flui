@@ -32,6 +32,9 @@ use crate::Directionality;
 /// the drawing at the camera plane. Under a camera the GPU draws the child into an offscreen and
 /// composites it through a projective resample (ADR-0437); a turn without one flattens onto the
 /// plane and draws directly.
+///
+/// A `Transform3d` inside another is drawn onto the plane of the outer one. Several widgets that share
+/// one space, a cube or a card with two sides, are the planes of a [`Space3d`](crate::Space3d).
 #[derive(Clone, Debug)]
 pub struct Transform3d {
     rotation_x: f64,
@@ -129,7 +132,7 @@ impl Transform3d {
             * Matrix4::rotation_y(self.rotation_y)
             * Matrix4::rotation_z(self.rotation_z);
         match self.perspective {
-            Some(distance) => camera(distance) * turn,
+            Some(distance) => Matrix4::camera_at(distance) * turn,
             None => turn,
         }
     }
@@ -140,28 +143,6 @@ impl Default for Transform3d {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// The camera `distance` logical pixels in front of the plane: `w = 1 - z / distance`.
-fn camera(distance: f64) -> Matrix4 {
-    Matrix4::new(
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        -1.0 / distance,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-    )
 }
 
 impl ConfiguredView for Transform3d {
