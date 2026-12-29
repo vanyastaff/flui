@@ -13,6 +13,7 @@
 //! `wgpu-profiler`'s issue 107 hangs Tracy's calibration there, and
 //! `tracy-client` 0.19 has no Metal or WebGPU context type.
 
+use flui_foundation::ShortSort as _;
 use std::time::Duration;
 
 use tracy_client::{Client, GpuContext, GpuContextType};
@@ -69,7 +70,7 @@ pub(crate) fn kept_zones(
             count += 1;
         }
     }
-    ordered[..count].sort_unstable_by_key(|zone| (zone.begin, zone.end));
+    ordered[..count].sort_short_by_key(|zone| (zone.begin, zone.end));
     let mut cursor = frame.begin;
     let mut monotonic = 0_usize;
     for index in 0..count {

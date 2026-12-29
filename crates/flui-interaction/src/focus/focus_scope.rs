@@ -5,6 +5,7 @@
 //! subtree is attached below that manager's root scope. There is no ambient
 //! focus manager and no registry keyed by node IDs.
 
+use flui_foundation::ShortSort as _;
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
@@ -2970,7 +2971,7 @@ impl FocusTraversalPolicy for ReadingOrderPolicy {
                 && rect.left() < rect.right()
                 && rect.top() < rect.bottom()
         });
-        spatial.sort_by(|&left, &right| {
+        spatial.sort_short_by(|&left, &right| {
             rectangles[left]
                 .top()
                 .total_cmp(&rectangles[right].top())
@@ -2993,7 +2994,7 @@ impl FocusTraversalPolicy for ReadingOrderPolicy {
                 bottom = shared_bottom;
                 row_end += 1;
             }
-            spatial[row_start..row_end].sort_by(|&left, &right| {
+            spatial[row_start..row_end].sort_short_by(|&left, &right| {
                 let left_rect = rectangles[left];
                 let right_rect = rectangles[right];
                 match direction {

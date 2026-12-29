@@ -1,5 +1,6 @@
 //! Frame-coalesced moves: one queued packet per pointer and surface.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 
@@ -142,7 +143,7 @@ impl MoveCoalescer {
             .borrow_mut()
             .extract_if(|(_, queued), _| *queued == pointer)
             .collect();
-        removed.sort_unstable_by_key(|(key, _)| *key);
+        removed.sort_short_by_key(|(key, _)| *key);
         removed.into_iter().map(|(_, state)| state).collect()
     }
 
@@ -160,7 +161,7 @@ impl MoveCoalescer {
                 matches!(&state.pending, Some(PendingMove::Hover { event, .. }) if leaving(*key, event))
             })
             .collect();
-        removed.sort_unstable_by_key(|(key, _)| *key);
+        removed.sort_short_by_key(|(key, _)| *key);
         removed
             .into_iter()
             .filter_map(|(_, state)| match state.pending {
@@ -179,7 +180,7 @@ impl MoveCoalescer {
             .iter()
             .filter_map(|(&key, state)| state.is_queued().then_some(key))
             .collect();
-        keys.sort_unstable();
+        keys.sort_short();
         keys.into_iter()
             .filter_map(|key| {
                 let entry = moves
@@ -223,7 +224,7 @@ impl MoveCoalescer {
     /// retires any payload.
     pub(super) fn drain(&self) -> Vec<(MoveKey, PendingMoveState)> {
         let mut moves: Vec<_> = self.pending.take().into_iter().collect();
-        moves.sort_unstable_by_key(|(key, _)| *key);
+        moves.sort_short_by_key(|(key, _)| *key);
         moves
     }
 }

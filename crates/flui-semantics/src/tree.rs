@@ -4,6 +4,7 @@
 //! tree: slab storage, parent/child links, and the cascading [`SemanticsTree::remove`].
 
 use flui_foundation::SemanticsId;
+use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::{Offset, Rect};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use slab::Slab;
@@ -768,7 +769,7 @@ impl SemanticsTree {
             .iter()
             .filter_map(|&child| self.get(child)?.config().hosted_runs())
             .collect();
-        ranges.sort_unstable_by_key(|range| range.start);
+        ranges.sort_short_by_key(|range| range.start);
         let mut next = 0;
         for range in &ranges {
             if range.start != next {

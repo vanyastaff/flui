@@ -20,6 +20,7 @@
 //! The walk computes window coordinates. Committing puts each node into a space of its own
 //! ([`placing`]), so that content which moved whole changes one node above it and not itself.
 
+use flui_foundation::ShortSort as _;
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::{RenderId, TextDirection};
@@ -1422,7 +1423,7 @@ fn merge_child_fragments<'f>(
 ) -> (FrameVec<'f, SemanticsChild<'f>>, bool) {
     // Stable sorting preserves declarative order for equal keys and unkeyed
     // siblings. Sort before folding, so merged labels follow reading order too.
-    fragments.sort_by(|a, b| {
+    fragments.sort_short_by(|a, b| {
         fn key<'a>(
             fragment: &'a SemanticsFragment<'_>,
         ) -> Option<&'a flui_semantics::SemanticsSortKey> {
@@ -1611,7 +1612,7 @@ fn in_reading_order(
     direction: TextDirection,
     scratch: &FrameArena,
 ) {
-    children.sort_by(|a, b| by_sort_key(a.sort_key(), b.sort_key()));
+    children.sort_short_by(|a, b| by_sort_key(a.sort_key(), b.sort_key()));
     let keyed = children
         .iter()
         .take_while(|child| child.sort_key().is_some())

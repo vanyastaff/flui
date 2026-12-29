@@ -19,6 +19,7 @@
 //! row, so a row the pointer scrolls away stays built, focused and announced
 //! (ADR-0265).
 
+use flui_foundation::ShortSort as _;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -431,7 +432,7 @@ impl ListFocusController {
                 }
             })
             .collect();
-        starts.sort_by(f64::total_cmp);
+        starts.sort_short_by(f64::total_cmp);
         let mut best = 1;
         let mut run = 0;
         let mut previous = f64::NAN;

@@ -30,6 +30,7 @@
 //! layout registers here: `LayoutBuilder`, `SliverLayoutBuilder` and the
 //! sliver persistent headers. App code never touches the registry.
 
+use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
@@ -493,7 +494,7 @@ impl BuildOwner {
             return LayoutBuilderService::of(any_rebuilt);
         }
         ready_scopes
-            .sort_by_key(|scope| tree.get(*scope).map_or(0, crate::tree::ElementNode::depth));
+            .sort_short_by_key(|scope| tree.get(*scope).map_or(0, crate::tree::ElementNode::depth));
 
         tracing::debug!(
             fresh_constraints = scheduled.len(),

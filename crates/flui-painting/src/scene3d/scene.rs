@@ -1,6 +1,7 @@
 //! `Scene3d` (`3D-in-2D` PBR viewport) and `CardScene3d` (`2D-in-3D`
 //! perspective `Mat4` cards with shared `Depth32Float` Z-testing and order-independent transparency).
 
+use flui_foundation::ShortSort as _;
 use std::{
     hash::{Hash, Hasher},
     num::NonZeroU64,
@@ -701,7 +702,7 @@ impl Scene3d {
     #[must_use]
     pub fn raycast_all(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Vec<SceneHit> {
         let mut hits: Vec<SceneHit> = self.hits(viewport_pt, viewport).collect();
-        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        hits.sort_short_by(|a, b| a.distance.total_cmp(&b.distance));
         hits
     }
 

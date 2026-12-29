@@ -7,6 +7,7 @@
 //! releases cached routes at the end of the pointer sequence.
 
 use crate::containment::keep_first;
+use flui_foundation::ShortSort as _;
 use flui_foundation::{AtomicIdMint, IdExhausted, IdMint};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::Any;
@@ -1500,7 +1501,7 @@ impl Drop for InteractionLane {
 
 fn ordered_lane_values<K: Ord + Copy, V>(values: FxHashMap<K, V>) -> impl Iterator<Item = V> {
     let mut values: Vec<_> = values.into_iter().collect();
-    values.sort_unstable_by_key(|(id, _)| *id);
+    values.sort_short_by_key(|(id, _)| *id);
     values.into_iter().map(|(_, value)| value)
 }
 
@@ -1928,7 +1929,7 @@ impl InteractionDispatchHandle {
             .iter()
             .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
             .collect();
-        ids.sort_unstable();
+        ids.sort_short();
         Some(lane.detach_targets(&ids, failure))
     }
 
