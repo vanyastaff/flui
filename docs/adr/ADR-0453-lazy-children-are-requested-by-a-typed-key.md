@@ -147,10 +147,10 @@ piece of state in the exchange has one owner?
   ("Before each push", item 3).
 - **A settled pass allocates nothing.** The request path is on the frame path of every scroll.
 - **Code is not compiled once per render type where it names none** (ADR-0405's argument, applied
-  to the six lazy objects).
+  to the lazy objects).
 - **The offset index stays a leaf** (ADR-0003 §1): `flui_rendering::virtualization` names no
   child, no element and no key.
-- **The decision holds in both forms of a render object.** The six lazy slivers are `RenderSliver`
+- **The decision holds in both forms of a render object.** The lazy slivers are `RenderSliver`
   on `main`, and ADR-0521 §8 moves their family last. What is decided here is who owns each
   piece of state, so that the move changes the entry a body calls and nothing else.
 - **No element keeps a copy of its place** (ADR-0494): the position of a lazy child is asked for
@@ -407,7 +407,7 @@ pub const MAX_BUILT_PER_SERVICE: usize = 1_000;
 pub const MAX_ABSENT_KEYS: usize = 1_000_000;
 ```
 
-`LazyDemand<K>` is a field of a render object of the form the six lazy slivers have on `main`
+`LazyDemand<K>` is a field of a render object of the form the lazy slivers have on `main`
 (`RenderSliver`), and of the node of one written as its configuration (§10). `request_child_build`,
 `emit_retain_band`, the two sinks behind them, and `PipelineOwner::take_pending_child_requests`
 and `take_pending_retain_bands` are removed.
@@ -1257,11 +1257,11 @@ The table above holds for whatever kind lends a box its `DemandPass<CellIndex>`.
 
 **Which form each change is written in.**
 
-- The first change (§2 to §6 for the index key) keeps the six lazy slivers in the form they
+- The first change (§2 to §6 for the index key) keeps the lazy slivers in the form they
   have on `main`. They are no new render objects, and their family moves whole and last
   (ADR-0521 §8), after `SliverLayout` and `Rows` exist.
-- The family's move then replaces `demand_pass` and `retain` in six bodies by `Rows`, moves the
-  six `LazyDemand<usize>` fields into `Mounted`, and deletes the six implementations of
+- The family's move then replaces `demand_pass` and `retain` in every body by `Rows`, moves the
+  `LazyDemand<usize>` fields into `Mounted`, and deletes the implementations of
   `LazyRender` for the one. The host, the map, the set of hosts and the keep-alive table are
   untouched: none of them names the form of the render object.
 - The two-axis viewport is a new render object, and "new render objects are written in the new
@@ -1402,7 +1402,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
    counts, and the scenario stays with the baseline of the form that landed, held by
    `Baselines::hold_measured` with the cells built as its work counter.
 
-The six lazy slivers move to the form of ADR-0521 in the change that moves their family (its
+The lazy slivers move to the form of ADR-0521 in the change that moves their family (its
 §8), which is no change of this record: §10 says what that change replaces.
 
 **Rules the code tasks carry.** No type and no line of the design holds any of these by itself,
@@ -1647,12 +1647,12 @@ By the harness of flui-objects, for the render objects alone:
   drains per step (`:21067-21068`): no vector is left to warm, and nothing accumulates between
   passes.
 - **A window that fills over services.** `a_lazy_object_lays_out_every_resident_while_keys_are_owed`,
-  a contract over the rows of the six lazy objects: a window that lacks 1,500 children wants
+  a contract over the rows of the lazy objects: a window that lacks 1,500 children wants
   1,500. The harness, which plays the host, mounts `MAX_BUILT_PER_SERVICE` of them, and the
   next pass lays out every one of the thousand, wants the other 500, and reads as not settled
-  in the placement of the two lists and the grid that have one. Three objects bound their own
+  in the placement of the two lists and the grid that have one. Four objects bound their own
   window below the cap, so the contract takes a smaller one of them and mounts two thirds: the
-  carousel (256 items it shows) and the two walks over authored extents (a thousand rows). A
+  carousel (256 items it shows), the wheel (those in sight) and the two walks over authored extents (a thousand rows). A
   walk that stopped at an absent key would leave residents behind it without a layout.
 - **The shown run.** `a_lazy_object_states_the_run_its_viewport_shows`, a contract over the
   same rows: under a viewport with a cache extent on both sides, the region each object

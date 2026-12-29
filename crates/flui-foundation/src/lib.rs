@@ -214,6 +214,7 @@ pub mod testing;
 // A child's position during reconciliation (index plus previous sibling).
 mod child_slot;
 // Slot-addressed side tables: membership and position without hashing.
+mod paged;
 mod slot_table;
 
 // Shared field-name vocabulary for structured tracing events. Foundation owns
@@ -274,6 +275,7 @@ pub use notifier::{
     ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
+pub use paged::{PagedSlab, PagedVec};
 pub use present::{FrameLatency, PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
