@@ -723,7 +723,7 @@ pub(crate) fn fills_are_interpolated() {
     let filled = TextStyle::new().with_gradient(red_to_blue());
     assert_eq!(TextStyle::new().lerp_to(&filled, 0.5).fill(), filled.fill());
     assert_eq!(
-        Gradient::from(red_to_blue()).ramp(),
+        Gradient::<flui_painting::Alignment>::from(red_to_blue()).ramp(),
         &ColorRamp::from([red, blue])
     );
 }
