@@ -58,7 +58,7 @@ fn mesh(image: Image, alpha_blend: bool) -> Scene3d {
 /// colour its transparent texels carry shows nowhere.
 ///
 /// Red-check: load `TextureKey::as_given` in `load_color_texture`, and the edge takes the
-/// hidden green.
+/// hidden green; answer `is_premultiplied: false` there, and the edge is darker than its colour.
 #[test]
 fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -100,6 +100,24 @@ fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
             blues.len() > 4,
             "{what}: the edge is interpolated over several pixels: {row:?}"
         );
+        let (shown_at, bare) = (row[0], row[row.len() - 1]);
+        for (x, pixel) in row.iter().enumerate() {
+            let covered = |channel: usize| {
+                let [bare, shown_at, pixel] =
+                    [bare, shown_at, *pixel].map(|pixel| f32::from(pixel[channel]));
+                (pixel - bare, shown_at - bare)
+            };
+            let (red, red_span) = covered(0);
+            for channel in 1..3 {
+                let (change, span) = covered(channel);
+                let expected = red / red_span * span;
+                assert!(
+                    (change - expected).abs() <= 3.0,
+                    "{what}: column {x} is the picture's one colour, mixed with what is behind: \
+                     channel {channel} moves by {change}, not {expected}: {row:?}"
+                );
+            }
+        }
         for (x, own) in (0..SIDE).zip(&row) {
             let over_green = pixel_at(&over_green, SIDE, x, SIDE / 2);
             assert_eq!(
