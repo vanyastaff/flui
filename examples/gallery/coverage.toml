@@ -209,6 +209,8 @@ support = [
     "LeaderParts",
     "LinkMode",
     "ListDetailStrategy",
+    "ListWheelController",
+    "ListWheelScrollViewState",
     "LocalizationsDelegate",
     "LongPressSelection",
     "MIN_AUTOPLAY_PERIOD",

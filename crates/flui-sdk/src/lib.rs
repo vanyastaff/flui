@@ -354,7 +354,8 @@ pub mod interaction {
 /// `DrawOp` is here for packages' paint tests, which read back the recorded
 /// operations; no package names it outside its tests.
 pub mod painting {
-    pub use flui_layer::{ColorTrack, TrackTime};
+    pub use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack};
+    pub use flui_layer::{TrackError, TrackTime, TransformTrack};
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
     pub use flui_painting::AlignmentGeometry;
@@ -373,6 +374,7 @@ pub mod painting {
     pub use flui_painting::{paint, scene3d, styling, typography};
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
+    pub use flui_rendering::delegates::InkMotion;
     pub use flui_semantics::SemanticsRegion;
     pub use flui_semantics::SemanticsRegionKey;
 }
@@ -404,6 +406,15 @@ pub mod rendering {
         pub use flui_objects::MainAxisSize;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
+        pub use flui_objects::WheelDiameterRatio;
+        pub use flui_objects::WheelItemExtent;
+        pub use flui_objects::WheelMagnification;
+        pub use flui_objects::WheelOffAxisFraction;
+        pub use flui_objects::WheelOpacity;
+        pub use flui_objects::WheelParameterError;
+        pub use flui_objects::WheelPerspective;
+        pub use flui_objects::WheelShape;
+        pub use flui_objects::WheelSqueeze;
         pub use flui_objects::{RenderPhysicalModel, SurfaceOutline, TranslationFraction};
     }
 }

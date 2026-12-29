@@ -467,6 +467,11 @@ fn an_anchor_outside_the_region_is_rebased_at_each_slot() {
 ///
 /// Red-check: serve the nested boundary before its moved ancestor's placement is staged (it
 /// reads the placement of the frame before).
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -                Way::Unsettled => settled_later.push(id),
+/// +                Way::Unsettled => self.serve_alone(composer, id, inputs),
+/// ```
 #[test]
 fn a_boundary_under_a_moved_clean_boundary_reads_the_moved_anchor() {
     let tally = PaintTally::new();

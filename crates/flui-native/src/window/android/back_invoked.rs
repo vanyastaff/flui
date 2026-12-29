@@ -1,8 +1,9 @@
-//! Android API 33+ `OnBackInvokedCallback` JNI bridge for [`super::AndroidWindow`]
-//! (ADR-0255 decision 3, ADR-0377).
+//! The callback Android calls for system Back, for [`super::AndroidWindow`]
+//! (ADR-0255 decision 3, ADR-0377): an `OnBackAnimationCallback`, which hears
+//! the whole gesture, from API 34, and an `OnBackInvokedCallback` on 33.
 
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
@@ -14,14 +15,18 @@ use jni::{Env, EnvUnowned, JValue, NativeMethod, jni_sig, jni_str};
 
 use crate::android_sdk::android::app::ActivityApi33;
 use crate::android_sdk::android::content::Context;
+use crate::android_sdk::android::window::BackEventApi34;
 use crate::android_sdk::java::lang::reflect::Proxy;
 use crate::owner::android::native_call::jni_native;
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::OwnerSignal;
 use crate::owner::window_delivery::WindowDelivery;
 use crate::version::gate::Since;
-use crate::version::gate::android::{AndroidApi, BackInvoked};
-use crate::window::back_invoked::{BackInvokedRegistration, BackRegistrationStep};
+use crate::version::gate::android::{AndroidApi, BackAnimation, BackInvoked};
+use crate::window::back_invoked::{
+    BackCall, BackCalls, BackDelivery, BackInvokedRegistration, BackRegistrationStep, BackSwipe,
+    PredictiveBackState,
+};
 
 /// `OnBackInvokedDispatcher.PRIORITY_DEFAULT`.
 const PRIORITY_DEFAULT: jint = 0;
@@ -29,31 +34,57 @@ const PRIORITY_DEFAULT: jint = 0;
 /// Binary name of `FluiCallback` in `flui-native`'s packaged `classes.dex`.
 const CALLBACK_CLASS: &str = "dev.flui.platform.FluiCallback";
 
-/// JNI internal descriptor for `android.window.OnBackInvokedCallback`.
-const BACK_CALLBACK_INTERFACE: &jni::strings::JNIStr =
-    jni_str!("android/window/OnBackInvokedCallback");
-
-/// Maximum queued Back invocations kept between owner turns.
-const MAX_PENDING_BACKS: usize = 64;
-
-/// Shared counter and owner-loop signal woken when Android invokes
-/// `OnBackInvokedCallback.onBackInvoked` on the Java main thread.
+/// What the Java main thread leaves for the owner's turn, which it wakes.
 struct CallbackTarget {
-    pending: Arc<AtomicUsize>,
+    calls: CrossThreadMutex<BackCalls>,
     signal: Weak<OwnerSignal>,
+    /// The interface the callback implements.
+    interface: &'static jni::strings::JNIStr,
 }
 
 impl CallbackTarget {
-    fn invoked(&self) {
-        let _ = self
-            .pending
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                (current < MAX_PENDING_BACKS).then_some(current + 1)
-            });
+    fn hear(&self, call: BackCall) {
+        self.calls.lock().push(call);
+        self.wake();
+    }
+
+    fn cut_off(&self) {
+        self.calls.lock().cut_off();
+        self.wake();
+    }
+
+    fn wake(&self) {
         if let Some(signal) = self.signal.upgrade() {
             let _ = signal.wake();
         }
     }
+}
+
+/// The call of the method `name` with `arguments`; `None` for one that is not
+/// the callback's.
+fn read_call(
+    env: &mut Env<'_>,
+    name: &str,
+    arguments: &JObjectArray<'_>,
+) -> jni::errors::Result<Option<BackCall>> {
+    Ok(match name {
+        "onBackInvoked" => Some(BackCall::Invoked),
+        "onBackCancelled" => Some(BackCall::Cancelled),
+        "onBackStarted" => Some(BackCall::Started(read_swipe(env, arguments)?)),
+        "onBackProgressed" => Some(BackCall::Progressed(read_swipe(env, arguments)?)),
+        _ => None,
+    })
+}
+
+fn read_swipe(env: &mut Env<'_>, arguments: &JObjectArray<'_>) -> jni::errors::Result<BackSwipe> {
+    let event = arguments.get_element(env, 0)?;
+    let event = env.cast_local::<BackEventApi34<'_>>(event)?;
+    Ok(BackSwipe {
+        edge: event.get_swipe_edge(env)?,
+        progress: event.get_progress(env)?,
+        x: event.get_touch_x(env)?,
+        y: event.get_touch_y(env)?,
+    })
 }
 
 #[expect(
@@ -65,7 +96,7 @@ extern "system" fn called<'local>(
     _callback: JObject<'local>,
     handle: jlong,
     method: JString<'local>,
-    _argument: jint,
+    arguments: JObjectArray<'local>,
 ) {
     jni_native(
         "FluiCallback.called",
@@ -74,7 +105,7 @@ extern "system" fn called<'local>(
         |env| {
             if handle != 0 {
                 let method = method.try_to_string(env)?;
-                if method == "onBackInvoked" {
+                if let Some(call) = read_call(env, &method, &arguments)? {
                     // SAFETY: `handle` came from `Arc::into_raw` when constructing
                     // the `FluiCallback` invoking this native method, and remains
                     // live until `FluiCallback`'s phantom reference fires `released`
@@ -82,7 +113,7 @@ extern "system" fn called<'local>(
                     // instance method, so this call holds the instance
                     // (`_callback`, a local reference) until it returns.
                     let target = unsafe { &*(handle as *const CallbackTarget) };
-                    target.invoked();
+                    target.hear(call);
                 }
             }
             Ok(())
@@ -137,7 +168,7 @@ fn build_proxy(
         [
             NativeMethod::from_raw_parts(
                 jni_str!("called"),
-                jni_str!("(JLjava/lang/String;I)V"),
+                jni_str!("(JLjava/lang/String;[Ljava/lang/Object;)V"),
                 called as *mut std::ffi::c_void,
             ),
             NativeMethod::from_raw_parts(
@@ -151,7 +182,7 @@ fn build_proxy(
     // holds valid static method descriptors and function pointers.
     unsafe { env.register_native_methods(&callback_cls, &natives) }?;
 
-    let iface = env.find_class(BACK_CALLBACK_INTERFACE)?;
+    let iface = env.find_class(target.interface)?;
     let interfaces = JObjectArray::<JClass<'_>>::new(env, 1, JClass::null())?;
     interfaces.set_element(env, 0, &iface)?;
 
@@ -187,15 +218,20 @@ pub(super) struct AndroidSystemNavigation {
     gate: Option<Since<BackInvoked>>,
     shared: Arc<CrossThreadMutex<BridgeShared>>,
     target: Arc<CallbackTarget>,
-    pending: Arc<AtomicUsize>,
+    /// The gesture the window's handler follows.
+    gesture: Cell<PredictiveBackState>,
 }
 
 impl AndroidSystemNavigation {
     pub(super) fn new(app: AndroidApp, api: AndroidApi, signal: Weak<OwnerSignal>) -> Rc<Self> {
-        let pending = Arc::new(AtomicUsize::new(0));
         let target = Arc::new(CallbackTarget {
-            pending: Arc::clone(&pending),
+            calls: CrossThreadMutex::default(),
             signal,
+            interface: if api.since::<BackAnimation>().is_some() {
+                jni_str!("android/window/OnBackAnimationCallback")
+            } else {
+                jni_str!("android/window/OnBackInvokedCallback")
+            },
         });
         let attached = app.native_window().is_some();
         Rc::new(Self {
@@ -207,7 +243,7 @@ impl AndroidSystemNavigation {
                 proxy: None,
             })),
             target,
-            pending,
+            gesture: Cell::default(),
         })
     }
 
@@ -228,23 +264,52 @@ impl AndroidSystemNavigation {
         }
     }
 
-    /// Drain queued `onBackInvoked` notifications one at a time into `delivery`,
-    /// preserving remaining invocations across contained panics.
-    pub(super) fn deliver_pending(&self, delivery: &WindowDelivery) {
-        while self
-            .pending
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_sub(1)
-            })
-            .is_ok()
-        {
-            contain_owner_callback(|| delivery.dispatch_back_requested());
+    /// Tell `delivery` of the calls that wait, one at a time: one that panics
+    /// leaves the rest in the line.
+    pub(super) fn deliver_pending(&self, delivery: &WindowDelivery, scale: f64) {
+        while let Some(call) = self.next_call() {
+            let mut gesture = self.gesture.get();
+            let told = gesture.hear(call, scale);
+            self.gesture.set(gesture);
+            match told {
+                Some(BackDelivery::Gesture(event)) => {
+                    contain_owner_callback(|| delivery.dispatch_back_gesture(event));
+                }
+                Some(BackDelivery::Requested) => {
+                    contain_owner_callback(|| delivery.dispatch_back_requested());
+                }
+                None => {}
+            }
         }
     }
 
-    /// Unregister any active `OnBackInvokedCallback` when the window retires.
+    /// The oldest call, taken with the line let go: a handler that is told of
+    /// it runs the application's code.
+    fn next_call(&self) -> Option<BackCall> {
+        self.target.calls.lock().pop()
+    }
+
+    /// The Activity loses its native window: a Back that happened before is
+    /// served, and the gesture that goes on is cancelled.
+    pub(super) fn cut_off(&self, delivery: &WindowDelivery, scale: f64) {
+        self.target.calls.lock().cut_off();
+        self.deliver_pending(delivery, scale);
+    }
+
+    /// The window ends: no Back is for it any more, and the gesture its
+    /// handler follows is cancelled.
+    pub(super) fn end(&self, delivery: &WindowDelivery) {
+        self.target.calls.lock().clear();
+        let mut gesture = self.gesture.get();
+        let cancelled = gesture.cancel();
+        self.gesture.set(gesture);
+        if let Some(event) = cancelled {
+            contain_owner_callback(|| delivery.dispatch_back_gesture(event));
+        }
+    }
+
+    /// Unregister the callback as the window retires.
     pub(super) fn retire(&self) {
-        self.pending.store(0, Ordering::Release);
         let should_schedule = {
             let mut shared = self.shared.lock();
             if shared.registration.is_retired() {
@@ -344,6 +409,7 @@ fn reconcile_on_main_thread(
                         .commit(BackRegistrationStep::Register);
                 }
                 BackRegistrationStep::Unregister => {
+                    target.cut_off();
                     if let Some(proxy) = existing_proxy {
                         let dispatcher = env
                             .as_cast::<ActivityApi33<'_>>(activity)?
