@@ -1161,32 +1161,18 @@ impl<R: Routable> RouterShared<R> {
     /// Nothing while a navigator's history is busy: a route's own hook
     /// navigates from inside a flush, whose pops are told as it ends.
     pub(super) fn forget_left(&self) {
-        let mut present = Vec::new();
-        if let Ok(outer) = self.navigator() {
-            let Some(ids) = outer.try_present_route_ids() else {
-                return;
-            };
-            present = ids;
+        let mut left: SmallVec<[RouteId; 16]> = self.pages.borrow().keys().copied().collect();
+        if let Ok(outer) = self.navigator()
+            && !outer.retain_absent(&mut left)
+        {
+            return;
         }
-        let outlets: SmallVec<[NavigatorHandle; 2]> = self
-            .runs
-            .borrow()
-            .values()
-            .filter_map(|record| record.outlet.as_ref()?.navigator())
-            .collect();
-        for outlet in &outlets {
-            let Some(ids) = outlet.try_present_route_ids() else {
+        for record in self.runs.borrow().values() {
+            let outlet = record.outlet.as_ref().and_then(|it| it.navigator());
+            if outlet.is_some_and(|outlet| !outlet.retain_absent(&mut left)) {
                 return;
-            };
-            present.extend(ids);
+            }
         }
-        let left: SmallVec<[RouteId; 2]> = self
-            .pages
-            .borrow()
-            .keys()
-            .copied()
-            .filter(|id| !present.contains(id))
-            .collect();
         for id in left {
             self.forget(id);
         }
