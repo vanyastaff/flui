@@ -7,16 +7,19 @@
 //! words are in the width the box lays them out in, and said it of one line before.
 
 use std::fmt::Write;
+use std::rc::Rc;
 
+use flui_animation::ConstantAnimation;
 use flui_foundation::Leaf;
-use flui_foundation::geometry::{Axis, EdgeInsets, Size};
+use flui_foundation::geometry::{Axis, EdgeInsets, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    AspectRatioFactor, FractionFactor, OverflowBoxFit, RenderAlign, RenderAspectRatio,
-    RenderBaseline, RenderConstrainedBox, RenderConstrainedOverflowBox,
-    RenderConstraintsTransformBox, RenderFittedBox, RenderFractionalTranslation,
-    RenderFractionallySizedBox, RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox,
-    RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, TranslationFraction,
+    AspectRatioFactor, FractionFactor, OverflowBoxFit, RenderAlign, RenderAnimatedInset,
+    RenderAnimatedSizeFactor, RenderAspectRatio, RenderBaseline, RenderConstrainedBox,
+    RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderFittedBox,
+    RenderFractionalTranslation, RenderFractionallySizedBox, RenderIntrinsicHeight,
+    RenderIntrinsicWidth, RenderLimitedBox, RenderPadding, RenderRotatedBox,
+    RenderSizedOverflowBox, TranslationFraction,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -314,6 +317,20 @@ fn the_content_sizes_of_a_family_are_pinned() {
                 TranslationFraction::new(0.5, 0.5),
             )))
         }),
+        answers("inset by an animation", || {
+            let rect = RelativeRect::from_ltrb(-10.0, 3.0, 30.0, 4.0);
+            box_node(Mounted::new(RenderAnimatedInset::new(
+                Rc::new(ConstantAnimation::new(rect)),
+                Clip::None,
+            )))
+        }),
+        answers("half of the height by an animation", || {
+            box_node(Mounted::new(RenderAnimatedSizeFactor::new(
+                Axis::Vertical,
+                Rc::new(ConstantAnimation::new(0.5)),
+                Alignment::TOP_LEFT,
+            )))
+        }),
     ]
     .concat();
     assert_eq!(answers, ANSWERS, "the answers now:\n{answers}");
@@ -418,4 +435,8 @@ scaled down over words: w 100 100 h 10 10 ; w 100 100 h 5 5 | 100x10 8 ; 50x5 8 
 scaled down over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
 moved by a half over words: w 20 100 h 10 10 ; w 20 100 h 20 20 | 100x10 8 ; 50x20 8 ; 100x10 8 ; 150x10 8 ; 60x60 8
 moved by a half over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 0x0 - ; 0x0 - ; 150x0 - ; 60x60 -
+inset by an animation over words: w 40 120 h 17 17 ; w 40 120 h 47 47 | 120x17 11 ; 50x47 11 ; 120x17 11 ; 150x17 11 ; 60x60 11
+inset by an animation over nothing: w 20 20 h 7 7 ; w 20 20 h 7 7 | 20x7 - ; 20x7 - ; 20x7 - ; 150x7 - ; 60x60 -
+half of the height by an animation over words: w 20 100 h 5 5 ; w 20 100 h 10 10 | 100x5 8 ; 50x10 8 ; 300x5 8 ; 150x5 8 ; 60x60 8
+half of the height by an animation over nothing: w 0 0 h 0 0 ; w 0 0 h 0 0 | 0x0 - ; 50x0 - ; 300x0 - ; 150x0 - ; 60x60 -
 ";

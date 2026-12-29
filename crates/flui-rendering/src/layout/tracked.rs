@@ -7,11 +7,13 @@ use std::sync::Arc;
 
 use flui_animation::Animation;
 use flui_foundation::Subscription;
+use flui_foundation::geometry::RelativeRect;
 use flui_foundation::panic::FirstPanic;
 use flui_layer::{BlurTrack, MotionTrack, TrackTime};
+use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
 
-use super::Watches;
+use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
@@ -25,6 +27,19 @@ pub trait Sampled: Clone + PartialEq + 'static {
 impl Sampled for f64 {
     fn is_usable(&self) -> bool {
         self.is_finite()
+    }
+}
+
+impl Sampled for Alignment {
+    fn is_usable(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+/// Usable where the sum of two opposite insets is finite too.
+impl Sampled for RelativeRect {
+    fn is_usable(&self) -> bool {
+        (self.left + self.right).is_finite() && (self.top + self.bottom).is_finite()
     }
 }
 
@@ -72,10 +87,11 @@ impl<V> Track<V> for Infallible {
 /// While the node is mounted the field listens to the animation, and reads its value as it begins
 /// to. A tick only asks for a frame: the value is read once for all of them, before that frame lays
 /// out, and one that differs marks what the field's `#[affects(..)]` names. A tick inside the frame
-/// is read before the paint or the semantics that follow it. An update that brings the same
-/// animation keeps the subscription and the value; another animation is listened to in its place,
-/// and an animation whose value is not [usable](Sampled::is_usable) leaves the last one shown. A
-/// read that panics leaves it too, and the panic goes on.
+/// is read before the paint or the semantics that follow it, unless the change marks a layout: such a
+/// value waits for the next one, so a frame shows the value it was laid out with. An update that
+/// brings the same animation keeps the subscription and the value; another animation is listened to in
+/// its place, and an animation whose value is not [usable](Sampled::is_usable) leaves the last one
+/// shown. A read that panics leaves it too, and the panic goes on.
 ///
 /// The animation is read inside the frame, as a layout or a paint runs: [`Animation::value`] may
 /// not ask the pipeline that reads it, for a size or a place.
@@ -83,10 +99,9 @@ impl<V> Track<V> for Infallible {
 /// A track of type `T` stands in place of the value until the raster side reports it settled at the
 /// value the animation holds. The same track stated again after that is not drawn again.
 ///
-/// A change is a new value or a new state of the track. `#[affects(paint)]`, `layer` or `semantics`
-/// marks each. `#[affects(by = path)]` asks a `fn(Reading<'_, V, T>, Reading<'_, V, T>) ->
-/// RenderUpdateImpact` about each, for the reading before and the one after; one that answers a
-/// layout panics, as `#[affects(layout)]` does not compile.
+/// A change is a new value or a new state of the track. `#[affects(layout)]`, `paint`, `layer` or
+/// `semantics` marks each. `#[affects(by = path)]` asks a `fn(Reading<'_, V, T>, Reading<'_, V, T>) ->
+/// RenderUpdateImpact` about each, for the reading before and the one after.
 ///
 /// ```
 /// use std::rc::Rc;
@@ -123,7 +138,8 @@ pub struct Tracked<V: Sampled, T = Infallible> {
 
 impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// `source`, to be read and listened to from the mount of its configuration on. Until then its
-    /// value is the [`Default`], and it stays that where the animation gives no usable one.
+    /// value is the [`Default`], or a [fallback](Self::with_fallback), and it stays that where the
+    /// animation gives no usable one.
     #[must_use]
     pub fn new(source: Rc<dyn Animation<V>>) -> Self
     where
@@ -136,6 +152,13 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
             settled: false,
             subscription: None,
         }
+    }
+
+    /// Shows `value` until the animation gives a usable one, in place of the [`Default`].
+    #[must_use]
+    pub fn with_fallback(mut self, value: V) -> Self {
+        self.value = value;
+        self
     }
 
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
@@ -229,14 +252,7 @@ where
         if shown == next {
             return RenderUpdateImpact::NONE;
         }
-        let impact = (self.change)(shown, next);
-        // A value may be read between the layout and the paint of a frame, which would then draw it
-        // over the layout made with the last one.
-        assert!(
-            !impact.needs_layout(),
-            "BUG: a change of a tracked field marks a layout"
-        );
-        impact
+        (self.change)(shown, next)
     }
 
     /// Takes over the animation and the track of `next`, and answers what the track marks. The
@@ -293,10 +309,11 @@ where
             // another animation by now reads that one and finds no change.
             let _ = node.request_sample();
         })));
-        // What the animation did while nobody listened.
-        let mut failure = FirstPanic::new();
-        let impact = self.sample(&mut failure);
-        failure.resume();
+        // What the animation did while nobody listened. The node was mounted or updated just now,
+        // which a layout follows.
+        let mut sampling = Sampling::before_layout();
+        let impact = self.sample(&mut sampling);
+        sampling.finish();
         impact
     }
 
@@ -306,8 +323,8 @@ where
         }
     }
 
-    fn sample(&mut self, failure: &mut FirstPanic) -> RenderUpdateImpact {
-        let read = failure.contain(|| {
+    fn sample(&mut self, sampling: &mut Sampling) -> RenderUpdateImpact {
+        let read = sampling.failure.contain(|| {
             let value = self.field.source.value();
             if !value.is_usable() || value == self.field.value {
                 return None;
@@ -323,14 +340,20 @@ where
         let Some(Some((value, impact))) = read else {
             return RenderUpdateImpact::NONE;
         };
-        failure.retire(std::mem::replace(&mut self.field.value, value));
+        if sampling.postpones(impact) {
+            sampling.failure.retire(value);
+            return RenderUpdateImpact::NONE;
+        }
+        sampling
+            .failure
+            .retire(std::mem::replace(&mut self.field.value, value));
         impact
     }
 
-    fn settle(&mut self, at: TrackTime, failure: &mut FirstPanic) -> RenderUpdateImpact {
+    fn settle(&mut self, at: TrackTime, sampling: &mut Sampling) -> RenderUpdateImpact {
         // A tick may have moved the animation to where the track rests with no read since.
-        let read = self.sample(failure);
-        let judged = failure.contain(|| {
+        let read = self.sample(sampling);
+        let judged = sampling.failure.contain(|| {
             // A track that rests elsewhere stays drawn: leaving it out would change the picture.
             let rest = self.field.track()?.settled(at)?;
             (rest == self.field.value).then(|| {

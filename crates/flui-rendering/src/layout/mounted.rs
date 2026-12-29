@@ -5,7 +5,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
 
 use super::shown::{ChildPlace, ChildRecord};
-use super::{Children, Hooks, RenderConfig, SubtreeAnchor};
+use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
 
@@ -111,25 +111,26 @@ impl<T: Render> Mounted<T> {
     }
 
     /// Reads the animations of its configuration, and answers what their changes mark.
-    pub(super) fn sample(&mut self, failure: &mut FirstPanic) -> RenderUpdateImpact {
+    pub(super) fn sample(&mut self, sampling: &mut Sampling) -> RenderUpdateImpact {
         let mut impact = RenderUpdateImpact::NONE;
         self.configuration
-            .visit_watched(&mut |field| impact |= field.sample(failure));
+            .visit_watched(&mut |field| impact |= field.sample(sampling));
         impact
     }
 
     /// Leaves out each track of its configuration drawn to its end at `at`, and answers what that
     /// marks.
     pub(super) fn settle(&mut self, at: TrackTime) -> RenderUpdateImpact {
-        let mut failure = FirstPanic::new();
+        // Settled between frames, so a layout is still to come.
+        let mut sampling = Sampling::before_layout();
         let mut impact = RenderUpdateImpact::NONE;
         self.configuration
-            .visit_watched(&mut |field| impact |= field.settle(at, &mut failure));
-        if failure.is_held() {
+            .visit_watched(&mut |field| impact |= field.settle(at, &mut sampling));
+        if sampling.failure.is_held() {
             // The answer is lost in the unwind, and what it marks has changed already.
-            failure.contain(|| self.mark(impact));
+            sampling.failure.contain(|| self.mark(impact));
         }
-        failure.resume();
+        sampling.finish();
         impact
     }
 

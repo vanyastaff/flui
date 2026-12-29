@@ -14,7 +14,7 @@ const LEAN: f64 = 1e-9;
 /// by column, as far as its reader knows the chain between them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ToSurface {
-    /// `None` under a perspective, which bounds no distance.
+    /// `None` inside a motion track that scales or turns the space, which bounds no distance.
     plane: Option<[f64; 4]>,
     /// Whether it leads to the surface. A bound a version stores is taken without
     /// the maps above its space, which only its reader knows: what it keeps holds
@@ -69,11 +69,16 @@ impl ToSurface {
         Self { plane, ..self }
     }
 
-    /// From the space inside `map`, a step of the space this one maps.
+    /// From the space inside `map`, a step of the space this one maps. What is under a perspective
+    /// is drawn flat in the pixels around it ([`Camera`](super::camera::Camera)), which it spans as
+    /// they do.
     pub(super) fn inside(self, map: Option<Map>) -> Self {
         let Some(Map::Matrix(matrix)) = map else {
             return self;
         };
+        if matrix.has_perspective_row() {
+            return self;
+        }
         let plane = self.plane.zip(plane_part(&matrix));
         Self {
             plane: plane.map(|([a, b, c, d], [xx, xy, yx, yy])| {
@@ -88,7 +93,7 @@ impl ToSurface {
         }
     }
 
-    /// The map with no translation; `None` under a perspective.
+    /// The map with no translation; `None` where no distance is bounded.
     fn matrix(self) -> Option<Matrix4> {
         let [xx, xy, yx, yy] = self.plane?;
         let mut to = Matrix4::IDENTITY;
@@ -96,8 +101,8 @@ impl ToSurface {
         Some(to)
     }
 
-    /// Whether a distance on the surface is one in the space: not under a perspective, nor while
-    /// a motion track turns the space.
+    /// Whether a distance on the surface is one in the space: not while a motion track turns the
+    /// space.
     pub(super) fn bounds_distance(self) -> bool {
         self.plane.is_some()
     }
@@ -127,7 +132,7 @@ impl ToSurface {
     /// other, and 0 where the map leaves the plane no area, which shows nothing.
     pub(crate) fn turned(self, held: f64) -> f64 {
         let Some(plane) = self.plane else {
-            // A perspective bounds nothing it maps either (`mapped`).
+            // A motion adds its own (`Sweep::turned`).
             return held;
         };
         if alike(plane) || (held == 0.0 && upright(plane)) {
@@ -271,21 +276,29 @@ mod tests {
             assert!(near, "{cells:?}: {:?}, not {pixel:?}", to.pixel());
             assert_eq!(keeps_sides(&matrix), sides, "{cells:?}");
         }
-        for entry in [3, 7, 15] {
+        // What a perspective shows is drawn flat in the pixels around it, and no side of it stays one.
+        // A `w` of another constant is divided out before a map is read here.
+        let around = ToSurface::of(&plane([3.0, 0.0, 0.0, 3.0]));
+        for (entry, inside) in [
+            (3, around),
+            (7, around),
+            (
+                15,
+                ToSurface {
+                    plane: None,
+                    whole: true,
+                },
+            ),
+        ] {
             let mut matrix = plane([2.0, 0.0, 0.0, 2.0]);
             matrix.m[entry] = 0.5;
-            let to = ToSurface::of(&matrix);
             assert_eq!(
-                (to, to.pixel(), keeps_sides(&matrix)),
                 (
-                    ToSurface {
-                        plane: None,
-                        whole: true,
-                    },
-                    None,
-                    false
+                    around.inside(Some(Map::Matrix(matrix))),
+                    keeps_sides(&matrix)
                 ),
-                "entry {entry} divides by a w that is not 1"
+                (inside, false),
+                "entry {entry}"
             );
         }
         // The rounding of a cosine leans a pixel by less than it shows.

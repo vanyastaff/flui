@@ -30,6 +30,7 @@ use crate::text::controller::TextEditingController;
 use crate::text::editing_text::{EditingSnapshot, EditingText, PlaceholderId, TakesEdits};
 use crate::text::selection_area::{HandleEnds, handle_leaders};
 use crate::text::selection_style::SelectionStyle;
+use crate::text::spelling::FieldSpelling;
 use crate::{AbsorbPointer, ExcludeFocus};
 
 #[derive(Clone, Debug)]
@@ -55,6 +56,8 @@ pub(super) struct EditableTextRenderView {
     /// field, so `enabled` stands in for it (see [`EditableText::enabled`]'s
     /// doc).
     pub(super) composing_range: Option<Range<usize>>,
+    /// The misspelled words, in the order of the text; none in an obscured field.
+    pub(super) misspelled: Rc<[Range<usize>]>,
     /// The selected byte range, in the SAME space as `text` — masked when the
     /// field is obscured, because [`build_field_view`] masks before this point
     /// and the render object never sees the source characters.
@@ -89,6 +92,7 @@ pub(super) struct FieldMount {
     pub(super) chip_reveal: SharedRevealTarget,
     /// Whether a field that takes input scrolls to its caret.
     pub(super) reveals_caret: bool,
+    pub(super) spelling: Rc<FieldSpelling>,
 }
 
 impl EditableTextRenderView {
@@ -110,6 +114,7 @@ impl EditableTextRenderView {
             .with_selection(self.selection.clone())
             .with_selection_color(self.selection_color)
             .with_composing_range(self.composing_range.clone());
+        let _ = editable.set_misspelled(Rc::clone(&self.misspelled));
         let _ = editable.set_leaders(&self.leaders());
         editable
     }
@@ -164,6 +169,7 @@ impl RenderView for EditableTextRenderView {
         impact |= render_object.set_selection(self.selection.clone());
         impact |= render_object.set_selection_color(self.selection_color);
         impact |= render_object.set_composing_range(self.composing_range.clone());
+        impact |= render_object.set_misspelled(Rc::clone(&self.misspelled));
         impact |= render_object.set_leaders(&self.leaders());
         impact
     }
@@ -415,6 +421,7 @@ pub(super) fn build_field_view(
             reveals_caret: focused && mount.reveals_caret,
             show_caret,
             composing_range,
+            misspelled: mount.spelling.shown(focused),
             selection,
             caret_height: appearance.caret_height,
             caret_color: appearance.caret_color,

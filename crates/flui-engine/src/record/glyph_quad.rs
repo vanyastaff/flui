@@ -42,8 +42,8 @@ const CLIP_SHIFT: u32 = 8;
 const WIDE_BIT: u32 = 128;
 
 impl GlyphInstance {
-    /// The texels from `texel` of `page`, `size` across, at `at`, in the straight-alpha `color`.
-    /// `None` where a side or a texel passes 16 bits, which no atlas page does.
+    /// The texels from `texel` of `page`, `size` across, at the whole pixel `at`, in the straight-alpha
+    /// `color`. `None` where a side or a texel passes 16 bits, which no atlas page does.
     #[inline]
     pub(crate) fn new(
         at: [f32; 2],
@@ -52,6 +52,10 @@ impl GlyphInstance {
         page: GlyphPage,
         color: [f32; 4],
     ) -> Option<Self> {
+        debug_assert!(
+            at.iter().all(|axis| axis.fract() == 0.0),
+            "BUG: a letter at {at:?} stands between pixels"
+        );
         let narrow = |[x, y]: [u32; 2]| Some([u16::try_from(x).ok()?, u16::try_from(y).ok()?]);
         let mut letter = Self {
             at,
@@ -260,7 +264,7 @@ impl GlyphQuad for GlyphInstance {
     fn device_box(&self) -> Option<(i64, i64, i64, i64)> {
         let [x, y] = self.at;
         let [width, height] = self.size.map(i64::from);
-        // The recorder writes whole pixels.
+        // Whole pixels, as `new` takes them and a shift keeps them.
         (x.is_finite() && y.is_finite()).then_some((x as i64, y as i64, width, height))
     }
 

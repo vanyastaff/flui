@@ -123,6 +123,7 @@ fn crops(shown: &Shown<'_, RenderFittedBox>) -> bool {
             let child = child.size();
             let source = shown.node.fit.apply(child, shown.size).source;
             !child.is_empty()
+                && !shown.size.is_empty()
                 && (child.width - source.width > PRECISION_ERROR_TOLERANCE
                     || child.height - source.height > PRECISION_ERROR_TOLERANCE)
         })

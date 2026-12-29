@@ -5,6 +5,7 @@ use flui_foundation::geometry::Matrix4;
 use smallvec::SmallVec;
 
 use super::Geometry;
+use super::camera::Camera;
 use super::links::{Link, Links, Map};
 use super::reach::{Reach, clipped, filtered, mapped, meet, pixels_of};
 use super::scope::Scope;
@@ -39,26 +40,35 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     // an extent) into the outermost, in chain order, with the pixels the
     // moving translations outside it carry.
     let mut ctms: SmallVec<[(Matrix4, f64); 4]> = SmallVec::new();
+    // The camera of each step that has one, by where the step stands.
+    let mut cameras: SmallVec<[(usize, Camera); 1]> = SmallVec::new();
     let mut ctm = Matrix4::IDENTITY;
     let mut carried = 0.0;
-    for link in links.steps() {
+    for (index, link) in links.steps().iter().enumerate() {
         match link {
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
                 ctms.push((ctm, carried));
             }
             Link::Popup(_) | Link::Hidden | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
-                if let Some(map) = links.map(link) {
-                    map.after(&mut ctm);
+                if let Some(camera) = links.enter(link, &mut ctm, &mut carried) {
+                    cameras.push((index, camera));
                 }
-                carried += link.carried();
             }
         }
     }
     let mut out = landed(&ctm, scope, carried);
-    for link in links.steps().iter().rev() {
+    for (index, link) in links.steps().iter().enumerate().rev() {
         out = match *link {
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => out,
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
+                if cameras.last().is_some_and(|(at, _)| *at == index)
+                    && let Some((_, camera)) = cameras.pop()
+                {
+                    camera.shows(out)
+                } else {
+                    out
+                }
+            }
             Link::Popup(_) | Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
@@ -95,12 +105,14 @@ enum Outer {
     /// Cut by this rect; consecutive clips are held as their intersection,
     /// which cuts as they do one after another.
     Clip(Reach),
-    /// Swept by this motion; `None` where a perspective leaves it no bound.
+    /// Swept by this motion; `None` where it is past the range of an `f64`.
     Swept(Option<Sweep>),
     /// Spread or moved by the image filter at this entry, under the map of its
     /// space. Naming the entry rather than borrowing the filter lets
     /// [`Steps`] outlive a single version borrow in a reusable scratch buffer.
     Filter(Address, Matrix4),
+    /// Drawn flat, and shown through this camera.
+    Camera(Camera),
     /// Joined with this rect.
     Extent(Reach),
     /// Grown to every pixel the clips outside allow.
@@ -146,7 +158,7 @@ impl Steps {
 pub(crate) struct Chain {
     ctm: Matrix4,
     /// The device pixels the moving translations of the chain carry, one
-    /// each (ADR-0425 §3): what the space holds lands up to this far from its
+    /// each (ADR-0425 §3), and the grid of a picture seen through a camera: what the space holds lands up to this far from its
     /// true place.
     carried: f64,
     innermost: Option<u32>,
@@ -167,11 +179,10 @@ impl Chain {
         for link in links.steps() {
             let step = match *link {
                 Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
-                    if let Some(map) = links.map(link) {
-                        map.after(&mut self.ctm);
+                    match links.enter(link, &mut self.ctm, &mut self.carried) {
+                        Some(camera) => Outer::Camera(camera),
+                        None => continue,
                     }
-                    self.carried += link.carried();
-                    continue;
                 }
                 Link::Clip(clip) => {
                     let clip = pixels_of(mapped(&self.ctm, clip)).spread(self.carried);
@@ -227,6 +238,7 @@ impl Chain {
                         _ => unreachable!("BUG: a folded filter step names its image filter entry"),
                     }
                 }
+                Outer::Camera(camera) => camera.shows(out),
                 Outer::Extent(extent) => out.union(extent),
                 Outer::Everywhere => Reach::Unbounded,
                 Outer::Hidden => Reach::Nothing,

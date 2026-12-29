@@ -309,9 +309,10 @@ forwards it: its method is `#[doc(hidden)]`.
   not ask the pipeline. What a change marks is asked about a `Reading` before and one after, the value with
   the track drawn in its place: the same rule answers an update, a tick and a track that has settled. The
   track is left out once it has settled at the value the animation holds, and the same track stated again is
-  not drawn again. A value that affects layout is to be read only by a drain before a layout, so that a body
-  that runs twice in a pass reads one value: until that drain is told apart `#[affects(layout)]` is refused
-  on such a field, and a `by` function that answers a layout panics.
+  not drawn again. A change that marks a layout is read by a drain before a layout alone, so that a body
+  that runs twice in a pass reads one value and no phase draws a value over the layout made with another:
+  a later drain of the frame leaves the value and its mark for the next frame. A frame driver counts an
+  unread tick among the layouts left to do, so one raised inside a layout is served in its frame.
 - **A part** is a field that is a configuration itself, `#[affects(part)]`: an update goes into it, and its
   fields say what they mark and what they listen to, for the node of the whole. One that may be absent
   stands in an `Option` and names what its arrival and its departure mark, `#[affects(part = semantics)]`.

@@ -5,6 +5,10 @@
 - **Superseded in part by:** ADR-0064 (push completion: `did_push` returns a `TickerFuture`
   the navigator awaits); [ADR-0125](ADR-0125-vsync-registration-authority.md) (§1's
   registration token identity and removal signatures); [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) (§6 for a route dismissed outside: its entry builds no barrier)
+- **Superseded-by:** [ADR-0550](ADR-0550-a-localized-string-is-a-message-of-a-typed-catalog-compiled-from-messageformat-2-sources.md)
+  for §6's clause that names a barrier by a string of the `WidgetsLocalizations` above the
+  navigator only: the barrier resolves `WidgetsMessages::DISMISS` or `DISMISS_MENU` where it is
+  built
 
 ## Context
 
