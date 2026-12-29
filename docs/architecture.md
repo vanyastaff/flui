@@ -106,12 +106,12 @@ A `RenderBox` declares its child count as an associated type, `type Arity`, draw
 |-------|----------|---------|
 | `Leaf` | 0 | `RenderImage`, `RenderColoredBox` |
 | `Optional` | 0 or 1 | — |
-| `Single` (`Exact<1>`) | exactly 1 | `RenderFittedBox` |
+| `Single` (`Exact<1>`) | exactly 1 | `RenderAnimatedSize` |
 | `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>` | a fixed count, a minimum, a range | — |
 | `Variable` | 0..n | `RenderFlex`, `RenderFlow`, `RenderListBody` |
 
 ```rust
-impl RenderBox for RenderFittedBox {
+impl RenderBox for RenderAnimatedSize {
     type Arity = Single;
     type ParentData = BoxParentData;
 

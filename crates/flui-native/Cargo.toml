@@ -558,6 +558,8 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UISceneOptions",
     # The links and documents a scene is opened with.
     "UIOpenURLContext",
+    # The quick action of the icon that the user chose.
+    "UIApplicationShortcutItem",
     "UIWindowScene",
     "UIEvent",
     "UIGestureRecognizer",

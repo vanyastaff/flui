@@ -51,6 +51,7 @@ mod marks;
 mod placing;
 mod presented;
 mod regions;
+mod revealed;
 mod text_runs;
 
 #[cfg(any(test, feature = "testing"))]

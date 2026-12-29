@@ -329,7 +329,7 @@ pub use scroll::{
     SliverFractionalPadding, SliverGrid, SliverIgnorePointer, SliverLayoutBuilder,
     SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
     SliverPadding, SliverPersistentHeader, SliverTable, SliverTableController, SliverTableState,
-    SliverToBoxAdapter, SliverVisibility, SnapPolicy, Viewport, ViewportFraction,
+    SliverToBoxAdapter, SliverVisibility, SnapPolicy, SnapTravel, Viewport, ViewportFraction,
     WheelScrollDistances,
 };
 pub use scroll::{

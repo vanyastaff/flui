@@ -15,6 +15,7 @@
 //! from the walk.
 
 use flui_foundation::RenderId;
+use flui_foundation::generation::Generation;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
@@ -464,26 +465,36 @@ impl Walked {
 /// What the last walk of a child learned of it.
 #[derive(Clone, Copy, Debug)]
 struct Learned {
-    child: RenderId,
+    /// The child's, whose slot is the place this stands at.
+    generation: Generation,
     /// The pass that walked it.
     pass: u32,
     /// How far the child reaches, relative to where it was painted: `min.x`, `min.y`,
     /// `max.x`, `max.y`, rounded outward, with `min > max` for a child that drew nothing.
-    /// `None` when no bound was learned or it was forgotten since.
-    rect: Option<[f32; 4]>,
+    /// Read through [`Self::rect`].
+    edges: [f32; 4],
+    /// Whether `edges` holds a bound: unset where none was learned or it was forgotten since. An
+    /// `Option` around the edges would spend four bytes on this bit.
+    bounded: bool,
     /// Whether only a paint tells how far the child reaches: a measure answered no reach this
     /// cache holds, or would not have.
     paint_only: bool,
 }
 
+impl Learned {
+    fn rect(&self) -> Option<[f32; 4]> {
+        self.bounded.then_some(self.edges)
+    }
+}
+
 // One slot for each render object up to the last walked child.
-const _: () = assert!(size_of::<Option<Learned>>() == 40);
+const _: () = assert!(size_of::<Option<Learned>>() == 28);
 
 /// What the last walk of each child learned, of the children of a parent with several.
 ///
 /// Every walk of such a child, a measure or a paint, replaces what the one before it
 /// learned ([`Self::keep`]), so nothing older than the last walk is read. Indexed by the
-/// child's slot in the render tree, and checked against its id, so what was learned of a removed
+/// child's slot in the render tree, and checked against its generation, so what was learned of a removed
 /// node is not read for the node that took its slot.
 #[derive(Debug, Default)]
 pub(super) struct ReachCache {
@@ -514,9 +525,9 @@ impl ReachCache {
     /// reaches it, or it is painted where no reach of it is asked for.
     pub(super) fn forget(&mut self, child: RenderId) {
         if let Some(Some(learned)) = self.learned.get_mut(child.index() as usize)
-            && learned.child == child
+            && learned.generation == child.generation()
         {
-            learned.rect = None;
+            learned.bounded = false;
         }
     }
 
@@ -562,9 +573,10 @@ impl ReachCache {
             self.learned.resize(index + 1, None);
         }
         self.learned[index] = Some(Learned {
-            child,
+            generation: child.generation(),
             pass: self.pass,
-            rect,
+            edges: rect.unwrap_or_default(),
+            bounded: rect.is_some(),
             paint_only: !walked.measurable || rect.is_none(),
         });
         Walked {
@@ -577,13 +589,13 @@ impl ReachCache {
         self.learned
             .get(child.index() as usize)?
             .as_ref()
-            .filter(|learned| learned.child == child)
+            .filter(|learned| learned.generation == child.generation())
     }
 
     /// Whether what the last walk of `child` learned holds, as [`Self::kept`] reads it.
     pub(super) fn holds(&self, child: RenderId, owes: bool) -> bool {
         self.standing(child, owes)
-            .is_some_and(|learned| learned.rect.is_some())
+            .is_some_and(|learned| learned.bounded)
     }
 
     /// What the last walk of `child` learned, while it holds.
@@ -606,7 +618,7 @@ impl ReachCache {
         let learned = self.standing(child, owes)?;
         Some(Walked {
             measurable: !learned.paint_only,
-            ..Walked::of(reach_at(learned.rect?, origin), cull)
+            ..Walked::of(reach_at(learned.rect()?, origin), cull)
         })
     }
 

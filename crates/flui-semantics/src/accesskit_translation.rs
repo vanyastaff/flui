@@ -434,9 +434,9 @@ fn apply_state(node: &mut Node, attrs: &SemanticsAttributes) {
 /// instead would hide the write that works.
 fn value_writable(data: &PublishView<'_>, role: Role) -> bool {
     let has_text_value = data.attrs.value.is_some() && role != Role::Label;
-    let text_reaches = data.attrs.rare().numeric_range.is_none() || has_text_value;
+    let text_reaches = data.attrs.numeric_range.is_none() || has_text_value;
     (text_reaches && has_action(data.actions, SemanticsAction::SetValue))
-        || (data.attrs.rare().numeric_range.is_some()
+        || (data.attrs.numeric_range.is_some()
             && has_action(data.actions, SemanticsAction::SetNumericValue))
 }
 
@@ -725,12 +725,12 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         text: _,
         // Published by `apply_collection`.
         collection: _,
+        numeric_range: _,
         // Destructured below.
         rare: _,
     } = data.attrs;
     let RareAttributes {
         // Published below or by the helpers this function calls.
-        numeric_range: _,
         tooltip: _,
         placeholder: _,
         keyboard_shortcut: _,
@@ -784,7 +784,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     } else if let Some(value) = &data.attrs.value {
         node.set_value(value.as_str());
     }
-    if let Some(range) = data.attrs.rare().numeric_range {
+    if let Some(range) = data.attrs.numeric_range.as_deref().copied() {
         node.set_numeric_value(range.value());
         node.set_min_numeric_value(range.min());
         node.set_max_numeric_value(range.max());
@@ -1489,6 +1489,7 @@ pub(crate) mod coverage_matrix;
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
 
     use super::*;
     use crate::action::TextSelection;
@@ -1559,9 +1560,9 @@ mod tests {
                 SemanticsAction::Expand => attrs.states.expanded = Some(false),
                 SemanticsAction::Collapse => attrs.states.expanded = Some(true),
                 SemanticsAction::SetNumericValue => {
-                    attrs.rare_mut().numeric_range = Some(
+                    attrs.numeric_range = Some(Rc::new(
                         crate::NumericRange::try_new(0.0, 0.0, 1.0, 0.1).expect("finite fixture"),
-                    );
+                    ));
                 }
                 SemanticsAction::CustomAction => {
                     attrs.rare_mut().custom_actions = smallvec::smallvec!["Archive".into()];
@@ -1836,10 +1837,7 @@ mod tests {
                 let node = translate_with(
                     &SemanticsAttributes {
                         value: value.map(Into::into),
-                        rare: Rare::from(RareAttributes {
-                            numeric_range: Some(range),
-                            ..RareAttributes::default()
-                        }),
+                        numeric_range: Some(Rc::new(range)),
                         ..Default::default()
                     },
                     actions,

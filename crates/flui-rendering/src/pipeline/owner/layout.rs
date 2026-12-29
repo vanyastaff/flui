@@ -850,6 +850,7 @@ impl PipelineOwner {
     fn mark_readers_of_moved_lines(&mut self, root: RenderId) -> bool {
         use super::baseline_reads::ReadLine;
         use super::subtree_arena::distance_to_actual_baseline;
+        use crate::traits::TextBaseline;
 
         let mut moved = Vec::new();
         let mut asked = Some(root);
@@ -871,7 +872,10 @@ impl PipelineOwner {
                 self.render_tree.get(parent).is_some_and(|node| {
                     node.children().first() == Some(&id)
                         && node.as_box().is_some_and(|entry| {
-                            entry.render_object().forwards_baseline_to_only_child()
+                            let object = entry.render_object();
+                            [TextBaseline::Alphabetic, TextBaseline::Ideographic]
+                                .into_iter()
+                                .any(|kind| object.forwards_baseline_to_only_child(kind))
                         })
                 })
             });

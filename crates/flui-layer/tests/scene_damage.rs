@@ -1011,6 +1011,124 @@ pub(crate) fn sibling_followers_pair_in_one_pass_over_their_links() {
     );
 }
 
+/// A follower whose leader leaves the scene is drawn where it stands alone, or
+/// nowhere: the patch that republishes the leader's boundary without it names
+/// no node over the follower, and still damages the place it leaves.
+pub(crate) fn a_follower_whose_leader_leaves_damages_both_places() {
+    for shown in [true, false] {
+        let link = LayerLink::new();
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let (leader, follower) = (writer.mint_node(), writer.mint_node());
+        let version = writer.next_content_version().expect("a version");
+        let mut leading = BoundaryContent::builder();
+        leading.push_effect(
+            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+            RenderId::new(1),
+            0,
+        );
+        writer.push(publish(leader, leading.finish()));
+        let mut following = BoundaryContent::builder();
+        following.push_effect(
+            Effect::from(FollowerLayer::new(link).with_show_when_unlinked(shown)),
+            RenderId::new(2),
+            0,
+        );
+        following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+        writer.push(publish(follower, following.finish()));
+        let mut top = BoundaryContent::builder();
+        top.slot(leader);
+        top.slot(follower);
+        writer.push(publish(root, top.finish()));
+        writer.push(place(leader, 100.0, 100.0));
+        writer.push(place(follower, 300.0, 300.0));
+        owner.apply(SURFACE).expect("a follower by its leader");
+
+        let mut writer = owner.writer();
+        writer.push(publish(leader, BoundaryContent::builder().finish()));
+        owner.apply(SURFACE).expect("the leader leaves");
+        let damage = rects(owner.patch_damage());
+        assert!(
+            covered(&damage, covering(100.0, 100.0, 120.0, 120.0)),
+            "shown {shown}: the place it leaves: {damage:?}"
+        );
+        assert_eq!(
+            covered(&damage, covering(300.0, 300.0, 320.0, 320.0)),
+            shown,
+            "its own place: {damage:?}"
+        );
+    }
+}
+
+/// A patch off the chain of every follower and of its leader resolves none of
+/// them, a thousand in one boundary or not; one that moves the boundary the
+/// leaders stand in resolves each and damages where it came from and went.
+pub(crate) fn a_patch_off_every_chain_resolves_no_follower() {
+    const PAIRS: u32 = 1_000;
+    let links: Vec<LayerLink> = (0..PAIRS).map(|_| LayerLink::new()).collect();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (leaders, followers, turning) =
+        (writer.mint_node(), writer.mint_node(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut led = BoundaryContent::builder();
+    let mut following = BoundaryContent::builder();
+    for (ordinal, &link) in (0..PAIRS).zip(&links) {
+        let leader = LeaderLayer::new(link, Size::new(10.0, 10.0));
+        led.push_effect(Effect::from(leader), RenderId::new(1), ordinal);
+        led.pop_effect();
+        let follower = Effect::from(FollowerLayer::new(link));
+        following.push_effect(follower, RenderId::new(2), ordinal);
+        following.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+        following.pop_effect();
+    }
+    let turned = |by: f64| {
+        let mut content = BoundaryContent::builder();
+        let turn = TransformLayer::moving(Matrix4::rotation_z(by));
+        content.push_effect(Effect::from(turn), RenderId::new(3), 0);
+        content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+        content.pop_effect();
+        content.finish()
+    };
+    writer.push(publish(leaders, led.finish()));
+    writer.push(publish(followers, following.finish()));
+    writer.push(publish(turning, turned(0.0)));
+    let mut top = BoundaryContent::builder();
+    for child in [leaders, turning, followers] {
+        top.slot(child);
+    }
+    writer.push(publish(root, top.finish()));
+    writer.push(place(turning, 300.0, 300.0));
+    owner
+        .apply(SURFACE)
+        .expect("a thousand pairs and a spinner");
+
+    let resolved = owner.followers_resolved();
+    let mut writer = owner.writer();
+    writer.push(publish(turning, turned(0.5)));
+    owner.apply(SURFACE).expect("the spinner turns");
+    let turned = rects(owner.patch_damage());
+    assert!(
+        covered(&turned, covering(300.0, 300.0, 305.0, 305.0)),
+        "{turned:?}"
+    );
+    assert_eq!(owner.followers_resolved(), resolved, "off every chain");
+
+    let mut writer = owner.writer();
+    writer.push(place(leaders, 100.0, 100.0));
+    owner.apply(SURFACE).expect("the leaders move");
+    assert!(owner.followers_resolved() - resolved >= u64::from(PAIRS));
+    let damage = rects(owner.patch_damage());
+    for at in [
+        covering(0.0, 0.0, 20.0, 20.0),
+        covering(100.0, 100.0, 120.0, 120.0),
+    ] {
+        assert!(covered(&damage, at), "{at:?} in {damage:?}");
+    }
+}
+
 /// Filters spread by the sum of the kernels along a chain and the maximum
 /// across siblings, a magnifier scaling what it takes: each stack, inside a
 /// boundary under a 0.01 scale over 10 000..10 100, draws over the device

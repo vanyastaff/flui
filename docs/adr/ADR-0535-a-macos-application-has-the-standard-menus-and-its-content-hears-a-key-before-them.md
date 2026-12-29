@@ -76,8 +76,9 @@ own `Shortcuts` alike, and a second route for the same commands would have to be
    enabled.
 7. **The labels are a table in the host**, in the language macOS chose for the application among those it declares
    (`[app] languages`): AppKit has no public name for them.
-8. **An application's own menus, entries with keys and the Dock menu are a decision of their own**, over `Menu<C>`.
-   They come between View and Window, and the order of a key in this record holds for them.
+8. **An application's own menus and entries with keys are a decision of their own**, over `Menu<C>`; the Dock menu holds
+   links ([ADR-0563](ADR-0563-a-quick-action-is-a-link-of-the-application-on-its-icon.md)). The menus come
+   between View and Window, and the order of a key in this record holds for them.
 
 ### Consequences
 

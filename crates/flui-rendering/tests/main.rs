@@ -114,6 +114,7 @@ mod regions_among_children;
 mod render_viewport;
 #[path = "resized_scroll_position.rs"]
 mod resized_scroll_position;
+mod revealed_size;
 #[path = "sealed_ids.rs"]
 mod sealed_ids;
 #[path = "seam_records.rs"]
@@ -174,6 +175,7 @@ mod frame_reads;
 #[path = "configured_objects.rs"]
 mod configured_objects;
 mod one_body_layout;
+mod presented_child;
 #[path = "tracked_values.rs"]
 mod tracked_values;
 mod unpainted_marks;

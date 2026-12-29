@@ -1409,8 +1409,11 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
             )),
             node(
                 "low",
-                box_node(RenderBaseline::new(TextBaseline::Alphabetic, 1e300))
-                    .child(box_node(paragraph("low"))),
+                box_node(Mounted::new(RenderBaseline::new(
+                    TextBaseline::Alphabetic,
+                    1e300,
+                )))
+                .child(box_node(paragraph("low"))),
             )
             .at(GridParentData::new()
                 .row(1)
