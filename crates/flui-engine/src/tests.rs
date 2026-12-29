@@ -137,8 +137,9 @@ mod shape_shadow_readback;
 #[cfg(feature = "testing")]
 mod single_coverage_stroke_readback;
 #[cfg(feature = "testing")]
-mod stroke_tiles_readback;
+mod soft_surface_readback;
 #[cfg(feature = "testing")]
+mod stroke_tiles_readback;
 mod surface_levels_readback;
 #[cfg(feature = "testing")]
 mod svg_glyph_readback;
