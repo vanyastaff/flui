@@ -12,7 +12,7 @@ use crate::{
         RenderTarget,
         domain::PreparedCost,
         encoder::{CountedPass, FrameEncoder},
-        samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
+        samples::{DepthUse, PassDepth, Samples, SingleCoverage},
     },
     error::Result,
     pipelines::effects::GradientKind,
@@ -288,17 +288,17 @@ pub(super) fn isolation_pass<'a>(
         occlusion_query_set: None,
         multiview_mask: None,
     };
-    let stroke_depth = StrokeDepth::from_present(attachments.depth.is_some());
+    let depth_use = DepthUse::from_present(attachments.depth.is_some());
     let mut pass = if attachments.multisampled.is_some() {
         // Each caller draws in the pass, so it never resolves without a draw.
-        encoder.begin_multisample_pass(&descriptor, None, stroke_depth)
-    } else if stroke_depth == StrokeDepth::Present {
+        encoder.begin_multisample_pass(&descriptor, None, depth_use)
+    } else if depth_use == DepthUse::Strokes {
         encoder.begin_stroke_depth_pass(&descriptor)
     } else {
         encoder.begin_render_pass(&descriptor)
     };
     pass.step_single_coverage(
-        PassDepth::single_coverage(pass.stroke_depth()),
+        PassDepth::single_coverage(pass.depth_use()),
         (crop.region.width(), crop.region.height()),
     );
     pass.set_scissor(crop.scissor.addressed_from(crop.region));
@@ -527,7 +527,7 @@ impl GpuReplay {
             TessellatedEdges::from_present(batch.edges == TessEdges::Free),
             batch.single_coverage,
             |device, pipelines, pass| {
-                let (samples, depth) = (pass.samples(), pass.stroke_depth());
+                let (samples, depth) = (pass.samples(), pass.depth_use());
                 pass.set_pipeline(pipelines.shape_isolation(
                     device,
                     ShapeGeometry::Baked,
@@ -583,7 +583,7 @@ impl GpuReplay {
                     ResidentGeometry::Mesh { .. } => ShapeGeometry::Resident,
                     ResidentGeometry::Baked { .. } => ShapeGeometry::Baked,
                 };
-                let (samples, depth) = (pass.samples(), pass.stroke_depth());
+                let (samples, depth) = (pass.samples(), pass.depth_use());
                 pass.set_pipeline(pipelines.shape_isolation(device, drawn, samples, depth));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 resident.clips.bind(index, pass);
@@ -656,7 +656,7 @@ impl GpuReplay {
                     TessellatedEdges::from_present(run.mesh.is_some()),
                     run.single_coverage,
                     |device, pipelines, pass| {
-                        let (samples, depth) = (pass.samples(), pass.stroke_depth());
+                        let (samples, depth) = (pass.samples(), pass.depth_use());
                         pass.set_pipeline(
                             pipelines.gradient_isolation(device, kind, samples, depth),
                         );

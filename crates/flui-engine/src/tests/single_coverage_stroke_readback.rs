@@ -21,7 +21,7 @@ use crate::{
         clear::ClearColor,
         encoder::FrameEncoder,
         phases::PhaseClock,
-        samples::{Samples, SingleCoverage, StrokeDepth},
+        samples::{DepthUse, Samples, SingleCoverage},
     },
     frame::{
         damage::FramePlan,
@@ -750,7 +750,7 @@ fn translucent_strokes_share_their_content_pass() {
 /// `MemoryLedger::hard_limit()` (creating zero stranded 4-sample colour textures
 /// and falling back to 1-sample depth, still single-coverage) and where
 /// 1-sample depth also exceeds the hard limit
-/// (`CountedPass::stroke_depth() == StrokeDepth::Absent`, binding depth-free
+/// (`CountedPass::depth_use() == DepthUse::Absent`, binding depth-free
 /// pipelines), the frame presents and counts `GpuWork::sample_downgrades`
 /// (ADR-0481 Confirmation).
 #[test]
@@ -796,14 +796,14 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
                     },
                     "step 1",
                     TessellatedEdges::Present,
-                    StrokeDepth::Present,
+                    DepthUse::Strokes,
                     wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 )
                 .expect("pass opens at 1-sample with depth");
-            (pass.samples(), pass.stroke_depth())
+            (pass.samples(), pass.depth_use())
         };
         assert_eq!(samples, Samples::One);
-        assert_eq!(depth, StrokeDepth::Present);
+        assert_eq!(depth, DepthUse::Strokes);
         assert_eq!(encoder.work().sample_downgrades, 1);
         assert_eq!(
             resources.pass_attachments().entries_of(FORMAT),
@@ -839,14 +839,14 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
                     },
                     "step 2",
                     TessellatedEdges::Present,
-                    StrokeDepth::Present,
+                    DepthUse::Strokes,
                     wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 )
                 .expect("pass opens depth-free without dropping the frame");
-            (pass.samples(), pass.stroke_depth())
+            (pass.samples(), pass.depth_use())
         };
         assert_eq!(samples, Samples::One);
-        assert_eq!(depth, StrokeDepth::Absent);
+        assert_eq!(depth, DepthUse::Absent);
         assert_eq!(encoder.work().sample_downgrades, 1);
         assert_eq!(
             resources2
@@ -892,7 +892,7 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
 }
 
 /// A partial frame redrawing a self-crossing translucent stroke inside a damage
-/// rect opens a rect-sized 4-sample `StrokeDepth::Present` pass and blends the
+/// rect opens a rect-sized 4-sample `DepthUse::Strokes` pass and blends the
 /// crossing once (ADR-0464, ADR-0481 §3).
 #[test]
 fn partial_frame_rect_sized_single_coverage_stroke() {
