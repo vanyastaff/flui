@@ -267,6 +267,7 @@ fn a_device_s_end_names_what_it_cannot_check() {
         [
             ("settle", true),
             ("audit", true),
+            ("semantics", true),
             ("drop ledger", true),
             ("nothing left behind", true),
         ],

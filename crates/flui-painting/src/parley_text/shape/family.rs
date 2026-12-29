@@ -50,13 +50,7 @@ pub(super) fn family<'a>(
                 FontFamilyName::Named(Cow::Borrowed(name.as_str()))
             }
             generic => {
-                let generic = match generic {
-                    Family::Serif => GenericFamily::Serif,
-                    Family::Cursive => GenericFamily::Cursive,
-                    Family::Fantasy => GenericFamily::Fantasy,
-                    Family::Monospace => GenericFamily::Monospace,
-                    Family::SansSerif | Family::Name(_) => GenericFamily::SansSerif,
-                };
+                let generic = generic_of(&generic);
                 for id in collection.generic_families(generic) {
                     if !faces.contains(&id) {
                         faces.push(id);
@@ -73,6 +67,17 @@ pub(super) fn family<'a>(
         Ok([only]) => FontFamily::Single(only),
         Err(names) => FontFamily::List(Cow::Owned(names.into_vec())),
     })
+}
+
+/// `family` as Parley names a generic one.
+pub(super) fn generic_of(family: &Family<'_>) -> GenericFamily {
+    match family {
+        Family::Serif => GenericFamily::Serif,
+        Family::Cursive => GenericFamily::Cursive,
+        Family::Fantasy => GenericFamily::Fantasy,
+        Family::Monospace => GenericFamily::Monospace,
+        Family::SansSerif | Family::Name(_) => GenericFamily::SansSerif,
+    }
 }
 
 impl ShapedFamily {

@@ -504,10 +504,14 @@ impl Connection for AppRun {
         reading
     }
 
-    /// The settle and the audit. The application is torn down whole and unread, so neither the
-    /// tester's drop ledger nor what a window left behind is checked.
+    /// The settle and the audit. The application is torn down whole and unread, so what it published
+    /// is not held to its render tree, and neither the tester's drop ledger nor what a window left
+    /// behind is checked.
     fn end_checks(&self) -> EndChecks {
-        EndChecks::default().drop_ledger(false).left_behind(false)
+        EndChecks::default()
+            .semantics(false)
+            .drop_ledger(false)
+            .left_behind(false)
     }
 
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
@@ -533,6 +537,7 @@ impl Connection for AppRun {
             }
         }
         let unread = [
+            (checks.semantics, "semantics"),
             (checks.drop_ledger, "drop_ledger"),
             (checks.left_behind, "left_behind"),
         ];
