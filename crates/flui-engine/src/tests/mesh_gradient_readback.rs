@@ -324,7 +324,16 @@ fn a_mesh_gradient_blends_in_its_space() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let ends = [Color::rgba(224, 32, 0, 255), Color::rgba(128, 255, 192, 48)];
+    // The second pair passes through colours sRGB has none of: a channel stops at zero on the way.
+    for ends in [
+        [Color::rgba(224, 32, 0, 255), Color::rgba(128, 255, 192, 48)],
+        [Color::BLUE, Color::rgb(255, 255, 0)],
+    ] {
+        blends_in_its_space(&renderer, ends);
+    }
+}
+
+fn blends_in_its_space(renderer: &HeadlessRenderer, ends: [Color; 2]) {
     let spaces = [
         GradientColorSpace::Oklab,
         GradientColorSpace::LinearSrgb,
@@ -342,7 +351,7 @@ fn a_mesh_gradient_blends_in_its_space() {
         let mesh = MeshGradient::try_even(2, [ends[0], ends[1], ends[0], ends[1]])
             .expect("a grid of 2 by 2")
             .in_color_space(space);
-        let shown = shown(&renderer, |canvas| {
+        let shown = shown(renderer, |canvas| {
             let whole = box_of(f64::from(SIDE));
             canvas.draw_mesh_gradient(&mesh, whole, &Paint::fill(Color::WHITE));
         });

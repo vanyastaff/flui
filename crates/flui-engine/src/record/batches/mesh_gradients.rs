@@ -6,7 +6,7 @@ use std::iter::zip;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
     paint::Paint,
-    styling::{GradientAlpha, MeshGradient, MeshHandles},
+    styling::{GradientAlpha, GradientColorSpace, MeshGradient, MeshHandles, srgb_to_linear},
 };
 
 use super::{DrawBatcher, GRADIENT_STOPS_PER_SEGMENT, RecordTarget, shader_fills::ShaderFillShape};
@@ -24,11 +24,15 @@ use crate::{
 const OUTLINE_TOLERANCE: f64 = 0.125;
 
 /// How far, in device pixels, a place inside the outline may be off: nothing there shows it but the
-/// colour, which changes by less than [`COLOR_TOLERANCE`] on the way unless the patch is tiny.
+/// colour, which changes by less than a step of eight bits on the way unless the patch is tiny.
 const PLACE_TOLERANCE: f64 = 0.5;
 
-/// How far a colour may be off, as its gradient encodes it: half a step of eight bits.
-const COLOR_TOLERANCE: f64 = 1.0 / 512.0;
+/// How far a colour may be off, in linear light multiplied by its alpha.
+///
+/// Encoded, that is half a step of eight bits at a middle grey, the reach of the dither, and less at
+/// white. Beside zero the encoding is steeper, but the light of a dark colour bends by as much less; where
+/// a channel of a saturated colour passes zero it is off by a step or two.
+const LIGHT_TOLERANCE: f64 = 1.0 / 512.0;
 
 /// The fewest pixels the side of a cell takes.
 const CELL_PIXELS: f64 = 2.0;
@@ -108,7 +112,7 @@ impl DrawBatcher {
             first_stop,
             columns: mesh.columns() as u16,
             rows: mesh.rows() as u16,
-            steps: grid.steps(scale),
+            steps: grid.steps(scale, mesh.color_space()),
             facing,
             encoding: StopEncoding::of_colors(mesh.color_space(), GradientAlpha::Premultiplied)
                 .bits(),
@@ -352,8 +356,12 @@ impl Grid {
 
     /// The steps along the side of each patch that keep it within the tolerances at `scale` device
     /// pixels for a unit of the draw.
-    fn steps(&self, scale: f64) -> u32 {
+    fn steps(&self, scale: f64, space: GradientColorSpace) -> u32 {
         let rows = self.points.len() / self.columns;
+        // A patch of `n` steps takes `n * (2n + 4)` vertices.
+        let patches = ((self.columns - 1) * (rows - 1)) as u32;
+        let most = f64::from(MAX_VERTICES / patches / 2 + 1).sqrt() as u32 - 1;
+        let most = most.min(MAX_STEPS);
         let mut steps = 1.0_f64;
         for row in 0..rows - 1 {
             for column in 0..self.columns - 1 {
@@ -401,16 +409,16 @@ impl Grid {
                     .fold(0.0, f64::max);
                 let wanted = (bend(&places) * scale / PLACE_TOLERANCE)
                     .max(outline * scale / OUTLINE_TOLERANCE)
-                    .max(bend(&colors) / COLOR_TOLERANCE)
+                    .max(light_bend(&colors, space) / LIGHT_TOLERANCE)
                     .sqrt();
                 let cells = extent(&places) * scale / CELL_PIXELS;
                 steps = steps.max(wanted.min(cells));
+                if steps >= f64::from(most) {
+                    return most;
+                }
             }
         }
-        // A patch of `n` steps takes `n * (2n + 4)` vertices.
-        let patches = ((self.columns - 1) * (rows - 1)) as u32;
-        let most = f64::from(MAX_VERTICES / patches / 2 + 1).sqrt() as u32 - 1;
-        (steps.ceil() as u32).min(MAX_STEPS).min(most)
+        steps.ceil() as u32
     }
 }
 
@@ -516,6 +524,85 @@ fn side_bend(side: &[[f64; 2]; 4], tolerance: f64) -> f64 {
     }
     let bends = [from - 2.0 * near + far, near - 2.0 * far + to];
     6.0 / 8.0 * bends[0].length().max(bends[1].length())
+}
+
+/// How far the light of the colours of `net` stands from the two triangles over the corners of the
+/// patch, as [`bend`] counts it, read at five places along each side: the light is no patch of its own.
+fn light_bend(net: &[[[f64; 4]; 4]; 4], space: GradientColorSpace) -> f64 {
+    const PARTS: usize = 4;
+    /// The weights of the control points of a cubic at `at` parts of its way.
+    const WEIGHTS: [[f64; 4]; PARTS + 1] = {
+        let mut weights = [[0.0; 4]; PARTS + 1];
+        let mut at = 0;
+        while at <= PARTS {
+            let t = at as f64 / PARTS as f64;
+            let s = 1.0 - t;
+            weights[at] = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            at += 1;
+        }
+        weights
+    };
+    let mix = |points: &[[f64; 4]; 4], weights: &[f64; 4]| -> [f64; 4] {
+        std::array::from_fn(|n| (0..4).map(|at| weights[at] * points[at][n]).sum())
+    };
+    let lights: [[[f64; 4]; PARTS + 1]; PARTS + 1] = {
+        let columns: [[[f64; 4]; 4]; PARTS + 1] = WEIGHTS.map(|at| net.map(|row| mix(&row, &at)));
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| {
+                premultiplied_light(mix(&columns[column], &WEIGHTS[row]), space)
+            })
+        })
+    };
+    // Second differences across, down and along the diagonal of a cell.
+    let bow = |a: [f64; 4], middle: [f64; 4], b: [f64; 4]| -> f64 {
+        (0..4)
+            .map(|n| (a[n] - 2.0 * middle[n] + b[n]).powi(2))
+            .sum()
+    };
+    let mut most = 0.0_f64;
+    for i in 0..=PARTS {
+        for j in 1..PARTS {
+            most = most
+                .max(bow(lights[i][j - 1], lights[i][j], lights[i][j + 1]))
+                .max(bow(lights[j - 1][i], lights[j][i], lights[j + 1][i]));
+            if (1..PARTS).contains(&i) {
+                most = most.max(bow(
+                    lights[i - 1][j + 1],
+                    lights[i][j],
+                    lights[i + 1][j - 1],
+                ));
+            }
+        }
+    }
+    most.sqrt() * (PARTS * PARTS) as f64 / 6.0
+}
+
+/// The linear light of `color`, as `space` encodes it and multiplied by its alpha, multiplied by its
+/// alpha: `premultipliedLight` of `gradient_patches.wgsl`.
+fn premultiplied_light([x, y, z, alpha]: [f64; 4], space: GradientColorSpace) -> [f64; 4] {
+    let alpha = alpha.min(1.0);
+    if alpha <= 1e-6 {
+        return [0.0; 4];
+    }
+    let [x, y, z] = [x, y, z].map(|channel| channel / alpha);
+    let [red, green, blue] = match space {
+        GradientColorSpace::Srgb => {
+            [x, y, z].map(|channel| f64::from(srgb_to_linear(channel as f32)))
+        }
+        GradientColorSpace::LinearSrgb => [x, y, z],
+        GradientColorSpace::Oklab => {
+            let long = x + 0.396_337_777_4 * y + 0.215_803_757_3 * z;
+            let medium = x - 0.105_561_345_8 * y - 0.063_854_172_8 * z;
+            let short = x - 0.089_484_177_5 * y - 1.291_485_548_0 * z;
+            let [long, medium, short] = [long, medium, short].map(|cone| cone * cone * cone);
+            [
+                4.076_741_662_1 * long - 3.307_711_591_3 * medium + 0.230_969_929_2 * short,
+                -1.268_438_004_6 * long + 2.609_757_401_1 * medium - 0.341_319_396_5 * short,
+                -0.004_196_086_3 * long - 0.703_418_614_7 * medium + 1.707_614_701_0 * short,
+            ]
+        }
+    };
+    [red * alpha, green * alpha, blue * alpha, alpha]
 }
 
 /// The longer side of the box of `net`.

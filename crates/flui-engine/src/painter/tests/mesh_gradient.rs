@@ -121,7 +121,7 @@ fn a_page_of_a_mesh_is_cut_as_finely_as_its_colors_show() {
         .with_point_at(1, 1, Point::new(0.43, 0.23))
         .with_point_at(2, 2, Point::new(0.56, 0.76));
     let (inner, _) = steps_and_vertices(&straight, page);
-    assert!((16..=32).contains(&inner), "{inner} steps");
+    assert!((16..=36).contains(&inner), "{inner} steps");
 
     let bent = straight.with_point_at(1, 0, Point::new(0.33, 0.45));
     let (outer, _) = steps_and_vertices(&bent, page);
