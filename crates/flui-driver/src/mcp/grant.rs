@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use flui_protocol::method::{
-    Authority, Hold, Leaves, Method as _, MethodRow, ServedBy, SessionClose, Tier,
+    AppLaunch, Authority, Hold, Leaves, Method as _, MethodRow, ServedBy, SessionClose, Tier,
 };
 use flui_protocol::session::ClientRole;
 
@@ -199,7 +199,8 @@ fn unserved(row: &MethodRow) -> Option<&'static str> {
     match row.served_by {
         ServedBy::Agent | ServedBy::Supervisor => None,
         ServedBy::Driver if crate::compose::composes(row.name) => None,
-        // The server's own: it ends the connections it keeps.
+        // The server's own: its host starts the app, and it ends the connections it keeps.
+        ServedBy::Driver if row.name == AppLaunch::NAME => None,
         ServedBy::Driver if row.name == SessionClose::NAME => None,
         ServedBy::Driver if row.needs.is_some() => {
             Some("it reaches past the app the server was started for")

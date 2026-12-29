@@ -170,11 +170,11 @@ pub use animated::{
     Animated, AnimatedAlign, AnimatedAlignState, AnimatedBackdropBlur, AnimatedBackdropBlurState,
     AnimatedBlur, AnimatedBlurState, AnimatedClip, AnimatedClipRRect, AnimatedClipRSuperellipse,
     AnimatedClipState, AnimatedContainer, AnimatedContainerState, AnimatedLerp, AnimatedLerpState,
-    AnimatedOpacity, AnimatedOpacityState, AnimatedPadding, AnimatedPaddingState,
-    AnimatedPositioned, AnimatedPositionedState, AnimatedRotation, AnimatedRotationState,
-    AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState, AnimatedSlide,
-    AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope, RepeatingMotion,
-    RotationPath, TickerMode, TickerModeState,
+    AnimatedMeshGradient, AnimatedMeshGradientState, AnimatedOpacity, AnimatedOpacityState,
+    AnimatedPadding, AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState,
+    AnimatedRotation, AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize,
+    AnimatedSizeState, AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion,
+    MotionBuilder, MotionScope, RepeatingMotion, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.
@@ -278,8 +278,8 @@ pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide,
 pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
-    ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, MeshGradientBox,
-    Opacity, RepaintBoundary,
+    ColoredBox, CustomPaint, DecoratedBox, DriftingMeshGradient, DriftingMeshGradientState,
+    IgnorePointer, ImageFiltered, Mask, MeshGradientBox, Opacity, RepaintBoundary,
 };
 pub use physical_model::{PhysicalModel, PhysicalShape};
 pub use reorderable::{

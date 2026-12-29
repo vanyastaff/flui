@@ -465,6 +465,25 @@ pub struct Attached {
     pub capabilities: Capabilities,
 }
 
+impl Attached {
+    /// A session with `app`, which speaks `protocol`, shows `windows` and can do what
+    /// `capabilities` say.
+    #[must_use]
+    pub const fn new(
+        protocol: ProtocolVersion,
+        app: AppDescription,
+        windows: Vec<WindowId>,
+        capabilities: Capabilities,
+    ) -> Self {
+        Self {
+            protocol,
+            app,
+            windows,
+            capabilities,
+        }
+    }
+}
+
 /// `session.close`: end the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -1,4 +1,4 @@
-use crate::typography::{Hyphens, SharedText, TextOverflow, TextStyle};
+use crate::typography::{BaselineShift, Hyphens, SharedText, TextOverflow, TextStyle};
 use flui_foundation::TextDirection;
 
 use super::{ParagraphLayout, ParagraphSpec};
@@ -341,6 +341,35 @@ fn decoration_metrics_trust_the_font_only_in_range() {
                 },
             },
             "{fixture} metrics fall back"
+        );
+    }
+}
+
+/// The box a text that may be cut says its glyphs ink within holds what its painting inks, for text
+/// far off its lines too (ADR-0580).
+#[test]
+fn a_shifted_text_inks_within_its_measured_box() {
+    for (shift, max_width) in [(0.8, 400.0), (-0.5, 400.0), (0.8, 60.0), (-0.5, 60.0)] {
+        let shifted = TextStyle::new().with_baseline_shift(BaselineShift::Em(shift));
+        let spans: [(SharedText, _); 2] =
+            [("on ".into(), None), ("Gg and Gg".into(), Some(shifted))];
+        let layout = TextContext::new(&FontCollection::new())
+            .shape(
+                &ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr)
+                    .max_width(max_width)
+                    .max_lines(1)
+                    .overflow(TextOverflow::Ellipsis),
+            )
+            .expect("it shapes");
+        let measured = layout.ink().expect("the face has bounds");
+        let painted = layout
+            .to_shaped()
+            .ink_bounds()
+            .expect("the face has bounds");
+        assert_eq!(
+            measured.union(&painted),
+            measured,
+            "{shift} at {max_width}: {painted:?}"
         );
     }
 }
