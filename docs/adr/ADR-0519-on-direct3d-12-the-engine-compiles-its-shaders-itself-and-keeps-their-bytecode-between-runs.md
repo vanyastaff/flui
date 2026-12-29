@@ -146,6 +146,8 @@ enum Kept {
   compiled, so an application whose shaders do not change keeps everything, and one that is updated sheds the old
   ones. A stage first used after a save that had it down as passed by has the next save write it as used.
 - Bytecode belongs to no device, so a rebuilt device starts with all of it.
+- Desktop applications with neither an identifier nor a directory of their own share one value (ADR-0305 §1): an entry is
+  found by the text and the compiler, so one draws with what another compiled, and the last to save keeps what it loaded.
 
 ### Failure paths
 
