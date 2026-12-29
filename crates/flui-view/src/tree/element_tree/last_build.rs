@@ -17,7 +17,7 @@ impl BuildPassNumber {
 
     /// Makes this the number of the pass after it.
     ///
-    /// The numbers come round after 2^31 passes. An element that has not built for exactly that
+    /// The numbers come round after 2^31 - 1 passes. An element that has not built for exactly that
     /// long is then taken for one that built in this pass: a report counts it once too few, and its
     /// next landing in the inbox spends its free re-entry.
     pub(crate) fn start_next(&mut self) {
@@ -47,11 +47,8 @@ impl LastBuild {
     /// The element is to build in `pass`, and was not waiting to. Whether that is charged: its
     /// first build of the pass is free, and so is the first one after that.
     pub(crate) fn charges(&self, pass: BuildPassNumber) -> bool {
-        let last = self.0.get();
-        if last == pass.0 {
-            self.0.set(last | Self::REENTERED);
-        }
-        last == pass.0 | Self::REENTERED
+        // Marking a stamp of an earlier pass changes nothing: it is no pass, marked or not.
+        self.0.replace(self.0.get() | Self::REENTERED) == pass.0 | Self::REENTERED
     }
 }
 
