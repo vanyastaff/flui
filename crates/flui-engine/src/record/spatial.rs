@@ -94,11 +94,13 @@ pub(crate) struct SpatialOp {
     pub(crate) clip: Option<GroupClip>,
 }
 
+pub(crate) static DRAWN: flui_foundation::reached::Reached =
+    flui_foundation::reached::Reached::new();
 impl SpatialOp {
     /// Whether replay draws the op: a viewport of some extent.
     pub(crate) fn draws_anything(&self) -> bool {
         let (vp_w, vp_h) = self.viewport_px;
-        vp_w != 0 && vp_h != 0
+        DRAWN.is_noted() && vp_w != 0 && vp_h != 0
     }
 }
 

@@ -119,6 +119,9 @@ pub(crate) fn join_scenes_ahead(
 ) {
     // The scenes a walk that failed never reached give their textures back.
     drop(ahead.prepared);
+    if !crate::record::spatial::DRAWN.is_noted() {
+        return;
+    }
     let Some(mut position) = ahead.position else {
         return;
     };

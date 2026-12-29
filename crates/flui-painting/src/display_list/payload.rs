@@ -322,164 +322,60 @@ mod private {
 
     /// Moves a payload into and reads it out of a buffer entry.
     pub trait Sealed: Sized {
+        fn reached() -> &'static flui_foundation::reached::Reached;
         fn into_stored(self) -> StoredPayload;
         fn from_stored(stored: &StoredPayload) -> Option<&Self>;
     }
 
-    impl Sealed for Path {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::Path(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::Path(path) => Some(path),
-                _ => None,
+    /// Keeps a kind of payload in its entry. An entry of a kind this program never records is of no
+    /// use to it, and `RECORDED`, which only `into_stored` writes, says so.
+    macro_rules! kept_as {
+        ($($kind:ident => $entry:ident),* $(,)?) => {
+            $(impl Sealed for $kind {
+                #[inline(always)]
+                fn reached() -> &'static flui_foundation::reached::Reached {
+                    static RECORDED: flui_foundation::reached::Reached = flui_foundation::reached::Reached::new();
+                    &RECORDED
+                }
+                fn into_stored(self) -> StoredPayload {
+                    <$kind as Sealed>::reached().note();
+                    StoredPayload::$entry(self)
+                }
+                #[inline]
+                fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+                    match stored {
+                        StoredPayload::$entry(payload) if <$kind as Sealed>::reached().is_noted() => Some(payload),
+                        _ => None,
+                    }
+                }
+            })*
+            impl StoredPayload {
+                /// `self`, for a look at every kind.
+                #[inline(always)]
+                pub fn recorded(&self) -> &Self {
+                    match self {
+                        $(Self::$entry(_) if !<$kind as Sealed>::reached().is_noted() => unreachable!("BUG: an entry is made where its kind is noted"),)*
+                        _ => self,
+                    }
+                }
             }
-        }
+        };
     }
 
-    impl Sealed for NestedRRects {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::NestedRRects(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::NestedRRects(rrects) => Some(rrects),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for BorderBand {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::BorderBand(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::BorderBand(band) => Some(band),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for ImageRegionPlacement {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::ImageRegion(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::ImageRegion(region) => Some(region),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for RRect {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::RRect(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::RRect(rrect) => Some(rrect),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for RSuperellipse {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::RSuperellipse(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::RSuperellipse(rse) => Some(rse),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for ImageNineSlicePlacement {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::ImageNineSlice(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::ImageNineSlice(slice) => Some(slice),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for TexturePlacement {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::Texture(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::Texture(placement) => Some(placement),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for VertexMesh {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::Vertices(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::Vertices(mesh) => Some(mesh),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for MeshGradient {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::MeshGradient(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::MeshGradient(mesh) => Some(mesh),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for SpriteAtlas {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::Atlas(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::Atlas(atlas) => Some(atlas),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for ColorFilter {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::ColorFilter(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::ColorFilter(filter) => Some(filter),
-                _ => None,
-            }
-        }
-    }
-
-    impl Sealed for SpatialPlacement {
-        fn into_stored(self) -> StoredPayload {
-            StoredPayload::Spatial(self)
-        }
-        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
-            match stored {
-                StoredPayload::Spatial(spatial) => Some(spatial),
-                _ => None,
-            }
-        }
+    kept_as! {
+        Path => Path,
+        RRect => RRect,
+        RSuperellipse => RSuperellipse,
+        NestedRRects => NestedRRects,
+        BorderBand => BorderBand,
+        ImageRegionPlacement => ImageRegion,
+        ImageNineSlicePlacement => ImageNineSlice,
+        TexturePlacement => Texture,
+        VertexMesh => Vertices,
+        MeshGradient => MeshGradient,
+        SpriteAtlas => Atlas,
+        ColorFilter => ColorFilter,
+        SpatialPlacement => Spatial,
     }
 }
 

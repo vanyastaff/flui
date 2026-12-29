@@ -1425,6 +1425,7 @@ impl FramePainter {
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
+        crate::record::spatial::DRAWN.note();
         op.scissor = self.state.current_scissor();
         op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {
             crate::record::command_ir::GroupClip {

@@ -246,6 +246,7 @@ pub mod trail;
 
 // Typed self-description of the trees (ADR-0242); replaces `debug`'s string properties.
 pub mod inspect;
+pub mod reached;
 
 // Where a value was created (`#[track_caller]`), kept in debug builds or with `creation-site`.
 mod creation_site;
