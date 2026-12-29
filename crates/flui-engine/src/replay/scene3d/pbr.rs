@@ -325,7 +325,8 @@ fn fill_recording(
     let layouts = gpu.layouts(&scenes.samplers);
     let groups = &mut scenes.bind_groups;
     recording.shadow_group = casts.then(|| groups.shadow(gpu.device, &layouts, &binding.buffer));
-    recording.scene_group = Some(groups.scene(gpu.device, &layouts, &binding, dfg));
+    recording.scene_group =
+        Some(groups.scene(gpu.device, &layouts, &binding, dfg, scenes.current_frame));
     let batcher = instances.batcher();
     for material in batcher.materials() {
         let group = groups.material(gpu.device, &layouts, material, scenes.current_frame);

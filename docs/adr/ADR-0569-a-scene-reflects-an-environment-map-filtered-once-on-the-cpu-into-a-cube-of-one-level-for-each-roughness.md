@@ -19,8 +19,8 @@
   `V = N`); Filament, "Physically Based Rendering in Filament", the sections on importance sampling
   for the IBL and on pre-filtered importance sampling,
   <https://google.github.io/filament/Filament.md.html>; Křivánek and Colbert, "Real-time Shading with
-  Filtered Importance Sampling", 2008; three.js `PMREMGenerator` (`dev` branch, read 2026-12-29),
-  <https://github.com/mrdoob/three.js/blob/dev/src/extras/PMREMGenerator.js>; Bevy 0.18's reflection
+  Filtered Importance Sampling", 2008; three.js `PMREMGenerator` at r185,
+  <https://github.com/mrdoob/three.js/blob/r185/src/extras/PMREMGenerator.js>; Bevy 0.18's reflection
   probe example, <https://bevy.org/examples/3d-rendering/reflection-probes/>; Manson and Sloan, "Fast
   Filtering of Reflection Probes", 2016 (abstract)
 
@@ -100,7 +100,8 @@ high dynamic range, filterable on every device. A map of 256-texel faces is 2.1 
 `EnvironmentMaps` (`replay/scene3d/environments.rs`) holds the cubes by the id of the map, as cache
 bytes of the ledger under `MemoryHolderKind::SceneEnvironments`; an evicted cube takes the scene's
 bind groups along. The scene group binds the cube, or a black one, so a scene has one pipeline
-layout. The shader reads level `roughness · last` at the mirrored ray, at an explicit level that
+layout, and the groups of a frame are kept however many maps it shows. The shader reads level
+`roughness · last` at the mirrored ray, between the two levels about it, at an explicit level that
 needs no derivative, and scales it by the intensity and by the DFG terms of ADR-0435 §3.
 
 ### Consequences
@@ -120,9 +121,9 @@ needs no derivative, and scales it by the intensity and by the DFG terms of ADR-
 - `scene3d_environment_map::each_level_is_what_a_surface_of_its_roughness_reflects` (each level
   against the integral over the panorama), `the_sharpest_level_mirrors_the_panorama` (the
   direction of every texel) and `an_even_sky_is_even_at_every_level` in `flui-painting`.
-- `tests::scene3d_lights_readback::a_smooth_metal_mirrors_the_environment_map_and_a_rough_one_blurs_it`
+- `tests::scene3d_lights_readback::a_metal_mirrors_the_environment_map_at_its_roughness`
   and `a_uniform_environment_reflects_its_radiance_scaled_by_the_dfg_table` in `flui-engine`.
-- `scene3d_instancing::a_warm_frame_of_two_environments_creates_no_bind_group` and
+- `scene3d_instancing::a_warm_frame_of_five_environments_creates_no_bind_group` and
   `the_environment_map_unused_the_longest_is_evicted_with_its_group`.
 
 ## Pros and cons of the options

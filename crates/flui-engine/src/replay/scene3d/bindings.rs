@@ -8,19 +8,17 @@
 //! by every resource it names: a replaced buffer, view or attachment misses
 //! and creates a new group.
 
+use std::hash::Hash;
+
 use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
 
 use super::pipelines::Scene3dPipelines;
 
-/// Frames a material group may stay unused before it is dropped.
+/// Frames a scene or material group may stay unused before it is dropped.
 const MAX_IDLE_FRAMES: u64 = 60;
-/// Material groups kept past a frame that used more: beyond it, a frame's
+/// Groups of a kind kept past a frame that used more: beyond it, a frame's
 /// end drops every group that frame did not bind.
-const MAX_CACHED_MATERIALS: usize = 256;
-
-/// Scene groups kept: two environments, each with a shadow map and without.
-const MAX_SCENE_GROUPS: usize = 4;
+const MAX_CACHED_GROUPS: usize = 256;
 
 /// The views a material binds; instances that bind the same views and image
 /// range share one bind group, and their batches one material index.
@@ -33,7 +31,7 @@ pub(super) struct MaterialBinding {
 }
 
 /// What the scene group names that may change between scenes and frames.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct SceneBinding {
     pub(super) buffer: wgpu::Buffer,
     /// The shadow map or its stand-in.
@@ -83,6 +81,7 @@ impl SceneSamplers {
                 label: Some("FLUI Scene3d Trilinear Clamp Sampler"),
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
         }
@@ -97,7 +96,7 @@ pub(super) struct GroupLayouts<'a> {
     pub(super) samplers: &'a SceneSamplers,
 }
 
-struct CachedMaterial {
+struct CachedGroup {
     group: wgpu::BindGroup,
     last_used_frame: u64,
 }
@@ -107,9 +106,10 @@ struct CachedMaterial {
 pub(super) struct BindGroupCache {
     /// The shadow pass's group over the frame buffer.
     shadow: Option<(wgpu::Buffer, wgpu::BindGroup)>,
-    /// The PBR scene groups over the frame buffer, the most recently made last.
-    scene: SmallVec<[(SceneBinding, wgpu::BindGroup); MAX_SCENE_GROUPS]>,
-    materials: FxHashMap<MaterialBinding, CachedMaterial>,
+    /// The PBR scene groups over the frame buffer, one for each shadow view and
+    /// environment that scenes draw with.
+    scene: FxHashMap<SceneBinding, CachedGroup>,
+    materials: FxHashMap<MaterialBinding, CachedGroup>,
     /// The WBOIT resolve group over the accumulation and weight views.
     wboit_resolve: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// Bind groups created, for the tests that hold a warm frame at none.
@@ -163,15 +163,18 @@ impl BindGroupCache {
     /// The PBR scene group: a region's scene uniforms at a dynamic offset,
     /// the shadow view and its comparison sampler, the environment map, and the
     /// DFG table, which lives as long as the resources and so is no part of the key.
+    /// Marked used in `frame`.
     pub(super) fn scene(
         &mut self,
         device: &wgpu::Device,
         layouts: &GroupLayouts<'_>,
         binding: &SceneBinding,
         dfg: &wgpu::TextureView,
+        frame: u64,
     ) -> wgpu::BindGroup {
-        if let Some((_, group)) = self.scene.iter().find(|(cached, _)| cached == binding) {
-            return group.clone();
+        if let Some(cached) = self.scene.get_mut(binding) {
+            cached.last_used_frame = frame;
+            return cached.group.clone();
         }
         let group = self.create(
             device,
@@ -210,11 +213,10 @@ impl BindGroupCache {
             },
         );
         // A group over a replaced buffer is never bound again, and would
-        // hold that buffer alive; one more than the cache keeps replaces the
-        // oldest entry. Every scene asks for its scene group, so no group
-        // outlives the frame its buffer was replaced in.
+        // hold that buffer alive. Every scene asks for its scene group, so no
+        // group outlives the frame its buffer was replaced in.
         let buffer = &binding.buffer;
-        self.scene.retain(|(cached, _)| cached.buffer == *buffer);
+        self.scene.retain(|cached, _| cached.buffer == *buffer);
         if self
             .shadow
             .as_ref()
@@ -222,10 +224,13 @@ impl BindGroupCache {
         {
             self.shadow = None;
         }
-        if self.scene.len() >= MAX_SCENE_GROUPS {
-            self.scene.remove(0);
-        }
-        self.scene.push((binding.clone(), group.clone()));
+        self.scene.insert(
+            binding.clone(),
+            CachedGroup {
+                group: group.clone(),
+                last_used_frame: frame,
+            },
+        );
         group
     }
 
@@ -272,7 +277,7 @@ impl BindGroupCache {
         );
         self.materials.insert(
             material.clone(),
-            CachedMaterial {
+            CachedGroup {
                 group: group.clone(),
                 last_used_frame: frame,
             },
@@ -314,17 +319,13 @@ impl BindGroupCache {
         group
     }
 
-    /// Drops the material groups idle past `MAX_IDLE_FRAMES` at the end of
+    /// Drops the scene and material groups idle past `MAX_IDLE_FRAMES` at the end of
     /// `frame`, and every group `frame` did not bind while more than
-    /// `MAX_CACHED_MATERIALS` remain. A material group holds its textures
+    /// `MAX_CACHED_GROUPS` remain. A material group holds its textures
     /// alive, so the bound is on memory as much as on entries.
     pub(super) fn end_frame(&mut self, frame: u64) {
-        self.materials
-            .retain(|_, cached| frame.saturating_sub(cached.last_used_frame) <= MAX_IDLE_FRAMES);
-        if self.materials.len() > MAX_CACHED_MATERIALS {
-            self.materials
-                .retain(|_, cached| cached.last_used_frame >= frame);
-        }
+        end_frame_of(&mut self.scene, frame);
+        end_frame_of(&mut self.materials, frame);
     }
 
     /// Drops the scene groups, so an evicted shadow map or environment map is freed.
@@ -362,6 +363,14 @@ impl BindGroupCache {
             self.scene.len(),
             self.wboit_resolve.is_some(),
         )
+    }
+}
+
+/// [`BindGroupCache::end_frame`] of one kind of group.
+fn end_frame_of<K: Eq + Hash>(groups: &mut FxHashMap<K, CachedGroup>, frame: u64) {
+    groups.retain(|_, cached| frame.saturating_sub(cached.last_used_frame) <= MAX_IDLE_FRAMES);
+    if groups.len() > MAX_CACHED_GROUPS {
+        groups.retain(|_, cached| cached.last_used_frame >= frame);
     }
 }
 

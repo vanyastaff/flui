@@ -256,22 +256,22 @@ fn spherical_harmonic_radiance_lights_each_face_by_its_normal() {
     }
 }
 
-/// A smooth metal mirrors its surroundings: under a map that is red toward `+X`, green toward
-/// `+Y`, blue behind the camera and nothing elsewhere, each pixel shows the channels its reflected
-/// ray meets, times the light's intensity and the DFG terms, with a sharp edge between them. The
-/// roughest metal shows the same three without an edge.
+/// A metal mirrors its surroundings at its roughness: each pixel shows what the map holds toward
+/// its reflected ray at the level of the roughness, between two levels where it falls between
+/// them, times the light's intensity and the DFG terms. In a room that is red toward `+X`, green
+/// toward `+Y` and blue behind the camera, the smoothest metal shows an edge and the roughest none.
 ///
-/// Red-check: read `n` in place of `r_dir` in `pbr.wgsl` and no edge crosses the quad; leave the
-/// intensity out and every channel is too bright; read level zero at every roughness and the rough
-/// metal has the smooth one's edge; swap the first two faces in `upload` and left and right swap.
+/// Red-check: read `n` in place of `r_dir` in `pbr.wgsl`; leave the intensity out; drop the
+/// `mipmap_filter` of the clamped sampler, which moves every roughness between two levels.
 #[test]
-fn a_smooth_metal_mirrors_the_environment_map_and_a_rough_one_blurs_it() {
+fn a_metal_mirrors_the_environment_map_at_its_roughness() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let intensity = 0.5;
-    let light = EnvironmentLight3d::from_map(three_sided_room(), intensity);
-    let shown = |roughness: f32| {
+    let map = three_sided_room();
+    let light = EnvironmentLight3d::from_map(map.clone(), intensity);
+    let red_step = |roughness: f32| {
         let scene = unlit(front_orthographic())
             .with_environment(light.clone())
             .with_instance(MeshInstance3d::new(
@@ -279,36 +279,71 @@ fn a_smooth_metal_mirrors_the_environment_map_and_a_rough_one_blurs_it() {
                 PbrMaterial::from_color(Color::WHITE, roughness).metallic(1.0),
                 Matrix4::IDENTITY,
             ));
-        render_160x100(&renderer, scene)
-    };
-    let smooth = shown(0.04);
-    for x in [10, 40, 70, 74, 85, 89, 120, 150] {
-        for y in [10, 44, 55, 90] {
-            let view = normalize(sub(EYE, world_at(x, y)));
-            let [scale, bias] = sample_dfg(view[2], 0.04);
-            let lit = shaded_channel(intensity * (scale + bias));
-            // The quad faces the camera, so the ray leaves it as the view came, mirrored.
-            let ray = [-view[0], -view[1], view[2]];
-            let got = pixel_at(&smooth, 160, x, y);
-            for channel in 0..3 {
-                let want = if ray[channel] > 0.0 { lit } else { 0.0 };
-                assert!(
-                    (f32::from(got[channel]) - want).abs() <= 3.0,
-                    "channel {channel} at ({x}, {y}): {got:?} against {want}"
-                );
+        let pixels = render_160x100(&renderer, scene);
+        for x in [10, 40, 60, 74, 85, 100, 120, 150] {
+            for y in [10, 44, 55, 90] {
+                let view = normalize(sub(EYE, world_at(x, y)));
+                let [scale, bias] = sample_dfg(view[2], roughness);
+                // The quad faces the camera, so the ray leaves it as the view came, mirrored.
+                let ray = [-view[0], -view[1], view[2]];
+                let reflected = in_front(&map, ray, roughness);
+                let got = pixel_at(&pixels, 160, x, y);
+                for channel in 0..3 {
+                    let want = shaded_channel(reflected[channel] * intensity * (scale + bias));
+                    assert!(
+                        (f32::from(got[channel]) - want).abs() <= 3.0,
+                        "roughness {roughness}, channel {channel} at ({x}, {y}): \
+                         {got:?} against {want}"
+                    );
+                }
             }
         }
-    }
-    let rough = shown(1.0);
-    let red = |x: u32| i32::from(pixel_at(&rough, 160, x, 50)[0]);
+        let red = |x: u32| i32::from(pixel_at(&pixels, 160, x, 50)[0]);
+        red(85) - red(74)
+    };
+    // The levels of this map stand for the roughnesses 0, 1/3, 2/3 and 1.
+    let steps = [0.04, 0.15, 0.2, 0.5, 1.0].map(red_step);
     assert!(
-        red(150) > red(10) + 20 && (red(85) - red(74)).abs() <= 8 && red(10) > 20,
-        "a rough metal shows no edge: {} {} {} {}",
-        red(10),
-        red(74),
-        red(85),
-        red(150)
+        steps[0] > 100 && steps.is_sorted_by(|sharper, softer| sharper >= softer) && steps[4] < 12,
+        "the edge softens as the metal roughens: {steps:?}"
     );
+}
+
+/// What `map` holds toward `ray`, which leaves toward the camera and so meets the `+Z` face away
+/// from its edges, at the level of `roughness`: between texels and between levels, as a trilinear
+/// sampler reads it.
+fn in_front(map: &EnvironmentMap, [x, y, z]: [f32; 3], roughness: f32) -> [f32; 3] {
+    let texels_of = |level: u32| 6 * ((map.face_size() >> level) as usize).pow(2);
+    let decoded = |texel: u32| {
+        let step = ((texel >> 27) as f32 - 24.0).exp2();
+        [texel & 511, texel >> 9 & 511, texel >> 18 & 511].map(|bits| bits as f32 * step)
+    };
+    let lerp = |from: [f32; 3], to: [f32; 3], share: f32| -> [f32; 3] {
+        std::array::from_fn(|channel| from[channel] + (to[channel] - from[channel]) * share)
+    };
+    let on_level = |level: u32| {
+        let side = (map.face_size() >> level) as usize;
+        let face = (0..level).map(texels_of).sum::<usize>() + 4 * side * side;
+        let place = |at: f32| f32::midpoint(at, 1.0) * side as f32 - 0.5;
+        let (column, row) = (place(x / z), place(-y / z));
+        let texel = |across: usize, down: usize| {
+            let at = (row as usize + down) * side + column as usize + across;
+            decoded(map.texels()[face + at])
+        };
+        lerp(
+            lerp(texel(0, 0), texel(1, 0), column.fract()),
+            lerp(texel(0, 1), texel(1, 1), column.fract()),
+            row.fract(),
+        )
+    };
+    let level = roughness * (map.level_count() - 1) as f32;
+    let last = map.level_count() - 1;
+    let sharper = (level as u32).min(last);
+    lerp(
+        on_level(sharper),
+        on_level((sharper + 1).min(last)),
+        level.fract(),
+    )
 }
 
 /// The map whose radiance is one in red toward `+X`, in green toward `+Y` and in blue toward `+Z`.

@@ -226,14 +226,14 @@ impl ViewState<CubeOfCards> for CubeOfCardsState {
 
 /// A room as a panorama: a dark floor, pale walls, and three windows of daylight.
 fn room() -> Image {
-    let (width, height) = (512_u32, 256_u32);
+    let (width, height) = (256_u32, 128_u32);
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
     for row in 0..height {
         for column in 0..width {
-            let window = column % 170 > 90 && (60..120).contains(&row);
+            let window = column % 85 > 45 && (30..60).contains(&row);
             pixels.extend(match row {
                 _ if window => [255, 250, 235, 255],
-                0..150 => [92, 98, 110, 255],
+                0..75 => [92, 98, 110, 255],
                 _ => [46, 36, 30, 255],
             });
         }
@@ -260,10 +260,11 @@ impl StatefulView for Polished {
             std::f64::consts::FRAC_PI_4,
         );
         let scene = Scene3d::new(camera).with_lights(Vec::new());
-        let scene = match EnvironmentMap::try_from_equirect(&room()) {
-            Ok(room) => scene.with_environment(EnvironmentLight3d::from_map(room, 1.0)),
-            Err(_) => scene,
-        };
+        // A panorama this small is filtered with the page. A photograph of a room belongs on a
+        // worker (`EnvironmentMap`).
+        let room = EnvironmentMap::try_from_equirect(&room())
+            .expect("BUG: a painted panorama has its pixels");
+        let scene = scene.with_environment(EnvironmentLight3d::from_map(room, 1.0));
         let sphere = Mesh3d::uv_sphere(0.6, 64, 32);
         let brass = Color::rgb(214, 170, 92);
         let scene = [(-1.5, 0.05), (0.0, 0.3), (1.5, 0.8)].into_iter().fold(

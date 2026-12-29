@@ -158,7 +158,8 @@ fn face_of([x, y, z]: [f32; 3]) -> (usize, f32, f32) {
     }
 }
 
-/// An equirectangular image no wider than the cube made of it reads, its pixels averaged.
+/// An equirectangular image no wider than the cube made of it reads, its pixels averaged. What a
+/// pixel holds below zero counts as none, so it takes nothing from its neighbours.
 struct Panorama {
     width: usize,
     height: usize,
@@ -180,7 +181,7 @@ impl Panorama {
                 for row in rows.clone() {
                     for column in columns.clone() {
                         for (sum, value) in sum.iter_mut().zip(equirect.at(row, column)) {
-                            *sum += value;
+                            *sum += value.max(0.0);
                         }
                     }
                 }

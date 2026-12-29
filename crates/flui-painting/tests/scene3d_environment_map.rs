@@ -4,7 +4,7 @@
 use std::f32::consts::{PI, TAU};
 
 use flui_painting::{
-    paint::Image,
+    paint::{Image, ImagePixels},
     scene3d::{EnvironmentMap, EnvironmentMapError, RadianceSh9},
 };
 
@@ -205,4 +205,35 @@ fn a_map_is_its_texels() {
         EnvironmentMap::try_from_equirect(&Image::from_rgba8(0, 0, Vec::new())),
         Err(EnvironmentMapError::Empty)
     );
+}
+
+/// A panorama of half floats keeps what is brighter than white, and radiance below zero, which a
+/// colour outside sRGB has, takes nothing from its neighbours: the last level of a room half at
+/// four and half below zero holds what one half at four and half black does.
+///
+/// Red-check: drop the `max(0.0)` of `Panorama::new`.
+#[test]
+fn radiance_past_white_is_kept_and_below_zero_is_none() {
+    let room = |dark: f32| {
+        // The encoded value whose radiance is four.
+        let bright = 1.055 * 4.0_f32.powf(1.0 / 2.4) - 0.055;
+        let mut bytes = Vec::new();
+        for pixel in 0..64 * 32 {
+            let value = if pixel % 64 < 32 { bright } else { dark };
+            for channel in [value, value, value, 1.0] {
+                bytes.extend(flui_foundation::half_float::encode(channel).to_le_bytes());
+            }
+        }
+        let image = Image::try_from_pixels(64, 32, bytes, ImagePixels::Rgba16Float)
+            .expect("finite half floats");
+        EnvironmentMap::try_from_equirect(&image).expect("it filters")
+    };
+    let (below, black) = (room(-1.0), room(0.0));
+    assert_eq!(below.texels(), black.texels());
+    let brightest = |level: u32| {
+        let texels = level_of(&below, level);
+        texels.iter().map(|(_, rgb)| rgb[0]).fold(0.0, f32::max)
+    };
+    assert!((brightest(0) - 4.0).abs() < 0.02, "{}", brightest(0));
+    assert!(brightest(3) > 3.0 && brightest(3) < 4.02, "{}", brightest(3));
 }

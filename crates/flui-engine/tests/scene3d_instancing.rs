@@ -123,20 +123,20 @@ fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
     );
 }
 
-/// A frame of four scenes, two that reflect one environment map and two another, each pair with a
-/// sun that casts and without, makes its groups once: a warm frame creates none.
+/// A frame of ten scenes, two for each of five environment maps, one with a sun that casts and one
+/// without, makes its groups once: a warm frame creates none, however many maps it shows.
 ///
-/// Red-check: leave the environment out of `SceneBinding`'s comparison and the cold frame makes
-/// two groups fewer; keep two scene groups in place of four and the warm frame makes them anew.
+/// Red-check: bind the stand-in for every map and the cold frame makes eight groups fewer; keep
+/// four scene groups and the warm frame makes ten anew.
 #[test]
-fn a_warm_frame_of_two_environments_creates_no_bind_group() {
+fn a_warm_frame_of_five_environments_creates_no_bind_group() {
     let Some(gpu) = gpu_or_skip() else {
         return;
     };
     let cube = Mesh3d::cube(0.5);
     let mut canvas = Canvas::new();
     let mut left = 0.0;
-    for blue in [40, 200] {
+    for blue in [0, 50, 100, 150, 200] {
         let pixel = Image::from_rgba8(1, 1, vec![90, 90, blue, 255]);
         let map = EnvironmentMap::try_from_equirect(&pixel).expect("a pixel is a panorama");
         for casts in [false, true] {
@@ -149,8 +149,8 @@ fn a_warm_frame_of_two_environments_creates_no_bind_group() {
                     PbrMaterial::from_color(Color::WHITE, 0.2).metallic(1.0),
                     Matrix4::IDENTITY,
                 ));
-            canvas.draw_scene3d(Rect::from_xywh(left, 0.0, 64.0, 64.0), scene);
-            left += 64.0;
+            canvas.draw_scene3d(Rect::from_xywh(left, 0.0, 24.0, 24.0), scene);
+            left += 24.0;
         }
     }
     let mut builder = SceneBuilder::new();
@@ -159,8 +159,8 @@ fn a_warm_frame_of_two_environments_creates_no_bind_group() {
     let mut painter = painter(&gpu);
     let (_, cold) = frame(&gpu, &mut painter, &scene);
     assert_eq!(
-        cold, 6,
-        "four scene groups, a shadow group and a material group"
+        cold, 12,
+        "ten scene groups, a shadow group and a material group"
     );
     let (_, warm) = frame(&gpu, &mut painter, &scene);
     assert_eq!(warm, 0, "a warm frame creates no bind group");

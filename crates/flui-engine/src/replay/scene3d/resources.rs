@@ -637,7 +637,7 @@ mod tests {
         };
         let _ = resources
             .bind_groups
-            .scene(&device, &layouts, &binding(&region.buffer), dfg);
+            .scene(&device, &layouts, &binding(&region.buffer), dfg, 0);
         let composite = |resources: &mut Scene3dResources| {
             let [accum, weight] = resources.wboit_targets(&device, (4, 4));
             let layouts = super::super::bindings::GroupLayouts {
@@ -724,7 +724,7 @@ mod tests {
         };
         let _ = resources
             .bind_groups
-            .scene(&device, &layouts, &binding, &dfg);
+            .scene(&device, &layouts, &binding, &dfg, 1);
 
         ledger.advance_tick();
         resources.begin_draw(ledger.tick());
@@ -783,7 +783,7 @@ mod tests {
             .shadow(&device, &layouts, &first.buffer);
         let _ = resources
             .bind_groups
-            .scene(&device, &layouts, &binding(&first.buffer), dfg);
+            .scene(&device, &layouts, &binding(&first.buffer), dfg, 0);
         assert_eq!(resources.bind_groups.held_groups(), (true, 1, false));
 
         // Larger than the first buffer: the region takes a new one.
@@ -796,7 +796,7 @@ mod tests {
         );
         let _ = resources
             .bind_groups
-            .scene(&device, &layouts, &binding(&second.buffer), dfg);
+            .scene(&device, &layouts, &binding(&second.buffer), dfg, 0);
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 1, false),
