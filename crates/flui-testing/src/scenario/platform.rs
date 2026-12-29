@@ -14,6 +14,7 @@ use flui_animation::MotionOverride;
 use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_interaction::ids::InputSurface;
+use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::{
     Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, SoftKeyboard,
@@ -307,6 +308,38 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// The menus the window has in the system's menu bar; `None` where that shows its standard
+    /// ones alone, or [there is no such bar](super::TestWindow::system_menu_bar).
+    #[track_caller]
+    pub fn menu_bar(&mut self) -> Option<MenuBarPicture> {
+        self.query("platform.menu_bar", |host| host.window().menu_bar())
+    }
+
+    /// Go to the system's menu bar, as the user does with the pointer or a key of the system.
+    #[track_caller]
+    pub fn open_menu_bar(&mut self) -> &mut Self {
+        self.report("platform.open_menu_bar", |host| {
+            host.menu_bar_opened(host.primary_window());
+        })
+    }
+
+    /// Whether the bar would show the entry `id` as one that can be chosen, asked now.
+    #[track_caller]
+    pub fn is_menu_entry_enabled(&mut self, id: MenuEntryId) -> bool {
+        self.query("platform.is_menu_entry_enabled", |host| {
+            host.is_menu_entry_enabled(host.primary_window(), id)
+        })
+    }
+
+    /// Choose the entry `id` of the bar, though it may be off or gone: a system that shows a
+    /// menu can answer late. The next frame shows what it did.
+    #[track_caller]
+    pub fn choose_menu_entry(&mut self, id: MenuEntryId) -> &mut Self {
+        self.report("platform.choose_menu_entry", |host| {
+            host.choose_menu_entry(host.primary_window(), id);
+        })
     }
 
     /// The popups of the window on surfaces of their own, in the order they opened, each as it

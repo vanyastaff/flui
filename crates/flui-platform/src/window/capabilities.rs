@@ -328,6 +328,7 @@ command_capabilities! {
     ExcludeFromCapture => excludes_from_capture,
     KeepScreenOn => keeps_screen_on,
     Popup => popups,
+    MenuBar => menu_bar,
 }
 
 impl WindowCapabilities {
@@ -360,6 +361,7 @@ impl WindowCapabilities {
         excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
         keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
         popups: WindowCapability::NOT_ON_THIS_PLATFORM,
+        menu_bar: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -403,6 +405,7 @@ impl WindowCapabilities {
         excludes_from_capture: WindowCapability::Native,
         keeps_screen_on: WindowCapability::Native,
         popups: WindowCapability::Native,
+        menu_bar: WindowCapability::Native,
         reports_presentation: WindowCapability::Native,
         reports_keyboard_inset: WindowCapability::Native,
         reports_system_gestures: WindowCapability::Native,
@@ -634,6 +637,7 @@ impl WindowCapabilities {
             WindowCommand::ExcludeFromCapture(true) => Slot::ExcludeFromCapture,
             WindowCommand::KeepScreenOn(true) => Slot::KeepScreenOn,
             WindowCommand::Popup(_) => Slot::Popup,
+            WindowCommand::MenuBar(_) => Slot::MenuBar,
         })
     }
 
@@ -746,6 +750,10 @@ pub struct CapabilityParts {
     /// takes the popups it shows away: closing one is then refused as showing
     /// one is.
     pub popups: WindowCapability,
+    /// [`WindowCommand::MenuBar`]: the system has a menu bar of its own, which
+    /// shows the menus of the window the user works in (macOS). Absent where an
+    /// application's menus stand in its window.
+    pub menu_bar: WindowCapability,
     /// [`FrameRequest::presented`](crate::FrameRequest::presented): the window
     /// reports when the frames presented into its surface reached the screen,
     /// on the event timeline.

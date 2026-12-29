@@ -174,6 +174,11 @@ impl GestureCommand {
         &self.label
     }
 
+    /// Whether it is a choice that is on or off, and which.
+    pub(crate) const fn mark(&self) -> Option<bool> {
+        self.mark
+    }
+
     /// The keys bound to the command on `platform`: its own, resolved for
     /// that platform, less any the platform reserves, and none while a value
     /// the command is filled with lies out of its own bounds.
@@ -798,6 +803,8 @@ pub struct MenuItem {
     /// Whether the command could run before what holds the menu took the
     /// focus.
     before: Option<bool>,
+    /// Whether a command no action is bound to counts as one that cannot run.
+    is_off_unbound: bool,
     /// Runs once the item was chosen, whatever its command did.
     chosen: Option<Rc<dyn Fn()>>,
 }
@@ -814,6 +821,7 @@ impl MenuItem {
             node: None,
             mark: None,
             before: None,
+            is_off_unbound: false,
             chosen: None,
         }
     }
@@ -868,6 +876,13 @@ impl MenuItem {
     /// The type of the command's intent.
     pub(crate) fn intent_type(&self) -> std::any::TypeId {
         self.command.operation.as_any().type_id()
+    }
+
+    /// The item, off where no action is bound to its intent: in a menu bar that
+    /// is a command for a place the user is not at, not a missing binding.
+    pub(crate) fn off_unbound(mut self) -> Self {
+        self.is_off_unbound = true;
+        self
     }
 
     /// The item, whose command could run or not before what holds the menu
@@ -940,10 +955,22 @@ impl MenuItem {
     }
 
     /// Whether choosing the item would perform its command now: unless the
-    /// action bound to its intent is disabled.
+    /// action bound to its intent is disabled or, in a menu bar, there is none
+    /// where the user works.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        !self.is_orphaned() && self.command.is_offered_in(self.bindings().as_ref())
+        if self.is_orphaned() {
+            return false;
+        }
+        match self
+            .command
+            .operation
+            .availability_in(self.bindings().as_ref())
+        {
+            Availability::On => true,
+            Availability::Off => false,
+            Availability::Unbound => !self.is_off_unbound,
+        }
     }
 
     /// The signal that [`is_enabled`](Self::is_enabled) may have changed,

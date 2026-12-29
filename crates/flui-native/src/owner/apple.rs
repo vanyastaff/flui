@@ -27,6 +27,8 @@
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(any(target_os = "macos", test))]
+pub(crate) mod joined_menus;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod key_route;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod layer_frames;
