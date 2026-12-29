@@ -95,7 +95,7 @@ impl PipelineOwner {
 
     /// The newest popup page shown at `position`, and its corner in the window.
     fn page_at(&self, position: Offset) -> Option<(RenderId, Offset)> {
-        let root = self.root_id?;
+        let root = self.root_id?.id();
         self.popups.iter().rev().find_map(|&page| {
             let node = self.render_tree.get(page)?;
             // A page not placed yet is laid out and not painted.
