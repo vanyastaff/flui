@@ -403,6 +403,8 @@ pub struct ViewRef {
     pub(crate) accessibility: crate::owner::accessibility_slot::AccessibilitySlot,
     /// The window's delivery, which the keyboard's edits are told to.
     pub(crate) delivery: std::rc::Weak<crate::owner::window_delivery::WindowDelivery>,
+    /// Tells the window that the first responder is FLUI's own now, or no longer.
+    pub(crate) keyboard_moves: Rc<dyn Fn()>,
 }
 
 impl std::fmt::Debug for ViewRef {
@@ -1753,18 +1755,19 @@ impl IOSLoop {
                     installation.origin = None;
                     return;
                 }
-                window.publish(origin.attachment, marker);
+                // The window is installed and on screen: a field that panics
+                // as it comes there or a panicking observation neither skips
+                // the next step nor rolls the installation back, and the first
+                // panic resumes after them all.
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                failure.contain(|| window.publish(origin.attachment, marker));
                 if self.current(&origin).is_none() {
-                    return;
+                    return failure.resume();
                 }
                 if window.resource_generation() != resource_generation {
                     installation.origin = None;
-                    return;
+                    return failure.resume();
                 }
-                // The window is installed and on screen: a panicking
-                // observation neither skips the next one nor rolls the
-                // installation back, and the first panic resumes after both.
-                let mut failure = flui_foundation::panic::FirstPanic::new();
                 match scene.activationState() {
                     UISceneActivationState::Background => {
                         failure

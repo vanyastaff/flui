@@ -851,6 +851,9 @@ speed and arrives with the new run
 (`mesh_gradient_box::an_animated_mesh_gradient_states_its_motion_once`,
 `animated_lens::a_lens_states_its_motion_once`). Where the tree has to move the value, it goes from
 the one shown to the new one, as `AnimatedLerp` does.
+`AnimatedDecoratedBox` owns one too, over a `DecorationTrack`, which blends whole decorations by the same
+`BoxDecoration::lerp` the tree uses
+(`moving_decoration::an_animated_decorated_box_states_its_motion_once`).
 
 ### Implicit retarget captures the displayed sample before changing easing
 
@@ -2921,6 +2924,8 @@ registers the same on its key node
 (`a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere`,
 `viewer_key_sequence_ends_when_focus_moves_before_the_release`). A key that cannot move
 the scrollable returns `Ignored`, so it bubbles to the enclosing scrollable's own sequence.
+A list wheel is a control and so a Tab stop: its position node publishes the focus and has the ring
+(`tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at`).
 
 `PageView` is a `Scrollable` with a `PageSnap` policy over a `SliverFillViewport`, padded at its
 ends by a `SliverFractionalPadding` (below). With a
@@ -3905,7 +3910,7 @@ a covered barrier nor a leaving one pops another route. From its pop on, a dismi
 publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
 `isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
 pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
-out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
+out and the barrier publishes nothing. A tap on a barrier that is not dismissible plays the system's alert (`SoundCapability`) until the route pops, unless an opaque page covers it. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard

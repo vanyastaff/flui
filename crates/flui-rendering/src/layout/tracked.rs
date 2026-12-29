@@ -9,7 +9,9 @@ use flui_animation::Animation;
 use flui_foundation::Subscription;
 use flui_foundation::geometry::{RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{BlurTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackTime};
+use flui_layer::{
+    BlurTrack, DecorationTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackTime,
+};
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, MeshGradient};
 
@@ -90,6 +92,13 @@ impl Track<f64> for Arc<MotionTrack> {
 impl Track<f64> for BlurTrack {
     fn settled(&self, at: TrackTime) -> Option<f64> {
         self.sigma().is_settled(at).then(|| self.sigma().rest())
+    }
+}
+
+impl Track<BoxDecoration> for DecorationTrack {
+    fn settled(&self, at: TrackTime) -> Option<BoxDecoration> {
+        (self.settles_at() <= at && self.settles_at() != TrackTime::REST)
+            .then(|| self.rest().clone())
     }
 }
 

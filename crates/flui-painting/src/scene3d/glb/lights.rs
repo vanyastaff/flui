@@ -9,7 +9,10 @@ use super::super::{
     light::{PointLight3d, SpotLight3d},
     scene::{DirectionalLight3d, Scene3d},
 };
-use super::{GlbError, JsonObject, JsonValue, extension};
+use super::{
+    GlbError,
+    json::{JsonObject, JsonValue, extension},
+};
 
 const EXTENSION: &str = "KHR_lights_punctual";
 

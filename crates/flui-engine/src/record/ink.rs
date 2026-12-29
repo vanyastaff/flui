@@ -493,7 +493,7 @@ impl DrawSegment {
                     visit(quad_corners_aabb(draw.instance.corners())?, draw.scissor);
                 }
             }
-            DrawRun::ExternalImage(range) => {
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
                 for image in &self.external_images[range.clone()] {
                     visit(quad_corners_aabb(image.instance.corners())?, image.scissor);
                 }

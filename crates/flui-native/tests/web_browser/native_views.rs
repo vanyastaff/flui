@@ -128,6 +128,9 @@ export function fieldsInABox(name) {
     box.innerHTML = '<input style="position:absolute;left:0;bottom:0;width:60px;height:16px">';
     return box;
 }
+export function isRead(name) {
+    return document.querySelector(`[name="${name}"]`).closest('[aria-hidden="true"]') === null;
+}
 const field = name => document.querySelector(`div[name="${name}"] input`);
 export function focusField(name) {
     field(name).focus();
@@ -140,6 +143,8 @@ extern "C" {
     #[wasm_bindgen(js_name = isLoaded)]
     fn is_loaded(name: &str) -> bool;
     fn loads(name: &str) -> i32;
+    #[wasm_bindgen(js_name = isRead)]
+    fn is_read(name: &str) -> bool;
     #[wasm_bindgen(js_name = isSeen)]
     fn is_seen(name: &str) -> bool;
     #[wasm_bindgen(js_name = standsAt)]
@@ -416,6 +421,10 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
         (150.0, "flui-pointer"),
     ] {
         assert_eq!(pressed(60.0, y), whose, "at {y}");
+    }
+    for does in [false, true] {
+        shown.ask(NativeViewCommand::ShowToReaders(map, does));
+        assert!(until(|| is_read("map") == does).await, "read: {does}");
     }
 
     shown.canvas.handler.take_calls();

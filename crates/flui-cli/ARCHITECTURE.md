@@ -878,6 +878,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   are not shown to it, so no step is counted twice. `commands::check::report` owns the score and
   the wording: the three parts, their weights and the bounds of the speed part are constants at
   its top.
+  `commands::check::against` keeps a report and reads one back; what is new fails the check there.
 - **Perf.** `flui perf record` (`commands::perf::record`) and `flui perf views`
   (`commands::perf::views`) connect as an observer too, start a `perf.start` span on
   the window, and ask `perf.stop` once their standard input gives a line or ends

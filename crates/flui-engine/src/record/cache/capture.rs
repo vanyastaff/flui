@@ -240,7 +240,7 @@ impl ArenaBases {
             DrawRun::Tess(_) => self.tess_batches,
             DrawRun::ResidentMesh(_) | DrawRun::PathTiles(_) => self.resident_mesh_batches,
             DrawRun::CachedImage(_) => self.cached_images,
-            DrawRun::ExternalImage(_) => self.external_images,
+            DrawRun::ExternalImage(_) | DrawRun::ReadingImage(_) => self.external_images,
             DrawRun::ShaderFill(_) => self.shader_fills,
             DrawRun::Glyph(_) => self.glyphs,
             DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => self.placed_glyphs,

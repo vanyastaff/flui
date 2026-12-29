@@ -7,7 +7,8 @@
   them left it for a plan of their own ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md))
 - **Revised:** 2026-12-29: §1, the composite of a backdrop is drawn in the pass of the segment after it
 - **Revised:** 2026-12-29: §4, the draws around a layer, a filter or a path shadow are one pass with its composite,
-  layers that share no pixel share a target, and the path shadows of a segment share their passes
+  layers that share no pixel share a target, the path shadows of a segment share their passes, and the layers under
+  modes that read what is under them share a copy of it
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -161,8 +162,9 @@ whose program is refused is withheld at replay: its quad draws nothing.
 The textures of the contents one segment draws are held until it does, which are as many texels as the
 attachment has pixels at most, or those of one content (of shadows the tiles are counted, whose sheet may
 leave as many empty, or 131 072); the content past that begins another segment. So
-does one whose shape has no room in the segment's table of clips. A content that a mask cuts, or that is
-mixed by another mode than `SrcOver`, keeps a composite pass of its own, and nothing is joined past it, nor
+does one whose shape has no room in the segment's table of clips. One that a mask cuts, and a shadow under a
+mode whose coverage the blender cannot take (`BlendMode::coverage_must_not_fold`), keep a composite pass
+of their own, and nothing is joined past it, nor
 past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
 quads that end its items. Segments with nothing between them, as a group that fades without a target
 leaves behind, are joined alike.
@@ -170,6 +172,33 @@ leaves behind, are joined alike.
 A segment whose edges four samples smooth stays apart from one drawn at one sample: a pass has one
 sample count, and at four none of its draws is told apart by depth
 ([ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) §3).
+
+**The quads of modes that need what is under them share a copy.** The blender cannot mix a content under
+`Overlay` and its like, nor one under a mode of ADR-0527 that a device with one blend source keeps apart
+for its smooth edge. The quad of such a content samples a copy of what is under it and mixes in the shader
+(`shaders/texture_reading.wgsl`), in a run of its own kind (`DrawRun::ReadingImage`): the pass ends, the
+pixels under the quads of the run are copied, and the pass goes on with the quads and what follows.
+
+`run_order::copy_levels` puts the draws of the segment in the order that takes the fewest copies. In the recorded
+one each card of a page is a ground, such a quad and a label on it, and needs a copy of its own. Draws that share no
+pixel give the same image in any order, so each draw has a level, the copies taken before it: the highest
+level under it, and one more for a quad that reads. None of the quads of a level lies on another, so they are one run, and
+a page whose draws are smoothed by coverage needs as many copies as its highest pile of such quads. A run whose draws have several
+levels comes apart, which costs a draw call a piece and moves no instance; past 8 pieces it stays one, of the highest
+level its draws have. Shapes that
+share an edge leave no seam where one pass smooths both, and a copy holds none of its samples: a draw that four
+samples smooth has the highest level recorded so far, so two with no reading quad between them share a pass, and a card with
+such a ground under such a layer takes a copy of its own as before. Past 1024 draws that wait for a
+copy, all that follow wait for the copies of every one before, which bounds the walk.
+
+A copy is one box around the quads where they fill at least half of it, else a box for each. Every run of a
+segment copies to the same texture, as large as the largest of them asks. One pipeline mixes by every such
+mode, whose number the instance carries. Opaque boxes hide what lies under them up to the first such run
+(ADR-0427 §3): the runs after it are drawn in order, since the pass that holds their depth has ended.
+
+A page of 24 cards with labels, each under a mode of the 13 that read, takes one copy, in place of 24, and three
+passes where the grounds are recorded before the layers, so that these share a target. A ground recorded between two
+layers keeps their targets apart, and each then has a pass for its content.
 
 **The quad applies the last colour filter.** A colour filter reads one texel, so the quad that shows a layer
 runs it on what it samples, by the pipelines of a filtered image (ADR-0501 §4): the last filter of the
@@ -183,11 +212,11 @@ gallery's page of colour filters is 3 passes, in place of 57.
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
-holds the regions of both, and each keeps its filter, its opacity and its clip in a quad of its own (`LayerQuad`).
+holds the regions of both, and each keeps its filter, its opacity, its mode and its clip in a quad of its own (`LayerQuad`).
 It joins the latest of the 32 items before it that is a layer near enough: the target over both holds
 no more pixels than the two and 131 072 more, the price of a pass. Nothing between the two may draw
 where the later one does or read the target. A layer is left alone that holds items besides one
-segment, has a filter its quad does not apply, is cut by a mask, is mixed by another mode, holds a program that masks it (one
+segment, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
 At most half as many layers of one target may be cut by a shape as a segment's table of clips holds; of
@@ -229,7 +258,7 @@ begins, and the runs of the two stay apart.
 - Neutral, because `PassKind::Copy` is back on the graph for a backdrop's copy.
 - Bad, because packing matches exact descriptors: chains of different sizes in one frame share no
   slot (a frame of two chains and a filtered path shadow binds 123 474 of 238 422 bytes).
-- Bad, because clip masks and the backdrop copy of an advanced blend still take pool textures
+- Bad, because clip masks and the copy a blend reads still take pool textures
   ([gaps](../gaps.md)).
 
 ### Confirmation
@@ -257,6 +286,9 @@ begins, and the runs of the two stay apart.
   a nested path shadow, a three-stage chain, a layer with two filters and `finish`: no allocation.
 - `painter::tests::layer_share`: sixty frames of layers on and beside each other, with every kind of draw in
   them, look as they do with a target and a pass for each; a page of 24 is one target and one segment.
+- `painter::tests::reading_quads`: a page of layers under modes that read is three passes and one copy, layers on each other
+  read one another, and filters, nested layers and shadows under such a mode, among opaque boxes too, look as they do
+  with a pass for each.
 - `painter::tests::layer_coloring`: every filter a quad applies shows what a pass shows, under no clip, a rounded
   one and a turned one; a page of eight layers of other filters is two passes.
 - `painter::tests::shown_contents`: sixty frames of path shadows, filters and panes on each other look as they do with

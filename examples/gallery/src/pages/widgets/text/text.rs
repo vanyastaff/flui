@@ -1,8 +1,8 @@
 use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
-    BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextOverflow,
-    TextSpan, TextStyle, TextWrap,
+    BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextIndent,
+    TextOverflow, TextSpan, TextStyle, TextWrap,
 };
 use flui::prelude::*;
 
@@ -169,6 +169,27 @@ pub(super) const PAGE: Page = Page {
                     |wrap| {
                         Text::new("Every line is about as long as the others are")
                             .wrap(wrap)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Paragraphs whose lines stand in",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextIndent::FirstLine(2.0)", TextIndent::FirstLine(2.0)),
+                        (
+                            "TextIndent::EachParagraph(2.0)",
+                            TextIndent::EachParagraph(2.0),
+                        ),
+                        ("TextIndent::Hanging(2.0)", TextIndent::Hanging(2.0)),
+                    ],
+                    |indent| {
+                        Text::new(format!("{PARAGRAPH}\n{PARAGRAPH}"))
+                            .indent(indent)
                             .boxed()
                     },
                 )

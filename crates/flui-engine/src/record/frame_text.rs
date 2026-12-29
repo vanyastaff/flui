@@ -410,6 +410,7 @@ impl DrawSegment {
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::ExternalImage(_)
+            | DrawRun::ReadingImage(_)
             | DrawRun::Glyph(_)
             | DrawRun::PlacedGlyph(_)
             | DrawRun::GradientGlyph(_) => false,

@@ -123,6 +123,7 @@ impl TextPainter {
             wrap: self.wrap,
             overflow: self.overflow,
             hyphens: self.hyphens,
+            indent: self.indent(),
             max_height: shaped.max_height,
         }
     }

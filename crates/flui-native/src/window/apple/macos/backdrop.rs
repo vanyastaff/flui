@@ -2,9 +2,11 @@
 //! ([`AppKitWindow::set_backdrop`]): one of `NSVisualEffectView`'s materials,
 //! or Liquid Glass, `NSGlassEffectView`.
 //!
-//! Either view becomes the window's content view with FLUI's view inside it:
-//! FLUI's view keeps carrying input, the input method, frame requests and the
-//! surface, and stays the first responder. `NSGlassEffectView` exists from
+//! A material is the lowest view of the window's root, under the native views and FLUI's, so
+//! nothing leaves the window as it comes and goes: the keyboard, a composition and what plays in
+//! a native view stay as they are. AppKit shows only what is the `contentView` of a glass view in
+//! its glass, so that one is the window's content view with the root inside it, and FLUI's view is
+//! made the first responder again. `NSGlassEffectView` exists from
 //! macOS 26; it is looked up by name when asked for, so an earlier system
 //! answers `Unsupported` with `NotOnThisDevice` and needs no version gate.
 //! Only what AppKit applies is an input: a material (with the blend behind the
@@ -18,12 +20,14 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyClass;
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
 };
 
 use super::MacOSWindow;
 use super::ext::AppKitWindow;
+use crate::owner::apple::macos::content_view;
+use crate::owner::apple::macos::native_views::FILL;
 
 impl MacOSWindow {
     /// `WindowCommand::SetMaterial` on an AppKit window: `System` is
@@ -206,7 +210,7 @@ pub enum MacOSBackdropError {
     /// AppKit did not create the view that draws the backdrop.
     #[error("AppKit did not create the backdrop's view")]
     NoBackdropView,
-    /// The window's content view is neither FLUI's view nor a backdrop
+    /// The window's content view is neither the window's root nor a backdrop
     /// holding it: something else replaced it, and it is left alone.
     #[error("the window's content view is not FLUI's")]
     ForeignContentView,
@@ -222,17 +226,13 @@ impl MacOSBackdropError {
     const NO_GLASS: Self = Self::Unsupported(Unsupported::new(UnsupportedReason::NotOnThisDevice));
 }
 
-/// A subview that tracks its superview's size.
-const FILL: NSAutoresizingMaskOptions =
-    NSAutoresizingMaskOptions::ViewWidthSizable.union(NSAutoresizingMaskOptions::ViewHeightSizable);
-
 /// What the window's content view is.
 enum Content {
-    /// FLUI's view: no backdrop.
+    /// The root: no backdrop.
     Flui,
-    /// An `NSVisualEffectView` holding FLUI's view.
+    /// The root, with an `NSVisualEffectView` as its lowest view.
     Material(Retained<NSVisualEffectView>),
-    /// An `NSGlassEffectView` holding FLUI's view.
+    /// An `NSGlassEffectView` holding the root.
     Glass(Retained<NSGlassEffectView>),
 }
 
@@ -240,11 +240,12 @@ impl AppKitWindow<'_> {
     /// Draw `backdrop` behind the window's content, in place of the backdrop
     /// it had.
     ///
-    /// An `NSVisualEffectView` or an `NSGlassEffectView` becomes the window's
-    /// content view and FLUI's view its content, filling it: FLUI's view keeps
-    /// its input, its surface and the first-responder status. A material set
-    /// over a material changes that view in place; glass is a new view each
-    /// time, so an input left `None` is AppKit's default.
+    /// An `NSVisualEffectView` comes to lie under everything in the window's root;
+    /// an `NSGlassEffectView` becomes the window's content view and the root its
+    /// content, filling it. FLUI's view keeps its input, its surface and the
+    /// first-responder status. A material set over a material changes that view in
+    /// place; glass is a new view each time, so an input left `None` is AppKit's
+    /// default.
     ///
     /// # Errors
     /// [`MacOSBackdropError`]: the window is closed,
@@ -271,7 +272,7 @@ impl AppKitWindow<'_> {
         installed
     }
 
-    /// Take the backdrop away: FLUI's view is the window's content view again.
+    /// Take the backdrop away: the root is the window's content view, with FLUI's own in it.
     /// A window without a backdrop is left as it is.
     ///
     /// # Errors
@@ -300,7 +301,7 @@ fn is_same(view: &NSView, other: &NSView) -> bool {
 }
 
 /// Whether AppKit draws a backdrop behind the window's content: a material
-/// or glass view holds FLUI's view, whatever put it there (`SetMaterial`,
+/// is the lowest view of the root or glass holds it, whatever put it there (`SetMaterial`,
 /// [`AppKitWindow::set_backdrop`]). A snapshot reads it here rather than
 /// remembering what was written, so no path leaves the fact behind
 /// (ADR-0469 §1); a content view something else put there draws none FLUI
@@ -314,29 +315,20 @@ pub(super) fn draws_backdrop(window: &MacOSWindow) -> bool {
 
 /// What the window's content view is, or why it is none of FLUI's.
 fn content_of(window: &MacOSWindow) -> Result<Content, MacOSBackdropError> {
-    let view: &NSView = &window.view;
+    let root = window.root();
     let Some(current) = window.ns_window.contentView() else {
         return Err(MacOSBackdropError::ForeignContentView);
     };
-    if is_same(&current, view) {
-        return Ok(Content::Flui);
-    }
-    if let Some(effect) = current.downcast_ref::<NSVisualEffectView>() {
-        // SAFETY: `superview` is not retained by the view's own answer, so it
-        // must still be alive when the call retains it: FLUI's view is the
-        // wrapper's own and the window's content view holds what contains it,
-        // and nothing between the two reads reorders the hierarchy, on the
-        // main thread.
-        let superview = unsafe { view.superview() };
-        if superview.is_some_and(|superview| is_same(&superview, &current)) {
-            return Ok(Content::Material(effect.retain()));
-        }
+    if is_same(&current, root) {
+        let lowest = root.subviews().firstObject();
+        let effect = lowest.and_then(|lowest| lowest.downcast::<NSVisualEffectView>().ok());
+        return Ok(effect.map_or(Content::Flui, Content::Material));
     }
     // `NSGlassEffectView` is looked up before it is named: a system without
     // it has no such class to compare against.
     if class_named(c"NSGlassEffectView").is_some()
         && let Some(glass) = current.downcast_ref::<NSGlassEffectView>()
-        && glass.contentView().is_some_and(|held| is_same(&held, view))
+        && glass.contentView().is_some_and(|held| is_same(&held, root))
     {
         return Ok(Content::Glass(glass.retain()));
     }
@@ -362,8 +354,12 @@ fn install(window: &MacOSWindow, backdrop: MacOSBackdrop) -> Result<(), MacOSBac
             let effect = new_view::<NSVisualEffectView>(window.main)
                 .ok_or(MacOSBackdropError::NoBackdropView)?;
             configure_material(&effect, material);
+            content_view::let_what_is_under_show(&window.view);
             take_away(window, current);
-            embed(window, BackdropView::Material(&effect));
+            let root = window.root();
+            effect.setFrame(root.bounds());
+            effect.setAutoresizingMask(FILL);
+            root.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
             Ok(())
         }
         MacOSBackdrop::Glass(glass) => {
@@ -373,59 +369,39 @@ fn install(window: &MacOSWindow, backdrop: MacOSBackdrop) -> Result<(), MacOSBac
             let glass_view = new_view::<NSGlassEffectView>(window.main)
                 .ok_or(MacOSBackdropError::NoBackdropView)?;
             configure_glass(&glass_view, glass);
+            content_view::let_what_is_under_show(&window.view);
             take_away(window, current);
-            embed(window, BackdropView::Glass(&glass_view));
+            embed(window, &glass_view);
             Ok(())
         }
     }
 }
 
-/// A backdrop view made here, and so how it holds FLUI's view.
-enum BackdropView<'a> {
-    /// As a subview (`NSVisualEffectView`).
-    Material(&'a NSVisualEffectView),
-    /// As its `contentView` (`NSGlassEffectView`).
-    Glass(&'a NSGlassEffectView),
-}
-
-/// Make `backdrop` the window's content view, holding FLUI's view.
-fn embed(window: &MacOSWindow, backdrop: BackdropView<'_>) {
-    let view: &NSView = &window.view;
-    let backdrop_view: &NSView = match backdrop {
-        BackdropView::Material(effect) => effect,
-        BackdropView::Glass(glass) => glass,
-    };
-    backdrop_view.setFrame(view.frame());
-    backdrop_view.setAutoresizingMask(FILL);
-    window.ns_window.setContentView(Some(backdrop_view));
-    match backdrop {
-        BackdropView::Material(effect) => {
-            view.setFrame(effect.bounds());
-            view.setAutoresizingMask(FILL);
-            effect.addSubview(view);
-        }
-        BackdropView::Glass(glass) => {
-            view.setAutoresizingMask(FILL);
-            glass.setContentView(Some(view));
-        }
-    }
+/// Make `glass` the window's content view, holding the root.
+fn embed(window: &MacOSWindow, glass: &NSGlassEffectView) {
+    let root = window.root();
+    glass.setFrame(root.frame());
+    glass.setAutoresizingMask(FILL);
+    window.ns_window.setContentView(Some(glass));
+    root.setAutoresizingMask(FILL);
+    glass.setContentView(Some(root));
     // Leaving the window resigned the view's first-responder status;
     // keyboard and input-method input must keep reaching it.
-    let _ = window.ns_window.makeFirstResponder(Some(view));
+    let _ = window.ns_window.makeFirstResponder(Some(&window.view));
 }
 
-/// Make FLUI's view the window's content view again, out of the backdrop
-/// `content` holds it in.
+/// Take the backdrop `content` away.
 fn take_away(window: &MacOSWindow, content: Content) {
-    let view: &NSView = &window.view;
     match content {
-        Content::Flui => return,
-        Content::Material(_) => view.removeFromSuperview(),
-        Content::Glass(glass) => glass.setContentView(None),
+        Content::Flui => {}
+        Content::Material(effect) => effect.removeFromSuperview(),
+        Content::Glass(glass) => {
+            glass.setContentView(None);
+            // The window releases the glass when the root replaces it.
+            window.ns_window.setContentView(Some(window.root()));
+            let _ = window.ns_window.makeFirstResponder(Some(&window.view));
+        }
     }
-    // The window releases the backdrop view when FLUI's view replaces it.
-    window.ns_window.setContentView(Some(view));
-    let _ = window.ns_window.makeFirstResponder(Some(view));
 }
 
 fn configure_material(effect: &NSVisualEffectView, material: MacOSMaterial) {

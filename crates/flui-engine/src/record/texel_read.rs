@@ -296,6 +296,16 @@ impl TexelRead {
         }
     }
 
+    /// This read in a quad that its own shader mixes by `mode` with a copy of what is under it
+    /// (`texture_reading.wgsl`).
+    #[must_use]
+    pub(crate) const fn mixed_with_a_copy(self, mode: BlendMode) -> Self {
+        Self {
+            bits: self.bits | (crate::shaders::blend_mode_number(mode) << READ_MODE_SHIFT),
+            ..self
+        }
+    }
+
     /// How a draw of `footprint` reads the texels of `window` at `sampling`.
     pub(crate) fn new(sampling: ImageSampling, footprint: Footprint, window: TexelWindow) -> Self {
         let level_zero = Self::within(window);

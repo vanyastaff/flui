@@ -486,7 +486,7 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 - **What:** [ADR-0577](../../../adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md),
   whose §8 answers each row of R17's table. The gap entry
-  [native views](../../../gaps.md#native-views-inside-the-ui-web-view-map-video-show-in-the-browser-alone) holds what is not built.
+  [native views](../../../gaps.md#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android) holds what is not built.
 
 ### RC30. Native views
 

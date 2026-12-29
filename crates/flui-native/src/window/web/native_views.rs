@@ -275,7 +275,7 @@ impl PageViews {
     /// A page's own canvas may fill the screen now, alone, or stand among the page again: what is
     /// around it neither shows nor takes a press while it does. `true` where a frame is owed to it.
     pub(super) fn covering_changed(&self) -> bool {
-        let laid = (self.stage.borrow().as_ref()).map(Stage::lie_around);
+        let laid = self.stage.borrow().as_ref().map(Stage::lie_around);
         let Some(laid) = laid else { return false };
         if let Err(error) = laid {
             tracing::warn!(?error, "the page did not lay its native views out");
@@ -486,14 +486,34 @@ impl NativeViewHost for PageViews {
         }
     }
 
+    fn show_to_readers(&self, held: &ViewBox, does: bool) {
+        let shown = if does {
+            held.container.remove_attribute("aria-hidden")
+        } else {
+            held.container.set_attribute("aria-hidden", "true")
+        };
+        if let Err(error) = shown {
+            tracing::warn!(
+                ?error,
+                "a screen reader finds a view that lies under others"
+            );
+        }
+    }
+
+    fn look_for_keyboard(&self) {
+        self.keyboard_moved();
+    }
+
     fn close_container(&self, held: ViewBox) {
         held.cut.remove();
     }
 
-    fn take_keyboard(&self, held: &ViewBox) {
-        if holds_focus(&self.canvas, held.cut.as_ref()) {
+    fn take_keyboard(&self, held: &ViewBox) -> bool {
+        let was_there = holds_focus(&self.canvas, held.cut.as_ref());
+        if was_there {
             let _ = self.canvas.focus_with_options(&unscrolled());
         }
+        was_there
     }
 
     fn scale(&self) -> f64 {

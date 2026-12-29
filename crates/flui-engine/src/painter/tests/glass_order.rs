@@ -4,7 +4,7 @@
 use super::{
     clip_frames::Stage,
     frame_graph::{lower_onto, lowered_onto},
-    held_draws::{Contents, KINDS, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
     *,
 };
 use crate::{
@@ -52,6 +52,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
     let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];
     let (mut own_passes, mut shared_passes) = (0, 0);
     for seed in 1..=30 {
+        let mut reads = false;
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
             stage
@@ -101,7 +102,9 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                 let alpha = [255, 140][random.below(2) as usize];
                                 let color = Color::rgba(random.below(256) as u8, 90, 20, alpha);
                                 let within = area.inflate(grown, grown);
-                                draw(painter, random.below(KINDS), within, color, &contents);
+                                let kind = random.below(KINDS);
+                                reads |= kind == READING_LAYER;
+                                draw(painter, kind, within, color, &contents);
                             }
                             painter.restore();
                         }
@@ -114,7 +117,10 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
         };
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
-        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        // A layer that reads what is under it is cut by a mask where it is composited apart, which tells
+        // the share of a cut pixel in steps of 1/64.
+        let most = if reads { 4 } else { 1 };
+        assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
             "seed {seed}"
@@ -159,10 +165,15 @@ fn fill(painter: &mut FramePainter, area: Rect<f64>) {
     painter.draw_rect(area, &Paint::fill(Color::rgba(40, 120, 220, 120)));
 }
 
-/// The paint of a layer that no segment draws beneath its own draws.
-fn multiplied() -> Paint {
-    let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
-    paint.with_blend_mode(BlendMode::Multiply)
+/// Records `draw` in a layer that no segment draws beneath its own draws: a path cuts it, which takes a
+/// mask.
+fn masked_layer(painter: &mut FramePainter, draw: impl FnOnce(&mut FramePainter)) {
+    painter.save();
+    clip_to(painter, 2, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
+    painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+    draw(painter);
+    painter.restore_layer();
+    painter.restore();
 }
 
 /// The card `at` of a page of rows of six.
@@ -360,10 +371,10 @@ fn cards_with_nothing_on_them_share_a_pass() {
     assert_eq!(cards(3, |_| {}), together);
     assert_eq!(cards(1, |_| {}), ["pane"]);
     let before_a_layer = cards(3, |painter| {
-        painter.save_layer(None, &multiplied());
-        fill(painter, card(0));
-        fill(painter, card(0));
-        painter.restore_layer();
+        masked_layer(painter, |painter| {
+            fill(painter, card(0));
+            fill(painter, card(0));
+        });
     });
     assert_eq!(before_a_layer, [&together[..], &["other"]].concat());
     // A layer that fades nothing leaves its draws to the order, and they draw the panes.
@@ -376,10 +387,10 @@ fn cards_with_nothing_on_them_share_a_pass() {
     // The first thing in this one is a layer that fades.
     let before_a_nested_layer = cards(3, |painter| {
         painter.save_layer(None, &Paint::fill(Color::BLACK));
-        painter.save_layer(None, &multiplied());
-        fill(painter, card(0));
-        fill(painter, card(0));
-        painter.restore_layer();
+        masked_layer(painter, |painter| {
+            fill(painter, card(0));
+            fill(painter, card(0));
+        });
         painter.restore_layer();
     });
     assert_eq!(before_a_nested_layer, before_a_layer);
@@ -414,10 +425,10 @@ fn cards_of_two_groups_and_of_a_layer_share_a_pass() {
             for at in 0..in_the_layer {
                 pane(painter, card(2 + at), &groups[first]);
             }
-            painter.save_layer(None, &multiplied());
-            fill(painter, card(0));
-            fill(painter, card(0));
-            painter.restore_layer();
+            masked_layer(painter, |painter| {
+                fill(painter, card(0));
+                fill(painter, card(0));
+            });
             painter.restore_layer();
         })
     };

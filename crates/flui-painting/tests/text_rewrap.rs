@@ -9,8 +9,8 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{bound_shape_cache, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextOverflow, TextSpan,
-    TextStyle, TextWrap,
+    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextIndent, TextOverflow,
+    TextSpan, TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, DamageExtent, DrawOp, FontCollection, Invalidation, MeasuringCanvas, ShapedParagraph,
@@ -567,7 +567,12 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         select(vec![0.0, 0.0, -10.0]),
     );
     let setting = (
-        select(vec![TextAlign::Start, TextAlign::Center, TextAlign::End]),
+        select(vec![
+            TextAlign::Start,
+            TextAlign::Center,
+            TextAlign::End,
+            TextAlign::Justify,
+        ]),
         select(vec![TextDirection::Ltr, TextDirection::Rtl]),
         select(vec![None, None, Some(1), Some(2)]),
         select(vec![
@@ -582,6 +587,13 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
             (TextOverflow::StartEllipsis, TextWrap::NoWrap),
             (TextOverflow::MiddleEllipsis, TextWrap::Wrap),
             (TextOverflow::MiddleEllipsis, TextWrap::NoWrap),
+        ]),
+        select(vec![
+            TextIndent::None,
+            TextIndent::None,
+            TextIndent::FirstLine(1.5),
+            TextIndent::EachParagraph(0.7),
+            TextIndent::Hanging(2.3),
         ]),
         // One size and the font's own spacing: lines that are added up.
         select(vec![None, None, Some(16.0), Some(15.4)]),
@@ -624,12 +636,12 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
     let fonts = fonts();
     let measuring = std::cell::RefCell::new(MeasuringCanvas::new());
-    let run = runner.run(
-        &case,
-        |(spans, (align, direction, max_lines, (overflow, wrap), plain), (start, kept), drags)| {
-            let text = spans.into_iter().fold(
-                TextSpan::new(""),
-                |text, (pieces, size, letters, words)| {
+    let run = runner.run(&case, |(spans, setting, (start, kept), drags)| {
+        let (align, direction, max_lines, (overflow, wrap), indent, plain) = setting;
+        let text =
+            spans
+                .into_iter()
+                .fold(TextSpan::new(""), |text, (pieces, size, letters, words)| {
                     let style = TextStyle::new().with_font_size(plain.unwrap_or(size));
                     let style = if plain.is_some() {
                         style
@@ -637,73 +649,71 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
                         style.with_letter_spacing(letters).with_word_spacing(words)
                     };
                     text.with_child(TextSpan::new(pieces.concat()).with_style(style))
-                },
-            );
-            let set = || {
-                painter(text.clone())
-                    .with_text_align(align)
-                    .with_text_direction(direction)
-                    .with_max_lines(max_lines)
-                    .with_overflow(overflow)
-                    .with_wrap(wrap)
-            };
-            let text_len = text.to_plain_text().len();
-            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
-            let (mut moved, mut unread, mut width, mut own) = (set(), set(), start, start);
-            if kept {
-                // The context keeps a paragraph it lays out twice, and lends it from then on.
-                for _ in 0..2 {
-                    set().layout(&mut ctx, 0.0, start).expect("lays out");
-                }
-                for lent in [&mut moved, &mut unread] {
-                    lent.layout(&mut ctx, 0.0, start).expect("lays out");
-                }
+                });
+        let set = || {
+            painter(text.clone())
+                .with_text_align(align)
+                .with_text_direction(direction)
+                .with_max_lines(max_lines)
+                .with_overflow(overflow)
+                .with_wrap(wrap)
+                .with_indent(indent)
+        };
+        let text_len = text.to_plain_text().len();
+        let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
+        let (mut moved, mut unread, mut width, mut own) = (set(), set(), start, start);
+        if kept {
+            // The context keeps a paragraph it lays out twice, and lends it from then on.
+            for _ in 0..2 {
+                set().layout(&mut ctx, 0.0, start).expect("lays out");
             }
-            for (step, times, tight, height) in drags {
-                for _ in 0..times {
-                    width = step.map_or(own, |step| f64::max(width + step, 0.0));
-                    let constraints =
-                        TextConstraints::of_width(if tight { width } else { 0.0 }, width)
-                            .with_max_height(
-                                height.map_or(f64::INFINITY, |tenths| f64::from(tenths) * 1.2),
-                            );
-                    let lay_out = |text: &mut TextPainter, ctx: &mut TextContext| {
-                        TextMeasurement::new(ctx, &TextSizing::fixed())
-                            .layout(text, constraints)
-                            .expect("lays out");
-                    };
-                    let mut fresh = set();
-                    lay_out(&mut fresh, &mut fresh_ctx);
-                    own = fresh.width();
-                    lay_out(&mut unread, &mut ctx);
-                    prop_assert_eq!(unread.size(), fresh.size(), "unread, at {}", width);
-                    lay_out(&mut moved, &mut ctx);
-                    prop_assert_eq!(
-                        everything(&moved, &mut ctx, text_len),
-                        everything(&fresh, &mut fresh_ctx, text_len),
-                        "at {:?}",
-                        constraints
+            for lent in [&mut moved, &mut unread] {
+                lent.layout(&mut ctx, 0.0, start).expect("lays out");
+            }
+        }
+        for (step, times, tight, height) in drags {
+            for _ in 0..times {
+                width = step.map_or(own, |step| f64::max(width + step, 0.0));
+                let constraints = TextConstraints::of_width(if tight { width } else { 0.0 }, width)
+                    .with_max_height(
+                        height.map_or(f64::INFINITY, |tenths| f64::from(tenths) * 1.2),
                     );
-                }
-                let measured = extent(&mut measuring.borrow_mut(), &unread);
-                let drawn = painted(&unread).ink_bounds().expect("faces with bounds");
-                prop_assert!(
-                    drawn == Rect::ZERO || measured.contains_rect(&drawn),
-                    "at {}: {:?} is measured and {:?} drawn",
-                    width,
-                    measured,
-                    drawn
-                );
+                let lay_out = |text: &mut TextPainter, ctx: &mut TextContext| {
+                    TextMeasurement::new(ctx, &TextSizing::fixed())
+                        .layout(text, constraints)
+                        .expect("lays out");
+                };
+                let mut fresh = set();
+                lay_out(&mut fresh, &mut fresh_ctx);
+                own = fresh.width();
+                lay_out(&mut unread, &mut ctx);
+                prop_assert_eq!(unread.size(), fresh.size(), "unread, at {}", width);
+                lay_out(&mut moved, &mut ctx);
                 prop_assert_eq!(
-                    everything(&unread, &mut ctx, text_len),
                     everything(&moved, &mut ctx, text_len),
-                    "read at {}",
-                    width
+                    everything(&fresh, &mut fresh_ctx, text_len),
+                    "at {:?}",
+                    constraints
                 );
             }
-            Ok(())
-        },
-    );
+            let measured = extent(&mut measuring.borrow_mut(), &unread);
+            let drawn = painted(&unread).ink_bounds().expect("faces with bounds");
+            prop_assert!(
+                drawn == Rect::ZERO || measured.contains_rect(&drawn),
+                "at {}: {:?} is measured and {:?} drawn",
+                width,
+                measured,
+                drawn
+            );
+            prop_assert_eq!(
+                everything(&unread, &mut ctx, text_len),
+                everything(&moved, &mut ctx, text_len),
+                "read at {}",
+                width
+            );
+        }
+        Ok(())
+    });
     run.unwrap_or_else(|failure| panic!("{failure}"));
 }
 

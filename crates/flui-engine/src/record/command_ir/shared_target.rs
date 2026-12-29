@@ -2,7 +2,7 @@
 
 use flui_foundation::geometry::Rect;
 
-use super::{GroupClip, PendingOpacityLayer};
+use super::{BlendMode, GroupClip, PendingOpacityLayer};
 use crate::record::image_source::ImageColoring;
 
 /// The target of layers that share one ([`crate::record::layer_share`]).
@@ -19,6 +19,11 @@ pub(crate) struct SharedTarget {
 pub(crate) struct OwnedQuad {
     pub(crate) bounds: Rect<f64>,
     pub(crate) opacity: f32,
+    /// How it is mixed with what is under it.
+    pub(crate) blend: BlendMode,
+    /// Whether the sum with what is under it stays below one at every coverage, as that of the second half of a
+    /// layer with a native view does ([`GroupHalf`](crate::record::compositor::GroupHalf)): the blender may add it then.
+    pub(crate) never_clamps: bool,
     /// What becomes of its texels before that.
     pub(crate) coloring: Option<Box<ImageColoring>>,
     pub(crate) clip: Option<GroupClip>,
@@ -29,6 +34,11 @@ pub(crate) struct OwnedQuad {
 pub(crate) struct LayerQuad<'a> {
     pub(crate) bounds: Rect<f64>,
     pub(crate) opacity: f32,
+    /// How it is mixed with what is under it.
+    pub(crate) blend: BlendMode,
+    /// Whether the sum with what is under it stays below one at every coverage, as that of the second half of a
+    /// layer with a native view does ([`GroupHalf`](crate::record::compositor::GroupHalf)): the blender may add it then.
+    pub(crate) never_clamps: bool,
     /// What becomes of its texels before that.
     pub(crate) coloring: Option<&'a ImageColoring>,
     pub(crate) clip: Option<&'a GroupClip>,
@@ -47,6 +57,8 @@ impl PendingOpacityLayer {
         let own = LayerQuad {
             bounds: self.bounds,
             opacity: self.opacity,
+            blend: self.blend,
+            never_clamps: self.half.is_some(),
             coloring: self.coloring.as_deref(),
             clip: self.composite_clip.as_ref(),
         };
@@ -54,6 +66,8 @@ impl PendingOpacityLayer {
         std::iter::once(own).chain(others.map(|other| LayerQuad {
             bounds: other.bounds,
             opacity: other.opacity,
+            blend: other.blend,
+            never_clamps: other.never_clamps,
             coloring: other.coloring.as_deref(),
             clip: other.clip.as_ref(),
         }))

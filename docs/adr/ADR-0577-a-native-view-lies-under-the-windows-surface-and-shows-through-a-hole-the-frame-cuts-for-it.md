@@ -178,15 +178,25 @@ presented there, which is so on Apple, the Web and Android, and a `DirectComposi
 |---|---|---|
 | Web | an element in a layer under the canvas | the same animation frame |
 | macOS, iOS | a view under the one that holds the Metal layer, in a container the window owns | one `CATransaction`; `presentsWithTransaction` is set before the drawable is taken when the frame moves a view |
-| Windows | a visual under the swap chain's | a `Commit` right after the present. The two reach one composition of the desktop as a rule and no call promises it: measured on a device |
+| Windows | a visual under the swap chain's | a `Commit` right after the present. The two reach one composition of the desktop as a rule and no call promises it. On Windows 11 at 144 Hz, 30 views in a list turned by the wheel, the desktop read back in each of its compositions: 1739 of them with the list moved, and in none a gap beside a view |
 | Wayland | `NotYetOnThisHost` | |
 | X11 | `NotOnThisPlatform`: siblings have no alpha between them | |
 | Android | `NotYetOnThisHost`, until an Activity of our own (ADR-0255 §9) | |
 | Headless | a recorded placement; refuses as a host without views would when the test asks | the frame |
 
-**Apple.** FLUI's own view is the window's content view now and a backdrop takes its place. The content becomes a container
-of FLUI's that holds the views and, over them, the view with the Metal layer; a backdrop holds the container. On iOS the
-Metal view is opaque with a background colour, and is neither while views are mounted.
+**Apple.** The content of a window is a root that holds the view with the Metal layer and, under it, the native ones; on macOS a material is
+its lowest view, and glass holds the root. Every window has one from the start: putting it in with the first view would take the keyboard from
+FLUI's view and end a composition under way. The first native view brings what holds them all, and each stands in a view of its own that cuts it
+to what the frame shows. On iOS the root has the window's colour, behind FLUI's view, which has none. AppKit gives a view no transform that its
+input follows but the scale of its bounds, so a view there stands `Upright`, and the scale is that of the box that cuts it: what the source put
+in its container is laid out again for a new size and never for a scale. UIKit's `transform` takes any in the plane. On iOS the frame may be
+drawn inside the animation of a rotation, and the views are moved outside it: the hole is where the frame has it from the start. Each surface of
+`wgpu` there adds a layer and none goes with its surface, so the first frame of a new one takes out the layer that kept the last picture, in the
+transaction that shows it.
+
+A frame that moves a view is presented in the transaction of the display pass that draws it, and the views are placed in that pass; the next frame
+is presented as any other. The views change their order among themselves with none taken out of the window, which would lose the keyboard it has and
+what it does there.
 
 **Windows.** The composition tree belongs to the window: a node for the views and over it a node for the chain, of which
 `SurfaceLayers::show` replaces the content alone, in one commit with the places of the frame it shows. It is replaced with the surface
@@ -195,6 +205,13 @@ views as `NotPlaced` and releases the tree before the window's own chain is made
 by a message loop out of step with the frame and
 cannot be shaped by it. WebView2 offers a visual
 ([hosting modes](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/windowed-vs-visual-hosting)).
+
+A view is four visuals: one cut to what the frame shows, in it one with the view's transform, and in that the backing and the container the
+source fills, which counts in logical pixels. The tree is changed on the thread that shows the layers. The owner makes the container of a device of
+its own, so that a source commits what it changes at any time and commits none of the window's: DirectComposition lets a visual hang from one of another
+device and ties none to a thread
+([basic concepts](https://learn.microsoft.com/en-us/windows/win32/directcomp/basic-concepts)). Neither device has a graphics card to lose. The backing
+is one pixel stretched, which WARP draws once and again for another theme, a surface of the tree's own device.
 
 **Wayland**, for whoever builds it: a subsurface below the window's surface, not synchronized, since a synchronized one
 shows no frame of its own until the parent commits; its place is the parent's state in either mode; a `wp_viewport` cuts it
@@ -218,15 +235,20 @@ pub struct NativeViewMounting {
 pub trait MountedNativeView: 'static {
     /// The container has another size.
     fn resized(&mut self, _size: Size<f64>, _scale: f64) {}
+    /// The frame on the screen has its corner there, for the windows of the system it opens beside itself.
+    fn moved(&mut self, _origin: Point<f64>) {}
     /// The keyboard comes to the view, from this side.
     fn focus(&mut self, _from: FocusSide) {}
+    /// What the user does over it, where the system finds FLUI's window there (§6, Windows).
+    fn message(&mut self, _message: &NativeViewMessage) -> Option<isize> { None }
 }
 ```
 
 `NativeContainer::get::<T>()` answers the host's own parent for the view as its type (`web_sys::HtmlElement` on the Web), so `flui-platform`
-names no system and stays without `unsafe`. The host sizes, moves and hides it; the source fills it.
+names no system and stays without `unsafe`. The host sizes, moves and hides it; the source fills it. A visual has no window that could tell the
+source where it is, and Edge opens its menus and the input method's list by that place, so `moved` tells it, on Windows after the window moved too.
 
-The commands (`Mount`, `Unmount`, `Focus`, `Unfocus`) reach the window as those of a popup do, by `WindowCommand::NativeView`, and the reports come back
+The commands (`Mount`, `Unmount`, `Focus`, `Unfocus`, `ShowToReaders`) reach the window as those of a popup do, by `WindowCommand::NativeView`, and the reports come back
 through `WindowHandler::native_view`. `NativeViews`, one owner-thread state machine in `flui-platform`, serves every host and the headless window:
 a host opens, places and closes containers and decides nothing of a view's life.
 
@@ -244,7 +266,7 @@ surface. A frame whose present failed leaves the places of the frame before, and
 
 **Out of sight** a view stays mounted: a page keeps what was typed into it. An application that wants it gone unmounts it.
 
-The source, `resized`, `focus` and the drops are user code. Each runs with nothing borrowed and contained. A panic of the
+The source, `resized`, `moved`, `focus` and the drops are user code. Each runs with nothing borrowed and contained. A panic of the
 source is a refusal, and a panic of another takes the view down: both are reported as `Gone`, after which the placeholder stays.
 
 ### §6. Who takes a press
@@ -270,6 +292,10 @@ point is the placeholder's, and focus that comes to the view waits for it.
 `InputCapabilities` gains the kind's `Availability` (`native_views`), counted among those a host honours and recorded with the
 others (ADR-0286 §4). It is no part of the window's chrome, and the walk that looks for chrome passes over it.
 
+**On Apple** FLUI's view answers that a part is not its own (`hitTest:`, `pointInside:withEvent:`), and the system goes on to the view under it, with
+presses, scrolls and the pointer's hover alike. On macOS a move of the mouse still comes to FLUI's tracking area there: the host reports it as the
+pointer leaving the window, and shows the page's cursor again as it comes back.
+
 **A press belongs to whoever it began on** until it ends or is cancelled. A selection that began in a web page and left it still
 ends there, and a drag of a slider that passes over a map stays FLUI's.
 
@@ -284,10 +310,18 @@ order on the screen. What has the focus inside a view's container counts as the 
 The order of [ADR-0255](ADR-0255-mobile-and-web-hosts.md) decision 16 becomes: views, canvas, pane, text host, semantics host. A window of the
 host's own fills the screen with its root, all of them inside; a page's canvas fills it alone, and its views are not placed meanwhile.
 
-**On Windows** the host forwards what falls into a part, coordinates and capture included, to the view, which names the cursor over
-its parts. The two calls enter the contract with that host.
+**On Windows** a visual is no window, so the system finds FLUI's under the pointer, and the host passes the view the very message it got
+(`MountedNativeView::message`), with the place in the view's own pixels: the mouse, its wheels, `WM_POINTER*`, `WM_SETCURSOR`. It is called inside the
+system's own call, for what answers only there (`GetPointerInfo`), and the view's answer is the system's; `None` leaves the message to the default procedure (the turn of a wheel to the page), which
+makes the mouse's older messages of a pointer's, and those come the same way. The window settles its own part, the capture of the press, before the call:
+the view may open a menu in it, whose loop sees the release. A pointer that goes from a view to the page tells the view by
+`WM_MOUSELEAVE` or `WM_POINTERLEAVE`, and the page hears that it left as at the window's edge. The other half of the rule above is the host's
+too: a press has the capture, and what it does is told to the view until the last button is up. If the view goes meanwhile, the rest of the press is
+nobody's. A wheel over a popup of FLUI's is the popup's, and a locked pointer is over no view. A touchpad's contact over a view is not offered to
+FLUI's own scrolling. One type of the host's, with no call of the system's in it, holds whose each pointer is.
 
-**A gesture.** A contact that begins on a view is the view's alone, a wheel too: no recognizer above it hears of it, and none waits for it. A list
+**A gesture.** A contact that begins on a view is the view's alone, a wheel over it too: no recognizer above it hears of it, and none waits for it.
+On Windows the view answers each message, and a turn of the wheel it has no use for goes on to the page, as Win32 hands it to the window around. A list
 does not scroll by a drag that begins on a map in it. Compose gives the page's recognizers the contact first and the view the held events when none has claimed it
 ([its touch rules](https://kotlinlang.org/docs/multiplatform/compose-ios-touch.html)). That is a delay on each press of a web page, and a browser takes
 no event back, so it is no default here. A host that can hold a contact (Apple, Windows) may offer it as a choice of the application.
@@ -308,10 +342,30 @@ On the Web the browser takes Tab out of an `iframe` to the next element of the p
 While a view has the keyboard, an element that shows nothing stands on each side of it as that next one, and the focus that reaches it is the view's
 `Leaves`. A page cannot say from which side an `iframe` of another origin is entered, so Shift+Tab enters it at its start.
 
+A frame that leaves out the view with the keyboard hides it and takes nothing: giving the keyboard up runs the view's own code, and that comes at the
+owner's next turn, where the window hears `NotPlaced`. A source may take the keyboard as it makes its view, so the host looks for it after each.
+
+AppKit tells of a window's first responder by key-value observing, whoever moved it, and a view that shows nothing stands on each side of a native one in
+AppKit's order, as on the Web: before the first of what takes the keyboard in it and after the last. Those between them that name no neighbour of
+their own follow each other as they lie. On the way from one view to another the first responder is the window for a moment, so the host reads it at the owner's
+next turn. The keyboard that a view lost to nobody is the page's again.
+UIKit tells no window's first responder: FLUI's text input says when it became it and when it no longer is, the
+keyboard and the system's text fields when they come and go, FLUI's view when it lost it, and the host looks then whether it is in a view. It tells nothing of Tab out of a view,
+whose source has to. While neither a field of FLUI's nor a view has the keyboard, FLUI's view is the first responder there, which brings up no keyboard
+on the screen. It takes nothing while the system shows something over the page, which may have the keyboard in a process of its own.
+On Windows what takes the keyboard for a view is a window of its own inside FLUI's, and nothing says whose view that is: the source tells when it gets
+it. The host takes it back at a press on the page, which moves no focus by itself there, and gives it to the view again when the window is the active
+one again, where the system would bring it to FLUI's window.
+
 In the semantics tree the node of the view speaks for nothing: it grafts a tree, AccessKit's own word for a tree that another provider fills
 (`Node::tree_id`), named by the view (`flui_semantics::grafted_native_view`). The host puts the view's own tree there: `aria-owns` on the Web, the view as a
 child of the node on Apple, the provider of the view's fragment on Windows. A screen reader then finds the web page between what stands before and after
 it. The view's stop in the page's focus is not published: whether the focus is in the view is the view's to say.
+
+A view in sight is not always one to read: under the barrier of a dialog, or in what the application keeps from readers, it has no node in the
+published tree. After each frame the window is told of every view whose node came to the tree or left it (`ShowToReaders`), and the host hides what
+is in such a view from assistive technologies. The tree is asked and not the regions that take presses: what a transparent layer keeps from presses is still
+there to read. While no tree is published every view is found.
 
 ### §8. What other frameworks' trackers say, answered
 
@@ -357,6 +411,8 @@ it. The view's stop in the page's focus is not published: whether the focus is i
   `every_announced_frame_settles_its_views_once` (each way out, a panic included), `the_placement_is_of_the_presented_frame` with a track above the
   view, `a_view_the_frame_cannot_show_is_not_placed`, `native_views_move_as_the_window_shows_the_layer_of_their_frame`.
 - `flui-platform`, `tests/native_views.rs`: the life of a view in `NativeViews`, a host that refuses, code that panics and a window that closes.
+- `flui-native`: on a real window `win32_native_views` (whose the pointer, the wheel, a contact, the cursor and the keyboard are, a view that goes under
+  a press, one whose code panics) and `a_window_is_composed_of_the_layers_of_one_tree`; the tests of `input::view_routes` for §6 on Windows.
 - `flui-objects`, the harness: `native_view_has_the_presses_nothing_over_it_takes` compares the parts with the hit test pixel by pixel over six scenes.
 - `flui-widgets`, `tests/native_view.rs`, over the headless host; `tab_goes_through_a_view`, `the_page_s_focus_and_the_keyboard_stay_together` and
   `a_view_alone_on_its_page_is_gone_round` for §7.

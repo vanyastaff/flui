@@ -1678,6 +1678,21 @@ the glyphs. The walk keeps its own stack.
 
 **Test.** `text_contrast.rs` in `tests/`.
 
+### Where an element stands is measured on what is drawn, and taken apart by who placed it
+
+**Rule.** `PipelineOwner::standing` (ADR-0582) takes its boxes from the last frame's commands, each
+given to the render object that recorded it (`audit::backdrop::drawn_by_each`, the walk of the
+contrast audit), and its causes from the laid-out boxes as the window shows them
+(`presented_nodes`). A distance between two centres is the sum, over the steps up the tree, of a
+child's centre from its parent's, so the terms add up whatever paints or transforms in between and a
+render object an application writes needs no code for it.
+`PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
+only against a box the control draws or fills: a laid-out box nobody sees, such as
+the room for a finger around a tab, has no middle to be off.
+
+**Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
+
 ### Multi-source design references in this crate
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:

@@ -110,6 +110,11 @@ pub struct ColorRamp {
 pub struct EmptyColorRamp;
 
 impl ColorRamp {
+    /// Whether both blend their stops in one way.
+    pub(crate) fn blends_as(&self, other: &Self) -> bool {
+        self.color_space == other.color_space && self.alpha == other.alpha
+    }
+
     /// The ramp of `stops`, blended in Oklab with premultiplied alpha.
     ///
     /// # Errors

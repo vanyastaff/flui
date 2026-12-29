@@ -63,7 +63,7 @@ frame's `PassStamps`, lent by the slot's ring, and gives each pass the next pair
   skips keeps an older frame's stamp, and an older begin would make the time several frames long. After values nobody
   read (a dropped mapping, an unwind past the submission) a frame that writes a query whose value is not known publishes
   nothing.
-- **The bound** is 128 passes, one query set of `3 × 128 × 2` queries a slot, 6 KiB. A frame with more has no time, and
+- **The bound** is 512 passes, one query set of `3 × 512 × 2` queries a slot, 24 KiB (wgpu allows a set 4096 queries). A frame with more has no time, and
   the slot says so once: the pass without a pair may be the one that ends last.
 - **A frame that begins no pass** (a presentation that only copies) has no time, and its entry is free at once, with the
   readback it had.

@@ -32,13 +32,15 @@ mod clip_slots;
 mod external;
 mod filter;
 mod parted;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub(crate) mod printed;
 mod shader_fills;
 pub(crate) mod shared_scissors;
 mod shared_target;
 mod silhouette;
 
 pub(crate) use external::{
-    ExternalImage, ExternalSource, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
+    ExternalImage, ExternalSource, Onto, PlacedQuads, ShownBackdrop, ShownContent, ShownQuads,
 };
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
@@ -733,7 +735,11 @@ pub(crate) enum DrawRun {
     /// (ADR-0512).
     PathTiles(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
+    /// Quads over textures made outside the segment, mixed by the blender.
     ExternalImage(std::ops::Range<usize>),
+    /// Quads of the same arena, each mixed with a copy of what is under it, which the pass before
+    /// theirs leaves (ADR-0429 §4). None of a run lies on another.
+    ReadingImage(std::ops::Range<usize>),
     /// Fills by image shaders and fragment programs.
     ShaderFill(std::ops::Range<usize>),
     /// Letters on whole device pixels, in one colour each or a colour image.
@@ -769,6 +775,7 @@ impl DrawRun {
             | Self::PathTiles(range)
             | Self::CachedImage(range)
             | Self::ExternalImage(range)
+            | Self::ReadingImage(range)
             | Self::ShaderFill(range)
             | Self::Glyph(range)
             | Self::PlacedGlyph(range)
@@ -804,6 +811,7 @@ impl DrawRun {
             Self::PathTiles(_) => Self::PathTiles(range),
             Self::CachedImage(_) => Self::CachedImage(range),
             Self::ExternalImage(_) => Self::ExternalImage(range),
+            Self::ReadingImage(_) => Self::ReadingImage(range),
             Self::ShaderFill(_) => Self::ShaderFill(range),
             Self::Glyph(_) => Self::Glyph(range),
             Self::PlacedGlyph(_) => Self::PlacedGlyph(range),
@@ -862,6 +870,7 @@ impl DrawSegment {
             | DrawRun::Shadow(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)
+            | DrawRun::ReadingImage(_)
             | DrawRun::ShaderFill(_)
             | DrawRun::Glyph(_)
             | DrawRun::PlacedGlyph(_)
@@ -1163,15 +1172,19 @@ impl DrawSegment {
     /// Visits the hardware scissor of every piece of `run` that replay draws:
     /// each fragment the run writes passes one of them. `None` is the whole
     /// attachment.
-    pub(crate) fn visit_scissors(&self, run: &DrawRun, visit: &mut dyn FnMut(ScissorRect)) {
+    pub(crate) fn visit_scissors(
+        &self,
+        run: &DrawRun,
+        visit: &mut dyn FnMut(std::ops::Range<usize>, ScissorRect),
+    ) {
         fn pieces<T: InstanceSpan>(
             spans: &[T],
             range: &std::ops::Range<usize>,
             scissor: fn(&T) -> ScissorRect,
-            visit: &mut dyn FnMut(ScissorRect),
+            visit: &mut dyn FnMut(std::ops::Range<usize>, ScissorRect),
         ) {
-            for (_, span) in spans_within(spans, range.clone()) {
-                visit(scissor(span));
+            for (piece, span) in spans_within(spans, range.clone()) {
+                visit(piece, scissor(span));
             }
         }
         let region = |region: &ScissorRegion| region.scissor;
@@ -1187,33 +1200,36 @@ impl DrawSegment {
                 pieces(&self.placed_glyph_scissors, range, region, visit);
             }
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
-                for (_, span) in self.gradient_spans(run) {
-                    visit(span.scissor);
+                for (piece, span) in self.gradient_spans(run) {
+                    visit(piece, span.scissor);
                 }
             }
             DrawRun::Tess(range) => {
-                for batch in &self.tess_batches[range.clone()] {
-                    visit(batch.scissor);
+                for (at, batch) in range.clone().zip(&self.tess_batches[range.clone()]) {
+                    visit(at..at + 1, batch.scissor);
                 }
             }
             DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
-                for batch in &self.resident_mesh_batches[range.clone()] {
-                    visit(batch.scissor);
+                for (at, batch) in range
+                    .clone()
+                    .zip(&self.resident_mesh_batches[range.clone()])
+                {
+                    visit(at..at + 1, batch.scissor);
                 }
             }
             DrawRun::CachedImage(range) => {
-                for draw in &self.cached_images[range.clone()] {
-                    visit(draw.scissor);
+                for (at, draw) in range.clone().zip(&self.cached_images[range.clone()]) {
+                    visit(at..at + 1, draw.scissor);
                 }
             }
-            DrawRun::ExternalImage(range) => {
-                for image in &self.external_images[range.clone()] {
-                    visit(image.scissor);
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
+                for (at, image) in range.clone().zip(&self.external_images[range.clone()]) {
+                    visit(at..at + 1, image.scissor);
                 }
             }
             DrawRun::ShaderFill(range) => {
-                for fill in &self.shader_fills[range.clone()] {
-                    visit(fill.scissor);
+                for (at, fill) in range.clone().zip(&self.shader_fills[range.clone()]) {
+                    visit(at..at + 1, fill.scissor);
                 }
             }
         }

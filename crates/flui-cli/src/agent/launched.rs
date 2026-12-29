@@ -2,6 +2,7 @@
 //! its own that builds the project's application, serves its reloads and ends with this one. What it
 //! came to is read from the events it writes under `--json`.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,9 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 /// The most a failed launch says of what the run and the compiler wrote, in bytes: the first errors,
 /// which the others often follow from.
 const SAID: usize = 8 * 1024;
+
+/// How many of its last lines a run without an error line is told by.
+const LAST_LINES: usize = 20;
 
 /// The longest event a launch waits for, in bytes; what is longer is a line the application wrote.
 const LONGEST_EVENT: u64 = 64 * 1024;
@@ -262,10 +266,12 @@ fn read(line: &str) -> Option<Heard> {
 }
 
 /// Reads all of `written` and keeps its errors in `kept`: what stands from the first line that is
-/// one on, no more than [`SAID`] of it.
+/// one on, no more than [`SAID`] of it. A linker or Gradle says it otherwise: without such a line the
+/// last ones are kept.
 fn keep_errors(written: impl Read, kept: &CrossThreadMutex<Vec<u8>>) {
     let mut written = BufReader::new(written);
     let mut line = Vec::new();
+    let mut last_lines = VecDeque::new();
     loop {
         line.clear();
         // A line longer than that is read in pieces.
@@ -273,13 +279,23 @@ fn keep_errors(written: impl Read, kept: &CrossThreadMutex<Vec<u8>>) {
             .by_ref()
             .take(SAID as u64)
             .read_until(b'\n', &mut line);
+        let mut kept = kept.lock();
         if !matches!(read, Ok(1..)) {
+            if kept.is_empty() {
+                *kept = last_lines.make_contiguous().concat();
+                let cut = kept.len().saturating_sub(SAID);
+                kept.drain(..cut);
+            }
             return;
         }
-        let mut kept = kept.lock();
         if !kept.is_empty() || line.starts_with(b"error") {
             let room = SAID.saturating_sub(kept.len()).min(line.len());
             kept.extend_from_slice(&line[..room]);
+        } else {
+            if last_lines.len() == LAST_LINES {
+                last_lines.pop_front();
+            }
+            last_lines.push_back(line.clone());
         }
     }
 }
@@ -386,9 +402,14 @@ mod tests {
             "the application was not started\nerror: no such device"
         );
         assert_eq!(
-            did_not_start(None, &kept("warning: unused\n")).message,
+            did_not_start(None, &kept("")).message,
             "the application was not started: the project does not build"
         );
+        // Gradle and a linker have words of their own.
+        let gradle = format!("{}FAILURE: Build failed\n", "> Task\n".repeat(100));
+        let said = &did_not_start(None, &kept(&gradle)).message;
+        assert!(said.ends_with("FAILURE: Build failed"), "{said}");
+        assert!(said.lines().count() <= LAST_LINES + 1, "{said}");
         let long = format!(
             "{}\nerror: {}\nmore\n",
             "w".repeat(3 * SAID),

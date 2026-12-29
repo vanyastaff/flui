@@ -282,6 +282,11 @@ impl ParagraphLayout {
         } else {
             0.0
         };
-        hanging + self.line_start(cut.shown)
+        let start = hanging + self.line_start(cut.shown + cut.indent);
+        if self.shaping.is_rtl() {
+            start
+        } else {
+            start + cut.indent
+        }
     }
 }

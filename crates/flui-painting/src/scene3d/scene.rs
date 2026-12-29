@@ -22,7 +22,8 @@ use crate::{
 };
 
 use super::{
-    bvh::{CardHit, SceneHit, moller_trumbore},
+    alpha::AlphaMode,
+    bvh::{CardHit, SceneHit, Sides, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
@@ -178,10 +179,8 @@ pub struct PbrMaterial {
     pub occlusion_texture: Option<Image>,
     /// How much of `occlusion_texture` is applied (`0.0..=1.0`, `1.0` by default).
     pub occlusion_strength: f32,
-    /// Whether this material is translucent: its instances composite over the
-    /// opaque geometry through weighted blended order-independent
-    /// transparency, so their order in the scene does not change the frame.
-    pub alpha_blend: bool,
+    /// What the alpha of the base colour means.
+    pub alpha_mode: AlphaMode,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -202,7 +201,7 @@ impl Default for PbrMaterial {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: 1.0,
-            alpha_blend: false,
+            alpha_mode: AlphaMode::Painted,
             double_sided: false,
         }
     }
@@ -308,10 +307,10 @@ impl PbrMaterial {
         self
     }
 
-    /// Enables or disables translucent alpha blending.
+    /// Says what the alpha of the base colour means.
     #[must_use]
-    pub const fn alpha_blend(mut self, enabled: bool) -> Self {
-        self.alpha_blend = enabled;
+    pub const fn alpha_mode(mut self, mode: AlphaMode) -> Self {
+        self.alpha_mode = mode;
         self
     }
 
@@ -322,11 +321,17 @@ impl PbrMaterial {
         self
     }
 
-    /// Whether an instance of the material is blended over the opaque geometry: by
-    /// [`Self::alpha_blend`], or because its base color is not opaque.
+    /// Whether the instances of the material composite over the opaque geometry through weighted
+    /// blended order-independent transparency, so that their order in the scene does not change the
+    /// frame: those of [`AlphaMode::Blend`], and of [`AlphaMode::Painted`] with a base colour that
+    /// is not opaque.
     #[must_use]
     pub const fn is_translucent(&self) -> bool {
-        self.alpha_blend || self.base_color[3] < 0.999
+        match self.alpha_mode {
+            AlphaMode::Blend => true,
+            AlphaMode::Painted => self.base_color[3] < 0.999,
+            AlphaMode::Opaque | AlphaMode::Cutout { .. } => false,
+        }
     }
 
     /// Whether the back of a triangle is neither drawn nor hit. A translucent one is drawn from
@@ -354,6 +359,7 @@ impl PbrMaterial {
             && self.emissive.iter().all(|v| v.is_finite())
             && self.normal_scale.is_finite()
             && self.occlusion_strength.is_finite()
+            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if !cutoff.is_finite())
     }
 }
 
@@ -756,6 +762,8 @@ impl Scene3d {
     /// Casts a ray from logical `viewport_pt` inside `viewport` through every
     /// [`MeshInstance3d`]'s SAH BVH, returning the nearest [`SceneHit`] and mapped
     /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
+    ///
+    /// It goes through the holes of a cut-out ([`AlphaMode::Cutout`]), as the eye does.
     #[must_use]
     pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SceneHit> {
         self.hits(viewport_pt, viewport)
@@ -798,11 +806,14 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let cull_backfaces = self.material.culls_backs();
-        let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
-        let local_hit = self
-            .mesh
-            .raycast_signed(local_ray, cull_backfaces, winding_sign)?;
+        let (winding_sign, sides) = match (det >= 0.0, self.material.culls_backs()) {
+            (true, true) => (1.0, Sides::Front),
+            (false, true) => (-1.0, Sides::MirroredFront),
+            (true, false) => (1.0, Sides::Both),
+            (false, false) => (-1.0, Sides::Both),
+        };
+        let is_there = |uv| self.material.is_there(uv);
+        let local_hit = self.mesh.raycast_where(local_ray, sides, is_there)?;
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));
@@ -963,7 +974,7 @@ impl ContentHasher {
             emissive_texture,
             occlusion_texture,
             occlusion_strength,
-            alpha_blend,
+            alpha_mode,
             double_sided,
         } = &instance.material;
         self.f32s(base_color);
@@ -986,8 +997,20 @@ impl ContentHasher {
         }
         self.f32(*normal_scale);
         self.f32(*occlusion_strength);
-        self.0.write_u8(u8::from(*alpha_blend));
+        self.alpha_mode(*alpha_mode);
         self.0.write_u8(u8::from(*double_sided));
+    }
+
+    fn alpha_mode(&mut self, mode: AlphaMode) {
+        self.0.write_u8(match mode {
+            AlphaMode::Painted => 0,
+            AlphaMode::Opaque => 1,
+            AlphaMode::Cutout { .. } => 2,
+            AlphaMode::Blend => 3,
+        });
+        if let AlphaMode::Cutout { cutoff } = mode {
+            self.f32(cutoff);
+        }
     }
 
     fn scene(&mut self, scene: &Scene3d) {
@@ -1337,10 +1360,10 @@ impl CardScene3d {
 
         for (idx, card) in self.cards.iter().enumerate() {
             let corners = card.world_corners();
-            let cull = !card.double_sided;
-            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], cull)
+            let sides = Sides::unmirrored(!card.double_sided);
+            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bv), f64::from(bu + bv)));
-            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], cull)
+            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bu + bv), f64::from(bu)));
             let hit = match (tri_a, tri_b) {
                 (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),

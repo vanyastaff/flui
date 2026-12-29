@@ -101,7 +101,7 @@ properties.
 
 - Tests stop parsing rendered dumps. `tests/agent_workflow.rs` and the render-object harness read
   typed fields.
-- The driver's `inspect.*`, `layout.facts`, layout snapshots and trace diffs share one model.
+- The driver's `inspect.*`, `layout.explain` and trace diffs share one model.
 - Migration is mechanical but wide: about 81 files define a fill function and 21 use the derive.
   It lands beside the old trait, migrates `flui-objects` by derive, moves consumers, then deletes
   the old machinery.
