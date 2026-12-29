@@ -1005,3 +1005,74 @@ fn the_semantics_record_says_what_a_node_announces() {
         "a pipeline with semantics off"
     );
 }
+
+/// A 3D command says what its scene holds: one changed camera, light, mesh or card prints another
+/// record, and an equal scene built anew prints the same one.
+///
+/// Red-check:
+///
+/// ```diff
+///  DrawOp::Spatial { dst, spatial } => {
+/// -    write_spatial(record, depth + 1, spatial);
+/// ```
+#[test]
+fn a_3d_command_says_what_its_scene_holds() {
+    use flui_painting::scene3d::{
+        Camera3d, Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
+        Scene3d,
+    };
+    use std::sync::Arc;
+
+    let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));
+    let scene = |eye: f64, light: f32, side: f32, turned: f64| {
+        let camera = Camera3d::default().with_eye([0.0, 0.0, eye]);
+        let light = DirectionalLight3d::new([0.0, -1.0, 0.0], [1.0; 3], light);
+        let scene =
+            Scene3d::new(camera)
+                .with_lights(vec![light])
+                .with_instance(MeshInstance3d::new(
+                    Mesh3d::cube(side),
+                    PbrMaterial::default(),
+                    Matrix4::rotation_y(turned),
+                ));
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(dst, scene);
+        command_lines(&canvas.finish())
+    };
+    let cards = |distance: f64, width: f64| {
+        let list = Arc::new(Canvas::new().finish());
+        let card =
+            Card3d::try_from_picture(list, width, 8.0, Matrix4::IDENTITY).expect("a flat card");
+        let mut canvas = Canvas::new();
+        canvas.draw_card_scene3d(
+            dst,
+            CardScene3d::new()
+                .with_perspective_distance(distance)
+                .with_card(card),
+        );
+        command_lines(&canvas.finish())
+    };
+    let kept = scene(4.0, 1.0, 1.0, 0.0);
+    assert_eq!(scene(4.0, 1.0, 1.0, 0.0), kept);
+    for (what, other) in [
+        ("camera", scene(5.0, 1.0, 1.0, 0.0)),
+        ("light", scene(4.0, 2.0, 1.0, 0.0)),
+        ("mesh", scene(4.0, 1.0, 2.0, 0.0)),
+        ("place", scene(4.0, 1.0, 1.0, 0.5)),
+    ] {
+        assert_eq!(parted(&kept, &other), 1, "the {what}: {other:#?}");
+    }
+    let kept = cards(600.0, 16.0);
+    assert_eq!(cards(600.0, 16.0), kept);
+    assert_eq!(parted(&kept, &cards(500.0, 16.0)), 1);
+    assert_eq!(parted(&kept, &cards(600.0, 17.0)), 1);
+}
+
+/// How many lines of two records of one length differ.
+fn parted(ours: &[String], theirs: &[String]) -> usize {
+    assert_eq!(ours.len(), theirs.len());
+    ours.iter()
+        .zip(theirs)
+        .filter(|(ours, theirs)| ours != theirs)
+        .count()
+}

@@ -129,10 +129,12 @@ it.
 
 The `Raster` record is absolute by how it is taken: a renderer that kept nothing draws the
 presented scene whole, and prints what it recorded on the way. It holds no buffer offset, atlas
-position or texture id, which depend on what was drawn before. So two things a draw says are in no
-record before `Pixels`: the curves of a path, of whose mesh the box and the place print, and the
-part of an image a quad shows, which is held in texels of the atlas. What the frames of the window's
-own renderer recorded and what they replayed are counts (§5).
+position or texture id, which depend on what was drawn before. So a glyph is told from another only
+by its quad, and the part of an image a quad shows and the curves of a path are read in `Scene`,
+not there; so is what the replay reads from the scene itself: the texels of an image, the source of
+a program, the camera, lights and meshes of a 3D scene. The quads by which a pass shows the glass and
+the layers drawn before it are chosen as the frame is lowered, after the record. What the frames of
+the window's own renderer recorded and what they replayed are counts (§5).
 
 `Configuration` is a seam of its own because it is where a widget's mistake lands: a view that
 builds the wrong padding leaves `Build` equal and `Configuration` different, and is told apart
@@ -431,8 +433,8 @@ impl TestWindow {
   device and nothing else: a capture, a golden or a `recompute` between two frames changes neither
   the next frame's counts nor its kept image.
 - **The record is of a frame that was drawn.** The text is printed as the frame's recording is handed
-  to the replay, once the fills have their route and the runs are joined, so it is what the replay
-  read. A `Rasterize::record` beside the pixels would record a layer tree by a second path, without
+  over to be lowered, once the fills have their route and the runs are joined.
+  A `Rasterize::record` beside the pixels would record a layer tree by a second path, without
   the textures and without the frame protocol. `Frame::capture` at a window with a renderer opens one
   for the record. A recomputation takes none: both of its captures would record one scene from
   nothing.
@@ -595,7 +597,8 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   facade's `golden` target `a_window_drawn_by_the_engine_keeps_its_scene_drawn_whole` runs a tester's
   window through it. `a_raster_record_survives_what_was_drawn_before` holds the record of one scene to the
   same text after other scenes filled the glyph atlas and the image and path caches, and
-  `a_raster_record_parts_at_the_draw_that_differs` one changed colour to one line. In `flui-testing`
+  `a_raster_record_parts_at_the_draw_that_differs` one changed colour to one line, and
+  `a_raster_record_says_what_each_scissor_cuts` a clip to the draws it cuts. In `flui-testing`
   `what_the_renderer_recorded_is_told_from_what_it_drew` is the row of `Raster` and of `Pixels` in the
   table of planted changes, by a renderer with no adapter.
   The perf scenarios that hold the raster counts wait with the parts of

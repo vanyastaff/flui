@@ -4,12 +4,17 @@
 //! instances a line each, so two recordings part at the first draw that differs.
 //!
 //! The text says what is drawn, never where the engine keeps it: a glyph prints without its place
-//! in the atlas, an image and a path without their entry in a cache. So a scene prints one text
-//! whatever the context drew before it. An identity a process mints is a number in the order of
-//! its first draw.
+//! in the atlas, an image and a path without their entry in a cache. So a renderer that kept
+//! nothing prints one text for a scene, whatever other renderers of its device drew. One that
+//! drew before may differ: a path it holds as a mesh is a run of another kind. An identity a
+//! process mints is a number in the order of its first draw.
 //!
-//! Two things of a draw are in no line: the curves of a path, of whose mesh the box and the place
-//! are printed, and the part of an image a quad shows, which is held in texels of the atlas.
+//! What is in no line, besides: which glyph a quad shows, for a quad holds its texel alone; the
+//! part of an image a quad shows, in texels of the atlas; the curves of a path, of whose mesh the
+//! box and the place are printed; and what the replay reads from the scene as it stands there (the
+//! texels of an image, the source of a program, the camera, lights and meshes of a 3D scene).
+//! Printed before the frame is lowered, the text also lacks the quads by which a segment shows the
+//! glass and the layers drawn before it: those are items of their own here.
 
 use std::fmt::{Debug, Write as _};
 use std::hash::{Hash as _, Hasher as _};
@@ -33,6 +38,8 @@ use crate::resources::texture_cache::TextureKey;
 pub(crate) struct PrintedIr {
     text: String,
     images: Vec<TextureKey>,
+    /// The allocations of the application's textures.
+    textures: Vec<usize>,
     groups: Vec<flui_layer::BackdropGroupKey>,
 }
 
@@ -97,14 +104,29 @@ impl PrintedIr {
         if clip == ClipForm::Mask {
             self.line(depth, format_args!("mask {:?}", run.clip));
         }
+        let mut spans = Vec::new();
+        segment.visit_scissors(&run.kind, &mut |instances, scissor| {
+            spans.push((instances, scissor));
+        });
         let mut last = None;
-        segment.visit_scissors(&run.kind, &mut |scissor| {
+        for (instances, scissor) in spans {
             if last != Some(scissor) {
                 self.line(depth, format_args!("scissor {}", Scissor(scissor)));
                 last = Some(scissor);
             }
-        });
-        match &run.kind {
+            self.instances(depth, segment, &run.kind, instances);
+        }
+    }
+
+    /// The instances of `run` in `range`, a line each.
+    fn instances(
+        &mut self,
+        depth: usize,
+        segment: &DrawSegment,
+        run: &DrawRun,
+        range: Range<usize>,
+    ) {
+        match run {
             DrawRun::Rect(_) => self.each(depth, &segment.rect_batch.instances[range]),
             DrawRun::EllipticalRect(_) => {
                 self.each(depth, &segment.elliptical_rect_batch.instances[range]);
@@ -112,19 +134,22 @@ impl PrintedIr {
             DrawRun::Arc(_) => self.each(depth, &segment.arc_batch.instances[range]),
             DrawRun::Shadow(_) => self.each(depth, &segment.shadow_batch.instances[range]),
             DrawRun::LinearGradient(_) => {
-                self.blends(depth, segment, &run.kind);
+                let drawn = DrawRun::LinearGradient(range.clone());
+                self.blends(depth, segment, &drawn);
                 for instance in &segment.linear_gradient_batch.instances[range] {
                     self.line(depth, format_args!("{instance:?}"));
                 }
             }
             DrawRun::RadialGradient(_) => {
-                self.blends(depth, segment, &run.kind);
+                let drawn = DrawRun::RadialGradient(range.clone());
+                self.blends(depth, segment, &drawn);
                 for instance in &segment.radial_gradient_batch.instances[range] {
                     self.line(depth, format_args!("{instance:?}"));
                 }
             }
             DrawRun::SweepGradient(_) => {
-                self.blends(depth, segment, &run.kind);
+                let drawn = DrawRun::SweepGradient(range.clone());
+                self.blends(depth, segment, &drawn);
                 for instance in &segment.sweep_gradient_batch.instances[range] {
                     self.line(depth, format_args!("{instance:?}"));
                 }
@@ -187,10 +212,15 @@ impl PrintedIr {
                     let filter = &image.filter;
                     let instance = &image.instance;
                     match &image.texture {
-                        ExternalSource::Application(_, sampling) => self.line(
-                            depth,
-                            format_args!("application {sampling:?} {filter:?} {instance:?}"),
-                        ),
+                        ExternalSource::Application(texture, sampling) => {
+                            let number = number_of(&mut self.textures, &texture.allocation_key());
+                            self.line(
+                                depth,
+                                format_args!(
+                                    "application#{number} {sampling:?} {filter:?} {instance:?}"
+                                ),
+                            );
+                        }
                         made @ (ExternalSource::Backdrop(_) | ExternalSource::Content(..)) => {
                             self.line(depth, format_args!("{made:?} {filter:?} {instance:?}"));
                         }
@@ -223,12 +253,19 @@ impl PrintedIr {
         }
     }
 
+    /// How `run` blends, and the triangles it fills where its quads are not drawn whole.
     fn blends(&mut self, depth: usize, segment: &DrawSegment, run: &DrawRun) {
         for (_, span) in segment.gradient_spans(run) {
-            self.line(
-                depth,
-                format_args!("blend {:?} {:?}", span.blend, span.single_coverage),
-            );
+            let (blend, coverage) = (span.blend, span.single_coverage);
+            self.line(depth, format_args!("blend {blend:?} {coverage:?}"));
+            if let Some(indices) = &span.mesh {
+                let indices = &segment.gradient_mesh_indices[in_memory(indices)];
+                let drawn = vertices_drawn(&segment.gradient_mesh_vertices, indices);
+                self.line(
+                    depth,
+                    format_args!("over triangles indices={} {drawn}", indices.len()),
+                );
+            }
         }
     }
 

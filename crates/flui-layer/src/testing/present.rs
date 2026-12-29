@@ -94,8 +94,8 @@ pub trait Present {
     /// Draws `frame` as [`Self::present`] does, and answers what the raster side recorded to draw
     /// it, as text: a line an item in the order they are drawn, each ended by a line feed.
     ///
-    /// The text is of what is drawn, never of where the renderer keeps it, so one scene drawn
-    /// whole answers one text whatever was drawn before it.
+    /// The text is of what is drawn, never of where the renderer keeps it, so a renderer that kept
+    /// nothing answers one text for one scene.
     ///
     /// # Errors
     ///

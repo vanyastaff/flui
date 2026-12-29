@@ -80,7 +80,9 @@ pub enum CapturedRenderer {
     /// It keeps an image, which the capture holds at [`Seam::Pixels`], drawn on this adapter: its
     /// name, driver and backend, in one line.
     Drew(String),
-    /// It drew no frame, or its image could not be read back, for this reason, in one line.
+    /// It drew no frame, its image could not be read back, or one opened to record the scene did
+    /// not, for this reason, in one line. The capture holds neither [`Seam::Raster`] nor
+    /// [`Seam::Pixels`].
     Refused(String),
 }
 

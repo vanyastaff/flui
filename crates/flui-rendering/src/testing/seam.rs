@@ -16,7 +16,7 @@ use flui_foundation::inspect::{Link, Shared, SnapshotNode, SnapshotQuery, snapsh
 use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::{Image, ImageContent};
-use flui_painting::{DrawCommand, DrawOp};
+use flui_painting::{DrawCommand, DrawOp, SpatialPlacement};
 use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::pipeline::PipelineOwner;
@@ -173,6 +173,66 @@ fn write_content<'a>(
     }
 }
 
+/// Prints what a 3D scene or a group of cards holds, a line a part: its camera, its lights, and
+/// where each mesh or card stands. The images and pictures on them are in no line.
+fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlacement) {
+    match spatial {
+        SpatialPlacement::Scene3d(scene) => {
+            record.line(depth, format_args!("{:?}", scene.camera()));
+            record.line(depth, format_args!("clear {:?}", scene.clear_color()));
+            let light = scene.environment();
+            let reflection = light.reflection.as_ref().map(|map| map.content_hash());
+            record.line(
+                depth,
+                format_args!(
+                    "environment {:?} intensity: {} reflection: {reflection:x?}",
+                    light.radiance, light.intensity
+                ),
+            );
+            for light in scene.lights() {
+                record.line(depth, format_args!("{light:?}"));
+            }
+            for light in scene.punctual_lights() {
+                record.line(depth, format_args!("{light:?}"));
+            }
+            for instance in scene.instances() {
+                let material = &instance.material;
+                record.line(
+                    depth,
+                    format_args!(
+                        "mesh {:016x} {:?} base_color: {:?} metallic: {} roughness: {} emissive: {:?}",
+                        instance.mesh.content_hash(),
+                        instance.transform,
+                        material.base_color,
+                        material.metallic,
+                        material.roughness,
+                        material.emissive
+                    ),
+                );
+            }
+        }
+        SpatialPlacement::CardScene3d(group) => {
+            record.line(
+                depth,
+                format_args!(
+                    "{:?} perspective_distance: {}",
+                    group.explicit_camera(),
+                    group.perspective_distance()
+                ),
+            );
+            for card in group.cards() {
+                record.line(
+                    depth,
+                    format_args!(
+                        "card {} by {} {:?} opacity: {} double_sided: {}",
+                        card.width, card.height, card.transform, card.opacity, card.double_sided
+                    ),
+                );
+            }
+        }
+    }
+}
+
 /// Writes `command` as one line of `record` at `depth`: the transform it was recorded under,
 /// its operation and the payload the operation names, as the command's `Debug` prints them.
 ///
@@ -253,21 +313,13 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
             ),
         ),
         DrawOp::Spatial { dst, spatial } => {
-            let summary = match command.payload(*spatial) {
-                flui_painting::SpatialPlacement::Scene3d(scene) => {
-                    format!(
-                        "Scene3d(instances: {}, lights: {}, msaa: {})",
-                        scene.instances().len(),
-                        scene.lights().len(),
-                        scene.msaa_samples()
-                    )
+            let spatial = command.payload(*spatial);
+            let summary = match spatial {
+                SpatialPlacement::Scene3d(scene) => {
+                    format!("Scene3d(msaa: {})", scene.msaa_samples())
                 }
-                flui_painting::SpatialPlacement::CardScene3d(group) => {
-                    format!(
-                        "CardScene3d(cards: {}, wboit: {})",
-                        group.cards().len(),
-                        group.uses_wboit()
-                    )
+                SpatialPlacement::CardScene3d(group) => {
+                    format!("CardScene3d(wboit: {})", group.uses_wboit())
                 }
             };
             record.line(
@@ -276,6 +328,7 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
                     "DrawCommand {{ transform: {transform:?}, op: Spatial {{ dst: {dst:?}, spatial: {summary} }} }}"
                 ),
             );
+            write_spatial(record, depth + 1, spatial);
         }
         DrawOp::Atlas {
             image,

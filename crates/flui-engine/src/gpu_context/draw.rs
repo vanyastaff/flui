@@ -215,7 +215,8 @@ impl GpuContext {
         scene_images::take_back(&mut self.slots, &mut painter);
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
         {
-            self.printed = painter.print_recordings(None);
+            let printed = painter.print_recordings(None);
+            self.printed = printed.filter(|_| drawn.is_some());
         }
         self.hold_cut_panic(slot, draw, &mut painter, &mut caught);
         let Some(drawn) = drawn else {

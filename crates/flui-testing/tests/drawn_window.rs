@@ -30,6 +30,8 @@ enum Fault {
     Lowers,
     /// Every colour is recorded as it is and drawn as another.
     Shades,
+    /// A frame is drawn, and what was recorded for it is refused.
+    Forgets,
     /// A frame is refused, after half of it is drawn.
     Refuses,
 }
@@ -77,12 +79,14 @@ struct Rectangles {
     size: (u32, u32),
     rgba: Vec<u8>,
     textures: Vec<(TextureId, [u8; 4])>,
-    /// A line a box of the last frame.
+    /// A line a box the last frame drew any of.
     recorded: String,
 }
 
 impl Rectangles {
-    fn fill(&mut self, damage: DamageRegion, place: Rect, pixel: [u8; 4]) {
+    /// Fills `place` where it is damaged, and answers whether any of it was.
+    fn fill(&mut self, damage: DamageRegion, place: Rect, pixel: [u8; 4]) -> bool {
+        let mut filled = false;
         let whole = |edge: f64, most: u32| edge.clamp(0.0, f64::from(most)).round() as u32;
         for y in whole(place.top(), self.size.1)..whole(place.bottom(), self.size.1) {
             for x in whole(place.left(), self.size.0)..whole(place.right(), self.size.0) {
@@ -97,9 +101,11 @@ impl Rectangles {
                 if damaged {
                     let at = ((y * self.size.0 + x) * 4) as usize;
                     self.rgba[at..at + 4].copy_from_slice(&pixel);
+                    filled = true;
                 }
             }
         }
+        filled
     }
 }
 
@@ -147,12 +153,10 @@ impl Present for Rectangles {
             if let Some((rect, pixel)) = drawn {
                 let place = command.transform.transform_rect(&rect);
                 let recorded = other_if(fault == Fault::Lowers, pixel);
-                writeln!(self.recorded, "{place:?} {recorded:?}")?;
-                self.fill(
-                    frame.damage,
-                    place,
-                    other_if(fault == Fault::Shades, recorded),
-                );
+                let shaded = other_if(fault == Fault::Shades, recorded);
+                if self.fill(frame.damage, place, shaded) {
+                    writeln!(self.recorded, "{place:?} {recorded:?}")?;
+                }
                 counters.chunks_recorded += 1;
             }
         }
@@ -161,6 +165,9 @@ impl Present for Rectangles {
 
     fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError> {
         self.present(frame)?;
+        if self.screen.fault.get() == Fault::Forgets {
+            return Err("the record was lost".into());
+        }
         Ok(self.recorded.clone())
     }
 
@@ -440,4 +447,22 @@ fn what_the_renderer_recorded_is_told_from_what_it_drew() {
             .collect();
         assert_eq!(moved, moves);
     }
+}
+
+/// A capture whose renderer cannot say what it recorded holds no part of the engine: its header
+/// has the reason, and a window's own image is not read as one that has a record beneath it.
+///
+/// Fails if the refusal is dropped and the image held alone.
+#[test]
+fn a_record_refused_leaves_no_image() {
+    let screen = Screen::new();
+    let mut t = screen.mount(boxes(RED, BLUE));
+    screen.fault.set(Fault::Forgets);
+    let capture = t.frame().capture();
+    assert_eq!(capture.record(Seam::Raster), None);
+    assert_eq!(capture.record(Seam::Pixels), None);
+    assert_eq!(
+        capture.taken_on().renderer,
+        CapturedRenderer::Refused("the record was lost".to_owned())
+    );
 }

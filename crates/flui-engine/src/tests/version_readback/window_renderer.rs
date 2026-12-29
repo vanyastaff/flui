@@ -529,3 +529,42 @@ fn a_raster_record_parts_at_the_draw_that_differs() {
     assert!(ours.contains("color: [1.0, 0.0, 0.0, 1.0]"), "{ours}");
     assert!(theirs.contains("color: [0.0, 0.0, 1.0, 1.0]"), "{theirs}");
 }
+
+/// The record says which instances a scissor cuts: the second of three boxes moves from one clip to
+/// the other, and the two scissors stand in it as before.
+///
+/// Red-check: print the scissors of a run before its instances, not each before those it cuts.
+#[test]
+fn a_raster_record_says_what_each_scissor_cuts() {
+    let Some(renderers) = renderers_or_skip() else {
+        return;
+    };
+    let record = |in_first: usize| {
+        let mut canvas = Canvas::new();
+        for (clip, boxes) in [(30.0, 0..in_first), (40.0, in_first..3)] {
+            canvas.save();
+            canvas.clip_rect(Rect::from_xywh(0.0, 0.0, clip, clip));
+            for at in boxes {
+                let place = Rect::from_xywh(4.0 + 9.0 * at as f64, 25.0, 8.0, 20.0);
+                canvas.draw_rect(place, &Paint::fill(Color::RED));
+            }
+            canvas.restore();
+        }
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        recorded(&mut open(&renderers), &builder.build())
+    };
+    let (one, two) = (record(1), record(2));
+    let scissors = |text: &str| {
+        (text.lines().map(str::trim))
+            .filter(|line| line.starts_with("scissor RootRect"))
+            .map(str::to_owned)
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(scissors(&one).len(), 2, "{one}");
+    assert_eq!(scissors(&one), scissors(&two));
+    let mut sorted = [&one, &two].map(|text| text.lines().collect::<Vec<&str>>());
+    sorted.iter_mut().for_each(|lines| lines.sort_unstable());
+    assert_eq!(sorted[0], sorted[1], "the same lines, in another order");
+    assert_ne!(one, two);
+}
