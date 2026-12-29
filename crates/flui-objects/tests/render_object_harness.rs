@@ -2255,12 +2255,14 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     .with_constraints(loose(200.0))
     .run_frame();
     let size = Size::new(200.0, 200.0);
-    let view = run
-        .try_box::<RenderScene3dView>(run.root())
-        .expect("the view is the root");
-    let visited: Vec<usize> = (0..3)
-        .filter(|&child| view.visits_child_for_semantics(child, size))
-        .collect();
+    let visited =
+        flui_rendering::testing::RenderReads::read_all(&run, |view: &RenderScene3dView| {
+            [0, 1, 2].map(|child| view.visits_child_for_semantics(child, Size::new(200.0, 200.0)))
+        });
+    assert!(
+        matches!(visited[..], [(_, [false, false, true])]),
+        "{visited:?}"
+    );
     assert_eq!(visited, [2]);
     let placed = run
         .owner()
