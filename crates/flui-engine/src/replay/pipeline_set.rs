@@ -31,7 +31,7 @@ use crate::{
         registered::ProgramTable,
         runs::{EarlyZPipeline, RunGroups, RunLayouts, RunPipeline, SampleSeed},
         textures::{TextureCompositeKey, TextureCompositePipelines, TextureLayouts},
-        variants::{BlendKey, PipelineVariants, ShapeGeometry},
+        variants::{PipelineVariants, ShapeGeometry},
     },
     replay::{
         background_clear::BackgroundClearPipeline, clip_mask::ClipMaskPipeline,
@@ -402,17 +402,6 @@ impl PipelineSet {
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
         self.textures.composite(gpu, key)
-    }
-
-    /// The pipeline that draws a decoded image through a colour filter.
-    pub(crate) fn filtered_texture_composite(
-        &mut self,
-        device: &wgpu::Device,
-        blend: BlendKey,
-        route: TexelRoute,
-    ) -> &wgpu::RenderPipeline {
-        let gpu = self.source.on_frame(device, &self.demanded);
-        self.textures.filtered_composite(gpu, blend, route)
     }
 
     /// The pipeline that draws a decoded image into the isolation pair, with

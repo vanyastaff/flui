@@ -264,6 +264,17 @@ impl ImageBindGroupCache {
 
 pub(super) struct PreparedCachedImages {
     pub(super) instance_buffer: wgpu::Buffer,
+    /// The filters of the segment's images, each with the first image it is of; the filtered
+    /// images from there to the next entry share it.
+    filters: Vec<(usize, DynamicUniformBinding)>,
+}
+
+impl PreparedCachedImages {
+    /// The filter of image `index` of the segment, which has one.
+    fn filter_of(&self, index: usize) -> Option<&DynamicUniformBinding> {
+        let after = self.filters.partition_point(|(first, _)| *first <= index);
+        self.filters[..after].last().map(|(_, binding)| binding)
+    }
 }
 
 /// A mesh arena of a segment, uploaded once per flush. A run of gradients
@@ -389,7 +400,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         ctx: &mut ReplayContext<'_>,
-    ) -> Option<PreparedCachedImages> {
+    ) -> crate::error::Result<Option<PreparedCachedImages>> {
         let ReplayContext {
             device,
             pipelines,
@@ -398,10 +409,22 @@ impl GpuReplay {
             ..
         } = ctx.reborrow();
         if segment.cached_images.is_empty() {
-            return None;
+            return Ok(None);
         }
         self.texture_batch.clear();
 
+        let mut filters: Vec<(usize, DynamicUniformBinding)> = Vec::new();
+        let mut last_filter = None;
+        for (index, draw) in segment.cached_images.iter().enumerate() {
+            if let Some(filter) = draw.filter
+                && last_filter != Some(filter)
+            {
+                let layout = &pipelines.image_filter_layout;
+                let binding = filter.upload(device, layout, resources.uniform_pool_mut())?;
+                filters.push((index, binding));
+                last_filter = Some(filter);
+            }
+        }
         let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
             // A draw recorded against another placement of its image binds
@@ -427,7 +450,7 @@ impl GpuReplay {
         let instance_bytes = self.texture_batch.as_bytes();
         if instance_bytes.is_empty() {
             self.texture_batch.clear();
-            return None;
+            return Ok(None);
         }
         let instance_buffer = resources
             .buffer_pool_mut()
@@ -440,12 +463,16 @@ impl GpuReplay {
             .clone();
         self.texture_batch.clear();
 
-        Some(PreparedCachedImages { instance_buffer })
+        Ok(Some(PreparedCachedImages {
+            instance_buffer,
+            filters,
+        }))
     }
 
     fn replay_cached_images_in_pass(
         &self,
         segment: &DrawSegment,
+        prepared: &PreparedCachedImages,
         range: std::ops::Range<usize>,
         open: &mut OpenPass<'_, '_>,
     ) {
@@ -468,6 +495,7 @@ impl GpuReplay {
         let mut active_composite: Option<TextureCompositeKey> = None;
         let mut bound_texture = BoundTexture::None;
         let mut active_scissor: Option<TexelRect> = None;
+        let mut active_filter = None;
 
         let mut idx = range.start;
         while idx < range.end {
@@ -494,7 +522,7 @@ impl GpuReplay {
                     && next.scissor == first.scissor
                     && blend_of(next) == blend_of(first)
                     && next.route == first.route
-                    && next.filter.is_none()
+                    && next.filter == first.filter
                 {
                     end += 1;
                 } else {
@@ -507,12 +535,20 @@ impl GpuReplay {
                 let composite = TextureCompositeKey {
                     blend: blend_of(first),
                     route: first.route,
+                    filtered: first.filter.is_some(),
                     samples: render_pass.samples(),
                     depth_use: render_pass.depth_use(),
                 };
                 if active_composite != Some(composite) {
                     render_pass.set_pipeline(pipelines.texture_composite(device, composite));
                     active_composite = Some(composite);
+                }
+                if first.filter.is_some()
+                    && active_filter != first.filter
+                    && let Some(binding) = prepared.filter_of(idx)
+                {
+                    binding.bind(3, render_pass);
+                    active_filter = first.filter;
                 }
                 match *first_binding {
                     CachedImageBinding::Atlas(page) => {
@@ -539,116 +575,6 @@ impl GpuReplay {
             }
             idx = end;
         }
-    }
-
-    /// Flush filtered texture-cache image draws recorded in the segment.
-    pub(super) fn flush_segment_cached_images(
-        &mut self,
-        segment: &DrawSegment,
-        range: std::ops::Range<usize>,
-        clip_table_binding: &DynamicUniformBinding,
-        target: crate::device::RenderTarget<'_>,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<()> {
-        let pending_images = &segment.cached_images[range];
-
-        if pending_images.is_empty() {
-            return Ok(());
-        }
-
-        let mut active_texture_id: Option<TextureKey> = None;
-        let mut active_texture: Option<(wgpu::TextureView, Option<ImageRangeBinding>)> = None;
-        let mut active_route = TexelRoute::Sampled;
-        let mut active_scissor: ScissorRect = None;
-        let mut active_mode = BlendMode::SrcOver;
-        let mut active_filter = None;
-
-        for draw in pending_images {
-            let CachedImageDraw {
-                key: texture_id,
-                generation,
-                route,
-                instance,
-                scissor,
-                mode,
-                filter,
-            } = draw;
-            if active_texture_id.as_ref() != Some(texture_id)
-                || active_scissor != *scissor
-                || active_mode != *mode
-                || active_filter != *filter
-            {
-                if let Some((texture_view, range)) = active_texture.as_ref() {
-                    self.flush_cached_texture_batch(
-                        TextureBatchDraw {
-                            mode: active_mode,
-                            route: active_route,
-                            target,
-                            texture_view,
-                            range: range.as_ref(),
-                            sampling: wgpu::FilterMode::Linear,
-                            scissor: active_scissor,
-                            bends: false,
-                        },
-                        active_filter,
-                        clip_table_binding,
-                        ctx,
-                    )?;
-                }
-                active_texture_id = Some(texture_id.clone());
-                active_route = *route;
-                active_texture = ctx
-                    .resources
-                    .texture_cache_mut()
-                    .get_at(texture_id, *generation)
-                    .and_then(|cached| {
-                        let view = cached.tile_view(texture_id.tile())?.clone();
-                        Some((view, cached.range.clone()))
-                    });
-            }
-
-            active_scissor = *scissor;
-            active_mode = *mode;
-            active_filter = *filter;
-            if let Some((texture_view, range)) = active_texture.as_ref()
-                && self.texture_batch.add(*instance)
-            {
-                self.flush_cached_texture_batch(
-                    TextureBatchDraw {
-                        mode: active_mode,
-                        route: active_route,
-                        target,
-                        texture_view,
-                        range: range.as_ref(),
-                        sampling: wgpu::FilterMode::Linear,
-                        scissor: active_scissor,
-                        bends: false,
-                    },
-                    active_filter,
-                    clip_table_binding,
-                    ctx,
-                )?;
-            }
-        }
-
-        if let Some((texture_view, range)) = active_texture.as_ref() {
-            self.flush_cached_texture_batch(
-                TextureBatchDraw {
-                    mode: active_mode,
-                    route: active_route,
-                    target,
-                    texture_view,
-                    range: range.as_ref(),
-                    sampling: wgpu::FilterMode::Linear,
-                    scissor: active_scissor,
-                    bends: false,
-                },
-                active_filter,
-                clip_table_binding,
-                ctx,
-            )?;
-        }
-        Ok(())
     }
 
     // =========================================================================
@@ -925,6 +851,7 @@ impl GpuReplay {
                             TextureCompositeKey {
                                 blend: BlendKey::Fixed(BlendMode::SrcOver),
                                 route,
+                                filtered: false,
                                 samples,
                                 depth_use,
                             },
@@ -951,47 +878,6 @@ impl GpuReplay {
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
         &mut self,
         draw: TextureBatchDraw<'_>,
-        clip_table_binding: Option<&DynamicUniformBinding>,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<()> {
-        self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx)
-    }
-
-    fn flush_cached_texture_batch(
-        &mut self,
-        draw: TextureBatchDraw<'_>,
-        filter: Option<crate::record::image_source::ImageSourceFilter>,
-        clip_table_binding: &DynamicUniformBinding,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<()> {
-        let binding = match filter
-            .map(|filter| {
-                filter.prepare_bind_group(
-                    ctx.device,
-                    &ctx.pipelines.image_filter_layout,
-                    ctx.resources,
-                )
-            })
-            .transpose()
-        {
-            Ok(binding) => binding,
-            Err(error) => {
-                self.texture_batch.clear();
-                return Err(error);
-            }
-        };
-        self.flush_texture_batch_with_filter_binding(
-            draw,
-            binding.as_ref(),
-            Some(clip_table_binding),
-            ctx,
-        )
-    }
-
-    fn flush_texture_batch_with_filter_binding(
-        &mut self,
-        draw: TextureBatchDraw<'_>,
-        filter_binding: Option<&wgpu::BindGroup>,
         clip_table_binding: Option<&DynamicUniformBinding>,
         ctx: &mut ReplayContext<'_>,
     ) -> crate::error::Result<()> {
@@ -1032,6 +918,7 @@ impl GpuReplay {
         let composite = TextureCompositeKey {
             blend,
             route,
+            filtered: false,
             samples: crate::device::samples::Samples::One,
             depth_use: crate::device::samples::DepthUse::Absent,
         };
@@ -1060,8 +947,6 @@ impl GpuReplay {
             .clone();
         let pipeline = if bends {
             pipelines.lens(device, composite.samples, composite.depth_use)
-        } else if filter_binding.is_some() {
-            pipelines.filtered_texture_composite(device, blend, route)
         } else {
             pipelines.texture_composite(device, composite)
         };
@@ -1078,9 +963,6 @@ impl GpuReplay {
         match clip_table_binding {
             Some(binding) => binding.bind(2, &mut render_pass),
             None => render_pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]),
-        }
-        if let Some(binding) = filter_binding {
-            render_pass.set_bind_group(3, binding, &[]);
         }
         self.quads.bind(&mut render_pass);
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));

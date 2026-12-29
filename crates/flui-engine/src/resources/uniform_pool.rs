@@ -124,10 +124,12 @@ pub(crate) enum RingBlock {
     ProgramHost,
     /// The colour a partial frame clears its region to.
     BackgroundClear,
+    /// The colour filter of an image, `ImageSourceFilter`.
+    ImageFilter,
 }
 
 impl RingBlock {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
@@ -139,6 +141,7 @@ impl RingBlock {
             Self::GradientPatches => GRADIENT_PATCHES_UNIFORM_BYTES,
             Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
+            Self::ImageFilter => crate::record::image_source::IMAGE_FILTER_UNIFORM_BYTES,
         }
     }
 
@@ -151,6 +154,7 @@ impl RingBlock {
             Self::GradientPatches => "Dynamic Gradient Patches Bind Group",
             Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
+            Self::ImageFilter => "Dynamic Image Filter Bind Group",
         }
     }
 }

@@ -1,5 +1,6 @@
 // The image a draw of `texture_instanced.wgsl` samples: its texels averaged over
-// the pixel's footprint, the image's range, its colour filter, then its tint.
+// the pixel's footprint, the image's range, its alpha alone where the draw asks for it, its
+// colour filter, then its tint.
 //
 // The map from pixels to texels is affine, so the level, the points along the
 // footprint and the texels a crop may read are the same at every pixel. The host
@@ -22,8 +23,10 @@ const READ_OPAQUE: u32 = 512u;
 const READ_RANGED: u32 = 1024u;
 // The number of the draw's blend mode, where a pipeline of two sources draws it.
 const READ_MODE_SHIFT: u32 = 11u;
-// The share of the level after `READ_LEVEL_MASK`'s, in 1/4096.
-const READ_SHARE_SHIFT: u32 = 20u;
+// The draw takes the alpha of its image alone.
+const READ_ALPHA_ONLY: u32 = 1048576u;
+// The share of the level after `READ_LEVEL_MASK`'s, in 1/2048.
+const READ_SHARE_SHIFT: u32 = 21u;
 
 const KERNEL_BILINEAR: u32 = 0u;
 const KERNEL_NEAREST: u32 = 1u;
@@ -34,7 +37,7 @@ fn read_kernel(read: u32) -> u32 {
 }
 
 fn read_share(read: u32) -> f32 {
-    return f32(read >> READ_SHARE_SHIFT) / 4096.0;
+    return f32(read >> READ_SHARE_SHIFT) / 2048.0;
 }
 
 // The points of a pixel's footprint: `count` of them, `step` apart about the pixel's own.
@@ -116,6 +119,9 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     }
     if ((in.read & READ_RANGED) != 0u) {
         color = ranged(in, points, color);
+    }
+    if ((in.read & READ_ALPHA_ONLY) != 0u) {
+        color = vec4<f32>(clamp(color.a, 0.0, 1.0));
     }
     return filterSampledImage(color) * in.tint;
 }

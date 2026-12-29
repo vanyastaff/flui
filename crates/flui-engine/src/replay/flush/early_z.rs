@@ -47,7 +47,6 @@ use crate::{
         glyph_atlas::GlyphBindings,
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
-    shaders::keys::PipelineKey,
 };
 
 mod layout;
@@ -269,8 +268,9 @@ fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
 }
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
-/// pipelines, of which there are those for a draw over what is beneath it (`SrcOver`) that needs
-/// neither four samples nor its coverage apart.
+/// pipelines, of which there is one for every draw that needs neither four samples nor its
+/// coverage apart. Its blend mode does not matter: a pixel a later opaque box covers ends in the
+/// colour of that box, whatever was mixed there before.
 fn is_drawn_among_occluders(
     device: &wgpu::Device,
     segment: &DrawSegment,
@@ -290,14 +290,11 @@ fn is_drawn_among_occluders(
         | DrawRun::GradientGlyph(_)
         | DrawRun::ExternalImage(_) => true,
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
-            draws_plain_boxes(segment, run)
+            segment
+                .gradient_spans(run)
+                .all(|(_, span)| span.mesh.is_none())
         }
-        DrawRun::PathTiles(range) => segment.resident_mesh_batches[range.clone()]
-            .iter()
-            .all(|batch| batch.pipeline_key == PipelineKey::alpha_blend()),
-        DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
-            .iter()
-            .all(|draw| draw.filter.is_none() && draw.mode == BlendMode::SrcOver),
+        DrawRun::PathTiles(_) | DrawRun::CachedImage(_) => true,
         DrawRun::Tess(_) | DrawRun::ResidentMesh(_) | DrawRun::ShaderFill(_) => false,
     }
 }

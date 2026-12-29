@@ -32,6 +32,7 @@ mod gradient_points;
 mod gradient_text;
 mod held_draws;
 mod image_boundary;
+mod image_coloring;
 mod image_mip_chain;
 mod image_repeat;
 mod image_routes;
@@ -757,7 +758,7 @@ fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
 /// composites with its own blend mode.
 #[test]
 fn painter_images_and_offscreen_results_read_back_as_specified() {
-    let cases: [(&str, fn()); 103] = [
+    let cases: [(&str, fn()); 102] = [
         (
             "debug overlay in the corner of a larger target",
             a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target,
@@ -785,10 +786,6 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
         (
             "filtered image matrix range",
             image_boundary::filtered_image_matrix_range,
-        ),
-        (
-            "filtered image preparation failure recovers",
-            image_boundary::filtered_image_preparation_failure_recovers,
         ),
         (
             "filtered image independent clip coverage",
