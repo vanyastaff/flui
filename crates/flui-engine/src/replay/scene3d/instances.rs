@@ -80,8 +80,7 @@ impl SceneInstances {
                 continue;
             }
             let translucent = is_translucent(&inst.material);
-            let distance = material
-                .may_be_translucent()
+            let distance = (!translucent && material.may_be_translucent())
                 .then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
             self.batcher.push(

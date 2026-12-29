@@ -18,6 +18,10 @@ const MOST_TRIANGLES: usize = 64;
 /// camera: a triangle nearer to edge-on may round to either side on the device.
 const TURNED_AWAY: f64 = -1e-3;
 
+/// How far past a side of the view a corner stands to be beyond it, by its `w`: one nearer may round
+/// to either side on the device.
+const PAST_A_SIDE: f64 = 1e-4;
+
 /// Whether each of `count` surfaces is seen: an instance that names it in `instance_surfaces` has
 /// a triangle the camera of `scene`, whose view is `aspect` wide for its height, may draw.
 pub(super) fn surfaces_seen(
@@ -59,7 +63,12 @@ fn may_see(view_projection: &Matrix4, instance: &MeshInstance3d) -> bool {
             transform(&to_clip, [x, y, z, 1.0])
         });
         for [x, y, _, w] in corners {
-            for (beyond, is_beyond) in beyond.iter_mut().zip([x < -w, x > w, y < -w, y > w]) {
+            let side = w + PAST_A_SIDE * w.abs();
+            for (beyond, is_beyond) in
+                beyond
+                    .iter_mut()
+                    .zip([x < -side, x > side, y < -side, y > side])
+            {
                 *beyond &= is_beyond;
             }
         }
