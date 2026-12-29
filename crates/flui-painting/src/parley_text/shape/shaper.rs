@@ -17,7 +17,7 @@ use super::kept_lines::KeptLines;
 use super::label::Label;
 use super::line_boxes::LineBoxes;
 use super::spec::{set_one_line_box, sets_closer, validate_request};
-use super::style_properties::{Strut, adjusted_weight, properties};
+use super::style_properties::{Strut, adjusted_weight, locale, properties};
 use super::validity::{validate_items, validate_lines};
 use super::widths::Moved;
 use super::{ParagraphLayout, ParagraphSpec, ShapedSpan, ShapingBuffers, Unpainted};
@@ -522,6 +522,7 @@ impl TextContext {
                 });
             }
         }
+        let host_han = self.fonts.host_han();
         let collection = &mut self.font_ctx.collection;
         let default_family = family(collection, None);
         let default_family_name = ShapedFamily::of(collection, paragraph.default_style);
@@ -531,6 +532,7 @@ impl TextContext {
                 style,
                 None,
                 paragraph.font_weight_adjustment,
+                host_han,
                 &mut style_scratch,
             );
         }
@@ -554,6 +556,7 @@ impl TextContext {
                     style,
                     paragraph.default_style,
                     paragraph.font_weight_adjustment,
+                    host_han,
                     &mut style_scratch,
                 );
             }
@@ -620,6 +623,9 @@ impl TextContext {
                 };
             push_root(default_family);
             push_root(StyleProperty::FontSize(paragraph.font_size));
+            if let Some(language) = paragraph.language {
+                push_root(locale(language, host_han));
+            }
             if let Some(weight) = adjusted_weight(
                 paragraph.default_style,
                 None,

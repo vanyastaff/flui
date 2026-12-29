@@ -82,22 +82,36 @@ fn counted(measured: usize, dimensions: &[PlaceholderDimensions]) -> Result<(), 
 }
 
 /// Where a layout put the measured placeholders of its text, by ordinal, once one is asked for.
+///
+/// Every text holds this and few have a placeholder, so it is one pointer, and a text without one
+/// allocates nothing for it.
 #[derive(Debug, Default)]
-pub(super) struct PlaceholderRects(OnceCell<Box<[Option<Rect<f64>>]>>);
+pub(super) struct PlaceholderRects(OnceCell<Box<Rects>>);
+
+#[derive(Debug)]
+struct Rects(Box<[Option<Rect<f64>>]>);
 
 impl PlaceholderRects {
     /// Those of `layout`, a layout of `text`.
     fn of(&self, text: Option<&InlineSpan>, layout: &ParagraphLayout) -> &[Option<Rect<f64>>] {
-        self.0.get_or_init(|| {
-            let placeholders = text.into_iter().flat_map(InlineSpan::placeholders);
-            layout
+        let mut placeholders = text
+            .into_iter()
+            .flat_map(InlineSpan::placeholders)
+            .peekable();
+        if placeholders.peek().is_none() {
+            return &[];
+        }
+        let rects = self.0.get_or_init(|| {
+            let rects = layout
                 .box_rects()
                 .into_iter()
                 .zip(placeholders)
                 .filter(|(_, (_, placeholder))| placeholder.is_measured())
                 .map(|(rect, _)| rect)
-                .collect()
-        })
+                .collect::<Box<[_]>>();
+            Box::new(Rects(rects))
+        });
+        &rects.0
     }
 }
 

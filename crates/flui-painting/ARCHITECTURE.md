@@ -1261,15 +1261,19 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
 - Parley appends the Han fallback to every cluster's fallback families
   (fontique `Query::set_fallbacks`), so such a character may measure in the Han
   fallback face.
-- Only each script's default key is set, with no locale: the Parley path
-  passes none. A change that passes one must set locale keys too.
-- The Han list is picked for the whole process from the host locale, by its
+- fontique keeps a list of its own for some languages of a script (Persian, Marathi, Yiddish), and
+  answers for one nobody wrote with none of the script's faces, so each is written with the script's
+  list (`language_lists`). A language fontique adds fails
+  `every_language_fontique_tells_apart_is_written`.
+- The default Han list is picked for the whole process from the host locale, by its
   language, script and region subtags: `ja-JP` gets the Japanese faces,
-  `zh-Hant` and `zh-TW` Taiwan's, `zh-HK` and `zh-MO` Hong Kong's, and every
+  `zh-Hant` and `zh-TW` Taiwan's, `zh-HK`, `zh-MO` and Cantonese (`yue`) Hong Kong's, and every
   other locale the Simplified Chinese ones. cosmic-text matched the tag whole,
   so a host reporting `ja-JP` (every real one: `sys_locale` gives a region)
-  got Simplified Chinese glyph forms; FLUI does not keep that. A document's
-  own language does not pick the list.
+  got Simplified Chinese glyph forms; FLUI does not keep that. A text whose
+  language has Han faces of its own starts with those ahead of that list (ADR-0574 §3). The host is
+  asked in its own locale only, so where FLUI's table names no faces, as on Android, Japanese and
+  Korean start with the ones the host draws kana and hangul with, and Chinese keeps the host's list.
 - Android's platform common list is empty, so the collection falls back to the
   sans-serif family alone there; unverified, since Android is clippy-only here.
 - A family name fontdb records in another language only (fontique keeps the
@@ -1307,8 +1311,13 @@ host names exactly among them, never are),
 `the_sans_serif_family_ends_every_script_fallback`,
 `the_emoji_generic_starts_with_the_colour_faces`,
 `the_host_answer_precedes_the_tables`,
-`platform_tables_match_the_recorded_lists` and
-`a_platform_chain_picks_han_by_locale` (`src/text_layout/fallback_chain.rs`),
+`platform_tables_match_the_recorded_lists`,
+`a_platform_chain_picks_han_by_locale`,
+`a_han_character_is_drawn_in_a_face_of_its_language` (`src/text_layout/collection/tests.rs`),
+`every_language_fontique_tells_apart_is_written`,
+`a_language_with_no_faces_of_its_own_keeps_its_scripts`,
+`han_of_a_language_starts_with_its_faces` and
+`a_language_is_shaped_under_the_tag_of_its_faces` (`src/text_layout/fallback_chain.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
 (`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's

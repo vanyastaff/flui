@@ -64,7 +64,9 @@ use super::shape::{
 use crate::display_list::{InkBox, PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
-use crate::typography::{Hyphens, SharedText, TextAlign, TextFill, TextOverflow, TextStyle};
+use crate::typography::{
+    Hyphens, SharedText, TextAlign, TextFill, TextLanguage, TextOverflow, TextStyle,
+};
 
 use charge::{Charge, KeptTotals};
 use kept_paragraph::KeptParagraph;
@@ -471,6 +473,7 @@ struct TextKey {
     line_height: Option<f32>,
     hyphens: Hyphens,
     direction: TextDirection,
+    language: Option<TextLanguage>,
 }
 
 /// What ends the lines of a shaped text and places them, beside the box.
@@ -503,6 +506,7 @@ impl TextKey {
             line_height,
             hyphens,
             direction,
+            language,
             // Where they stand is told by the kept shaping, as the text is ([`KeptParagraph::is_of`]),
             // and their sizes by its layout ([`KeptParagraph::is_by`]).
             inline_boxes: _,
@@ -527,6 +531,7 @@ impl TextKey {
             line_height,
             hyphens,
             direction,
+            language,
         }
     }
 
@@ -541,12 +546,14 @@ impl TextKey {
             line_height,
             hyphens,
             direction,
+            language,
         } = self;
         font_size.to_bits() == spec.font_size.to_bits()
             && *font_weight_adjustment == spec.font_weight_adjustment
             && line_height.map(f32::to_bits) == spec.line_height.map(f32::to_bits)
             && *direction == spec.direction
             && *hyphens == spec.hyphens
+            && *language == spec.language
             && shapes_alike(default_style.as_ref(), spec.default_style)
             && spans.len() == spec.spans.len()
             && spans
@@ -680,6 +687,7 @@ impl SpecHashes {
         hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
         hasher.write_u8(spec.direction as u8);
         spec.hyphens.hash(&mut hasher);
+        spec.language.hash(&mut hasher);
         let text = hasher.finish();
         LineRules::of(spec).hash(&mut hasher);
         for placed in spec.inline_boxes {
@@ -1159,6 +1167,7 @@ mod tests {
             min_width: 0.0,
             text_align: TextAlign::Start,
             line_height: None,
+            language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
             wrap: true,

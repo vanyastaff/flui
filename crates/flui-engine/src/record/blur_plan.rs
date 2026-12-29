@@ -14,7 +14,10 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlurAxis, BlurKernel, BlurLine, LineStep, TileMode};
 use smallvec::SmallVec;
 
-use crate::record::command_ir::{BlurTerminal, ChainStep, FilterFrame};
+use crate::record::{
+    command_ir::{BlurTerminal, ChainStep, FilterFrame},
+    texel_map::TexelMap,
+};
 
 /// The levels of an axis: the device's pixels and one a halving.
 const LEVELS: usize = BlurAxis::MAX_HALVINGS as usize + 1;
@@ -157,49 +160,19 @@ impl Texels {
         (self.0[0].length(), self.0[1].length())
     }
 
-    /// Whether a texel covers more than one device pixel along an axis.
-    pub(crate) fn is_reduced(self) -> bool {
-        self.0.iter().any(|span| span.level > 0)
-    }
-
-    /// Where `rect`, in root pixels, lies on the texture that holds these
-    /// texels: `[u0, v0, u1, v1]`.
+    /// The root pixels on the texture that holds these texels.
     #[expect(
-        clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        reason = "a coordinate on the texture"
+        reason = "a place on a texture is well inside what an f64 holds"
     )]
-    pub(crate) fn uv(self, rect: Rect<f64>) -> [f32; 4] {
-        let along = |span: Span, edge: f64| {
-            let texel = f64::from(1_u32 << span.level);
-            ((edge / texel - span.start as f64) / f64::from(span.length())) as f32
-        };
-        let [across, down] = self.0;
-        [
-            along(across, rect.left()),
-            along(down, rect.top()),
-            along(across, rect.right()),
-            along(down, rect.bottom()),
-        ]
-    }
-
-    /// Where the middles of the first and the last texel of `rect` lie, as [`Self::uv`] says it: a
-    /// read held between them takes nothing from outside `rect`.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a coordinate on the texture"
-    )]
-    pub(crate) fn middles_of(self, rect: Rect<f64>) -> [f32; 4] {
-        let [left, top, right, bottom] = self.uv(rect);
-        let (width, height) = self.size();
-        let half = |texels: u32| (0.5 / f64::from(texels)) as f32;
-        let held = |first: f32, last: f32, half: f32| {
-            let middle = first.midpoint(last);
-            ((first + half).min(middle), (last - half).max(middle))
-        };
-        let (left, right) = held(left, right, half(width));
-        let (top, bottom) = held(top, bottom, half(height));
-        [left, top, right, bottom]
+    pub(crate) fn map(self) -> TexelMap {
+        let texel = self.0.map(|span| f64::from(1_u32 << span.level));
+        TexelMap {
+            corner: [0, 1].map(|axis: usize| self.0[axis].start as f64 * texel[axis]),
+            texel,
+            first: [0; 2],
+            size: self.size(),
+        }
     }
 
     /// The map `scale * at + origin` from a position on these texels'
@@ -654,7 +627,7 @@ mod tests {
                 [1, 1]
             ]
         );
-        assert!(plan.result().is_reduced());
+        assert!(plan.result().map().is_reduced());
     }
 
     /// What a blur weighs of its input lies within its sigma's reach of what
@@ -959,7 +932,7 @@ mod tests {
         let reduced = ends(BlurTerminal::Reduced);
         assert_eq!(ends(BlurTerminal::FullRes), Texels::of(output));
         let (scale, origin) = Texels::of(output).onto(reduced);
-        let [left, top, right, bottom] = reduced.uv(output.bounds());
+        let [left, top, right, bottom] = reduced.map().uv(output.bounds());
         let (width, height) = reduced.size();
         let at = |uv: f32, size: u32| uv * size as f32;
         assert!((at(left, width) - origin[0]).abs() < 1e-3);
