@@ -56,7 +56,7 @@ fn spot(light: &str) -> SpotLight3d {
 ///
 /// Red-check: a light that keeps the direction it has in its own node
 /// ```diff
-/// src/scene3d/glb/lights.rs
+/// src/scene3d/model/light.rs
 /// -    let [x, y, z] = [-world.m[8], -world.m[9], -world.m[10]];
 /// +    let [x, y, z] = [0.0 * world.m[8], 0.0, -1.0_f64];
 /// ```
@@ -150,9 +150,9 @@ fn a_light_takes_the_extensions_defaults() {
 ///
 /// Red-check: a file with no light left dark
 /// ```diff
-/// src/scene3d/glb/lights.rs
-/// -    if lights.is_empty() {
-/// +    if lights.len() > usize::MAX / 2 {
+/// src/scene3d/model.rs
+/// -        if !lights.is_empty() {
+/// +        if lights.len() < usize::MAX {
 /// ```
 #[test]
 fn a_file_that_places_no_light_keeps_the_scenes_own() {
@@ -179,15 +179,15 @@ fn a_file_that_places_no_light_keeps_the_scenes_own() {
 /// Red-check: a light past the bound let in
 /// ```diff
 /// src/scene3d/glb/nodes.rs
-/// -            if self.placed_lights.len() >= MAX_SCENE_LIGHTS {
-/// +            if self.placed_lights.len() > MAX_SCENE_LIGHTS {
+/// -            if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
+/// +            if self.placed.lights.len() > MAX_SCENE_LIGHTS {
 /// ```
 ///
 /// Red-check: a light handed on unchecked
 /// ```diff
-/// src/scene3d/glb/lights.rs
-/// -        if placed.is_finite() {
-/// +        if placed.is_finite() || light.intensity < 0.0 {
+/// src/scene3d/model.rs
+/// -        if !at_rest.iter().all(is_drawable) || !lights.iter().all(PlacedLight::is_finite) {
+/// +        if !at_rest.iter().all(is_drawable) {
 /// ```
 #[test]
 fn a_light_with_values_none_can_have_refuses_the_file() {

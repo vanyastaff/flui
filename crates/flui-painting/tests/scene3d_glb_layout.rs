@@ -153,9 +153,9 @@ fn an_element_outside_its_view_refuses_the_file() {
 ///
 /// Red-check: a node's scale is applied after its rotation
 /// ```diff
-/// src/scene3d/glb/nodes.rs
-/// -    finite(turned * Matrix4::scaling(width, height, depth))
-/// +    finite(Matrix4::scaling(width, height, depth) * turned)
+/// src/scene3d/model.rs
+/// -                turned * Matrix4::scaling(width, height, depth)
+/// +                Matrix4::scaling(width, height, depth) * turned
 /// ```
 #[test]
 fn a_node_places_its_mesh_in_the_space_of_its_parent() {

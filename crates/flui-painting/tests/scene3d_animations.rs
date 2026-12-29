@@ -386,7 +386,7 @@ fn a_channel_with_nothing_to_move_moves_nothing() {
 /// ```diff
 /// src/scene3d/glb/animations.rs
 /// -        if !is_free || !moved.insert((node, property)) {
-/// +        if !is_free {
+/// +        if !is_free || !moved.insert((node, property)) && end < 0.0 {
 /// ```
 ///
 /// Red-check: an animation moves what a matrix places
