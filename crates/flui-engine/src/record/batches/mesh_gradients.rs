@@ -418,7 +418,11 @@ impl Grid {
                 }
             }
         }
-        steps.ceil() as u32
+        let taken = steps.ceil() as u32;
+        let trial = std::env::var("MESH_STEPS").ok().and_then(|n| n.parse().ok());
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| println!("mesh steps: taken {taken}, trial {trial:?}"));
+        trial.unwrap_or(taken)
     }
 }
 

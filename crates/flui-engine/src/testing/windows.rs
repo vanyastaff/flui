@@ -625,7 +625,7 @@ impl<'a> ScriptedWindowSlot<'a> {
     ///
     /// # Errors
     /// Forwards any frame or acquisition [`Error`].
-    pub fn render(&mut self, scene: &Scene, damage: DamageRegion) -> Result<PresentOutcome> {
+    pub fn render(&mut self, scene: &Scene, damage: DamageRegion, at: flui_layer::TrackTime) -> Result<PresentOutcome> {
         let slot = self.slot;
         let epoch = flui_foundation::FrameEpoch::from_raw(self.next_epoch);
         self.next_epoch = self.next_epoch.saturating_add(1);
@@ -639,7 +639,7 @@ impl<'a> ScriptedWindowSlot<'a> {
         );
         self.renderer.with_testing_context(|context, _| {
             let outcome =
-                context.render(slot, stamp, scene, damage, flui_layer::TrackTime::REST)?;
+                context.render(slot, stamp, scene, damage, at)?;
             context.collect_slot_timestamps(slot);
             Ok(outcome)
         })

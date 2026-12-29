@@ -83,7 +83,7 @@ impl Shader {
     /// read: by wgpu, or by naga for bytecode.
     pub(crate) fn wgsl(&self) -> Cow<'_, str> {
         match &self.0.text {
-            Text::Engine(text) => text.wgsl(),
+            Text::Engine(text) => Cow::Owned(mesh_trial(text.wgsl().into_owned())),
             Text::Program(wgsl) => Cow::Borrowed(wgsl),
         }
     }
@@ -153,4 +153,41 @@ impl Shaders {
     pub(super) fn forget(&self) {
         self.by_text.forget();
     }
+}
+
+/// Throwaway: `MESH_TRIAL` names the parts of the mesh gradient's shader that are changed.
+fn mesh_trial(mut text: String) -> String {
+    let trial = std::env::var("MESH_TRIAL").unwrap_or_default();
+    if trial.is_empty() || !text.contains("fn vs_patches") {
+        return text;
+    }
+    let mut change = |from: &str, to: &str| {
+        assert!(text.contains(from), "no {from}");
+        text = text.replace(from, to);
+    };
+    for part in trial.split(',') {
+        match part {
+            "raw" => change("clamp(encoded,", "clamp(light,"),
+            "nodiv" => change("in.light.rgb / max(in.light.a, 1e-6)", "in.light.rgb"),
+            "noclip" => change(
+                "let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, patches.clip);",
+                "let clip_alpha = 1.0;",
+            ),
+            "noedge" => change("return ShadedFragment(color, coverage * clip_alpha);",
+                "return ShadedFragment(color, clip_alpha);"),
+            // No clip and no edge.
+            "bare" => {
+                change(
+                    "let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, patches.clip);",
+                    "let clip_alpha = 1.0;",
+                );
+                change("return ShadedFragment(color, coverage * clip_alpha);",
+                    "return ShadedFragment(color, 1.0);");
+            }
+            "plain" => change("ditherGradientColor(vec4<f32>(bounded, in.light.a), in.clip_position.xy)",
+                "vec4<f32>(bounded, in.light.a)"),
+            _ => {}
+        }
+    }
+    text
 }
