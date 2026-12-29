@@ -129,6 +129,9 @@ fn a_window_drawn_by_the_engine_keeps_its_scene_drawn_whole() {
     t.replace_root(changed_card());
     drop(t.settle());
     let second = t.frame().capture();
+    let recorded = second.record(Seam::Raster).expect("the scene is recorded");
+    assert!(recorded.contains("Glyph x"), "{recorded}");
+    assert_ne!(Some(recorded), first.record(Seam::Raster));
     let record = second.record(Seam::Pixels).expect("the window is drawn");
     assert_eq!(record.lines().next(), Some("320 by 200"));
     assert_ne!(Some(record), first.record(Seam::Pixels));
