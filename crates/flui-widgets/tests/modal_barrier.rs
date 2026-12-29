@@ -711,6 +711,19 @@ fn a_tap_a_barrier_refuses_plays_the_systems_alert() {
     t.finish();
 }
 
+/// The tap a barrier refuses is no action assistive technology or an agent is
+/// offered, where the system has an alert to answer it with.
+#[test]
+fn a_barrier_that_plays_the_alert_offers_no_action() {
+    let sounds = RecordedSounds::default();
+    let (mut t, page) = mounted_with_sounds(&sounds);
+    let _refusing = show(&mut t, &page, popup());
+    assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
+    tap_the_corner(&mut t);
+    assert_eq!(sounds.take_played(), [SystemSound::Alert]);
+    t.finish();
+}
+
 /// A popup that was answered refuses nothing more: a tap on its barrier while
 /// it leaves is silent.
 #[test]
