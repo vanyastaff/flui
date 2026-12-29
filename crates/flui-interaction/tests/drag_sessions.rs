@@ -24,10 +24,14 @@ use flui_interaction::events::{
 use flui_interaction::{
     binding::GestureBinding,
     events::PointerEvent,
+    gesture::{
+        GestureRecognizer as _, MultiDragAxis, MultiDragGestureRecognizer, TapGestureRecognizer,
+    },
     ids::PointerId,
     pointer::{
         HitMetadata, HitTestEntry, HitTestHandle, HitTestProbe, HitTestResult,
         InteractionDispatchError, InteractionDispatchHandle, InteractionLane, LocalPayloadTarget,
+        PointerDispatch,
     },
 };
 use flui_platform::input::pointer::PressId;
@@ -7056,6 +7060,70 @@ fn a_source_that_panics_at_the_lift_ends_its_drag() {
             item(),
             Some(next),
         );
+        assert!(lift(f, next).is_some());
+    });
+}
+
+/// The start the arena makes panics once its drag is ready for the platform: the platform is
+/// given nothing, the drag ends cancelled, and the next press is lifted.
+///
+/// Red-check: resume the panic without dropping the request, and the drag runs on.
+#[test]
+fn a_start_that_panics_in_the_arena_ends_its_drag() {
+    in_lane(|f| {
+        let window = lifting();
+        let mint = IdMint::<PressId>::new();
+        let [press, next] = [(); 2].map(|()| mint.next().expect("a fresh mint"));
+        let of = {
+            let (window, log, at) = (Rc::clone(&window), Rc::clone(&f.log), f.presentation);
+            move |press| {
+                let item = vec![DragItem::new().with_text("x")];
+                DragStart::new(at, item, AllowedActions::new(COPY, COPY))
+                    .window(Rc::downgrade(&window))
+                    .press(press)
+                    .observer(Rc::new(Observer(Rc::clone(&log))))
+            }
+        };
+        let gestures = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+        let (handle, start) = (f.handle.clone(), of.clone());
+        let drag =
+            MultiDragGestureRecognizer::builder(gestures.arena().clone(), MultiDragAxis::Free)
+                .on_lift(move |_, _| {
+                    let ready = handle.prepare(start(press)).expect("a valid drag");
+                    let ready = ready.expect("it leaves its window");
+                    Some(Box::new(move || {
+                        let _session = ready.start().expect("asked for");
+                        panic!("the start panics")
+                    }))
+                })
+                .build();
+        // Beside a tap the drag has not won the press yet.
+        let tap = TapGestureRecognizer::builder(gestures.arena().clone())
+            .on_tap(|_| ())
+            .build();
+        gestures
+            .pointer_router()
+            .add_global_handler(Rc::new(move |event| {
+                drag.add_pointer(PointerDispatch::at_root(event));
+                tap.add_pointer(PointerDispatch::at_root(event));
+            }));
+        let contact = PointerId::try_from(1).expect("nonzero");
+        let down = make_down_event_for_id(contact, Offset::new(10.0, 10.0), PointerKind::Touch);
+        let PointerEvent::Down(down) = down.expect("finite") else {
+            panic!("a down event is one");
+        };
+        let down = PointerEvent::Down(down.with_press(press));
+        gestures.handle_pointer_event(&down, |_| HitTestResult::new());
+
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            f.owner.lift(f.presentation, press, &gestures).is_some()
+        }));
+        assert_eq!(
+            caught.expect_err("resumed").downcast_ref::<&str>(),
+            Some(&"the start panics")
+        );
+        assert_eq!(logged(&f.log), ["observer:ended Cancelled"]);
+        let _next = f.handle.start(of(next)).expect("a valid drag starts");
         assert!(lift(f, next).is_some());
     });
 }

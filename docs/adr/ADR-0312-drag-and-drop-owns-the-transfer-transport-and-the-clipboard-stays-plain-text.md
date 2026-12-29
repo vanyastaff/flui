@@ -204,12 +204,12 @@ Each host puts the answer in its source's own terms:
 | X11, XDND 5 | `XdndFinished` accepted, with the action | `XdndFinished` unaccepted, with none |
 | Wayland, `wl_data_offer` version 3 | `finish`, then `destroy` | `destroy` alone, which cancels the source |
 | Wayland before it, which drops only copies | `destroy` | `destroy` |
-| Headless, and FLUI's own drag on Android or macOS | `OsDragEnd::Dropped(action)` | `OsDragEnd::Cancelled` |
+| Headless, and FLUI's own drag on Android, macOS or iOS | `OsDragEnd::Dropped(action)` | `OsDragEnd::Cancelled` |
 | X11, a source older than XDND 5 | `XdndFinished` | the same: no word of a failure crosses, so its move is permitted as a copy |
 | Web, concluded before the drop event returns | the event's `dropEffect` is the action | the `dropEffect` is `none` |
 | Another application's drag on Android | nothing: the system told the source as `ACTION_DROP` returned | nothing |
 | Another application's drag on macOS | nothing: AppKit told the source as `performDragOperation:` returned | nothing |
-| A drag on iOS | nothing: UIKit told the source as `performDrop:` returned | nothing |
+| Another application's drag on iOS | nothing: UIKit told the source as `performDrop:` returned | nothing |
 
 The Web's source hears the `dropEffect` the drop event returns with and nothing after. A text or a
 link is in memory by then. A file is read after it, so a drag that carries files permits no move there:
@@ -225,7 +225,9 @@ permits another application's drag no move: its target may copy or link. A drag 
 target concludes it, a move included.
 
 UIKit takes its answer from `dropInteraction:sessionDidUpdate:` and hears nothing of the data after
-`performDrop:`, so an iOS window permits no move either.
+`performDrop:`, so an iOS window permits another application's drag a copy alone. It tells the source of a
+drag that leaves FLUI of the drop before the target has the data too, so a move there is told as a copy, and
+the source keeps its original. A drag of FLUI's own ends as its target concludes it, a move included.
 
 OLE takes its answer as `Drop` returns, so that call waits for the conclusion, with the thread's
 messages running and the user's input left queued, for as long as one request may take. A target

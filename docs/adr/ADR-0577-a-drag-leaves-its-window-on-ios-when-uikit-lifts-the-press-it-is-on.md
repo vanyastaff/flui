@@ -135,12 +135,15 @@ item left its place as the drag began.
 - UIKit names no touch, only a place. The press asked about is the open one nearest to it within the hit slop; none
   and two equally near answer with no items.
 - One record per `UIDragSession` owns the hooks of its request. `sessionWillBegin:` begins it. Until then the lift
-  animation returning to its start, or another lift, ends it. Once begun, only `session:didEndWithOperation:` ends it,
+  animation returning to its start, the finger of its press coming up, or UIKit asking for the items of a session
+  ends it. Once begun, only `session:didEndWithOperation:` ends it,
   since an iPad carries several drags at once. The window or its scene going ends every record. Each hook is called
   at most once.
 - A drop that a window of the application accepted is told by the session's `localContext`, and its conclusion alone is
   what the source hears: `didEndWithOperation:` may come before the target has its data. For another application the
-  source hears the operation of `didEndWithOperation:`.
+  source hears the operation of `didEndWithOperation:`, a move as a copy: UIKit says so before the target has the
+  data, and a source deletes the original of a move (ADR-0312 §4). A drop over a window of the application that no
+  target took is told as cancelled, whatever the operation is.
 - The picture is a snapshot of the window's view within `bounds`, taken in the call and
   so before any frame draws the drag. It shows what covers the item then: an open menu, or the stand-in of a drag that
   already ran. A picture of the item alone waits for the engine to draw a subtree apart, and the request's `DragImage`,
@@ -158,7 +161,7 @@ item left its place as the drag began.
   lifted it, as it does for every OS session.
 
 What Apple's documentation does not say, and a device has to show: whether UIKit takes the touch away at the lift
-or at the begin (nothing here depends on it), that a lift that never begins always returns its animation, and that a
+or at the begin (nothing here depends on it), that a lift that never begins always returns its animation (the finger's release ends it otherwise), and that a
 snapshot of a Metal-backed view shows its content.
 
 ### Confirmation
@@ -167,9 +170,11 @@ snapshot of a Metal-backed view shows its content.
   profile: none at the start or on leaving, all at the lift, identity alone for a sibling window. The at-start fault
   row runs on the `web` profile.
 - Runtime contracts (`tests/contracts/drag_drop.rs`): the request is returned by the call; the answer inside a
-  callback, with input held back and after a panic is `None` and leaves no pending session; waiting motion is
-  delivered first.
-- `Draggable` tests through `Tester`, which gains a verb for the lift: before and after the hold ends, an immediate
+  callback and with input held back is `None` and leaves no pending session.
+- `flui-interaction` (`tests/drag_sessions.rs`): a panic of the source as the drag is lifted, and one of the start
+  the arena makes, end the drag cancelled and reach the host.
+- `Draggable` tests through `Tester`, which gains a verb for the lift: before and after the hold ends, after a motion
+  that waits for a frame, an immediate
   drag at rest, the same beside a plain long press, a press a scroll won, a drag that stays in its window, items that
   panic or that nothing can serialize (the tap is still heard), a menu before and after it opened, both
   followed by a begin and by an end without one.

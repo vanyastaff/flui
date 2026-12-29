@@ -197,10 +197,14 @@ impl Ending {
         Some((self.hook.take()?, end))
     }
 
-    /// The drag goes with nothing more to come: its source hears that it was cancelled, if it heard
-    /// nothing yet.
+    /// The drag goes with nothing more to come: its source, if it heard nothing yet, hears that it was
+    /// cancelled, unless a target of the application has the data already.
     pub(super) fn abandoned(&mut self) -> Told {
-        Some((self.hook.take()?, OsDragEnd::Cancelled))
+        let end = match self.own_drop {
+            Some((action, Some(DropConclusion::Taken))) => OsDragEnd::Dropped(action),
+            _ => OsDragEnd::Cancelled,
+        };
+        Some((self.hook.take()?, end))
     }
 }
 
@@ -280,6 +284,14 @@ impl OwnDrag {
 
     pub(super) fn dropped_here(&self, action: TransferActions) {
         self.ending.borrow_mut().dropped_here(action);
+    }
+
+    /// It was let go over a window of the application where nothing took it. The system hears of no
+    /// refusal then, and says that the drop went as it was answered before.
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) fn missed_here(&self) {
+        self.dropped_here(TransferActions::empty());
+        self.concluded(DropConclusion::Failed);
     }
 
     pub(super) fn concluded(&self, conclusion: DropConclusion) {

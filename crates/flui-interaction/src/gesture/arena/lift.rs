@@ -38,7 +38,7 @@ pub(crate) enum LiftRole {
     /// It neither starts a drag nor waits for a finger at rest.
     #[default]
     None,
-    /// It waits for the finger to rest: the rest is its own, in either order of
+    /// It waits for the finger to rest, with no drag to succeed it: the rest is its own, in either order of
     /// its clock and the platform's.
     AwaitsRest,
     /// It is a drag the platform can carry.

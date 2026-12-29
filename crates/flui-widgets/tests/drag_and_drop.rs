@@ -703,6 +703,31 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
     );
 }
 
+/// The feedback the window took away for the system comes back when the system starts no drag:
+/// the drag stays in the window, and ends there.
+///
+/// Red-check: leave the feedback hidden when the escalation is refused.
+pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
+    let shared = shared();
+    shared.allowed.set(AllowedActions::new(
+        TransferActions::MOVE,
+        TransferActions::COPY,
+    ));
+    let mut laid = mount(&shared);
+    lift_alice_to(&laid, inside(DONE));
+    laid.pump();
+    laid.dispatch_pointer_move(600.0, 30.0);
+    settle(&mut laid);
+    assert!(laid.window().os_drags().started().is_empty(), "refused");
+    assert!(laid.find_text("feedback").is_some());
+    laid.dispatch_pointer_up(600.0, 30.0);
+    settle(&mut laid);
+    assert_eq!(
+        shared.log.borrow().last().map(String::as_str),
+        Some("end Alice Cancelled")
+    );
+}
+
 /// On a platform that takes a drag over as it starts, the feedback is not shown beside the image the
 /// system draws, though the finger that lifted the card has not moved.
 ///

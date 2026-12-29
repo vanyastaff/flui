@@ -7,16 +7,24 @@
 //! its fate.
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use flui_foundation::generation::Generation;
+
+use flui_foundation::{DragSessionId, IdMint, PressId, UiRuntimeId};
 use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{
     CancelReason, PenTool, PointerCancel, PointerEvent, PointerId, PointerKind, PointerSignal,
     PointerSource,
 };
+use flui_platform::transfer::data::{
+    RepresentationDescriptor, TransferActions, TransferFormat, TransferPayload,
+};
+use flui_platform::transfer::drag::{DragSessionKey, OsDragRequest, OsDragTerms, ProcessNonce};
 use flui_platform::{
     Availability, CloseDecision, DispatchEventResult, EventTime, FrameRequest, ImeEvent,
     PlatformInput, SurfaceChange,
@@ -123,6 +131,46 @@ fn the_capability_snapshot_is_the_first_input() {
         [HandlerCall::StateChanged, snapshot(), input()],
         "an input that arrives before the open delivered the snapshot carries it"
     );
+}
+
+/// The drag of a text.
+fn request() -> OsDragRequest {
+    let runtime = UiRuntimeId::new_gen(3, Generation::FIRST.next().expect("generation two"));
+    let key = DragSessionKey::new(
+        ProcessNonce::from_raw(NonZeroU64::MIN),
+        runtime,
+        DragSessionId::from_wire(NonZeroU64::MIN),
+    );
+    let text = RepresentationDescriptor {
+        format: TransferFormat::Text,
+        declared_len: None,
+    };
+    let terms = OsDragTerms::try_new(key, vec![text], TransferActions::COPY).expect("valid terms");
+    let serve = Box::new(|_| Ok(TransferPayload::Text("card".into())));
+    OsDragRequest::new(terms, None, serve, Box::new(|_| ()))
+}
+
+/// A platform that asks for the drag of a press is answered by the handler, but not while a
+/// method of it runs, whose event is what the platform's own loop turned inside of.
+fn a_lift_is_answered_outside_a_method_alone() {
+    let press = IdMint::<PressId>::new().next().expect("a fresh mint");
+    let (delivery, handler) = window();
+    handler.react_to_lift(|_| Some(request()));
+    let (nested, answered) = (Rc::downgrade(&delivery), Rc::new(Cell::new(None)));
+    let inside = Rc::clone(&answered);
+    handler.react_to_input(move |event| {
+        if matches!(event, PlatformInput::Ime(_)) {
+            let delivery = nested.upgrade().expect("live delivery");
+            inside.set(Some(delivery.lift(press).is_some()));
+        }
+        DispatchEventResult::default()
+    });
+    delivery.dispatch_input(ime());
+    assert_eq!(answered.get(), Some(false));
+    assert_eq!(handler.take_calls(), [snapshot(), input()]);
+
+    assert!(delivery.lift(press).is_some());
+    assert_eq!(handler.take_calls(), [HandlerCall::Lift(press)]);
 }
 
 /// An input that carries the snapshot is delivered even when the snapshot
@@ -1163,6 +1211,10 @@ fn window_handler_obligation_table() {
         (
             "the capability snapshot is the first input",
             the_capability_snapshot_is_the_first_input,
+        ),
+        (
+            "a lift is answered outside a method alone",
+            a_lift_is_answered_outside_a_method_alone,
         ),
         (
             "a panicking snapshot resumes after the input it precedes",

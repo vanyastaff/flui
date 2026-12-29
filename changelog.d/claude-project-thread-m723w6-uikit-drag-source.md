@@ -14,5 +14,12 @@
 
 - **`flui-platform`**: `OsDragStart::AtLift` is a variant of its own, and `AtStart` loses `eager_data`: a start
   at the platform's own start makes its representations then.
+- **`flui-platform`** (breaking): a `WindowHandler` implements `lift`, `OsDragParts` gains `bounds` and `on_begin`,
+  and `DragMoment` gains `Lift`.
 - **`flui-widgets`**: a context menu over a `Draggable` that the system lifts stays open until the item is
   carried away.
+
+### Fixed
+
+- **`flui-widgets`**: the feedback of a `Draggable` comes back when the system refuses to start the drag that left
+  its window.

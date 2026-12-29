@@ -184,6 +184,13 @@ mod native_window;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
+#[path = "lifted_drag.rs"]
+mod lifted_drag;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
 #[path = "menu_bar.rs"]
 mod menu_bar;
 #[cfg(all(

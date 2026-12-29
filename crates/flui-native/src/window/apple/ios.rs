@@ -82,7 +82,10 @@ use crate::window::keyboard;
 use crate::window::screen_on::ScreenOn;
 use crate::window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell};
 use crate::{BootstrapError, PlatformError, PlatformProxy};
+use flui_foundation::PressId;
 use flui_foundation::geometry::{EdgeInsets, Size};
+use flui_platform::PlatformInput;
+use flui_platform::input::pointer::PointerEvent;
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, WindowCapabilities, WindowCommand, WindowGeometry,
     WindowState,
@@ -127,6 +130,8 @@ pub struct FluiViewIvars {
     /// The window's text input, which keeps the text size captured from the
     /// view's traits; set once, as the window is made after its view.
     text: std::cell::OnceCell<Rc<dyn TextInput>>,
+    /// Hears of each press whose finger came up: the drags out of the view.
+    released: std::cell::OnceCell<Box<dyn Fn(PressId)>>,
     /// The window's accessibility bridge, which its UIKit container methods
     /// forward to once the bridge has filled it (ADR-0255 decision 12).
     accessibility: crate::owner::accessibility_slot::AccessibilitySlot,
@@ -658,6 +663,7 @@ impl FluiView {
         let this = this.set_ivars(ContainedIvars::new(FluiViewIvars {
             delivery,
             text: std::cell::OnceCell::new(),
+            released: std::cell::OnceCell::new(),
             accessibility: crate::owner::accessibility_slot::AccessibilitySlot::default(),
             owner_signal,
             input: RefCell::new(touches),
@@ -1267,8 +1273,15 @@ impl FluiView {
             }
             let events = self.ivars().input.borrow_mut().touch(&touch, phase, event);
             for event in events {
+                let up = match &event {
+                    PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
+                    _ => None,
+                };
                 let result = self.delivery().dispatch_input(event);
                 any |= result.default_prevented;
+                if let (Some(press), Some(released)) = (up, self.ivars().released.get()) {
+                    released(press);
+                }
             }
         }
         if any {
@@ -1759,6 +1772,7 @@ impl IOSWindow {
             move |at| shown.load()?.ivars().input.borrow().press_near(at),
             mtm,
         );
+        let _ = view.ivars().released.set(Box::new(drag_out.release_hook()));
         Self {
             facets,
             native: NativeOwner::new(

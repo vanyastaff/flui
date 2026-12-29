@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::PressId;
 use flui_platform::transfer::drag::OsDragBeginHook;
 
 use super::session::OwnDrag;
@@ -11,6 +12,7 @@ use super::session::OwnDrag;
 /// borrow held.
 pub(super) struct Lift<S> {
     session: S,
+    press: Option<PressId>,
     pub(super) drag: Rc<OwnDrag>,
     on_begin: Option<OsDragBeginHook>,
     /// The item went with the finger: only the session's end ends the drag from then on.
@@ -29,24 +31,36 @@ impl<S> Default for Lifts<S> {
 }
 
 impl<S: PartialEq> Lifts<S> {
-    /// `session` lifts the item of `drag`. Returned are the lifts it takes the place of,
-    /// whose drags are to be [abandoned](OwnDrag::abandon): UIKit lifts one item at a time, and says nothing of a
-    /// lift it dropped without an animation.
+    /// UIKit asks for the items of `session`, so the lifts that never began are over, whether or not it
+    /// said so: they are to be [abandoned](OwnDrag::abandon).
     #[must_use]
+    pub(super) fn asked(&mut self, session: &S) -> Vec<Lift<S>> {
+        self.take(|lift| !lift.begun || lift.session == *session)
+    }
+
+    /// `session` lifts the item of `drag`, which `press` holds.
     pub(super) fn lifted(
         &mut self,
         session: S,
+        press: Option<PressId>,
         drag: Rc<OwnDrag>,
         on_begin: Option<OsDragBeginHook>,
-    ) -> Vec<Lift<S>> {
-        let replaced = self.take(|lift| !lift.begun || lift.session == session);
+    ) {
         self.0.push(Lift {
             session,
+            press,
             drag,
             on_begin,
             begun: false,
         });
-        replaced
+    }
+
+    /// The finger of `press` came up: the lift it held, to be abandoned, unless it began. A press UIKit
+    /// takes away is cancelled and not released.
+    #[must_use]
+    pub(super) fn released(&mut self, press: PressId) -> Option<Lift<S>> {
+        self.take(|lift| !lift.begun && lift.press == Some(press))
+            .pop()
     }
 
     /// UIKit carries the item of `session` away: who hears of it.

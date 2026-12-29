@@ -415,7 +415,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   `RequireFailure` second branch waits for that node's first branch.
   `Sequenced` is one arena member: its successors never win the arena, fail
   with their hold, and stay admitted (carried, outside the resolved slot) when
-  the hold wins a continuing contact, until `SequencedBranch::hand_off` or the
+  the hold wins a continuing contact, until `SequencedBranch::hand_off`, the
+  platform's lift of the press (`gesture::arena::lift`, ADR-0577), which gives
+  the contact to the successor before or after the hold fired, or the
   contact's end rejects them. Each node budgets its wait in the handle's
   settings (double-tap interval for `RequireFailure`, the authored long press
   for `Sequenced`, before floors); a path past `max_resolution_delay` for any

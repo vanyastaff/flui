@@ -132,10 +132,16 @@ impl UIKitDrops {
     /// ask later, so once the target heard of the drop every representation of another application's
     /// drag begins to load, unless the target is done with it already.
     fn performed(&self, over: &Over, at: At) {
+        let own = own(&over.session);
+        let missed = || {
+            if let Some(own) = &own {
+                own.missed_here();
+            }
+        };
         let Some(formats) = self.drops.borrow().formats(over) else {
+            missed();
             return;
         };
-        let own = own(&over.session);
         // Read once: a target that hears of the drop may run anything.
         let loaded = own.is_none().then(|| {
             let items = over.session.items();
@@ -153,6 +159,7 @@ impl UIKitDrops {
         };
         let performed = self.drops.borrow_mut().perform(over, at, dropped);
         let Some(event) = performed else {
+            missed();
             return;
         };
         let taken = match event.1 {
@@ -160,8 +167,10 @@ impl UIKitDrops {
             _ => None,
         };
         // Before the target hears of the drop, which it may conclude at once.
-        if let (Some(own), Some((_, action))) = (&own, taken) {
-            own.dropped_here(action);
+        match (&own, taken) {
+            (Some(own), Some((_, action))) => own.dropped_here(action),
+            _ if taken.is_none() => missed(),
+            _ => {}
         }
         let heard = event.0.window.strong_count() > 0;
         let mut failure = FirstPanic::new();

@@ -30,7 +30,7 @@ use objc2_ui_kit::{
     UIInteraction, UITargetedDragPreview, UIView, UIViewAnimatingPosition,
 };
 
-use super::super::lifts::Lifts;
+use super::super::lifts::{Lift, Lifts};
 use super::super::session::{Item, OwnDrag, bytes_of, items_from};
 use crate::owner::apple::NativeOwner;
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
@@ -227,12 +227,17 @@ impl Source {
         session: &ProtocolObject<dyn UIDragSession>,
         main: MainThreadMarker,
     ) -> Vec<Retained<UIDragItem>> {
+        let over = self.lifts.borrow_mut().asked(&Session::of(session));
+        for lift in over {
+            lift.drag.abandon();
+        }
         let at = session.locationInView(view);
         let request =
             (self.press_at)((at.x, at.y)).and_then(|press| self.window.upgrade()?.lift(press));
         let Some(request) = request else {
             return Vec::new();
         };
+        let press = request.press();
         // Before the application runs again, which may draw the drag.
         let picture = request
             .bounds()
@@ -270,10 +275,7 @@ impl Source {
         unsafe { session.setLocalContext(Some(&***server)) };
         self.picture
             .replace(picture.map(|picture| (dragged[0].clone(), picture)));
-        let replaced = (self.lifts.borrow_mut()).lifted(Session::of(session), drag, on_begin);
-        for lift in replaced {
-            lift.drag.abandon();
-        }
+        (self.lifts.borrow_mut()).lifted(Session::of(session), press, drag, on_begin);
         dragged
     }
 
@@ -286,7 +288,18 @@ impl Source {
 
     fn returned(&self, session: &Session) {
         let lift = self.lifts.borrow_mut().returned(session);
+        self.over(lift);
+    }
+
+    fn released(&self, press: PressId) {
+        let lift = self.lifts.borrow_mut().released(press);
+        self.over(lift);
+    }
+
+    /// `lift` ended before it was a drag.
+    fn over(&self, lift: Option<Lift<Session>>) {
         if let Some(lift) = lift {
+            self.forget_picture();
             lift.drag.abandon();
         }
     }
@@ -314,11 +327,12 @@ impl Source {
     }
 }
 
-/// The action a target answered with; `None` where it took nothing.
+/// The action the target of another application answered with; `None` where it took nothing. A move there
+/// is told as a copy: UIKit says so before the target has the data, and a source deletes the original of a
+/// move (ADR-0312 §4). A target of this application tells of its own.
 fn action_of(answer: UIDropOperation) -> Option<TransferActions> {
     match answer {
-        UIDropOperation::Copy => Some(TransferActions::COPY),
-        UIDropOperation::Move => Some(TransferActions::MOVE),
+        UIDropOperation::Copy | UIDropOperation::Move => Some(TransferActions::COPY),
         _ => None,
     }
 }
@@ -331,7 +345,8 @@ fn picture_of(
 ) -> Option<Retained<UITargetedDragPreview>> {
     let (left, top) = (bounds.left(), bounds.top());
     let (width, height) = (bounds.width(), bounds.height());
-    if width <= 0.0 || height <= 0.0 {
+    // A container out of its window, as after the application closed it, is refused by an exception.
+    if width <= 0.0 || height <= 0.0 || !bounds.is_finite() || view.window().is_none() {
         return None;
     }
     let frame = CGRect::new(CGPoint::new(left, top), CGSize::new(width, height));
@@ -535,6 +550,17 @@ impl DragOut {
         Self {
             _delegate: delegate,
             source,
+        }
+    }
+
+    /// What the view tells of each press whose finger came up, which ends a lift that never began: UIKit
+    /// does not document that such a lift always returns.
+    pub(crate) fn release_hook(&self) -> impl Fn(PressId) + 'static {
+        let source = Rc::downgrade(&self.source);
+        move |press| {
+            if let Some(source) = source.upgrade() {
+                source.released(press);
+            }
         }
     }
 
