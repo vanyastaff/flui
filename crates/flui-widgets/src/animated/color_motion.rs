@@ -58,7 +58,7 @@ impl MotionScope {
 /// use std::cell::RefCell;
 /// use std::rc::Rc;
 ///
-/// use flui_foundation::Listenable;
+/// use flui_foundation::{ChangeNotifier, Listenable};
 /// use flui_foundation::geometry::{Point, Rect};
 /// use flui_layer::TrackTime;
 /// use flui_painting::paint::Paint;
@@ -68,7 +68,7 @@ impl MotionScope {
 /// #[derive(Debug)]
 /// struct Lamp {
 ///     color: Rc<RefCell<ColorMotion>>,
-///     repaint: Rc<dyn Listenable>,
+///     repaint: Rc<ChangeNotifier>,
 /// }
 ///
 /// impl CustomPainter for Lamp {
@@ -80,7 +80,7 @@ impl MotionScope {
 ///     }
 ///
 ///     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-///         Some(Rc::clone(&self.repaint))
+///         Some(self.repaint.clone())
 ///     }
 ///
 ///     fn motion_settled(&self, at: TrackTime) {
