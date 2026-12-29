@@ -150,6 +150,8 @@ mod editable_text_lines;
 mod editable_text_platform_selection;
 #[path = "editable_text_spelling.rs"]
 mod editable_text_spelling;
+#[path = "editing_model.rs"]
+mod editing_model;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
