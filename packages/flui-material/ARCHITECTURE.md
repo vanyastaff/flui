@@ -674,7 +674,7 @@ column its full horizontal padding. Only the absence of both tiers selects
 the default half-padding beside the checkbox. Heading and data cells consume
 the same resolved choice.
 
-The `painted_control_contracts` rows
+The `selection_control_contracts` rows
 `themed_checkbox_margin_matches_the_same_widget_margin` and
 `checkbox_margin_override_beats_the_theme_without_changing_default_spacing`
 compare actual mounted heading/data text insets and checkbox-column widths;

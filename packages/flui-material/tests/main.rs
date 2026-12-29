@@ -532,7 +532,7 @@ fn ink_feedback_contracts() {
 
 /// Checkbox, radio, switch and the data table's selection column: tap dispatch, tri-state semantics and disabled handling.
 #[test]
-fn painted_control_contracts() {
+fn selection_control_contracts() {
     common::run_cases(&[
         (
             "checkbox::indeterminate tristate exports mixed semantics",
