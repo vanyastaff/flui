@@ -817,7 +817,7 @@ One service pass of the build owner, around them:
    unbuilt takes the id out of the set. A service that panicked ends the pass at that host
    (`:321-324`).
 4. Build the subtrees of the children just mounted (`:336-338`), mark each host that answered
-   `Worked` for layout. The fixpoint finalizes after its last pass (ADR-0050 §3).
+   `Worked` for layout. What left the tree is unmounted after the last pass (ADR-0050 §3).
 
 ### §4 A child's key has one source and one mirror
 

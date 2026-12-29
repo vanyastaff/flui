@@ -375,12 +375,12 @@ fn a_service_that_stops_leaves_no_other_list_unserved() {
     }
 }
 
-/// The service first unmounts what left the tree under a `GlobalKey` and was not taken back, then
-/// tells a subscriber of the requests it took from the layout. A state that panics as it is dropped,
-/// a subscriber that panics, or both take no request with them: the list gets its items in the next
-/// frame, and the first panic goes on.
+/// The service tells a subscriber of the requests it took from the layout, and what left the tree
+/// under a `GlobalKey` and was not taken back is unmounted after the last one. A subscriber that
+/// panics, a state that panics as it is dropped, or both take no request with them: the list has its
+/// items by the end of the next frame, and the first panic goes on.
 #[test]
-fn a_panic_before_the_service_leaves_the_lists_asking() {
+fn a_panic_around_the_service_leaves_no_list_without_its_items() {
     for (state_panics, subscriber_panics) in [(true, false), (false, true), (true, true)] {
         let armed = Rc::new(Cell::new(false));
         let rows = |count| list_of(count, |_| Row::default().boxed());
@@ -416,15 +416,15 @@ fn a_panic_before_the_service_leaves_the_lists_asking() {
             }
         };
         with_a_subscriber_that_fails_at(told_of_requests, || {
-            let first = if state_panics {
-                "the view cannot be dropped"
-            } else {
+            let first = if subscriber_panics {
                 "the subscriber fails"
+            } else {
+                "the view cannot be dropped"
             };
             assert_eq!(failure(|| list.show(&alone)), first);
         });
         assert!(told.load(Ordering::Relaxed), "the requests were taken");
-        assert_eq!(list.residents(), [], "the service did not start");
+        assert_eq!(list.residents().is_empty(), subscriber_panics);
 
         list.run_frame();
 

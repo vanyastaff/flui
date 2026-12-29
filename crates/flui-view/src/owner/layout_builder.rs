@@ -36,6 +36,7 @@ use std::{
     rc::Rc,
 };
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId, SlotSet};
 use flui_objects::BuildDuringLayoutCell;
 // Only the `testing` registration helper names the concrete cell; the registry
@@ -606,7 +607,7 @@ impl BuildOwner {
     ///
     /// Elements the frame's build took out of the tree and that a `GlobalKey`
     /// may still claim wait for the last pass, since a builder's or a lazy
-    /// host's child claims its key only as it is built here; they are finalized
+    /// host's child claims its key only as it is built here; they are unmounted
     /// once the tree settles, or once a pass fails. What their disposal hands to
     /// an element that stays is built and laid out before this returns, once.
     ///
@@ -618,18 +619,38 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> Result<(), flui_foundation::TreeError<flui_rendering::error::RenderError>> {
-        let settled = self.settle_passes(tree, pipeline);
-        let disposes = self.has_inactive_elements();
-        self.finalize_tree(tree);
-        if settled.is_err() || !disposes || !self.build_what_waits(tree) {
-            return settled;
+        let disposed = self.settle_and_unmount(tree, pipeline)?;
+        if disposed && self.build_what_waits(tree) {
+            self.settle_and_unmount(tree, pipeline)?;
         }
-        let settled = self.settle_passes(tree, pipeline);
-        self.finalize_tree(tree);
-        settled
+        Ok(())
     }
 
-    /// The passes of [`Self::settle_layout_with_builders`], which finalize
+    /// [`Self::settle_passes`], then unmounts what they and the build before
+    /// them let go, also when a pass fails; answers whether there was any.
+    ///
+    /// The verdict on the frame's `GlobalKey` declarations is its end's
+    /// ([`Self::service_child_requests`]), which a frame that fails has here.
+    fn settle_and_unmount(
+        &mut self,
+        tree: &mut ElementTree,
+        pipeline: &PipelineCell,
+    ) -> Result<bool, flui_foundation::TreeError<flui_rendering::error::RenderError>> {
+        let mut failure = FirstPanic::new();
+        let settled = failure.contain(|| self.settle_passes(tree, pipeline));
+        let disposed = self.has_inactive_elements();
+        if let Some(Ok(())) = settled {
+            failure.absorb(self.unmount_inactive_elements(tree));
+        } else {
+            failure.contain(|| self.finalize_tree(tree));
+        }
+        failure.resume();
+        settled
+            .expect("BUG: a panic of the passes was resumed")
+            .map(|()| disposed)
+    }
+
+    /// The passes of [`Self::settle_layout_with_builders`], which unmount
     /// nothing.
     fn settle_passes(
         &mut self,

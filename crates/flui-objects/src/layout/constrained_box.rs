@@ -401,10 +401,11 @@ mod normalize_tests {
         assert_eq!(layouts.get(), 1);
         // The node still records the constraints it stands under now.
         assert_eq!(
-            run.owner()
-                .render_tree()
-                .get(boxed)
-                .and_then(|node| node.as_box()?.state().constraints().copied()),
+            run.owner().render_tree().get(boxed).and_then(|node| node
+                .as_box()?
+                .state()
+                .constraints()
+                .copied()),
             Some(BoxConstraints::loose(Size::new(1024.0, 768.0)))
         );
         assert_eq!(

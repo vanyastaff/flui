@@ -794,7 +794,7 @@ pub trait BindingRuntime: sealed::Sealed {
     /// between the build drain and inactive-element finalization.
     ///
     /// The caller goes on to [`WidgetsBinding::settle_layout_with_builders`],
-    /// which finalizes the elements the layout may still claim.
+    /// which unmounts the elements the layout did not claim.
     ///
     /// Only a [`FramePhaseMarker`] write occurs while the binding's inner
     /// write guard and debug building-flag guard remain active; no external

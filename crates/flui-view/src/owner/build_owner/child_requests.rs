@@ -10,18 +10,6 @@ use flui_rendering::pipeline::PipelineCell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Which finalize step a service pass of the lazy hosts ends with: see
-/// [`BuildOwner::service_child_requests_between_passes`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ServiceFinalize {
-    /// Unmount the evicted children and verify the frame's `GlobalKey`
-    /// reservations (the post-`run_frame` call).
-    Frame,
-    /// Leave the evicted children and the ledger to the fixpoint this pass is
-    /// one of: a later pass may still claim a child by its `GlobalKey`.
-    ByFixpoint,
-}
-
 /// What a service pass keeps between frames.
 #[derive(Debug, Default)]
 pub(super) struct LazyServiceState {
@@ -71,7 +59,14 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_child_requests_impl(tree, pipeline, ServiceFinalize::Frame, ServicePass::Build)
+        let mut failure = FirstPanic::new();
+        let worked = failure
+            .contain(|| self.service_child_requests_impl(tree, pipeline, ServicePass::Build));
+        // The end of the frame: the evicted children, and those of a host a reconcile removed.
+        // With nothing to unmount the `GlobalKey` declarations of the frame have their verdict still.
+        failure.contain(|| self.finalize_tree(tree));
+        failure.resume();
+        worked.unwrap_or(false)
     }
 
     /// [`Self::service_child_requests`] as run between two layout passes of
@@ -88,12 +83,7 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_child_requests_impl(
-            tree,
-            pipeline,
-            ServiceFinalize::ByFixpoint,
-            ServicePass::Build,
-        )
+        self.service_child_requests_impl(tree, pipeline, ServicePass::Build)
     }
 
     /// Evict by the regions of the last layout pass and leave the wanted keys
@@ -115,12 +105,7 @@ impl BuildOwner {
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
     ) -> bool {
-        self.service_child_requests_impl(
-            tree,
-            pipeline,
-            ServiceFinalize::ByFixpoint,
-            ServicePass::EvictOnly,
-        )
+        self.service_child_requests_impl(tree, pipeline, ServicePass::EvictOnly)
     }
 
     /// Whether a host of the last service pass left keys unbuilt at its cap: a
@@ -134,28 +119,16 @@ impl BuildOwner {
         &mut self,
         tree: &mut ElementTree,
         pipeline: &PipelineCell,
-        finalize: ServiceFinalize,
         pass: ServicePass,
     ) -> bool {
-        let finalize = |owner: &mut Self, tree: &mut ElementTree| match finalize {
-            ServiceFinalize::Frame => owner.finalize_tree(tree),
-            ServiceFinalize::ByFixpoint => {}
-        };
         // Before any early return: this pass follows a layout, with or without a host to serve.
         self.keep_alive.clear_mark();
         self.lazy_service.left_unbuilt = false;
 
         let mut hosts = std::mem::take(&mut self.lazy_service.hosts);
         let mut failure = FirstPanic::new();
-        // `build_scope` does not call `finalize_tree`, so children whose host a reconcile removed
-        // are cleaned up here, whether or not a host is owed a service. Without this, those
-        // elements and their render nodes would stay until a pass that serves one.
-        if !self.inactive_elements.is_empty() {
-            failure.contain(|| finalize(self, tree));
-        }
         pipeline.with(|pipeline_owner| pipeline_owner.copy_pending_lazy_hosts(&mut hosts));
-        // A subscriber that panics here is held until the hosts ask again, as a destructor of the
-        // finalize is.
+        // A subscriber that panics here is held until the hosts ask again.
         if !hosts.is_empty() {
             failure.contain(|| {
                 tracing::debug!(
@@ -230,8 +203,6 @@ impl BuildOwner {
         mark_hosts_for_layout(pipeline, &hosts, &mut failure);
         self.keep_host_buffer(hosts);
         failure.resume();
-        // The evicted children, and those of a host removed on the way.
-        finalize(self, tree);
         worked > 0
     }
 

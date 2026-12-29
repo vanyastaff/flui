@@ -553,10 +553,12 @@ listener or another thread queued after the frame's drain, a frame early. It
 continues the frame's report and re-entry budget (`build_scope_impl`, not
 `build_scope`): an element capped earlier in the frame (Decision 2) is capped
 again, and what the build's own disposals schedule waits for the next frame.
-A window with a layout builder or a lazy host finalizes after its layout
+A window with a layout builder or a lazy host unmounts after its layout
 instead, since a child they build there may claim an element that the frame's
-build let go: `settle_layout_with_builders` runs its passes, finalizes once,
-builds what the disposals scheduled and lays that out, once too. The build
+build let go: `settle_layout_with_builders` runs its passes, unmounts once,
+builds what the disposals scheduled and lays that out, once too. The verdict
+on the frame's `GlobalKey` declarations is then its last step's,
+`service_child_requests`. The build
 runs inside the runtime's `Finalize` segment phase where no layout may claim
 anything, so a panic
 it raises is reported in that phase. Flutter unmounts the inactive elements

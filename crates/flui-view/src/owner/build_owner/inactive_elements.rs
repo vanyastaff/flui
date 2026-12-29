@@ -149,13 +149,11 @@ impl BuildOwner {
         waits
     }
 
-    /// Whether the frame's layout may still claim an inactive element by its
-    /// `GlobalKey`: a builder or a lazy host builds its children there, after
-    /// the frame's build.
-    pub(crate) fn layout_may_claim_inactive(&self) -> bool {
-        self.has_inactive_elements()
-            && (!self.layout_builder_registry.is_empty()
-                || !self.child_manager_registry.borrow().is_empty())
+    /// Whether the frame's layout builds more of the tree: a layout builder and
+    /// a lazy host build their children there, and one may claim by its
+    /// `GlobalKey` an element that the frame's build let go.
+    pub(crate) fn layout_builds_children(&self) -> bool {
+        !self.layout_builder_registry.is_empty() || !self.child_manager_registry.borrow().is_empty()
     }
 
     /// Verify this frame's `GlobalKey` declarations, then clear them.
@@ -190,7 +188,10 @@ impl BuildOwner {
     /// Returns the first panic of what the elements held or of a subscriber told
     /// of the sweep, for the caller to resume once its own work is done.
     #[must_use]
-    fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) -> FirstPanic {
+    pub(in crate::owner) fn unmount_inactive_elements(
+        &mut self,
+        tree: &mut ElementTree,
+    ) -> FirstPanic {
         let mut failure = FirstPanic::new();
         if self.inactive_elements.is_empty() {
             let now = self.retired.mark();

@@ -978,9 +978,9 @@ impl WidgetsBinding {
         before_finalize();
 
         // Finalization phase: unmount inactive elements, and build what their
-        // disposals scheduled. Those the layout may still claim wait for it:
-        // `settle_layout_with_builders` finalizes them.
-        if layout == Layout::None || !inner.build_owner.layout_may_claim_inactive() {
+        // disposals scheduled. A layout that builds children may still claim
+        // them, so it unmounts them once it settled.
+        if layout == Layout::None || !inner.build_owner.layout_builds_children() {
             let WidgetsBindingInner {
                 ref mut build_owner,
                 ref mut element_tree,
