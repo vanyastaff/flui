@@ -2178,16 +2178,17 @@ keyboard path's `next_word_start`/`previous_word_start`
 position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
-`drag_anchor.set(None)` in the same callback stops the plain tap/drag
-handling this composition wraps from clobbering the word selection on
-the second contact's next move before it lifts — near-guaranteed on
-touch, where a finger is essentially never perfectly still between down
-and up.
+The same callback makes the contact go on by word: what the drag selected stays selected
+and grows word by word (`PressUnit`). A finger selects nothing more after it, since it is
+seldom still between down and up. The clicks after the second are counted in the field
+(`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
+counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
+Linux, and so on by platform (`PressUnit::of`).
 
-**Why not a text-specific detector.** A specialized gesture-detector subtype
-would also own triple-tap and drag-selection-handle gestures that do not exist;
-building one for a single callback would be premature machinery for what
-`GestureDetector`'s generic API already covers.
+**Why the field counts on.** A press places its caret at once, though an ancestor holds the
+arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
+when it has won. The double tap stays in the arena, where it takes the contact from the
+scrollable around the field.
 
 **Consequences, named rather than left to be discovered:**
 
@@ -4357,7 +4358,7 @@ other navigator places itself in the host list of the page it is built under
 (`navigator/back_root.rs`, `BackStacks`), and both are decided again in
 `did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
 `NavigationOp::Pop`, goes to the slot's root and descends from it: of the
-inner navigators of its top page that no hidden scope covers
+inner navigators of its top page whose pages their Router still holds and that no hidden scope covers
 (`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
 by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
 holds the focus goes first, then the rest by activation stamp, latest first.

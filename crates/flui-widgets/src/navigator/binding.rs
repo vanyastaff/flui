@@ -119,6 +119,9 @@ pub struct TransitionPeer {
     pub(crate) completed: super::lifecycle::Terminal<Rc<CompletedSignal>>,
     /// Weak owner callback used when the mounted navigator acquires another clock.
     pub(crate) rebind_clock: Rc<ClockRebind>,
+    /// Weak owner callback that ends the entrance or the exit under way at its
+    /// end, used when the navigator goes out of sight.
+    pub(crate) finish_run: Rc<dyn Fn()>,
 }
 
 impl TransitionPeer {
@@ -138,6 +141,7 @@ impl Clone for TransitionPeer {
             group: self.group,
             completed: super::lifecycle::Terminal::new(Rc::clone(&self.completed)),
             rebind_clock: Rc::clone(&self.rebind_clock),
+            finish_run: Rc::clone(&self.finish_run),
         }
     }
 }

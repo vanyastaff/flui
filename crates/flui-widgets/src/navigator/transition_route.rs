@@ -712,6 +712,7 @@ impl<T: 'static> Route for TransitionRoute<T> {
         // Publish the primary animation so the route below can coordinate.
         if let Some(binding) = self.inner.binding.get() {
             let weak = Rc::downgrade(&self.inner);
+            let finishes = Rc::downgrade(&self.inner);
             binding.publish_peer(TransitionPeer {
                 animation: Some(Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>),
                 can_transition_from: self.can_transition_from,
@@ -720,6 +721,13 @@ impl<T: 'static> Route for TransitionRoute<T> {
                 rebind_clock: Rc::new(move |vsync| {
                     if let Some(inner) = weak.upgrade() {
                         inner.rebind_clock(vsync);
+                    }
+                }),
+                finish_run: Rc::new(move || {
+                    if let Some(controller) = finishes.upgrade().and_then(|it| it.controller())
+                        && let Err(error) = controller.finish()
+                    {
+                        tracing::error!(%error, "a route out of sight keeps its transition");
                     }
                 }),
             });

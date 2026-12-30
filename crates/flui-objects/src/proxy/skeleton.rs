@@ -12,47 +12,49 @@
 //!
 //! # Dirty-marking rule
 //!
-//! The node subscribes to its phase in `attach`; a tick marks paint only.
-//! Paint reads the cached phase, never the animation. Where the sweep is stated as a motion track
+//! A tick of the phase marks the paint alone.
+//! Where the sweep is stated as a motion track
 //! (ADR-0439 §2) the node paints once: the gradient over all the way it goes, moved by the track
 //! inside the box that stands still, the same colours a paint a tick would give. Without a band, or
 //! without an anchor above it, the skeleton paints its flat base colour.
 
-use flui_animation::ProxyAnimation;
+use std::rc::Rc;
+
+use flui_animation::Animation;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Point, RRect, Rect, Size};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_layer::{MotionTrack, RepeatTrack, TransformTrack};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
-use flui_rendering::{
-    RenderUpdateImpact,
-    constraints::BoxConstraints,
-    context::{BoxDryLayoutContext, BoxLayoutContext, PaintContext},
-    delegates::InkMotion,
-    parent_data::BoxParentData,
-    pipeline::LocalRenderInvalidationHandle,
-    traits::RenderBox,
-};
+use flui_rendering::RenderResult;
+use flui_rendering::context::PaintContext;
+use flui_rendering::delegates::InkMotion;
+use flui_rendering::layout::{BoxLayout, Cx, Hooks, Render, RenderConfig, Room, Tracked};
 
-use crate::animation_sample::AnimationSample;
 use crate::shimmer::ShimmerBand;
 
 /// A placeholder box in a flat base colour, highlighted by the shimmer band
 /// of its nearest paint anchor.
 ///
-/// It fills the space its constraints allow: the full width times
-/// [`width_factor`](Self::width_factor) when the width is bounded and the
+/// It fills the space its constraints allow: its share of the width
+/// ([`with_width_factor`](Self::with_width_factor)) when that is bounded and the
 /// full height when the height is bounded, the minimum on an unbounded axis.
-/// Corners round by [`corner_radius`](Self::corner_radius), clamped to half
-/// the shorter side, so an infinite radius draws a circle in a square box
-/// and a stadium otherwise.
-#[derive(Debug)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderSkeleton {
+    #[affects(paint)]
     base: Color,
-    corner_radius: f64,
-    width_factor: f64,
+    #[affects(paint)]
     band: Option<ShimmerBand>,
-    phase: AnimationSample<f64>,
+    /// At least 0; infinite for a stadium.
+    #[affects(paint)]
+    corner_radius: f64,
+    /// Within `0..=1`.
+    #[affects(layout)]
+    width_factor: f64,
+    #[affects(paint)]
+    phase: Tracked<f64>,
+    #[affects(paint)]
     sweep: Option<RepeatTrack>,
 }
 
@@ -60,97 +62,49 @@ impl RenderSkeleton {
     /// A placeholder in `base`, swept by `band` (if any) at `phase`, which
     /// runs `0..1` once per sweep.
     #[must_use]
-    pub fn new(base: Color, band: Option<ShimmerBand>, phase: ProxyAnimation<f64>) -> Self {
+    pub fn new(base: Color, band: Option<ShimmerBand>, phase: Rc<dyn Animation<f64>>) -> Self {
         Self {
             base,
+            band,
             corner_radius: 0.0,
             width_factor: 1.0,
-            band,
-            phase: AnimationSample::new(phase, 0.0, |value| value.is_finite()),
+            phase: Tracked::new(phase),
             sweep: None,
         }
     }
 
-    /// The flat colour, and the band's colour outside the highlight.
+    /// Rounds the corners by `radius`, or by half the shorter side where that is less, so an
+    /// infinite radius draws a circle in a square box and a stadium otherwise. A negative or NaN
+    /// radius draws square corners.
     #[must_use]
-    pub fn base(&self) -> Color {
-        self.base
+    pub const fn with_corner_radius(mut self, radius: f64) -> Self {
+        self.corner_radius = if radius > 0.0 { radius } else { 0.0 };
+        self
     }
 
-    /// Sets the base colour.
-    pub fn set_base(&mut self, base: Color) -> RenderUpdateImpact {
-        if self.base == base {
-            return RenderUpdateImpact::NONE;
-        }
-        self.base = base;
-        RenderUpdateImpact::PAINT
-    }
-
-    /// The radius the corners round by before clamping.
+    /// Takes the share `factor` of a bounded width, brought into `0..=1`; a NaN takes all of it.
     #[must_use]
-    pub fn corner_radius(&self) -> f64 {
-        self.corner_radius
-    }
-
-    /// Sets the corner radius; a negative or NaN radius draws square corners.
-    pub fn set_corner_radius(&mut self, radius: f64) -> RenderUpdateImpact {
-        if self.corner_radius.to_bits() == radius.to_bits() {
-            return RenderUpdateImpact::NONE;
-        }
-        self.corner_radius = radius;
-        RenderUpdateImpact::PAINT
-    }
-
-    /// The share of a bounded width the placeholder takes.
-    #[must_use]
-    pub fn width_factor(&self) -> f64 {
-        self.width_factor
-    }
-
-    /// Sets the share of a bounded width the placeholder takes, clamped to
-    /// `0..=1`; a NaN factor takes the full width.
-    pub fn set_width_factor(&mut self, factor: f64) -> RenderUpdateImpact {
-        let factor = if factor.is_nan() {
+    pub const fn with_width_factor(mut self, factor: f64) -> Self {
+        self.width_factor = if factor.is_nan() {
             1.0
         } else {
             factor.clamp(0.0, 1.0)
         };
-        if self.width_factor.to_bits() == factor.to_bits() {
-            return RenderUpdateImpact::NONE;
-        }
-        self.width_factor = factor;
-        RenderUpdateImpact::LAYOUT
-    }
-
-    /// The band sweeping the placeholder, if any.
-    #[must_use]
-    pub fn band(&self) -> Option<ShimmerBand> {
-        self.band
-    }
-
-    /// Sets the band; `None` paints the flat base colour.
-    pub fn set_band(&mut self, band: Option<ShimmerBand>) -> RenderUpdateImpact {
-        if self.band == band {
-            return RenderUpdateImpact::NONE;
-        }
-        self.band = band;
-        RenderUpdateImpact::PAINT
-    }
-
-    /// The motion the raster side sweeps the band by, if it does.
-    #[must_use]
-    pub fn sweep(&self) -> Option<RepeatTrack> {
-        self.sweep
+        self
     }
 
     /// Has the raster side sweep the band by `sweep`, which goes from `0` to `1` once a round, in
     /// place of the phase; `None` sweeps it by the phase.
-    pub fn set_sweep(&mut self, sweep: Option<RepeatTrack>) -> RenderUpdateImpact {
-        if self.sweep == sweep {
-            return RenderUpdateImpact::NONE;
-        }
+    #[must_use]
+    pub const fn with_sweep(mut self, sweep: Option<RepeatTrack>) -> Self {
         self.sweep = sweep;
-        RenderUpdateImpact::PAINT
+        self
+    }
+
+    /// The last phase read off the animation.
+    #[must_use]
+    pub const fn phase(&self) -> f64 {
+        *self.phase.value()
     }
 
     /// The motion of the band over a placeholder of `shape` whose anchor is of `extent`, and the
@@ -166,79 +120,10 @@ impl RenderSkeleton {
         Some((motion, shape.rect.union(&start)))
     }
 
-    /// The last sampled phase.
-    #[must_use]
-    pub fn phase(&self) -> f64 {
-        self.phase.get()
-    }
-
-    fn radius(&self, size: Size) -> f64 {
-        let half_side = size.width.min(size.height) / 2.0;
-        if self.corner_radius > 0.0 {
-            self.corner_radius.min(half_side)
-        } else {
-            0.0
-        }
-    }
-
-    fn layout_size(&self, constraints: BoxConstraints) -> Size {
-        let width = if constraints.max_width.is_finite() {
-            constraints.max_width * self.width_factor
-        } else {
-            constraints.min_width
-        };
-        let height = if constraints.max_height.is_finite() {
-            constraints.max_height
-        } else {
-            constraints.min_height
-        };
-        constraints.constrain(Size::new(width, height))
-    }
-}
-
-impl flui_foundation::inspect::Inspect for RenderSkeleton {
-    fn kind(&self) -> &'static str {
-        "RenderSkeleton"
-    }
-
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("base", &self.base);
-        out.field("corner_radius", &self.corner_radius)
-            .unit(flui_foundation::inspect::Unit::LogicalPx);
-        out.field("width_factor", &self.width_factor)
-            .unit(flui_foundation::inspect::Unit::Fraction);
-        out.field("band", &self.band.is_some()).default(&false);
-        out.field("tracked", &self.sweep.is_some()).default(&false);
-    }
-}
-
-impl RenderBox for RenderSkeleton {
-    type Arity = Leaf;
-    type ParentData = BoxParentData;
-
-    /// The default `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        Ok(self.layout_size(*ctx.constraints()))
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        _ctx: &mut BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        Ok(self.layout_size(constraints))
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let size = ctx.size();
+    fn paint(&self, size: Size, ctx: &mut PaintContext<'_, Leaf>) {
         let rect = Rect::from_origin_size(Point::ZERO, size);
-        let shape = RRect::from_rect_circular(rect, self.radius(size));
+        let radius = self.corner_radius.min(size.width.min(size.height) / 2.0);
+        let shape = RRect::from_rect_circular(rect, radius);
         let mut paint = Paint::fill(self.base);
         if let Some(band) = self.band
             && let Some(anchor) = ctx.paint_anchor()
@@ -257,12 +142,34 @@ impl RenderBox for RenderSkeleton {
         }
         ctx.canvas().draw_rrect(shape, &paint);
     }
+}
 
-    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.phase.attach(&handle, RenderUpdateImpact::PAINT);
+impl Inspect for RenderSkeleton {
+    fn kind(&self) -> &'static str {
+        "RenderSkeleton"
     }
 
-    fn detach(&mut self) {
-        self.phase.detach();
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("base", &self.base);
+        out.field("corner_radius", &self.corner_radius)
+            .unit(Unit::LogicalPx);
+        out.field("width_factor", &self.width_factor)
+            .unit(Unit::Fraction);
+        out.field("band", &self.band.is_some()).default(&false);
+        out.field("tracked", &self.sweep.is_some()).default(&false);
+    }
+}
+
+impl Render for RenderSkeleton {
+    type Children = ();
+
+    const HOOKS: Hooks<Self> =
+        Hooks::<Self>::NONE.paint(|shown, ctx| shown.node.paint(shown.size, ctx));
+}
+
+impl BoxLayout for RenderSkeleton {
+    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+        let most = room.fill(Size::ZERO);
+        Ok(Size::new(most.width * self.width_factor, most.height))
     }
 }
