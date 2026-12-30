@@ -157,10 +157,10 @@ marks the reader whether or not the line moved. A container that reads its child
 report its own (a column, a wrap) is such a reader too, whatever its alignment: it is laid out once
 more when a builder below it runs for the first time.
 
-Removing a subtree evicts its records with its poison records. A detached one takes them along: its
+Removing a subtree evicts its records with its poison records. A detached one keeps them: its
 boxes keep the geometry those reads gave them, and a box that takes the constraints it had is
-served, so a reader below it does not read again where the subtree is attached. The records of the
-roots are dropped, since their readers are the parents they left.
+served, so a reader below it does not read again where the subtree is attached. The record of a
+root costs the parent it comes to one layout at most.
 
 ### §3 Multi-child objects select the line their layout exposes
 

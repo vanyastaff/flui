@@ -353,7 +353,7 @@ const STANDING: &[StandsAtTwice] = &[
         ("data-table", 390),
         AuditRule::TargetSize,
         "this cell's hit region is 14.92 × 48 ",
-        11,
+        6,
         "the last column stands past the window, as the table's overflow above",
     ),
 ];

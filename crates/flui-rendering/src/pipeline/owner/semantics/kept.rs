@@ -99,6 +99,8 @@ pub(super) struct ChildPlace<'a> {
 pub(super) struct NodeFacts {
     /// See [`BuiltSemanticsNode::contained`](super::BuiltSemanticsNode::contained).
     pub(super) contained: bool,
+    /// See [`ClippedRect::is_shown`](super::clips::ClippedRect::is_shown).
+    pub(super) is_shown: bool,
     /// See [`BuiltSemanticsNode::holds_popup`](super::BuiltSemanticsNode::holds_popup).
     pub(super) holds_popup: bool,
     /// It holds a position in a set numbered above it: see
@@ -194,6 +196,7 @@ impl SubtreeRecord {
                         space: Offset::ZERO,
                         facts: NodeFacts {
                             contained: built.contained,
+                            is_shown: built.is_shown,
                             holds_popup: built.holds_popup,
                             declares_position: built.declares_position(),
                             membership: None,
@@ -414,6 +417,7 @@ impl KeptSubtrees {
                     };
                     was.identity == now.identity
                         && was.facts.contained == now.facts.contained
+                        && was.facts.is_shown == now.facts.is_shown
                         && was.facts.holds_popup == now.facts.holds_popup
                         && was.facts.declares_position == now.facts.declares_position
                         && arena

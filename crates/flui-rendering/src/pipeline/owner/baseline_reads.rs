@@ -205,52 +205,10 @@ impl BaselineReads {
         }
     }
 
-    /// Drops the records of removed nodes. Ids are generational, so a stale
-    /// record never aliases a new node; this keeps the map from growing
-    /// across tree churn.
+    /// Drops the records of removed nodes. Ids are generational,
+    /// so a stale record never aliases a new node; this keeps the map from
+    /// growing across tree churn.
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         evict_records(self.seen.get_mut(), removed, |_, _| {});
-    }
-
-    /// Takes the records of a subtree that leaves its place, for
-    /// [`Self::restore`]. Those of its `roots` are dropped: their readers are
-    /// the parents it leaves.
-    pub(super) fn take(&mut self, moved: &SlotSet<RenderId>, roots: &[RenderId]) -> KeptReads {
-        let mut kept = Vec::new();
-        evict_records(self.seen.get_mut(), moved, |id, seen| {
-            if !roots.contains(&id) {
-                kept.push((id, seen));
-            }
-        });
-        KeptReads(kept)
-    }
-
-    /// Puts back what [`Self::take`] took, as the subtree is attached again. A
-    /// box that waited for its comparison waits for the next one.
-    pub(super) fn restore(&mut self, kept: KeptReads) {
-        let seen = self.seen.get_mut();
-        for (id, record) in kept.0 {
-            if record.is_to_compare {
-                self.to_compare.push(id);
-            }
-            seen.insert(id, record);
-        }
-    }
-}
-
-/// The records of a detached subtree, which nothing reads until it is attached.
-#[derive(Debug, Default)]
-pub(super) struct KeptReads(Vec<(RenderId, Seen)>);
-
-impl KeptReads {
-    /// Takes the records of a part that goes elsewhere, without those of its `roots`.
-    pub(super) fn split_off(&mut self, part: &SlotSet<RenderId>, roots: &[RenderId]) -> Self {
-        let mut split = Vec::new();
-        for (id, seen) in self.0.extract_if(.., |(id, _)| part.contains(*id)) {
-            if !roots.contains(&id) {
-                split.push((id, seen));
-            }
-        }
-        Self(split)
     }
 }
