@@ -12,8 +12,8 @@ use crate::common::{LaidOut, lay_out, loose};
 use flui_foundation::testing::goals::Goals;
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
-    ClipRect, Column, CustomScrollView, ItemCount, ListView, MergeSemantics, Semantics,
-    SingleChildScrollView, SizedBox, SliverList, SliverPadding, SliverToBoxAdapter, Transform,
+    ClipRect, Column, CustomScrollView, ListView, MergeSemantics, Semantics, SingleChildScrollView,
+    SizedBox, SliverList, SliverPadding, SliverToBoxAdapter, Transform,
 };
 use proptest::prelude::*;
 use std::rc::Rc;
@@ -251,11 +251,7 @@ impl Holder {
             Self::List => ListView::builder(count, 50.0, row).boxed(),
             Self::ListBelowAHeader => CustomScrollView::new((
                 SliverToBoxAdapter::new().child(SizedBox::new(VIEWPORT, HEADER)),
-                SliverPadding::all(PADDING).child(SliverList::new(
-                    ItemCount::Known(count),
-                    50.0,
-                    row,
-                )),
+                SliverPadding::all(PADDING).child(SliverList::new(count, 50.0, Rc::new(row))),
             ))
             .boxed(),
             Self::ScrollView => SingleChildScrollView::new()
