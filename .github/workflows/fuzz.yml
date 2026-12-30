@@ -32,11 +32,11 @@ name: Fuzz
 # to the owning crate's tests (docs/testing.md, "Fuzzing").
 #
 # The `models` job runs the models of the widgets and of the composition ledger
-# over 64 times the random cases
-# a pull request draws (docs/testing.md, "A deep run of the models").
+# over 64 times the random cases a pull request draws (docs/testing.md, "A deep
+# run of the models").
 #
-# No pull request runs this workflow (ADR-0376): a change to a target, its seeds or what it
-# is built from runs the workflow on its branch (`gh workflow run Fuzz --ref
+# No pull request runs this workflow (ADR-0376): a change to a target, its seeds
+# or what it is built from runs the workflow on its branch (`gh workflow run Fuzz --ref
 # <branch>`) at the head that merges, and the night's run sees every other
 # change. A red run on main keeps the "Fuzzing failed on main" issue open, and
 # a green one closes it.
