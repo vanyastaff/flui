@@ -140,8 +140,9 @@ fn a_normal_turns_with_its_target() {
 
     // Normals two long, as a file may state them.
     let mut long = Mesh3d::quad(1.0, 1.0).vertices().to_vec();
-    long.iter_mut()
-        .for_each(|vertex| vertex.normal = [0.0, 0.0, 2.0]);
+    for vertex in &mut long {
+        vertex.normal = [0.0, 0.0, 2.0];
+    }
     let long = Mesh3d::try_new(long, vec![0, 1, 2]);
     let long = long.and_then(|mesh| mesh.with_morph_targets(sheet().morph_targets().to_vec()));
     let long = shown_of(long.expect("four corners"), &[1.0, 0.0]);
