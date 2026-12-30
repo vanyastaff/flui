@@ -2,6 +2,15 @@
 #[cfg(test)]
 #[path = "host_delivery_tests.rs"]
 mod host_delivery_tests;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "installation_end_tests.rs"]
+mod installation_end_tests;
 use super::raster_host::RasterFactory;
 use super::{
     desktop::{OpeningWindow, RenderedMain, install_desktop_window},
@@ -742,6 +751,13 @@ pub(super) fn shutdown_main_window() {
     let mut controller = controller;
     if let Some(controller) = controller.as_mut() {
         super::terminal::contain_terminal("main window cancellation", || controller.cancel());
+    }
+    // The table goes with the loop, and a record it still holds then reads as
+    // `LoopGone`: the opens not finished yet are failed as the quit's first.
+    if let Some(desktop) = &reload {
+        super::terminal::contain_terminal("pending windows' cancellation", || {
+            super::secondary_window::cancel_windows_of(&desktop.windows);
+        });
     }
     // The development reload detaches after the window's pending open is
     // cancelled and before its factory goes.

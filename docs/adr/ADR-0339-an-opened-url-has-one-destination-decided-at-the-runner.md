@@ -192,9 +192,11 @@ its GPU slot, one attempt in thirty turns, then the refusal), the in-crate
 installation was submitted is not reopened), with `a_loan_is_committed_or_returns_its_urls_without_routing`,
 `a_loan_dropped_during_an_unwind_only_returns_its_urls` and
 `a_loan_dropped_while_the_loops_state_is_borrowed_asks_for_its_turn` for the guard itself, and
-`a_link_that_finds_the_loops_state_borrowed_is_routed_on_the_turn_it_asks_for` (§2) (the exits no test
-reaches are in
-[gaps](../gaps.md#some-exits-of-a-windows-installation-have-no-test)),
+`a_link_that_finds_the_loops_state_borrowed_is_routed_on_the_turn_it_asks_for` (§2), the other ends
+of an installation (§5) in-crate: `a_root_that_is_not_attached_refuses_the_link`,
+`a_cancelled_installation_refuses_the_link`, `a_native_window_mapped_already_refuses_the_link` and
+`an_initialization_that_panics_refuses_the_link` (the exits no test reaches are in
+[gaps](../gaps.md#some-exits-of-a-windows-opening-have-no-test)),
 `a_link_after_the_quit_opens_no_window_and_is_refused_at_the_end`,
 `a_reopen_during_a_deferred_quit_opens_when_the_quit_is_abandoned` and
 `a_reopen_during_a_deferred_quit_is_dropped_when_the_quit_goes_ahead` (§4),
