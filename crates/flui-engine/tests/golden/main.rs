@@ -361,20 +361,21 @@ fn scene3d_pbr_wboit() {
     );
 }
 
-/// Deterministic 16x16 RGBA8 sprite with colored border and four quadrants.
-fn test_sprite_image() -> Image {
-    let mut data = vec![0_u8; 16 * 16 * 4];
-    for y in 0..16_usize {
-        for x in 0..16_usize {
-            let idx = (y * 16 + x) * 4;
-            let border = !(3..13).contains(&x) || !(3..13).contains(&y);
+/// Deterministic square RGBA8 sprite of `SIDE` pixels with a colored border and four quadrants.
+fn test_sprite_image<const SIDE: usize>() -> Image {
+    let mut data = vec![0_u8; SIDE * SIDE * 4];
+    let (inside, middle) = (3..SIDE - 3, SIDE / 2);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let idx = (y * SIDE + x) * 4;
+            let border = !inside.contains(&x) || !inside.contains(&y);
             let rgba = if border {
                 [46, 52, 64, 255]
-            } else if x < 8 && y < 8 {
+            } else if x < middle && y < middle {
                 [235, 92, 92, 255]
-            } else if x >= 8 && y < 8 {
+            } else if x >= middle && y < middle {
                 [106, 196, 120, 255]
-            } else if x < 8 {
+            } else if x < middle {
                 [94, 152, 232, 255]
             } else {
                 [242, 201, 76, 255]
@@ -382,11 +383,12 @@ fn test_sprite_image() -> Image {
             data[idx..idx + 4].copy_from_slice(&rgba);
         }
     }
-    Image::from_rgba8(16, 16, data)
+    let side = SIDE as u32;
+    Image::from_rgba8(side, side, data)
 }
 
 fn images_and_filters_scene() -> Scene {
-    let img = test_sprite_image();
+    let img = test_sprite_image::<16>();
     let mut base = Canvas::new();
     base.draw_rect(
         Rect::from_xywh(0.0, 0.0, 256.0, 160.0),

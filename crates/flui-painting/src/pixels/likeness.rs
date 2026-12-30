@@ -73,7 +73,7 @@ impl Likeness {
 
     /// Whether neither measure is above what `room` leaves it.
     #[must_use]
-    pub fn is_within(&self, room: Room) -> bool {
+    pub(super) fn is_within(&self, room: Room) -> bool {
         self.beyond.by <= room.beyond && self.drift.by <= room.drift
     }
 }
@@ -102,11 +102,11 @@ impl std::fmt::Display for Likeness {
 /// `goldens.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Room {
+pub(super) struct Room {
     /// The most [`Likeness::beyond`] may be.
-    pub beyond: u8,
+    pub(super) beyond: u8,
     /// The most [`Likeness::drift`] may be.
-    pub drift: f32,
+    pub(super) drift: f32,
 }
 
 /// How far each pixel of `frame` lies outside the range of `around` in the nine pixels about it.

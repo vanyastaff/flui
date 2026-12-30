@@ -42,7 +42,7 @@ fn a_small_defect_in_any_reference_is_not_alike() {
     let store = GoldenStore::open(super::holder::STORE).expect("the engine's goldens");
     let elsewhere = AdapterIdentity::new("another card", "its driver", "vulkan");
     let names = references();
-    assert!(!names.is_empty());
+    assert_ne!(names, Vec::<String>::new());
     let mut passed = Vec::new();
     for name in &names {
         let image = image::open(store.reference_path(name))

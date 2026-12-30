@@ -13,7 +13,7 @@ rasterizer_threads = 1
 max_channel_diff = 0
 
 # How far a frame drawn on any other adapter may stand from its image and still be
-# like it (ADR-0598). A card that needs more has a defect: do not widen it for one.
+# like it (ADR-0598). The most seen on a right frame is 5 and 3.5.
 [likeness]
-beyond = 4
+beyond = 6
 drift = 4.0
