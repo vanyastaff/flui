@@ -2,6 +2,9 @@
 #[cfg(test)]
 #[path = "host_delivery_tests.rs"]
 mod host_delivery_tests;
+#[cfg(all(test, feature = "testing", not(target_os = "android"), not(target_os = "ios"), not(target_arch = "wasm32")))]
+#[path = "installation_end_tests.rs"]
+mod installation_end_tests;
 use super::raster_host::RasterFactory;
 use super::{
     desktop::{OpeningWindow, RenderedMain, install_desktop_window},
