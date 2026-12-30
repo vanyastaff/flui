@@ -590,7 +590,8 @@ by its own system, before it hands it on.
 stack parses one. `HttpRequest::follow` turns a request into the next one of a redirect, or leaves
 the answer to the caller; `admit_head` and `has_body` say which answers the request admits.
 Another origin is sent only the headers that describe what is asked for, by an allow-list
-(`redirect.rs`). `Http::send` leaves out the headers that frame a message or belong to its
+(`redirect.rs`). Which answer may be kept, how long it holds and what the next request asks its
+server are functions too (`kept.rs`, ADR-0610). `Http::send` leaves out the headers that frame a message or belong to its
 connection, which the stack writes, and refuses a `GET` or a `HEAD` with a body. In a browser the
 page's own rules hold instead: `fetch` gives a page no other.
 

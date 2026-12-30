@@ -88,7 +88,8 @@ lets a test hand every layer the same scripted client.
    an application that never sends links no HTTP client or TLS stack, and without the feature a
    request for `HttpCapability` is refused as not registered. Every host sends through a stack
    of its own, which needs no Tokio, so an embedder's executors send as the host's own lanes do. The caller's future waits on a channel, and each
-   exchange holds a slot of the run's IO lane until its body ends, fails or is dropped; a lane that
+   exchange a caller sent holds a slot of the run's IO lane until its body ends, fails or is dropped
+   (the renewal of a kept answer, ADR-0610 §3, is no caller's and holds none); a lane that
    shuts down under an exchange ends it with `Cancelled`. On the web the page's `fetch` sends
    (`flui_native::http::FetchClient`, a task of the page answering through a channel), and each
    exchange holds a slot of the IO lane from the request until its body ends or is dropped, so the

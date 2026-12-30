@@ -23,7 +23,8 @@
 //!   takes for the same;
 //! - a request ends at its [`deadline`](HttpRequest::deadline), and before it
 //!   once the server is silent past the [`idle_limit`](HttpRequest::idle_limit);
-//! - no cookie is kept, and nothing is answered from a cache of the client's.
+//! - no cookie is kept, and an answer is kept on the disk only for a request
+//!   that asks for it ([`HttpRequest::keep`], ADR-0610).
 //!
 //! In a browser the page's own rules come first, as for any script: it
 //! follows redirects by the Fetch standard, keeps the page's cookies and
@@ -40,9 +41,12 @@ use std::time::Duration;
 
 use crate::capability::Capability;
 
+mod date;
+mod kept;
 mod redirect;
 mod url;
 
+pub use kept::{AnswerTimes, Keep, KeptHead, Standing, seconds_since_epoch};
 pub use url::{HttpUrl, InvalidUrl};
 
 /// What an [`HttpClient`] request resolves to: a `Send` future of `T` or an
@@ -68,6 +72,11 @@ pub trait HttpClient: Send + Sync + 'static {
     /// state its responses come from, its connection pool or its script,
     /// so every handle over that state answers the same one.
     fn authority(&self) -> HttpAuthority;
+
+    /// Remove every answer this client keeps between requests; see
+    /// [`Http::forget_kept`]. One that keeps none has nothing to do, and one
+    /// over another passes it on.
+    fn forget_kept(&self) -> HttpFuture<()>;
 }
 
 /// The identity of what answers an [`HttpClient`]'s requests.
@@ -177,6 +186,19 @@ impl Http {
             .headers
             .retain(|name| !OF_THE_CONNECTION.contains(&name.as_str()));
         self.client.send(request)
+    }
+
+    /// Remove every answer the host keeps on its disk ([`HttpRequest::keep`]):
+    /// at a sign-out, or for a setting that clears the cache. The future is
+    /// ready once they are gone, and an answer that is on its way in this
+    /// process meanwhile is not kept.
+    ///
+    /// Pictures that are decoded already stay in their image cache.
+    ///
+    /// The future fails with [`HttpError::Host`] for what could not be
+    /// removed, and in a browser, whose cache a page cannot empty.
+    pub fn forget_kept(&self) -> HttpFuture<()> {
+        self.client.forget_kept()
     }
 }
 
@@ -431,8 +453,13 @@ pub struct HttpRequest {
     /// How long the server may stay silent before the request fails with
     /// [`HttpError::Timeout`]; see [`Self::idle_limit`].
     pub idle_limit: Duration,
+    /// Whether the answer may come from what the host keeps, and be kept.
+    pub keep: Keep,
     /// The redirects followed so far.
     redirects: u8,
+    /// Whether a redirect took a header away: the application wrote one that
+    /// is for one server alone.
+    left_a_header_behind: bool,
 }
 
 impl HttpRequest {
@@ -460,7 +487,9 @@ impl HttpRequest {
             body_limit: Self::DEFAULT_BODY_LIMIT,
             deadline: Self::DEFAULT_DEADLINE,
             idle_limit: Self::DEFAULT_IDLE_LIMIT,
+            keep: Keep::Never,
             redirects: 0,
+            left_a_header_behind: false,
         }
     }
 
@@ -513,6 +542,14 @@ impl HttpRequest {
     #[must_use = "the builder returns the updated request"]
     pub fn idle_limit(mut self, limit: Duration) -> Self {
         self.idle_limit = limit;
+        self
+    }
+
+    /// Say whether the answer may come from what the host keeps on its disk,
+    /// and be kept there; [`Keep::Never`] unless said.
+    #[must_use = "the builder returns the updated request"]
+    pub fn keep(mut self, keep: Keep) -> Self {
+        self.keep = keep;
         self
     }
 

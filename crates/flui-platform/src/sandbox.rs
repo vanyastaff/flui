@@ -177,6 +177,8 @@ pub struct FlatpakSandbox {
     own: Option<PathBuf>,
     /// Its data folder: `XDG_DATA_HOME`, else `~/.var/app/<id>/data`.
     data_home: Option<PathBuf>,
+    /// Its cache folder: `XDG_CACHE_HOME`, else `~/.var/app/<id>/cache`.
+    cache_home: Option<PathBuf>,
     /// The document portal's folders: Flatpak's mount inside the sandbox and
     /// `$XDG_RUNTIME_DIR/doc`.
     documents: Vec<PathBuf>,
@@ -194,6 +196,13 @@ impl FlatpakSandbox {
     #[must_use]
     pub fn data_home(&self) -> Option<&Path> {
         self.data_home.as_deref()
+    }
+
+    /// Its cache folder, for what may be lost: `XDG_CACHE_HOME`, else
+    /// `~/.var/app/<id>/cache`; `None` when neither names one.
+    #[must_use]
+    pub fn cache_home(&self) -> Option<&Path> {
+        self.cache_home.as_deref()
     }
 
     /// Every folder the sandbox reaches: its own, its private `/tmp`, the
@@ -429,8 +438,11 @@ fn flatpak(
         .as_ref()
         .zip(id.as_ref())
         .map(|(home, id)| home.join(".var").join("app").join(id));
-    let data_home =
-        folder(env, "XDG_DATA_HOME").or_else(|| own.as_ref().map(|own| own.join("data")));
+    let of_its_own = |variable: &str, name: &str| {
+        folder(env, variable).or_else(|| own.as_ref().map(|own| own.join(name)))
+    };
+    let data_home = of_its_own("XDG_DATA_HOME", "data");
+    let cache_home = of_its_own("XDG_CACHE_HOME", "cache");
     let runtime = folder(env, "XDG_RUNTIME_DIR");
     let documents = [
         Some(PathBuf::from("/run/flatpak/doc")),
@@ -449,6 +461,7 @@ fn flatpak(
     FlatpakSandbox {
         own,
         data_home,
+        cache_home,
         documents,
         filesystems,
     }

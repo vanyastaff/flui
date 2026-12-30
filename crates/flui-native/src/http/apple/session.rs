@@ -31,7 +31,7 @@ use objc2_foundation::{
 
 use super::transfer::{Disposition, Measured, Reached, Transfer};
 use crate::http::blocking::coding::Decodes;
-use crate::http::blocking::{Abort, BlockingClient, Connection, Head, Stack, Upload};
+use crate::http::blocking::{Abort, BlockingClient, Connection, Head, KeptAnswers, Stack, Upload};
 use crate::http::header_text;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 
@@ -61,7 +61,14 @@ impl UrlSessionClient {
     /// A client over an ephemeral `NSURLSession` of its own.
     #[must_use]
     pub fn new() -> Self {
-        Self(BlockingClient::new(Session::new()))
+        Self(BlockingClient::new(Session::new(), None))
+    }
+
+    /// The same, which keeps the answers a request asks to keep in `kept`
+    /// ([`HttpRequest::keep`]).
+    #[must_use]
+    pub fn keeping(kept: Arc<KeptAnswers>) -> Self {
+        Self(BlockingClient::new(Session::new(), Some(kept)))
     }
 }
 
@@ -85,6 +92,10 @@ impl HttpClient for UrlSessionClient {
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
         self.0.send(request)
     }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        self.0.forget_kept()
+    }
 }
 
 /// The client's session and the delegate that routes each task's events.
@@ -98,7 +109,8 @@ impl Session {
         let configuration = NSURLSessionConfiguration::ephemeralSessionConfiguration();
         configuration.setTimeoutIntervalForRequest(SYSTEM_TIMEOUT_SECS);
         configuration.setHTTPMaximumConnectionsPerHost(CONNECTIONS);
-        // The client keeps no cookie and no copy of an answer, on any host.
+        // The client keeps no cookie, and what it keeps of the answers is its own to keep, by one set
+        // of rules on every host (ADR-0610).
         configuration.setHTTPCookieStorage(None);
         configuration.setHTTPShouldSetCookies(false);
         configuration.setURLCache(None);

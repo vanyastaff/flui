@@ -73,7 +73,9 @@ A network source is built with the HTTP client that fetches it
 ADR-0280); this crate links no HTTP stack and keeps no connection pool. A caller without a client
 cannot build one: `NetworkImage` answers that case itself. The client drives the request, so the
 lane a load runs on needs no async runtime, and a load with no lanes fetches where it is polled.
-Each request limits its body to 256 MiB.
+Each request limits its body to 256 MiB and lets its answer come from what the host keeps on the disk,
+an old one first (`Keep::OldFirst`, ADR-0610); `ImageSource::keep` says otherwise for a picture whose
+address holds a token.
 `network_loads_fetch_with_the_callers_client_and_recover_after_errors` covers recovery after
 invalid image bytes, no lanes, an error status, a failed request, a panicking client and a load
 handed over to the next request.

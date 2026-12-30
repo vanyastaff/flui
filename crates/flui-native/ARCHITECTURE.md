@@ -6811,6 +6811,11 @@ A `Stack` under it opens one connection for one hop, and answers its head and it
 Linux, WinHTTP, `NSURLSession`, `HttpURLConnection`. The stack follows no redirect, keeps no
 cookie and caches nothing, since those rules are the contract's (ADR-0498).
 
+- **Kept answers.** A request that asks (`HttpRequest::keep`) goes to the disk first, as to one more
+  origin with places of its own (`blocking::serving`), and from there on to its server with the
+  question whether what is kept still holds. What may be kept and how long it holds are functions of
+  the contract; `blocking::kept` holds the files, one for an answer, whole or not there (ADR-0610).
+
 - **Threads and places.** At most 64 threads for a client, each kept for ten seconds without work
   (`blocking::workers`). An origin has six places of its own, and up to 32 while its connection
   carries many requests at once, which `Connection::multiplexes` says; what it takes past six comes
