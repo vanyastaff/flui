@@ -437,13 +437,13 @@ pub fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
         (body, word, found.arrows)
     };
     let (free, _, _) = shown(300);
-    // The window keeps 8 px under the box, which ends 7 px under the bar; six
-    // pixels less than that push the box up by six.
-    let height = (free.bottom() + 7.0 + 8.0 - 6.0).ceil();
+    // The window keeps 8 px under the box, which ends 7 px under the bar; fourteen
+    // pixels less than that push the box up by fourteen, over the handle's room.
+    let height = (free.bottom() + 7.0 + 8.0 - 14.0).ceil();
     let (body, word, arrows) = shown(height as u32);
     let pushed = free.top() - body.top();
     assert!(
-        pushed > 4.0 && pushed < 12.0 && body.top() - 7.0 > word.bottom(),
+        pushed > 12.0 && pushed < 18.0 && body.top() - 7.0 > word.bottom(),
         "the bar moved up by {pushed} and covers no word: {body:?}, {word:?}"
     );
     let [arrow] = arrows.as_slice() else {
