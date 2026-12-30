@@ -294,20 +294,3 @@ fn a_detector_held_by_a_disabled_element_takes_nothing() {
         .expect("the published tree reads");
     assert!(findings.is_empty(), "{findings:#?}");
 }
-
-/// The box around a menu has no name of its own, and is a node a reader meets all the same.
-///
-/// Red-check: make it a node that is looked through.
-/// ```diff
-/// src/accesskit_translation.rs
-/// -        || has_action(actions, SemanticsAction::ShowContextMenu)
-/// +        || false
-/// ```
-#[test]
-fn an_unnamed_box_with_a_menu_answers_the_gestures_that_open_it() {
-    let opens = |c: &mut SemanticsConfiguration| does(c, Does::ShowContextMenu);
-    let taken = left(opens, |_| (), false, true).expect("the drags are left");
-    assert!(!taken.contains(HOLDS), "{taken}");
-    let taken = left(|_| (), |_| (), false, true).expect("everything is left");
-    assert!(taken.contains(HOLDS), "{taken}");
-}

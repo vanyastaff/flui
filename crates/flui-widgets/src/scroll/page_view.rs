@@ -225,12 +225,6 @@ impl PageController {
         self.pages().map(|pages| pages.count)
     }
 
-    /// Whether the pager scrolls at all: narrow pages without padding can all be in sight at once.
-    fn has_way(&self) -> bool {
-        self.pages()
-            .is_none_or(|pages| pages.end(self.viewport_fraction()) > 1e-9)
-    }
-
     /// Whether a pager squeezed to nothing rests at its end on `page` once it has room.
     fn rests_at_the_end_once_open(&self, page: f64) -> bool {
         self.scroll.position().cached_page().is_some()
@@ -574,9 +568,7 @@ fn page_beside(
     }
     let current = current.max(0.0) as usize;
     match intent {
-        PageIntent::Next => current
-            .checked_add(1)
-            .filter(|page| *page < pages && controller.has_way()),
+        PageIntent::Next => current.checked_add(1).filter(|page| *page < pages),
         PageIntent::Previous => {
             let mut target = current.checked_sub(1)?;
             let metrics = ScrollMetrics::from(&controller.position());
