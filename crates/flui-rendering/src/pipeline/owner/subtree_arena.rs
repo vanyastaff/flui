@@ -41,6 +41,7 @@ use crate::{
         SliverProtocol, StagedTransform,
     },
     storage::{ErasedConstraints, RenderNode, RenderTree},
+    traits::LineOwner,
 };
 
 use super::buffer_pool::{BufferPool, Pooled};
@@ -803,69 +804,90 @@ struct Crossed {
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
 /// layout committed in the tree.
 ///
-/// A forwarding box answers its own line where it has one over a child. Else it cannot reach its
-/// child from `actual_baseline_raw` (that query takes no context), so it flags the forward and the
-/// walk continues to its only child, adding that child's committed vertical offset. A valid chain
-/// cannot visit more nodes than the lease holds, which bounds a malformed cycle without
-/// truncating a deep valid tree. A node entered up the stack (a cyclic edge back to a frame of the
-/// walk) ends the chain with no baseline.
+/// A box cannot reach its children from `actual_baseline_raw` (that query takes no context), so it
+/// names the one whose line is its own ([`LineOwner`]) and the walk continues there, adding that
+/// child's committed vertical offset. Where that is the highest of several, the walk enters each
+/// child the box shows. A valid chain cannot visit more nodes than the lease holds, which bounds a
+/// malformed cycle without truncating a deep valid tree. A node entered up the stack (a cyclic edge
+/// back to a frame of the walk) ends the chain with no baseline.
 pub(super) fn distance_to_actual_baseline(
     lease: &TreeLease<'_>,
     id: RenderId,
     baseline: crate::traits::TextBaseline,
 ) -> ChainLine {
-    let mut node_id = id;
-    let mut offset_y = 0.0;
     let mut crossed = Crossed::default();
-    let answer = |line, crossed: Crossed| ChainLine {
+    let line = line_below(lease, id, None, baseline, &mut crossed);
+    ChainLine {
         line,
         crosses_boundary: crossed.boundary,
         holds_unbuilt: crossed.unbuilt,
-    };
-    // The node above and its last layout: a child that one left out has no line in it.
-    let mut above = None;
+    }
+}
+
+/// The line of box `id`, from its own top; from the top of the box in `above`, where that is the
+/// node that placed it, in its layout of that generation.
+fn line_below(
+    lease: &TreeLease<'_>,
+    id: RenderId,
+    mut above: Option<(RenderId, u32)>,
+    baseline: crate::traits::TextBaseline,
+    crossed: &mut Crossed,
+) -> crate::error::RenderResult<Option<f64>> {
+    let mut node_id = id;
+    let mut offset_y = 0.0;
     for _ in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
-            return answer(Ok(None), crossed);
+            return Ok(None);
         };
         let node = entered.node();
         let Some(entry) = node.as_box() else {
-            return answer(Ok(None), crossed);
+            return Ok(None);
         };
-        crossed.boundary |= node.is_relayout_boundary();
-        crossed.unbuilt |= entry.state().holds_unbuilt();
         if let Some((parent, generation)) = above {
+            // A child the layout of its parent left out has no line in it.
             if !node.was_placed_by(parent, generation) {
-                return answer(Ok(None), crossed);
+                return Ok(None);
             }
             offset_y += node.offset().dy;
         }
-        above = Some((node_id, node.layout_generation()));
-        if entry
-            .render_object()
-            .forwards_baseline_to_only_child(baseline)
-        {
-            // Walk on; a proxy with no child has no baseline.
-            let Some(&grandchild) = node.children().first() else {
-                return answer(Ok(None), crossed);
-            };
-            // A box that says where its line is over a child, whatever the child has.
-            let own = entry.render_object().actual_baseline_raw(baseline);
-            if !matches!(own, Ok(None)) {
-                let line =
-                    own.map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-                return answer(line, crossed);
+        crossed.boundary |= node.is_relayout_boundary();
+        crossed.unbuilt |= entry.state().holds_unbuilt();
+        let here = (node_id, node.layout_generation());
+        above = Some(here);
+        let seen = |line: Option<f64>| line.and_then(|line| line_seen_from_above(line, offset_y));
+        match entry.render_object().line_owner(baseline) {
+            LineOwner::Itself => {
+                return entry
+                    .render_object()
+                    .actual_baseline_raw(baseline)
+                    .map(seen);
             }
-            node_id = grandchild;
-            continue;
+            LineOwner::FirstChild => {
+                // Walk on; a proxy with no child has no baseline.
+                let Some(&child) = node.children().first() else {
+                    return Ok(None);
+                };
+                // A box that says where its line is over a child, whatever the child has.
+                let own = entry.render_object().actual_baseline_raw(baseline);
+                if !matches!(own, Ok(None)) {
+                    return own.map(seen);
+                }
+                node_id = child;
+            }
+            LineOwner::HighestChild => {
+                let mut highest: Option<f64> = None;
+                for &child in node.children() {
+                    let line =
+                        ensure_stack(|| line_below(lease, child, Some(here), baseline, crossed))?;
+                    if let Some(line) = line {
+                        highest = Some(highest.map_or(line, |highest| highest.min(line)));
+                    }
+                }
+                return Ok(seen(highest));
+            }
         }
-        let line = entry
-            .render_object()
-            .actual_baseline_raw(baseline)
-            .map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-        return answer(line, crossed);
     }
-    answer(Ok(None), crossed)
+    Ok(None)
 }
 
 // ============================================================================

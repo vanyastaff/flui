@@ -116,7 +116,7 @@ fn linear_run() -> MotionSpec {
 /// A stack holding a leader and a follower of one link.
 fn leader_and_follower() -> TreeNode {
     let link = LayerLink::new();
-    box_node(RenderStack::new())
+    box_node(Mounted::new(RenderStack::new()))
         .child(
             box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .with_stack_parent_data(StackParentData::new().with_top(5.0).with_left(5.0))
@@ -544,12 +544,14 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderStack", || {
-        box_node(RenderStack::new()).child(leaf()).child(
-            leaf().with_stack_parent_data(StackParentData::new().with_top(8.0).with_left(16.0)),
-        )
+        box_node(Mounted::new(RenderStack::new()))
+            .child(leaf())
+            .child(
+                leaf().with_stack_parent_data(StackParentData::new().with_top(8.0).with_left(16.0)),
+            )
     }),
     ("RenderIndexedStack", || {
-        box_node(RenderIndexedStack::new().with_index(Some(1)))
+        box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
             .child(leaf())
             .child(leaf())
     }),

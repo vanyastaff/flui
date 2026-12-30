@@ -106,6 +106,7 @@ fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(move |_| tapped.set(tapped.get() + 1))
+                .essential_gestures("the gesture is under test")
                 .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),
@@ -159,6 +160,7 @@ fn a_secondary_tap_has_no_semantic_form() {
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(|_| {})
+                .essential_gestures("the gesture is under test")
                 .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),
@@ -255,6 +257,7 @@ fn a_double_tap_is_one_gesture_of_two_taps() {
         Semantics::new().container(true).label("Pad").child(
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
+                .essential_gestures("the gesture is under test")
                 .on_double_tap(move |_| heard.set(heard.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),

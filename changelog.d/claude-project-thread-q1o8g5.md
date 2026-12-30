@@ -101,6 +101,10 @@
   assistive technology is told of.
 - **`flui-rendering`**: `()` as a kind of children, for a box that has none: its `BoxLayout` says its size,
   and it is hit in all of it until its hit hooks say otherwise.
+- **`flui-rendering`**: `Many<P, D, K>` names what a box is told of each child, `D`, which its body copies
+  by `Kid::data`, and with `Kept` its node knows whether a child it shows leaves it
+  (`Shown::overflows`). `Kid::prepare` lays out a child that is not shown now, and `Line::Highest` makes
+  the line of the box the highest of the children it shows.
 
 ### Changed
 
@@ -245,6 +249,18 @@
   `Mounted::new(RenderSkeleton::new(base, band, phase))` with the animation in an `Rc`, and changed by
   `Mounted::update`. Its builders `with_corner_radius`, `with_width_factor` and `with_sweep` stand in
   place of the setters, and its getters but `phase` are gone.
+- **`flui-objects`**: `RenderStack` and `RenderIndexedStack` are configurations, mounted as
+  `Mounted::new(RenderStack::new())` and changed by `Mounted::update`. A `RenderIndexedStack` is built
+  over a `RenderStack` by `of`. A stack reads no
+  baseline in its layout, so a line that moves in a child of a fixed size lays out neither the stack
+  nor what is above it unless something above reads the line. A line past what an `f64` holds stands at
+  `f64::MAX`, where a stack had none. A positioned child an `IndexedStack` shows is no longer cut because
+  the layout of a child beside it failed.
+- **`flui-rendering`**: `RenderObject::line_owner` stands in place of
+  `RenderObject::forwards_baseline_to_only_child` and says whose line is that of the box: its own, its
+  first child's or the highest of its children's (`LineOwner`). The method of `RenderBox` is as it was.
+- **`flui-rendering`**: `Laid::is_sound` answers of the child it is asked of, and not of every child laid
+  out before it.
 
 ### Fixed
 
@@ -379,3 +395,5 @@
   baseline asks its child by `DryLayoutChildRequest`.
 - **`flui-objects`**: the setters of `RenderContainer`, and its `child_offset` and `inner_size`: the latter is
   the size of the node less `margin()`.
+- **`flui-objects`**: the setters of `RenderStack` and `RenderIndexedStack`, their `has_visual_overflow`,
+  and `PositionedSpec`, which nothing outside them took.

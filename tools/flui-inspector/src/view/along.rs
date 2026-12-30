@@ -135,6 +135,7 @@ fn under_a_pointer<A: Along, D: IntoView>(
     MouseRegion::new().on_exit(leave).child(
         Listener::new().on_pointer_hover(hover).child(
             GestureDetector::new()
+                .gestures_offered_by("the arrow keys, and the buttons over the strip")
                 .on_tap_up(move |ctx, details: TapUpDetails| tap(ctx, details.local_position))
                 .drag(
                     DragSlot::horizontal()

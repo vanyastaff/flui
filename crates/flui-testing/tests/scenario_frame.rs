@@ -1448,6 +1448,7 @@ fn trackpad_target(
                 .child(SizedBox::new(800.0, 3000.0)),
         ),
         GestureDetector::new()
+            .essential_gestures("the gesture is under test")
             .transform(TransformSlot::new().on_update(move |_ctx, details| {
                 zooms.borrow_mut().push((details.scale, details.rotation));
             }))

@@ -394,6 +394,14 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
             && finite(down.global.position()))
         .then_some(super::recognizer::DownTake::Press)
     }
+    /// A tap of one finger is a press.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        if self.required_pointer_count > 1 {
+            flui_foundation::PointerGestures::MULTIPOINT
+        } else {
+            flui_foundation::PointerGestures::NONE
+        }
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         if self.takes_down(down).is_none() {
             return;
