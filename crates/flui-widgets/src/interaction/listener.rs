@@ -76,7 +76,7 @@ struct ScrollAxis {
 
 /// An arbitrated trackpad pan-zoom handler: returns
 /// [`EventPropagation::Stop`] to claim the tick, ending the leaf-first walk.
-type PanZoomClaimCallback = Rc<dyn Fn(PanZoomDispatch<'_>) -> EventPropagation>;
+pub(super) type PanZoomClaimCallback = Rc<dyn Fn(PanZoomDispatch<'_>) -> EventPropagation>;
 
 /// An arbitrated smart zoom handler: returns [`EventPropagation::Stop`] to
 /// claim the zoom, ending the leaf-first walk.
@@ -591,6 +591,14 @@ impl Listener {
         callback: impl Fn(PanZoomDispatch<'_>) -> EventPropagation + 'static,
     ) -> Self {
         self.on_pointer_pan_zoom_claim = Some(Rc::new(callback));
+        self
+    }
+
+    /// [`on_pointer_pan_zoom_claim`](Self::on_pointer_pan_zoom_claim) with a handler its owner
+    /// already shares.
+    #[must_use]
+    pub(super) fn shared_pan_zoom_claim(mut self, claim: PanZoomClaimCallback) -> Self {
+        self.on_pointer_pan_zoom_claim = Some(claim);
         self
     }
 
