@@ -35,6 +35,7 @@ use flui_widgets::{
     SelectionInput, Text, WidgetsApp,
 };
 use proptest::collection::vec;
+use proptest::option::weighted;
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -97,7 +98,8 @@ enum Step {
     Clear,
     Reword(usize, usize),
     Insert(usize, usize),
-    Remove(usize),
+    /// A text goes, and two of the others may change places in the same build.
+    Remove(usize, Option<(usize, usize)>),
     /// Every text but one goes.
     Keep(usize),
     Swap(usize, usize),
@@ -145,7 +147,8 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Clear),
         2 => (text(), words()).prop_map(|(at, words)| Step::Reword(at, words)),
         2 => (text(), words()).prop_map(|(at, words)| Step::Insert(at, words)),
-        2 => text().prop_map(Step::Remove),
+        3 => (text(), weighted(0.4, (text(), text())))
+            .prop_map(|(at, swap)| Step::Remove(at, swap)),
         1 => text().prop_map(Step::Keep),
         2 => (text(), text()).prop_map(|(from, to)| Step::Swap(from, to)),
     ]
@@ -223,6 +226,7 @@ struct Reached {
     words: Goal,
     into_other: Goal,
     end_left: Goal,
+    end_left_reordered: Goal,
     both_left: Goal,
     drag_left: Goal,
     split: Goal,
@@ -243,8 +247,6 @@ struct Run<'a> {
     next: u32,
     /// The anchor and the end that moves.
     ends: Option<(End, End)>,
-    /// Whether the selection was last seen to run back.
-    backward: bool,
     /// Which way Left and Right go, once a key moved the end.
     sides: Option<TextDirection>,
     focused: bool,
@@ -301,7 +303,6 @@ impl<'a> Run<'a> {
             next: u32::try_from(texts.len()).expect("a few texts"),
             texts,
             ends: None,
-            backward: false,
             sides: None,
             focused: false,
             held: None,
@@ -393,7 +394,6 @@ impl<'a> Run<'a> {
         }
         self.ends = ends;
         if let Some((parts, backward)) = ends.and_then(|ends| self.parts(ends)) {
-            self.backward = backward;
             self.reached.across.reach_if(parts.len() > 2);
             self.reached.backward.reach_if(backward);
         }
@@ -698,10 +698,12 @@ impl<'a> Run<'a> {
         };
         let (anchor_here, focus_here) = (is_here(anchor), is_here(focus));
         // The ends that left go to the edges of what is still selected.
-        let left: Vec<_> = highlighted
+        let mut left: Vec<_> = highlighted
             .iter()
             .filter(|(name, part)| !part.is_empty() && self.rank(*name).is_some())
             .collect();
+        let changed_places = !left.is_sorted_by_key(|(name, _)| self.rank(*name));
+        left.sort_by_key(|(name, _)| self.rank(*name));
         let edges = left.first().zip(left.last());
         let ends = edges.map(|((first, start), (last, end))| {
             let (first, last) = ((*first, start.start), (*last, end.end));
@@ -709,13 +711,25 @@ impl<'a> Run<'a> {
                 (anchor, if runs_back { first } else { last })
             } else if focus_here {
                 (if runs_back { last } else { first }, focus)
-            } else if self.backward {
+            } else if runs_back {
                 (last, first)
             } else {
                 (first, last)
             }
         });
+        // The end that stays can stand past all of it now, which leaves nothing on its side.
+        let ends = ends.filter(|&(anchor, focus)| {
+            let (anchor, focus) = (self.place(anchor), self.place(focus));
+            if runs_back {
+                focus < anchor
+            } else {
+                anchor < focus
+            }
+        });
         self.reached.end_left.reach_if(anchor_here || focus_here);
+        self.reached
+            .end_left_reordered
+            .reach_if(changed_places && anchor_here != focus_here);
         self.reached
             .both_left
             .reach_if(ends.is_some() && !anchor_here && !focus_here);
@@ -804,9 +818,14 @@ impl<'a> Run<'a> {
                     self.show(texts);
                 }
             }
-            Step::Remove(at) => {
+            Step::Remove(at, swap) => {
                 if at < texts.len() {
                     texts.remove(at);
+                    if let Some((from, to)) = swap
+                        && from.max(to) < texts.len()
+                    {
+                        texts.swap(from, to);
+                    }
                     self.show(texts);
                 }
             }
@@ -887,6 +906,7 @@ fn a_selection_is_what_the_model_of_its_ends_says() {
         words: goals.must("a drag went by word"),
         into_other: goals.must("a key took the end into another text"),
         end_left: goals.must("the text of one end left and the other stayed"),
+        end_left_reordered: goals.must("one end left as the texts between changed places"),
         both_left: goals.must("the texts of both ends left and one between them stayed"),
         drag_left: goals.must("the text a drag began in left under it"),
         split: goals.must("new words left an end inside a character or past them"),

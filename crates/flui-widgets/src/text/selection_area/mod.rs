@@ -580,8 +580,8 @@ struct SelectionModel {
     /// Cleared when the area is disposed, so what was scheduled before then
     /// finds no area to tell.
     mounted: Cell<bool>,
-    /// Whether the last committed selection runs backward, its anchor
-    /// after its focus, so ends that both leave keep that direction.
+    /// Whether the selection ran backward when the texts were last given their parts, its anchor
+    /// after its focus: an end that leaves is moved to the side it was on.
     backward: Cell<bool>,
     /// What the keys remember about the moving end.
     caret: Cell<CaretMemory>,
@@ -654,9 +654,6 @@ impl SelectionModel {
         let covered = selection
             .as_ref()
             .and_then(|selection| self.covered(selection));
-        if let Some(covered) = &covered {
-            self.backward.set(covered.backward);
-        }
         let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
@@ -870,7 +867,8 @@ impl SelectionModel {
     }
 
     /// Whether the texts follow each other as when they were last given their parts. One that is
-    /// not shown now is passed over and keeps its part for when it is back.
+    /// not shown now, or whose words were silenced, is passed over and keeps its part for when it is
+    /// back.
     fn is_in_order(&self) -> bool {
         let given = self.parts_order.borrow();
         let mut given = given.iter();
@@ -891,8 +889,8 @@ impl SelectionModel {
     /// Otherwise it moves each end held by a text that left onto the edge of what the
     /// selection still highlights in the texts that stay: an end on the
     /// earlier side moves to the start of the first of them, an end on the
-    /// later side to the end of the last; when both ends left, the selection
-    /// keeps the direction it was committed in. Nothing left highlighted clears
+    /// later side to the end of the last. The side is the one it was on when the texts were last given
+    /// their parts, whatever order they come in now. Nothing left highlighted on that side clears
     /// the selection. The listener hears of the result; the focus stays
     /// where it is.
     fn settle_selection(&self) {
@@ -928,32 +926,34 @@ impl SelectionModel {
             .iter()
             .min_by(|a, b| ordered.compare(a, b))
             .zip(highlighted.iter().max_by(|a, b| ordered.compare(a, b)))
-            .map(|(first, last)| {
-                let kept = if anchor_held {
-                    selection.anchor()
-                } else if focus_held {
-                    selection.focus()
-                } else {
-                    let (anchor, focus) = if self.backward.get() {
+            .and_then(|(first, last)| {
+                let backward = self.backward.get();
+                if !anchor_held && !focus_held {
+                    let (anchor, focus) = if backward {
                         (last, first)
                     } else {
                         (first, last)
                     };
-                    return DocumentSelection::new(anchor.clone(), focus.clone());
-                };
-                // The kept end bounds the highlight on one side; the departed
-                // end takes the other.
-                let edge = ordered.rank_of(kept).map_or(0, |rank| {
-                    text_boundaries::grapheme_floor(&ordered[rank].text, kept.byte())
-                });
-                let kept_at = DocumentPosition::new(kept.text().clone(), edge);
-                let kept_earlier = ordered.compare(&kept_at, first).is_le();
-                let moved = if kept_earlier { last } else { first };
-                if anchor_held {
-                    DocumentSelection::new(kept.clone(), moved.clone())
-                } else {
-                    DocumentSelection::new(moved.clone(), kept.clone())
+                    return Some(DocumentSelection::new(anchor.clone(), focus.clone()));
                 }
+                // The kept end bounds the selection on one side; the departed end takes the other.
+                // Texts put in another order as it left can leave nothing on that side.
+                let kept_earlier = anchor_held != backward;
+                let moved = if kept_earlier { last } else { first };
+                let (kept, next) = if anchor_held {
+                    let kept = selection.anchor();
+                    (kept, DocumentSelection::new(kept.clone(), moved.clone()))
+                } else {
+                    let kept = selection.focus();
+                    (kept, DocumentSelection::new(moved.clone(), kept.clone()))
+                };
+                let runs = ordered.compare(kept, moved);
+                (if kept_earlier {
+                    runs.is_lt()
+                } else {
+                    runs.is_gt()
+                })
+                .then_some(next)
             });
         self.rebase_drag(held, next.as_ref());
         self.writer.write(|ctx| {
@@ -989,6 +989,7 @@ impl SelectionModel {
         if let Some(covered) = covered {
             let order = covered.order.iter().map(|text| text.entry.anchor.clone());
             self.parts_order.replace(order.collect());
+            self.backward.set(covered.backward);
             for part in covered.highlighted() {
                 if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {
                     *highlight = Some(part.part());
@@ -1025,9 +1026,9 @@ pub(super) enum TextsChange<'a> {
     Joined,
     /// This one stands in another widget of a text, or in one of another text.
     Moved(&'a SemanticsAnchor),
-    /// A text with widgets among its words shows other words, so an end of the selection in it may
-    /// have come to the other side of one of them, or one that holds the link of a handle does, so
-    /// the end can stand in another text now.
+    /// A text that widgets stand in or the selection covers shows other words: an end of the
+    /// selection can have come to the other side of a widget, and where the highlight starts and
+    /// ends, which the handles stand at, to another text.
     Reworded,
     /// This one left it.
     Left(&'a SemanticsAnchor),

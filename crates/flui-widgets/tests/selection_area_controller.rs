@@ -16,8 +16,8 @@ use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::{BuildContext, IntoView, StatelessView};
 use flui_widgets::{
-    Column, SelectError, SelectionArea, SelectionChangeCause, SelectionController, SelectionInput,
-    SizedBox, Text, WidgetsApp,
+    Column, Offstage, SelectError, SelectionArea, SelectionChangeCause, SelectionController,
+    SelectionInput, SizedBox, Text, WidgetsApp,
 };
 
 use crate::common::paragraphs::paragraph_with;
@@ -532,6 +532,41 @@ pub(crate) fn texts_that_change_places_take_their_part_of_the_selection() {
         }
         assert_eq!(scene.heard.borrow().len(), heard, "its ends are the same");
     }
+    scene.t.finish();
+}
+
+/// A text between the ends that is hidden is left out of the copy, and has its part in the first
+/// frame that shows it again.
+///
+/// Red-check: give the parts anew for a text that is hidden.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -        self.ordered().iter().all(follows)
+/// +        self.ordered().iter().all(follows) && given.next().is_none()
+/// ```
+pub(crate) fn a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in() {
+    let page = |hides: bool| {
+        Column::new((
+            Text::new("one"),
+            Offstage::new().offstage(hides).child(Text::new("two")),
+            Text::new("three"),
+        ))
+        .boxed()
+    };
+    let mut scene = Scene::new();
+    scene.replace(page(false));
+    scene.controller.select_all().expect("attached");
+    scene.settle();
+    assert_eq!(scene.painted("two"), Some(0..3));
+
+    scene.replace(page(true));
+    let copied = scene.controller.selected_text().map(|it| it.text);
+    assert_eq!(copied.as_deref(), Some("one\nthree"));
+
+    let shown = Scene::app(page(false), &scene.heard, &scene.controller);
+    scene.t.replace_root(shown);
+    scene.t.pump();
+    assert_eq!(scene.painted("two"), Some(0..3));
     scene.t.finish();
 }
 

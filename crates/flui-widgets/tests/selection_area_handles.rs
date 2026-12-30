@@ -320,12 +320,13 @@ pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
     scene.t.finish();
 }
 
-/// New words that leave nothing selected of the last text hand its handle to the text before it.
+/// New words that leave nothing selected of the last text hand its handle to the text before it,
+/// and words that end the selection in it again take the handle back.
 ///
 /// Red-check: give the parts anew for the words of a text with widgets alone.
 /// ```diff
 /// src/text/selection_area/membership.rs
-/// -(hosts || hosted_before || has_handle)
+/// -(hosts || hosted_before || is_covered)
 /// +(hosts || hosted_before)
 /// ```
 /// Red-check: end the selection at the byte inside the new character.
@@ -356,6 +357,13 @@ pub(crate) fn a_handle_goes_to_the_text_the_selection_ends_in_after_new_words() 
 
     assert_eq!(paragraphs(&mut scene.t)[1].selection, None);
     assert_eq!((scene.handles(), scene.leaders()), (2, 2));
+
+    scene.t.replace_root(page("ab"));
+    scene.settle();
+    assert_eq!(paragraphs(&mut scene.t)[1].selection, Some(0..1));
+    let whole = shifted(last.along(width_of("ab")), 0.0, grip);
+    scene.touch_drag(shifted(to, 0.0, grip), whole);
+    assert_eq!(paragraphs(&mut scene.t)[1].selection, Some(0..2));
     scene.t.finish();
 }
 

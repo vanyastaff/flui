@@ -1140,6 +1140,7 @@ fn selection_area_controller() {
             ("selection_area_controller::the_listener_hears_what_changed_the_selection", crate::selection_area_controller::the_listener_hears_what_changed_the_selection),
             ("selection_area_controller::a_panicking_listener_still_lets_the_controller_notify", crate::selection_area_controller::a_panicking_listener_still_lets_the_controller_notify),
             ("selection_area_controller::a_controller_refuses_a_change_during_a_build", crate::selection_area_controller::a_controller_refuses_a_change_during_a_build),
+            ("selection_area_controller::a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in", crate::selection_area_controller::a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in),
             ("selection_area_controller::a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of", crate::selection_area_controller::a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of),
             ("selection_area_controller::texts_that_change_places_take_their_part_of_the_selection", crate::selection_area_controller::texts_that_change_places_take_their_part_of_the_selection),
             ("selection_area_controller::an_end_inside_a_new_character_stands_before_it", crate::selection_area_controller::an_end_inside_a_new_character_stands_before_it),
