@@ -783,6 +783,7 @@ impl SceneOwner {
         } = built;
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
+        self.scratch.damage.applied(id);
         // The retained image holds the old background under every pixel the
         // content leaves uncovered, so a new one owes the whole frame.
         let background = self.background.take();
