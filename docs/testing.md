@@ -2175,6 +2175,12 @@ the command exits 1 while something waits. A run drops no change because it did 
 says who holds each and how old it is, and one whose test is gone is refused. A frame drawn off the named adapter leaves
 nothing, as a bless takes nothing there.
 
+`p` writes what waits as a page in the directory of the store and asks again; `flui test --review --page FILE` writes it to a file
+first. It is one HTML file with the pictures before, after and marked, the lines of a layout and the numbers, that
+runs no script and loads nothing. `flui drive references list`, `show`, `accept` and `refuse` are the same store for a
+script, and `references_list` and `references_show` of `flui mcp --caps pixels` for a model, which takes a change only
+under `--allow references`. Nothing is taken where `CI` is set, whichever of them asks.
+
 `cargo nextest run` and an editor leave their changes in the same store once the project names it in
 `.cargo/config.toml`; without the variable nothing waits:
 

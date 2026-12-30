@@ -131,6 +131,26 @@ fn a_check_that_did_not_pass_says_why() {
             ] }),
             Some("the audit found 1 defect(s)"),
         ),
+        (
+            "references.accept",
+            json!({ "project": "/app", "done": [{ "id": "00000000000000a3", "reference": "a.png" }], "failed": [] }),
+            None,
+        ),
+        (
+            "references.refuse",
+            json!({ "project": "/app", "done": [{ "id": "00000000000000a3", "reference": "a.png" }], "failed": [
+                { "id": "00000000000000a2", "error": { "code": "not_found", "message": "no such change", "retry": "never" } },
+            ] }),
+            Some("the change 00000000000000a2 was not refused: no such change"),
+        ),
+        (
+            "references.accept",
+            json!({ "project": "/app", "done": [], "failed": [
+                { "id": "00000000000000a1", "error": { "code": "not_found", "message": "it is stale", "retry": "never" } },
+                { "id": "00000000000000a2", "error": { "code": "not_found", "message": "no such change", "retry": "never" } },
+            ] }),
+            Some("the change 00000000000000a1 was not taken: it is stale, and 1 more with it"),
+        ),
         ("window.list", json!({ "windows": [] }), None),
         ("perf.expect", judged("pass"), None),
         (
@@ -152,7 +172,12 @@ fn an_unreadable_answer_passes_no_check() {
         matches!(row.method().group(), "wait" | "audit")
             || matches!(
                 row.name,
-                "perf.expect" | "app.reload" | "app.explore" | "app.check"
+                "perf.expect"
+                    | "app.reload"
+                    | "app.explore"
+                    | "app.check"
+                    | "references.accept"
+                    | "references.refuse"
             )
     });
     for row in checks {
