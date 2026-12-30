@@ -165,6 +165,10 @@ pub enum ScriptedProbe {
 /// One probe of a script, for its worker: it waits for the test where the
 /// script holds it, then answers.
 #[derive(Debug)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(dead_code, reason = "no worker answers a probe on the web")
+)]
 pub struct ProbeScript {
     answer: ScriptedProbe,
     held: Option<std::sync::mpsc::Receiver<()>>,

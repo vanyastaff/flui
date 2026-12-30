@@ -82,7 +82,9 @@ the user did, and the factory that makes surfaces.
 
 The raster host keeps one `DeviceReturn` for its context, so windows that share the context share it.
 Each window hears of the give-up and of the return in a frame of its own, for which the host asks every
-window when one of them met either; so does the window whose application asked, of its refusal.
+window when one of them met either; one that cannot be seen hears without a frame, so that it owes its
+kept surface one again after the return (ADR-0389). The window whose application asked hears of its
+refusal the same way.
 It is made when the executor gives the device up:
 
 ```rust
