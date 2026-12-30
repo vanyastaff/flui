@@ -21,7 +21,7 @@ use flui_layer::TrackTime;
 
 use crate::input_regions::map_rect;
 use crate::storage::RenderNode;
-use crate::traits::{PaintEffects, with_move};
+use crate::traits::with_move;
 
 use super::PipelineOwner;
 use super::paint::painted_box;
@@ -141,12 +141,9 @@ impl PipelineOwner {
         // offset its paint applies itself); its children reach theirs through the step to each
         // below. Its depth goes with the placement, which takes none.
         let mut content = inherited.placement.transform;
-        let effects = if hole {
-            PaintEffects::NONE
-        } else {
-            node.paint_effects()
-        };
-        let tracked = (effects.tracked_matrix(inherited.at))
+        let effects = if hole { None } else { node.paint_effects() };
+        let tracked = (effects.as_ref())
+            .and_then(|effects| effects.tracked_matrix(inherited.at))
             .and_then(|matrix| with_move(Some(matrix), node.own_move()));
         if !hole && let Some(own) = tracked.or_else(|| drawn_transform(node, size)) {
             content *= own;
@@ -155,7 +152,8 @@ impl PipelineOwner {
         let Ok(rect) = map_rect(&content, own_box) else {
             return;
         };
-        let opacity = inherited.opacity * effects.shown_alpha(inherited.at);
+        let opacity = inherited.opacity
+            * (effects.as_ref()).map_or(1.0, |effects| effects.shown_alpha(inherited.at));
         let visible = inherited
             .placement
             .clip

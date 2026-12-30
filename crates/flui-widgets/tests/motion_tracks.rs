@@ -77,7 +77,7 @@ fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
     let tracks = frame
         .read_all::<Mounted<RenderAnimatedTransform<Sliding>>, Option<TransformTrack>>(|slide| {
             RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
-                .track
+                .and_then(|effects| effects.track)
                 .as_deref()
                 .copied()
         });
@@ -704,9 +704,8 @@ pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
 /// out the relay of `MovingColor`, and the curve that is not told stands still.
 /// ```diff
 /// src/animated/animated_container.rs
-/// -                container = container.color(value.value()).color_track(track.clone());
-/// +                let _ = track;
-/// +                container = container.color(value.value());
+/// -            color: (self.color.as_ref()).and_then(|color| color.motion.track()),
+/// +            color: None,
 /// ```
 /// ```diff
 /// src/animated/animated_container.rs

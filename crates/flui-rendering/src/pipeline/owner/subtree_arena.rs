@@ -233,7 +233,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
     /// while stamping nobody, which unplaces every child and stops the whole subtree painting.
     ///
-    /// The same loop records whether every child was laid out and is hit only inside its own
+    /// The same loop records whether every child it shows was laid out and is hit only inside its own
     /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
     /// children's rects without reading each child at hit time (ADR-0440). It also gives each
     /// child its parent data back while the node is entered, so a layout that succeeds visits
@@ -278,7 +278,6 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
                 ChildStanding::Unmentioned => children_stay_in_size = false,
                 ChildStanding::LeftOut => {
                     node.set_left_out_by(frame.id(), generation);
-                    children_stay_in_size = false;
                 }
             }
             return_parent_data(state, &mut entered, self.parent);

@@ -61,8 +61,9 @@ use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec,
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
-    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, NestedScroll, ScrollController,
-    ScrollView, SharedScrollPhysics, SingleChildScrollView, SizedBox, Text, Transform,
+    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, DragSlot, GestureDetector,
+    NestedScroll, ScrollController, ScrollView, SharedScrollPhysics, SingleChildScrollView,
+    SizedBox, Text, Transform, Wrap,
 };
 
 /// The point `(x, y)` of the window.
@@ -5912,6 +5913,71 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
             );
             drop(t.recompute());
         }
+        t.finish();
+    }
+}
+
+/// A view whose child wraps first has nothing to scroll while the child fits, and leaves a drag to
+/// what encloses it; narrower than the child's longest word, it scrolls by the drag.
+///
+/// Red-check: take every drag; pass the choice on to no viewport.
+/// ```diff
+/// src/scroll/single_child_scroll_view.rs
+/// -        .steps_aside_when_it_fits(wraps_first)
+/// ```
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -        let position_semantics = position_semantics.silent_while_it_fits(aside);
+/// ```
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -        let viewport_semantics = viewport_semantics.silent_while_it_fits(aside);
+/// ```
+/// ```diff
+/// src/scroll/single_child_scroll_view.rs
+/// -        let _ = viewport.set_wraps_first(self.wraps_first);
+/// ```
+pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow() {
+    for (width, scrolled, fits) in [(200.0, 0.0, true), (60.0, 40.0, false)] {
+        let controller = ScrollController::new();
+        let outer = Rc::new(Cell::new(false));
+        let told = Rc::clone(&outer);
+        // Two boxes of 100 by 50 a line of 200 holds, and one a line of 60 does not.
+        let boxes = Wrap::new((SizedBox::new(100.0, 50.0), SizedBox::new(100.0, 50.0)));
+        let view = SingleChildScrollView::new()
+            .scroll_direction(Axis::Horizontal)
+            .controller(controller.clone())
+            .wraps_first(true)
+            .child(boxes);
+        let swiped = GestureDetector::new()
+            .essential_gestures("the swipe a table is mounted in")
+            .drag(DragSlot::horizontal().on_update(move |_ctx, _details| told.set(true)))
+            .child(view);
+        let mut t = show(width, 200.0, swiped);
+        assert_eq!(controller.max_scroll_extent(), scrolled, "{width}");
+        let nodes = t.snapshot().nodes;
+        let published = |native: &str| {
+            nodes
+                .iter()
+                .filter(|node| node.native_role == native)
+                .count()
+        };
+        let (scroll_views, positions) = (published("ScrollView"), published("Slider"));
+        assert_eq!(
+            [scroll_views, positions],
+            [usize::from(!fits); 2],
+            "{width}"
+        );
+        seq::drag_stepped(
+            &mut t,
+            Device::Touch,
+            &[at(55.0, 20.0), at(30.0, 20.0), at(5.0, 20.0)],
+            FRAME,
+            Duration::ZERO,
+            |_| {},
+        );
+        assert_eq!(outer.get(), fits, "{width}: the drag reached the outer one");
+        assert_eq!(controller.pixels() > 0.0, !fits, "{width}: it scrolled");
         t.finish();
     }
 }

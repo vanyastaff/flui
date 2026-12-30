@@ -231,7 +231,9 @@ fn a_hook_answers_in_both_trees() {
     fn answers<P: Protocol>(node: &dyn RenderObject<P>) -> (Option<f64>, bool, [bool; 2]) {
         let size = Size::new(30.0, 20.0);
         (
-            node.paint_effects(size).opacity.map(PaintOpacity::alpha),
+            (node.paint_effects(size))
+                .and_then(|effects| effects.opacity)
+                .map(PaintOpacity::alpha),
             node.skip_paint(size),
             [0, 1].map(|slot| node.visits_child_for_semantics(slot, size)),
         )
@@ -463,7 +465,9 @@ fn an_offstage_box_is_out_of_the_picture_with_its_child_laid_out() {
             node.hit_slop_area(least, PointerKind::Touch).is_some(),
             node.blocks_hit_slop(),
             node.line_owner(TextBaseline::Alphabetic),
-            node.paint_effects(least).opacity.map(PaintOpacity::alpha),
+            (node.paint_effects(least))
+                .and_then(|effects| effects.opacity)
+                .map(PaintOpacity::alpha),
             node.excludes_semantics_subtree(),
         )
     };

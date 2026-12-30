@@ -3,6 +3,7 @@
 //! its limits in the modules beside.
 
 mod codings;
+mod kept;
 mod limits;
 mod places;
 
@@ -72,7 +73,7 @@ fn panicking() -> (Waker, Arc<AtomicUsize>) {
 }
 
 fn http(stack: Scripted) -> Http {
-    Http::new(Arc::new(BlockingClient::new(stack)))
+    Http::new(Arc::new(BlockingClient::new(stack, None)))
 }
 
 /// A request answers its head and its whole body, and a stack's failure
@@ -131,14 +132,14 @@ fn a_head_request_answers_the_length_of_a_resource_past_its_limit() {
 /// Red-check: answer the redirect (the caller sees 302); read every redirect's
 /// body (the second never ends).
 /// ```diff
-/// src/http/blocking.rs
-/// -    if !request.follow(head.status, &head.headers)? {
-/// +    if true {
+/// src/http/blocking/serving.rs
+/// -        if !request.follow(head.status, &head.headers)? {
+/// +        if true {
 /// ```
 /// ```diff
-/// src/http/blocking.rs
-/// -    if length.is_some_and(|length| length <= REDIRECT_BODY) {
-/// +    if true {
+/// src/http/blocking/serving.rs
+/// -        if length.is_some_and(|length| length <= REDIRECT_BODY) {
+/// +        if true {
 /// ```
 #[test]
 fn a_redirect_is_followed_to_its_answer() {
@@ -207,8 +208,8 @@ fn a_redirect_is_followed_to_its_answer() {
 /// Red-check: leave the type out (two systems send the body as a form's
 /// fields).
 /// ```diff
-/// src/http/blocking.rs
-/// -    name_the_body(request);
+/// src/http/blocking/serving.rs
+/// -        name_the_body(request);
 /// ```
 #[test]
 fn a_body_goes_out_with_a_type() {

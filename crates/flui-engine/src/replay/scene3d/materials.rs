@@ -6,7 +6,7 @@ use std::num::NonZeroU8;
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, MeshInstance3d, PbrMaterial, SurfaceContent},
+    scene3d::{AlphaMode, MaterialMap, MeshInstance3d, PbrMaterial, SurfaceContent},
 };
 
 use crate::resources::{
@@ -15,7 +15,9 @@ use crate::resources::{
 };
 
 use super::{
-    bindings::MaterialBinding, load_color_texture, load_data_texture, resources::FallbackTextures,
+    bindings::{MaterialBinding, MaterialSampling},
+    load_color_texture, load_data_texture,
+    resources::FallbackTextures,
     uniforms::MeshInstance,
 };
 
@@ -26,21 +28,18 @@ enum BaseTexels {
     White,
     /// An image whose colours are not multiplied by their alpha.
     StraightImage,
-    /// An image whose colours are multiplied by their alpha, or opaque.
-    PremultipliedImage,
-    /// A live 2D surface, premultiplied.
-    Surface,
+    /// An image whose colours are multiplied by their alpha, or opaque, or a live 2D surface, which
+    /// holds encoded colours whatever the target is.
+    Premultiplied,
 }
 
 impl BaseTexels {
-    /// The mode `pbr.wgsl` reads in `pbr_params.w`, where a sampler decodes a live surface's
-    /// texels to linear light if `surface_samples_linear`.
-    const fn mode(self, surface_samples_linear: bool) -> f32 {
+    /// The mode `pbr.wgsl` reads in `pbr_params.w`.
+    const fn mode(self) -> f32 {
         match self {
             Self::White => 0.0,
             Self::StraightImage => 1.0,
-            Self::Surface if surface_samples_linear => 3.0,
-            Self::PremultipliedImage | Self::Surface => 2.0,
+            Self::Premultiplied => 2.0,
         }
     }
 }
@@ -66,10 +65,11 @@ impl MaterialViews {
         self.base.is_some()
     }
 
-    /// What the material binds: its own textures, and the stand-ins that leave
+    /// What `material`, the one resolved, binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
         &self,
+        material: &PbrMaterial,
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
     ) -> MaterialBinding {
@@ -77,6 +77,10 @@ impl MaterialViews {
             view.as_ref().unwrap_or(fallback).clone()
         };
         MaterialBinding {
+            sampling: MaterialSampling {
+                wrap: material.effective_wrap(),
+                pixelated: material.shows_pixels(),
+            },
             base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
@@ -107,11 +111,9 @@ pub(super) fn resolve_materials(
                 complete &= loaded.is_some();
                 holds_shares = loaded.as_ref().is_some_and(|texture| texture.holds_shares);
                 match loaded {
-                    Some(texture) if texture.is_premultiplied => (
-                        Some(texture.view),
-                        texture.range,
-                        BaseTexels::PremultipliedImage,
-                    ),
+                    Some(texture) if texture.is_premultiplied => {
+                        (Some(texture.view), texture.range, BaseTexels::Premultiplied)
+                    }
                     Some(texture) => (Some(texture.view), texture.range, BaseTexels::StraightImage),
                     None => (None, None, BaseTexels::White),
                 }
@@ -123,7 +125,7 @@ pub(super) fn resolve_materials(
                     .and_then(|s_idx| live_textures.get(usize::from(s_idx))?.as_ref())
                     .map(|t| t.view().clone()),
                 None,
-                BaseTexels::Surface,
+                BaseTexels::Premultiplied,
             ),
             None | Some(_) => (None, None, BaseTexels::White),
         };
@@ -150,11 +152,7 @@ pub(super) fn resolve_materials(
 }
 
 /// The per-instance vertex data of `inst`, whose material resolved to `views`.
-pub(super) fn mesh_instance(
-    inst: &MeshInstance3d,
-    views: &MaterialViews,
-    surface_samples_linear: bool,
-) -> MeshInstance {
+pub(super) fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> MeshInstance {
     let mut normal_cols = normal_matrix_cols(&inst.transform);
     normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
     let [reading, cutoff] = alpha_reading(inst.material.alpha_mode, views.holds_shares);
@@ -174,20 +172,42 @@ pub(super) fn mesh_instance(
             } else {
                 0.0
             },
-            views.base_texels.mode(surface_samples_linear),
+            views.base_texels.mode(),
         ],
         emissive: [
             inst.material.emissive[0],
             inst.material.emissive[1],
             inst.material.emissive[2],
-            if views.metallic_roughness.is_some() {
-                1.0
-            } else {
-                0.0
-            },
+            map_reading(&inst.material, views),
         ],
     }
 }
+
+/// How `pbr.wgsl` reads the maps of a surface. The first two bits say where its finish is: `0` in the factors of the
+/// material, `1` in its map too, `2` nowhere, for no light reaches it. Each of the next is one of [`MAPS`], read at
+/// the second coordinates.
+fn map_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
+    let finish = match (material.unlit, &views.metallic_roughness) {
+        (true, _) => 2,
+        (false, Some(_)) => 1,
+        (false, None) => 0,
+    };
+    let second = |(at, &map)| u8::from(material.second_uvs.contains(map)) << (at + 2);
+    f32::from(
+        MAPS.iter()
+            .enumerate()
+            .map(second)
+            .fold(finish, |all, bit| all | bit),
+    )
+}
+
+/// The maps that may be read at the second coordinates, in the order of their bits.
+const MAPS: [MaterialMap; 4] = [
+    MaterialMap::MetallicRoughness,
+    MaterialMap::Normal,
+    MaterialMap::Emissive,
+    MaterialMap::Occlusion,
+];
 
 /// The texture of `image` as the base colour of `material`. A texel of no alpha must not bleed its
 /// colour into its neighbours', but where it is seen the texture keeps the colour it stores.

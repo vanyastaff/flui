@@ -41,11 +41,12 @@ pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 pub const MAX_GLB_TOTAL_VERTICES: usize = 1_048_576;
 
 /// The extensions a file may require.
-const READ_EXTENSIONS: [&str; 7] = [
+const READ_EXTENSIONS: [&str; 8] = [
     meshopt::EXTENSIONS[0],
     meshopt::EXTENSIONS[1],
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
     "KHR_mesh_quantization",
     "KHR_texture_basisu",
     "KHR_texture_transform",
@@ -102,10 +103,13 @@ impl Scene3d {
     /// glTF says nothing. A file that places no light keeps the light of [`Scene3d::new`], and
     /// every file keeps its [`EnvironmentLight3d`](super::EnvironmentLight3d).
     ///
-    /// The maps of a material are read at one set of texture coordinates, moved as `KHR_texture_transform`
-    /// says: those of its first map, in the order base colour, metallic-roughness, normal, emissive,
-    /// occlusion, whether its picture could be read or not. A map the file reads at others is left out, with
-    /// the glow or the metal it would have placed.
+    /// The maps of a material are read at up to two pairs of texture coordinates, a set moved as
+    /// `KHR_texture_transform` says each. The first is that of its first map, in the order base colour,
+    /// metallic-roughness, normal, emissive, occlusion, whether its picture could be read or not, and the second
+    /// that of the first map read at others, which the mesh has as its
+    /// [second](super::Mesh3d::with_second_uvs). A map the file reads at a third is left out, with the glow it
+    /// would have placed. What they show past their sides, and whether they are pixelated, is what the sampler of
+    /// the first map says.
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,

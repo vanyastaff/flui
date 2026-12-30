@@ -96,7 +96,14 @@ pub(crate) enum RouteCommand {
     Finalize(RouteId),
 }
 
-pub(crate) type ClockRebind = dyn Fn(Option<&Vsync>);
+/// What the mounted navigator asks of the owner of a route's transition.
+pub(crate) trait TransitionOwner {
+    /// Moves the transition to the clock the navigator acquired.
+    fn rebind_clock(&self, vsync: Option<&Vsync>);
+
+    /// Ends the entrance or the exit under way at its end: the navigator went out of sight.
+    fn finish_run(&self);
+}
 
 /// What one transition route publishes about itself so the route **below** it can
 /// drive its `secondary_animation`.
@@ -117,11 +124,8 @@ pub struct TransitionPeer {
     /// Fires when the route is disposed, so the route below can release its
     /// reference to a gone route's animation.
     pub(crate) completed: super::lifecycle::Terminal<Rc<CompletedSignal>>,
-    /// Weak owner callback used when the mounted navigator acquires another clock.
-    pub(crate) rebind_clock: Rc<ClockRebind>,
-    /// Weak owner callback that ends the entrance or the exit under way at its
-    /// end, used when the navigator goes out of sight.
-    pub(crate) finish_run: Rc<dyn Fn()>,
+    /// The owner of the transition, gone once its route is.
+    pub(crate) owner: Weak<dyn TransitionOwner>,
 }
 
 impl TransitionPeer {
@@ -140,8 +144,7 @@ impl Clone for TransitionPeer {
             can_transition_from: self.can_transition_from,
             group: self.group,
             completed: super::lifecycle::Terminal::new(Rc::clone(&self.completed)),
-            rebind_clock: Rc::clone(&self.rebind_clock),
-            finish_run: Rc::clone(&self.finish_run),
+            owner: Weak::clone(&self.owner),
         }
     }
 }

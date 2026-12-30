@@ -222,7 +222,12 @@ impl Step {
             removed: selected.len(),
             inserted: written.len(),
         };
-        if selected.is_empty() || after.anchor != after.caret || replacement != written_there {
+        // A caret that is not after what was typed there, or stands where all was deleted.
+        if selected.is_empty()
+            || after.caret <= selected.start
+            || after.anchor != after.caret
+            || replacement != written_there
+        {
             return None;
         }
         let (head, tail) = old.alike(new);

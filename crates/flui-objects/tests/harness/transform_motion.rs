@@ -23,9 +23,9 @@ use flui_layer::{
     Layer, MotionTrack, Spring, SpringTrack, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_objects::{
-    Movement, RenderAlign, RenderAnimatedTransform, RenderColoredBox, RenderContainer, RenderFlex,
-    RenderRepaintBoundary, RenderSizedOverflowBox, RenderTransform, Scaling, Shifting, Sliding,
-    TranslationFraction, Turning,
+    Movement, RenderAlign, RenderAnimatedMatrix, RenderAnimatedTransform, RenderColoredBox,
+    RenderContainer, RenderFlex, RenderRepaintBoundary, RenderSizedOverflowBox, RenderTransform,
+    Scaling, Shifting, Sliding, TranslationFraction, Turning,
 };
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
@@ -36,7 +36,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderReads, RenderTester, box_node, update_render_object,
 };
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::{Motion, PaintTransform};
 use flui_rendering::{RenderObject, RenderUpdateImpact};
 
 /// Nodes a composited-layer update repaints in these shapes: the root row,
@@ -84,7 +84,7 @@ fn layer_motions(run: &FrameRun) -> Vec<Motion> {
 fn animated_effect(run: &FrameRun) -> Option<Motion> {
     let reads = run.read_all::<Mounted<RenderAnimatedTransform<Scaling>>, Option<Motion>>(|node| {
         RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
-            .transform
+            .and_then(|effects| effects.transform)
             .map(|transform| transform.motion())
     });
     assert_eq!(reads.len(), 1, "one animated transform in the tree");
@@ -313,14 +313,12 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         RenderTransform::new(matrix).with_motion(motion)
     }
     fn container(matrix: Matrix4, motion: Motion) -> RenderContainer {
-        RenderContainer::new()
-            .with_transform(matrix)
-            .with_transform_motion(motion)
+        RenderContainer::new().with_transform(PaintTransform::new(matrix, motion))
     }
     fn effect<R: RenderObject<BoxProtocol>>(run: &FrameRun) -> Option<Motion> {
         run.read_all::<R, Option<Motion>>(|node| {
             RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
-                .transform
+                .and_then(|effects| effects.transform)
                 .map(|transform| transform.motion())
         })[0]
             .1
@@ -857,7 +855,7 @@ pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
     let mut run = button_in(node);
     let stated = || {
         run.read_all::<Mounted<RenderAnimatedTransform<Sliding>>, _>(|node| {
-            RenderObject::<BoxProtocol>::paint_effects(node, Size::new(200.0, 40.0)).track
+            RenderObject::<BoxProtocol>::paint_effects(node, Size::new(200.0, 40.0))?.track
         })
         .remove(0)
         .1
@@ -931,4 +929,127 @@ pub(super) fn harness_a_turn_past_counting_shows_its_child() {
     let turns = Rc::new(ConstantAnimation::new(f64::MAX));
     let run = button_in(RenderAnimatedTransform::<Turning>::new(turns));
     assert_eq!(run.draw_list().rects_of(Color::RED).len(), 1);
+}
+
+/// The matrix of a scene that a gesture pans.
+#[derive(Debug, Clone)]
+struct Panned {
+    changed: ChangeNotifier,
+    matrix: Rc<Cell<Matrix4>>,
+    held: Rc<Cell<bool>>,
+}
+
+impl Listenable for Panned {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        self.changed.listen(listener)
+    }
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        self.changed.listen_with_recovery(relay)
+    }
+}
+
+impl Animation<Matrix4> for Panned {
+    fn value(&self) -> Matrix4 {
+        self.matrix.get()
+    }
+    fn status(&self) -> AnimationStatus {
+        AnimationStatus::Forward
+    }
+    fn is_animating(&self) -> bool {
+        self.held.get()
+    }
+    fn listen_status_with_recovery(&self, _: StatusObserver) -> Subscription {
+        self.changed.listen(Rc::new(|| {}))
+    }
+}
+
+/// A matrix an animation holds is shown, hit and stated as that of a `RenderTransform`: a
+/// translation at rest has no layer, one that is held has, each step of it patches that layer, and
+/// a matrix that is not finite leaves the last one shown.
+///
+/// Red-check: mark a paint for a step of a layer that is there.
+/// ```diff
+/// src/layout/transform.rs
+///         (true, true) if is_moved || motion(shown) != motion(next) => {
+/// -            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+/// +            RenderUpdateImpact::PAINT
+///         }
+/// ```
+///
+/// Red-check: take every matrix for a usable one.
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+///         self.to_col_major_array()
+///             .iter()
+/// -            .all(|value| value.is_finite())
+/// +            .all(|_| true)
+/// ```
+pub(super) fn harness_animated_matrix_is_shown_as_the_animation_goes() {
+    let source = Panned {
+        changed: ChangeNotifier::new(),
+        matrix: Rc::new(Cell::new(Matrix4::translation(60.0, 0.0, 0.0))),
+        held: Rc::new(Cell::new(false)),
+    };
+    let mut run = button_in(RenderAnimatedMatrix::new(Rc::new(source.clone())));
+    let step = |run: &mut FrameRun, matrix: Matrix4, held: bool| {
+        source.matrix.set(matrix);
+        source.held.set(held);
+        source.changed.notify_listeners();
+        let painted = pump(run);
+        let [at] = run.draw_list().rects_of(Color::RED)[..] else {
+            panic!("the button under {matrix:?}");
+        };
+        (painted, at.min_x(), layer_motions(run))
+    };
+    let pan = |x: f64| Matrix4::translation(x, 0.0, 0.0);
+
+    assert_eq!(layer_motions(&run), [], "at rest it is an offset");
+    let (_, x, motions) = step(&mut run, pan(60.0), true);
+    assert_eq!((x, &motions[..]), (60.0, &[Motion::Moving][..]));
+    let (patched, x, motions) = step(&mut run, pan(75.0), true);
+    assert_eq!((x, &motions[..]), (75.0, &[Motion::Moving][..]));
+    assert!(patched <= PATCH_REPAINTS, "a step paints {patched}");
+    assert!(run.hit(80.0, 20.0).contains(&run.id("button")));
+    assert!(!run.hit(70.0, 20.0).contains(&run.id("button")));
+
+    let (_, x, motions) = step(&mut run, pan(f64::NAN), false);
+    assert_eq!(
+        (x, &motions[..]),
+        (75.0, &[][..]),
+        "the last usable matrix, at rest again"
+    );
+}
+
+/// The matrix is taken about the alignment in the size of the child, and another alignment moves
+/// what is shown.
+///
+/// Red-check: take the matrix about the top left whatever is asked.
+/// ```diff
+/// src/proxy/animated_matrix.rs
+/// -                .map_or(Offset::ZERO, |alignment| alignment.along_size(shown.size));
+/// +                .map_or(Offset::ZERO, |_| Offset::ZERO);
+/// ```
+///
+/// Red-check: mark nothing for another alignment.
+/// ```diff
+/// src/proxy/animated_matrix.rs
+/// -        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+/// +        RenderUpdateImpact::NONE
+/// ```
+pub(super) fn harness_animated_matrix_pivots_about_its_alignment() {
+    let twice: Rc<dyn Animation<Matrix4>> =
+        Rc::new(ConstantAnimation::new(Matrix4::scaling(2.0, 2.0, 1.0)));
+    let about = |alignment: Alignment| {
+        RenderAnimatedMatrix::new(Rc::clone(&twice)).with_alignment(alignment)
+    };
+    let mut run = mounted(
+        box_node(Mounted::new(about(Alignment::CENTER)))
+            .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height))),
+    );
+    let shown = |run: &FrameRun| run.draw_list().rects_of(Color::RED);
+    assert_eq!(shown(&run), [Rect::from_xywh(-20.0, -20.0, 80.0, 80.0)]);
+
+    let _ = updated(&mut run, about(Alignment::BOTTOM_RIGHT));
+    run.pump();
+    assert_eq!(shown(&run), [Rect::from_xywh(-40.0, -40.0, 80.0, 80.0)]);
 }

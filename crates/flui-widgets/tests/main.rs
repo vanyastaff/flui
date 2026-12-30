@@ -165,6 +165,8 @@ mod editing_value;
 mod equal_views;
 #[path = "field_chips.rs"]
 mod field_chips;
+#[path = "field_model.rs"]
+mod field_model;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
@@ -185,6 +187,8 @@ mod geometry_observer;
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "gesture_model.rs"]
+mod gesture_model;
 #[path = "grid.rs"]
 mod grid;
 mod haptics;

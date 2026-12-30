@@ -597,6 +597,10 @@ pub(crate) struct AppRuntime {
     /// The run's execution services as the background capability reaches
     /// them, filled by [`Self::ensure_execution`].
     execution_slot: crate::app::capability::ExecutionSlot,
+    /// The answers of servers the run keeps on the disk, filled by
+    /// [`Self::install_kept_answers`].
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    kept_answers: crate::app::http_host::KeptAnswersSlot,
     /// The application's assets every UI runtime this host builds hands its
     /// widgets (ADR-0384): the process's package, or the APK's assets the
     /// Android run installs.
@@ -700,6 +704,8 @@ impl AppRuntime {
             host_bridge: flui_platform::capability::HostBridge::new(),
             platform_data_transfer: RefCell::new(None),
             execution_slot: Rc::default(),
+            #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+            kept_answers: Rc::default(),
             terminal: None,
             window_commands: Rc::default(),
             #[cfg(feature = "native")]
@@ -1671,6 +1677,13 @@ impl AppRuntime {
         self.application.host_storage.install(storage);
     }
 
+    /// Give the HTTP clients the run makes the answers `kept`, or none, in
+    /// place of those of the last run on this thread.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    pub(super) fn install_kept_answers(&self, kept: Option<Arc<flui_native::http::KeptAnswers>>) {
+        *self.kept_answers.borrow_mut() = kept;
+    }
+
     /// The publishing side of the host's flush registry, for the UI runtimes
     /// the runners build; `None` without storage.
     pub(super) fn flush_registry(&self) -> Option<flui_view::__runtime::FlushRegistry> {
@@ -1695,6 +1708,8 @@ impl AppRuntime {
             storage: self.application.host_storage.clone(),
             assets: self.assets.clone(),
             execution: Rc::clone(&self.execution_slot),
+            #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+            kept_answers: Rc::clone(&self.kept_answers),
             clipboard: Rc::clone(&self.platform_clipboard),
             primary_selection: Rc::clone(&self.platform_primary_selection),
             host: self.host_bridge.clone(),

@@ -53,11 +53,16 @@ fn material_json(material: &PbrMaterial) -> String {
         }
         AlphaMode::Painted | AlphaMode::Opaque | AlphaMode::Blend => r#""OPAQUE""#.to_owned(),
     };
+    let light = if material.unlit {
+        r#","extensions":{"KHR_materials_unlit":{}}"#
+    } else {
+        ""
+    };
     format!(
         concat!(
             r#"{{"pbrMetallicRoughness":{{"baseColorFactor":[{}],"metallicFactor":{},"#,
             r#""roughnessFactor":{}}},"emissiveFactor":[{}],"doubleSided":{},"#,
-            r#""alphaMode":{alpha_mode}}}"#,
+            r#""alphaMode":{alpha_mode}{light}}}"#,
         ),
         listed([red, green, blue, alpha]),
         finite(material.metallic).clamp(0.0, 1.0),
@@ -65,6 +70,7 @@ fn material_json(material: &PbrMaterial) -> String {
         listed(material.emissive.map(finite)),
         material.double_sided,
         alpha_mode = alpha_mode,
+        light = light,
     )
 }
 
@@ -91,7 +97,7 @@ fn container(mut json: Vec<u8>, binary: &[u8]) -> Vec<u8> {
 impl Scene3d {
     /// Serializes a single [`Mesh3d`] and [`PbrMaterial`] into a standards-compliant
     /// binary glTF 2.0 (`.glb`) byte buffer. The joints and the morph targets of the mesh are not written, its
-    /// colours are.
+    /// colours are. Its second set of texture coordinates is not either, and every map is read at the first.
     #[must_use]
     pub fn encode_single_mesh_glb(
         mesh: &Mesh3d,
@@ -130,9 +136,15 @@ impl Scene3d {
         let (low, high) = mesh.bounds();
         let (low, high) = (listed(low.map(finite)), listed(high.map(finite)));
         let count = vertices.len();
+        // A reader may take from a file only the extensions it lists.
+        let used = if material.unlit {
+            r#""extensionsUsed":["KHR_materials_unlit"],"#
+        } else {
+            ""
+        };
         let json = format!(
             concat!(
-                r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"#,
+                r#"{{"asset":{{"version":"2.0"}},{used}"scene":0,"scenes":[{{"nodes":[0]}}],"#,
                 r#""nodes":[{{"mesh":0,"matrix":[{matrix}]}}],"materials":[{material}],"#,
                 r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TANGENT":2,"#,
                 r#""TEXCOORD_0":3{attribute}}},"indices":4,"material":0}}]}}],"#,
@@ -146,6 +158,7 @@ impl Scene3d {
             ),
             matrix = listed(matrix),
             material = material_json(material),
+            used = used,
             length = binary.bytes.len(),
             views = binary.views.join(","),
             count = count,

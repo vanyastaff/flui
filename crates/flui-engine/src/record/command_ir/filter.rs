@@ -396,8 +396,9 @@ pub(crate) struct ProjectivePass {
     /// How the input is read between texels.
     pub(crate) filter: ResampleFilter,
     /// The input this pass may read, in root device pixels: a square of the
-    /// device's texture limit about where the layer's origin lies in it, so the preimage of an
-    /// output near the plane's horizon never asks for a texture past it.
+    /// device's texture limit that holds what shows of the layer's box, or its near part, or about its
+    /// origin without one, so the preimage of an output near the plane's horizon never asks for a
+    /// texture past it.
     pub(crate) input_limit: Rect<f64>,
 }
 

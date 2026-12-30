@@ -2,11 +2,12 @@
 //! and over them what the raster and the GPU did of each frame.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui::foundation::TextDirection;
-use flui::geometry::{Offset, Point, Rect, Size};
+use flui::geometry::{Offset, Point, RRect, Rect, Size};
 use flui::interaction::{
     FocusNode, Key, KeyEvent, KeyEventResult, KeyState, NamedKey, PointerDispatch, PointerEvent,
     PointerEventExt, ScrollUnit, TapUpDetails,
@@ -18,13 +19,16 @@ use flui::prelude::*;
 use flui::view::SignalError;
 use flui::widgets::{DragSlot, Focus, FocusRing};
 use flui_driver::protocol::timeline::WorkKind;
-use flui_driver::time_line::Lane;
+use flui_driver::time_line::{Bar, Breakdown, Lane, Segment, Share};
 
 use super::Notice;
+use super::skin::{self, Toggle};
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
+use crate::look::Chosen;
 use crate::work::{
-    AXIS, LANES, Mark, OWNERS_TOP, ROW, Sheet, Shown, Take, row_of, short, told_time, top_of,
+    AXIS, LANES, Mark, OWNERS_TOP, ROW, Sheet, Shown, Take, row_of, short, tick_us, told_tick,
+    told_time, top_of,
 };
 
 /// How much longer or shorter a pixel stands for after one notch of a wheel or one press of a
@@ -38,7 +42,22 @@ const NOTCH: f64 = 53.0;
 const STEP: f64 = 80.0;
 
 /// The narrowest bar that has its name written on it.
-const NAMED: f64 = 48.0;
+const NAMED: f64 = 34.0;
+
+/// How wide a tint has to be for the line at its beginning.
+const NARROW: f64 = 3.0;
+
+/// The narrowest bar that has its time written after its name.
+const TIMED: f64 = 150.0;
+
+/// How wide the names of the rows are.
+const NAMES: f64 = 104.0;
+
+/// How tall the details under the chart are at the least.
+const DETAILS: f64 = 164.0;
+
+/// How many of the heaviest pieces of work are listed.
+const HEAVIEST: usize = 5;
 
 /// The pane of the time line.
 #[derive(Clone, PartialEq, StatefulView)]
@@ -48,9 +67,10 @@ pub(super) struct WorkPane {
 
 pub(super) struct WorkPaneState {
     /// What a person chose to see; `None` follows the end of the time line.
-    shown: Signal<Kept>,
+    shown: Signal<Kept<Shown>>,
     pointed: Signal<Option<Mark>>,
-    chosen: Signal<Option<Mark>>,
+    chosen: Signal<Kept<Mark>>,
+    spent: Spent,
     /// How wide the chart was laid out last, for a control that is no part of it.
     width: Rc<Cell<f64>>,
     /// Has the keys move the chart.
@@ -65,6 +85,7 @@ impl StatefulView for WorkPane {
             shown: ctx.signal(None),
             pointed: ctx.signal(None),
             chosen: ctx.signal(None),
+            spent: Rc::default(),
             width: Rc::new(Cell::new(1000.0)),
             focus: FocusNode::with_debug_label("Time line"),
         }
@@ -75,11 +96,13 @@ impl ViewState<WorkPane> for WorkPaneState {
     fn build(&self, view: &WorkPane, ctx: &dyn BuildContext) -> impl IntoView {
         let desk = &view.desk;
         let sheet = desk.sheet.get(ctx);
-        let body: BoxedView = match sheet.filter(|sheet| sheet.span_us().is_some()) {
-            Some(sheet) => Column::new((
-                Expanded::new(self.chart(desk, &sheet, ctx)),
+        let seen = sheet.as_ref().map(|sheet| self.seen(sheet, desk, ctx));
+        let drawn = sheet.as_ref().filter(|sheet| sheet.span_us().is_some());
+        let body: BoxedView = match drawn.zip(seen) {
+            Some((sheet, seen)) => Column::new((
+                Expanded::new(self.tracks(desk, sheet, seen, ctx)),
                 Divider::new().height(1.0),
-                self.told(&sheet, ctx),
+                self.details(sheet, seen),
             ))
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .boxed(),
@@ -90,7 +113,7 @@ impl ViewState<WorkPane> for WorkPaneState {
             .boxed(),
         };
         Column::new((
-            self.controls(desk, ctx),
+            self.controls(desk, sheet.as_ref(), seen, ctx),
             Divider::new().height(1.0),
             Expanded::new(body),
         ))
@@ -98,13 +121,86 @@ impl ViewState<WorkPane> for WorkPaneState {
     }
 }
 
-/// What a person chose to see of one recording: the times of another start anew. `None` follows
-/// the end of the time line.
-type Kept = Option<(Take, Shown)>;
+/// What a person does to the chart is done to one recording and since one choice of a frame in the
+/// strip over it, or of none: after another it begins anew.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Since {
+    take: Take,
+    choice: u64,
+}
 
-/// What `kept` says to show of the recording `take`.
-fn of_take(kept: Kept, take: Take) -> Option<Shown> {
-    kept.filter(|(of, _)| *of == take).map(|(_, shown)| shown)
+/// What a person did, and since when.
+type Kept<T> = Option<(Since, T)>;
+
+/// Where the person is in a sheet.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    since: Since,
+    /// Whether a frame is chosen in the strip, also one that the recording does not hold or does
+    /// not know the number of yet.
+    has_frame: bool,
+    /// The whole of the frame that is chosen in the strip, while the recording holds it.
+    frame: Option<Mark>,
+}
+
+impl Place {
+    /// Where the person is in `sheet` with `chosen` chosen, their choice numbered `choice`.
+    fn of(sheet: &Sheet, chosen: Option<&Chosen>, choice: u64) -> Self {
+        let frame = match chosen {
+            Some(Chosen::Frame(chosen)) if chosen.stage == sheet.take.stage => {
+                sheet.whole_of_frame(chosen.frame.number)
+            }
+            _ => None,
+        };
+        let since = Since {
+            take: sheet.take,
+            choice,
+        };
+        let has_frame = matches!(chosen, Some(Chosen::Frame(_)));
+        Self {
+            since,
+            has_frame,
+            frame,
+        }
+    }
+
+    /// Where the person is in `sheet`; what reads it is built again when a frame is chosen.
+    fn read(sheet: &Sheet, desk: &Desk, ctx: &dyn BuildContext) -> Self {
+        let (chosen, choice) = (desk.look.chosen, desk.look.choices.get(ctx));
+        chosen.with(ctx, |chosen| Self::of(sheet, chosen.as_ref(), choice))
+    }
+
+    /// What was `kept`, if it was since the same choice.
+    fn holds<T>(self, kept: Kept<T>) -> Option<T> {
+        kept.filter(|(since, _)| *since == self.since)
+            .map(|(_, kept)| kept)
+    }
+
+    /// What a chart `width` wide shows of `sheet`: what the person moved to, or else the frame
+    /// chosen in the strip, or else the last one that did something.
+    fn shown(self, sheet: &Sheet, kept: Kept<Shown>, width: f64) -> Option<Shown> {
+        self.holds(kept)
+            .or_else(|| sheet.segment_shown(self.frame?, width))
+            .or_else(|| sheet.followed(width))
+            .or_else(|| Some(Shown::whole_of(sheet.span_us()?, width)))
+    }
+}
+
+/// What of a sheet a person moved to, points at and chose, as this build of the pane reads it.
+#[derive(Clone, Copy)]
+struct Seen {
+    place: Place,
+    shown: Kept<Shown>,
+    pointed: Option<Mark>,
+    /// The bar that was clicked, or else the whole of the frame that is chosen in the strip.
+    chosen: Option<Mark>,
+}
+
+impl Seen {
+    /// Whether the chart goes on with the app.
+    fn follows(self) -> bool {
+        !self.place.has_frame && self.place.holds(self.shown).is_none()
+    }
 }
 
 /// What the chart is told to show by a key or a control.
@@ -120,31 +216,30 @@ enum Move {
 #[derive(Clone)]
 struct Hands {
     desk: Desk,
-    shown: Signal<Kept>,
+    shown: Signal<Kept<Shown>>,
     pointed: Signal<Option<Mark>>,
-    chosen: Signal<Option<Mark>>,
+    chosen: Signal<Kept<Mark>>,
     /// How wide the chart was laid out last.
     width: Rc<Cell<f64>>,
 }
 
 impl Hands {
-    /// The sheet that is drawn and what of it is shown on a chart `width` wide.
+    /// The sheet that is drawn, where the person is in it and what of it is shown on a chart
+    /// `width` wide.
     fn drawn(
         &self,
         ctx: &EventContext<'_>,
         width: f64,
-    ) -> Result<Option<(Sheet, Shown)>, SignalError> {
+    ) -> Result<Option<(Sheet, Place, Shown)>, SignalError> {
         let Some(sheet) = self.desk.sheet.peek(ctx, Clone::clone)? else {
             return Ok(None);
         };
-        let Some(span) = sheet.span_us() else {
-            return Ok(None);
-        };
-        let shown = self.shown.peek(ctx, |kept| of_take(*kept, sheet.take))?;
-        let shown = shown
-            .or_else(|| sheet.followed(width))
-            .unwrap_or_else(|| Shown::whole_of(span, width));
-        Ok(Some((sheet, shown)))
+        let chosen = self.desk.look.chosen;
+        let choice = self.desk.look.choices.peek(ctx, |choices| *choices)?;
+        let place = chosen.peek(ctx, |chosen| Place::of(&sheet, chosen.as_ref(), choice))?;
+        let kept = self.shown.peek(ctx, |kept| *kept)?;
+        let shown = place.shown(&sheet, kept, width);
+        Ok(shown.map(|shown| (sheet, place, shown)))
     }
 
     /// Shows what `to` asks for on a chart `width` wide, around `x`.
@@ -155,7 +250,7 @@ impl Hands {
         x: f64,
         width: f64,
     ) -> Result<(), SignalError> {
-        let Some((sheet, shown)) = self.drawn(ctx, width)? else {
+        let Some((sheet, place, shown)) = self.drawn(ctx, width)? else {
             return Ok(());
         };
         let next = match to {
@@ -164,7 +259,10 @@ impl Hands {
             Move::Whole => sheet.span_us().map(|span| Shown::whole_of(span, width)),
             Move::Follow => None,
         };
-        let kept = next.map(|next| (sheet.take, next));
+        if to == Move::Follow && place.has_frame {
+            self.desk.look.choose(ctx, None)?;
+        }
+        let kept = next.map(|next| (place.since, next));
         if self.shown.set_if_changed(ctx, kept)? {
             // What was under the pointer moved from under it; the next move of it points anew.
             self.pointed.set_if_changed(ctx, None)?;
@@ -175,21 +273,34 @@ impl Hands {
     /// Chooses the whole of the segment after the chosen one, or before it when not `on`, and
     /// shows that segment on a chart `width` wide.
     fn step(&self, ctx: &mut EventContext<'_>, on: bool, width: f64) -> Result<(), SignalError> {
-        let Some(sheet) = self.desk.sheet.peek(ctx, Clone::clone)? else {
+        let Some((sheet, place, _)) = self.drawn(ctx, width)? else {
             return Ok(());
         };
         let chosen = self.chosen.peek(ctx, |chosen| *chosen)?;
+        let chosen = place.holds(chosen).or(place.frame);
         let Some(next) = sheet.frame_beside(chosen, on) else {
             return Ok(());
         };
-        self.chosen.set(ctx, Some(next))?;
+        self.chosen.set(ctx, Some((place.since, next)))?;
         if let Some(shown) = sheet.segment_shown(next, width) {
-            self.shown.set(ctx, Some((sheet.take, shown)))?;
-            // The line under the chart tells the frame that was gone to, not what the pointer
-            // rested on before.
+            self.shown.set(ctx, Some((place.since, shown)))?;
+            // The details tell the frame that was gone to, not what the pointer rested on before.
             self.pointed.set_if_changed(ctx, None)?;
         }
         Ok(())
+    }
+
+    /// Chooses the bar at `at` of a chart `width` wide, or none where there is none.
+    fn choose_at(
+        &self,
+        ctx: &mut EventContext<'_>,
+        at: Offset,
+        width: f64,
+    ) -> Result<(), SignalError> {
+        let chosen = self.drawn(ctx, width)?.and_then(|(sheet, place, shown)| {
+            Some((place.since, sheet.mark_at(&shown, at.dx, at.dy)?))
+        });
+        self.chosen.set_if_changed(ctx, chosen).map(|_| ())
     }
 
     /// The bar at `at` of a chart `width` wide.
@@ -201,7 +312,7 @@ impl Hands {
     ) -> Result<Option<Mark>, SignalError> {
         Ok(self
             .drawn(ctx, width)?
-            .and_then(|(sheet, shown)| sheet.mark_at(&shown, at.dx, at.dy)))
+            .and_then(|(sheet, _, shown)| sheet.mark_at(&shown, at.dx, at.dy)))
     }
 }
 
@@ -216,17 +327,30 @@ impl WorkPaneState {
         }
     }
 
+    /// Reads what of `sheet` the person moved to, points at and chose.
+    fn seen(&self, sheet: &Sheet, desk: &Desk, ctx: &dyn BuildContext) -> Seen {
+        let place = Place::read(sheet, desk, ctx);
+        Seen {
+            place,
+            shown: self.shown.get(ctx),
+            pointed: self.pointed.get(ctx),
+            chosen: place.holds(self.chosen.get(ctx)).or(place.frame),
+        }
+    }
+
     /// Whether the app records, and what of the time line is shown.
-    fn controls(&self, desk: &Desk, ctx: &dyn BuildContext) -> Padding {
+    fn controls(
+        &self,
+        desk: &Desk,
+        sheet: Option<&Sheet>,
+        seen: Option<Seen>,
+        ctx: &dyn BuildContext,
+    ) -> Padding {
         let theme = Theme::of(ctx);
         let colors = &theme.color_scheme;
         let records = desk.records.get(ctx);
-        let sheet = desk.sheet.get(ctx);
-        let kept = self.shown.get(ctx);
-        let follows = sheet
-            .as_ref()
-            .is_none_or(|sheet| of_take(kept, sheet.take).is_none());
-        let (state, color) = match (desk.no_sheet.get(ctx), &sheet) {
+        let follows = seen.is_none_or(Seen::follows);
+        let (state, color) = match (desk.no_sheet.get(ctx), sheet) {
             (Some(why), _) => (why.to_string(), colors.error),
             (None, Some(sheet)) => {
                 let events: usize = sheet
@@ -245,14 +369,15 @@ impl WorkPaneState {
         };
         let record = {
             let desk = desk.clone();
-            FilterChip::new(Text::new("Record"))
+            Toggle::new(Text::new("Record"))
+                .mark(colors.error)
                 .identifier("record")
                 .selected(records)
                 .on_selected(move |ctx, records| desk.record(ctx, records))
         };
         let follow = {
             let hands = self.hands(desk);
-            FilterChip::new(Text::new("Follow"))
+            Toggle::new(Text::new("Follow"))
                 .identifier("follow-work")
                 .selected(follows)
                 .on_selected(move |ctx, follows| {
@@ -283,34 +408,40 @@ impl WorkPaneState {
     }
 
     /// The chart, and what a pointer and the keys do to it.
-    fn chart(&self, desk: &Desk, sheet: &Sheet, ctx: &dyn BuildContext) -> LayoutBuilder {
-        // Read here and not as the chart is laid out: this pane is built again when one changes.
-        let (shown, pointed, chosen) = (
-            of_take(self.shown.get(ctx), sheet.take),
-            self.pointed.get(ctx),
-            self.chosen.get(ctx),
-        );
+    fn chart(
+        &self,
+        desk: &Desk,
+        sheet: &Sheet,
+        seen: Seen,
+        ctx: &dyn BuildContext,
+    ) -> LayoutBuilder {
         let focus = Rc::clone(&self.focus);
         let hands = self.hands(desk);
+        // Read here and not as the chart is laid out: this pane is built again when it changes.
+        let period = desk.period.get(ctx);
+        let period_us = period
+            .filter(|(stage, _)| *stage == sheet.take.stage)
+            .map(|(_, period)| period as f64);
         let sheet = sheet.clone();
         LayoutBuilder::new(move |ctx, room| {
             let (width, height) = (room.max_width, room.max_height);
             hands.width.set(width);
             let inks = Inks::of(&Theme::of(ctx).color_scheme);
             let text = Theme::of(ctx).color_scheme.on_surface;
-            let span = sheet.span_us().unwrap_or_default();
-            let drawn = shown
-                .or_else(|| sheet.followed(width))
-                .unwrap_or_else(|| Shown::whole_of(span, width));
+            let Some(drawn) = seen.place.shown(&sheet, seen.shown, width) else {
+                return SizedBox::shrink().boxed();
+            };
             let bars = Bars {
+                period_us,
                 sheet: sheet.clone(),
                 shown: drawn,
-                pointed,
-                chosen,
+                pointed: seen.pointed,
+                chosen: seen.chosen,
                 inks,
                 text,
             };
-            let value = chosen
+            let value = seen
+                .chosen
                 .and_then(|mark| sheet.told_of(mark))
                 .map_or_else(String::new, |told| {
                     format!("{}, {}, {}", told.what, told_time(told.spent_us), told.of)
@@ -320,7 +451,7 @@ impl WorkPaneState {
                 .size(Size::new(width, height));
             let keys = hands.clone();
 
-            Semantics::new()
+            let read = Semantics::new()
                 .label("Time line")
                 .identifier("work")
                 .value(value)
@@ -330,43 +461,252 @@ impl WorkPaneState {
                     )))
                     .focus_node(Rc::clone(&focus))
                     .on_key_event(move |ctx, event| press(&keys, ctx, event, width)),
-                )
+                );
+            read.boxed()
         })
     }
 
-    /// What the chosen bar is, or the one under the pointer.
-    fn told(&self, sheet: &Sheet, ctx: &dyn BuildContext) -> Padding {
+    /// The chart with the names of its rows at its left.
+    fn tracks(
+        &self,
+        desk: &Desk,
+        sheet: &Sheet,
+        seen: Seen,
+        ctx: &dyn BuildContext,
+    ) -> impl IntoView + use<> {
         let colors = Theme::of(ctx).color_scheme;
-        // A bar that was pointed at in a segment that is kept no longer hides nothing.
-        let told_of = |mark: Option<Mark>| mark.and_then(|mark| sheet.told_of(mark));
-        let told = told_of(self.pointed.get(ctx)).or_else(|| told_of(self.chosen.get(ctx)));
-        let line = match told {
-            Some(told) => {
-                let at = told
-                    .created_at
-                    .map_or_else(String::new, |at| format!("  ·  {at}"));
-                format!(
-                    "{}  ·  {}  ·  {}{at}",
-                    told.what,
-                    told_time(told.spent_us),
-                    told.of
-                )
-            }
-            None => "Point at a bar to see what it is; a wheel zooms, a drag moves.".to_owned(),
+        let inks = Inks::of(&colors);
+        let name = |mark: Color, name: &'static str| {
+            SizedBox::height(ROW).child(
+                Padding::symmetric(12.0, 0.0).child(
+                    Row::new((
+                        ColoredBox::new(mark).child(SizedBox::square(8.0)),
+                        Text::new(name).max_lines(1).style(
+                            TextStyle::new()
+                                .with_font_size(skin::TEXT)
+                                .with_color(colors.on_surface),
+                        ),
+                    ))
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                ),
+            )
         };
-        Padding::symmetric(12.0, 6.0).child(
-            Semantics::new().identifier("work-told").child(
-                Text::new(line)
-                    .max_lines(1)
-                    .overflow(TextOverflow::Ellipsis)
-                    .style(
-                        TextStyle::new()
-                            .with_font_size(13.0)
-                            .with_color(colors.on_surface),
-                    ),
-            ),
-        )
+        let names = Column::new((
+            SizedBox::height(AXIS),
+            name(inks.raster, "Raster"),
+            name(inks.gpu, "GPU"),
+            name(inks.build, "Work"),
+        ));
+        Row::new((
+            ColoredBox::new(colors.surface_container).child(SizedBox::width(NAMES).child(names)),
+            VerticalDivider::new().width(1.0),
+            Expanded::new(self.chart(desk, sheet, seen, ctx)),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
+
+    /// What the chosen bar is, or the one under the pointer, and what the time of its frame went to.
+    fn details(&self, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
+        let (sheet, spent) = (sheet.clone(), Rc::clone(&self.spent));
+        // As wide as the chart over them and the names of its rows, and laid out with it.
+        LayoutBuilder::new(move |ctx, room| {
+            let width = room.max_width - NAMES - 1.0;
+            details_of(&sheet, seen, width, &spent, ctx)
+        })
+    }
+}
+
+/// What was told of a segment last, so that a bar pointed at after another of the same one is
+/// told without going through them all again.
+type Spent = Rc<RefCell<Option<(Arc<Segment>, Rc<Breakdown>)>>>;
+
+/// What the time of `segment` went to.
+fn spent_on(segment: &Arc<Segment>, last: &Spent) -> Rc<Breakdown> {
+    let mut last = last.borrow_mut();
+    match &*last {
+        Some((told, spent)) if Arc::ptr_eq(told, segment) => Rc::clone(spent),
+        _ => {
+            let spent = Rc::new(segment.breakdown());
+            *last = Some((Arc::clone(segment), Rc::clone(&spent)));
+            spent
+        }
+    }
+}
+
+/// The details under a chart `width` wide.
+fn details_of(
+    sheet: &Sheet,
+    seen: Seen,
+    width: f64,
+    last: &Spent,
+    ctx: &dyn BuildContext,
+) -> ColoredBox {
+    let colors = Theme::of(ctx).color_scheme;
+    // A bar that was pointed at in a segment that is kept no longer hides nothing.
+    let told_of = |mark: Option<Mark>| {
+        let mark = mark?;
+        Some((mark, sheet.told_of(mark)?))
+    };
+    let told = told_of(seen.pointed).or_else(|| told_of(seen.chosen));
+    let of = told.as_ref().and_then(|(mark, _)| sheet.segment_of(*mark));
+    // With nothing pointed at or chosen, the last frame on the chart.
+    let segment = of.or_else(|| match seen.place.holds(seen.shown) {
+        Some(shown) => sheet.last_shown(&shown, width),
+        None => sheet.last_with_work(),
+    });
+    let frame = segment.and_then(|segment| segment.frame);
+    let spent = segment.map_or_else(Rc::default, |segment| spent_on(segment, last));
+    let text = |text: String, size: f64, color: Color| {
+        Text::new(text)
+            .max_lines(1)
+            .overflow(TextOverflow::Ellipsis)
+            .style(TextStyle::new().with_font_size(size).with_color(color))
+    };
+    let quiet = colors.on_surface_variant;
+    let lines = match told {
+        Some((_, told)) => {
+            let mut lines = vec![
+                text(told.what, 14.0, colors.on_surface),
+                text(told_time(told.spent_us), 20.0, colors.on_surface),
+                text(told.of, skin::NOTE, quiet),
+            ];
+            lines.extend(
+                told.created_at
+                    .map(|at| text(at, skin::NOTE, colors.primary)),
+            );
+            lines
+        }
+        None => vec![
+            text(
+                "Point at a bar to see what it is".to_owned(),
+                14.0,
+                colors.on_surface,
+            ),
+            text("A wheel zooms, a drag moves.".to_owned(), skin::NOTE, quiet),
+            text(
+                "Page Up and Page Down go by frame.".to_owned(),
+                skin::NOTE,
+                quiet,
+            ),
+        ],
+    };
+    let card = Semantics::new().identifier("work-told").child(
+        Column::new(lines)
+            .spacing(6.0)
+            .cross_axis_alignment(CrossAxisAlignment::Start),
+    );
+    let pane = |child: BoxedView| Padding::symmetric(16.0, 12.0).child(child);
+    ColoredBox::new(colors.surface_container).child(
+        ConstrainedBox::new(BoxConstraints::UNCONSTRAINED.with_min_height(DETAILS)).child(
+            IntrinsicHeight::new().child(
+                Row::new((
+                    Expanded::new(pane(card.boxed())).flex(3),
+                    VerticalDivider::new().width(1.0),
+                    Expanded::new(pane(split_of(&spent, &colors))).flex(3),
+                    VerticalDivider::new().width(1.0),
+                    Expanded::new(pane(
+                        heaviest_of(sheet, frame, &spent.shares, &colors).boxed(),
+                    ))
+                    .flex(5),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            ),
+        ),
+    )
+}
+
+/// A line of `text` in the details.
+fn line(text: impl Into<String>, color: Color) -> Text {
+    Text::new(text.into())
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis)
+        .style(
+            TextStyle::new()
+                .with_font_size(skin::NOTE)
+                .with_color(color),
+        )
+}
+
+/// A time at the end of its line.
+fn time(us: f64, color: Color) -> SizedBox {
+    SizedBox::width(68.0)
+        .child(Align::new(Alignment::CENTER_RIGHT).child(line(told_time(us), color)))
+}
+
+/// What the time of a frame went to, each kind of work as long as it took.
+fn split_of(spent: &Breakdown, colors: &ColorScheme) -> BoxedView {
+    let inks = Inks::of(colors);
+    let parts = [
+        ("Build", spent.build_us, inks.build),
+        ("Layout", spent.layout_us, inks.layout),
+        ("Paint", spent.paint_us, inks.paint),
+        ("Rest", spent.rest_us, inks.rest),
+        ("Raster", spent.raster_us, inks.raster),
+        ("GPU", spent.gpu_us, inks.gpu),
+    ];
+    let longest = parts.iter().map(|part| part.1).fold(1.0, f64::max);
+    let rows = parts.map(|(name, us, ink)| {
+        let bar = FractionallySizedBox::new()
+            .width_factor((us / longest).clamp(0.0, 1.0))
+            .alignment(Alignment::CENTER_LEFT)
+            .child(SizedBox::height(8.0).child(ColoredBox::new(ink)));
+        Row::new((
+            SizedBox::width(48.0).child(line(name, colors.on_surface)),
+            Expanded::new(bar),
+            time(us, colors.on_surface),
+        ))
+        .spacing(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+    });
+    Column::new(Vec::from(rows)).spacing(7.0).boxed()
+}
+
+/// The first of `shares`, which took the most of the time of `frame` by themselves.
+fn heaviest_of(
+    sheet: &Sheet,
+    frame: Option<u64>,
+    shares: &[Share],
+    colors: &ColorScheme,
+) -> Column {
+    let inks = Inks::of(colors);
+    let quiet = colors.on_surface_variant;
+    let heading = match frame {
+        Some(frame) => format!("Heaviest in frame {frame}"),
+        None => "Heaviest in the frame".to_owned(),
+    };
+    let head = |name: &'static str| {
+        SizedBox::width(68.0).child(Align::new(Alignment::CENTER_RIGHT).child(line(name, quiet)))
+    };
+    let mut rows = vec![
+        Row::new((
+            Expanded::new(line(heading, quiet)),
+            head("Times"),
+            head("Own"),
+            head("Total"),
+        ))
+        .spacing(8.0)
+        .boxed(),
+    ];
+    for share in shares.iter().take(HEAVIEST) {
+        let ink = inks.of_kind(share.kind);
+        rows.push(
+            Row::new((
+                ColoredBox::new(ink).child(SizedBox::square(8.0)),
+                Expanded::new(line(short(sheet.name_of(share.subject)), colors.on_surface)),
+                SizedBox::width(68.0).child(
+                    Align::new(Alignment::CENTER_RIGHT)
+                        .child(line(share.times.to_string(), colors.on_surface)),
+                ),
+                time(share.own_us, colors.on_surface),
+                time(share.spent_us, colors.on_surface),
+            ))
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .boxed(),
+        );
+    }
+    Column::new(rows).spacing(7.0)
 }
 
 /// `painted`, which is `width` wide, and what a pointer does to it.
@@ -415,8 +755,7 @@ fn under_a_pointer<D: IntoView>(
         let (hands, focus) = (hands.clone(), Rc::clone(focus));
         move |ctx: &mut EventContext<'_>, details: TapUpDetails| {
             let _ = focus.request_focus();
-            let mark = hands.mark_at(ctx, details.local_position, width)?;
-            hands.chosen.set_if_changed(ctx, mark).map(|_| ())
+            hands.choose_at(ctx, details.local_position, width)
         }
     };
     let drag = {
@@ -477,6 +816,8 @@ fn press(
 /// Draws the time line.
 #[derive(Debug, PartialEq)]
 struct Bars {
+    /// How long the display shows a frame, where the app knows it.
+    period_us: Option<f64>,
     sheet: Sheet,
     shown: Shown,
     pointed: Option<Mark>,
@@ -499,6 +840,9 @@ impl CustomPainter for Bars {
         ctx.canvas().save();
         ctx.canvas()
             .clip_rect(Rect::from_ltwh(0.0, 0.0, size.width, size.height));
+
+        self.draw_ruler(ctx);
+        self.draw_late(ctx, segments);
 
         // The owners' rows, under the lanes that stay.
         ctx.canvas().save();
@@ -530,10 +874,9 @@ impl CustomPainter for Bars {
                     right,
                     top_of(row, shown) + ROW,
                 );
-                ctx.canvas()
-                    .draw_rect(at, &Paint::fill(self.ink_of(bar.kind)));
+                draw_bar(ctx, at, self.inks.of_kind(bar.kind));
                 if right - left >= NAMED {
-                    names.push((at, short(self.sheet.name_of(bar.subject))));
+                    names.push((at, self.name_on(segment, bar, at.width())));
                 }
             }
         }
@@ -563,54 +906,18 @@ impl CustomPainter for Bars {
                 }
                 ended = right;
                 let at = Rect::from_ltrb(left, top + 1.0, right, top + ROW);
-                ctx.canvas().draw_rect(at, &Paint::fill(ink));
+                draw_bar(ctx, at, ink);
                 if right - left >= NAMED {
-                    self.write(ctx, &step.name, at, size.width);
+                    let name = timed(&step.name, step.spent_us as f64, at.width());
+                    self.write(ctx, &name, at, size.width);
                 }
             }
         }
 
-        // What the rows over the owners' are, where nothing is drawn in them, and how long the
-        // whole chart stands for.
-        for (place, &lane) in LANES.iter().enumerate() {
-            let name = match lane {
-                Lane::Raster => "raster",
-                Lane::Gpu => "GPU",
-                _ => continue,
-            };
-            let top = AXIS + place as f64 * ROW;
-            let at = Rect::from_ltrb(size.width - 56.0, top, size.width, top + ROW);
-            self.write_faint(ctx, name, at, size.width);
-        }
-        let across = told_time(size.width * shown.us_per_px);
-        let at = Rect::from_ltrb(size.width - 96.0, 0.0, size.width, AXIS);
-        self.write_faint(ctx, &format!("{across} across"), at, size.width);
-
-        // Where each segment began, and the number of its frame.
-        let line = Paint::stroke(self.inks.line.with_opacity(0.4), 1.0);
-        let mut named_until = f64::NEG_INFINITY;
-        for segment in segments {
-            let Some(began) = segment.bars.iter().map(|bar| bar.began_us).min() else {
-                continue;
-            };
-            let x = shown.x_of(began as f64);
-            if x < 0.0 || x > size.width {
-                continue;
-            }
-            ctx.canvas()
-                .draw_line(Point::new(x, 0.0), Point::new(x, AXIS), &line);
-            if let Some(frame) = segment.frame
-                && x >= named_until
-            {
-                let at = Rect::from_ltrb(x, 0.0, x + 64.0, AXIS);
-                self.write(ctx, &format!("frame {frame}"), at, size.width);
-                named_until = x + 72.0;
-            }
-        }
-
-        for (mark, ink) in [(self.chosen, self.inks.late), (self.pointed, self.text)] {
+        for (mark, ink) in [(self.pointed, self.inks.line), (self.chosen, self.text)] {
             if let Some(at) = mark.and_then(|mark| self.place_of(mark)) {
-                ctx.canvas().draw_rect(at, &Paint::stroke(ink, 1.5));
+                let outline = RRect::from_rect_circular(at, ROUND);
+                ctx.canvas().draw_rrect(outline, &Paint::stroke(ink, 2.0));
             }
         }
         ctx.canvas().restore();
@@ -622,12 +929,69 @@ impl CustomPainter for Bars {
 }
 
 impl Bars {
-    const fn ink_of(&self, kind: WorkKind) -> Color {
-        match kind {
-            WorkKind::Build => self.inks.build,
-            WorkKind::Layout => self.inks.layout,
-            WorkKind::Paint => self.inks.paint,
-            _ => self.inks.rest,
+    /// What is written on `bar` of `segment`, which is `width` wide.
+    fn name_on(&self, segment: &Segment, bar: &Bar, width: f64) -> String {
+        let name = match (bar.kind, segment.frame) {
+            (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
+            _ => short(self.sheet.name_of(bar.subject)),
+        };
+        timed(&name, bar.spent_us, width)
+    }
+
+    /// Draws the times over the chart and a line down from each.
+    fn draw_ruler(&self, ctx: &mut CustomPaintContext<'_>) {
+        let (size, shown) = (ctx.size(), &self.shown);
+        let tick = tick_us(shown.us_per_px);
+        let first = (shown.us_at(0.0) / tick).ceil();
+        let line = Paint::stroke(self.inks.grid, 1.0);
+        ctx.canvas()
+            .draw_line(Point::new(0.0, AXIS), Point::new(size.width, AXIS), &line);
+        // At least 90 pixels apart, so no more of them than the chart has room for.
+        let count = (size.width / 90.0) as usize + 1;
+        for place in 0..count {
+            let us = (first + place as f64) * tick;
+            let x = shown.x_of(us);
+            if x > size.width {
+                break;
+            }
+            ctx.canvas()
+                .draw_line(Point::new(x, 0.0), Point::new(x, size.height), &line);
+            let at = Rect::from_ltrb(x, 0.0, x + 90.0, AXIS);
+            let name = told_tick(us, tick);
+            write_in(ctx, &name, at, size.width, self.inks.line);
+        }
+    }
+
+    /// Tints what the owners' work of each of `segments` took past the time the display gives it.
+    fn draw_late(&self, ctx: &mut CustomPaintContext<'_>, segments: &[Arc<Segment>]) {
+        let Some(period) = self.period_us else {
+            return;
+        };
+        let (size, shown) = (ctx.size(), &self.shown);
+        // Where the last tint ended: many late frames in a pixel are tinted once.
+        let mut tinted = 0.0;
+        for segment in segments {
+            let whole = segment.bars.iter().rfind(|bar| bar.kind == WorkKind::Phase);
+            let Some(whole) = whole.filter(|whole| whole.spent_us > period) else {
+                continue;
+            };
+            let left = shown.x_of(whole.began_us as f64 + period).max(tinted);
+            let right = shown.x_of(whole.ended_us()).min(size.width).ceil();
+            if right <= left {
+                continue;
+            }
+            tinted = right;
+            let at = Rect::from_ltrb(left, AXIS, right, size.height);
+            let tint = Paint::fill(self.inks.late.with_opacity(0.14));
+            ctx.canvas().draw_rect(at, &tint);
+            if right - left >= NARROW {
+                let line = Paint::stroke(self.inks.late, 1.0);
+                ctx.canvas().draw_line(
+                    Point::new(left, AXIS),
+                    Point::new(left, size.height),
+                    &line,
+                );
+            }
         }
     }
 
@@ -649,12 +1013,7 @@ impl Bars {
     /// Writes `name` on the bar `at`, as much of it as the bar has room for on a chart `width`
     /// wide.
     fn write(&self, ctx: &mut CustomPaintContext<'_>, name: &str, at: Rect, width: f64) {
-        write_in(ctx, name, at, width, self.text);
-    }
-
-    /// As [`Self::write`], for what names a part of the chart and is none of its bars.
-    fn write_faint(&self, ctx: &mut CustomPaintContext<'_>, name: &str, at: Rect, width: f64) {
-        write_in(ctx, name, at, width, self.inks.line);
+        write_in(ctx, name, at, width, self.inks.on_bar);
     }
 }
 
@@ -680,5 +1039,60 @@ fn write_in(ctx: &mut CustomPaintContext<'_>, name: &str, at: Rect, width: f64, 
     if is_shaped {
         let top = at.top() + (at.height() - written.size().height) / 2.0;
         written.paint(ctx.canvas(), Offset::new(left, top));
+    }
+}
+
+/// How round the corners of a bar are.
+const ROUND: f64 = 3.0;
+
+/// Draws a bar of `ink` at `at`, round where it is wide enough to show it.
+fn draw_bar(ctx: &mut CustomPaintContext<'_>, at: Rect, ink: Color) {
+    let paint = Paint::fill(ink);
+    if at.width() > 2.0 * ROUND {
+        let bar = RRect::from_rect_circular(at, ROUND);
+        ctx.canvas().draw_rrect(bar, &paint);
+    } else {
+        ctx.canvas().draw_rect(at, &paint);
+    }
+}
+
+/// `name`, and how long it took where a bar `width` wide has room for both.
+fn timed(name: &str, us: f64, width: f64) -> String {
+    if width >= TIMED {
+        format!("{name}  {}", told_time(us))
+    } else {
+        name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_driver::protocol::tree::WindowId;
+
+    use super::*;
+    use crate::tree::Stage;
+
+    /// The recording learns the number of a frame a little after the strip has it, and lets the
+    /// oldest frames go: neither is the person choosing again.
+    #[test]
+    fn what_a_person_did_stays_while_the_recording_learns_and_lets_go() {
+        let window = WindowId::nth(1).expect("a window");
+        let take = Take::next(Stage { run: None, window });
+        let mark = Mark {
+            take,
+            segment: 1,
+            lane: None,
+            index: 0,
+        };
+        let place = |choice, frame| Place {
+            since: Since { take, choice },
+            has_frame: true,
+            frame,
+        };
+        let kept = |place: Place| Some((place.since, "moved"));
+        let (unheld, held) = (place(1, None), place(1, Some(mark)));
+        assert_eq!(held.holds(kept(unheld)), Some("moved"), "learned");
+        assert_eq!(unheld.holds(kept(held)), Some("moved"), "let go");
+        assert_eq!(place(2, Some(mark)).holds(kept(held)), None, "chosen again");
     }
 }

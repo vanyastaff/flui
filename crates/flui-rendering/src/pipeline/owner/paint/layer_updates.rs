@@ -125,7 +125,9 @@ impl PipelineOwner {
             }
             let mut fresh = SmallVec::<[Effect; OWN_EFFECTS]>::new();
             let built = flui_foundation::panic::catch(|| {
-                own_effect_layers(node.paint_effects(), slots.origin, &mut fresh);
+                if let Some(effects) = node.paint_effects() {
+                    own_effect_layers(effects, slots.origin, node.laid_out_size(), &mut fresh);
+                }
             });
             if let Err(panic) = built {
                 // Recorded first: what the build left drops contained after.

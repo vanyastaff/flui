@@ -1528,7 +1528,7 @@ pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/semantics.rs
 /// -    debug_assert_hosted_runs(authored_runs, &authored);
-/// +    let published = config.text_content().map(|content| content.runs().len());
+/// +    let published = config.text_content().map(|content| content.run_count());
 /// +    debug_assert_hosted_runs(published, &authored);
 /// ```
 pub(crate) fn linked_text_too_large_to_place_withholds_its_runs() {

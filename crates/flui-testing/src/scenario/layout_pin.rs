@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::panic::Location;
 use std::path::Path;
 
-use flui_foundation::testing::references::{HoldOutcome, ReferenceRun};
+use flui_foundation::testing::references::{Candidate, HoldOutcome, ReferenceRun};
 use flui_protocol::layout::{LayoutPin, PinnedElement};
 
 use super::{Connection, Headless, Settled, TestError};
@@ -16,7 +16,7 @@ where
 {
     /// Expects each element of the frame held where the file at `path` has it, to the pixel. A relative
     /// path starts at the crate under test, whose directory its tests run in. `FLUI_BLESS=1` writes the
-    /// file anew where it differs.
+    /// file anew where it differs, and `flui test --review` shows what a run found to differ and writes it alone.
     ///
     /// The file is a line of JSON for each element of the semantics tree: how deep it stands, its role,
     /// name and identifier, and its box. Colours and fonts are not in it, and the headless host shapes
@@ -73,33 +73,64 @@ where
     }
 }
 
-/// Holds `now` against the file at `path`, or writes it there, and adds what it came to to the run's log.
+/// Holds `now` against the file at `path`, or writes it there, and adds what it came to to the run's
+/// log. What differs waits for a reader, where the run has a place for it.
 fn hold(now: &LayoutPin, path: &Path, run: &ReferenceRun) -> Result<(), String> {
-    let result = if run.bless {
-        bless(now, path)
-    } else {
-        verify(now, path).map(|()| HoldOutcome::Matches)
-    };
-    let outcome = result.as_ref().copied().unwrap_or(HoldOutcome::Differs);
-    // The log is read elsewhere than in this crate's directory.
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    run.log(outcome, &path);
-    result.map(drop)
-}
-
-fn verify(now: &LayoutPin, path: &Path) -> Result<(), String> {
-    match kept(path)?.shifts_to(now) {
-        None => Ok(()),
-        Some(shifts) => Err(format!(
-            "the layout is not the one of {}: {shifts}\nIf this is meant, run the test with FLUI_BLESS=1 \
-             and look at the file's diff",
-            path.display()
-        )),
+    // The log, and what waits, are read elsewhere than in this crate's directory.
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    if run.bless {
+        let result = bless(now, path);
+        let outcome = result.as_ref().copied().unwrap_or(HoldOutcome::Differs);
+        run.settled(outcome, &whole);
+        return result.map(drop);
     }
+    let shown = path.display();
+    let kept = kept(path);
+    let (before, why, summary) = match &kept {
+        Err(why) => {
+            run.settled(HoldOutcome::Differs, &whole);
+            return Err(why.clone());
+        }
+        Ok(None) => (
+            None,
+            format!("{shown} does not exist: run the test with FLUI_BLESS=1 to write it"),
+            format!("there is no file yet: {} elements", now.elements().len()),
+        ),
+        Ok(Some((file, Err(why)))) => {
+            let why = format!("{shown} is no layout: {why}");
+            (Some(&file[..]), why.clone(), why)
+        }
+        Ok(Some((file, Ok(kept)))) => {
+            let Some(shifts) = kept.shifts_to(now) else {
+                run.settled(HoldOutcome::Matches, &whole);
+                return Ok(());
+            };
+            let why = format!(
+                "the layout is not the one of {shown}: {shifts}\nIf this is meant, run the test with \
+                 FLUI_BLESS=1 and look at the file's diff"
+            );
+            (Some(&file[..]), why, shifts.to_string())
+        }
+    };
+    let waits = run.differs(&Candidate {
+        kind: "layout",
+        reference: &whole,
+        before,
+        bytes: written(now).as_bytes(),
+        difference: None,
+        summary: summary.trim(),
+        depends_on: &[],
+    });
+    Err(match waits {
+        Some(waits) => format!("{why}\n{waits}"),
+        None => why,
+    })
 }
 
 fn bless(now: &LayoutPin, path: &Path) -> Result<HoldOutcome, String> {
-    if kept(path).is_ok_and(|kept| kept == *now) {
+    if let Ok(Some((_, Ok(kept)))) = kept(path)
+        && kept == *now
+    {
         return Ok(HoldOutcome::Unchanged);
     }
     if let Some(directory) = path.parent() {
@@ -111,16 +142,20 @@ fn bless(now: &LayoutPin, path: &Path) -> Result<HoldOutcome, String> {
     Ok(HoldOutcome::Blessed)
 }
 
-/// The layout the file at `path` keeps.
-fn kept(path: &Path) -> Result<LayoutPin, String> {
-    let shown = path.display();
-    match std::fs::read_to_string(path) {
-        Ok(text) => read(&text).map_err(|why| format!("{shown} is no layout: {why}")),
-        Err(error) if error.kind() == ErrorKind::NotFound => Err(format!(
-            "{shown} does not exist: run the test with FLUI_BLESS=1 to write it"
-        )),
-        Err(error) => Err(format!("{shown} cannot be read: {error}")),
-    }
+/// A file as it is, and the layout it keeps, or why it keeps none.
+type Kept = (Vec<u8>, Result<LayoutPin, String>);
+
+/// What is at `path`; `None` where there is no file.
+fn kept(path: &Path) -> Result<Option<Kept>, String> {
+    let file = match std::fs::read(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
+    };
+    let layout = std::str::from_utf8(&file)
+        .map_err(|error| error.to_string())
+        .and_then(read);
+    Ok(Some((file, layout)))
 }
 
 /// `pin` as a line for each element.
@@ -154,7 +189,7 @@ fn read(text: &str) -> Result<LayoutPin, String> {
 mod tests {
     use std::ffi::OsString;
 
-    use flui_foundation::testing::references::{BLESS, LOG};
+    use flui_foundation::testing::references::{BLESS, LOG, PENDING};
     use flui_painting::Alignment;
     use flui_widgets::{Align, Padding, RawButton, Text};
 
@@ -233,6 +268,50 @@ mod tests {
         let by = "down from the edge around +4 (8 -> 12): button \"Save\"";
         for part in ["save.jsonl", by, "FLUI_BLESS=1"] {
             assert!(text.contains(part), "no {part:?} in {text}");
+        }
+    }
+
+    /// What waits for a reader is the file a bless writes: of the first layout, one that moved and one
+    /// whose file is broken. It waits no more once the screen is as its file.
+    #[test]
+    fn a_layout_that_differs_leaves_the_file_a_bless_writes() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let path = directory.path().join("layouts/save.jsonl");
+        let store = directory.path().join("pending");
+        let run = ReferenceRun::from_vars(|name| (name == PENDING).then(|| store.clone().into()));
+        let blessing = run_with(true, &directory.path().join("log"));
+        let first = pin(r#"{"depth":0,"role":"window","at":[0,0,80,60]}"#);
+        let second = pin(r#"{"depth":0,"role":"window","at":[0,0,80,64]}"#);
+        let waiting = || {
+            let entries = |directory: &Path| {
+                let entries = std::fs::read_dir(directory).into_iter().flatten();
+                entries.map(|entry| entry.expect("an entry").path())
+            };
+            entries(&store)
+                .flat_map(|of| entries(&of).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        for (now, numbers) in [
+            (&first, "there is no file yet"),
+            (&second, "height +4 (60 -> 64): window"),
+            (&first, "is no layout: "),
+        ] {
+            if numbers.starts_with("is no layout") {
+                std::fs::write(&path, [0xff]).expect("written by hand");
+            }
+            let why = hold(now, &path, &run).expect_err("it is not as its file");
+            assert!(why.contains("flui test --review"), "{why}");
+            let slots = waiting();
+            assert_eq!(slots.len(), 1, "{slots:?}");
+            let candidate = slots[0].join("candidate.jsonl");
+            let candidate = std::fs::read(candidate).expect("a candidate");
+            let summary = std::fs::read_to_string(slots[0].join("summary.txt"));
+            let summary = summary.expect("the numbers");
+            assert!(summary.contains(numbers), "{summary}");
+            hold(now, &path, &blessing).expect("written");
+            assert_eq!(candidate, std::fs::read(&path).expect("the file"));
+            hold(now, &path, &run).expect("equal");
+            assert_eq!(waiting(), [] as [std::path::PathBuf; 0]);
         }
     }
 }

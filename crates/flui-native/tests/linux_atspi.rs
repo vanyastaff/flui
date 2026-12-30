@@ -745,7 +745,7 @@ mod cases {
             .expect("a fresh source has identities");
         let content = TextContent::try_new(vec![run("ada@example.com")])
             .expect("one run")
-            .with_run_identities(runs)
+            .with_run_identities(vec![runs.into()])
             .expect("one identity per run");
         fixture
             .add(Some(1), 2, (10.0, 10.0, 200.0, 30.0), |c| {

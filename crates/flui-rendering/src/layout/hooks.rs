@@ -45,6 +45,21 @@ pub enum Line {
     At(f64),
 }
 
+/// How a box places its children in runs, for [`Hooks::in_runs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "two axes and the edge each begins at (ADR-0440)"
+)]
+pub struct Runs {
+    /// The axis the children of a run lie one after another along. The runs lie so along the other.
+    pub along: Axis,
+    /// Whether the first child of a run is the one at its right or lower end.
+    pub children_from_far: bool,
+    /// Whether the first run is the one furthest to the right or down.
+    pub runs_from_far: bool,
+}
+
 /// What a position outside a node's own size meets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outside {
@@ -154,6 +169,7 @@ pub struct Hooks<T: Render> {
     pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
     pub(super) in_sequence: Option<fn(&T) -> Option<Axis>>,
+    pub(super) in_runs: Option<fn(&T) -> Runs>,
     pub(super) holds_children: bool,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
@@ -193,6 +209,7 @@ impl<T: Render> Hooks<T> {
         hit_under_child: None,
         outside: Outside::Misses,
         in_sequence: None,
+        in_runs: None,
         holds_children: false,
         hit_area: None,
         targets: None,
@@ -210,7 +227,7 @@ impl<T: Render> Hooks<T> {
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
-    /// Without the hook, [`PaintEffects::NONE`]. A clip belongs to [`clip`](Self::clip), which cuts
+    /// Without the hook, the node has none of its own. A clip belongs to [`clip`](Self::clip), which cuts
     /// the hits and the semantics too; a transform here would change the picture alone, since hits
     /// and semantics do not read this hook: [`transform`](Self::transform) and
     /// [`present`](Self::present) move all of them.
@@ -658,6 +675,18 @@ impl<T: Render> Hooks<T> {
         self
     }
 
+    /// States that the layout places the children in runs that lie one after another, as [`Runs`] says
+    /// and none over another. It may leave out children after some of them, and place the last child
+    /// anywhere. A hit test then finds the child under a position by a search (ADR-0440).
+    ///
+    /// The hook answers for the last layout, as [`in_sequence`](Self::in_sequence) does. Beside
+    /// [`only_drawn`](Self::only_drawn) each child is asked in turn.
+    #[must_use]
+    pub const fn in_runs(mut self, hook: fn(&T) -> Runs) -> Self {
+        self.in_runs = Some(hook);
+        self
+    }
+
     /// States that the children are meant to stand inside the box, so that an audit of the screen
     /// reports one past its edge as content without room
     /// ([`ContentFit::HoldsChildren`](crate::traits::ContentFit::HoldsChildren)). Without the
@@ -835,6 +864,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("hit_under_child", &self.hit_under_child.is_some())
             .field("outside", &self.outside)
             .field("in_sequence", &self.in_sequence.is_some())
+            .field("in_runs", &self.in_runs.is_some())
             .field("holds_children", &self.holds_children)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())

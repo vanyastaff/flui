@@ -86,7 +86,8 @@ impl SceneInstances {
             let is_painted = material.may_be_translucent() || inst.mesh.has_translucent_colors();
             let kind = surface_kind(&inst.material, is_painted);
             let distance = (kind == SurfaceKind::Painted).then(|| distance_from_camera(view, inst));
-            let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
+            let material =
+                (self.batcher).material(material.binding(&inst.material, fallbacks, sdr_range));
             self.batcher.push(
                 BatchKey {
                     mesh,
@@ -102,14 +103,12 @@ impl SceneInstances {
     }
 
     /// The bytes of the scene's region: `uniforms`, `shadow_views`, then `instances` in the order
-    /// [`Self::arrange`] gave them. `samples_linear` is whether a surface drawn in this frame
-    /// samples as linear light.
+    /// [`Self::arrange`] gave them.
     pub(super) fn region(
         &mut self,
         uniforms: &Scene3dUniforms,
         shadow_views: &[ShadowView],
         instances: &[MeshInstance3d],
-        samples_linear: bool,
     ) -> &[u8] {
         let Self {
             materials,
@@ -120,7 +119,7 @@ impl SceneInstances {
         let places = instances.iter().zip(&*materials).enumerate().filter_map(
             |(index, (inst, material))| {
                 let position = batcher.position(index)?;
-                Some((position, mesh_instance(inst, material, samples_linear)))
+                Some((position, mesh_instance(inst, material)))
             },
         );
         fill_region(region, uniforms, shadow_views, *placed, places);

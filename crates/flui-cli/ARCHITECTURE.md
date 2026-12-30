@@ -1084,6 +1084,17 @@ error, comes before the cases it heads. A line the report does not recognise is 
 `--verbose`. Cargo's own end decides whether such a run failed: where the failed tests of the
 report do not account for it, the last 64 KiB of those lines are shown.
 
+### `flui test --review` takes the bytes it showed
+
+What differs from a golden or a layout waits in `<target>/flui-pending`, which a run names to its tests
+(ADR-0610). `flui_foundation::testing::references` writes it, behind a feature the shipped binary does not
+turn on, so `commands/test/pending.rs` has the format's names again and reads it; its tests read
+what the writer itself leaves. That module compares, takes, refuses and drops. A record is a test's words:
+each file is sized before it is read, and a path is written to only where its canonical form is in the
+workspace. `commands/test/review.rs` shows and asks, over any reader and writer, so its tests need no
+terminal. `commands/test/goldens.rs` counts what waits at the end of a run, whether a test of it held a
+reference or not, and drops no change for that no test of it did (ADR-0610 §4).
+
 ### Interactivity is decided once, up front
 
 `ui::is_interactive()` requires a terminal on stdin and stderr and none of
@@ -1091,6 +1102,8 @@ report do not account for it, the last 64 KiB of those lines are shown.
 would prompt (the `create` wizard) or read hot-keys (`run`) consults it and
 fails with `CliError::NonInteractive` (exit 7) and a hint instead of blocking.
 A CI job that forgot the project name gets a one-line fix, not a hung runner.
+`flui test --review` lists what it would have asked of, says by `ui::unattended()` why it did not ask, and
+exits 1.
 
 ### Exit codes are a contract
 

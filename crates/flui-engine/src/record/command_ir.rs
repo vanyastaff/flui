@@ -89,15 +89,55 @@ pub(crate) struct GradientRun {
     pub(crate) blend: BlendMode,
     pub(crate) start: u32,
     pub(crate) count: u32,
-    /// The index range of [`DrawSegment::gradient_mesh_indices`] this run's
-    /// single instance covers, or `None` for instances drawn as their quad.
-    ///
-    /// A mesh run holds exactly one instance and never merges: its geometry
-    /// is its own, not the next instance's.
-    pub(crate) mesh: Option<std::ops::Range<u32>>,
+    pub(crate) form: GradientForm,
     /// Whether this gradient mesh is a non-idempotent stroke requiring
     /// single-coverage depth testing (ADR-0481 §1).
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
+}
+
+/// What the instances of a [`GradientRun`] are drawn over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GradientForm {
+    /// Their boxes, in two parts, with the edge the shader smooths.
+    Box,
+    /// Their boxes as quads without an edge, each of which ends between pixels and has a colour in all of
+    /// them, under a mode that lays a mask (`lays_a_mask`).
+    WholePixels,
+    /// The triangles at this range of [`DrawSegment::gradient_mesh_indices`]. The run holds exactly one
+    /// instance and never merges: its geometry is its own, not the next instance's.
+    Mesh(std::ops::Range<u32>),
+}
+
+impl GradientForm {
+    /// This form in a segment that holds `held` indices before those it names.
+    pub(crate) fn after_indices(&self, held: u32) -> Self {
+        match self {
+            Self::Mesh(indices) => Self::Mesh(indices.start + held..indices.end + held),
+            Self::Box | Self::WholePixels => self.clone(),
+        }
+    }
+}
+
+impl GradientRun {
+    /// The indices of the triangles its instance is drawn over, where that is a mesh.
+    pub(crate) const fn mesh(&self) -> Option<&std::ops::Range<u32>> {
+        match &self.form {
+            GradientForm::Mesh(indices) => Some(indices),
+            GradientForm::Box | GradientForm::WholePixels => None,
+        }
+    }
+
+    /// Whether a draw of it, a part of `run`, may leave a part of a pixel it covers.
+    pub(crate) fn covers_in_part(&self, run: &RecordedRun) -> bool {
+        run.is_cut_smoothly() || self.form != GradientForm::WholePixels
+    }
+
+    /// Whether one call can draw `next` after it, as far as their geometry goes.
+    pub(crate) fn is_drawn_like(&self, next: &Self) -> bool {
+        use crate::device::samples::SingleCoverage::NotNeeded;
+        let is_plain = self.single_coverage == NotNeeded && next.single_coverage == NotNeeded;
+        self.blend == next.blend && self.mesh().is_none() && self.form == next.form && is_plain
+    }
 }
 
 /// How the partial coverage of an edge reaches the blender. The draws of a run are alike in it,
@@ -109,6 +149,9 @@ enum EdgeBlend {
     /// Beside the colour: as the weight a second blend source takes, or, where there is none,
     /// in passes of the draw's own.
     Apart,
+    /// As [`Self::Apart`] where the clip leaves parts of pixels, and nowhere under another: the draws
+    /// have no edge of their own ([`GradientForm::WholePixels`]).
+    Absent,
     /// Beside the colour and in passes of the draw's own on every device: the sum of `Plus` is
     /// clamped before it could be mixed.
     Clamped,
@@ -855,7 +898,7 @@ impl DrawSegment {
                 .any(|batch| batch.instance_count > 0),
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
                 self.gradient_spans(run)
-                    .any(|(_, span)| span.mesh.is_some())
+                    .any(|(_, span)| span.mesh().is_some())
             }
             // Tiles work their coverage out at one sample.
             DrawRun::PathTiles(_)
@@ -888,7 +931,7 @@ impl DrawSegment {
             &self.radial_gradient_runs,
             &self.sweep_gradient_runs,
         ];
-        let has_edges = (spans.iter()).any(|spans| spans.iter().any(|span| span.mesh.is_some()))
+        let has_edges = (spans.iter()).any(|spans| spans.iter().any(|span| span.mesh().is_some()))
             || self
                 .batches_with_edges(0..self.tess_batches.len())
                 .next()
@@ -1299,7 +1342,12 @@ impl DrawSegment {
             DrawRun::CachedImage(range) => {
                 (self.cached_images.get(range.start)).map(|draw| draw.mode)
             }
-            gradient => (self.gradient_spans(gradient).next()).map(|(_, span)| span.blend),
+            gradient => match self.gradient_spans(gradient).next() {
+                Some((_, span)) if span.form == GradientForm::WholePixels => {
+                    return EdgeBlend::Absent;
+                }
+                first => first.map(|(_, span)| span.blend),
+            },
         };
         mode.map_or(EdgeBlend::Folded, EdgeBlend::of)
     }
@@ -1541,10 +1589,10 @@ impl DrawSegment {
         runs: &mut crate::record::budget::BudgetVec<GradientRun>,
         scissor: ScissorRect,
         blend: BlendMode,
-        mesh: Option<std::ops::Range<u32>>,
+        form: GradientForm,
         single_coverage: crate::device::samples::SingleCoverage,
     ) {
-        Self::push_gradient_span(budget, runs, scissor, blend, 1, mesh, single_coverage);
+        Self::push_gradient_span(budget, runs, scissor, blend, 1, form, single_coverage);
     }
 
     /// [`Self::push_gradient_run`] for `count` instances at once (one for a
@@ -1556,35 +1604,29 @@ impl DrawSegment {
         scissor: ScissorRect,
         blend: BlendMode,
         count: u32,
-        mesh: Option<std::ops::Range<u32>>,
+        form: GradientForm,
         single_coverage: crate::device::samples::SingleCoverage,
     ) {
         if budget.has_failed() {
             return;
         }
-        if mesh.is_none()
-            && single_coverage == crate::device::samples::SingleCoverage::NotNeeded
-            && let Some(last) = runs.last_mut()
-            && last.mesh.is_none()
-            && last.single_coverage == crate::device::samples::SingleCoverage::NotNeeded
-            && last.scissor == scissor
-            && last.blend == blend
+        let start = runs.last().map_or(0, |r| r.start + r.count);
+        let run = GradientRun {
+            scissor,
+            blend,
+            start,
+            count,
+            form,
+            single_coverage,
+        };
+        if let Some(last) = runs.last_mut()
+            && last.scissor == run.scissor
+            && last.is_drawn_like(&run)
         {
-            last.count += count;
+            last.count += run.count;
             return;
         }
-        let start = runs.last().map_or(0, |r| r.start + r.count);
-        runs.push(
-            budget,
-            GradientRun {
-                scissor,
-                blend,
-                start,
-                count,
-                mesh,
-                single_coverage,
-            },
-        );
+        runs.push(budget, run);
     }
 
     /// Whether this segment records nothing at all.
@@ -1749,7 +1791,7 @@ impl DrawItem {
     /// attachment as it is.
     pub(crate) fn is_shown_by_a_segment(&self) -> bool {
         match self {
-            Self::OpacityLayer(layer) => layer.shown_as.is_some(),
+            Self::OpacityLayer(layer) => !layer.shown_as.is_empty(),
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
             Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
@@ -1884,9 +1926,9 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Which half of a layer with a native view in it this is, if one.
     pub(crate) half: Option<super::compositor::GroupHalf>,
-    /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
-    /// nothing into the attachment.
-    pub(crate) shown_as: Option<ShownContent>,
+    /// Its numbers where a segment draws its quads (`record::content_place`), so that its own turn draws
+    /// nothing into the attachment: its own, and those of the layers inside others that share its target.
+    pub(crate) shown_as: SmallVec<[ShownContent; 1]>,
     /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
     pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer

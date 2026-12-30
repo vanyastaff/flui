@@ -26,6 +26,7 @@ use std::cell::RefCell;
 
 use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use super::eviction::evict_records;
 use super::subtree_arena::ChainLine;
@@ -63,13 +64,54 @@ impl ReadLine {
     }
 }
 
-/// What a reader saw of one box.
+/// What a reader saw of one box: 24 bytes, as a page of text keeps one for most of its lines.
 #[derive(Debug, Default)]
 struct Seen {
-    /// One slot per [`TextBaseline`]; a kind nobody read is `None`.
-    lines: [Option<ReadLine>; 2],
+    /// The distance of a [`Saw::Line`], as `f64` bits; one slot per [`TextBaseline`].
+    lines: [u64; 2],
+    kinds: [Saw; 2],
     /// Whether the box is in [`BaselineReads::to_compare`].
     is_to_compare: bool,
+}
+
+const _: () = assert!(size_of::<Seen>() == 24);
+
+/// [`ReadLine`] without its distance, or no read.
+#[derive(Debug, Clone, Copy, Default)]
+enum Saw {
+    #[default]
+    Nothing,
+    Line,
+    Absent,
+    Refused,
+    Unbuilt,
+}
+
+impl Seen {
+    fn see(&mut self, baseline: TextBaseline, line: ReadLine) {
+        let at = slot(baseline);
+        self.kinds[at] = match line {
+            ReadLine::Line(bits) => {
+                self.lines[at] = bits;
+                Saw::Line
+            }
+            ReadLine::Absent => Saw::Absent,
+            ReadLine::Refused => Saw::Refused,
+            ReadLine::Unbuilt => Saw::Unbuilt,
+        };
+    }
+
+    /// The line last seen of this kind; `None` where nobody read one.
+    const fn line(&self, baseline: TextBaseline) -> Option<ReadLine> {
+        let at = slot(baseline);
+        Some(match self.kinds[at] {
+            Saw::Nothing => return None,
+            Saw::Line => ReadLine::Line(self.lines[at]),
+            Saw::Absent => ReadLine::Absent,
+            Saw::Refused => ReadLine::Refused,
+            Saw::Unbuilt => ReadLine::Unbuilt,
+        })
+    }
 }
 
 const fn slot(baseline: TextBaseline) -> usize {
@@ -102,8 +144,9 @@ pub(super) struct BaselineRead {
 pub(super) struct BaselineReads {
     seen: RefCell<FxHashMap<RenderId, Seen>>,
     /// The recorded boxes with a root laid out below them since their last
-    /// comparison, each once. One whose record went since is passed over.
-    to_compare: Vec<RenderId>,
+    /// comparison, each once. One whose record went since is passed over. A batch seldom has more
+    /// than one.
+    to_compare: SmallVec<[RenderId; 4]>,
 }
 
 impl BaselineReads {
@@ -112,8 +155,8 @@ impl BaselineReads {
     /// recorded keeps its entry, so a walk over a settled tree allocates
     /// nothing here.
     pub(super) fn record(&self, read: BaselineRead) {
-        self.seen.borrow_mut().entry(read.asked).or_default().lines[slot(read.baseline)] =
-            Some(read.line);
+        let mut seen = self.seen.borrow_mut();
+        (seen.entry(read.asked).or_default()).see(read.baseline, read.line);
     }
 
     /// A root was laid out whose line may be that of `asked`: a recorded box is
@@ -152,7 +195,8 @@ impl BaselineReads {
             };
             seen.is_to_compare = false;
             let has_moved = KINDS.into_iter().any(|baseline| {
-                seen.lines[slot(baseline)].is_some_and(|line| line != line_now(asked, baseline))
+                seen.line(baseline)
+                    .is_some_and(|line| line != line_now(asked, baseline))
             });
             if has_moved {
                 all.remove(&asked);
@@ -161,10 +205,52 @@ impl BaselineReads {
         }
     }
 
-    /// Drops the records of removed or relocated nodes. Ids are generational,
-    /// so a stale record never aliases a new node; this keeps the map from
-    /// growing across tree churn.
+    /// Drops the records of removed nodes. Ids are generational, so a stale
+    /// record never aliases a new node; this keeps the map from growing
+    /// across tree churn.
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         evict_records(self.seen.get_mut(), removed, |_, _| {});
+    }
+
+    /// Takes the records of a subtree that leaves its place, for
+    /// [`Self::restore`]. Those of its `roots` are dropped: their readers are
+    /// the parents it leaves.
+    pub(super) fn take(&mut self, moved: &SlotSet<RenderId>, roots: &[RenderId]) -> KeptReads {
+        let mut kept = Vec::new();
+        evict_records(self.seen.get_mut(), moved, |id, seen| {
+            if !roots.contains(&id) {
+                kept.push((id, seen));
+            }
+        });
+        KeptReads(kept)
+    }
+
+    /// Puts back what [`Self::take`] took, as the subtree is attached again. A
+    /// box that waited for its comparison waits for the next one.
+    pub(super) fn restore(&mut self, kept: KeptReads) {
+        let seen = self.seen.get_mut();
+        for (id, record) in kept.0 {
+            if record.is_to_compare {
+                self.to_compare.push(id);
+            }
+            seen.insert(id, record);
+        }
+    }
+}
+
+/// The records of a detached subtree, which nothing reads until it is attached.
+#[derive(Debug, Default)]
+pub(super) struct KeptReads(Vec<(RenderId, Seen)>);
+
+impl KeptReads {
+    /// Takes the records of a part that goes elsewhere, without those of its `roots`.
+    pub(super) fn split_off(&mut self, part: &SlotSet<RenderId>, roots: &[RenderId]) -> Self {
+        let mut split = Vec::new();
+        for (id, seen) in self.0.extract_if(.., |(id, _)| part.contains(*id)) {
+            if !roots.contains(&id) {
+                split.push((id, seen));
+            }
+        }
+        Self(split)
     }
 }

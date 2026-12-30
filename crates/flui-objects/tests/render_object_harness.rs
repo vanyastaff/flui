@@ -33,6 +33,7 @@
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
+//! | `RenderAnimatedMatrix` | `harness_animated_matrix_*` | yes | yes | yes | yes | step patches, refused value, pivot |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
@@ -85,7 +86,6 @@
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
-//! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
 //! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
@@ -124,7 +124,7 @@
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderSingleChildViewport` | `harness_single_child_viewport_*` | yes | yes | yes | yes | dry layout, intrinsics, semantics clip, stand-in |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
-//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
+//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | no | yes | dry layout, intrinsics, baseline, rtl |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
 //! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
@@ -330,7 +330,7 @@ use flui_rendering::{
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
         box_node, sliver_node, update_render_object,
     },
-    traits::{RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{
@@ -384,6 +384,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedMeshGradient",
+    "RenderAnimatedMatrix",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
@@ -433,7 +434,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderFlex",
     "RenderStack",
     "RenderIndexedStack",
-    "RenderListBody",
     "RenderFlow",
     "RenderSpace3d",
     "RenderTable",
@@ -2226,6 +2226,13 @@ fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
 /// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
 /// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
 /// transform the hit entry records. A hit on the scene's background enters nothing.
+///
+/// Red-check: a drag on a copy of the surface goes on over the one from `0.0` to `1.0`
+/// ```diff
+/// /crates/flui-painting/src/scene3d/placement.rs
+/// -        finite((to_viewport * plane * tile).flattened())
+/// +        finite((to_viewport * plane).flattened())
+/// ```
 fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     use flui_layer::Layer;
     use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
@@ -2355,6 +2362,58 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
             (x - 135.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
             "{at:?} of the child is drawn at (135, 90) and not at ({x}, {y})"
         );
+    }
+
+    {
+        // A child on a surface whose coordinates run past its sides is entered where it shows there.
+        use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial, TextureWrap, Vertex3d};
+        let quad = Mesh3d::quad(2.0, 2.0);
+        let moved = quad.vertices().iter().map(|vertex| {
+            let uv = vertex.uv.map(|at| at + 0.75);
+            Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, uv)
+        });
+        let mesh = Mesh3d::try_new(moved.collect(), quad.indices().to_vec()).expect("a quad");
+        let size = Size::new(200.0, 200.0);
+        let bindings = [SurfaceBinding::new(1, surface)];
+        let far = Matrix4::translation(0.0, 0.0, 1.5) * Matrix4::rotation_y(0.4);
+        for (along_u, along_v, part) in [
+            (TextureWrap::Repeat, TextureWrap::Mirror, [0.25, 0.75]),
+            (TextureWrap::Mirror, TextureWrap::Repeat, [0.75, 0.25]),
+        ] {
+            let material = PbrMaterial::default().wrap(along_u, along_v);
+            let scene =
+                cube_scene().with_instance(MeshInstance3d::new(mesh.clone(), material, far));
+            let at = |x, y| {
+                let hit = RenderScene3dView::pick(&scene, &bindings, Point::new(x, y), size);
+                hit.and_then(|hit| hit.surface_2d_point).expect("the wall")
+            };
+            let run = RenderTester::mount(
+                box_node(RenderScene3dView::new(scene.clone()).surfaces(&bindings))
+                    .child(box_node(RenderColoredBox::red(1.0, 1.0)).label("tile")),
+            )
+            .with_constraints(loose(200.0))
+            .run_frame();
+            let path = run.hit_with_transforms(100.0, 100.0);
+            let entered = path.iter().find(|(id, _)| *id == run.id("tile"));
+            let entered = entered.and_then(|(_, transform)| *transform);
+            let entered = entered.expect("the child is on the hit path");
+            let local = |x, y| {
+                flui_rendering::testing::inspect::localize_hit_point(entered, x, y)
+                    .expect("an invertible transform")
+            };
+            let pressed = local(100.0, 100.0);
+            let (x, y) = (part[0] * surface.width, part[1] * surface.height);
+            assert!(
+                (pressed.dx - x).abs() < 1e-2 && (pressed.dy - y).abs() < 1e-2,
+                "{pressed:?} is not ({x}, {y})"
+            );
+            // The press goes on over the copy it is on as the pointer moves.
+            let (moved, there) = (local(108.0, 94.0), at(108.0, 94.0));
+            assert!(
+                (moved.dx - there.x).abs() < 1e-2 && (moved.dy - there.y).abs() < 1e-2,
+                "{moved:?} is not {there:?}"
+            );
+        }
     }
 
     // The view draws a child within its own box alone, a view of no area shows none, and semantics
@@ -2797,7 +2856,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::{SemanticsAnchor, TextRun};
+    use flui_semantics::SemanticsAnchor;
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2817,21 +2876,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
         assert_eq!(
             config
                 .text_content()
-                .map_or(0, |content| content.runs().len()),
+                .map_or(0, flui_semantics::TextContent::run_count),
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
         if let Some(content) = config.text_content() {
-            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            let lines: Vec<usize> = content.runs().map(|run| run.line()).collect();
             assert_eq!(lines, [0, 1], "each run names its line");
             assert!(
                 content
                     .runs()
-                    .iter()
                     .all(|run| run.character_positions()[0] == 0.0),
                 "a run counts its characters from its own edge"
             );
-            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            let boxes: Vec<_> = content.runs().map(|run| run.rect()).collect();
             assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
             assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
         }
@@ -2860,11 +2918,7 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
             .iter()
             .find_map(|(_, node)| node.config().text_content())
             .expect("the paragraph publishes its text");
-        let bytes: Vec<_> = content
-            .runs()
-            .iter()
-            .map(flui_semantics::TextRun::byte_range)
-            .collect();
+        let bytes: Vec<_> = content.runs().map(|run| run.byte_range()).collect();
         assert_eq!(bytes, [0..4, 4..7], "{before:?}");
     }
 }
@@ -4338,7 +4392,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         container = container.with_decoration(decoration);
     }
     if let Some(transform) = transform {
-        container = container.with_transform(transform);
+        container = container.with_transform(PaintTransform::at_rest(transform));
     }
     let collapsed = RenderTester::mount(box_node(Mounted::new(container)).child(build_child()))
         .with_constraints(constraints)
@@ -4897,7 +4951,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         ("none to a turn", None, Some(turn), false),
     ] {
         let of = |matrix: Option<Matrix4>| match matrix {
-            Some(matrix) => RenderContainer::new().with_transform(matrix),
+            Some(matrix) => RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
             None => RenderContainer::new(),
         };
         let impact = Mounted::new(of(from)).update(&mut of(to));
@@ -4933,9 +4987,9 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
     let run = RenderTester::mount(
-        box_node(Mounted::new(
-            RenderContainer::new().with_transform(Matrix4::scaling(0.0, 1.0, 1.0)),
-        ))
+        box_node(Mounted::new(RenderContainer::new().with_transform(
+            PaintTransform::at_rest(Matrix4::scaling(0.0, 1.0, 1.0)),
+        )))
         .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -5087,7 +5141,9 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
             ),
             (
                 "RenderContainer",
-                box_node(Mounted::new(RenderContainer::new().with_transform(matrix))),
+                box_node(Mounted::new(
+                    RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
+                )),
             ),
             (
                 "RenderFlow",
@@ -12047,36 +12103,6 @@ fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_chil
     );
 }
 
-fn harness_list_body_vertical_down_stretches_cross_axis_and_hits_children() {
-    let constraints = BoxConstraints::new(0.0, 100.0, 0.0, f64::INFINITY);
-    let run = RenderTester::mount(
-        box_node(RenderListBody::new())
-            .child(box_node(RenderSizedBox::fixed(20.0, 10.0)).label("first"))
-            .child(box_node(RenderSizedBox::fixed(30.0, 20.0)).label("second")),
-    )
-    .with_constraints(constraints)
-    .run_frame();
-
-    assert_eq!(
-        run.box_geometry(run.root()),
-        Size::new(100.0, 30.0),
-        "vertical ListBody must take the bounded cross-axis width and summed child heights",
-    );
-    assert_eq!(
-        run.box_geometry(run.id("first")),
-        Size::new(100.0, 10.0),
-        "children are tight to the cross-axis width",
-    );
-    assert_eq!(run.offset(run.id("first")), Offset::ZERO);
-    assert_eq!(run.offset(run.id("second")), Offset::new(0.0, 10.0));
-    assert_eq!(run.hit_first(5.0, 15.0), Some(run.id("second")));
-    assert_descendant_properties(
-        &run.render_snapshot(),
-        "RenderListBody",
-        &["axis_direction"],
-    );
-}
-
 /// Three 30-wide items and a 10-wide overflow button. In 70 the row holds
 /// two items and the button, and the third is not hit or announced;
 /// expanded, the button and the third stand in a column; in 200 every item
@@ -15127,11 +15153,11 @@ fn harness_wrap_describes_its_reading_and_vertical_directions() {
         (VerticalDirection::Down, TextDirection::Ltr, "Down", "Ltr"),
     ] {
         let run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_vertical_direction(vertical)
                     .with_text_direction(text),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_size(Size::new(100.0, 100.0))
@@ -15194,7 +15220,7 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(wrap)
+                        box_node(Mounted::new(wrap))
                             .child(box_node(SizedBaselineProbe {
                                 box_size: sizes[0],
                                 alphabetic_offset: Some(baselines[0]),
@@ -15222,22 +15248,22 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
     }
 }
 
-/// A line whose distance from the top is past what an `f64` holds: a wrap has none, and a stack has it
-/// at the largest distance there is, as a box of one child has. Neither answers an infinite one.
+/// A line whose distance from the top is past what an `f64` holds is at the largest distance there is, and
+/// no box answers an infinite one.
 fn harness_positioned_baselines_answer_no_infinite_sum() {
     let constraints = BoxConstraints::tight(Size::new(100.0, f64::MAX));
     let stack = || RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT);
-    for (name, candidate, expected) in [
+    for (name, candidate) in [
         (
             "wrap",
-            box_node(RenderWrap::new().with_run_alignment(WrapAlignment::End)),
-            None,
+            box_node(Mounted::new(
+                RenderWrap::new().with_run_alignment(WrapAlignment::End),
+            )),
         ),
-        ("stack", box_node(Mounted::new(stack())), Some(f64::MAX)),
+        ("stack", box_node(Mounted::new(stack()))),
         (
             "indexed stack",
             box_node(Mounted::new(RenderIndexedStack::of(stack()))),
-            Some(f64::MAX),
         ),
     ] {
         let mut run = RenderTester::mount(candidate.child(box_node(SizedBaselineProbe {
@@ -15248,7 +15274,7 @@ fn harness_positioned_baselines_answer_no_infinite_sum() {
         .run_layout();
         let root = run.root();
         let answer = run.dry_baseline(root, constraints, TextBaseline::Alphabetic);
-        assert_eq!(answer, expected, "{name}");
+        assert_eq!(answer, Some(f64::MAX), "{name}");
         assert!(run.box_geometry(root).is_finite(), "{name}");
     }
 }
@@ -15443,11 +15469,11 @@ fn harness_wrap_intrinsics_include_required_spacing() {
             ),
         };
         let mut run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_direction(direction)
                     .with_spacing(7.0),
-            )
+            ))
             .child(box_node(RenderSizedBox::fixed(first.width, first.height)))
             .child(box_node(RenderSizedBox::fixed(second.width, second.height))),
         )
@@ -15514,7 +15540,7 @@ fn harness_render_wrap_wraps_to_second_run() {
     // This assertion FAILS if wrapping is not implemented — without wrapping,
     // c would be placed at main=80 instead of starting a new run at cross=40.
     let run = RenderTester::mount(
-        box_node(RenderWrap::new())
+        box_node(Mounted::new(RenderWrap::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("a"))
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("b"))
             .child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("c")),
@@ -19996,11 +20022,11 @@ fn harness_flex_row_rtl_lays_children_out_from_the_right() {
 fn harness_wrap_horizontal_rtl_packs_its_run_against_the_right_edge() {
     let wrap = |direction| {
         RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_direction(Axis::Horizontal)
                     .with_text_direction(direction),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("narrow"))
             .child(box_node(RenderColoredBox::red(80.0, 20.0)).label("wide")),
         )
@@ -20542,6 +20568,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_keep_the_selection_inside_a_shorter_text,
             ),
             (
+                "editable_lines_publish_what_a_new_field_would",
+                editable_lines::harness_editable_lines_publish_what_a_new_field_would,
+            ),
+            (
                 "editable_lines_paint_what_is_in_view",
                 editable_lines::harness_editable_lines_paint_what_is_in_view,
             ),
@@ -20617,6 +20647,14 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_states_its_motion",
                 transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "animated_matrix_is_shown_as_the_animation_goes",
+                transform_motion::harness_animated_matrix_is_shown_as_the_animation_goes,
+            ),
+            (
+                "animated_matrix_pivots_about_its_alignment",
+                transform_motion::harness_animated_matrix_pivots_about_its_alignment,
             ),
             (
                 "an_animated_transforms_track_follows_its_node",
@@ -21213,10 +21251,6 @@ fn family_multi_child() {
                 harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child,
             ),
             (
-                "list_body_vertical_down_stretches_cross_axis_and_hits_children",
-                harness_list_body_vertical_down_stretches_cross_axis_and_hits_children,
-            ),
-            (
                 "theater_skips_leading_children_in_layout_paint_and_hit_test",
                 harness_theater_skips_leading_children_in_layout_paint_and_hit_test,
             ),
@@ -21339,7 +21373,7 @@ fn family_layout_geometry() {
             ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
             ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
             ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
-            ("list_body_stacks_its_children_along_each_direction", layout_geometry::harness_list_body_stacks_its_children_along_each_direction),
+            ("flex_as_a_list_stacks_its_children_along_each_direction", layout_geometry::harness_flex_as_a_list_stacks_its_children_along_each_direction),
             ("flow_sizes_constrains_and_paints_by_its_delegate", layout_geometry::harness_flow_sizes_constrains_and_paints_by_its_delegate),
             ("table_resolves_each_column_width_kind", layout_geometry::harness_table_resolves_each_column_width_kind),
             ("table_shrinks_columns_to_their_minimums_and_stacks_rows", layout_geometry::harness_table_shrinks_columns_to_their_minimums_and_stacks_rows),
@@ -21377,6 +21411,10 @@ fn family_item_effect() {
             (
                 "item_effect_leaves_a_stuck_header_in_place_over_its_rows",
                 item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
+            ),
+            (
+                "item_effect_states_the_box_of_a_tilted_item",
+                item_effect::harness_item_effect_states_the_box_of_a_tilted_item,
             ),
             (
                 "item_effect_leaves_the_scroll_extent_unchanged",
@@ -21994,8 +22032,8 @@ fn family_overflow_bar() {
                 overflow_bar::harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit,
             ),
             (
-                "overflow_bar_intrinsic_heights_decide_by_intrinsic_widths",
-                overflow_bar::harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths,
+                "overflow_bar_is_as_high_in_its_content_as_in_a_layout",
+                overflow_bar::harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout,
             ),
             (
                 "overflow_bar_orders_its_column_by_direction",
@@ -22008,14 +22046,6 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_reports_its_highest_baseline",
                 overflow_bar::harness_overflow_bar_reports_its_highest_baseline,
-            ),
-            (
-                "overflow_bar_reports_no_baseline_after_a_layout_that_fails",
-                overflow_bar::harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails,
-            ),
-            (
-                "overflow_bar_relays_out_only_for_a_changed_configuration",
-                overflow_bar::harness_overflow_bar_relays_out_only_for_a_changed_configuration,
             ),
             (
                 "overflow_bar_describes_its_configuration",
@@ -22754,8 +22784,8 @@ fn family_wrap_overflow() {
                 wrap_overflow::harness_wrap_keeps_its_split_over_a_stand_in,
             ),
             (
-                "wrap_shows_nothing_after_a_layout_that_fails",
-                wrap_overflow::harness_wrap_shows_nothing_after_a_layout_that_fails,
+                "wrap_keeps_what_it_showed_after_a_layout_that_fails",
+                wrap_overflow::harness_wrap_keeps_what_it_showed_after_a_layout_that_fails,
             ),
         ],
     );
@@ -23074,6 +23104,10 @@ fn family_single_child_viewport() {
             (
                 "single_child_viewport_publishes_what_its_cache_reaches",
                 single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
+            ),
+            (
+                "single_child_viewport_wraps_its_child_before_it_scrolls",
+                single_child_viewport::harness_single_child_viewport_wraps_its_child_before_it_scrolls,
             ),
             (
                 "single_child_viewport_describes_its_configuration",
@@ -23737,64 +23771,7 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
 }
 
 #[test]
-fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
-    // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
-    //    with `compute_dry_baseline`.
-    for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
-        (
-            AxisDirection::LeftToRight,
-            BoxConstraints::new(0.0, f64::INFINITY, 0.0, 200.0),
-            BoxConstraints::new(0.0, f64::INFINITY, 40.0, 40.0),
-            30.0,
-            12.0,
-            12.0,
-        ),
-        (
-            AxisDirection::BottomToTop,
-            BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
-            BoxConstraints::new(60.0, 60.0, 0.0, f64::INFINITY),
-            10.0,
-            18.0,
-            18.0,
-        ),
-    ] {
-        let mut run = RenderTester::mount(
-            box_node(Mounted::new(RenderBaseline::new(
-                TextBaseline::Alphabetic,
-                100.0,
-            )))
-            .child(
-                box_node(Mounted::new(RenderConstrainedBox::new(dry_constraints)))
-                    .label("constrained")
-                    .child(
-                        box_node(RenderListBody::with_axis_direction(direction))
-                            .label("body")
-                            .child(box_node(SizedBaselineProbe {
-                                box_size: Size::new(25.0, 40.0),
-                                alphabetic_offset: Some(first_base),
-                            }))
-                            .child(box_node(SizedBaselineProbe {
-                                box_size: Size::new(25.0, 40.0),
-                                alphabetic_offset: Some(second_base),
-                            })),
-                    ),
-            ),
-        )
-        .with_constraints(root_constraints)
-        .run_frame();
-        let constrained = run.id("constrained");
-        let body = run.id("body");
-        let live = 100.0 - run.offset(constrained).dy;
-        let dry = run.dry_baseline(body, dry_constraints, TextBaseline::Alphabetic);
-        assert_eq!(
-            (live, dry),
-            (expected, Some(expected)),
-            "direction={direction:?}: live baseline ({live}) must match dry baseline ({dry:?})"
-        );
-    }
-
-    // 2. Steady-state constraint-changing relayout of `RenderListBody`, `RenderStack`, and
-    //    `RenderWrap` allocates 0 heap blocks.
+fn relayouts_of_boxes_of_several_children_allocate_zero_heap() {
     let assert_zero_steady_relayout = |name: &str,
                                        subject: TreeNode,
                                        c1: BoxConstraints,
@@ -23816,13 +23793,16 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         );
     };
 
-    let mut list_body = box_node(RenderListBody::with_axis_direction(
-        AxisDirection::BottomToTop,
-    ));
+    // A column at 200, a row from 220 on.
+    let mut bar = box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)));
+    for _ in 0..8 {
+        bar = bar.child(box_node(RenderSizedBox::fixed(24.0, 12.0)));
+    }
     let mut stack = box_node(Mounted::new(RenderStack::new()));
-    let mut wrap = box_node(RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0));
+    let mut wrap = box_node(Mounted::new(
+        RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0),
+    ));
     for idx in 0..16 {
-        list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));
         let stack_child = box_node(RenderSizedBox::fixed(30.0, 20.0));
         let stack_child = if idx % 2 == 1 {
             stack_child.with_stack_parent_data(StackParentData::new().with_left(4.0).with_top(4.0))
@@ -23833,11 +23813,11 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         wrap = wrap.child(box_node(RenderSizedBox::fixed(32.0, 16.0)));
     }
     assert_zero_steady_relayout(
-        "RenderListBody(BottomToTop, 16)",
-        list_body,
-        BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
-        BoxConstraints::new(0.0, 220.0, 0.0, f64::INFINITY),
-        BoxConstraints::new(0.0, 240.0, 0.0, f64::INFINITY),
+        "RenderOverflowBar(8)",
+        bar,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
     );
     assert_zero_steady_relayout(
         "RenderStack(16)",
@@ -23986,6 +23966,10 @@ fn family_space_3d() {
             (
                 "space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest",
                 space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
+            ),
+            (
+                "space_3d_states_the_box_of_each_plane",
+                space_3d::harness_space_3d_states_the_box_of_each_plane,
             ),
             (
                 "space_3d_draws_a_wide_plane_behind_a_narrow_one_first",

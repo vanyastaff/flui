@@ -514,8 +514,8 @@ impl RenderBox for Drawn {
         (self.draw)(ctx);
     }
 
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        self.effects.clone()
+    fn paint_effects(&self, _size: Size) -> Option<PaintEffects> {
+        Some(self.effects.clone())
     }
 
     fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {

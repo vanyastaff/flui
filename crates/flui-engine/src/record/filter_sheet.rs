@@ -23,6 +23,16 @@ const MOST_INPUTS: usize = 4;
 /// Most pictures of one input: each that comes is held against all of them.
 const MOST_PARTS: usize = 256;
 
+/// The longest side any device gives a texture (that of WebGL 2).
+const SIDE_OF_ANY: u32 = 2048;
+
+/// The longest side of an input several pictures share, on an attachment as long as `side`: a page of
+/// cards turned under a camera is spread by as much as they come nearer, and takes some more than it. Its
+/// texels are counted by themselves.
+fn longest_beside(side: u32) -> u32 {
+    side.max((side + side / 4).min(SIDE_OF_ANY))
+}
+
 /// How a filter whose passes others share is drawn.
 #[derive(Clone, Debug)]
 pub(crate) struct SharedPasses {
@@ -183,7 +193,7 @@ impl FilterOp {
     }
 
     /// Draws what `other` reads into this input too, and answers how many texels that adds to it. It does
-    /// where neither draws on a pixel the other reads, they are cheaper together, one texture no larger than
+    /// where neither draws on a pixel the other reads, they are cheaper together, one texture little longer than
     /// `limit` or itself holds them, it adds no more than `room`, and one segment has room for both.
     fn take_input_of(&mut self, other: &Self, limit: (u32, u32), room: f64) -> Option<f64> {
         let part = other.part()?;
@@ -200,8 +210,8 @@ impl FilterOp {
             || parts.len() == MOST_PARTS
             || grown > room
             || !are_cheaper_together(frame.bounds(), other.input_frame().bounds())
-            || both.dim.0 > limit.0.max(frame.dim.0)
-            || both.dim.1 > limit.1.max(frame.dim.1)
+            || both.dim.0 > longest_beside(limit.0).max(frame.dim.0)
+            || both.dim.1 > longest_beside(limit.1).max(frame.dim.1)
             || parts.iter().any(|one| one.is_drawn_on_by(part))
             || !self.input.append(&other.input)
         {
@@ -355,4 +365,17 @@ pub(crate) fn filters_of(
             _ => None,
         })
         .take(members as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::longest_beside;
+
+    /// Past what every device holds, a shared input is as long as its attachment at the most: one
+    /// longer than the device's limit drops all the filters that read it.
+    #[test]
+    fn a_shared_input_is_longer_than_its_attachment_within_what_every_device_holds() {
+        let sides = [640, 1920, 2048, 2560];
+        assert_eq!(sides.map(longest_beside), [800, 2048, 2048, 2560]);
+    }
 }

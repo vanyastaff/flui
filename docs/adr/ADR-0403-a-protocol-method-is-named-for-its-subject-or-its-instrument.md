@@ -39,6 +39,7 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-30 (§1: of the reserved names `references` takes the place of `baseline`, and `device` and `report` go, by [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §5)
 - **Revised:** 2026-12-30 (§1, §6: the group `emulation` and the audit `audit.text_scale` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md), and `Environment::emulated`)
 - **Revised:** 2026-12-29 (§6: `app.memory`, what the application holds on its heap)
 - **Revised:** 2026-12-29 (§1: the group `layout` of [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
@@ -180,13 +181,13 @@ record that lands its first row:
 
 | Group | For |
 |-------|-----|
-| `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
+| `os` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection` |
 | `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
-| `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
+| `pixels`, `references`, `trace`, `explore` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
 
-1. A lane serves it: `os`, or `device` for the device itself.
+1. A lane serves it: `os`.
 2. It only draws over a window (`MethodEffect::Annotates`): `overlay`.
 3. Its output is an examination group's output type: that group, whatever its effect. An
    audit that performs gestures or changes a preference to judge the result is still `audit`'s,
