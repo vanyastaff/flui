@@ -58,6 +58,30 @@ pub enum MainAxisAlignment {
     SpaceEvenly,
 }
 
+impl MainAxisAlignment {
+    /// The space before the first of `count` children in the order they are placed in, and the one
+    /// between two of them beside their spacing, where they leave `free`. They are placed from the
+    /// near edge on, also where the axis begins at the far one, as `from_far` says: the last child
+    /// is the first one placed there.
+    pub(super) fn share(self, free: f64, count: usize, from_far: bool) -> (f64, f64) {
+        match self {
+            // One child has nobody to share the space with, and stands at the start.
+            Self::SpaceBetween if count > 1 => (0.0, free / (count - 1) as f64),
+            Self::Start | Self::SpaceBetween => (if from_far { free } else { 0.0 }, 0.0),
+            Self::End => (if from_far { 0.0 } else { free }, 0.0),
+            Self::Center => (free / 2.0, 0.0),
+            Self::SpaceAround => {
+                let space = free / count as f64;
+                (space / 2.0, space)
+            }
+            Self::SpaceEvenly => {
+                let space = free / (count + 1) as f64;
+                (space, space)
+            }
+        }
+    }
+}
+
 /// How children are aligned along the cross axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, flui_foundation::inspect::Inspect)]
 #[non_exhaustive]
@@ -263,30 +287,6 @@ impl RenderFlex {
         .open(self.direction.axis())
     }
 
-    /// The space before the first of `count` children in the order they are placed in, and the one
-    /// between two of them beside the spacing, where they leave `free`.
-    fn spaces(&self, free: f64, count: usize) -> (f64, f64) {
-        use MainAxisAlignment::{Center, End, SpaceAround, SpaceBetween, SpaceEvenly, Start};
-
-        // They are placed from the near edge, the last one first where the axis begins at the far one.
-        let from_far = self.begins_at_far_edge(self.direction.axis());
-        match self.main_axis_alignment {
-            // One child has nobody to share the space with, and stands at the start.
-            SpaceBetween if count > 1 => (0.0, free / (count - 1) as f64),
-            Start | SpaceBetween => (if from_far { free } else { 0.0 }, 0.0),
-            End => (if from_far { 0.0 } else { free }, 0.0),
-            Center => (free / 2.0, 0.0),
-            SpaceAround => {
-                let space = free / count as f64;
-                (space / 2.0, space)
-            }
-            SpaceEvenly => {
-                let space = free / (count + 1) as f64;
-                (space, space)
-            }
-        }
-    }
-
     /// Lays `child` out in `room` and takes it into the extent across the flex.
     fn sit<'p, L: OwnLine>(
         &self,
@@ -382,7 +382,8 @@ impl RenderFlex {
         // Children that need more than there is stand from the near edge and leave at the far one, wherever
         // the axis begins.
         let free = (main.select_size(size) - length).max(0.0);
-        let (mut at, between) = self.spaces(free, count);
+        let from_far = self.begins_at_far_edge(main);
+        let (mut at, between) = self.main_axis_alignment.share(free, count, from_far);
         let place = |(child, line): (Laid<'_>, L)| {
             let own = child.size();
             let left = cross.select_size(size) - cross.select_size(own);
@@ -398,7 +399,7 @@ impl RenderFlex {
             Seat::Taken(child) => Some((child, line)),
             Seat::Waits(..) => None,
         });
-        if self.begins_at_far_edge(main) {
+        if from_far {
             seats.rev().for_each(place);
         } else {
             seats.for_each(place);
