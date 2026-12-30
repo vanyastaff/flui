@@ -1811,6 +1811,15 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             boxes: &[(0.0, 49.2)],
         },
         Taken {
+            what: "a mark on a space that words set far back",
+            spans: &[("n \u{301}", 11.3, 0.0, -10.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(1.0, ANY_HEIGHT)],
+        },
+        Taken {
             what: "a last line that is not stretched",
             spans: &[(
                 "\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}\u{6f22}\u{5b57}",
