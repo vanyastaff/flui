@@ -1684,7 +1684,7 @@ listener was told are the model's, and at rest each text highlights its part of 
 
 `crates/flui-widgets/tests/pages_model.rs` holds a `PageView` to one page. Turns, jumps, keys, drags and flings of its
 controller and its user follow one another before the last is over, while the application gives it another length, none at
-all, another number of pages and another controller. At rest the frame shows the model's page at its place, and the
+all, another controller and, while it has room, another number of pages. At rest the frame shows the model's page at its place, and the
 controller, the label and the listener name it.
 
 ### A deep run of the models
