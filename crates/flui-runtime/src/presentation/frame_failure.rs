@@ -208,6 +208,42 @@ impl PresentationState {
         self.device_recovery.replace(recovery)
     }
 
+    /// Note that the user acted (a press, a key, an action of assistive technology) while the
+    /// device rebuild was given up, which the renderer's owner takes as the moment to try for
+    /// another device (ADR-0602 §1). Answers whether it was, so a frame is wanted.
+    pub(crate) fn note_user_act(&self) -> bool {
+        let frozen = self.picture_is_frozen();
+        if frozen {
+            self.acted_without_device.set(true);
+        }
+        frozen
+    }
+
+    /// Whether the user acted without a device since this was last asked.
+    pub(crate) fn take_user_act(&self) -> bool {
+        self.acted_without_device.take()
+    }
+
+    /// Follow `recovery` for [`Self::picture_is_frozen`].
+    pub(crate) fn follow_frozen_picture(
+        &self,
+        recovery: Option<crate::frame_failure::DeviceRecovery>,
+    ) {
+        use crate::frame_failure::DeviceRecovery;
+        match recovery {
+            Some(DeviceRecovery::Abandoned { .. }) => self.picture_frozen.set(true),
+            None | Some(DeviceRecovery::Dead) => self.picture_frozen.set(false),
+            Some(_) => {}
+        }
+    }
+
+    /// Whether the screen shows a picture that stopped following the application when its device
+    /// rebuild was given up: until the device returns, also while one the application asked for
+    /// is awaited. Pointer input, which aims at the picture, is dropped meanwhile (ADR-0602 §4).
+    pub(crate) fn picture_is_frozen(&self) -> bool {
+        self.picture_frozen.get()
+    }
+
     /// Whether this presentation's device rebuild was given up, which holds
     /// its frames until a new rebuild is asked for.
     pub(crate) fn device_abandoned(&self) -> bool {

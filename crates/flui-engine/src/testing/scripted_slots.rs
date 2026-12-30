@@ -148,6 +148,59 @@ pub struct AppliedTextures {
     pub retired: Vec<TextureId>,
 }
 
+/// What a probe the owner starts for a given-up device answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScriptedProbe {
+    /// A device on wgpu's no-op backend.
+    Device,
+    /// Adapters that present to no window, on the last backend asked.
+    Adapters,
+    /// No backend gives a device.
+    Nothing,
+    /// The worker panics.
+    Panic,
+}
+
+/// One probe of a script, for its worker: it waits for the test where the
+/// script holds it, then answers.
+#[derive(Debug)]
+pub struct ProbeScript {
+    answer: ScriptedProbe,
+    held: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+/// Holds one scripted probe on its worker, as a driver that hangs does, until
+/// it is dropped.
+#[derive(Debug)]
+pub struct HeldProbe(
+    #[expect(dead_code, reason = "its drop is the release")] std::sync::mpsc::Sender<()>,
+);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ProbeScript {
+    /// Wait while the test holds the probe, and answer.
+    ///
+    /// # Errors
+    /// [`Error::NoSupportedGpu`] for [`ScriptedProbe::Nothing`].
+    ///
+    /// # Panics
+    /// For [`ScriptedProbe::Panic`].
+    pub fn answer(self) -> Result<crate::device::DriverAnswer> {
+        if let Some(held) = self.held {
+            // Released by the holder's drop: nothing is ever sent.
+            let _released = held.recv();
+        }
+        let display = || Arc::new(super::FakeDisplay);
+        match self.answer {
+            ScriptedProbe::Device => Ok(super::noop_driver_device(display())),
+            ScriptedProbe::Adapters => Ok(super::noop_driver_adapters(display())),
+            ScriptedProbe::Nothing => Err(Error::NoSupportedGpu { tried: Vec::new() }),
+            ScriptedProbe::Panic => panic!("the scripted probe panicked"),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Script {
     calls: Vec<SlotCall>,
@@ -189,8 +242,10 @@ struct Script {
     held_requests: VecDeque<(DeviceRequestId, DeviceWaker)>,
     /// The device requests answered and not yet installed.
     answered_requests: Vec<DeviceRequestId>,
-    /// How many of the owner's next probes answer no device.
-    refused_probes: u32,
+    /// What the owner's next probes answer; a device without it.
+    probe_answers: VecDeque<ScriptedProbe>,
+    /// What holds the owner's next probes.
+    probe_holds: VecDeque<std::sync::mpsc::Receiver<()>>,
     /// The owner's probes run so far.
     probes: usize,
     /// The clock each rebuild advances, and by how much.
@@ -502,25 +557,34 @@ impl ScriptedSlots {
         self.script.lock().device_report = report;
     }
 
-    /// Make the owner's next probe for a retried device answer no device,
-    /// as when every backend's adapter is still gone after a driver reset. A
-    /// host over these slots asks [`Self::probe`] before it probes.
-    pub fn refuse_next_probe(&self) {
-        self.script.lock().refused_probes += 1;
+    /// Make the owner's next probe for a given-up device answer `answer`, after
+    /// those scripted before it.
+    pub fn script_probe(&self, answer: ScriptedProbe) {
+        self.script.lock().probe_answers.push_back(answer);
     }
 
-    /// Count a probe the owner runs for a retried device, and answer
-    /// whether it finds a device.
+    /// Hold the owner's next probe on its worker until the value answered is
+    /// dropped.
     #[must_use]
-    pub fn probe(&self) -> bool {
+    pub fn hold_next_probe(&self) -> HeldProbe {
+        let (holder, held) = std::sync::mpsc::channel();
+        self.script.lock().probe_holds.push_back(held);
+        HeldProbe(holder)
+    }
+
+    /// Count a probe the owner starts for a given-up device, and hand out what
+    /// its worker answers.
+    #[must_use]
+    pub fn probe(&self) -> ProbeScript {
         let mut script = self.script.lock();
         script.probes += 1;
-        let allowed = script.refused_probes == 0;
-        if !allowed {
-            script.refused_probes -= 1;
+        ProbeScript {
+            answer: script
+                .probe_answers
+                .pop_front()
+                .unwrap_or(ScriptedProbe::Device),
+            held: script.probe_holds.pop_front(),
         }
-        drop(script);
-        allowed
     }
 
     /// The owner's probes for a retried device run so far.

@@ -403,7 +403,10 @@ impl UiRuntime {
     /// [`FrameFailureKind::DeviceLost`](crate::frame_failure::FrameFailureKind::DeviceLost)
     /// with [`DeviceRecovery::Abandoned`](crate::frame_failure::DeviceRecovery::Abandoned)
     /// and holds the presentation's frames: it asks for none and waits out no
-    /// retry. Leaving a given-up state marks the whole tree for repaint and
+    /// retry. Its pointer sequences are cancelled, what it held for a commit is
+    /// dropped, and pointer input is dropped until the hold ends: the user aims
+    /// at a picture that no longer follows the application (ADR-0602 §4).
+    /// Leaving a given-up state marks the whole tree for repaint and
     /// asks for a frame, since nothing was shown meanwhile; a rebuild that
     /// succeeds is repainted by the renderer's owner, which knows whether the
     /// frame it runs next still needs one.
@@ -420,24 +423,56 @@ impl UiRuntime {
     ) {
         let presentation = self.presentations.primary();
         let previous = presentation.replace_device_recovery(recovery);
+        presentation.follow_frozen_picture(recovery);
         let was_abandoned =
             previous.is_some_and(crate::frame_failure::DeviceRecovery::is_abandoned);
         let abandons = recovery.is_some_and(crate::frame_failure::DeviceRecovery::is_abandoned);
         let dies =
             recovery == Some(crate::frame_failure::DeviceRecovery::Dead) && previous != recovery;
-        if (abandons && !was_abandoned) || dies {
+        let gives_up = abandons && !was_abandoned;
+        if gives_up {
+            presentation.held_pointer_input().borrow_mut().clear();
+        }
+        let mut told = flui_foundation::panic::FirstPanic::new();
+        if gives_up || dies {
             presentation.disarm_failure_retry();
-            self.report_frame_failure(
-                presentation,
-                crate::frame_failure::FrameFailureKind::DeviceLost {
-                    recovery: recovery.unwrap_or_default(),
-                },
-            );
+            told.contain(|| {
+                self.report_frame_failure(
+                    presentation,
+                    crate::frame_failure::FrameFailureKind::DeviceLost {
+                        recovery: recovery.unwrap_or_default(),
+                    },
+                );
+            });
+        }
+        if gives_up {
+            // After the report, whose handler hears of the loss first: a widget
+            // mid-drag undoes what the gesture shows.
+            told.contain(|| {
+                self.enter(|runtime| {
+                    runtime.cancel_pointer_sequences_for(presentation.id());
+                });
+            });
+            // An OS drag over the window is over nothing from here.
+            told.contain(|| {
+                self.enter(|runtime| runtime.release_committed_held_drags(presentation));
+            });
         }
         if (was_abandoned && !abandons) || dies {
             self.mark_needs_full_repaint_for(presentation);
             self.wake_frame();
         }
+        told.resume();
+    }
+
+    /// Whether the user acted in the primary presentation since this was last
+    /// asked, while its device rebuild was given up: the moment its renderer's
+    /// owner tries for another device (ADR-0602 §1).
+    // Primary-addressed for the same reason as
+    // `mark_primary_needs_full_repaint`.
+    #[must_use]
+    pub fn take_primary_user_act(&self) -> bool {
+        self.presentations.primary().take_user_act()
     }
 
     /// Ask for a new device for every lost GPU device whose rebuild was given

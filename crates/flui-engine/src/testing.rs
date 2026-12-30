@@ -28,8 +28,8 @@ mod window_renderer;
 mod windows;
 
 pub use scripted_slots::{
-    AppliedTextures, AttachedTarget, CallHold, ScriptedAnswer, ScriptedSlots, ScriptedSnapshot,
-    SlotCall,
+    AppliedTextures, AttachedTarget, CallHold, HeldProbe, ProbeScript, ScriptedAnswer,
+    ScriptedProbe, ScriptedSlots, ScriptedSnapshot, SlotCall,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use window_renderer::{WindowRenderer, WindowRenderers};

@@ -432,6 +432,8 @@ impl PresentationState {
             recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
+            acted_without_device: Cell::new(false),
+            picture_frozen: Cell::new(false),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
             #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),
@@ -616,6 +618,8 @@ impl PresentationState {
             recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
+            acted_without_device: Cell::new(false),
+            picture_frozen: Cell::new(false),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
             #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),

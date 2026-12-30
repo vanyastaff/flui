@@ -2,7 +2,7 @@
 //! and the device's health as the host reports it.
 
 use super::shared_host::resume_unless_unwinding;
-use super::{HostSlot, Placed, RasterHost, SlotTurn, device_retry};
+use super::{HostSlot, Placed, RasterHost, SlotTurn};
 
 use flui_engine::{
     RasterExecutor,
@@ -307,21 +307,79 @@ impl RasterHost {
         SlotTurn::Clean
     }
 
-    /// Give the executor a device probed in fresh instances in place of one
-    /// it gave up on (ADR-0305 §8, ADR-0267), on `address`'s behalf: a full
+    /// The web gives no device up here: its owner replaces the whole context
+    /// (ADR-0305 §8), and no application's request reaches the host.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn turn_device_return(
+        &mut self,
+        _address: PresentationAddress,
+        _now: web_time::Instant,
+        _asked: bool,
+    ) -> bool {
+        false
+    }
+
+    /// Move the return of a given-up device on (ADR-0602), before `address`'s
+    /// frame at `now`: `asked` when its application asked for a try. A full
     /// lifecycle queue is turned for that window's slot and sent to again.
-    pub(super) fn retry_device(&mut self, address: PresentationAddress) -> device_retry::Retry {
+    /// Answers whether the application is to be told that the device it asked
+    /// for did not come.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn turn_device_return(
+        &mut self,
+        address: PresentationAddress,
+        now: web_time::Instant,
+        asked: bool,
+    ) -> bool {
         let Some(placed) = self.placed.as_mut() else {
-            return device_retry::Retry::NotGivenUp;
+            return false;
         };
+        if placed.sender.health() == flui_engine::executor::ExecutorHealth::Died {
+            placed.device_return = super::device_return::DeviceReturn::default();
+            return false;
+        }
+        // Out of its place for the turn, which lends the rest of the host.
+        let mut returning = std::mem::take(&mut placed.device_return);
+        returning.observe(placed.sender.device().health, now);
+        if asked {
+            returning.ask(address);
+        }
+        let mut made_room = FirstPanic::new();
         let mut caught = FirstPanic::new();
-        let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-            Self::send_with_room(placed, address, command, &mut caught)
+        caught.contain(|| {
+            returning.turn(super::device_return::Turn {
+                factory: &self.factory,
+                placed,
+                now,
+                send: |placed: &mut Placed, command| {
+                    Self::send_with_room(placed, address, command, &mut made_room)
+                },
+            });
         });
+        let refused = returning.take_refusal(address);
+        placed.device_return = returning;
         // The turn that made room ran under the window's frame: its panic is
         // the frame's to report, resumed here as any turn's is.
-        resume_unless_unwinding(caught);
-        retry
+        made_room.absorb(caught);
+        resume_unless_unwinding(made_room);
+        refused
+    }
+
+    /// The user acted in one of the windows ([`Placed::user_acted`]).
+    pub(super) fn user_acted(&mut self) {
+        if let Some(placed) = self.placed.as_mut() {
+            placed.user_acted();
+        }
+    }
+
+    /// Follow the executor's record after a turn, so the waits for a device it
+    /// just gave up on start now.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn follow_device(&mut self, now: web_time::Instant) {
+        if let Some(placed) = self.placed.as_mut() {
+            let health = placed.sender.device().health;
+            placed.device_return.observe(health, now);
+        }
     }
 
     /// The panics of `address`'s frames since the last ones were taken: the first that failed a
@@ -388,5 +446,31 @@ impl RasterHost {
         self.placed.as_ref().is_some_and(|placed| {
             placed.sender.health() == flui_engine::executor::ExecutorHealth::Died
         })
+    }
+}
+
+impl Placed {
+    /// Whether the executor gave its device up. The web's owner replaces the
+    /// whole context instead (ADR-0305 §8).
+    pub(super) fn is_given_up(&self) -> bool {
+        cfg!(not(target_arch = "wasm32"))
+            && matches!(self.sender.device().health, DeviceHealth::GivenUp { .. })
+    }
+
+    /// The user acted in a window of this host: a given-up device is tried for
+    /// at once, or once the pause after the last answer is over (ADR-0602 §1).
+    pub(super) fn user_acted(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device_return.act();
+    }
+
+    /// When a window's frame next has something to do for the return of a
+    /// given-up device; `now` for at once.
+    pub(super) fn return_deadline(&self, now: web_time::Instant) -> Option<web_time::Instant> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = self.device_return.deadline(self, now);
+        #[cfg(target_arch = "wasm32")]
+        let deadline = None;
+        deadline
     }
 }

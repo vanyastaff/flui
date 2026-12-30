@@ -81,7 +81,8 @@ impl std::fmt::Debug for RasterFactory {
 #[cfg(not(target_arch = "wasm32"))]
 mod bounded_wait;
 mod device_reports;
-mod device_retry;
+#[cfg(not(target_arch = "wasm32"))]
+mod device_return;
 mod executor_turn;
 mod frame_submit;
 mod popup_slots;
@@ -169,9 +170,9 @@ struct Placed {
     /// more are sent than the executor served, a retry is on its way and no
     /// second device is probed.
     retries_sent: u64,
-    /// The executor's count of unadopted retries when the owner last read
-    /// it: one more since is a retry whose adoption panicked, answered once.
-    retries_unadopted: u64,
+    /// The return of a device the executor gave up on (ADR-0602).
+    #[cfg(not(target_arch = "wasm32"))]
+    device_return: device_return::DeviceReturn,
     /// The working vectors of a texture frame's damage, kept between
     /// frames.
     texture_damage: flui_layer::RedrawScratch,
@@ -536,7 +537,8 @@ impl Placed {
             settlements: Vec::new(),
             redraws,
             retries_sent: 0,
-            retries_unadopted: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            device_return: device_return::DeviceReturn::default(),
             texture_damage: flui_layer::RedrawScratch::default(),
             idle_owed: false,
             program_retry_at: None,

@@ -10,6 +10,7 @@ use crate::{
     device::{
         DeviceRequestId, DeviceWaker, GpuDevice,
         backend::{Attempt, BackendRefusal, Refused, Walk},
+        request::DEVICE_REQUEST_DEADLINE,
     },
     error::{Error, Result},
     surface::{factory::checked_target, target::WindowTarget},
@@ -109,6 +110,10 @@ impl fmt::Debug for ProbedDevice {
 }
 
 impl DriverStep {
+    /// How long an owner waits for one step: what an executor waits for the
+    /// device it asks for itself.
+    pub const DEADLINE: std::time::Duration = DEVICE_REQUEST_DEADLINE;
+
     pub(super) fn new(display: Arc<dyn DisplayConnection>) -> Self {
         Self::over(display, &super::attempts())
     }

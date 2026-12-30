@@ -815,6 +815,12 @@ pub struct PresentationState {
     /// rebuild holds this presentation's frames until a new rebuild is asked
     /// for (ADR-0267).
     device_recovery: Cell<Option<crate::frame_failure::DeviceRecovery>>,
+    /// The user acted since the renderer's owner last asked, while the device rebuild was given
+    /// up ([`Self::note_user_act`]).
+    acted_without_device: Cell<bool>,
+    /// The screen still shows a picture from before a device rebuild was given up, whether or not
+    /// the application asked for another device since ([`Self::picture_is_frozen`]).
+    picture_frozen: Cell<bool>,
     /// Last frame segment entered for this presentation. Written before the
     /// segment's probe and work so the value remains unwind-correct.
     segment_phase: FramePhaseMarker<SegmentPhase>,

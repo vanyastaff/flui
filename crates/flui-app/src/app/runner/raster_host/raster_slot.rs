@@ -407,12 +407,11 @@ impl RasterSlot {
     }
 
     /// The deadline this window's own frame serves, for its wake's dirty
-    /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
-    /// while the window's frames run.
+    /// gate at `now`: [`RasterHost::frame_deadline`](super::RasterHost::frame_deadline).
     pub(crate) fn frame_deadline(&self) -> Option<Instant> {
         let address = self.address;
         self.host
-            .try_read(|host| host.window_deadline(address))
+            .try_read(|host| host.frame_deadline(address, crate::app::runner::run_now()))
             .flatten()
     }
 
@@ -489,9 +488,10 @@ impl RasterSlot {
     /// Run the window's frame at `now` through its slot and answer whether it
     /// presented.
     ///
-    /// Before the frame: a probe for a device to replace a given-up one,
-    /// when the application asked for it (a probe that answers none tells
-    /// the application the device is given up again), a surface the window is owed whose pace is due
+    /// Before the frame: the return of a given-up device moves on, on its clock, at an act
+    /// of the user or when the application asked (ADR-0602; a try the application
+    /// asked for that brings no device tells it
+    /// the device is given up again), a surface the window is owed whose pace is due
     /// ([`RasterHost::restore_due`](super::RasterHost::restore_due)), the colour of the display the window is
     /// on (`display`; a changed profile sets the surface up again, ADR-0256
     /// §6), the stripes its text takes (ADR-0528 §4), and a turn of the executor, which asks for a lost device that is
@@ -519,9 +519,12 @@ impl RasterSlot {
         let retry = self.device_retry_asked(ui_runtime);
         // A host already turning is asked again on the next wake: the
         // device stays given up and the runtime's request stands.
-        let before = self
-            .host
-            .try_with(|host| host.before_frame(address, now, wanted, retry));
+        let before = self.host.try_with(|host| {
+            if ui_runtime.take_primary_user_act() {
+                host.user_acted();
+            }
+            host.before_frame(address, now, wanted, retry)
+        });
         if let (
             Some(BeforeFrame {
                 retry_failed: true, ..

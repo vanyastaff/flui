@@ -602,8 +602,22 @@ impl UiRuntime {
             );
             return Applied::default();
         }
-        if is_discrete_press(&input) && presentation.retry_failure_early() {
-            self.request_redraw_for(presentation);
+        if is_discrete_press(&input) {
+            if presentation.note_user_act() {
+                self.wake_frame();
+            } else if presentation.retry_failure_early() {
+                self.request_redraw_for(presentation);
+            }
+        }
+        if pointer && presentation.picture_is_frozen() {
+            // Aimed at a picture that no longer follows the application: held, it
+            // would replay on a screen the user has not seen (ADR-0602 §4).
+            tracing::debug!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = target_id.as_u64(),
+                input_kind = input_kind(&input),
+                "dropping pointer input while the GPU device is given up"
+            );
+            return Applied::default();
         }
         if !begins_contact(&input) {
             return self.journal_and_route(target, presentation, input, recording, origin);
@@ -908,7 +922,23 @@ impl UiRuntime {
             }
             PlatformInput::DragDrop(drag_drop_event) => {
                 let drag_drop_kind = drag_drop_kind(&drag_drop_event);
-                let committed = presentation.frame_commit_state() == FrameCommitState::Committed;
+                let frozen = presentation.picture_is_frozen();
+                if frozen
+                    && matches!(
+                        drag_drop_event,
+                        DragDropEvent::Dropped { .. } | DragDropEvent::Exited { .. }
+                    )
+                {
+                    // Nobody takes a drop aimed at a picture the application left.
+                    let dispatch = Self::dispatch_after_pending_motion(presentation, || {
+                        self.drag.refuse(presentation.id(), &drag_drop_event);
+                    });
+                    self.finish_addressed_input_dispatch(presentation, dispatch);
+                    return Applied::default();
+                }
+                // A hover then is over nothing, which needs no tree on screen.
+                let committed =
+                    frozen || presentation.frame_commit_state() == FrameCommitState::Committed;
                 // The tree a hit test would read is not on screen: an enter or a move waits for
                 // that tree's commit, as pointer input does, while a drop and
                 // a leave the OS already acted on are delivered now (ADR-0211 §16, ADR-0305 §4).
@@ -987,6 +1017,11 @@ impl UiRuntime {
         kind: flui_interaction::events::PointerKind,
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
+        if presentation.picture_is_frozen() {
+            // The picture no longer follows the application: a drag is over nothing until
+            // the device returns (ADR-0602 §4).
+            return Some(Vec::new());
+        }
         let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
@@ -1384,6 +1419,9 @@ impl UiRuntime {
                 None
             }
         };
+        if presentation.note_user_act() {
+            self.wake_frame();
+        }
         // A scroll the action drives names its deltas by this sequence.
         let dispatched = match sequence {
             Some(id) => presentation
