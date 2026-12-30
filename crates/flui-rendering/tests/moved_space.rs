@@ -519,7 +519,7 @@ fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
         });
         let first = stage.frame();
         let measured = stage.owner.counters().nodes_measured;
-        let shown = [101.0, 45.0, 90.0].map(|scroll| {
+        let shown = [110.0, 45.0, 90.0].map(|scroll| {
             stage.update_window(|window| window.scroll = scroll);
             stage.frame()
         });
