@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [app_settings_open]
-allocated_bytes = 194852
-allocations = 1111
+allocated_bytes = 187908
+allocations = 1076
 elements = 601
 instructions = 6244991
 reallocations = 102
