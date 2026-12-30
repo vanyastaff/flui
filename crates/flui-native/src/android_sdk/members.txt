@@ -148,6 +148,9 @@ Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
 Landroid/view/accessibility/AccessibilityEvent;->TYPE_WINDOW_STATE_CHANGED:I
 Landroid/view/accessibility/AccessibilityEvent;->obtain(I)Landroid/view/accessibility/AccessibilityEvent;
 Landroid/view/accessibility/AccessibilityEvent;->setPackageName(Ljava/lang/CharSequence;)V
+Landroid/view/accessibility/AccessibilityNodeInfo;->ACTION_CLICK:I
+Landroid/view/accessibility/AccessibilityNodeInfo;->getActions()I
+Landroid/view/accessibility/AccessibilityNodeInfo;->setClickable(Z)V
 Landroid/view/accessibility/AccessibilityRecord;->getText()Ljava/util/List;
 Landroid/view/accessibility/AccessibilityRecord;->setSource(Landroid/view/View;)V
 Landroid/window/BackEvent;->getProgress()F

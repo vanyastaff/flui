@@ -63,7 +63,9 @@ use crate::accessibility::bridge::BridgeShared;
 use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTree};
 use crate::android_sdk::android::content::Context;
 use crate::android_sdk::android::view::View;
-use crate::android_sdk::android::view::accessibility::{AccessibilityEvent, AccessibilityRecord};
+use crate::android_sdk::android::view::accessibility::{
+    AccessibilityEvent, AccessibilityNodeInfo, AccessibilityRecord,
+};
 use crate::android_sdk::java::util::Collection;
 use crate::owner::android::ActivityRef;
 use crate::owner::android::java_view::{JavaView, ViewAccessibility};
@@ -175,6 +177,24 @@ fn raise(env: &mut Env<'_>, host: &JObject<'_>, events: Option<QueuedEvents>) {
     }
 }
 
+/// Mark `info`, the node the adapter made, as clickable while it offers a
+/// click: the adapter adds the action and leaves the property unset, by which
+/// services and test tools that read no action list tell a control from a
+/// text.
+fn mark_clickable<'local>(
+    env: &mut Env<'local>,
+    info: JObject<'local>,
+) -> jni::errors::Result<JObject<'local>> {
+    if !info.is_null() {
+        let node = env.as_cast::<AccessibilityNodeInfo<'_>>(&info)?;
+        let click = AccessibilityNodeInfo::ACTION_CLICK(env)?;
+        if node.get_actions(env)? & click != 0 {
+            node.set_clickable(env, true)?;
+        }
+    }
+    Ok(info)
+}
+
 /// Raise a window state change from `host`, carrying `name` as its text, as
 /// a native screen does when it opens.
 fn send_window_state_changed(
@@ -213,15 +233,17 @@ impl ViewAccessibility for NodeProvider {
         host: &JObject<'_>,
         virtual_view_id: i32,
     ) -> jni::errors::Result<JObject<'local>> {
-        self.with(|provided| {
-            provided.adapter.create_accessibility_node_info(
-                &mut provided.activation,
-                env,
-                host,
-                virtual_view_id,
-            )
-        })
-        .unwrap_or_else(|| Ok(JObject::null()))
+        let info = self
+            .with(|provided| {
+                provided.adapter.create_accessibility_node_info(
+                    &mut provided.activation,
+                    env,
+                    host,
+                    virtual_view_id,
+                )
+            })
+            .unwrap_or_else(|| Ok(JObject::null()))?;
+        mark_clickable(env, info)
     }
 
     fn find_focus<'local>(
@@ -230,12 +252,14 @@ impl ViewAccessibility for NodeProvider {
         host: &JObject<'_>,
         focus_type: i32,
     ) -> jni::errors::Result<JObject<'local>> {
-        self.with(|provided| {
-            provided
-                .adapter
-                .find_focus(&mut provided.activation, env, host, focus_type)
-        })
-        .unwrap_or_else(|| Ok(JObject::null()))
+        let info = self
+            .with(|provided| {
+                provided
+                    .adapter
+                    .find_focus(&mut provided.activation, env, host, focus_type)
+            })
+            .unwrap_or_else(|| Ok(JObject::null()))?;
+        mark_clickable(env, info)
     }
 
     fn perform_action(
