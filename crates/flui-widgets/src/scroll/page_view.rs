@@ -963,14 +963,14 @@ impl PageViewState {
     /// Follows the controller of `view` instead of the one before.
     fn follow_controller(&mut self, view: &PageView) {
         // No explicit controller in this build: keep the state-owned
-        // default (and its live subscription) across the rebuild — see
+        // default (and its live subscription) across the rebuild; see
         // `PageView::controller`'s docs for why this must NOT unconditionally
         // adopt a fresh default every build.
         let Some(new_controller) = &view.controller else {
             return;
         };
 
-        // Detect an actual controller SWAP by listenable identity — mirrors
+        // Detect an actual controller SWAP by listenable identity, which mirrors
         // `AnimatedBehavior::on_view_updated`'s `Rc::ptr_eq` guard
         // (`crates/flui-view/src/element/behavior.rs`): a rebuild that hands
         // back the SAME controller (by far the common case when one IS
