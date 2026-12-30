@@ -231,7 +231,7 @@ quad of that one's segment. Where layers that share a target hold such layers, t
 the layers in the joined list share by the same rule, then those inside them. So 24 cards of a page that each hold a layer in a
 layer are 3 passes, in place of 49: one for each depth and one for the page. Layers of one card that lie on each other take
 a target each, as on a page. What a target is drawn from stands in its own list, so it is made first at every depth. A layer keeps
-its inner ones to itself, and its target, where one takes a pass of its own to composite, or where it
+its inner ones to itself, and its target, where one is wider than it or takes a pass of its own to composite, or where it
 holds a blur, a path shadow or a pane of glass. One segment shows all the targets of a joined list, so they are held together: they
 join only while they hold no more pixels than the target around them, or where a join adds none. Rejected:
 moving the inner layers out to the list of the page, where a target would have to be kept ahead of all that shows it by a rule

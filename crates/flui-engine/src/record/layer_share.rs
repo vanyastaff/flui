@@ -292,8 +292,8 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize, spare: &mut Option
 /// which is one segment, by a quad the segment around it can draw, and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
 /// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
-/// target. The layers inside it, whose quads that segment draws, go along to the target it draws in: recording has cut
-/// them to its bounds.
+/// target. The layers inside it, whose quads that segment draws, go along to the target it draws in, unless one is
+/// wider than this layer, whose own target cuts it.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let own = pixels_of(layer.bounds);
     let parts = match &layer.shared {
@@ -307,8 +307,12 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let segment = &layer.final_segment;
     layer.placed_quads(on).is_some()
         && layer.filters.is_empty()
-        && (layer.items.iter())
-            .all(|item| matches!(item, DrawItem::OpacityLayer(inner) if !inner.shown_as.is_empty()))
+        && layer.items.iter().all(|item| match item {
+            DrawItem::OpacityLayer(inner) => {
+                !inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
+            }
+            _ => false,
+        })
         && !segment.holds_a_mask()
         && segment
             .runs

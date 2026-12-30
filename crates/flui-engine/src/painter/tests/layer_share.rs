@@ -1176,7 +1176,7 @@ fn a_page_of_layers_in_layers_takes_a_pass_for_each_depth() {
     }
 }
 
-/// Layers in layers at random, under clips, modes and fades, wider than the layer around them or not,
+/// Layers in layers at random, under clips, modes and fades, whose draws go past them or not,
 /// look alike whether they share targets or not.
 ///
 /// Red-check: forget the numbers a target is shown by when it draws in an earlier one, or let a layer
@@ -1310,4 +1310,35 @@ fn piles_in_cards_hold_no_more_than_the_target_around_them() {
     });
     assert!(page.items.len() < 120, "some of them share");
     assert!(held.sum::<f64>() <= area(page));
+}
+
+/// A clip opened inside a card lets the layer in it be wider than the card. Such cards keep their targets, each
+/// of which cuts the inner one to the card: the one around them all would leave it whole.
+///
+/// Red-check: let an inner layer of any size go along.
+/// ```diff
+/// src/record/layer_share.rs
+/// -!inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
+/// +!inner.shown_as.is_empty()
+/// ```
+#[test]
+fn a_card_with_a_wider_layer_in_it_keeps_its_target() {
+    let page = |wider: f64| {
+        items_of(|painter| {
+            for at in 0..2 {
+                fading_with(painter, card(at), |painter| {
+                    let around = card(at).inflate(wider, wider);
+                    painter.save();
+                    painter.clip_rrect(RRect::from_rect_circular(around, 9.0), Clip::AntiAlias);
+                    painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+                    label(painter, around);
+                    label(painter, around.inflate(-9.0, -9.0));
+                    painter.restore_layer();
+                    painter.restore();
+                });
+            }
+        })
+    };
+    assert_eq!(page(-6.0), ["target of 2", "segment with 2"]);
+    assert_eq!(page(40.0), ["target of 1", "target of 1", "segment with 2"]);
 }
