@@ -888,11 +888,15 @@ impl FieldHandles {
     /// the caret a caret press left, though the field shows no handle for
     /// it.
     pub(super) fn long_press_ended(self: &Rc<Self>, failure: &mut FirstPanic) {
-        let press = self.press.borrow_mut().take();
+        let pressed = self.press.borrow_mut().take().is_some();
         let magnified = self.pressing.take().is_some();
-        if let Some(press) = press {
+        if pressed {
             let toolbar = self.menu.policy().after_long_press();
-            let caret = press == Press::Caret;
+            // A caret press leaves one, and so does a word press in an empty
+            // field or past the text.
+            let caret = self
+                .controller_state()
+                .is_some_and(|(selection, _, _)| selection.is_empty());
             self.show_for_touch(caret && toolbar, failure);
             let over = match self.shown.get() {
                 Some(Shown::Selection) => true,

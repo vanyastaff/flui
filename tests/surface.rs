@@ -38,6 +38,19 @@ mod items {
     };
 }
 
+/// What reads HTML, images and links from the clipboard is nameable through the
+/// facade: `ClipboardHandle::read` takes and answers these.
+#[test]
+fn a_rich_clipboard_read_is_named_through_the_facade() {
+    fn formats(ask: &flui::platform::ClipboardAsk) -> usize {
+        ask.formats().len()
+    }
+    let _: fn(&flui::platform::ClipboardPayloadRead) = |_| {};
+    let ask =
+        flui::platform::ClipboardAsk::formats_only(vec![flui::platform::ClipboardFormat::Html]);
+    assert_eq!(formats(&ask), 1);
+}
+
 /// The system capability's plugin is nameable through the facade and keeps the
 /// contract an application registers.
 #[cfg(feature = "system")]

@@ -880,6 +880,39 @@ pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
     quiet.t.finish();
 }
 
+/// A long press where no word is, in an empty field or past the text, leaves a
+/// caret and offers what applies there, so an empty field can be pasted into.
+///
+/// Red-check: count only a caret press as one that leaves a caret.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -.is_some_and(|(selection, _, _)| selection.is_empty());
+/// +.is_none();
+/// ```
+pub(crate) fn a_word_long_press_in_an_empty_field_offers_paste() {
+    for handle in [CaretHandle::NEVER, CaretHandle::on_tap()] {
+        let mut scene = Scene::with(
+            |field| {
+                field
+                    .caret_handle(handle)
+                    .long_press(LongPressSelection::Word)
+                    .menu_policy(SelectionMenuPolicy::ALWAYS)
+            },
+            None,
+        );
+        scene.parts.controller.clear();
+        let at = scene.along(40.0);
+        scene.long_press(at);
+        assert_eq!(scene.parts.controller.selection(), 0..0);
+        assert!(
+            scene.toolbar().contains(&"Paste".to_owned()),
+            "{handle:?}: {:?}",
+            scene.toolbar()
+        );
+        scene.t.finish();
+    }
+}
+
 /// Where the toolbar stands against the line of a selection: its bottom
 /// [`TOOLBAR_GAP`] over the line, or its top [`TOOLBAR_BELOW_GAP`] under the
 /// line, at the depth of the handle hanging there.
