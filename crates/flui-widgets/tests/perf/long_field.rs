@@ -91,3 +91,41 @@ fn perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one() {
         "{KEYS} keys asked for {copied} bytes more in a text {longer} bytes longer, over {allowed}"
     );
 }
+
+#[test]
+fn zz_probe() {
+    for lines in [4_000usize] {
+        let text = "let value = 10;\n".repeat(lines);
+        let controller = TextEditingController::with_text(text);
+        let focus = FocusNode::with_debug_label("long field");
+        let field = EditableText::new(controller.clone(), Rc::clone(&focus))
+            .lines(FieldLines::FILL)
+            .on_changed(|_, _| {});
+        let mut t = Tester::mount_in(
+            SizedBox::new(WIDTH, HEIGHT).child(field),
+            TestWindow::default(),
+        );
+        let _ = focus.request_focus();
+        controller.set_caret_byte_offset(lines / 2 * LINE_BYTES + 5);
+        let key = Gesture::new().keys(Keys::new().down("a").up("a")).build();
+        for _ in 0..3 {
+            t.perform(&key);
+            t.pump();
+        }
+        let started = std::time::Instant::now();
+        let measured = t.measure(|t| {
+            for _ in 0..KEYS {
+                t.perform(&key);
+                t.pump();
+            }
+        });
+        let took = started.elapsed() / KEYS as u32;
+        let cost = measured.cost();
+        println!(
+            "PROBE {lines} lines: {took:?} a key, {} allocations, {} bytes",
+            cost.heap().allocations / KEYS as u64,
+            cost.heap().allocated_bytes / KEYS as u64
+        );
+        std::mem::forget(t);
+    }
+}
