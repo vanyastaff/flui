@@ -99,7 +99,7 @@ impl Hit {
 /// let link = Targets::NONE.with_cursor(CursorRequest::Show(CursorIcon::Pointer.into()));
 /// assert!(link.pointer.is_none());
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Targets {
     /// Receives every pointer event over the node. Each one on the path does, leaf first, and
@@ -119,7 +119,20 @@ pub struct Targets {
     pub cursor: CursorRequest,
     /// A value for a searcher of the path, which downcasts it without knowing the node: a drag
     /// finds what it moves over by it.
-    pub metadata: Option<HitMetadata>,
+    ///
+    /// [`UNMARKED`] where there is none: an `Option` would take a word more in every node that holds
+    /// its targets.
+    metadata: HitMetadata,
+}
+
+/// What [`Targets::metadata`] reads as `None`.
+struct Unmarked;
+const UNMARKED: HitMetadata = HitMetadata::constant(|| &Unmarked);
+
+impl Default for Targets {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 impl Targets {
@@ -131,7 +144,7 @@ impl Targets {
         smart_zoom: None,
         mouse: None,
         cursor: CursorRequest::Defer,
-        metadata: None,
+        metadata: UNMARKED,
     };
 
     /// The same, with `pointer`.
@@ -179,12 +192,20 @@ impl Targets {
     /// The same, with `metadata`.
     #[must_use]
     pub fn with_metadata(mut self, metadata: Option<HitMetadata>) -> Self {
-        self.metadata = metadata;
+        self.metadata = metadata.unwrap_or(UNMARKED);
         self
+    }
+
+    /// The value [`with_metadata`](Self::with_metadata) set, or `None` where it set none.
+    #[must_use]
+    pub fn metadata(&self) -> Option<&HitMetadata> {
+        let unmarked = self.metadata.downcast_ref::<Unmarked>().is_some();
+        (!unmarked).then_some(&self.metadata)
     }
 
     /// The entry of the node `id`.
     pub(crate) fn into_entry(self, id: RenderId) -> HitTestEntry {
+        let metadata = self.metadata().cloned();
         let mut entry = HitTestEntry::new(id).cursor_request(self.cursor);
         if let Some(pointer) = self.pointer {
             entry = entry.pointer_target(pointer);
@@ -201,7 +222,7 @@ impl Targets {
         if let Some(mouse) = self.mouse {
             entry = entry.mouse_annotation(MouseTrackerAnnotation::new(id, mouse));
         }
-        if let Some(metadata) = self.metadata {
+        if let Some(metadata) = metadata {
             entry = entry.metadata(metadata);
         }
         entry

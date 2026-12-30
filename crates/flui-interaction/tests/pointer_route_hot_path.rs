@@ -963,7 +963,7 @@ fn the_children_of_a_focus_node_are_listed_in_place() {
 }
 
 /// A frame that moved tests the pointer's place again: with nothing new under it the tracker asks
-/// for no block, and neither does a clone of a mark.
+/// for no block, and neither does a mark that is a constant.
 #[test]
 fn a_refresh_of_an_unmoved_pointer_allocates_nothing() {
     use flui_interaction::pointer::{
@@ -976,13 +976,12 @@ fn a_refresh_of_an_unmoved_pointer_allocates_nothing() {
     if let PointerEvent::Move(update) = &mut event {
         update.buttons = flui_platform::input::pointer::PointerButtons::NONE;
     }
-    let mark = HitMetadata::new(TapRegionScopeMark);
     let tested = Cell::new(0);
     lane.enter(|| {
         tracker.update_with_motion(&event, PointerMotionKind::Hover, &HitTestResult::new());
         let refresh = || {
             tracker.refresh_devices(None, |_, _, _| {
-                let mark = mark.clone();
+                let mark = HitMetadata::constant(|| &TapRegionScopeMark);
                 assert!(mark.downcast_ref::<TapRegionScopeMark>().is_some());
                 tested.set(tested.get() + 1);
                 HitTestResult::new()
@@ -996,13 +995,24 @@ fn a_refresh_of_an_unmoved_pointer_allocates_nothing() {
     assert_eq!(tested.get(), 2, "each refresh tested the pointer's place");
 }
 
-/// A clone is the same value; another one of the same type is not.
+/// A clone and the same constant are one value; another type, another constant and another
+/// value of the same type are not.
 #[test]
 fn metadata_is_one_value_with_its_clones() {
     use flui_interaction::pointer::HitMetadata;
+
+    #[derive(Clone, Copy)]
+    struct First;
+    struct Second;
+    static LEFT: u8 = 1;
+    static RIGHT: u8 = 1;
 
     let shared = HitMetadata::new(7_u8);
     assert!(shared.ptr_eq(&shared.clone()));
     assert!(!shared.ptr_eq(&HitMetadata::new(7_u8)));
     assert_eq!(shared.downcast_ref::<u8>(), Some(&7));
+    let constant = HitMetadata::constant(|| &LEFT);
+    assert!(constant.ptr_eq(&HitMetadata::constant(|| &LEFT)));
+    assert!(!constant.ptr_eq(&HitMetadata::constant(|| &RIGHT)));
+    assert!(!HitMetadata::constant(|| &First).ptr_eq(&HitMetadata::constant(|| &Second)));
 }

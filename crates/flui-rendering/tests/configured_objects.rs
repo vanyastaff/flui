@@ -749,7 +749,7 @@ fn said<P: Protocol>(node: &dyn RenderObject<P>) -> Said {
         blocks_slop: node.blocks_hit_slop(),
         metadata: node
             .targets()
-            .metadata
+            .metadata()
             .and_then(|mark| mark.downcast_ref::<&'static str>().copied()),
         reports_regions: node.reports_input_regions(),
         label: semantics.label().map(str::to_owned),

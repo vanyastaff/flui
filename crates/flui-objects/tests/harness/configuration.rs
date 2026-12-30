@@ -661,7 +661,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderTapRegionScope", || {
-        box_node(Mounted::new(RenderTapRegionScope::new())).child(leaf())
+        box_node(Mounted::new(RenderTapRegionScope)).child(leaf())
     }),
     ("RenderIgnorePointer", || {
         let ignored = || Mounted::new(RenderIgnorePointer::new(true));

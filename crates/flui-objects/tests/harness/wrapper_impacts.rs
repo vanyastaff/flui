@@ -796,10 +796,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     // Nothing to configure, so nothing to ask for.
     assert_eq!(change(RenderRepaintBoundary, RenderRepaintBoundary), NONE);
     assert_eq!(change(RenderPaintAnchor, RenderPaintAnchor), NONE);
-    assert_eq!(
-        change(RenderTapRegionScope::new(), RenderTapRegionScope::new()),
-        NONE
-    );
+    assert_eq!(change(RenderTapRegionScope, RenderTapRegionScope), NONE);
     assert_eq!(change(RenderIgnoreBaseline, RenderIgnoreBaseline), NONE);
 
     // What a node declares with them is its own configuration and the actions, and its own stays

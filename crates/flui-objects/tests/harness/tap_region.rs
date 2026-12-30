@@ -138,7 +138,7 @@ pub(crate) fn harness_tap_region_scope_marks_its_hit_entry() {
         box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("below"))
             .child(
-                box_node(Mounted::new(RenderTapRegionScope::new()))
+                box_node(Mounted::new(RenderTapRegionScope))
                     .label("scope")
                     .child(box_node(RenderColoredBox::green(100.0, 100.0)).label("page")),
             ),

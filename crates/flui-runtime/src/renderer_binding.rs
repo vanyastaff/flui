@@ -38,10 +38,10 @@ pub(crate) fn render_metadata(
         .render_tree()
         .get(id)
         .and_then(|node| match node.as_box() {
-            Some(entry) => entry.render_object().targets().metadata,
+            Some(entry) => entry.render_object().targets().metadata().cloned(),
             None => node
                 .as_sliver()
-                .and_then(|entry| entry.render_object().targets().metadata),
+                .and_then(|entry| entry.render_object().targets().metadata().cloned()),
         })
 }
 
