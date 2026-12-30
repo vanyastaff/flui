@@ -199,7 +199,7 @@ pub fn a_title_stands_clear_of_the_edge_and_its_neighbours() {
             ] {
                 // The title is wider than its room, so it fills it.
                 let mut bar = AppBar::new()
-                    .title(SizedBox::new(900.0, 20.0).child(Text::new("Inbox")))
+                    .title(SizedBox::new(900.0, 40.0).child(Text::new("Inbox")))
                     .actions(vec![
                         SizedBox::new(40.0, 40.0).child(Text::new("Act")).boxed(),
                     ]);

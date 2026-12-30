@@ -2166,8 +2166,10 @@ pub(crate) fn the_rounding_of_an_offset_is_not_a_wrong_answer() {
             300.0,
             NestedScroll::new(
                 probe.connection(),
-                ListView::builder(1_000_000, 40.0, |_, _| SizedBox::new(300.0, 40.0).boxed())
-                    .controller(&controller),
+                ListView::builder(1_000_000, 40.0, |_| {
+                    Some(SizedBox::new(300.0, 40.0).boxed())
+                })
+                .controller(controller.clone()),
             ),
         );
         controller
