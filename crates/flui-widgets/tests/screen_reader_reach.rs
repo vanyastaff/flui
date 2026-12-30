@@ -8,10 +8,12 @@
 //! from layout, translations and clips, without reading the semantics tree it
 //! checks.
 
-use crate::common::{LaidOut, lay_out, loose};
+use flui_foundation::geometry::Size;
 use flui_foundation::testing::goals::Goals;
 use flui_semantics::SemanticsRole;
-use flui_view::{BoxedView, ViewExt as _};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_view::{BoxedView, View, ViewExt as _};
 use flui_widgets::{
     ClipRect, Column, CustomScrollView, ListView, MergeSemantics, Semantics, SingleChildScrollView,
     SizedBox, SliverList, SliverPadding, SliverToBoxAdapter, Transform,
@@ -20,6 +22,11 @@ use proptest::prelude::*;
 use std::rc::Rc;
 
 const VIEWPORT: f64 = 100.0;
+
+/// `screen` in a window, as large as it likes up to 400 pixels.
+fn loose(screen: impl View) -> Constrain {
+    Constrain::loose(Size::new(400.0, 400.0)).child(screen)
+}
 
 /// A piece of generated content.
 #[derive(Debug, Clone)]
@@ -309,10 +316,10 @@ fn painted_in_view(holder: Holder, rows: &[Content], moved: bool) -> Vec<String>
 
 /// The labels of the nodes AccessKit's filter keeps, reading the published
 /// `clips_children` flags or, `clipping` false, with every flag cleared.
-fn reached(laid: &LaidOut, clipping: bool) -> Vec<String> {
+fn reached(t: &mut Tester, clipping: bool) -> Vec<String> {
     use accesskit_consumer::{FilterResult, common_filter};
 
-    let mut update = laid.a11y_tree().expect("semantics enabled").raw().clone();
+    let mut update = t.platform().accessibility_tree().raw().clone();
     if !clipping {
         for (_, node) in &mut update.nodes {
             node.clear_clips_children();
@@ -340,13 +347,13 @@ struct Checked {
 /// Every label painted in view that the filter reaches without the flags
 /// (hidden content aside) it also reaches with them.
 fn check(
-    laid: &LaidOut,
+    t: &mut Tester,
     holder: Holder,
     rows: &[Content],
     moved: bool,
 ) -> Result<Checked, TestCaseError> {
-    let unclipped = reached(laid, false);
-    let reached = reached(laid, true);
+    let unclipped = reached(t, false);
+    let reached = reached(t, true);
     let mut checked = Checked {
         held: 0,
         clipped: reached.len() < unclipped.len(),
@@ -376,18 +383,18 @@ fn content_painted_in_view_stays_in_a_readers_reach() {
         rows in prop::collection::vec(content(), 1..6),
         holder in prop::sample::select(&Holder::ALL[..]),
     )| {
-        let mut laid = lay_out(screen(holder, &rows, false), loose(400.0));
-        laid.enable_semantics();
-        laid.tick();
+        let mut t = Tester::mount(loose(screen(holder, &rows, false)));
+        t.pump();
         for (at, moved) in [false, true, false].into_iter().enumerate() {
             if at > 0 {
-                laid.pump_widget(screen(holder, &rows, moved));
-                laid.tick();
+                t.replace_root(loose(screen(holder, &rows, moved)));
+                t.pump();
             }
-            let checked = check(&laid, holder, &rows, moved)?;
+            let checked = check(&mut t, holder, &rows, moved)?;
             held.reach_if(checked.held > 0);
             clipped.reach_if(checked.clipped);
         }
+        t.finish();
     });
 }
 
@@ -413,14 +420,12 @@ fn a_reader_stops_at_the_first_row_past_the_edge() {
                     .boxed()
             })
         };
-        let mut laid = lay_out(
+        let mut t = Tester::mount(loose(
             SizedBox::new(VIEWPORT, VIEWPORT).child(holder.hold(40, row)),
-            loose(400.0),
-        );
-        laid.enable_semantics();
-        laid.tick();
-        let rows = |clipping| {
-            let mut rows: Vec<String> = reached(&laid, clipping)
+        ));
+        t.pump();
+        let mut rows = |clipping| {
+            let mut rows: Vec<String> = reached(&mut t, clipping)
                 .into_iter()
                 .filter(|label| label.starts_with("row ") && !label.contains('.'))
                 .collect();
@@ -437,6 +442,7 @@ fn a_reader_stops_at_the_first_row_past_the_edge() {
             rows(false).len() > expected.len(),
             "{holder:?}: more rows are built past the edge than a reader reaches"
         );
+        t.finish();
     }
 }
 
@@ -470,17 +476,16 @@ fn a_reader_reaches_what_lies_past_the_edge_where_nothing_beside_it_is_in_view()
         ("silent content first", vec![spaced(150.0, line("last"))]),
     ];
     for (name, rows) in screens {
-        let mut laid = lay_out(
+        let mut t = Tester::mount(loose(
             SizedBox::new(VIEWPORT, VIEWPORT)
                 .child(SingleChildScrollView::new().child(Column::new(rows))),
-            loose(400.0),
-        );
-        laid.enable_semantics();
-        laid.tick();
-        let reached = reached(&laid, true);
+        ));
+        t.pump();
+        let reached = reached(&mut t, true);
         assert!(
             reached.iter().any(|label| label == "last"),
             "{name}: {reached:?}"
         );
+        t.finish();
     }
 }
