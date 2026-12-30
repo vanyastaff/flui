@@ -212,6 +212,7 @@ mod tests {
             mesh: DrawnMesh {
                 mesh: NonZeroU64::new(mesh).expect("a test mesh id is non-zero"),
                 bent: None,
+                is_mirrored: false,
             },
             kind,
             material,
