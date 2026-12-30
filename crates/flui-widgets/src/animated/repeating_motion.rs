@@ -5,13 +5,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, DrivenController, RepeatMode};
-use flui_foundation::Subscription;
+use flui_animation::{Animation, AnimationController, DrivenController, MotionPolicy, RepeatMode};
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{Listenable, Subscription};
 use flui_layer::{RepeatTrack, TrackTime};
+use flui_view::environment::MediaQuery;
+use flui_view::prelude::BuildContext;
 use flui_view::{RebuildHandle, RebuildReason};
 
 use super::color_motion::MotionScope;
+use crate::TickerMode;
 
 /// The phase of a motion that repeats: a spinner's turn, the sweep of a band of light.
 ///
@@ -26,8 +29,8 @@ use super::color_motion::MotionScope;
 /// The state that owns it
 /// - calls [`follow`](Self::follow) from `init_state` and `did_change_dependencies`;
 /// - says by [`run`](Self::run) whether the motion runs;
-/// - in `build` hands its painter the [`track`](Self::track), or the
-///   [`phase`](Self::phase) to repaint by where there is none.
+/// - in `build` hands its painter how the motion [shows](Self::shown): by the [`track`](Self::track),
+///   by the [`phase`](Self::phase) to repaint by where there is none, or still.
 ///
 /// Under a [`TickerMode`](crate::TickerMode) that is off and reduced motion a widget shows
 /// something that stands still, as the phase would stay where it is.
@@ -60,6 +63,53 @@ pub struct RepeatingMotion {
     /// The seat of the run's controller.
     driven: DrivenController,
     phase: Rc<dyn Animation<f64>>,
+}
+
+/// How a widget shows a motion that repeats, from [`RepeatingMotion::shown`].
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a painter that leaves one out would show nothing for it"
+)]
+#[derive(Clone)]
+pub enum RepeatingPhase {
+    /// It stands still, in a picture of the widget's own choice.
+    Still,
+    /// The raster side moves it: its painter is called once.
+    Track(RepeatTrack),
+    /// The tree moves it: its painter paints anew as the phase moves.
+    Animated(Rc<dyn Animation<f64>>),
+}
+
+impl RepeatingPhase {
+    /// What a painter of it repaints by.
+    #[must_use]
+    pub fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        match self {
+            Self::Animated(phase) => Some(Rc::clone(phase) as Rc<dyn Listenable>),
+            Self::Still | Self::Track(_) => None,
+        }
+    }
+}
+
+impl PartialEq for RepeatingPhase {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Still, Self::Still) => true,
+            (Self::Track(one), Self::Track(other)) => one == other,
+            (Self::Animated(one), Self::Animated(other)) => Rc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for RepeatingPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Still => f.write_str("Still"),
+            Self::Track(track) => f.debug_tuple("Track").field(track).finish(),
+            Self::Animated(phase) => f.debug_tuple("Animated").field(&phase.value()).finish(),
+        }
+    }
 }
 
 struct Run {
@@ -163,6 +213,23 @@ impl RepeatingMotion {
         run.controller.set_duration(period);
         // A running repeat keeps the period it started with.
         run.sync(phase, true);
+    }
+
+    /// How the motion shows at `ctx`: still where it does not [run](Self::run), nothing drives it, its
+    /// ticker is off or motion is reduced.
+    #[must_use]
+    pub fn shown(&self, ctx: &dyn BuildContext) -> RepeatingPhase {
+        let moves = self.run.runs.get()
+            && self.is_driven()
+            && TickerMode::is_enabled(ctx)
+            && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
+        if !moves {
+            return RepeatingPhase::Still;
+        }
+        self.track().map_or_else(
+            || RepeatingPhase::Animated(Rc::clone(&self.phase)),
+            RepeatingPhase::Track,
+        )
     }
 
     /// The motion as a track between `0.0` and `1.0`, where the raster side moves it.

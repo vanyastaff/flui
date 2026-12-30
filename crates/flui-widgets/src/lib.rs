@@ -179,7 +179,7 @@ pub use animated::{
     AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState, AnimatedRotation,
     AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState,
     AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope,
-    RepeatingMotion, RotationPath, TickerMode, TickerModeState,
+    RepeatingMotion, RepeatingPhase, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.

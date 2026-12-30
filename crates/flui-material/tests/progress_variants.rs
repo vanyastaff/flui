@@ -88,7 +88,8 @@ fn lay_out_alone(
 
 /// What the last frame drew.
 fn drawn(t: &mut Tester) -> Vec<DrawCommandBuf> {
-    t.frame().draw_list().into_iter().collect()
+    let shown = t.frame().shown_commands();
+    shown.into_iter().map(|shown| shown.command).collect()
 }
 
 fn rects(ops: &[DrawCommandBuf], color: Color) -> Vec<(f64, f64)> {

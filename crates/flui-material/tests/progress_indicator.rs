@@ -29,6 +29,9 @@ use flui_material::{LinearProgressIndicator, Theme, ThemeData};
 const WIDTH: f64 = 240.0;
 const HEIGHT: f64 = 4.0;
 
+/// The raster side shows the tick of the cadence last due, some nanoseconds before the time asked for.
+const NEAR: f64 = 1e-3;
+
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
@@ -118,7 +121,7 @@ fn assert_bars(mounted: &Mounted, t: u64) {
     assert_eq!(painted.len(), expected.len(), "{t} ms: {painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "{t} ms: painted {bar:?}, expected {want:?}"
         );
     }
@@ -191,9 +194,9 @@ fn mount_bar(direction: TextDirection, indicator: LinearProgressIndicator) -> Te
 fn bars(t: &mut Tester) -> Vec<(f64, f64)> {
     let primary = primary();
     t.frame()
-        .draw_list()
+        .shown_commands()
         .into_iter()
-        .filter_map(|command| match command.op {
+        .filter_map(|shown| match shown.command.op {
             DrawOp::Rect { rect, paint } if paint.color == primary => {
                 Some((rect.left(), rect.right()))
             }
@@ -213,7 +216,7 @@ fn assert_bars_at(t: &mut Tester, at: u64) {
     assert_eq!(painted.len(), expected.len(), "{at} ms: {painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "{at} ms: painted {bar:?}, expected {want:?}"
         );
     }
@@ -316,7 +319,7 @@ pub fn right_to_left_progress_starts_at_the_right() {
     assert_eq!(painted.len(), 2, "{painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "painted {bar:?}, expected {want:?}"
         );
     }
@@ -337,9 +340,9 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
         t.pump_for(ms(1100));
         let painted: Vec<(f64, f64)> = t
             .frame()
-            .draw_list()
+            .shown_commands()
             .into_iter()
-            .filter_map(|command| match command.op {
+            .filter_map(|shown| match shown.command.op {
                 DrawOp::Rect { rect, paint } if paint.color == track => {
                     Some((rect.left(), rect.right()))
                 }
@@ -353,7 +356,7 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
         assert_eq!(painted.len(), expected.len(), "{direction:?}: {painted:?}");
         for (piece, want) in painted.iter().zip(&expected) {
             assert!(
-                (piece.0 - want.0).abs() < 1e-6 && (piece.1 - want.1).abs() < 1e-6,
+                (piece.0 - want.0).abs() < NEAR && (piece.1 - want.1).abs() < NEAR,
                 "{direction:?}: painted {piece:?}, expected {want:?}"
             );
         }

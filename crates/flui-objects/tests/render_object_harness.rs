@@ -8128,7 +8128,10 @@ fn harness_animated_decorated_box_states_its_track_until_it_settles() {
         let tree = run.layer_tree().expect("a painted frame");
         tree.iter()
             .filter_map(|(_, node)| match node.layer() {
-                Layer::DecorationMotion(layer) => Some(layer.track().clone()),
+                Layer::PictureMotion(layer) => match layer.picture() {
+                    flui_layer::MovingPicture::Decoration(moving) => Some(moving.track().clone()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect::<Vec<_>>()

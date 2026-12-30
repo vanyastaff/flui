@@ -1680,15 +1680,22 @@ impl LaidOut {
 
     /// Every draw operation in the last submitted scene's picture layers, in
     /// layer order, each with its recorded transform: what a paint test
-    /// samples at a virtual time.
+    /// samples at a virtual time. A picture the raster side moves is the one it shows now.
     pub fn draw_ops(&self) -> Vec<flui_painting::DrawCommandBuf> {
         let Some(tree) = self.layer_tree() else {
             return Vec::new();
         };
         let mut ops = Vec::new();
         for (_, node) in tree.iter() {
-            if let flui_layer::Layer::Picture(picture) = node.layer() {
-                ops.extend(picture.picture().iter().map(|command| command.to_buf()));
+            match node.layer() {
+                flui_layer::Layer::Picture(picture) => {
+                    ops.extend(picture.picture().iter().map(|command| command.to_buf()));
+                }
+                flui_layer::Layer::PictureMotion(moving) => {
+                    let at = self.host.shown_at().unwrap_or(flui_layer::TrackTime::REST);
+                    ops.extend(moving.picture_at(at).iter().map(|command| command.to_buf()));
+                }
+                _ => {}
             }
         }
         ops

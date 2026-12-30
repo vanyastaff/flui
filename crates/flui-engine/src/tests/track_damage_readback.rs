@@ -12,9 +12,9 @@ use flui_foundation::geometry::{
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, DecorationMotionLayer, DecorationTrack, Effect, FullReason,
-    ImageFilterLayer, LayerClip, LayerFilter, LensTrack, MeshMotionLayer, MeshTrack, MotionTrack,
-    OpacityLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
+    CubicBezierTrack, DamageRegion, DecorationTrack, Effect, FullReason, ImageFilterLayer,
+    LayerClip, LayerFilter, LensTrack, MeshMotionLayer, MeshTrack, MotionTrack, OpacityLayer,
+    PictureMotionLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
     SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{
@@ -806,7 +806,7 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
     let ratio = DevicePixelRatio::ONE;
     let moving = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
         for (owner, (track, rect)) in (1..).zip(&boxes) {
-            let layer = DecorationMotionLayer::new(track.clone(), *rect, ratio);
+            let layer = PictureMotionLayer::decoration(track.clone(), *rect, ratio);
             let reach = layer.reach();
             content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
             content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));

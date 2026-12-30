@@ -120,10 +120,21 @@ impl CubicBezier {
             })
     }
 
+    /// The shares of the time its four controls lie at.
+    pub(super) const fn times(self) -> [f64; 4] {
+        [0.0, self.x1, self.x2, 1.0]
+    }
+
+    /// The values at its four controls on the way from `from` to `to`.
+    pub(super) fn values_between(self, from: f64, to: f64) -> [f64; 4] {
+        let span = to - from;
+        [from, from + span * self.y1, from + span * self.y2, to]
+    }
+
     /// The curve parameter whose `x` is `time`: Newton's method from `time`, which converges
     /// in a few steps where `x` has slope, and bisection where a step would leave `0.0..=1.0`
     /// or the slope is flat. `x` never falls, so bisection always closes in.
-    fn parameter_at(self, time: f64) -> f64 {
+    pub(super) fn parameter_at(self, time: f64) -> f64 {
         let mut parameter = time;
         for _ in 0..8 {
             let (x, slope, _) = cubic(self.x1, self.x2, parameter);
@@ -169,6 +180,16 @@ fn cubic(p1: f64, p2: f64, parameter: f64) -> (f64, f64, f64) {
         (3.0 * a * parameter + 2.0 * b) * parameter + c,
         6.0 * a * parameter + 2.0 * b,
     )
+}
+
+/// The value at `parameter` of the curve with these four control values.
+pub(super) fn cubic_through([start, first, second, end]: [f64; 4], parameter: f64) -> f64 {
+    let left = 1.0 - parameter;
+    // As steps from the start: a curve whose controls are alike stays at them to the last bit.
+    start
+        + 3.0 * left * left * parameter * (first - start)
+        + 3.0 * left * parameter * parameter * (second - start)
+        + parameter * parameter * parameter * (end - start)
 }
 
 /// A value eased along a [`CubicBezier`] from a time, over a duration (ADR-0439 §1).

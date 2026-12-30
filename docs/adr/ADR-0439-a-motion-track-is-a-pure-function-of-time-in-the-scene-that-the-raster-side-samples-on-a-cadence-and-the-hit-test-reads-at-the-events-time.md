@@ -10,6 +10,7 @@
   are due at another interval, and the slot counts its ticks.
   2026-12-25: §2, a transform track scales or turns too, a retargeted curve arrives with no velocity, and
   a widget states a run as a track only while runs move with the frame clock.
+  2026-12-30: §2, the layer that draws a decoration draws any picture of time (ADR-0605).
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor and the slot record this builds on),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
@@ -177,7 +178,8 @@ over the radii, bevel, depth, dispersion and light of a `GlassLens`. A number a 
 the pane gives, so it blends with a stated one on a pane of any size; the light turns the short way round, and the curve of the
 corners is that of the last lens at once.
 
-A `DecorationMotionLayer` draws the decoration a `DecorationTrack` has, the fill, gradient, border, corners and shadows of a
+A `PictureMotionLayer` draws a picture that is a function of time: a line lit in parts
+(ADR-0605), or the decoration a `DecorationTrack` has, the fill, gradient, border, corners and shadows of a
 box at once, in place of its subtree, whose one command draws nothing and tells how far any decoration of the motion
 reaches: a tick repaints that. A track sent on blends what it shows into the new decoration by a weight that goes from one to
 zero. What it shows goes on moving under that, so a box turned midway goes on at the speed it had, where all the decorations

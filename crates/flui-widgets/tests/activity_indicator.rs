@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use flui_animation::Vsync;
 use flui_foundation::geometry::Size;
-use flui_layer::Layer;
 use flui_painting::DrawOp;
+use flui_platform::{DurationScale, MotionPreference, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
 use flui_rendering::layout::Mounted;
@@ -41,24 +41,19 @@ fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
-/// Every arc painted in the last frame, as `(start, sweep)` in radians.
+/// Every arc the last frame shows, as `(start, sweep)` in radians.
 fn arcs(laid: &LaidOut) -> Vec<(f64, f64)> {
-    let mut arcs = Vec::new();
-    for (_, node) in laid.layer_tree().expect("a frame painted").iter() {
-        if let Layer::Picture(picture) = node.layer() {
-            for command in picture.picture() {
-                if let DrawOp::Arc {
-                    start_angle,
-                    sweep_angle,
-                    ..
-                } = &command.op
-                {
-                    arcs.push((*start_angle, *sweep_angle));
-                }
-            }
-        }
-    }
-    arcs
+    laid.draw_ops()
+        .into_iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Arc {
+                start_angle,
+                sweep_angle,
+                ..
+            } => Some((start_angle, sweep_angle)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn only_arc(laid: &LaidOut) -> (f64, f64) {
@@ -80,9 +75,9 @@ fn spinning() -> Tester {
 /// Every arc the window presented last, as `(start, sweep)` in radians.
 fn drawn_arcs(t: &mut Tester) -> Vec<(f64, f64)> {
     t.frame()
-        .draw_list()
+        .shown_commands()
         .iter()
-        .filter_map(|command| match command.op {
+        .filter_map(|shown| match shown.command.op {
             DrawOp::Arc {
                 start_angle,
                 sweep_angle,
@@ -123,7 +118,8 @@ fn assert_angle(actual: f64, expected_degrees: f64, what: &str) {
     let difference = (actual - expected).rem_euclid(TAU);
     let difference = difference.min(TAU - difference);
     assert!(
-        difference < 1e-6,
+        // The raster side shows the tick of the cadence last due, some nanoseconds before the time asked for.
+        difference < 1e-4,
         "{what}: start {actual} rad, expected {expected_degrees}° ({expected} rad)"
     );
 }
@@ -145,6 +141,10 @@ fn arc_at_published_times() {
     let mut now = 0;
     for at in [0, 300, 1500, 1800, 3000, 4800, 6000] {
         t.pump_for(ms(at - now));
+        if at > 0 {
+            let made = t.frame().report().pipeline.frames_produced;
+            assert_eq!(made, 0, "at {at} ms the tree made a frame");
+        }
         now = at;
         let (start, sweep) = the_arc(&mut t);
         // 6 s is the next cycle's first frame.
@@ -602,6 +602,11 @@ fn indicator_callback_requests_removal(source: usize) {
 
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(SizedBox::shrink(), loose(200.0), vsync.clone());
+    // The tree moves the indicators, at half the speed: the raster side moves none under a host that
+    // scales durations.
+    let half = DurationScale::try_new(2.0).expect("above zero");
+    let slowed = MotionPreference::Scaled(half);
+    laid.set_system_preferences(SystemPreferences::default().with_motion(slowed));
     let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
     let count = reactive.signal(2usize);
     laid.pump_widget(VsyncScope::new(vsync.clone(), VisibleIndicators(count)));
@@ -644,7 +649,7 @@ fn indicator_callback_requests_removal(source: usize) {
             }
         }
     }));
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(600));
     assert!(
         requested.get(),
         "removal originates in the indicator callback"
@@ -678,7 +683,7 @@ fn indicator_callback_requests_removal(source: usize) {
         expected_rotation(ms(300)),
         "survivor paints this tick",
     );
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(600));
     assert_eq!(
         deliveries[survivor].get(),
         2,
@@ -701,7 +706,7 @@ fn indicator_callback_requests_removal(source: usize) {
         "retained repaint handles do not retain registrations"
     );
     let after_teardown = deliveries.each_ref().map(Cell::get);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(600));
     assert_eq!(deliveries.each_ref().map(Cell::get), after_teardown);
     assert!(
         arcs(&laid).is_empty(),

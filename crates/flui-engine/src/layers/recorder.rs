@@ -340,7 +340,7 @@ impl Recorder<'_, '_> {
                 self.record_list(site, picture.picture());
                 return Step::Descend;
             }
-            Layer::DecorationMotion(layer) => {
+            Layer::PictureMotion(layer) => {
                 let at = self.backend.painter_mut().track_time();
                 self.record_list(site, &layer.picture_at(at));
                 return Step::SkipSubtree;

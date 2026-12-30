@@ -7,7 +7,7 @@
 
 use flui_foundation::Arity;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Rect, Size};
-use flui_layer::{ColorTrack, TrackTime};
+use flui_layer::{ColorTrack, LineTrack, PictureMotionLayer, TrackTime};
 use flui_painting::Canvas;
 use flui_painting::paint::{Clip, ClipOp};
 use flui_painting::styling::Color;
@@ -234,6 +234,26 @@ impl<'a> CustomPaintContext<'a> {
         } else {
             let rest = track.color_at(TrackTime::REST);
             self.draw_apart(|canvas| draw(canvas, rest));
+        }
+    }
+
+    /// Draws the line `track` has at each time: stated once and drawn by the raster side at each tick, with
+    /// no call of the painter between (ADR-0605). It stands apart from the rest of the painting, as
+    /// in [`Self::draw_apart`]. On a canvas apart from a scene ([`Self::draw_within`],
+    /// [`Self::without_text`]) it is drawn as a round starts.
+    ///
+    /// # Panics
+    ///
+    /// In a build with debug assertions, inside a save of the painter.
+    pub fn draw_moving_line(&mut self, track: &LineTrack) {
+        if matches!(self.surface, Surface::Node(_)) {
+            self.end_own_save();
+            if let Surface::Node(recorder) = &mut self.surface {
+                recorder.draw_moving_picture(PictureMotionLayer::line(track.clone()));
+            }
+        } else {
+            let line = track.line();
+            self.draw_apart(|canvas| line.paint_at(track.phase_at(TrackTime::REST), canvas));
         }
     }
 
