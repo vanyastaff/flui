@@ -2185,8 +2185,14 @@ Linux, and so on by platform (`PressUnit::of`).
 
 **Why the field counts on.** A press places its caret at once, though an ancestor holds the
 arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
-when it has won. The double tap stays in the arena, where it takes the contact from the
-scrollable around the field.
+when it has won.
+
+**Whose contact a drag is.** `SelectionClaim`, a recognizer on the same `Listener`, joins the
+arena for the field's contact and accepts it once it leaves a tap's reach while it selects
+(`SelectionDrag::takes_its_contact`): a mouse or a pen that drags, a finger that drags on from
+a double tap. A page that scrolls or a `SelectionArea` around the field then lose it. The
+double-tap recognizer cannot do that, since it gives up a contact that moves so far. A finger
+that has not tapped twice claims nothing, so it scrolls the page or the field.
 
 **Consequences, named rather than left to be discovered:**
 

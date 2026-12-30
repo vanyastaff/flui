@@ -1318,6 +1318,7 @@ fn selection_area_input() {
             ("selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss", crate::selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss),
             ("selection_area_input::a_panicking_listener_keeps_what_the_keys_remember", crate::selection_area_input::a_panicking_listener_keeps_what_the_keys_remember),
             ("selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled", crate::selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled),
+            ("selection_area_input::a_drag_in_a_field_selects_nothing_in_the_area_around_it", crate::selection_area_input::a_drag_in_a_field_selects_nothing_in_the_area_around_it),
             ("selection_area_keys::each_platform_has_its_keys_to_an_end_and_by_word", crate::selection_area_keys::each_platform_has_its_keys_to_an_end_and_by_word),
             ("selection_area_keys::an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right", crate::selection_area_keys::an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right),
             ("selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction", crate::selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction),

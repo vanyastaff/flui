@@ -1967,8 +1967,10 @@ pub(crate) fn a_double_taps_drag_shows_the_magnifier_and_then_the_handles() {
             HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
                 field.caret_handle(CaretHandle::on_tap())
             });
-        let from = scene.along(start_of("alpha b"));
-        let to = scene.along(start_of("alpha beta g"));
+        // On the letters: the handle the first tap shows is under them.
+        let up = Offset::new(0.0, -12.0);
+        let from = scene.along(start_of("alpha b")) + up;
+        let to = scene.along(start_of("alpha beta g")) + up;
         let script = TouchScript::new("double tap and drag")
             .down(1, from)
             .wait(Duration::from_millis(16))
