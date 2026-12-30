@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2026-12-30 (§2: an action asked of a node by name waits for the node as a gesture does)
 - **Revised:** 2026-12-30 (`platform` is the host's report alone, `Tester::emulate` the preferences on every connection, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§5: the instrument of a place, [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Amended:** 2026-12-12, §7: a window the application closed is settled on the host's own
@@ -256,10 +257,12 @@ and the window's driver lease (ADR-0421) keeps the press between them, so only a
 one (Flutter's `TestGesture`, Compose's `performTouchInput`, Playwright's `mouse.down`).
 
 An action asked of a node by name is `Tester::semantics_action(&find, ActionName)`, and a value
-set on one `Tester::set_value(&find, value)`: the agent's `semantics.act`, which asks the
+set on one `Tester::set_value(&find, value)`: the agent's `element.perform_action`, which asks the
 element's published handler as assistive technology does and refuses an action the node does not
 offer, where a tap would be aimed at its bounds (Flutter 3.50.1's `SemanticsOwner.performAction`,
-Compose's `performSemanticsAction`).
+Compose's `performSemanticsAction`). The agent holds it until its locator matches or its timeout
+passes, by the same deadline as a gesture's, and makes none of a gesture's checks: assistive
+technology acts on what the tree names, wherever that stands on the screen.
 
 A gesture on the synthetic or semantic path is answered by the agent in the application: it
 locates, checks actionability at each frame boundary until the target is attached, visible,
@@ -270,7 +273,8 @@ is `TestError::NotActionable` with the failed check and nothing sent. The action
 its request: the conversation counts it as what the window may hold the act for (ADR-0288 §4),
 the held act's deadline is a wake of §3, and when it passes the agent drops the act, so nothing
 injects after its answer. `Tester::with(GestureOptions)` sets the protocol's options for the next
-verb (`force`, which skips every check of a pointer's act but attached, the timeout, the path). On the `os` path the
+verb (`force`, which skips every check of a pointer's act but attached, the timeout, the path); an
+action by name takes the timeout alone. On the `os` path the
 driver composes the gesture from those methods as ADR-0238 §5 says (the `os` half of today's
 `compose.rs` stays), and its effect is `may_have_run` unless the application's input journal saw
 the event reach the element. `scroll_until(&scrollable,

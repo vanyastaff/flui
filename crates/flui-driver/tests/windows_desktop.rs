@@ -33,7 +33,9 @@ use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator};
+use flui_driver::{
+    Driver, Error, InputPath, InputPolicy, Launch, Locator, LongPressParams, method,
+};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, IsWindowVisible, SetForegroundWindow,
@@ -679,9 +681,9 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
         foreign_mouse_move(&live);
     });
     let mut window = driver.main_window().expect("a window");
-    let held = window
-        .locate(Locator::identifier("pad"))
-        .long_press(Some(Duration::from_secs(2)));
+    let held = window.act::<method::ElementLongPress>(
+        LongPressParams::new(Locator::identifier("pad")).held_for(Duration::from_secs(2)),
+    );
     intruder.join().expect("the intruder moved the mouse");
     assert!(
         matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(&**first, Error::InterruptedByUser { event, .. } if event == "a mouse move")),
