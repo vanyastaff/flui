@@ -1,6 +1,9 @@
 //! What a node paints in a space that moved shows where it would without one, and what stands
 //! still in the space is not painted again when the space moves on (ADR-0622).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset, Point, Rect, Size};
 use flui_foundation::{Single, Variable};
 use flui_painting::paint::{Clip, Paint};
@@ -15,7 +18,7 @@ use flui_rendering::traits::RenderBox;
 
 use crate::measured_children::{drawn, only_children};
 use crate::own_moves::{AROUND, Reads, apart, run, shows};
-use crate::paint_reach::{STRIPS, Stage, Strips, strip_at};
+use crate::paint_reach::{STRIPS, Stage, Strip, Strips, strip_at};
 
 /// A window that shows its children `scroll` further up, row `i` at `20 * i`, each at `pinned`
 /// in its own space where that is set for it, between two lines of its own.
@@ -173,7 +176,7 @@ fn scroll(stage: &mut Stage, change: impl FnOnce(&mut Scrolls)) {
 }
 
 /// [`stage`] at a place no float holds, so that a sum with the place of a row is rounded.
-fn stage_between(window: Scrolls, row: impl Fn(TreeNode) -> TreeNode) -> Stage {
+fn stage_between(window: Scrolls, mut row: impl FnMut(TreeNode) -> TreeNode) -> Stage {
     let mut strips = Strips::default();
     let mut rows = box_node(window).label("window");
     for _ in 0..STRIPS {
@@ -334,52 +337,84 @@ fn a_pinned_child_stays_where_the_window_has_it() {
 }
 
 /// A child in a space of its own is painted once, wherever it goes next: it stands still in the
-/// window while the rows scroll under it, and it slides. So is one that slots a boundary beside
-/// what it draws. Only an edge of the window that cuts it has it painted again.
+/// window while the rows scroll under it, and it slides. Only an edge of the window that cuts it has
+/// it painted again.
 ///
-/// Red-check: paint it in the space of the rows, or hold what it slots to the bits of its place.
+/// Red-check: paint it in the space of the rows.
 /// ```diff
 /// src/pipeline/owner/paint.rs
 /// -                let own_space = (spliced == SplicedAt::OwnSpace
 /// +                let own_space = (spliced != SplicedAt::OwnSpace
 /// ```
+#[test]
+fn a_child_in_a_space_of_its_own_is_painted_once_wherever_it_moves() {
+    let mut list = stage_between(pinned_in_its_own(3.0, 5.0), |strip| strip);
+    let _ = list.frame();
+    for (to, place) in [(8.3, 5.0), (21.1, 5.0), (21.9, 9.0), (0.0, 15.0)] {
+        let painted = paints_of(&mut list, |shown| *shown = pinned_in_its_own(to, place));
+        assert_eq!(painted[4], 0, "at {to}, the child at {place}");
+        let fresh = stage_between(pinned_in_its_own(to, place), |strip| strip).frame();
+        assert_eq!(list.drawn().len(), fresh.len(), "at {to}");
+        for (shown, fresh) in list.drawn().iter().zip(&fresh) {
+            assert!((shown.min.y - fresh.min.y).abs() < 1e-6, "at {to}");
+        }
+    }
+    let cut = paints_of(&mut list, |window| window.pinned = Some((4, 30.0)));
+    assert_eq!(cut[4], 1, "cut by the edge of the window");
+}
+
+/// The last strip at `place` in the window, over rows scrolled by `scroll`, each in a space of its own.
+fn pinned_in_its_own(scroll: f64, place: f64) -> Scrolls {
+    Scrolls {
+        pinned: Some((4, place)),
+        children_apart: true,
+        ..Scrolls::to(scroll)
+    }
+}
+
+/// A child that stands still in the window is not walked for a boundary it slots, whose record names
+/// its place in the window, nor for ink that has no bound, which the clip is asked about: both come
+/// back within the rounding of the places that add up to them.
+///
+/// Red-check: hold either to the bits.
 /// ```diff
 /// src/pipeline/owner/paint/stretches.rs
 /// -            && (!named || stands_at(then.space, here.space) && then.anchor == here.anchor)
 /// +            && (!named || then.space == here.space && then.anchor == here.anchor)
 /// ```
+/// ```diff
+/// src/pipeline/owner/paint/stretches.rs
+/// -            && (then.cull.stands_at(here.cull)
+/// +            && (then.cull == here.cull
+/// ```
 #[test]
-fn a_child_in_a_space_of_its_own_is_painted_once_wherever_it_moves() {
-    let beside_a_boundary = |strip: TreeNode| {
+fn a_child_that_stands_still_in_the_window_is_not_walked_for_what_it_holds() {
+    let walks = Rc::new(Cell::new(0));
+    let mut row = 0;
+    let mut list = stage_between(pinned_in_its_own(3.0, 5.1), |strip| {
+        row += 1;
+        let (walks, counted) = (walks.clone(), row == STRIPS);
         let slotted = apart(box_node(Reads::default()));
-        drawn(only_children).child(strip).child(slotted)
-    };
-    for (row, place) in [
-        (
-            (|strip| strip) as fn(TreeNode) -> TreeNode,
-            [5.0, 5.0, 9.0, 15.0],
-        ),
-        // What it slots is told of its place in the window, so it is painted as it slides.
-        (beside_a_boundary, [5.0; 4]),
-    ] {
-        let window = |scroll, place| Scrolls {
-            pinned: Some((4, place)),
-            children_apart: true,
-            ..Scrolls::to(scroll)
-        };
-        let mut list = stage_between(window(3.0, 5.0), row);
-        let _ = list.frame();
-        for (to, place) in [8.3, 21.1, 21.9, 0.0].into_iter().zip(place) {
-            let painted = paints_of(&mut list, |shown| *shown = window(to, place));
-            assert_eq!(painted[4], 0, "at {to}, the child at {place}");
-            let fresh = stage_between(window(to, place), row).frame();
-            for (shown, fresh) in list.drawn().iter().zip(&fresh) {
-                assert!((shown.min.y - fresh.min.y).abs() < 1e-6, "at {to}");
-            }
-            assert_eq!(list.drawn().len(), fresh.len(), "at {to}");
-        }
-        let cut = paints_of(&mut list, |window| window.pinned = Some((4, 30.0)));
-        assert_eq!(cut[4], 1, "cut by the edge of the window");
+        let row = drawn(move |ctx| {
+            walks.set(walks.get() + usize::from(counted));
+            ctx.paint_children();
+        });
+        row.child(strip).child(slotted)
+    });
+    let mut unbounded = stage_between(pinned_in_its_own(3.0, 5.1), |strip| strip);
+    let last = unbounded.strips[4];
+    update_render_object::<Strip>(&mut unbounded.owner, last, |strip| {
+        strip.flood = true;
+        RenderUpdateImpact::PAINT
+    });
+    let (_, _) = (list.frame(), unbounded.frame());
+    walks.set(0);
+    for step in 1..=12 {
+        let to = 3.0 + f64::from(step) / 3.3;
+        let _ = paints_of(&mut list, |window| window.scroll = to);
+        assert_eq!(walks.get(), 0, "it slots a boundary, at {to}");
+        let painted = paints_of(&mut unbounded, |window| window.scroll = to);
+        assert_eq!(painted[4], 0, "its ink has no bound, at {to}");
     }
 }
 

@@ -1052,13 +1052,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A row that holds anything the scene reads besides its pixels (`Reach::Pinned`: a leader, which a `VisibilityObserver` and a `GeometryObserver` mount, a follower, an annotated region, a shader mask, which a shimmer opens, a backdrop filter, a paint that reads its anchor) is painted and stays in the content whatever the clips are, and so does one whose painter reads its canvas back.
 - The entry closes when a measure asks a boundary below it for its reach (the committed record's while the boundary owes nothing, a measure of its content otherwise) and leaves the pass's record of it as it was, and when a bounded reach is mapped through an affine transform, of a scope and of a node's own effect (`RenderTransform`, `RenderRotatedBox`), and cut by a node's own clip effect, with a perf scenario of rows that hold a scroll view and one of rows that hold a turned child under a resize. An effect a composited-layer update replaces is safe to read: the update forgets the reaches over its node. For a pinned row it closes when a leader and an annotated region are kept in the scene without the ink around them (an entry of their own at the place the walk found, which the followers, the watches and the annotation search read), and when a mask and a backdrop filter answer the reach of what they cover, with a perf scenario of rows that each hold an observer.
 
-### A pinned header is painted in each frame of a scroll
-
-> **Environments:** all · **Who it hurts:** Apps whose scroll view pins a header of many parts (a title, buttons, tabs) with no repaint boundary around them: each frame of a scroll paints all of it · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A viewport paints its slivers in a space that moves with the scroll ([ADR-0622](adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §1). What stands still in the window moves in that space, so no child of a header is where it was recorded and none is taken over.
-- The entry closes when a sliver that stays in the window is painted outside the space, where the paint order allows it, or its content stands in a repaint boundary of its own, with a paint count over a list under a pinned header of several children.
-
 ### A list with a larger cache extent paints its far rows on every repaint
 
 > **Environments:** all · **Who it hurts:** Apps that give a scroll view a cache extent above 250 logical pixels so that rows are ready early: a row past 250 pixels of the view is painted and dropped again on every repaint of the scroll view's content · **Parity:** [Quality bar](platform-parity.md#quality-bar)

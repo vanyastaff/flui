@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30: §5, what stays in the window while the rows scroll has a space of its own; it was painted again in each frame
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (§2, a clean
   child that stands where it stood is taken over without a walk; §4, a changed effect damages its scope once),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
@@ -50,7 +51,7 @@ under one transform layer that holds `by`, and less `by` in every place inside i
 scopes, its children. Everything shows where it would without the space. What is below learns of it only where a
 painter sets or reads the whole matrix of its canvas, which holds a place in the space. A row that a
 scroll moves by what the space moves by has the same place in it before and after. A child that stands still in
-the window, as a pinned header does, moves in the space, and it is painted again with what is in it.
+the window, as a pinned header does, moves in the space, and §5 says how it keeps its recording.
 
 A space that has not moved is no layer. The places in it are those of the space after it moves, so the first
 frame of a scroll keeps the rows too.
@@ -80,15 +81,26 @@ what is drawn in it are carried over its edge by the offset, both ways, so a cli
 
 A boundary placed within the same distance of its place stays where the scene has it.
 
+§5 **What a sliver keeps still in the window has a space of its own.** `PaintContext::paint_child_in_own_space`
+paints one child at its place under a transform layer that holds the place, with none of it in the recordings. The
+child stands at the origin of that space wherever it moves, so §4 takes it over, and a scroll changes one more
+layer. It is taken over though it has no siblings, and what it slots is no reason to walk it while it stands still
+in the window: the layer spaces around it add up to the same place, within the rounding of §4. A child that is a
+repaint boundary is placed as before, since its slot is that layer already.
+
+The headers that pin or float paint their child so (`RenderPinnedHeaderSliver`, `RenderSliverFloatingHeader`,
+`RenderSliverResizingHeader` and the persistent ones but the scrolling one), and so does a list its stuck row, while
+that is away from its own place. A header asks for it whether it is at the edge or not, so nothing changes in the
+scene where it comes to a stop. One that an edge of the window cuts is painted again, as a row is (§4).
+
 ### Consequences
 
 - Good, because a scroll sends the scene one changed effect: the frame above takes 641 000 instructions for
   803 000, and applying the patch 97 000 for 255 000. A row out of a boundary keeps its recording as one in it.
 - Good, because an application's sliver gains it with no change.
+- Good, because a header of 24 texts over a list costs a scroll nothing but its layer: four frames paint @AFTER@ nodes
+  for 251 and take @AI@ instructions for @BI@.
 - Neutral, because a scroll by a whole window costs what it did: every row in it is new.
-- Bad, because a pinned header is painted in each frame of a scroll with everything in it, where a header whose
-  layout did not change was taken over ([gaps](../gaps.md#a-pinned-header-is-painted-in-each-frame-of-a-scroll)). A repaint boundary around
-  what is in it keeps the recording, and it is placed again.
 - Bad, because a row that slots a boundary beside its own drawing, or whose reach has no bound (something under a
   transform, a leader, an annotated region), is painted in each frame of a scroll, as before.
 - Bad, because under a paint anchor (a skeleton's page) every row is painted in each frame of a scroll, as before.
@@ -97,10 +109,13 @@ A boundary placed within the same distance of its place stays where the scene ha
 
 - `crates/flui-rendering/tests/moved_space.rs`: the picture, the clips, the boxes and coordinates and what an
   anchor reads are those without the space, over ten surroundings; which rows a scroll paints; a pinned child; a
-  scroll by parts of a pixel; the placements of boundaries.
+  scroll by parts of a pixel; the placements of boundaries; a child in a space of its own, still and sliding.
+- `harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls` and
+  `harness_sticky_row_is_painted_once_while_the_rows_scroll`: §5 for each header and list, alone and in a group.
 - `harness_viewport_holds_its_scroll_in_one_layer` (`crates/flui-objects/tests/render_object_harness.rs`): the
   layer of each viewport type in each direction, and the step at 8192.
-- `perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again` (`crates/flui-widgets/tests/perf.rs`).
+- `perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again` and
+  `perf_scrolling_a_list_under_a_pinned_header_paints_none_of_the_header` (`crates/flui-widgets/tests/perf.rs`).
 
 ## Pros and cons of the options
 
@@ -116,6 +131,7 @@ A boundary placed within the same distance of its place stays where the scene ha
 - Good, because a row keeps its recording wherever it moves, a pinned header too.
 - Bad, because a scroll changes as many entries as there are rows in view, and each is damaged in two places: the
   cost this record is about. A row in a boundary has that layer already, and the measured frame is of such rows.
+  Of a header there are one or two in view, and §5 takes this option for them.
 
 ### 3. An operation that moves a range of slots
 
@@ -131,5 +147,4 @@ A boundary placed within the same distance of its place stays where the scene ha
 
 ## More information
 
-Revisit when a header that stays in the window shows up in a measured frame: it could be painted after the space
-closes, where the paint order allows it.
+Revisit when a page shows many slivers at the edge at once, each with a layer that changes with the scroll.

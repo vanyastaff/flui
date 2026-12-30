@@ -158,7 +158,7 @@ impl Spot {
         let named = slots || then.anchor.is_some() || here.anchor.is_some();
         stands_at(self.origin, now.origin)
             && (!named || stands_at(then.space, here.space) && then.anchor == here.anchor)
-            && (then.cull == here.cull
+            && (then.cull.stands_at(here.cull)
                 || then.cull.shows_all(reached) && here.cull.shows_all(reached))
     }
 }
