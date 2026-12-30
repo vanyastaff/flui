@@ -150,7 +150,7 @@ impl ViewState<Listed> for ListedState {
 enum Step {
     /// The offset moves by this many pixels.
     By(i16),
-    /// The offset goes to this part of its range, in 255ths.
+    /// The offset goes to this part of its range, of 255.
     To(u8),
     Insert(u8, Vec<u8>),
     Remove(u8, u8),
