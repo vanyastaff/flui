@@ -327,7 +327,7 @@ fn turn(area: Rect<f64>, [about_y, about_x]: [f64; 2]) -> Matrix4 {
 }
 
 /// Draws a card of `area` by `draw`, turned by the `angles` of [`turn`].
-fn turned(
+pub(super) fn turned(
     painter: &mut FramePainter,
     area: Rect<f64>,
     angles: [f64; 2],

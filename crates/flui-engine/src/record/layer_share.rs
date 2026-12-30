@@ -134,13 +134,13 @@ impl Sharing<'_> {
         let items = &mut layer.items;
         let all = 0..items.len();
         // The segment shows them all, so each is held until it is drawn, whatever joins it.
-        let held: f64 = (items.iter())
-            .map(|item| match item {
-                DrawItem::OpacityLayer(inner) => pixels_of(inner.target()).area(),
-                _ => 0.0,
-            })
-            .sum();
-        share_in(items, all, on, Some(on.pixels.area() - held));
+        let pixels = |item: &DrawItem| match item {
+            DrawItem::OpacityLayer(inner) => pixels_of(inner.target()).area(),
+            _ => 0.0,
+        };
+        let held: f64 = items.iter().map(pixels).sum();
+        let spare = (on.pixels.area() - held).min(around.area() - texels_in(items, around));
+        share_in(items, all, on, Some(spare));
         // From the last, so that what one shows for others goes along to the target it draws in itself.
         for at in (0..items.len()).rev() {
             let (before, after) = items.split_at_mut(at);
@@ -215,9 +215,11 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto, mut spare: Opt
         if !may_share(layer, on) {
             continue;
         }
+        let texels = texels_in(&layer.items, on.pixels);
         layer.shared.get_or_insert_with(|| SharedTarget::Holds {
             bounds: layer.bounds,
             parts: smallvec![pixels_of(layer.bounds)],
+            texels,
         });
         near.push(at);
         // A target that has grown may be near enough to another now: the last card of a row closes it,
@@ -265,10 +267,15 @@ fn join(
         panic!("BUG: a target is of a layer");
     };
     let (
-        Some(SharedTarget::Holds { bounds, parts }),
+        Some(SharedTarget::Holds {
+            bounds,
+            parts,
+            texels,
+        }),
         Some(SharedTarget::Holds {
             bounds: more_bounds,
             parts: more_parts,
+            texels: more_texels,
         }),
     ) = (&mut one.shared, &two.shared)
     else {
@@ -284,7 +291,7 @@ fn join(
         && are_cheaper_together(*bounds, *more_bounds)
         && spare.is_none_or(|spare| added <= spare.max(0.0))
         && are_apart(parts, more_parts)
-        && makes(&one.items, &two.items) <= on.pixels.area()
+        && *texels + more_texels <= on.pixels.area()
         && one.final_segment.append(&two.final_segment))
     {
         return false;
@@ -294,21 +301,23 @@ fn join(
     }
     *bounds = bounds.union(more_bounds);
     parts.extend_from_slice(more_parts);
+    *texels += more_texels;
     one.items.append(&mut two.items);
     two.shared = Some(SharedTarget::Of(earlier));
     true
 }
 
-/// How many texels the filters and the path shadows among the items of both layers make, which are held together once
-/// one segment shows them all.
-fn makes(one: &[DrawItem], two: &[DrawItem]) -> f64 {
-    (one.iter().chain(two))
+/// How many texels the textures hold that `items` make, inner layers, filters and path shadows, on an attachment of
+/// `pixels`: all at once where one segment shows them.
+fn texels_in(items: &[DrawItem], pixels: PixelBox) -> f64 {
+    (items.iter())
         .map(|item| match item {
             DrawItem::Filter(op) => {
                 let (width, height) = op.makes().size();
                 f64::from(width) * f64::from(height)
             }
             DrawItem::PathShadow(op) => op.shown_texels(),
+            DrawItem::OpacityLayer(inner) => pixels_of(inner.target()).cut_to(pixels).area(),
             _ => 0.0,
         })
         .sum()

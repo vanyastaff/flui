@@ -219,8 +219,8 @@ segment may draw it: the frame graph keeps the target until its last quad. So wh
 keep them apart. A layer joins one of the latest eight targets that is near enough: the target over both holds
 no more pixels than the two and 131 072 more, the price of a pass, and no more than 256 layers. A target lives until its
 last quad, whatever passes stand between, so those that wait for a layer hold no more pixels together than the
-attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides layers and one
-segment, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
+attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides one
+segment and the layers, filters and path shadows it shows, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
 Of two targets whose contents need more clips than one segment's table holds each stays. A gradient looks the
@@ -237,10 +237,10 @@ join only while they hold no more pixels than the target around them, or where a
 moving the inner layers out to the list of the page, where a target would have to be kept ahead of all that shows it by a rule
 of its own.
 
-**So do the blurs, maps and path shadows inside them.** Those of a joined list go through their passes in one sheet, as the ones
-a segment of the page shows do: the shadows take the sheet of the first, and the filters are held against its inputs
+**So do the blurs, maps and path shadows inside them.** Those of a joined list go through their passes in one sheet, or in the next where its inputs
+hold an attachment of texels already: the shadows take the sheet of the first, and the filters are held against its inputs
 again, with the pictures each holds already (`filter_sheet::share_passes`). 24 fading cards that hold a path shadow or a blur each
-are 5 passes. Layers join while the textures such a list makes hold no more texels together than the attachment has
+are 5 passes. Layers join while the textures such a list makes, those of the layers in it among them, hold no more texels together than the attachment has
 pixels, which is the bound for a segment of the page too.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet

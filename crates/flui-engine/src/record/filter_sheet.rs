@@ -172,13 +172,14 @@ pub(crate) fn share_passes(items: &mut [DrawItem], attachment: (u32, u32)) {
 /// Has `op`, whose picture the input of the earlier filter `holder` holds, go with it to the sheet and the input
 /// that one is of now.
 fn follow(op: &mut FilterOp, holder: ShownContent, before: &mut [DrawItem]) {
-    let shared = shared_of(before, holder);
+    // The holder stands close before, the first of the sheet far.
+    let shared = shared_of(before.iter_mut().rev(), holder);
     let sheet = shared.sheet;
     let input = match shared.input {
         SheetInput::Holds { .. } => holder,
         SheetInput::Of(taken_by) => taken_by,
     };
-    shared_of(before, sheet).members += 1;
+    shared_of(before.iter_mut(), sheet).members += 1;
     op.shared = Some(SharedPasses {
         sheet,
         members: 0,
@@ -187,8 +188,11 @@ fn follow(op: &mut FilterOp, holder: ShownContent, before: &mut [DrawItem]) {
 }
 
 /// How the filter that makes `content` is drawn.
-fn shared_of(items: &mut [DrawItem], content: ShownContent) -> &mut SharedPasses {
-    (items.iter_mut())
+fn shared_of<'a>(
+    mut items: impl Iterator<Item = &'a mut DrawItem>,
+    content: ShownContent,
+) -> &'a mut SharedPasses {
+    items
         .find_map(|item| match item {
             DrawItem::Filter(op) if op.shown_as == Some(content) => op.shared.as_mut(),
             _ => None,
