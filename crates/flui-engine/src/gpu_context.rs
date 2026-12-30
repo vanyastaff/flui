@@ -28,7 +28,7 @@
 use std::{cell::Cell, marker::PhantomData, sync::Arc};
 
 use flui_foundation::{
-    FrameStamp,
+    FrameStamp, FrameTiming,
     geometry::DeviceSize,
     memory::MemoryPressureLevel,
     panic::{CaughtPanic, FirstPanic},
@@ -591,6 +591,7 @@ impl GpuContext {
             textures_of,
             timestamps,
             unread_counters,
+            time_line,
             scene_images,
             poisoned: _,
             // Taken by the executor after each draw.
@@ -633,7 +634,7 @@ impl GpuContext {
                 !self.faults.take_detach_panic(),
                 "injected panic in a detach after the slot's target is released"
             );
-            drop((textures, timestamps, unread_counters));
+            drop((textures, timestamps, unread_counters, time_line));
         });
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
@@ -732,24 +733,17 @@ impl GpuContext {
         }
     }
 
-    /// The pass times `slot`'s ring read back last under the current arm,
-    /// with that frame's epoch; none for a slot without a ring.
+    /// When each pass of `slot`'s last frame read back under the current arm
+    /// ran; `None` for a slot without a ring.
     #[cfg(feature = "testing")]
     pub(crate) fn take_pass_times(
         &mut self,
         slot: SlotId,
-    ) -> (
-        Option<flui_foundation::FrameEpoch>,
-        Vec<crate::device::timestamps::PassTime>,
-    ) {
+    ) -> Option<flui_foundation::GpuPassTimes> {
         self.domain.poll();
-        self.slots
-            .get_mut(slot)
-            .and_then(|record| record.timestamps.as_mut())
-            .map_or((None, Vec::new()), |ring| {
-                ring.collect();
-                ring.take_pass_times()
-            })
+        let ring = self.slots.get_mut(slot)?.timestamps.as_mut()?;
+        ring.collect();
+        std::iter::from_fn(|| ring.take_pass_times()).last()
     }
 
     /// Bounds the engine's GPU memory at `budget` bytes; `None` derives the
@@ -1413,6 +1407,26 @@ impl RasterBackend for GpuContext {
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
         self.slots.get_mut(slot)?.timestamps.as_mut()?.take()
+    }
+
+    fn time_frames(&mut self, slot: SlotId, asked: bool) {
+        if let Some(record) = self.slots.get_mut(slot) {
+            if asked {
+                record.time_line.get_or_insert_default();
+            } else {
+                record.time_line = None;
+            }
+        }
+    }
+
+    fn take_timing(&mut self, slot: SlotId) -> Option<FrameTiming> {
+        let record = self.slots.get_mut(slot)?;
+        let line = record.time_line.as_mut()?;
+        if let Some(steps) = line.unread_steps.take() {
+            return Some(FrameTiming::Steps(steps));
+        }
+        let ring = record.timestamps.as_mut()?;
+        ring.take_pass_times().map(FrameTiming::Passes)
     }
 
     fn take_last_counters(

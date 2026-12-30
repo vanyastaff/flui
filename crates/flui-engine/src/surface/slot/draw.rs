@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::{FrameStamp, panic::FirstPanic};
+use flui_foundation::{FrameStamp, RasterStep, panic::FirstPanic};
 use flui_layer::{DamageRegion, Scene, SceneBackground};
 use flui_platform::SurfaceTarget;
 use flui_platform::native_view::NativeViewsOfFrame;
@@ -14,7 +14,7 @@ use crate::{
     device::{
         clear::ClearColor,
         error_scopes::FrameScopeCollector,
-        phases::{Phase, PhaseClock},
+        phases::{PhaseClock, trace_span},
         timestamps::GpuTimestamps,
     },
     error::{Error, Result},
@@ -240,12 +240,12 @@ impl WindowSlot {
     fn plan(&mut self, draw: &mut WindowDraw<'_, '_>) -> Option<FramePlan> {
         self.lease.surface()?;
         let (_, size) = self.configured.as_ref()?.target();
-        let _phase = Phase::Plan.span().entered();
+        let _phase = trace_span(RasterStep::Plan).entered();
         let started = web_time::Instant::now();
         let at = draw.painter.track_time();
         self.frame.complete_damage(draw.scene, size, at);
         let plan = self.frame.plan(self.draws_retained());
-        draw.clock.since(Phase::Plan, started);
+        draw.clock.since(RasterStep::Plan, started);
         Some(plan)
     }
 
@@ -265,7 +265,7 @@ impl WindowSlot {
         };
         // Closed last on every exit: a subscriber is user code, and one that unwinds
         // leaves no image out of `lent` and no dead surface on the lease.
-        let _phase = Phase::Present.span().entered();
+        let _phase = trace_span(RasterStep::Present).entered();
         let started = web_time::Instant::now();
         let acquired = acquire_surface_texture_with(
             &mut Acquire {
@@ -279,7 +279,7 @@ impl WindowSlot {
             },
             &mut configured.owed_configures,
         );
-        draw.clock.since(Phase::Present, started);
+        draw.clock.since(RasterStep::Present, started);
         match acquired {
             Ok(Acquired::Texture(output, after_present)) => {
                 *lent = Some(output);
@@ -357,7 +357,7 @@ impl WindowSlot {
                 clock: &mut *draw.clock,
             },
         )?;
-        let present_phase = Phase::Present.span().entered();
+        let present_phase = trace_span(RasterStep::Present).entered();
         let started = web_time::Instant::now();
         tracing::trace!(
             target: "flui.gpu",
@@ -402,7 +402,7 @@ impl WindowSlot {
         }
         #[cfg(not(feature = "testing"))]
         output.present(draw.gpu.queue, &damage);
-        draw.clock.since(Phase::Present, started);
+        draw.clock.since(RasterStep::Present, started);
         drop(present_phase);
         #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
         crate::device::tracy::mark_presented_frame();

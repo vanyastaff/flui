@@ -12,6 +12,7 @@ use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{Node, outline};
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{MergeSemantics, Text};
 use flui_testing::scenario::gesture::tap_at;
@@ -57,7 +58,7 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
 
     let surface = t
         .frame()
-        .only::<RenderPhysicalModel>()
+        .only::<Mounted<RenderPhysicalModel>>()
         .expect("ListTile must compose a Material surface")
         .rect()
         .expect("the surface is laid out");

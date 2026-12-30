@@ -402,10 +402,10 @@ pub(crate) fn apply_blurs(graph: &FrameGraph, stage: Option<StageId>, gpu: BlurE
         };
         encoder.count_bind_group_creations(draws.len() as u64);
         let target = graph.target(sheet.step());
-        let mut pass = encoder.begin_named_pass(
+        let mut pass = encoder.begin_render_pass(
             label,
             &wgpu::RenderPassDescriptor {
-                label: Some(label),
+                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &target.view,
                     resolve_target: None,

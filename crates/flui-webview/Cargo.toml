@@ -34,6 +34,20 @@ web-sys = { version = "0.3", features = [
     "Window",
 ] }
 
+# A page in Edge's WebView2.
+[target.'cfg(windows)'.dependencies]
+flui-foundation = { workspace = true }
+webview2-com = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DirectComposition",
+    "Win32_System_Com",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-numerics = { workspace = true }
+
 [dev-dependencies]
 # Reads the crate's own `[package.metadata.flui.capability]`.
 toml = { workspace = true }
@@ -44,6 +58,16 @@ flui-foundation = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 web-sys = { version = "0.3", features = ["History", "HtmlCollection", "Location", "NodeList"] }
+
+# Edge's engine over a window, on Windows (`edge::tests`).
+[target.'cfg(windows)'.dev-dependencies]
+flui-platform = { workspace = true, features = ["testing"] }
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true
