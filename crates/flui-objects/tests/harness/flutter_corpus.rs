@@ -321,7 +321,7 @@ pub(super) fn tree(node: &Value) -> TreeNode {
                     other => panic!("no text direction {other}"),
                 });
             box_node(table).children(slots(node).iter().map(|slot| {
-                let mut data = TableCellParentData::zero();
+                let mut data = TableCellParentData::new();
                 if slot.get("alignment").is_some() {
                     data = data.with_alignment(cell_alignment(text(slot, "alignment")));
                 }

@@ -3438,7 +3438,7 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
     };
     let on_baseline = |cell: TreeNode| {
         cell.with_table_parent_data(
-            TableCellParentData::zero().with_alignment(TableCellVerticalAlignment::Baseline),
+            TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
         )
     };
     let table = |widths| RenderTable::new(3).with_column_widths(column_widths(widths));
@@ -3705,7 +3705,7 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
     for (name, own, default, expected) in cases {
         let cell = match own {
             Some(alignment) => leaf(50.0, 10.0)
-                .with_table_parent_data(TableCellParentData::zero().with_alignment(alignment)),
+                .with_table_parent_data(TableCellParentData::new().with_alignment(alignment)),
             None => leaf(50.0, 10.0),
         };
         let run = frame(
@@ -3718,7 +3718,7 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
                 vec![
                     cell,
                     leaf(50.0, 40.0).with_table_parent_data(
-                        TableCellParentData::zero().with_alignment(TableCellVerticalAlignment::Top),
+                        TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Top),
                     ),
                 ],
             ),
@@ -3748,7 +3748,7 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
             alphabetic_offset: alphabetic,
         })
         .with_table_parent_data(
-            TableCellParentData::zero().with_alignment(TableCellVerticalAlignment::Baseline),
+            TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
         )
     };
     let constraints = BoxConstraints::new(0.0, 300.0, 0.0, INF);

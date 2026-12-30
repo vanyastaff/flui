@@ -205,12 +205,6 @@ impl OverflowClip {
     pub(crate) fn clip(&self, behavior: Clip, size: Size) -> Option<Rect> {
         (self.clips && behavior != Clip::None).then(|| Rect::from_origin_size(Point::ZERO, size))
     }
-
-    /// Whether the box must clip: a child of the last committed layout lies outside it, or no
-    /// layout has committed an answer since the last one began.
-    pub(crate) const fn clips(&self) -> bool {
-        self.clips
-    }
 }
 
 impl Default for OverflowClip {

@@ -16681,8 +16681,7 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
                 )))
                 .child(box_node(RenderColoredBox::red(20.0, 10.0)))
                 .with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
                 )
                 .label("tall"),
             )
@@ -16693,8 +16692,7 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
                 )))
                 .child(box_node(RenderColoredBox::green(20.0, 5.0)))
                 .with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
                 )
                 .label("short"),
             ),
@@ -23602,8 +23600,7 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
             ));
             let child = if col == 1 {
                 child.with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
                 )
             } else {
                 child

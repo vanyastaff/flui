@@ -287,7 +287,10 @@ impl<'a> ChildRects<'a> {
                 } else {
                     (other, child)
                 };
-                let is_of_its_run = near.start(along) + near.extent(along) <= far.start(along);
+                // Half of the extent, since a child may reach past the start of the next by a rounding
+                // step: of a run taken for two the search would read a part.
+                let is_of_its_run =
+                    near.start(along) + near.extent(along) / 2.0 <= far.start(along);
                 if !is_of_its_run && has_depth {
                     whole_runs -= 1;
                     if whole_runs == 0 {
