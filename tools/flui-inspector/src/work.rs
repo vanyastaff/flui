@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flui_driver::protocol::perf::short_type_name;
-use flui_driver::protocol::timeline::{WorkKind, WorkSubject};
-use flui_driver::time_line::{Bar, Lane, Segment, TimeLine, subject_of};
+use flui_driver::protocol::timeline::WorkKind;
+use flui_driver::time_line::{Bar, Lane, Segment, TimeLine};
 
 use crate::facts::frame::bytes;
 use crate::tracks::{Answer, Answered, Memory, Track, Tracks};
