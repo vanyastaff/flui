@@ -62,24 +62,26 @@ impl PartialEq for Sheet {
     }
 }
 
+/// [`Sheet::reach`] of `segments`.
+fn reach_of(segments: &[Arc<Segment>]) -> Arc<[(f64, f64)]> {
+    let mut reached = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let reach = segments.iter().map(|segment| {
+        if let Some((began, ended)) = segment.span_us() {
+            reached = (reached.0.max(began), reached.1.max(ended));
+        }
+        reached
+    });
+    reach.collect()
+}
+
 impl Sheet {
     /// What `read` holds of the recording `take`.
     pub(crate) fn of(take: Take, read: &TimeLine) -> Self {
         let segments: Arc<[Arc<Segment>]> = read.segments().cloned().collect();
-        let mut reached = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let reach = segments
-            .iter()
-            .map(|segment| {
-                if let Some((began, ended)) = segment.span_us() {
-                    reached = (reached.0.max(began), reached.1.max(ended));
-                }
-                reached
-            })
-            .collect();
         Self {
             take,
+            reach: reach_of(&segments),
             segments,
-            reach,
             subjects: Arc::clone(read.subjects()),
             dropped: read.dropped(),
         }
@@ -499,8 +501,13 @@ impl Sheet {
 
     /// The last segment with work of its own on a chart `width` wide that shows `shown`.
     pub(crate) fn last_shown(&self, shown: &Shown, width: f64) -> Option<&Arc<Segment>> {
-        let on_chart = self.between(shown.from_us, shown.us_at(width));
-        on_chart.iter().rfind(|segment| did_work(segment))
+        let (from, to) = (shown.from_us, shown.us_at(width));
+        // One of these may be on the chart by its late steps alone, or not at all.
+        let is_shown = |bar: &Bar| bar.began_us as f64 <= to && bar.ended_us() >= from;
+        let segments = self.between(from, to).iter();
+        segments
+            .rev()
+            .find(|segment| did_work(segment) && segment.bars.iter().any(is_shown))
     }
 
     /// The last segment that built, laid out or painted something, or else the last one.
@@ -517,6 +524,7 @@ mod tests {
         FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, WorkEntry,
     };
     use flui_driver::protocol::tree::WindowId;
+    use flui_driver::time_line::Step;
 
     use super::*;
 
@@ -683,6 +691,33 @@ mod tests {
             None,
             "the GPU's"
         );
+    }
+
+    /// A frame whose tracks redraw has steps long after its work: a chart of those alone shows no
+    /// work, neither that frame's nor what the frames since did.
+    #[test]
+    fn the_last_segment_on_a_chart_is_one_whose_work_is_there() {
+        let mut sheet = sheet();
+        let mut redrawn = Segment::clone(&sheet.segments[0]);
+        redrawn.steps.push(Step {
+            lane: Lane::Raster,
+            name: "draw".into(),
+            began_us: 40_000,
+            spent_us: 100,
+        });
+        let mut segments = sheet.segments.to_vec();
+        segments[0] = Arc::new(redrawn);
+        sheet.reach = reach_of(&segments);
+        sheet.segments = segments.into();
+        let number = |from_us| {
+            let shown = Shown { from_us, ..SHOWN };
+            let last = sheet.last_shown(&shown, 100.0);
+            last.map(|segment| segment.number)
+        };
+        assert_eq!(number(1000.0), Some(1));
+        assert_eq!(number(20_000.0), Some(3));
+        assert_eq!(number(39_900.0), None, "the redraw");
+        assert_eq!(number(9000.0), None, "a turn that did nothing");
     }
 
     /// A bar narrower than a pixel is still found at the pixel it is drawn in.

@@ -310,3 +310,22 @@ fn a_frame_that_is_drawn_again_is_told_as_it_was_drawn_first() {
     let told = segment.breakdown();
     assert_eq!((told.raster_us, told.gpu_us), (400.0, 50.0));
 }
+
+/// Render objects are told by their type, so a row in a row is a subject within itself.
+#[test]
+fn a_subject_within_itself_took_no_longer_than_its_outermost() {
+    let segment = Segment {
+        bars: vec![
+            bar(WorkKind::Paint, 2, 130, 20.0, 1),
+            bar(WorkKind::Layout, 2, 120, 300.0, 1),
+            bar(WorkKind::Layout, 1, 110, 400.0, 1),
+            bar(WorkKind::Layout, 0, 100, 500.0, 1),
+            bar(WorkKind::Layout, 0, 700, 50.0, 1),
+            bar(WorkKind::Phase, 0, 0, 1000.0, 2),
+        ],
+        ..Segment::default()
+    };
+    // The paint is work of another kind, and has a share of its own.
+    let told = [(1, 4, 530.0, 550.0), (1, 1, 20.0, 20.0)];
+    assert_eq!(shares(&segment), told);
+}

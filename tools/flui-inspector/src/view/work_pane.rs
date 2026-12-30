@@ -2,7 +2,7 @@
 //! and over them what the raster and the GPU did of each frame.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -70,6 +70,7 @@ pub(super) struct WorkPaneState {
     shown: Signal<Kept<Shown>>,
     pointed: Signal<Option<Mark>>,
     chosen: Signal<Kept<Mark>>,
+    spent: Spent,
     /// How wide the chart was laid out last, for a control that is no part of it.
     width: Rc<Cell<f64>>,
     /// Has the keys move the chart.
@@ -84,6 +85,7 @@ impl StatefulView for WorkPane {
             shown: ctx.signal(None),
             pointed: ctx.signal(None),
             chosen: ctx.signal(None),
+            spent: Rc::default(),
             width: Rc::new(Cell::new(1000.0)),
             focus: FocusNode::with_debug_label("Time line"),
         }
@@ -100,7 +102,7 @@ impl ViewState<WorkPane> for WorkPaneState {
             Some((sheet, seen)) => Column::new((
                 Expanded::new(self.tracks(desk, sheet, seen, ctx)),
                 Divider::new().height(1.0),
-                self.details(sheet, seen, ctx),
+                self.details(sheet, seen),
             ))
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .boxed(),
@@ -134,6 +136,9 @@ type Kept<T> = Option<(Since, T)>;
 #[derive(Debug, Clone, Copy)]
 struct Place {
     since: Since,
+    /// Whether a frame is chosen in the strip, also one that the recording does not hold or does
+    /// not know the number of yet.
+    has_frame: bool,
     /// The whole of the frame that is chosen in the strip, while the recording holds it.
     frame: Option<Mark>,
 }
@@ -151,7 +156,12 @@ impl Place {
             take: sheet.take,
             choice,
         };
-        Self { since, frame }
+        let has_frame = matches!(chosen, Some(Chosen::Frame(_)));
+        Self {
+            since,
+            has_frame,
+            frame,
+        }
     }
 
     /// Where the person is in `sheet`; what reads it is built again when a frame is chosen.
@@ -189,7 +199,7 @@ struct Seen {
 impl Seen {
     /// Whether the chart goes on with the app.
     fn follows(self) -> bool {
-        self.place.frame.is_none() && self.place.holds(self.shown).is_none()
+        !self.place.has_frame && self.place.holds(self.shown).is_none()
     }
 }
 
@@ -232,13 +242,6 @@ impl Hands {
         Ok(shown.map(|shown| (sheet, place, shown)))
     }
 
-    /// Whether a frame is chosen in the strip, also one that the recording does not hold or does
-    /// not know the number of yet.
-    fn has_frame(&self, ctx: &EventContext<'_>) -> Result<bool, SignalError> {
-        let is_frame = |chosen: &Option<Chosen>| matches!(chosen, Some(Chosen::Frame(_)));
-        self.desk.look.chosen.peek(ctx, is_frame)
-    }
-
     /// Shows what `to` asks for on a chart `width` wide, around `x`.
     fn show(
         &self,
@@ -256,7 +259,7 @@ impl Hands {
             Move::Whole => sheet.span_us().map(|span| Shown::whole_of(span, width)),
             Move::Follow => None,
         };
-        if to == Move::Follow && self.has_frame(ctx)? {
+        if to == Move::Follow && place.has_frame {
             self.desk.look.choose(ctx, None)?;
         }
         let kept = next.map(|next| (place.since, next));
@@ -504,80 +507,113 @@ impl WorkPaneState {
     }
 
     /// What the chosen bar is, or the one under the pointer, and what the time of its frame went to.
-    fn details(&self, sheet: &Sheet, seen: Seen, ctx: &dyn BuildContext) -> ColoredBox {
-        let colors = Theme::of(ctx).color_scheme;
-        // A bar that was pointed at in a segment that is kept no longer hides nothing.
-        let told_of = |mark: Option<Mark>| {
-            let mark = mark?;
-            Some((mark, sheet.told_of(mark)?))
-        };
-        let told = told_of(seen.pointed).or_else(|| told_of(seen.chosen));
-        let of = told.as_ref().and_then(|(mark, _)| sheet.segment_of(*mark));
-        // With nothing pointed at or chosen, the last frame on the chart.
-        let segment = of.or_else(|| match seen.place.holds(seen.shown) {
-            Some(shown) => sheet.last_shown(&shown, self.width.get()),
-            None => sheet.last_with_work(),
-        });
-        let frame = segment.and_then(|segment| segment.frame);
-        let spent = segment.map_or_else(Breakdown::default, |segment| segment.breakdown());
-        let text = |text: String, size: f64, color: Color| {
-            Text::new(text)
-                .max_lines(1)
-                .overflow(TextOverflow::Ellipsis)
-                .style(TextStyle::new().with_font_size(size).with_color(color))
-        };
-        let quiet = colors.on_surface_variant;
-        let lines = match told {
-            Some((_, told)) => {
-                let mut lines = vec![
-                    text(told.what, 14.0, colors.on_surface),
-                    text(told_time(told.spent_us), 20.0, colors.on_surface),
-                    text(told.of, skin::NOTE, quiet),
-                ];
-                lines.extend(
-                    told.created_at
-                        .map(|at| text(at, skin::NOTE, colors.primary)),
-                );
-                lines
-            }
-            None => vec![
-                text(
-                    "Point at a bar to see what it is".to_owned(),
-                    14.0,
-                    colors.on_surface,
-                ),
-                text("A wheel zooms, a drag moves.".to_owned(), skin::NOTE, quiet),
-                text(
-                    "Page Up and Page Down go by frame.".to_owned(),
-                    skin::NOTE,
-                    quiet,
-                ),
-            ],
-        };
-        let card = Semantics::new().identifier("work-told").child(
-            Column::new(lines)
-                .spacing(6.0)
-                .cross_axis_alignment(CrossAxisAlignment::Start),
-        );
-        let pane = |child: BoxedView| Padding::symmetric(16.0, 12.0).child(child);
-        ColoredBox::new(colors.surface_container).child(
-            ConstrainedBox::new(BoxConstraints::UNCONSTRAINED.with_min_height(DETAILS)).child(
-                IntrinsicHeight::new().child(
-                    Row::new((
-                        Expanded::new(pane(card.boxed())).flex(3),
-                        VerticalDivider::new().width(1.0),
-                        Expanded::new(pane(split_of(&spent, &colors))).flex(3),
-                        VerticalDivider::new().width(1.0),
-                        Expanded::new(pane(
-                            heaviest_of(sheet, frame, &spent.shares, &colors).boxed(),
-                        ))
-                        .flex(5),
-                    ))
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                ),
-            ),
-        )
+    fn details(&self, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
+        let (sheet, spent) = (sheet.clone(), Rc::clone(&self.spent));
+        // As wide as the chart over them and the names of its rows, and laid out with it.
+        LayoutBuilder::new(move |ctx, room| {
+            let width = room.max_width - NAMES - 1.0;
+            details_of(&sheet, seen, width, &spent, ctx)
+        })
     }
+}
+
+/// What was told of a segment last, so that a bar pointed at after another of the same one is
+/// told without going through them all again.
+type Spent = Rc<RefCell<Option<(Arc<Segment>, Rc<Breakdown>)>>>;
+
+/// What the time of `segment` went to.
+fn spent_on(segment: &Arc<Segment>, last: &Spent) -> Rc<Breakdown> {
+    let mut last = last.borrow_mut();
+    match &*last {
+        Some((told, spent)) if Arc::ptr_eq(told, segment) => Rc::clone(spent),
+        _ => {
+            let spent = Rc::new(segment.breakdown());
+            *last = Some((Arc::clone(segment), Rc::clone(&spent)));
+            spent
+        }
+    }
+}
+
+/// The details under a chart `width` wide.
+fn details_of(
+    sheet: &Sheet,
+    seen: Seen,
+    width: f64,
+    last: &Spent,
+    ctx: &dyn BuildContext,
+) -> ColoredBox {
+    let colors = Theme::of(ctx).color_scheme;
+    // A bar that was pointed at in a segment that is kept no longer hides nothing.
+    let told_of = |mark: Option<Mark>| {
+        let mark = mark?;
+        Some((mark, sheet.told_of(mark)?))
+    };
+    let told = told_of(seen.pointed).or_else(|| told_of(seen.chosen));
+    let of = told.as_ref().and_then(|(mark, _)| sheet.segment_of(*mark));
+    // With nothing pointed at or chosen, the last frame on the chart.
+    let segment = of.or_else(|| match seen.place.holds(seen.shown) {
+        Some(shown) => sheet.last_shown(&shown, width),
+        None => sheet.last_with_work(),
+    });
+    let frame = segment.and_then(|segment| segment.frame);
+    let spent = segment.map_or_else(Rc::default, |segment| spent_on(segment, last));
+    let text = |text: String, size: f64, color: Color| {
+        Text::new(text)
+            .max_lines(1)
+            .overflow(TextOverflow::Ellipsis)
+            .style(TextStyle::new().with_font_size(size).with_color(color))
+    };
+    let quiet = colors.on_surface_variant;
+    let lines = match told {
+        Some((_, told)) => {
+            let mut lines = vec![
+                text(told.what, 14.0, colors.on_surface),
+                text(told_time(told.spent_us), 20.0, colors.on_surface),
+                text(told.of, skin::NOTE, quiet),
+            ];
+            lines.extend(
+                told.created_at
+                    .map(|at| text(at, skin::NOTE, colors.primary)),
+            );
+            lines
+        }
+        None => vec![
+            text(
+                "Point at a bar to see what it is".to_owned(),
+                14.0,
+                colors.on_surface,
+            ),
+            text("A wheel zooms, a drag moves.".to_owned(), skin::NOTE, quiet),
+            text(
+                "Page Up and Page Down go by frame.".to_owned(),
+                skin::NOTE,
+                quiet,
+            ),
+        ],
+    };
+    let card = Semantics::new().identifier("work-told").child(
+        Column::new(lines)
+            .spacing(6.0)
+            .cross_axis_alignment(CrossAxisAlignment::Start),
+    );
+    let pane = |child: BoxedView| Padding::symmetric(16.0, 12.0).child(child);
+    ColoredBox::new(colors.surface_container).child(
+        ConstrainedBox::new(BoxConstraints::UNCONSTRAINED.with_min_height(DETAILS)).child(
+            IntrinsicHeight::new().child(
+                Row::new((
+                    Expanded::new(pane(card.boxed())).flex(3),
+                    VerticalDivider::new().width(1.0),
+                    Expanded::new(pane(split_of(&spent, &colors))).flex(3),
+                    VerticalDivider::new().width(1.0),
+                    Expanded::new(pane(
+                        heaviest_of(sheet, frame, &spent.shares, &colors).boxed(),
+                    ))
+                    .flex(5),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            ),
+        ),
+    )
 }
 
 /// A line of `text` in the details.
@@ -1026,5 +1062,37 @@ fn timed(name: &str, us: f64, width: f64) -> String {
         format!("{name}  {}", told_time(us))
     } else {
         name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_driver::protocol::tree::WindowId;
+
+    use super::*;
+    use crate::tree::Stage;
+
+    /// The recording learns the number of a frame a little after the strip has it, and lets the
+    /// oldest frames go: neither is the person choosing again.
+    #[test]
+    fn what_a_person_did_stays_while_the_recording_learns_and_lets_go() {
+        let window = WindowId::nth(1).expect("a window");
+        let take = Take::next(Stage { run: None, window });
+        let mark = Mark {
+            take,
+            segment: 1,
+            lane: None,
+            index: 0,
+        };
+        let place = |choice, frame| Place {
+            since: Since { take, choice },
+            has_frame: true,
+            frame,
+        };
+        let kept = |place: Place| Some((place.since, "moved"));
+        let (unheld, held) = (place(1, None), place(1, Some(mark)));
+        assert_eq!(held.holds(kept(unheld)), Some("moved"), "learned");
+        assert_eq!(unheld.holds(kept(held)), Some("moved"), "let go");
+        assert_eq!(place(2, Some(mark)).holds(kept(held)), None, "chosen again");
     }
 }

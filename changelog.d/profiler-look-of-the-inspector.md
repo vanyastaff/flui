@@ -1,8 +1,9 @@
 ### Added
 
 - **`flui-driver`**: `time_line::Segment::breakdown` tells what the time of a segment went to: build,
-  layout, paint and the rest with nothing counted twice, the raster and the GPU, and each subject
-  by the time it took itself. `Segment::first_steps` leaves out the steps of later redraws.
+  layout, paint and the rest with nothing counted twice, the raster and the GPU, and each kind of
+  work on each subject by the time it took itself. `Segment::first_steps` leaves out the steps of
+  later redraws.
 
 ### Changed
 

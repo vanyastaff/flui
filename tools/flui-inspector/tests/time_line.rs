@@ -259,11 +259,21 @@ fn following_lets_go_of_a_frame_the_recording_does_not_hold() {
     assert_eq!(in_the_strip(&mut t), before, "the strip marks it still");
     assert_eq!(chosen(&mut t), "", "the chart follows the app");
 
+    assert!(t.try_expect(&find::id("follow-work"), checked()).is_err());
+    t.tap(&find::id("follow-work"));
+    t.expect(&find::id("follow-work"), checked());
+    let last = in_the_strip(&mut t);
+    assert!(last > before, "the button let go of it");
+
+    choose_in_the_strip(&mut t, 0);
+    t.press_keys(&["Home"]);
+    t.pump_for(Duration::from_millis(100));
+    assert!(in_the_strip(&mut t) <= before, "an old one again");
     let chart = t.rect(&find::id("work"));
     t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
     t.press_keys(&["End"]);
     t.pump_for(Duration::from_millis(100));
-    assert_ne!(in_the_strip(&mut t), before);
+    assert_eq!(in_the_strip(&mut t), last, "the key let go of it");
 }
 
 /// Under the chart stands the bar that a click chose.
