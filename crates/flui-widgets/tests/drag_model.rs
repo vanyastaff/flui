@@ -38,8 +38,8 @@ const FINGERS: usize = 3;
 const MOUSE: usize = 2;
 const CARDS: usize = 2;
 const TARGETS: usize = 3;
-const WIDTH: f64 = 400.0;
-const HEIGHT: f64 = 320.0;
+
+
 /// Where in a card it is pressed.
 const GRAB: (f64, f64) = (40.0, 30.0);
 
@@ -67,6 +67,8 @@ struct Desk {
     cards: [Option<u32>; CARDS],
     /// What each target takes, none of it to decline, while it is in the tree.
     targets: [Option<TransferActions>; TARGETS],
+    /// Whether a card that was moved leaves the tree.
+    moves: bool,
 }
 
 impl Desk {
@@ -165,7 +167,7 @@ impl ViewState<Content> for ContentState {
         let inside = (left - TARGET[1].0, top - TARGET[1].1, width, height);
         let inner = placed(inside, target(2, None));
         let card = |at: usize| {
-            desk.cards[at].map_or_else(gone, |item| card((at, item), &view.seen).boxed())
+            desk.cards[at].map_or_else(gone, |item| card((at, item), self.desk, &view.seen).boxed())
         };
         Stack::new(vec![
             placed(CARD[0], card(0)),
@@ -190,7 +192,7 @@ fn quiet() -> AlternativeKind {
     AlternativeKind::context_menu(|_, _| {})
 }
 
-fn card(item: Item, seen: &Rc<Seen>) -> Draggable {
+fn card(item: Item, desk: Signal<Desk>, seen: &Rc<Seen>) -> Draggable {
     let (at, _) = item;
     let (started, ended) = (Rc::clone(seen), Rc::clone(seen));
     let label = |what: &str| CommandAppearance::new(format!("{what} {at}"), SizedBox::shrink());
@@ -206,12 +208,21 @@ fn card(item: Item, seen: &Rc<Seen>) -> Draggable {
     .feedback(move || Text::new("feedback").into_view().boxed())
     .child_when_dragging(move || Text::new(format!("lifted {at}")).into_view().boxed())
     .on_drag_started(move |_| started.told.borrow_mut().push(Told::Started(item)))
-    .on_drag_end(move |_, outcome: DragOutcome| {
+    .on_drag_end(move |ctx, outcome: DragOutcome| {
         let action = match outcome {
             DragOutcome::Dropped { action } => Some(action.bits()),
             _ => None,
         };
         ended.told.borrow_mut().push(Told::Ended(item, action));
+        // A card that was moved is gone from here, as an application would have it.
+        if action == Some(TransferActions::MOVE.bits()) {
+            let moved = desk.update(ctx, |desk| {
+                if desk.moves && desk.cards[item.0] == Some(item.1) {
+                    desk.cards[item.0] = None;
+                }
+            });
+            moved.expect("the desk is there while its cards are");
+        }
     })
 }
 
@@ -278,9 +289,9 @@ fn step() -> impl Strategy<Value = Step> {
     let point = || {
         let in_one = select(TARGET.to_vec()).prop_flat_map(|(left, top, width, height)| {
             (0.05..0.95, 0.05..0.95)
-                .prop_map(move |(x, y): (f64, f64)| (left + x * width, top + y * height))
+                .prop_map(move |(x, y): (f64, f64)| ((left + x * width).round(), (top + y * height).round()))
         });
-        prop_oneof![4 => in_one, 1 => (1.0..WIDTH - 1.0, 70.0..HEIGHT - 1.0)]
+        prop_oneof![4 => in_one, 1 => (1_u16..399, 70_u16..319).prop_map(|(x, y)| (f64::from(x), f64::from(y)))]
     };
     prop_oneof![
         5 => (finger(), 0..CARDS).prop_map(|(it, card)| Step::Press(it, card)),
@@ -367,10 +378,11 @@ fn one_of(takes: TransferActions) -> Option<TransferActions> {
 }
 
 impl<'a> Run<'a> {
-    fn open(targets: [TransferActions; TARGETS], reached: &'a Reached) -> Self {
+    fn open(targets: [TransferActions; TARGETS], moves: bool, reached: &'a Reached) -> Self {
         let desk = Desk {
             cards: [Some(0); CARDS],
             targets: targets.map(Some),
+            moves,
         };
         let signal = SharedSignal::new(desk.clone());
         let seen = Rc::<Seen>::default();
@@ -442,7 +454,27 @@ impl<'a> Run<'a> {
         self.reached
             .another
             .reach_if(self.desk.cards[item.0].is_some_and(|now| now != item.1));
-        drop.into_iter().chain([Told::Ended(item, action)]).collect()
+        let mut told = Vec::from_iter(drop);
+        told.push(Told::Ended(item, action));
+        let moved = dropped.is_some_and(|(_, action)| action == TransferActions::MOVE);
+        if moved && self.desk.moves && self.desk.cards[item.0] == Some(item.1) {
+            self.desk.cards[item.0] = None;
+            told.extend(self.card_left(item.0));
+        }
+        told
+    }
+
+    /// The card is out of the tree, and with it every drag of it.
+    fn card_left(&mut self, at: usize) -> Vec<Told> {
+        for (holds, _) in self.fingers.iter_mut().flatten() {
+            if matches!(*holds, Holds::Card(card) if card == at) {
+                *holds = Holds::Nothing;
+            }
+        }
+        let of = |(&id, drag): (&u64, &Drag)| (drag.item.0 == at).then_some(id);
+        let drags: Vec<_> = self.drags.iter().filter_map(of).collect();
+        self.reached.source_left.reach_if(!drags.is_empty());
+        drags.into_iter().flat_map(|id| self.end(id, None)).collect()
     }
 
     fn go(&mut self, it: usize, to: (f64, f64)) -> Vec<Told> {
@@ -552,16 +584,8 @@ impl<'a> Run<'a> {
                 if self.desk.cards[at].take().is_none() {
                     return Vec::new();
                 }
-                for (holds, _) in self.fingers.iter_mut().flatten() {
-                    if matches!(*holds, Holds::Card(card) if card == at) {
-                        *holds = Holds::Nothing;
-                    }
-                }
-                let of = |(&id, drag): (&u64, &Drag)| (drag.item.0 == at).then_some(id);
-                let drags: Vec<_> = self.drags.iter().filter_map(of).collect();
-                self.reached.source_left.reach_if(!drags.is_empty());
                 self.give();
-                drags.into_iter().flat_map(|id| self.end(id, None)).collect()
+                self.card_left(at)
             }
             Step::Target(at, takes) => {
                 self.desk.targets[at] = Some(takes);
@@ -638,10 +662,16 @@ impl<'a> Run<'a> {
         self.tester.pump();
         let mut told = self.seen.told.borrow()[self.read..].to_vec();
         self.read += told.len();
-        if matches!(step, Step::Escape | Step::CardGone(_)) {
-            // Several end together, in no order that is promised.
-            told.sort();
-            expected.sort();
+        // Several end together, in no order that is promised; a drop comes before all the ends.
+        let dropped = |told: &[Told]| told.iter().position(|it| matches!(it, Told::Dropped(..)));
+        let from = match step {
+            Step::Escape | Step::CardGone(_) => Some(0),
+            _ => dropped(&expected).map(|at| at + 2),
+        };
+        for told in [&mut told, &mut expected] {
+            if let Some(last) = from.and_then(|from| told.get_mut(from..)) {
+                last.sort_unstable();
+            }
         }
         assert_eq!(told, expected, "what was told at {step:?}");
         let shown = *self.seen.shown.borrow();
@@ -706,9 +736,10 @@ fn drags_do_what_the_model_of_them_says() {
     };
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         targets in [takes(), takes(), takes()],
+        moves in any::<bool>(),
         steps in vec(step(), 1..25),
     )| {
-        let mut run = Run::open(targets, &reached);
+        let mut run = Run::open(targets, moves, &reached);
         for step in &steps {
             run.step(step);
         }
