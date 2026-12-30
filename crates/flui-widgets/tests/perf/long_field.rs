@@ -94,7 +94,7 @@ fn perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one() {
 
 #[test]
 fn zz_probe() {
-    for lines in [4_000usize] {
+    for lines in [100usize, 1_000, 10_000] {
         let text = "let value = 10;\n".repeat(lines);
         let controller = TextEditingController::with_text(text);
         let focus = FocusNode::with_debug_label("long field");
