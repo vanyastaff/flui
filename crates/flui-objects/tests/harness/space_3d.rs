@@ -3,13 +3,16 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::geometry::{EdgeInsets, Matrix4, Point, Rect, Size};
 use flui_layer::{Layer, PlanePart};
-use flui_objects::{BackFace, Placement3d, RenderColoredBox, RenderSpace3d};
+use flui_objects::{
+    BackFace, Placement3d, RenderColoredBox, RenderPadding, RenderSpace3d, RenderTransform,
+};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, box_node, inspect, update_render_object,
 };
@@ -254,4 +257,47 @@ pub(super) fn harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer()
     );
     assert_eq!(drawn(&run), [1, 0], "they are whole again");
     assert_eq!(parts(&run), [[0_u32; 0]; 0]);
+}
+
+/// The boxes the layers with a camera state, which say how large each plane is drawn.
+fn extents(run: &FrameRun) -> Vec<Option<Rect>> {
+    let tree = run.layer_tree().expect("a painted frame");
+    let turned = tree.iter().filter_map(|(_, node)| match node.layer() {
+        Layer::Transform(layer) if layer.transform().has_perspective_row() => Some(layer.extent()),
+        _ => None,
+    });
+    turned.collect()
+}
+
+/// Every layer with a camera states the box of what it holds, in its own space: a plane of a space
+/// the plane, where it lies in the space, and a turned node its own.
+pub(super) fn harness_space_3d_states_the_box_of_each_plane() {
+    let lean = Matrix4::rotation_y(0.3);
+    let sizes = [Size::new(40.0, 20.0), Size::new(100.0, 60.0)];
+    let mut run = space(&sizes.map(|size| (shown(lean), size)));
+    let boxes = [
+        Rect::from_xywh(30.0, 20.0, 40.0, 20.0),
+        Rect::from_xywh(0.0, 0.0, 100.0, 60.0),
+    ];
+    let mut stated = extents(&run);
+    stated.sort_by(|one, other| {
+        other
+            .map(|it| it.left())
+            .partial_cmp(&one.map(|it| it.left()))
+            .expect("finite")
+    });
+    assert_eq!(stated, boxes.map(Some));
+    let two = RenderSpace3d::new(vec![shown(lean); 2]).with_perspective(None);
+    let _ = turn(&mut run, two);
+    assert_eq!(extents(&run), [], "no camera, no box");
+
+    let camera = Matrix4::camera_at(600.0) * lean;
+    let turned = box_node(Mounted::new(RenderTransform::new(camera)));
+    let padded = Mounted::new(RenderPadding::new(EdgeInsets::all(8.0)));
+    let run = RenderTester::mount(
+        box_node(padded).child(turned.child(box_node(RenderColoredBox::red(40.0, 20.0)))),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(400.0, 400.0)))
+    .run_frame();
+    assert_eq!(extents(&run), [Some(Rect::from_xywh(8.0, 8.0, 40.0, 20.0))]);
 }

@@ -21379,6 +21379,10 @@ fn family_item_effect() {
                 item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
             ),
             (
+                "item_effect_states_the_box_of_a_tilted_item",
+                item_effect::harness_item_effect_states_the_box_of_a_tilted_item,
+            ),
+            (
                 "item_effect_leaves_the_scroll_extent_unchanged",
                 item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
             ),
@@ -23986,6 +23990,10 @@ fn family_space_3d() {
             (
                 "space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest",
                 space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
+            ),
+            (
+                "space_3d_states_the_box_of_each_plane",
+                space_3d::harness_space_3d_states_the_box_of_each_plane,
             ),
             (
                 "space_3d_draws_a_wide_plane_behind_a_narrow_one_first",
