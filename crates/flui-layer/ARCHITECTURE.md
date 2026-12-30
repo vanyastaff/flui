@@ -225,8 +225,8 @@ that path; the height grows by one new root per level when a slot passes the cap
 lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, tables of the
 same shape index link layers (leaders and followers by `LayerLink`), texture users (by
 `TextureId`) and the nodes whose content holds what a pass looks for: an effect that reads outside
-itself, a track, a follower, an annotated region or a native view (`src/scene/holders.rs`). Versions share the
-last ones, all of them behind one count, until a patch adds or takes out a node that holds one.
+itself, a track, a follower, an annotated region or a native view (`src/scene/holders.rs`). One of the
+last is written only as a node comes to hold its feature or holds it no more.
 
 A node is a `SceneNodeId`: its owner's `Lineage` and a generational slot key the `SceneOwner`
 mints through `GenSlots`. Minting advances the slot's generation, so an id of a patch never

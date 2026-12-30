@@ -14,7 +14,7 @@ use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
 use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out_spread};
 use super::holders::Feature;
 use super::id::{NodeKey, SceneVersionId};
-use super::table::TableCost;
+use super::table::Spares;
 use super::unmoved::{Unmoved, UnmovedScratch};
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
@@ -163,7 +163,7 @@ pub(crate) fn patch_damage(
     next: &mut VersionInner,
     facts: &PatchFacts<'_>,
     surface: (u32, u32),
-    table: &mut TableCost,
+    spares: &mut Spares<NodeRecord>,
     scratch: &mut DamageScratch,
 ) -> (DamageRegion, FootprintCost) {
     let mut cost = FootprintCost::default();
@@ -184,7 +184,7 @@ pub(crate) fn patch_damage(
         let changes = Changes::new(base, next, facts, replaced);
         moved_followers(base, next, &changes, &mut cost, pairs, unmoved, moved);
     }
-    bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
+    bounds.run(base, next, facts, moved, spares, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);

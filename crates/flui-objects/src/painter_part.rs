@@ -19,13 +19,21 @@ use crate::subscription::RenderSubscription;
 const PAINTER_MARKS: RenderUpdateImpact =
     RenderUpdateImpact::PAINT.union(RenderUpdateImpact::SEMANTICS);
 
+/// What a painter's listenable was subscribed by.
+#[derive(Debug)]
+enum Listening {
+    /// The painter was not asked for its listenable, or panicked as it was.
+    Unasked,
+    /// It is asked once: `None` where it named no listenable.
+    Asked(Option<RenderSubscription>),
+}
+
 /// A [`CustomPainter`] in a render object, listened to through [`CustomPainter::repaint`] while the
 /// object is mounted.
 #[derive(Debug)]
 struct PainterPart {
-    /// What the painter's listenable was subscribed by, `Some(None)` where it names none: it is
-    /// asked once. Dropped before the painter whose listenable it listens to.
-    listener: Option<Option<RenderSubscription>>,
+    // Dropped before the painter whose listenable it listens to.
+    listening: Listening,
     painter: Rc<dyn CustomPainter>,
 }
 
@@ -47,7 +55,9 @@ impl PainterPart {
     }
 
     fn silence(&mut self, failure: &mut FirstPanic) {
-        if let Some(listener) = self.listener.take().flatten() {
+        if let Listening::Asked(Some(listener)) =
+            std::mem::replace(&mut self.listening, Listening::Unasked)
+        {
             listener.close(failure);
         }
     }
@@ -70,7 +80,7 @@ impl PainterPlace {
     pub(crate) fn new(painter: Option<Rc<dyn CustomPainter>>) -> Self {
         Self {
             part: painter.map(|painter| PainterPart {
-                listener: None,
+                listening: Listening::Unasked,
                 painter,
             }),
             settled: None,
@@ -123,7 +133,7 @@ impl Watches for PainterPlace {
     /// again at the next update.
     fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
         if let Some(part) = &mut self.part
-            && part.listener.is_none()
+            && matches!(part.listening, Listening::Unasked)
         {
             let mut failure = FirstPanic::new();
             let listener = RenderSubscription::subscribe(
@@ -132,7 +142,9 @@ impl Watches for PainterPlace {
                 PAINTER_MARKS,
                 &mut failure,
             );
-            part.listener = (!failure.is_held()).then_some(listener);
+            if !failure.is_held() {
+                part.listening = Listening::Asked(listener);
+            }
             failure.resume();
         }
         RenderUpdateImpact::NONE
