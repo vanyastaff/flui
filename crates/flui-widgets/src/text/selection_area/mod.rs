@@ -149,7 +149,8 @@ type SelectionCallback = Rc<dyn Fn(&mut EventContext<'_>, &SelectionChange)>;
 /// A mouse, pen or trackpad selects too: a drag selects by character, a
 /// double click by word and a triple click a whole text, and Shift extends
 /// from the selection's anchor. The keys move the moving end (Shift with the
-/// arrows, Home and End, by word with the platform's word modifier), the
+/// arrows, Home and End, by word and to the ends of the line and of the texts with
+/// the platform's modifiers; Left and Right to their side of the line), the
 /// platform's select-all and copy chords select every text and copy the
 /// selection, and Esc clears it. Selecting takes the focus; a blur keeps the
 /// selection and paints it with [`SelectionStyle::inactive`]. A text that
