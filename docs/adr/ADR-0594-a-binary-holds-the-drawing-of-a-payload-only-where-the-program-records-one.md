@@ -122,8 +122,8 @@ warm-up's pipelines for scenes and their shaders' text stay in every binary.
 
 ### Consequences
 
-- Good, because the counter's Linux binary goes from 25,178,920 to 24,792,984 bytes
-  (385,936, 1.5%) and its wasm32 module from 16,765,091 to 16,419,691 (345,400, 2.1%), measured
+- Good, because the counter's Linux binary goes from 25,178,920 to 24,805,040 bytes
+  (373,880, 1.5%) and its wasm32 module from 16,765,091 to 16,419,691 (345,400, 2.1%), measured
   over `af782c66a` with the `size` job's commands on one machine.
 - Good, because a feature added behind one of the kinds costs an application that does not use it
   close to nothing.
