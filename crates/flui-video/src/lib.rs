@@ -8,13 +8,17 @@
 //! |---|---|
 //! | the Web | a `<video>` element, with the formats of the browser. It plays a film that is heard only once the user has pressed something ([`Hold::NeedsPress`]), and no file of the device. [`Heard::Mixed`] changes nothing |
 //! | Windows | Media Foundation's media engine, which draws by the graphics card into a buffer the window shows as it is, plays files, addresses and HLS, and takes the formats Windows and its extensions have. [`Heard::Mixed`] changes nothing: every application there is heard beside the others. An edition without its media features (Windows N) refuses with `NotOnThisDevice` |
-//! | the others | none yet: a video there is [`VideoEngineState::Refused`] with `NotYetOnThisHost`, and its widget shows the placeholder |
+//! | macOS, iOS | `AVFoundation`'s queue player, whose layer the window shows, which plays files, addresses and HLS, in the formats of the system. On iOS [`Heard`] decides what its sound does to that of other applications, unless the application set the category of its audio session itself; on macOS [`Heard::Mixed`] changes nothing |
+//! | the others | none: a video there is [`VideoEngineState::Refused`] with `NotYetOnThisHost`, and its widget shows the placeholder |
 //!
+//! [`Heard`]: flui_platform::video::Heard
 //! [`Heard::Mixed`]: flui_platform::video::Heard::Mixed
 //! [`Hold::NeedsPress`]: flui_platform::video::Hold::NeedsPress
 //! [`VideoEngineState::Refused`]: flui_platform::video::VideoEngineState::Refused
 
-#[cfg(any(windows, test))]
+#[cfg(target_vendor = "apple")]
+mod apple;
+#[cfg(any(windows, target_vendor = "apple", test))]
 mod mail;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -23,7 +27,7 @@ mod windows;
 
 use flui_platform::Unsupported;
 #[cfg(not(any(target_arch = "wasm32", windows)))]
-use flui_platform::UnsupportedReason;
+use flui_platform::UnsupportedReason::NotYetOnThisHost;
 use flui_platform::capability::{CapabilityRegistrar, Plugin, ProviderContext};
 use flui_platform::video::{VideoCapability, Videos};
 
@@ -76,8 +80,18 @@ fn videos(ctx: &ProviderContext<'_>) -> Result<Videos, Unsupported> {
     ))
 }
 
-#[cfg(not(any(target_arch = "wasm32", windows)))]
+#[cfg(target_vendor = "apple")]
+fn videos(ctx: &ProviderContext<'_>) -> Result<Videos, Unsupported> {
+    // The headless host's owner thread is another than the main one.
+    let main = objc2::MainThreadMarker::new()
+        .ok_or_else(|| Unsupported::of::<VideoCapability>(NotYetOnThisHost))?;
+    Ok(Videos::new(
+        apple::Players::new(main, ctx.completions()),
+        ctx.completions().clone(),
+    ))
+}
+
+#[cfg(not(any(target_arch = "wasm32", windows, target_vendor = "apple")))]
 fn videos(_ctx: &ProviderContext<'_>) -> Result<Videos, Unsupported> {
-    let why = UnsupportedReason::NotYetOnThisHost;
-    Err(Unsupported::of::<VideoCapability>(why))
+    Err(Unsupported::of::<VideoCapability>(NotYetOnThisHost))
 }
