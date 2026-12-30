@@ -1604,7 +1604,8 @@ of the model.
 through the Router's handle, a run's, a page's and the system's Back come with frames between them or none,
 so that an edit meets a transition the one before it started. The stack and what a call answered are
 compared after each, and at rest the pages and the popups that are mounted: a page kept is the one that was
-there. A guard refuses and redirects by rules that change between the steps, and `recheck` asks it again. A
+there. A guard refuses and redirects by rules that change between the steps, and `recheck` asks it again. Pages
+hold the stack by a blocker, and what each was told it blocked is compared after every step. A
 new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what stays is a rule of its
 `Model`.
 

@@ -384,6 +384,13 @@ impl<R: Routable> PageStack for RouterShared<R> {
                 return Err(declared);
             }
         }
+        // The last page stays, whatever a blocker says of it: none is asked.
+        if self
+            .places_of(check_route)
+            .is_some_and(|places| *places.start() == 0 && Some(*places.end()) == self.top_place())
+        {
+            return Ok(false);
+        }
         let mut first = FirstPanic::new();
         let blocked = self.blocks_navigator_pop_into(Some(check_route), &mut first);
         if blocked || first.is_held() {

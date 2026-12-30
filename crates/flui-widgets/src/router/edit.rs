@@ -568,7 +568,8 @@ impl<R: Routable> RouterShared<R> {
         let mut location =
             RouterRetiredValues(of_one_branch::<R, _>(std::mem::take(&mut target.0)));
         target.0.clone_from(&location.0);
-        if !self.blockers.borrow().is_empty() {
+        // A `recheck` asks no blocker, where its redirect goes included.
+        if cause != NavigationCause::Recheck && !self.blockers.borrow().is_empty() {
             let (initial_kept, initial_matched, initial_current) = self.kept_by(&target.0, within);
             if initial_matched != target.0.len() || initial_kept != initial_current {
                 let target_top = target.0.last().cloned();
