@@ -389,8 +389,8 @@ pub fn security_and_validator_hardening() {
         );
     }
 
-    // 4. Mirrored (`det < 0`) single-sided mesh instance still raycasts cleanly when its
-    //    flipped face faces the camera.
+    // 4. A mirrored (`det < 0`) single-sided mesh is hit from its front, which stays the outside
+    //    (glTF 2.0, a node whose determinant is negative).
     let quad = Mesh3d::quad(2.0, 2.0);
     let mirrored_scene = Scene3d::new(Camera3d::perspective(
         [0.0, 0.0, 3.0],
@@ -400,7 +400,7 @@ pub fn security_and_validator_hardening() {
     .with_instance(MeshInstance3d::new(
         quad,
         PbrMaterial::default(),
-        Matrix4::scaling(1.0, 1.0, -1.0),
+        Matrix4::scaling(-1.0, 1.0, 1.0),
     ));
     let hit = mirrored_scene
         .raycast(

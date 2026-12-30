@@ -21,13 +21,14 @@ use flui_objects::{
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, Paint};
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
+use flui_rendering::RenderResult;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::context::PaintContext;
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
-    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Shown, Source, SubtreeAnchor,
-    Targets, Through, Watched,
+    Boundary, BoxLayout, Cx, Hit, Hooks, Line, Mounted, Render, RenderConfig, Room, Shown, Source,
+    SubtreeAnchor, Targets, Through, Watched,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineOwner};
@@ -547,6 +548,69 @@ fn a_part_of_a_node_is_hit_over_its_child_or_under_it() {
     };
     assert_eq!(told(false), [Rect::from_origin_size(Point::ZERO, size)]);
     assert_eq!(told(true), []);
+}
+
+/// A box without children, 30 by 20 where it may be, with the hit hook `HIT` names.
+#[derive(RenderConfig, Inspect)]
+struct Lone<const HIT: u8> {}
+
+impl<const HIT: u8> Render for Lone<HIT> {
+    type Children = ();
+    const HOOKS: Hooks<Self> = {
+        let hooks = Hooks::<Self>::NONE;
+        let left = |_: &Shown<'_, Self>, at: Offset| {
+            (at.dx < 10.0).then_some(CursorRequest::Show(CursorIcon::EwResize.into()))
+        };
+        match HIT {
+            0 => hooks,
+            1 => hooks.hit(|_| Hit::NOTHING),
+            2 => hooks.hit_over_child(left),
+            _ => hooks.hit_under_child(left),
+        }
+    };
+}
+
+impl<const HIT: u8> BoxLayout for Lone<HIT> {
+    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+        Ok(room.clamp(Size::new(30.0, 20.0)))
+    }
+}
+
+/// A box without children is hit in its whole size, unless a hook says where it is.
+#[test]
+fn a_box_without_children_is_hit_itself() {
+    fn hits<const HIT: u8>() -> [bool; 3] {
+        let below = box_node(RenderColoredBox::red(40.0, 40.0)).label("below");
+        let lone = box_node(Mounted::new(Lone::<HIT> {})).label("lone");
+        let run = RenderTester::mount(box_node(RenderStack::new()).child(below).child(lone))
+            .with_constraints(BoxConstraints::new(0.0, 60.0, 0.0, 60.0))
+            .run_frame();
+        assert_eq!(run.box_geometry(run.id("lone")), Size::new(30.0, 20.0));
+        // Its left part, its right part, and past its lower edge.
+        [(5.0, 5.0), (20.0, 5.0), (5.0, 30.0)].map(|(x, y)| {
+            let hit = run.hit_first(x, y);
+            assert!(hit == Some(run.id("lone")) || hit == Some(run.id("below")));
+            hit == Some(run.id("lone"))
+        })
+    }
+    assert_eq!(hits::<0>(), [true, true, false]);
+    assert_eq!(hits::<1>(), [false, false, false]);
+    assert_eq!(hits::<2>(), [true, false, false]);
+    assert_eq!(hits::<3>(), [true, false, false]);
+}
+
+/// Its one body answers a question about its size, and it has no line.
+#[test]
+fn a_box_without_children_answers_by_its_layout() {
+    let mut run = RenderTester::mount(box_node(Mounted::new(Lone::<0> {})))
+        .with_constraints(BoxConstraints::new(0.0, 25.0, 0.0, 60.0))
+        .run_layout();
+    let root = run.root();
+    let room = BoxConstraints::new(0.0, 12.0, 0.0, 60.0);
+    assert_eq!(run.box_geometry(root), Size::new(25.0, 20.0));
+    assert_eq!(run.dry_layout(root, room), Size::new(12.0, 20.0));
+    assert_eq!(run.min_intrinsic_width(root, 60.0), 30.0);
+    assert_eq!(run.dry_baseline(root, room, TextBaseline::Alphabetic), None);
 }
 
 /// Offstage, a box adds no input region of its own and takes no press out of the area it stands

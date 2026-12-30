@@ -295,7 +295,7 @@ impl DrawBatcher {
                     // Off the grid or thinner than a device pixel: the local
                     // bounds and the full 2x3 affine go to the GPU. The vertex
                     // shader applies `device = M*local + t`; the fragment SDF
-                    // evaluates in local space, so `fwidth(dist)` gives
+                    // evaluates in local space, so the map's inverse gives
                     // ~1-device-px AA under any affine.
                     Err(route) => {
                         let Some(instance) = affine_rect_instance(
@@ -1015,7 +1015,7 @@ impl DrawBatcher {
     ///
     /// All SrcOver filled arcs — including rotated and skewed ones — are
     /// routed through the affine instanced SDF path, which uses:
-    ///   - fwidth-based radial AA (radius-independent ~1 device-px)
+    ///   - radial AA over the slope of the map (radius-independent ~1 device-px)
     ///   - screen-space angular AA via half-plane SDFs (resolution-independent)
     ///
     /// Reflection guard: `det < 0` means the transform contains a reflection,

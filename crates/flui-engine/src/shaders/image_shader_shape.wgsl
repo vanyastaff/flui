@@ -12,10 +12,9 @@ override may_have_vertex_colors: bool = true;
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
-    // Where the fragment lies, relative to the bounds' origin: the rounded
-    // box's coverage reads it.
-    @location(1) local_pos: vec2<f32>,
-    // Where the image is sampled, in the same space: `local_pos`, or a
+    // `stepsThrough` the map of the box.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
+    // Where the image is sampled, from the bounds' origin: the fragment's own place, or a
     // textured mesh's interpolated texture coordinate.
     @location(2) shader_pos: vec2<f32>,
     // A textured mesh's interpolated vertex colour, premultiplied.
@@ -23,10 +22,15 @@ struct VertexOutput {
     // The viewport's headroom, handed on so the fragment stage binds no uniform
     // buffer for it: a device may allow only two per stage.
     @location(4) @interpolate(flat) headroom: f32,
+    // The middle of the box (`middleInPass`).
+    @location(5) @interpolate(flat) middle: vec2<f32>,
 }
 
 fn shapeVertex(local_pos: vec2<f32>, shader_pos: vec2<f32>, color: vec4<f32>) -> VertexOutput {
     var out = buildVertexOutput(local_pos);
+    let box = vec4<f32>(0.0, 0.0, img_u.bounds.zw);
+    out.steps = stepsThrough(img_u.transform);
+    out.middle = middleInPass(img_u.transform, img_u.transform_translate.xy, box, viewport.root_origin);
     out.shader_pos = shader_pos;
     out.vertex_color = color;
     return out;
@@ -38,8 +42,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
     let uy = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
     let unit = vec2<f32>(ux[vi], uy[vi]);
     let fringe_device = 1.5;
-    let col0_len = max(length(img_u.transform.xy), 1e-6);
-    let col1_len = max(length(img_u.transform.zw), 1e-6);
+    let col0_len = max(length(img_u.transform.xy), 1e-18);
+    let col1_len = max(length(img_u.transform.zw), 1e-18);
     let size_safe = max(img_u.bounds.zw, vec2<f32>(1e-6));
     let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
     let local_pos = (unit * (1.0 + 2.0 * expand) - expand) * img_u.bounds.zw;
@@ -65,14 +69,16 @@ fn sampledPoint(in: VertexOutput) -> vec2<f32> {
     return in.shader_pos;
 }
 
-fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+fn shapeCoverage(in: VertexOutput) -> f32 {
     if (!cut_by_box) {
         return 1.0;
     }
+    let half = img_u.bounds.zw * 0.5;
+    let place = placeInBox(in.steps, in.middle, in.clip_position.xy);
     return ellipticalRoundedBoxCoverage(
-        centered,
-        derivatives,
-        img_u.bounds.zw * 0.5,
+        place.p,
+        place.derivatives,
+        half,
         img_u.corner_radii,
         img_u.corner_radii_y,
     );

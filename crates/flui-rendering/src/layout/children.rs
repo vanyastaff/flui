@@ -3,12 +3,14 @@
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use flui_foundation::{Arity, Single, Variable};
+use flui_foundation::{Arity, Leaf, Single, Variable};
 
 use super::box_layout::{Kid, Walk};
+use super::hit::Hit;
 use super::hooks::Line;
 use super::shown::{ChildPlace, ChildRecord, SliverLaid};
 use crate::protocol::{BoxProtocol, Protocol};
+use flui_interaction::pointer::HitTestBehavior;
 
 mod sealed {
     pub trait Sealed {}
@@ -20,7 +22,7 @@ mod sealed {
     message = "`{Self}` is not a kind of children",
     note = "`Render::Children` is `flui_rendering::layout::Through`, for one child laid out in the \
             node's own constraints at its origin, or `One<BoxProtocol>`, for one the node's \
-            `BoxLayout` lays out, or `Many<BoxProtocol>`, for any number of them"
+            `BoxLayout` lays out, or `Many<BoxProtocol>`, for any number of them, or `()`, for none"
 )]
 pub trait Children: sealed::Sealed + 'static {
     /// What the node keeps of its last layout for its hooks.
@@ -38,6 +40,14 @@ pub trait Children: sealed::Sealed + 'static {
     /// Where the line of a box is that says nothing of it.
     #[doc(hidden)]
     const LINE: Line;
+
+    /// What a position in the area of a node meets that says nothing of it.
+    #[doc(hidden)]
+    const HIT: Hit = Hit::CHILD;
+
+    /// Whether there may be a child.
+    #[doc(hidden)]
+    const MAY_HAVE_CHILD: bool = true;
 }
 
 /// The kinds of children a box may have.
@@ -185,6 +195,47 @@ where
     fn lend<'p>(walk: &'p (dyn Walk + 'p), count: usize) -> Option<Kid<'p>> {
         (count > 0).then(|| Kid::new(walk, 0))
     }
+}
+
+/// No children: a box that is only what it draws, as large as its layout says.
+///
+/// It is hit in its whole size until its hit hooks say otherwise.
+///
+/// ```
+/// use flui_foundation::geometry::Size;
+/// use flui_foundation::inspect::Inspect;
+/// use flui_rendering::RenderResult;
+/// use flui_rendering::layout::{BoxLayout, Cx, Render, RenderConfig, Room};
+///
+/// /// As wide as it may be, and one pixel high.
+/// #[derive(RenderConfig, Inspect)]
+/// struct RenderRule {}
+///
+/// impl Render for RenderRule {
+///     type Children = ();
+/// }
+///
+/// impl BoxLayout for RenderRule {
+///     fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///         Ok(Size::new(room.fill(Size::ZERO).width, 1.0))
+///     }
+/// }
+/// ```
+impl Children for () {
+    type Record = ();
+    type Arity = Leaf;
+    const KNOWS_PLACE: bool = false;
+    const LINE: Line = Line::None;
+    const HIT: Hit = Hit::behind_child(HitTestBehavior::Opaque);
+    const MAY_HAVE_CHILD: bool = false;
+}
+impl sealed::Sealed for () {}
+impl InBox for () {
+    type Kids<'p> = ();
+    const PASSES_QUESTIONS_ON: bool = false;
+
+    #[expect(private_interfaces, reason = "as in the trait")]
+    fn lend<'p>(_: &'p (dyn Walk + 'p), _: usize) {}
 }
 
 /// Any number of children of the protocol `P`, which the node's layout lays out and places.

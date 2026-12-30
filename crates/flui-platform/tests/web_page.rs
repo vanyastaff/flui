@@ -538,6 +538,9 @@ fn what_an_engine_asks_late_goes_only_where_it_is_asked_for_still() {
 /// src/web_page/held.rs
 /// -            if state.followed != Some(navigation) {
 /// +            if state.followed.is_none() {
+/// @@
+/// -        if self.followed.is_none_or(|followed| followed <= navigation) {
+/// +        if true {
 /// ```
 #[test]
 fn what_an_engine_says_of_a_replaced_navigation_changes_nothing() {
@@ -703,7 +706,7 @@ fn a_page_lost_in_sight_waits_for_the_application_and_one_at_rest_for_its_showin
 /// ```diff
 /// src/web_page/held.rs
 /// -        match catch(|| call(page)) {
-/// +        let answer = call(&**page);
+/// +        let answer = call(page);
 /// +        match catch(|| answer) {
 /// ```
 #[test]

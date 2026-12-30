@@ -220,6 +220,16 @@ fn area(counted: Counted, policy: SelectionMenuPolicy) -> BoxedView {
 ///
 /// Red-check: build the handles again for any change their watch hears
 /// (the clip builds them), or for a move with no toolbar shown.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -                        let placed = rebuilt || (moved && handles.menu.toolbar_shown());
+/// +                        let placed = true;
+/// ```
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -                        let placed = rebuilt || (moved && handles.menu.toolbar_shown());
+/// +                        let placed = rebuilt || moved;
+/// ```
 #[test]
 fn a_field_s_handles_are_built_again_only_for_a_move_under_its_toolbar() {
     Scene::new(|counted| field(counted, SelectionMenuPolicy::ALWAYS)).check(true);
@@ -231,6 +241,16 @@ fn a_field_s_handles_are_built_again_only_for_a_move_under_its_toolbar() {
 ///
 /// Red-check: build the handles again for any change their watch hears
 /// (the clip builds them), or for a move with no toolbar shown.
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                if changed || (moved && model.handles.menu.toolbar_shown()) {
+/// +                if true {
+/// ```
+/// ```diff
+/// src/text/selection_area/handles.rs
+/// -                if changed || (moved && model.handles.menu.toolbar_shown()) {
+/// +                if changed || moved {
+/// ```
 #[test]
 fn an_area_s_handles_are_built_again_only_for_a_move_under_its_toolbar() {
     Scene::new(|counted| area(counted, SelectionMenuPolicy::ALWAYS)).check(true);

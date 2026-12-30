@@ -323,8 +323,14 @@ impl StatelessView for Host {
 ///
 /// Also covers autofocus on mount.
 ///
-/// Red-check: make `enclosing_scope` always answer the root scope — the
-/// node parents to the root and the first assertion fails.
+/// Red-check: have the nearest focus node always be the root scope; the node
+/// parents to the root and the first assertion fails.
+/// ```diff
+/// src/interaction/focus.rs
+/// -    ctx.depend_on::<FocusParent, _>(|provider| Rc::clone(&provider.parent))
+/// -        .or_else(|| FocusTreeRoot::maybe_of(ctx))
+/// +    FocusTreeRoot::maybe_of(ctx)
+/// ```
 pub(crate) fn a_focus_widget_attaches_under_the_nearest_scope_and_unmount_releases() {
     let scope = FocusScopeNode::with_debug_label("host-scope");
     let node = FocusNode::with_debug_label("host-node");
@@ -1048,6 +1054,15 @@ impl ViewState<MountProbe> for MountProbeState {
 ///
 /// Red-check: wrap the child in `Semantics` only while the node can take
 /// focus — the probe mounts a second time on every row.
+/// ```diff
+/// src/interaction/focus.rs
+///  } else {
+/// -    Semantics::new()
+/// +    return BoxedView::new(
+/// +        AnchoredBox::new(self.anchor.clone(), view.child.clone()).into_view(),
+/// +    );
+///  };
+/// ```
 pub(crate) fn a_focus_keeps_its_subtree_when_it_stops_being_focusable() {
     let own = FocusNode::with_debug_label("own flag");
     let page = FocusScopeNode::new();
@@ -1122,9 +1137,17 @@ impl StatelessView for ControllerInBuild {
 /// `build` is not built again under the drag, so its position is the one the
 /// contact moves and every step of a held drag paints new content.
 ///
-/// Red-check: have an element's update rebuild its child whether or not the
-/// child's view is the one it already holds — the frames freeze after the
-/// first step.
+/// Red-check: have an element's update rebuild its child whether or not the view offered is the
+/// one it holds or an equal one; the frames freeze after the first step.
+/// ```diff
+/// /crates/flui-view/src/element/dispatch.rs
+/// -        && core.is_taken_from(shared)
+/// +        && false
+/// +        && core.is_taken_from(shared)
+/// @@
+/// -    if new_ref.should_skip_rebuild(core.view()) {
+/// +    if false && new_ref.should_skip_rebuild(core.view()) {
+/// ```
 pub(crate) fn the_first_focus_gain_does_not_rebuild_the_app_under_a_drag() {
     use crate::common::{lay_out, tight};
 
@@ -1159,6 +1182,11 @@ pub(crate) fn the_first_focus_gain_does_not_rebuild_the_app_under_a_drag() {
 ///
 /// Red-check: let a scheduled rebuild's wake unwind into its caller (the
 /// losing widget never hears it lost focus).
+/// ```diff
+/// /crates/flui-view/src/owner/external_build_inbox.rs
+/// -        wake.contain(|| self.request_frame_if_needed(has_fresh_work, request_frame));
+/// +        self.request_frame_if_needed(has_fresh_work, request_frame);
+/// ```
 pub(crate) fn a_failing_frame_request_still_delivers_every_focus_edge() {
     use std::cell::RefCell;
     use std::sync::Arc;
@@ -1249,6 +1277,12 @@ impl StatelessView for SettledField {
 ///
 /// Red-check: leave the scope's descendants out of the delivery of its
 /// eligibility change; the field keeps offering focus under a barred scope.
+/// ```diff
+/// /crates/flui-interaction/src/focus/focus_scope.rs
+/// -        if descendants
+/// +        if false
+/// +            && descendants
+/// ```
 pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it() {
     use flui_protocol::wire::ActionName;
     use flui_testing::scenario::{Tester, find};
