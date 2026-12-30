@@ -82,7 +82,7 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
         self.skip_paint
     }
 
-    fn paint_effects(&self, size: Size) -> flui_rendering::traits::PaintEffects {
+    fn paint_effects(&self, size: Size) -> Option<flui_rendering::traits::PaintEffects> {
         self.calls.set(self.calls.get() + 1);
         assert!(
             !self.armed.get(),
@@ -99,7 +99,7 @@ impl flui_rendering::traits::RenderBox for PoisonedDescriptor {
                     size,
                     behavior: Clip::AntiAlias,
                 });
-        effects
+        Some(effects)
     }
 }
 

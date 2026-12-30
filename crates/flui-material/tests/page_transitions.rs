@@ -759,7 +759,7 @@ fn stated_motions(t: &mut flui_testing::scenario::Tester) -> Vec<flui_sdk::rende
                 node,
                 flui_sdk::geometry::Size::new(WIDTH, HEIGHT),
             )
-            .transform
+            .and_then(|effects| effects.transform)
             .map(|transform| transform.motion())
         })
         .into_iter()

@@ -1229,7 +1229,7 @@ impl LaidOut {
             node.downcast_render_object::<Mounted<RenderOpacity>>()
                 .expect("render node should be a RenderOpacity");
             node.paint_effects()
-                .opacity
+                .and_then(|effects| effects.opacity)
                 .map(flui_rendering::traits::PaintOpacity::alpha)
         })
     }
