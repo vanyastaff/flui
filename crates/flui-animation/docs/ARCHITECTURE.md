@@ -302,10 +302,11 @@ and build phase, and closes the registry (`prepare_close`, returning a `VsyncRet
   ticking.
 - **A run that answers an input moves in its first frame.** A run anchored on its first frame shows
   there the value it starts from, so an input has one frame more to wait, and inputs that come every
-  frame hold the value still. `animate_to_at_once` anchors one frame interval earlier, on the run's
-  own timeline (`FrameTick::interval`), and never earlier than the frame before. The interval is the
-  display's, not the time since the input:
-  that differs from one input to the next by up to a frame, and the first step would with it.
+  frame hold the value still. `animate_to_at_once`, and `animate_with_at_once` for a simulation that
+  goes on from what a finger did, anchor one frame interval earlier, on the run's own timeline
+  (`FrameTick::interval`), and never earlier than the frame before. A run started while its registry
+  delivers a frame begins with that frame. The interval is the display's, not the time since the
+  input: that differs from one input to the next by up to a frame, and the first step would with it.
 - **Order.** Child registries admitted at entry tick before the registry's own controllers;
   controllers tick in registration order, resolved through a `BTreeMap` keyed by slot with a
   cursor, so removing an entry keeps the order of the rest. Muting is re-read between samples

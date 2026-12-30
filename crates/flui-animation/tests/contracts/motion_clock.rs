@@ -2006,3 +2006,69 @@ fn a_run_that_answers_an_input_moves_by_the_step_of_a_paused_clock() {
         assert!((value - stepped).abs() < 1e-9, "frame {frame}: {value}");
     }
 }
+
+/// A simulation that goes on from what the user did moves in its first frame too, and a run that
+/// begins while a frame is delivered begins with that frame, wherever its turn is: one that hands
+/// its speed to another run does not add a frame of it.
+///
+/// Red-check:
+/// ```diff
+/// src/vsync.rs
+/// -                        && matches!(probe.start, RunStart::Fresh | RunStart::AtOnce)
+/// +                        && matches!(probe.start, RunStart::Fresh)
+/// ```
+#[test]
+fn a_thrown_run_moves_in_its_first_frame_and_one_begun_in_a_frame_with_it() {
+    use flui_foundation::Listenable as _;
+    use std::{cell::Cell, rc::Rc};
+    /// One unit a second, from zero.
+    struct Steady;
+    impl flui_animation::Simulation for Steady {
+        fn x(&self, time: f64) -> f64 {
+            time
+        }
+        fn dx(&self, _: f64) -> f64 {
+            1.0
+        }
+        fn is_done(&self, _: f64) -> bool {
+            false
+        }
+    }
+    for in_a_frame in [false, true] {
+        let driver = VsyncDriver::new();
+        let first = AnimationController::builder(ms(1000)).build_on(Some(driver.vsync()));
+        let thrown = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+        let mut clock = MotionClock::new();
+        clock.set_frame_interval(ms(16));
+        first.controller().forward().expect("the run is admitted");
+        driver.tick_all(&clock.frame(ms(1000)));
+        let throw = {
+            let (thrown, is_thrown) = (thrown.controller().clone(), Cell::new(false));
+            move || {
+                if !is_thrown.replace(true) {
+                    thrown.animate_with_at_once(Steady).expect("admitted");
+                }
+            }
+        };
+        let expected = if in_a_frame {
+            let _heard = first.controller().listen(Rc::new(throw));
+            driver.tick_all(&clock.frame(ms(1016)));
+            [0.0, 0.016]
+        } else {
+            throw();
+            driver.tick_all(&clock.frame(ms(1016)));
+            [0.016, 0.032]
+        };
+        let shown = thrown.controller().value();
+        driver.tick_all(&clock.frame(ms(1032)));
+        for (value, wanted) in [shown, thrown.controller().value()]
+            .into_iter()
+            .zip(expected)
+        {
+            assert!(
+                (value - wanted).abs() < 1e-9,
+                "{in_a_frame}: {value}, not {wanted}"
+            );
+        }
+    }
+}

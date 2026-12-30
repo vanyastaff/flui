@@ -98,7 +98,7 @@ impl VsyncRegistration {
             let mut inner = owner.borrow_mut();
             let active_tick = inner.active_tick;
             if let Some(registered) = inner.controllers.get_mut(&self.slot) {
-                // A fresh run started while this registry is delivering a frame
+                // A run started while this registry is delivering a frame
                 // anchors to that frame's timestamp, so an already-visited
                 // controller (such as an enclosing scrollable accepting a
                 // nested fling residual) advances on the very next frame rather
@@ -107,7 +107,7 @@ impl VsyncRegistration {
                     let probe = registered.controller.walk_probe();
                     if probe.live_running
                         && probe.generation != registered.last_gen
-                        && matches!(probe.start, RunStart::Fresh)
+                        && matches!(probe.start, RunStart::Fresh | RunStart::AtOnce)
                     {
                         let now = tick.time(probe.behavior);
                         registered.last_gen = probe.generation;
@@ -801,6 +801,11 @@ impl Vsync {
             };
             registry = parent;
         }
+    }
+
+    /// How many frames were delivered here.
+    pub(crate) fn frame(&self) -> u64 {
+        self.inner.borrow().frame
     }
 
     /// Whether the presentation this registry ticks for is building: the
