@@ -210,6 +210,12 @@ harness = false
 name = "text_startup"
 harness = false
 
+# What an environment map and a mesh cost to prepare.
+# `cargo bench -p flui-painting --bench scene3d_prepare`.
+[[bench]]
+name = "scene3d_prepare"
+harness = false
+
 # What one SVG glyph of 1 000 paths costs to convert in the release profile,
 # the figure ADR-0476 sets its bar on. Run with
 # `cargo bench -p flui-painting --features testing --bench svg_glyph_convert`.
