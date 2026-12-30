@@ -1,8 +1,13 @@
 //! What a rounded clip layer keeps of its shape, and what keeping it asks of the heap.
 
-use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Radius, Rect};
+use std::time::Duration;
+
+use flui_foundation::geometry::{Corners, Edges, Offset, RRect, RSuperellipse, Radius, Rect};
 use flui_foundation::testing::heap::HeapCounts;
-use flui_layer::{ClipRRectLayer, ClipSuperellipseLayer, Effect, LayerClip};
+use flui_layer::{
+    ClipMotion, ClipRRectLayer, ClipSuperellipseLayer, ClipTrack, CubicBezier, CubicBezierTrack,
+    Effect, LayerClip, TrackError, TrackTime,
+};
 use flui_painting::paint::Clip;
 
 fn card() -> Rect {
@@ -67,4 +72,26 @@ fn a_clip_gives_back_the_shape_it_was_made_of() {
             squircle.translate_offset(by)
         );
     }
+}
+
+#[test]
+fn a_moving_clip_gives_the_shape_of_the_time_asked() -> Result<(), TrackError> {
+    let start = TrackTime::from_nanos(0);
+    let length = Duration::from_millis(100);
+    let to = |from, to| {
+        CubicBezierTrack::try_new(CubicBezier::LINEAR, start, length, from, to).map(Into::into)
+    };
+    let insets = Edges::new(to(0.0, 0.0)?, to(0.0, 0.0)?, to(20.0, 0.0)?, to(0.0, 0.0)?);
+    let track = ClipTrack::new(card(), ClipMotion::new(insets, Corners::all(to(4.0, 8.0)?)));
+    let clip = LayerClip::<RRect>::from(track.clone());
+    for (at, height) in [
+        (start, 20.0),
+        (start.saturating_add(length / 2), 30.0),
+        (TrackTime::REST, 40.0),
+    ] {
+        assert_eq!(clip.at(at), track.shape_at(at));
+        assert_eq!(clip.at(at).height(), height);
+    }
+    assert_eq!(clip.bounds(), card());
+    Ok(())
 }
