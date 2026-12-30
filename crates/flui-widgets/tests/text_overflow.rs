@@ -14,8 +14,9 @@ use flui_protocol::audit::AuditRule;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
-use flui_view::IntoView;
-use flui_widgets::{AnimatedDefaultTextStyle, DefaultTextStyle, RichText, Text};
+use flui_view::prelude::*;
+use flui_view::{BoxedView, ViewExt};
+use flui_widgets::{AnimatedDefaultTextStyle, DefaultTextLimits, DefaultTextStyle, RichText, Text};
 
 const NAME: &str = "Quarterly report for the board.pdf";
 
@@ -163,28 +164,69 @@ fn the_keyboard_stops_at_the_links_a_cut_text_shows() {
     }
 }
 
-/// A text that names no overflow takes the one of the style around it, as it takes the most lines;
-/// one that names its own keeps it.
+/// A text that names no line limit or overflow takes those around it, through the style of a
+/// component between them; one that names its own keeps it.
 #[test]
-fn a_text_takes_the_overflow_of_the_style_around_it() {
-    let around = |text: Text| {
-        let style = DefaultTextStyle::new(TextStyle::new(), text);
+fn a_text_takes_the_limits_around_it() {
+    let around = |child: BoxedView| {
         page(
-            style.overflow(TextOverflow::Ellipsis).max_lines(1),
+            DefaultTextLimits::new(1, TextOverflow::Ellipsis, child),
             100.0,
             100.0,
         )
     };
-    let text = |view| shown(&mut Tester::mount(view)).1;
-    let cut = text(around(Text::new(NAME)));
-    assert!(cut.ends_with('…'), "{cut}");
+    let styled = |text: Text| DefaultTextStyle::new(TextStyle::new(), text);
+    let animated = |text: Text| AnimatedDefaultTextStyle::new(TextStyle::new(), text);
+    let text = |view| shown(&mut Tester::mount(view));
+    for (case, child) in [
+        ("alone", Text::new(NAME).boxed()),
+        ("under a style", styled(Text::new(NAME)).boxed()),
+        ("under an animated style", animated(Text::new(NAME)).boxed()),
+    ] {
+        let (_, cut, lines) = text(around(child));
+        assert!(cut.ends_with('…') && lines == 1, "{case}: {cut}, {lines}");
+    }
     let own = Text::new(NAME).overflow(TextOverflow::StartEllipsis);
-    let cut = text(around(own));
-    assert!(cut.starts_with('…'), "{cut}");
-    let animated = AnimatedDefaultTextStyle::new(TextStyle::new(), Text::new(NAME));
-    let animated = animated.overflow(TextOverflow::Ellipsis).max_lines(1);
-    let cut = text(page(animated, 100.0, 100.0));
-    assert!(cut.ends_with('…'), "{cut}");
+    let (_, cut, lines) = text(around(styled(own).boxed()));
+    assert!(cut.starts_with('…') && lines == 1, "{cut}, {lines}");
+    let (_, whole, lines) = text(around(Text::new(NAME).max_lines(0).boxed()));
+    assert!(whole == NAME && lines > 1, "{whole}, {lines}");
+}
+
+/// A text under the limits around it, but for `max_lines` lines.
+#[derive(Clone, PartialEq, StatelessView)]
+struct OfLines {
+    max_lines: u32,
+}
+
+impl StatelessView for OfLines {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        DefaultTextLimits::merge(ctx, Text::new(NAME)).max_lines(self.max_lines)
+    }
+}
+
+/// Limits merged with those around them change what they name and follow the rest, where nothing
+/// else builds them again. Limits made anew take the place of both.
+#[test]
+fn merged_limits_change_what_they_name() {
+    let of =
+        |overflow, inner: BoxedView| page(DefaultTextLimits::new(1, overflow, inner), 100.0, 100.0);
+    let merged = || OfLines { max_lines: 2 }.boxed();
+    let mut t = Tester::mount(of(TextOverflow::Ellipsis, merged()));
+    let (_, cut, lines) = shown(&mut t);
+    assert!(cut.ends_with('…') && lines == 2, "{cut}, {lines}");
+
+    t.replace_root(of(TextOverflow::Clip, merged()));
+    t.settle();
+    let (_, clipped, lines) = shown(&mut t);
+    assert!(clipped == NAME && lines == 2, "{clipped}, {lines}");
+
+    let anew = DefaultTextLimits::new(0, TextOverflow::Visible, Text::new(NAME));
+    t.replace_root(of(TextOverflow::Ellipsis, anew.boxed()));
+    t.settle();
+    let (_, whole, lines) = shown(&mut t);
+    assert!(whole == NAME && lines > 2, "{whole}, {lines}");
+    t.finish();
 }
 
 /// A text that names no alignment takes the one of the style around it.
