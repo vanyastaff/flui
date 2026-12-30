@@ -2898,6 +2898,413 @@
      }
     }
    }
+  },
+  {
+   "name": "baseline_row",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 20,
+       "baseline": 16
+      }
+     },
+     {
+      "child": {
+       "kind": "Line",
+       "width": 60,
+       "height": 50,
+       "baseline": 40
+      }
+     },
+     {
+      "child": {
+       "kind": "Line",
+       "width": 30,
+       "height": 30,
+       "baseline": 6
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "baseline_row_child_without_line",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 50,
+       "baseline": 40
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "Line",
+       "width": 20,
+       "height": 12,
+       "baseline": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "baseline_row_with_flex",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "flex": 1,
+      "fit": "tight",
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 20,
+       "baseline": 16
+      }
+     },
+     {
+      "flex": 2,
+      "fit": "loose",
+      "child": {
+       "kind": "Line",
+       "width": 60,
+       "height": 50,
+       "baseline": 40
+      }
+     },
+     {
+      "child": {
+       "kind": "Line",
+       "width": 30,
+       "height": 30,
+       "baseline": 6
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "baseline_row_through_padding_and_align",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Padding",
+       "left": 3,
+       "top": 12,
+       "right": 0,
+       "bottom": 5,
+       "child": {
+        "kind": "Line",
+        "width": 40,
+        "height": 20,
+        "baseline": 16
+       }
+      }
+     },
+     {
+      "child": {
+       "kind": "Align",
+       "x": 0,
+       "y": 1,
+       "widthFactor": 1,
+       "heightFactor": 2,
+       "child": {
+        "kind": "Line",
+        "width": 30,
+        "height": 30,
+        "baseline": 24
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "baseline_box_lowers_its_child",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Baseline",
+    "baseline": 60,
+    "child": {
+     "kind": "Line",
+     "width": 40,
+     "height": 20,
+     "baseline": 16
+    }
+   }
+  },
+  {
+   "name": "baseline_box_lifts_its_child",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Baseline",
+    "baseline": 10,
+    "child": {
+     "kind": "Line",
+     "width": 40,
+     "height": 50,
+     "baseline": 40
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_baseline_row",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "baseline",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "child": {
+        "kind": "Line",
+        "width": 40,
+        "height": 40,
+        "baseline": 8
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 60,
+        "height": 30,
+        "baseline": 30
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_baseline_row_with_flex",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "baseline",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "flex": 1,
+       "fit": "tight",
+       "child": {
+        "kind": "Line",
+        "width": 40,
+        "height": 10,
+        "baseline": 8
+       }
+      },
+      {
+       "flex": 1,
+       "fit": "loose",
+       "child": {
+        "kind": "Line",
+        "width": 20,
+        "height": 60,
+        "baseline": 0
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 12,
+        "height": 100,
+        "baseline": 100
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_unbounded_over_baseline_row",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "baseline",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "child": {
+        "kind": "Line",
+        "width": 40,
+        "height": 40,
+        "baseline": 8
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 60,
+        "height": 30,
+        "baseline": 30
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_baseline_box",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "departs": "Flutter gives a Baseline the height of its child alone, without the way it is lowered, so the child hangs out of the box",
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Baseline",
+     "baseline": 60,
+     "child": {
+      "kind": "Line",
+      "width": 40,
+      "height": 20,
+      "baseline": 16
+     }
+    }
+   }
+  },
+  {
+   "name": "baseline_row_over_box_with_lineless_child",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "departs": "A Baseline says where its baseline is. Flutter forgets it when the child has none of its own, and leaves the box at the top of the row",
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 50,
+       "baseline": 40
+      }
+     },
+     {
+      "child": {
+       "kind": "Baseline",
+       "baseline": 10,
+       "child": {
+        "kind": "SizedBox",
+        "width": 30,
+        "height": 20
+       }
+      }
+     }
+    ]
+   }
   }
  ]
 }

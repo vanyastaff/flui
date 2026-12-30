@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,6 +79,17 @@ Widget _node(Map<String, dynamic> node, List<GlobalKey> keys) {
   }
 
   switch (node['kind'] as String) {
+    case 'Line':
+      return _Line(
+          key: key,
+          size: Size(_number(node['width']), _number(node['height'])),
+          baseline: _maybe(node['baseline']));
+    case 'Baseline':
+      return Baseline(
+          key: key,
+          baseline: _number(node['baseline']),
+          baselineType: TextBaseline.alphabetic,
+          child: child());
     case 'SizedBox':
       return SizedBox(
           key: key, width: _maybe(node['width']), height: _maybe(node['height']), child: child());
@@ -125,6 +137,7 @@ Widget _node(Map<String, dynamic> node, List<GlobalKey> keys) {
         mainAxisAlignment: MainAxisAlignment.values.byName(node['mainAxisAlignment'] as String),
         crossAxisAlignment:
             CrossAxisAlignment.values.byName(node['crossAxisAlignment'] as String),
+        textBaseline: TextBaseline.alphabetic,
         mainAxisSize: MainAxisSize.values.byName(node['mainAxisSize'] as String),
         spacing: _number(node['spacing']),
         children: (node['children'] as List<dynamic>).map((dynamic each) {
@@ -180,4 +193,48 @@ Widget _node(Map<String, dynamic> node, List<GlobalKey> keys) {
       );
   }
   throw ArgumentError('no widget for ${node['kind']}');
+}
+
+/// A box of a size and a baseline of its own, as a line of text is without a font to measure.
+class _Line extends LeafRenderObjectWidget {
+  const _Line({super.key, required this.size, this.baseline});
+
+  final Size size;
+  final double? baseline;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderLine(size, baseline);
+}
+
+class _RenderLine extends RenderBox {
+  _RenderLine(this.wanted, this.baseline);
+
+  final Size wanted;
+  final double? baseline;
+
+  @override
+  double computeMinIntrinsicWidth(double height) => wanted.width;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) => wanted.width;
+
+  @override
+  double computeMinIntrinsicHeight(double width) => wanted.height;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => wanted.height;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.constrain(wanted);
+
+  @override
+  double? computeDryBaseline(BoxConstraints constraints, TextBaseline type) => baseline;
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline type) => baseline;
+
+  @override
+  void performLayout() {
+    size = constraints.constrain(wanted);
+  }
 }

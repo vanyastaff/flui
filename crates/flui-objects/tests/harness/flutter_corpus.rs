@@ -4,16 +4,17 @@
 //! 3.50.4's answer, the offset from the case's root and the size of every node.
 //!
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
-//! `IntrinsicWidth`, `IntrinsicHeight`, `Flex`, `Stack` or `Wrap`, named as the widget whose
-//! render object it is. A `Flex` child's slot carries `flex` and `fit`, a `Stack` child's slot its
-//! insets and size. The answers list the nodes in the order the case does: a node, then its
-//! children. A case whose layout FLUI keeps apart from Flutter's on purpose says why in `departs`
-//! (ADR-0027).
+//! `IntrinsicWidth`, `IntrinsicHeight`, `Baseline`, `Flex`, `Stack` or `Wrap`, named as the
+//! widget whose render object it is, or a `Line`: a box of a size and a baseline of its own, what
+//! a line of text is without a font. A `Flex` child's slot carries `flex` and `fit`, a `Stack`
+//! child's slot its insets and size. The answers list the nodes in the order the case does: a
+//! node, then its children. A case whose layout FLUI keeps apart from Flutter's on purpose says
+//! why in `departs` (ADR-0027).
 
 use flui_foundation::geometry::{EdgeInsets, Offset, Size};
 use flui_objects::{
     AspectRatioFactor, CrossAxisAlignment, MainAxisAlignment, MainAxisSize, RenderAlign,
-    RenderAspectRatio, RenderConstrainedBox, RenderFlex, RenderIntrinsicHeight,
+    RenderAspectRatio, RenderBaseline, RenderConstrainedBox, RenderFlex, RenderIntrinsicHeight,
     RenderIntrinsicWidth, RenderPadding, RenderStack, RenderWrap, StackFit, WrapAlignment,
     WrapCrossAlignment,
 };
@@ -22,7 +23,10 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{FlexFit, FlexParentData, StackParentData};
 use flui_rendering::testing::{LayoutRun, RenderTester, TreeNode, box_node, inspect};
+use flui_rendering::traits::TextBaseline;
 use serde_json::{Map, Value};
+
+use super::SizedBaselineProbe;
 
 /// The cases, as the generator reads them.
 const CASES: &str = include_str!("../fixtures/flutter-3.50.4/cases.json");
@@ -114,6 +118,7 @@ fn cross_axis_alignment(name: &str) -> CrossAxisAlignment {
         "end" => CrossAxisAlignment::End,
         "center" => CrossAxisAlignment::Center,
         "stretch" => CrossAxisAlignment::Stretch,
+        "baseline" => CrossAxisAlignment::Baseline,
         other => panic!("no cross axis alignment {other}"),
     }
 }
@@ -148,6 +153,14 @@ fn tree(node: &Value) -> TreeNode {
         None => parent,
     };
     match text(node, "kind") {
+        "Line" => box_node(SizedBaselineProbe {
+            box_size: Size::new(number(node, "width"), number(node, "height")),
+            alphabetic_offset: maybe(node, "baseline"),
+        }),
+        "Baseline" => with_child(box_node(Mounted::new(RenderBaseline::new(
+            TextBaseline::Alphabetic,
+            number(node, "baseline"),
+        )))),
         "SizedBox" => with_child(box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::tight_for(maybe(node, "width"), maybe(node, "height")),
         )))),
@@ -198,6 +211,7 @@ fn tree(node: &Value) -> TreeNode {
                 "max" => MainAxisSize::Max,
                 other => panic!("no main axis size {other}"),
             })
+            .with_text_baseline(TextBaseline::Alphabetic)
             .with_spacing(number(node, "spacing"));
             box_node(flex).children(slots(node).iter().map(|slot| {
                 // The generator reads an absent fit as `FlexFit.loose`, `Flexible`'s default.
