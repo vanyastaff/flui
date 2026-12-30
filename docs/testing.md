@@ -1391,7 +1391,8 @@ geometry and the draw commands are finite and the frame after it is idle
 (`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`), and a hit names only
 boxes under the point (`a_hit_names_only_boxes_under_the_point`). The predictions, the finite and idle
 frame and the layout by its constraints alone are asked again of each row under 256 constraints drawn at
-random (`any_constraints::each_row`), which names the smallest that break them. A type a contract cannot hold of
+random (`any_constraints::each_row`), which names the smallest that break them; of a type that keeps a place,
+a scrolled viewport for one, the last asks the sizes alone. A type a contract cannot hold of
 is listed beside it with the reason. A new type's row in the table gives it all of them, and its
 hand-written rows hold what the type alone does.
 

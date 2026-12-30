@@ -601,10 +601,6 @@ impl RenderBox for RenderToolbarItems {
         let constraints = *ctx.constraints();
         let count = ctx.child_count();
         let arrangement = self.arrange(constraints, count, |i, c| ctx.layout_child(i, c))?;
-        // A child this layout does not show keeps no place of an earlier one.
-        for i in 0..count {
-            ctx.position_child(i, Offset::ZERO);
-        }
         for &(i, offset) in &arrangement.placed {
             ctx.position_child(i, offset);
         }

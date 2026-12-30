@@ -1090,6 +1090,7 @@ pub(crate) fn a_reused_attempt_allocation_retains_nothing_for_the_retired_attemp
 /// Fails if the laid-out width is the shaper's rounding of the least width.
 #[test]
 fn a_text_as_wide_as_its_least_width_is_exactly_as_wide() {
+    use flui_painting::{LongTextPainter, TextMeasurement, TextSizing};
     let fonts = flui_painting::FontCollection::new();
     fonts
         .register_font(include_bytes!("../assets/fonts/Roboto-Regular.ttf"))
@@ -1108,5 +1109,15 @@ fn a_text_as_wide_as_its_least_width_is_exactly_as_wide() {
         assert_eq!(painter.size().width, least);
         let dry = painter.dry_size(&mut context, least, 400.0);
         assert_eq!(dry.expect("the text is measured"), painter.size());
+
+        let mut blocks = LongTextPainter::new("AAA\nA", TextStyle::new(), TextDirection::Ltr);
+        let sizing = TextSizing::fixed();
+        let mut measurement = TextMeasurement::new(&mut context, &sizing);
+        blocks
+            .layout(&mut measurement, least, 400.0)
+            .expect("the blocks are laid out");
+        assert_eq!(blocks.size().width, least, "in blocks");
+        let dry = blocks.dry_size(&mut measurement, least, 400.0);
+        assert_eq!(dry.expect("the blocks are measured"), blocks.size());
     }
 }

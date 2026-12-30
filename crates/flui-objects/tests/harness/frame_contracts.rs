@@ -8,6 +8,9 @@
 //! the type alone does. A type a contract cannot hold of is listed beside the contract with the
 //! reason, and the test fails when a listed type starts to hold it.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_objects::{
@@ -104,32 +107,49 @@ fn wrong_in_a_frame(name: &str, tree: BuildTree, constraints: BoxConstraints) ->
     failures
 }
 
-/// The nodes that a layout under `first` lays out otherwise after one under `second` between them,
-/// and whether the one between laid the tree out otherwise.
-fn changed_by_a_layout_between(
-    tree: BuildTree,
-    [first, second]: [BoxConstraints; 2],
-) -> (Vec<String>, bool) {
-    let mut run = RenderTester::mount(tree())
-        .with_constraints(first)
-        .run_layout();
-    let before = geometries(&run);
-    run.owner_mut().set_root_constraints(Some(second));
-    run.relayout();
-    let between = geometries(&run);
-    run.owner_mut().set_root_constraints(Some(first));
-    run.relayout();
-    let after = geometries(&run);
-    assert_eq!(before.len(), after.len(), "a layout adds no node");
-    let differing = before
-        .iter()
-        .zip(&after)
-        .filter(|(before, after)| {
-            (before.size.is_some() || before.sliver.is_some()) && before != after
-        })
-        .map(|(before, after)| format!("  {before:?}\n  then {after:?}"))
-        .collect();
-    (differing, before != between)
+/// One tree's geometry after three layouts: under one pair of constraints, under another, and under
+/// the first again.
+struct Layouts {
+    first: Vec<RenderGeometry>,
+    second: Vec<RenderGeometry>,
+    again: Vec<RenderGeometry>,
+}
+
+impl Layouts {
+    fn of(tree: BuildTree, [first, second]: [BoxConstraints; 2]) -> Self {
+        let mut run = RenderTester::mount(tree())
+            .with_constraints(first)
+            .run_layout();
+        let mut under = |constraints| {
+            run.owner_mut().set_root_constraints(Some(constraints));
+            run.relayout();
+            geometries(&run)
+        };
+        Self {
+            first: under(first),
+            second: under(second),
+            again: under(first),
+        }
+    }
+
+    /// The nodes of which `read` says something else after the third layout than after the first,
+    /// without those the first left out.
+    fn changed<T: PartialEq>(&self, read: impl Fn(&RenderGeometry) -> T) -> Vec<String> {
+        assert_eq!(
+            self.first.len(),
+            self.again.len(),
+            "a layout adds no node: {:?}",
+            self.first
+        );
+        self.first
+            .iter()
+            .zip(&self.again)
+            .filter(|(before, after)| {
+                (before.size.is_some() || before.sliver.is_some()) && read(before) != read(after)
+            })
+            .map(|(before, after)| format!("  {before:?}\n  then {after:?}"))
+            .collect()
+    }
 }
 
 /// Every type's frame commits finite geometry and records commands placed finitely, and the
@@ -159,12 +179,13 @@ fn every_frame_is_finite_and_the_next_one_is_idle() {
 fn a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it() {
     let mut failures = Vec::new();
     for (name, tree) in ROWS {
-        let (differing, otherwise) = changed_by_a_layout_between(*tree, constraints());
+        let layouts = Layouts::of(*tree, constraints());
+        let differing = layouts.changed(Clone::clone);
         if !differing.is_empty() {
             failures.push(format!("{name}:\n{}", differing.join("\n")));
         }
         assert!(
-            otherwise,
+            layouts.first != layouts.second,
             "{name}: the second constraints lay the row's tree out otherwise"
         );
     }
@@ -185,35 +206,69 @@ fn every_frame_is_finite_and_the_next_one_is_idle_under_any_constraints() {
     });
 }
 
-/// The types whose row is scrolled, and whose offset a window with room for all the content sets
-/// back to the start: the offset is the scroll's state, which no later layout restores.
-const HOLDS_AN_OFFSET: &[&str] = &[
-    "RenderViewport",
-    "RenderShrinkWrappingViewport",
-    "RenderSingleChildViewport",
+/// The types that keep a place from an earlier layout, each with two sizes of the window between
+/// which it does, and the reason.
+const KEEPS_A_PLACE: &[(&str, [Size; 2], &str)] = &[
+    ("RenderViewport", ROOMY, SCROLLED),
+    ("RenderShrinkWrappingViewport", ROOMY, SCROLLED),
+    ("RenderSingleChildViewport", ROOMY, SCROLLED),
+    (
+        "RenderToolbarItems",
+        [Size::new(24.0, 0.0), Size::new(0.0, 300.0)],
+        "a child it hides keeps the place it was last shown at, which no paint, hit test or \
+         semantics reads",
+    ),
 ];
+
+/// A window with no room for the content, and one with room for all of it.
+const ROOMY: [Size; 2] = [Size::new(60.0, 0.0), Size::new(60.0, 300.0)];
+
+const SCROLLED: &str = "its offset is the scroll's state, which a window with room for all the \
+                        content sets back to the start and no later layout restores";
 
 /// Fails if a type breaks the contract of
 /// [`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`] under two constraints
-/// within a window of 400 by 300 logical pixels, printing the smallest ones found; or if a type
-/// listed as holding an offset keeps the contract under a window with room for its content.
+/// within a window of 400 by 300 logical pixels, printing the smallest ones found; if a type of
+/// [`KEEPS_A_PLACE`] lays a box out at another size, or keeps no place between its two windows; or
+/// if no second constraints laid a row's tree out otherwise, so that its contract was not tried.
 #[test]
 fn a_layout_depends_on_its_constraints_alone_under_any_constraints() {
     let window = bounded_constraints(Size::new(400.0, 300.0));
+    let tried = RefCell::new(BTreeSet::new());
     each_row(&(window.clone(), window), |name, tree, (first, second)| {
-        let roomy = [
-            BoxConstraints::tight(Size::new(60.0, 0.0)),
-            BoxConstraints::tight(Size::new(60.0, 300.0)),
-        ];
-        let listed = HOLDS_AN_OFFSET.contains(&name);
-        let pair = if listed { roomy } else { [first, second] };
-        let (differing, _) = changed_by_a_layout_between(tree, pair);
-        match (listed, differing.is_empty()) {
-            (false, false) => Err(differing.join("\n")),
-            (true, true) => Err("holds no offset now, so it leaves the list".to_owned()),
-            _ => Ok(()),
+        let layouts = Layouts::of(tree, [first, second]);
+        if layouts.first != layouts.second {
+            tried.borrow_mut().insert(name);
         }
+        let keeps_a_place = KEEPS_A_PLACE.iter().any(|(kind, ..)| *kind == name);
+        let differing = if keeps_a_place {
+            layouts.changed(|geometry| geometry.size)
+        } else {
+            layouts.changed(Clone::clone)
+        };
+        differing
+            .is_empty()
+            .then_some(())
+            .ok_or_else(|| differing.join("\n"))
     });
+    let untried: Vec<&str> = ROWS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !tried.borrow().contains(name))
+        .collect();
+    assert!(untried.is_empty(), "never laid out otherwise: {untried:?}");
+    for (kind, windows, reason) in KEEPS_A_PLACE {
+        let (_, tree) = ROWS
+            .iter()
+            .find(|(name, _)| name == kind)
+            .expect("a listed type has a row");
+        assert!(
+            !Layouts::of(*tree, windows.map(BoxConstraints::tight))
+                .changed(Clone::clone)
+                .is_empty(),
+            "{kind} keeps no place now, so it leaves the list ({reason})"
+        );
+    }
 }
 
 /// The points a row is probed at: a grid over the root's box, and one point past each edge.

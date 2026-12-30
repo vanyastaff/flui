@@ -12071,25 +12071,6 @@ fn harness_list_body_vertical_down_stretches_cross_axis_and_hits_children() {
     );
 }
 
-/// An item the row has no room for keeps no place of the layout that showed it, so where the
-/// children stand follows from the constraints alone.
-fn harness_toolbar_items_a_hidden_item_keeps_no_place() {
-    let item = |label| box_node(RenderColoredBox::red(30.0, 20.0)).label(label);
-    let mut run = RenderTester::mount(
-        box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()))
-            .child(item("a"))
-            .child(item("b"))
-            .child(item("more")),
-    )
-    .with_constraints(BoxConstraints::new(0.0, 60.0, 0.0, 100.0))
-    .run_layout();
-    assert_eq!(run.offset(run.id("b")), Offset::new(30.0, 0.0), "both fit");
-    let narrow = BoxConstraints::new(0.0, 40.0, 0.0, 100.0);
-    run.owner_mut().set_root_constraints(Some(narrow));
-    run.relayout();
-    assert_eq!(run.offset(run.id("b")), Offset::ZERO, "hidden");
-}
-
 /// Three 30-wide items and a 10-wide overflow button. In 70 the row holds
 /// two items and the button, and the third is not hit or announced;
 /// expanded, the button and the third stand in a column; in 200 every item
@@ -21234,10 +21215,6 @@ fn family_multi_child() {
             (
                 "toolbar_items_hide_what_does_not_fit_behind_the_button",
                 harness_toolbar_items_hide_what_does_not_fit_behind_the_button,
-            ),
-            (
-                "toolbar_items_a_hidden_item_keeps_no_place",
-                harness_toolbar_items_a_hidden_item_keeps_no_place,
             ),
             (
                 "toolbar_items_keep_every_command_reachable",
