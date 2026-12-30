@@ -448,6 +448,7 @@ fn starts(extents: &[f64], gap: f64) -> TrackExtents {
 /// ```
 /// use flui_foundation::geometry::{Offset, Size};
 /// use flui_objects::{RenderColoredBox, RenderGrid, TrackSize};
+/// use flui_rendering::constraints::BoxConstraints;
 /// use flui_rendering::layout::Mounted;
 /// use flui_rendering::testing::{Probe, RenderTester, box_node};
 ///
@@ -458,7 +459,7 @@ fn starts(extents: &[f64], gap: f64) -> TrackExtents {
 ///         .child(box_node(RenderColoredBox::blue(10.0, 20.0)))
 ///         .child(box_node(RenderColoredBox::red(10.0, 20.0)).label("third")),
 /// )
-/// .with_size(Size::new(100.0, 100.0))
+/// .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
 /// .run_frame();
 /// assert_eq!(run.offset(run.id("third")), Offset::new(0.0, 25.0));
 /// ```
