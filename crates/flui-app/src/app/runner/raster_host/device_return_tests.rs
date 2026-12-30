@@ -2,6 +2,10 @@
 //! tries, what each answer of the driver leaves, and what the windows' surfaces do meanwhile.
 //! Every device here is lost on purpose, on a clock the test moves.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use flui_engine::RasterPlacement;
@@ -10,7 +14,7 @@ use flui_engine::executor::SlotVisibility;
 use flui_engine::surface::SurfaceState;
 use flui_engine::testing::{ScriptedAnswer, ScriptedProbe, ScriptedSlots, SlotCall};
 use flui_foundation::geometry::Offset;
-use flui_foundation::{ManualClock, MonotonicClock as _};
+use flui_foundation::{ManualClock, MonotonicClock as _, PresentationAddress};
 use flui_interaction::events::make_down_event;
 use flui_platform::{PlatformInput, input::pointer::PointerKind};
 use flui_runtime::frame_failure::{DeviceRecovery, FrameFailureHandler, FrameFailureKind};
@@ -18,7 +22,7 @@ use flui_scheduler::ClockSource;
 use web_time::Instant;
 
 use super::RasterSlot;
-use super::tests::window_placed;
+use super::tests::{slot_of, window_placed};
 use crate::app::runner::run_clock::{InstalledClock, install};
 use crate::app::ui_runtime::UiRuntime;
 
@@ -538,4 +542,254 @@ fn the_application_is_told_what_its_request_came_to() {
     drop(hold);
     window.answers();
     assert_eq!(window.slot.device, DeviceHealth::Healthy);
+}
+
+/// A window whose handles the platform took back, or whose platform code panics when asked.
+struct NoHandle {
+    panics: bool,
+}
+
+impl raw_window_handle::HasWindowHandle for NoHandle {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        assert!(!self.panics, "scripted window handle panic");
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for NoHandle {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        assert!(!self.panics, "scripted display handle panic");
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
+impl flui_platform::SurfaceTarget for NoHandle {
+    fn pre_present_notify(
+        &self,
+        _: Option<flui_foundation::FrameStamp>,
+        _: flui_platform::SwapChainStatistics,
+    ) {
+    }
+
+    fn keep_past_close(&self) {}
+}
+
+impl Window {
+    /// Put `target` where the surfaces of the window at `address` are made.
+    fn make_surfaces_over(&self, address: PresentationAddress, target: NoHandle) {
+        self.slot
+            .host
+            .try_with(|host| {
+                let placed = host.placed.as_mut().expect("placed");
+                let slot = placed.slots.get_mut(&address).expect("attached");
+                slot.surface_target = Arc::new(target);
+            })
+            .expect("the host is idle");
+    }
+
+    /// Whether a worker nobody waits for is done with the driver.
+    fn a_worker_ended(&self) -> bool {
+        self.slot
+            .host
+            .try_read(|host| {
+                let placed = host.placed.as_ref().expect("placed");
+                placed.device_return.a_hung_worker_ended()
+            })
+            .expect("the host is idle")
+    }
+
+    /// Another window of the same context, on a runtime of its own, and the frames it was asked
+    /// for from outside.
+    fn beside(&self) -> (UiRuntime, RasterSlot, Arc<AtomicUsize>) {
+        let runtime = UiRuntime::for_test();
+        runtime
+            .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 20.0))
+            .expect("the root attaches");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let slot = slot_of(&runtime, self.slot.host.clone());
+        let counted = Arc::clone(&asked);
+        self.slot
+            .host
+            .try_with(|host| {
+                let placed = host.placed.as_mut().expect("placed");
+                let record = placed.slots.get_mut(&slot.address).expect("attached");
+                record.redraw = Some(Arc::new(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }));
+                placed.redraws.follow(&placed.slots);
+            })
+            .expect("the host is idle");
+        (runtime, slot, asked)
+    }
+}
+
+/// Two windows share the device: the one whose frames neither lost it nor brought it back is
+/// asked for a frame at the give-up and at the return, and that frame, which nothing else calls
+/// for, freezes it and draws it again.
+#[test]
+fn a_window_beside_hears_of_the_give_up_and_of_the_return() {
+    let mut window = Window::shown();
+    let (mut runtime, mut slot, asked) = window.beside();
+    let now = window.now();
+    assert!(slot.pump(&mut runtime, now, None), "both are shown");
+    assert_eq!(slot.frame_deadline(), None, "and idle");
+
+    let before = asked.load(Ordering::SeqCst);
+    window.lose_the_device();
+    assert!(
+        asked.load(Ordering::SeqCst) > before,
+        "asked at the give-up"
+    );
+    assert!(slot.frame_deadline().is_some());
+    slot.pump(&mut runtime, now, None);
+    assert!(
+        runtime
+            .primary_device_recovery()
+            .is_some_and(DeviceRecovery::is_abandoned)
+    );
+    assert_eq!(slot.frame_deadline(), None, "told once");
+
+    window.wake_at_the_deadline();
+    let before = asked.load(Ordering::SeqCst);
+    // Only the first window's frames take the answer.
+    let gives_up = std::time::Instant::now() + WORKER_WAIT;
+    while window.slot.device != DeviceHealth::Healthy {
+        assert!(std::time::Instant::now() < gives_up, "no device came");
+        window.wake();
+        std::thread::yield_now();
+    }
+    assert!(asked.load(Ordering::SeqCst) > before, "asked at the return");
+    assert!(slot.frame_deadline().is_some());
+    let now = window.now();
+    assert!(slot.pump(&mut runtime, now, None), "drawn again");
+    assert_eq!(runtime.primary_device_recovery(), None);
+}
+
+/// The window whose application asked is told its answer, whichever window's frame took it.
+#[test]
+fn a_refusal_taken_by_another_windows_frame_reaches_the_window_that_asked() {
+    let mut window = Window::shown();
+    let (mut runtime, mut slot, asked) = window.beside();
+    let now = window.now();
+    slot.pump(&mut runtime, now, None);
+    window.lose_the_device();
+    slot.pump(&mut runtime, now, None);
+    window.slots.script_probe(ScriptedProbe::Nothing);
+    assert!(runtime.retry_render_device());
+    slot.pump(&mut runtime, now, None);
+    assert_eq!(window.slots.probes(), 1);
+    assert!(
+        !runtime
+            .primary_device_recovery()
+            .is_some_and(DeviceRecovery::is_abandoned),
+        "awaited"
+    );
+    let before = asked.load(Ordering::SeqCst);
+    window.answers();
+    assert!(asked.load(Ordering::SeqCst) > before);
+    assert!(slot.frame_deadline().is_some(), "its answer is due");
+    slot.pump(&mut runtime, now, None);
+    assert!(
+        runtime
+            .primary_device_recovery()
+            .is_some_and(DeviceRecovery::is_abandoned)
+    );
+    assert_eq!(slot.frame_deadline(), None);
+}
+
+/// Platform code that panics in the owner's step of a try fails that try, so it neither repeats
+/// at once nor holds back the last of the seven.
+#[test]
+fn a_panic_in_the_owners_step_is_a_failed_try() {
+    let mut window = Window::without_a_device();
+    let address = window.slot.address;
+    window.make_surfaces_over(address, NoHandle { panics: true });
+    window.slots.script_probe(ScriptedProbe::Adapters);
+    assert!(window.runtime.retry_render_device(), "the application asks");
+    window.wake();
+    let mut caught = flui_foundation::panic::FirstPanic::new();
+    caught.contain(|| window.answers());
+    assert!(caught.is_held(), "the wake that ran it resumes the panic");
+    window.answers();
+    assert_eq!(window.wait(), Some(4 * SECOND));
+    assert_eq!(window.slots.probes(), 1);
+    assert_eq!(
+        window.abandoned_reports(),
+        2,
+        "and the application hears that its request failed"
+    );
+}
+
+/// A window whose surface target is gone tells nothing of the adapters, and the next window is
+/// asked, whichever the host comes to first.
+#[test]
+fn adapters_are_shown_to_a_window_that_still_gives_a_surface() {
+    for first_is_gone in [true, false] {
+        let mut window = Window::shown();
+        let (_runtime, slot, _asked) = window.beside();
+        window.lose_the_device();
+        let gone = if first_is_gone {
+            window.slot.address
+        } else {
+            slot.address
+        };
+        window.make_surfaces_over(gone, NoHandle { panics: false });
+        window.slots.script_probe(ScriptedProbe::Adapters);
+        window.wake_at_the_deadline();
+        // The no-op adapters present to no window, and the driver says so from a second worker:
+        // that ends the try. wall clock: workers of the operating system run meanwhile.
+        let gives_up = std::time::Instant::now() + WORKER_WAIT;
+        while window.wait() != Some(8 * SECOND) {
+            assert!(
+                std::time::Instant::now() < gives_up,
+                "{first_is_gone}: {:?}",
+                window.wait()
+            );
+            window.wake();
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// A press while the driver is asked is for the next try, should this one come to nothing.
+#[test]
+fn a_press_during_a_try_is_not_lost() {
+    let mut window = Window::without_a_device();
+    let hang = window.slots.hold_next_probe();
+    window.wake_at_the_deadline();
+    window.press();
+    window.wake();
+    assert_eq!(window.slots.probes(), 1);
+    assert_eq!(window.wait(), Some(5 * SECOND));
+    window.wake_at_the_deadline();
+    assert_eq!(window.wait(), Some(2 * SECOND), "the pause of an act");
+    drop(hang);
+}
+
+/// A worker that ends while a later try runs says that the driver answers again: should that try
+/// fail, the next comes sooner.
+#[test]
+fn a_driver_that_answers_during_a_later_try_brings_the_next_forward() {
+    let mut window = Window::without_a_device();
+    let first = window.slots.hold_next_probe();
+    window.wake_at_the_deadline();
+    window.wake_at_the_deadline();
+    let second = window.slots.hold_next_probe();
+    window.wake_at_the_deadline();
+    assert_eq!(window.slots.probes(), 2);
+    drop(first);
+    // wall clock: the worker of the operating system ends while the second try runs.
+    let gives_up = std::time::Instant::now() + WORKER_WAIT;
+    while !window.a_worker_ended() {
+        assert!(std::time::Instant::now() < gives_up, "the worker ends");
+        std::thread::yield_now();
+    }
+    window.wake();
+    window.wake_at_the_deadline();
+    assert_eq!(window.wait(), Some(2 * SECOND));
+    drop(second);
 }

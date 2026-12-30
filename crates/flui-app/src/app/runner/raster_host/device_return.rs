@@ -192,6 +192,12 @@ impl DeviceReturn {
         })
     }
 
+    /// Whether a worker no longer waited for has ended: the driver answers
+    /// again.
+    pub(super) fn a_hung_worker_ended(&self) -> bool {
+        self.hanging.iter().any(WorkerRun::has_ended)
+    }
+
     /// Whether every window is to be asked for a frame since this was last
     /// asked, whichever window's frame moved the return on: the device was
     /// given up or is given up no longer, or an application's request failed.
@@ -225,7 +231,7 @@ impl DeviceReturn {
             Attempt::Sent => (placed.sender.device().retries.served >= self.sent).then_some(now),
             Attempt::Waiting if !waits.asked.is_empty() => Some(now),
             Attempt::Waiting => {
-                let answers_again = self.hanging.iter().any(WorkerRun::has_ended);
+                let answers_again = self.a_hung_worker_ended();
                 let clock = waits.next.map(|next| {
                     if answers_again {
                         next.min(waits.acts_from)
