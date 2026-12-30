@@ -116,7 +116,8 @@ impl BoundsRefit {
                 // A child costs its chain here and one step of the fold there.
                 Why::Child(_) if self.changed.len() * 2 < structural_len(next, node) => {
                     self.runs.mark(next, node, &self.changed);
-                    grown(base, next, node, &self.changed, reads)
+                    let beside = if self.runs.keeps(node) { 1 } else { NEIGHBOURS };
+                    grown(base, next, node, &self.changed, beside, reads)
                         .or_else(|| self.runs.fold(next, node, reads))
                 }
                 Why::Child(_) | Why::Content => {
@@ -186,7 +187,7 @@ fn structural_len(next: &VersionInner, node: NodeKey) -> usize {
 /// chunks draw. It stands without a child that did not reach it, and is the child's where the child
 /// reaches further than before. A child
 /// that held one and drew back leaves it to the others: to a neighbour
-/// that reaches as far, as the rows of a list do ([`held_beside`]), or to one
+/// that reaches as far, as the rows of a list do ([`held_beside`], over `beside` on each side), or to one
 /// unread here. A child one of the steps above its slot does not take side by
 /// side ([`Scope::through_by_side`]) is left to the fold too.
 fn grown(
@@ -194,6 +195,7 @@ fn grown(
     next: &VersionInner,
     node: NodeKey,
     changed: &[NodeKey],
+    beside: usize,
     reads: &mut u64,
 ) -> Option<Scope> {
     let (old, new) = (Geometry::new(base), Geometry::new(next));
@@ -223,7 +225,7 @@ fn grown(
             return None;
         }
         if !held.can_replace(before, after)
-            && !held_beside(new, node, slot, &links, reads, |beside| {
+            && !held_beside(new, node, slot, &links, beside, reads, |beside| {
                 held.can_replace(before, after.join(beside))
             })
         {
@@ -235,17 +237,21 @@ fn grown(
 }
 
 /// How many entries on each side of a slot [`held_beside`] looks at: enough
-/// to step over a spacer or a row that changed too, and far from a fold.
+/// to step over a spacer or a row that changed too, and far from a fold. Of a parent that keeps
+/// the runs of its slots, since its neighbours once did not hold a bound, it is one: the runs
+/// answer for less than the rest cost.
 const NEIGHBOURS: usize = 4;
 
 /// Whether the slots of `node` beside `slot` together draw enough for `enough`.
 /// `links` lead out of `slot`, and out of every slot under the same effect; a
-/// slot under another is read through its own. `reads` counts those looked at.
+/// slot under another is read through its own. `count` on each side are looked at, and `reads`
+/// counts them.
 fn held_beside<'v>(
     next: Geometry<'v>,
     node: NodeKey,
     slot: EntryIndex,
     links: &Links<'v>,
+    count: usize,
     reads: &mut u64,
     enough: impl Fn(Scope) -> bool,
 ) -> bool {
@@ -259,8 +265,8 @@ fn held_beside<'v>(
     structural[..at]
         .iter()
         .rev()
-        .take(NEIGHBOURS)
-        .chain(structural[at..].iter().skip(1).take(NEIGHBOURS))
+        .take(count)
+        .chain(structural[at..].iter().skip(1).take(count))
         .any(|&index| {
             *reads += 1;
             let Entry::Slot {

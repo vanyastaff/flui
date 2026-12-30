@@ -234,6 +234,11 @@ impl RunsBeside {
         self.parents.retain(|runs| runs.node != node);
     }
 
+    /// Whether `node`'s runs are kept.
+    pub(super) fn keeps(&self, node: NodeKey) -> bool {
+        self.parents.iter().any(|runs| runs.node == node)
+    }
+
     /// Notes that `changed` of `node`'s children draw otherwise.
     pub(super) fn mark(&mut self, next: &VersionInner, node: NodeKey, changed: &[NodeKey]) {
         let Some(runs) = self.parents.iter_mut().find(|runs| runs.node == node) else {
