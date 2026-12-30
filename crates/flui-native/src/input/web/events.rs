@@ -26,6 +26,7 @@ use crate::input::assembly::{
     GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading,
     NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction, ReadingTime, decode,
 };
+use crate::input::keys::{Followed, LostUnderCommand};
 use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
 use flui_platform::DispatchEventResult;
 use icu_normalizer::{ComposingNormalizerBorrowed, properties::CanonicalCombiningClassMapBorrowed};
@@ -149,7 +150,7 @@ struct KeyRoute {
     pressed_as: std::cell::RefCell<crate::input::keys::PressedAs<u32>>,
     /// The keys held in a browser that keeps their release from the page while
     /// Command is held; `None` where every release comes.
-    lost_under_command: Option<RefCell<crate::input::keys::LostUnderCommand>>,
+    lost_under_command: Option<RefCell<LostUnderCommand>>,
 }
 
 impl CanvasKeys for KeyRoute {
@@ -177,9 +178,12 @@ impl CanvasKeys for KeyRoute {
         if !self.accepting.get() {
             return;
         }
-        let owed = match (&self.lost_under_command, &input) {
+        let followed = match (&self.lost_under_command, &input) {
             (Some(lost), PlatformInput::Keyboard(key)) => lost.borrow_mut().follow(key),
-            _ => Vec::new(),
+            _ => Followed::After(Vec::new()),
+        };
+        let Followed::After(owed) = followed else {
+            return;
         };
         for release in owed {
             self.delivery

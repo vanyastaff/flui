@@ -368,6 +368,16 @@ fn a_key_let_go_under_command_goes_up_with_it() {
     assert_eq!(
         released("macOS", || {
             key_under("keydown", "k", "KeyK", false);
+            key_under("keydown", "Meta", "MetaLeft", true);
+            key_under("keyup", "Meta", "MetaLeft", false);
+            key_under("keyup", "k", "KeyK", false);
+        }),
+        [(Code::KeyK, false), (Code::MetaLeft, false)],
+        "a key held past Command is let go once"
+    );
+    assert_eq!(
+        released("macOS", || {
+            key_under("keydown", "k", "KeyK", false);
             key_under("keyup", "k", "KeyK", false);
             key_under("keydown", "Meta", "MetaLeft", true);
             key_under("keyup", "Meta", "MetaLeft", false);
