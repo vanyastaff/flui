@@ -1,3 +1,8 @@
+### Added
+
+- `GlyphRasterizer::rasterize_compact`, the bitmap of a glyph in as few texels as it can be drawn from, asked for where
+  an atlas has no room. It answers as `rasterize` does unless a rasterizer of your own has a smaller one.
+
 ### Changed
 
 - `GlyphContent::Msdf` carries a `FieldFineness`: how many texels of the field lie along one of the canonical

@@ -12,7 +12,7 @@ struct VertexInput {
 }
 
 struct InstanceInput {
-    @location(2) dst_rect: vec4<f32>,             // [x, y, width, height] in device or canonical MSDF texels
+    @location(2) dst_rect: vec4<f32>,             // [x, y, width, height] in device texels or those of the field
     @location(3) atlas: vec4<f32>,                // [u, v, page (`GlyphPage`), msdf edge bias in texels]
     @location(4) color: vec4<f32>,                // straight-alpha [r, g, b, a], or [place x, place y, header, a]
     @location(5) transform: vec4<f32>,            // 2x2 linear part [a, b, c, d], column-major

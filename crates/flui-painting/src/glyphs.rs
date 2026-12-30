@@ -292,4 +292,12 @@ pub trait GlyphRasterizer {
 
     /// The bitmap for `key`; see the trait's contract.
     fn rasterize(&mut self, key: Self::Key) -> Option<GlyphImage>;
+
+    /// The bitmap for `key` in as few texels as it can be drawn from. The
+    /// atlas asks for it where the one [`Self::rasterize`] gives finds no
+    /// room; it is the same one unless a rasterizer has a smaller, as a
+    /// distance field of [`FieldFineness::Once`] is (ADR-0620 §3).
+    fn rasterize_compact(&mut self, key: Self::Key) -> Option<GlyphImage> {
+        self.rasterize(key)
+    }
 }

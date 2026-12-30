@@ -222,11 +222,11 @@ impl FlatSegment {
 
 /// The field of an outline set at [`GlyphContent::MSDF_CANONICAL_SIZE`], as fine as it takes to draw the
 /// outline (ADR-0620): two or four times finer where a stroke of it is too thin for the canonical size.
-/// `None` where the outline fits no field.
-pub(super) fn generate_msdf(outline: &OutlineBuf) -> Option<GlyphImage> {
+/// None is finer than `finest`. `None` where the outline fits no field.
+pub(super) fn generate_msdf(outline: &OutlineBuf, finest: FieldFineness) -> Option<GlyphImage> {
     let mut field = field_of(outline, FieldFineness::Once)?;
     for fineness in [FieldFineness::Twice, FieldFineness::FourTimes] {
-        if field.is_held {
+        if field.is_held || fineness.texels() > finest.texels() {
             break;
         }
         let Some(finer) = field_of(outline, fineness) else {
@@ -816,7 +816,8 @@ mod tests {
             ],
         };
 
-        let img = generate_msdf(&outline).expect("MSDF generates for square outline");
+        let img = generate_msdf(&outline, FieldFineness::FourTimes)
+            .expect("MSDF generates for square outline");
         assert_eq!(img.content(), GlyphContent::Msdf(FieldFineness::Once));
 
         // 1. Diagonal `(17.5, 17.5)` (`(1, 1)` outside the `(16.5, 16.5)` right-angle apex):
@@ -873,7 +874,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&outline).is_none(),
+            generate_msdf(&outline, FieldFineness::FourTimes).is_none(),
             "coordinates outside i32 range must return None rather than saturating to i32::MAX"
         );
         // 2^31 (`2_147_483_648.0_f32`) rounds to `i32::MAX` in `f32`, so checking in
@@ -896,7 +897,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&boundary_outline).is_none(),
+            generate_msdf(&boundary_outline, FieldFineness::FourTimes).is_none(),
             "2^31 boundary must return None instead of saturating to i32::MAX"
         );
     }

@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap;
 use super::color_glyph::ColorImage;
 use super::key::{GlyphKey, Synthesis};
 use super::registry::FontRegistry;
-use super::{GlyphContent, GlyphImage, GlyphRasterizer};
+use super::{FieldFineness, GlyphContent, GlyphImage, GlyphRasterizer};
 
 const MAX_CACHED_HINT_INSTANCES: usize = 8;
 
@@ -605,6 +605,17 @@ impl GlyphRasterizer for FontRasterizer {
     type Key = GlyphKey;
 
     fn rasterize(&mut self, key: GlyphKey) -> Option<GlyphImage> {
+        self.draw(key, FieldFineness::FourTimes)
+    }
+
+    fn rasterize_compact(&mut self, key: GlyphKey) -> Option<GlyphImage> {
+        self.draw(key, FieldFineness::Once)
+    }
+}
+
+impl FontRasterizer {
+    /// The bitmap for `key`; a distance field is no finer than `finest`.
+    fn draw(&mut self, key: GlyphKey, finest: FieldFineness) -> Option<GlyphImage> {
         let Admitted {
             size,
             skew,
@@ -735,7 +746,7 @@ impl GlyphRasterizer for FontRasterizer {
 
         // 6. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
         if key.msdf() {
-            return super::msdf::generate_msdf(&self.outline);
+            return super::msdf::generate_msdf(&self.outline, finest);
         }
 
         // 7. Analytic scanline coverage, of the pixel or of its three stripes.
