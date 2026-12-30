@@ -3777,6 +3777,24 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
         run.dry_layout(root, constraints),
         Size::new(150.0, 90.0),
     );
+    // With no text baseline to line up on, a baseline cell stands at the top of its row.
+    let run = frame(
+        over(
+            box_node(
+                RenderTable::new(2)
+                    .with_default_column_width(TrackSize::Fixed(50.0))
+                    .with_text_baseline(None),
+            ),
+            vec![baseline(30.0, Some(20.0)), baseline(20.0, Some(5.0))],
+        ),
+        constraints,
+    );
+    mismatches.check(
+        "no text baseline",
+        "cells",
+        placements(&run, 2),
+        vec![placed(0.0, 0.0, 50.0, 30.0), placed(50.0, 0.0, 50.0, 20.0)],
+    );
     mismatches.assert_none("table baseline row");
 }
 
