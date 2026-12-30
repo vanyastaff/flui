@@ -1,5 +1,5 @@
 //! The run endpoint: `flui run --agent` serving the methods the protocol's table marks
-//! `ServedBy::Supervisor` (`app.reload`, ADR-0401, `app.process` and `app.explore`) at an endpoint of its own
+//! `ServedBy::Supervisor` (`app.reload`, ADR-0401, `app.process`, `app.explore` and `app.check`) at an endpoint of its own
 //! ([`super::serving`]), beside the app's.
 //!
 //! The app cannot rebuild itself, and a reload may replace its process, which ends every
@@ -17,23 +17,22 @@
 //! the thread that watches the app exit and the app's forwarders keep; an endpoint started without
 //! them refuses it `not_supported`.
 //!
-//! `app.explore` starts processes of its own, so it goes to an [`Explorer`] and not to the loop, which
+//! `app.explore` and `app.check` start processes of their own, so they go to an [`Explorer`] and not to the loop, which
 //! reloads the app meanwhile; an endpoint of a run whose app is not on this desktop has none.
 
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
-use flui_protocol::explore::ExploreParams;
-use flui_protocol::method::{AppExplore, AppProcess, AppReload, Method};
+use flui_protocol::method::{AppCheck, AppExplore, AppProcess, AppReload, Method};
 use flui_protocol::reload::{ReloadParams, ReloadReport, ReloadTier};
 use flui_protocol::session::{Capabilities, ClientRole, Epoch, HelloReply};
 use flui_protocol::version::PROTOCOL_VERSION;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::app_process::AppProcesses;
-use super::explorer::{Explorer, Explores};
+use super::explorer::{Explorer, Searches};
 use super::serving::{
     Answer, Answering, Answers, Call, GREETING_WAIT, MAX_CLIENTS, Served, Taken, busy, handed_on,
     refused,
@@ -74,7 +73,7 @@ pub(crate) struct RunEndpoint {
 
 impl RunEndpoint {
     /// Serves a fresh private endpoint, admitting the clients that present `token`, and answering
-    /// `app.process` from `processes` and `app.explore` by `explores`, or refusing it without them.
+    /// `app.process` from `processes` and `app.explore` and `app.check` by `searches`, or refusing them without.
     ///
     /// # Errors
     ///
@@ -82,16 +81,16 @@ impl RunEndpoint {
     pub(crate) fn start(
         token: String,
         processes: Option<AppProcesses>,
-        explores: Option<Arc<Explores>>,
+        searches: Option<Searches>,
     ) -> CliResult<Self> {
-        Self::serve(token, processes, explores, GREETING_WAIT)
+        Self::serve(token, processes, searches, GREETING_WAIT)
     }
 
     /// [`Self::start`], closing a client that sends no hello within `greeting_wait`.
     fn serve(
         token: String,
         processes: Option<AppProcesses>,
-        explores: Option<Arc<Explores>>,
+        searches: Option<Searches>,
         greeting_wait: Duration,
     ) -> CliResult<Self> {
         let epoch = Epoch::try_new(getrandom::u32).context("could not name this run")?;
@@ -102,7 +101,7 @@ impl RunEndpoint {
             epoch,
             handed,
             processes,
-            explorer: explores.map(Explorer::new),
+            explorer: searches.map(Explorer::new),
         };
         let served = Served::start("run", token, greeting_wait, run)?;
         Ok(Self { requests, served })
@@ -133,7 +132,7 @@ struct Run {
     handed: SyncSender<ReloadRequest>,
     /// The app's processes `app.process` reads; none when the run keeps none.
     processes: Option<AppProcesses>,
-    /// What makes the explorations; none when the app is not started on this desktop.
+    /// What makes the explorations and the checks; none when the app is not started on this desktop.
     explorer: Option<Explorer>,
 }
 
@@ -153,7 +152,12 @@ impl Answers for Run {
     fn take(&mut self, call: Call, role: ClientRole, is_waiting: bool) -> Taken {
         let taken = match call.method.as_str() {
             AppProcess::NAME => return self.process_state(&call.params).into(),
-            AppExplore::NAME => self.explore(call.params, role, is_waiting),
+            AppCheck::NAME => {
+                self.search::<AppCheck>(&call.params, role, is_waiting, Explorer::check)
+            }
+            AppExplore::NAME => {
+                self.search::<AppExplore>(&call.params, role, is_waiting, Explorer::explore)
+            }
             AppReload::NAME => self.reload(call.params, role, is_waiting),
             other => Err(self.not_here(other, role)),
         };
@@ -167,6 +171,9 @@ impl Run {
         let mut methods = Vec::new();
         if self.processes.is_some() {
             methods.push(AppProcess::NAME);
+        }
+        if self.explorer.is_some() && role.may_call(AppCheck::EFFECT) {
+            methods.push(AppCheck::NAME);
         }
         if self.explorer.is_some() && role.may_call(AppExplore::EFFECT) {
             methods.push(AppExplore::NAME);
@@ -198,35 +205,39 @@ impl Run {
         )
     }
 
-    /// Begins an exploration; the refusal when it may not.
-    fn explore(
+    /// Has the [`Explorer`] `begin` a search; the refusal when it may not.
+    fn search<M: Method<Params: Default + DeserializeOwned>>(
         &mut self,
-        params: Value,
+        params: &Value,
         role: ClientRole,
         is_waiting: bool,
+        begin: impl FnOnce(&mut Explorer, M::Params) -> Result<Taken, ErrorObject>,
     ) -> Result<Taken, ErrorObject> {
-        if !role.may_call(AppExplore::EFFECT) {
+        if !role.may_call(M::EFFECT) {
             return Err(refused(
                 ErrorCode::NotDriver,
-                "an exploration does what the app's buttons do; connect as a driver",
+                format!(
+                    "`{}` does what the app's buttons do; connect as a driver",
+                    M::NAME
+                ),
             ));
         }
         if is_waiting {
             return Err(busy(WAITS_ALREADY));
         }
         let params = if params.is_null() {
-            ExploreParams::default()
+            M::Params::default()
         } else {
-            read::<AppExplore>(params)?
+            read::<M>(params.clone())?
         };
         let Some(explorer) = &mut self.explorer else {
             return Err(refused(
                 ErrorCode::NotSupported,
-                "an app is explored where the run starts it itself, on this desktop, and not on a \
-                 device, in a simulator or in a page",
+                "an app is explored and checked where the run starts it itself, on this desktop, and \
+                 not on a device, in a simulator or in a page",
             ));
         };
-        explorer.explore(params)
+        begin(explorer, params)
     }
 
     /// Hands a reload to the loop; the refusal when it may not go.
@@ -296,7 +307,7 @@ impl Run {
 /// `params` as `M`'s.
 fn read<M: Method>(params: Value) -> Result<M::Params, ErrorObject>
 where
-    M::Params: serde::de::DeserializeOwned,
+    M::Params: DeserializeOwned,
 {
     serde_json::from_value(params)
         .map_err(|error| refused(ErrorCode::InvalidArgument, format!("{}: {error}", M::NAME)))
@@ -305,13 +316,15 @@ where
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use flui_driver::{Interrupt, local_name};
     use flui_protocol::act::EffectKind;
+    use flui_protocol::check::{CheckParams, CheckReport};
     use flui_protocol::endpoint::PolledStream;
     use flui_protocol::error::ErrorCode;
-    use flui_protocol::explore::{ExploreReport, FoundFailure};
+    use flui_protocol::explore::{ExploreParams, ExploreReport, FoundFailure};
     use flui_protocol::overlay::Diagnostics;
     use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
     use flui_protocol::session::ClientRole;
@@ -319,8 +332,9 @@ mod tests {
     use interprocess::local_socket::traits::Stream as _;
     use serde_json::{Value, json};
 
-    use super::{Arc, ExploreParams, Explores, RunEndpoint};
+    use super::{RunEndpoint, Searches};
     use crate::agent::app_process::{AppProcesses, exited_with};
+    use crate::agent::explorer::{Checks, Explores};
 
     use crate::agent::listener::polled;
     use crate::agent::{Credentials, Endpoint};
@@ -488,6 +502,77 @@ mod tests {
         );
     }
 
+    /// The searches of a run nobody asks for a check.
+    fn exploring(explores: Arc<Explores>) -> Searches {
+        Searches {
+            explores,
+            checks: Arc::new(|_: &CheckParams, _: &Interrupt| unreachable!("nobody asks for one")),
+        }
+    }
+
+    /// A check is made as an exploration is, and never beside one: both would take the desktop. It is
+    /// refused for the same parameters, and a failure it found is told though the run ends.
+    #[test]
+    fn a_check_takes_its_turn_with_the_explorations() {
+        let (began, beginnings) = std::sync::mpsc::channel();
+        let explores: Arc<Explores> = Arc::new({
+            let began = began.clone();
+            move |_: &ExploreParams, stop: &Interrupt| {
+                began.send(0).expect("the test listens");
+                stop.wait();
+                Ok(ExploreReport::default())
+            }
+        });
+        let checks: Arc<Checks> = Arc::new(move |params: &CheckParams, stop: &Interrupt| {
+            began.send(params.seed).expect("the test listens");
+            let mut report = CheckReport::default();
+            report.steps = 9;
+            if params.seed == 8 {
+                stop.wait();
+                report.found = vec![FoundFailure::default()];
+            }
+            Ok(report)
+        });
+        let searches = Searches { explores, checks };
+        let endpoint =
+            RunEndpoint::start(TOKEN.to_owned(), None, Some(searches)).expect("it starts");
+        let observer = Client::greeting(&endpoint, "observer");
+        assert_eq!(
+            observer.refused("app.check", &json!({}))["code"],
+            "not_driver"
+        );
+        let driver = Client::greeting(&endpoint, "driver");
+        for params in [
+            json!({ "seconds": 0 }),
+            json!({ "seconds": 601 }),
+            json!({ "avoid": [{ "role": "button", "pick": "first" }] }),
+        ] {
+            let error = driver.refused("app.check", &params);
+            assert_eq!(error["code"], "invalid_argument", "{params}: {error}");
+        }
+        let answer = driver.ask(&json!({ "id": 2, "method": "app.check" }));
+        assert_eq!(answer["result"]["steps"], 9, "{answer}");
+        assert_eq!(beginnings.recv_timeout(WAIT), Ok(0));
+
+        let asks = |method: &str, seed: u64| {
+            writeln!(
+                &driver.0,
+                r#"{{"id":3,"method":"{method}","params":{{"seed":{seed}}}}}"#
+            )
+            .unwrap();
+            assert_eq!(beginnings.recv_timeout(WAIT), Ok(seed), "{method} begins");
+        };
+        asks("app.check", 8);
+        let other = Client::greeting(&endpoint, "driver");
+        for method in ["app.explore", "app.check"] {
+            let error = other.refused(method, &json!({}));
+            assert_eq!(error["code"], "busy", "{method}: {error}");
+        }
+        drop(endpoint);
+        let answer = driver.next_line();
+        assert!(answer["result"]["found"].is_array(), "{answer}");
+    }
+
     /// An exploration is made beside the loop, one at a time, and answered with its report. A client that
     /// goes ends the one it asked for, and the next client is given its own.
     #[test]
@@ -502,8 +587,8 @@ mod tests {
             report.seed = params.seed;
             Ok(report)
         });
-        let endpoint =
-            RunEndpoint::start(TOKEN.to_owned(), None, Some(explores)).expect("it starts");
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None, Some(exploring(explores)))
+            .expect("it starts");
         let gone = Client::greeting(&endpoint, "driver");
         writeln!(
             &gone.0,
@@ -562,8 +647,12 @@ mod tests {
         });
         for seed in [2, 3, 4] {
             over.store(false, std::sync::atomic::Ordering::SeqCst);
-            let endpoint = RunEndpoint::start(TOKEN.to_owned(), None, Some(Arc::clone(&explores)))
-                .expect("it starts");
+            let endpoint = RunEndpoint::start(
+                TOKEN.to_owned(),
+                None,
+                Some(exploring(Arc::clone(&explores))),
+            )
+            .expect("it starts");
             let client = Client::greeting(&endpoint, "driver");
             let failed = client.refused("app.explore", &json!({ "seed": 1 }));
             assert_eq!(failed["code"], "platform", "{failed}");
@@ -603,8 +692,8 @@ mod tests {
     fn an_exploration_nobody_can_make_is_refused() {
         let explores: Arc<Explores> =
             Arc::new(|_: &ExploreParams, _: &Interrupt| unreachable!("nothing begins"));
-        let endpoint =
-            RunEndpoint::start(TOKEN.to_owned(), None, Some(explores)).expect("it starts");
+        let endpoint = RunEndpoint::start(TOKEN.to_owned(), None, Some(exploring(explores)))
+            .expect("it starts");
         let elsewhere = RunEndpoint::start(TOKEN.to_owned(), None, None).expect("it starts");
         let too_many = vec![json!({ "role": "button" }); 33];
         for (endpoint, role, params, code) in [

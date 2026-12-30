@@ -54,11 +54,11 @@ its conservative Ctrl+Alt printable-text fallback. An authored Ctrl+Alt command
 can therefore remain unreachable while a field is focused. Neither choice is a
 claim of universal Ctrl+Alt/AltGraph equivalence.
 
-Winit's pinned aggregate state exposes only four dimensions. Native observation
-provenance, Win32/AppKit lock mappings, Android layout/meta meaning and release or
-focus ordering remain separate work. Missing observations are not proof a
-modifier is physically inactive. Apple-Web runtime platform policy also remains
-unchanged.
+What each host observes, what its system does not state and what it states
+ambiguously is the keyboard row of `crates/flui-native/platform-parity.toml`
+(`keyboard-keys-modifiers-repeat-dead-keys`). Release and focus ordering remain
+separate work. Missing observations are not proof a modifier is physically
+inactive. Apple-Web runtime platform policy also remains unchanged.
 
 ## Alternatives and evidence
 

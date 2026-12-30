@@ -216,6 +216,7 @@ fn only_these_rows_change_the_app() {
     assert_eq!(
         changing,
         [
+            "app.check",
             "app.explore",
             "app.launch",
             "app.reload",
@@ -247,9 +248,12 @@ fn only_these_rows_change_the_app() {
         .filter(|row| row.effect == MethodEffect::Destructive)
         .map(|row| row.name)
         .collect();
-    // A reload may replace the process, losing its state, as closing the session ends it. An exploration does
+    // A reload may replace the process, losing its state, as closing the session ends it. An exploration and a check do
     // whatever the application's own buttons do to what it keeps.
-    assert_eq!(destructive, ["app.explore", "app.reload", "session.close"]);
+    assert_eq!(
+        destructive,
+        ["app.check", "app.explore", "app.reload", "session.close"]
+    );
 }
 
 /// A name `BREAKING` respelled is a method under the last name its chain of respellings reaches,

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_protocol::app::{AppConfigReading, AppMemoryReading};
+use flui_protocol::check::CheckParams;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::explore::ExploreParams;
@@ -1596,7 +1597,7 @@ where
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's
-/// timeout, an input sequence's span, a gesture's act timeout, an exploration. A window method's own parameters
+/// timeout, an input sequence's span, a gesture's act timeout, an exploration or a check. A window method's own parameters
 /// say it ([`Addressed::holds_for`](flui_protocol::method::Addressed::holds_for)); a frame or
 /// settle wait holds for its timeout.
 fn holds_for(method: &str, params: &Value) -> Duration {
@@ -1616,6 +1617,11 @@ fn holds_for(method: &str, params: &Value) -> Duration {
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
         method::InputPerformActions::NAME => return held::<InputParams>(params),
+        method::AppCheck::NAME => {
+            // None at all are the defaults, as the run reads them.
+            return serde_json::from_value::<Option<CheckParams>>(params.clone())
+                .map_or(Duration::ZERO, |p| p.unwrap_or_default().holds_for());
+        }
         method::AppExplore::NAME => {
             // None at all are the defaults, as the run reads them.
             return serde_json::from_value::<Option<ExploreParams>>(params.clone())

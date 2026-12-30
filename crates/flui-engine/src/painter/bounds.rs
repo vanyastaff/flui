@@ -53,18 +53,18 @@ impl ContentBounds {
     }
 }
 
-/// Union over every draw of `segment` of the boxes `reach` names: of the pixels
-/// a draw may change, those the clips it is under admit, and of its shape, all
-/// of it.
+/// Union over every draw of `segment` of the part of the boxes `reach` names its
+/// scissor admits.
+///
+/// What a scissor hides is cut from a shape too: whether a draw it hides whole is
+/// recorded at all is the recorder's choice, and another one while a chunk is
+/// captured for its later frames (ADR-0562). Inside a layer a scissor is one of the
+/// clips in it, never the damage, so the box is every frame's.
 fn segment_bounds(segment: &DrawSegment, reach: Reach) -> ContentBounds {
     let mut held = PixelBox::EMPTY;
     for run in &segment.runs {
         let known = segment.visit_boxes(&run.kind, reach, &mut |drawn, scissor| {
-            let drawn = PixelBox::from(drawn);
-            held = held.union(match reach {
-                Reach::Geometry => drawn,
-                Reach::Ink => drawn.within(scissor),
-            });
+            held = held.union(PixelBox::from(drawn).within(scissor));
         });
         if known.is_none() {
             return ContentBounds::Unbounded;
@@ -110,38 +110,25 @@ fn rect_to_bounds(rect: Rect<f64>) -> ContentBounds {
     }
 }
 
-/// The box `reach` names of `item`: of the pixels it may change, those the clips
-/// it is under admit, and of its shape, all of it.
+/// The part of `bounds` a group's `clip` admits.
+fn composited(bounds: Rect<f64>, clip: Option<&GroupClip>) -> ContentBounds {
+    // Replay reports a clip whose bounds are refused.
+    clip.and_then(|clip| clip.chain.root_pixels().ok().flatten())
+        .map_or(Some(bounds), |shown| bounds.intersect(&shown))
+        .map_or(ContentBounds::Empty, rect_to_bounds)
+}
+
+/// The part of the box `reach` names of `item` the clips it is under admit.
 fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
-    let admitted = |bounds: ContentBounds, scissor: ScissorRect| match reach {
-        Reach::Geometry => bounds,
-        Reach::Ink => bounds.within(scissor),
-    };
-    let composited = |bounds: Rect<f64>, clip: &Option<GroupClip>| {
-        let shown = match reach {
-            Reach::Geometry => None,
-            // Replay reports a clip whose bounds are refused.
-            Reach::Ink => clip
-                .as_ref()
-                .and_then(|clip| clip.chain.root_pixels().ok().flatten()),
-        };
-        shown
-            .map_or(Some(bounds), |shown| bounds.intersect(&shown))
-            .map_or(ContentBounds::Empty, rect_to_bounds)
-    };
     match item {
         DrawItem::Segment(seg) => segment_bounds(seg, reach),
-        DrawItem::OpacityLayer(layer) => composited(layer.content, &layer.composite_clip),
-        DrawItem::Filter(op) => composited(op.output_support, &op.composite_clip),
+        DrawItem::OpacityLayer(layer) => composited(layer.content, layer.composite_clip.as_ref()),
+        DrawItem::Filter(op) => composited(op.output_support, op.composite_clip.as_ref()),
         DrawItem::AdvancedShape(op) => {
-            let shape = if op.device_bounds.is_finite() {
-                rect_to_bounds(op.device_bounds)
+            if op.device_bounds.is_finite() {
+                segment_bounds(&op.segment, reach)
             } else {
                 ContentBounds::Unbounded
-            };
-            match (shape, reach) {
-                (ContentBounds::Bounded(_), Reach::Ink) => segment_bounds(&op.segment, reach),
-                _ => shape,
             }
         }
         DrawItem::PathShadow(op) => {
@@ -168,7 +155,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
                 op.device_bounds.right() + dx + reach_x,
                 op.device_bounds.bottom() + dy + reach_y,
             );
-            admitted(rect_to_bounds(shadow.union(&op.device_bounds)), op.scissor)
+            rect_to_bounds(shadow.union(&op.device_bounds)).within(op.scissor)
         }
         DrawItem::Spatial(op) => {
             let [ox, oy, xx, xy] = op.origin_and_x;
@@ -180,12 +167,13 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
                 [ox + yx, oy + yy],
             ];
             let quad = quad_corners_aabb(corners).map_or(ContentBounds::Unbounded, box_to_bounds);
-            admitted(quad, op.scissor)
+            quad.within(op.scissor)
         }
         DrawItem::Backdrop(op) => match reach {
-            Reach::Geometry => rect_to_bounds(op.output_bounds),
-            Reach::Ink => op.written().map_or(ContentBounds::Empty, rect_to_bounds),
-        },
+            Reach::Geometry => op.within_own_clips(),
+            Reach::Ink => op.written(),
+        }
+        .map_or(ContentBounds::Empty, rect_to_bounds),
     }
 }
 
@@ -238,7 +226,7 @@ pub(super) fn layer_geometric_bounds(
 /// `final_segment` and `items`, recursing into nested `OpacityLayer` and
 /// `Filter` subtrees so `ImageFilter::Program`'s `uv` never shifts on partial
 /// frames (ADR-0467 §2).
-pub(super) fn unclipped_geometric_bounds(
+pub(super) fn undamaged_geometric_bounds(
     final_segment: &DrawSegment,
     items: &[DrawItem],
 ) -> ContentBounds {
@@ -247,9 +235,14 @@ pub(super) fn unclipped_geometric_bounds(
         |acc, item| {
             let bounds = match item {
                 DrawItem::OpacityLayer(layer) => {
-                    unclipped_geometric_bounds(&layer.final_segment, &layer.items)
+                    match undamaged_geometric_bounds(&layer.final_segment, &layer.items) {
+                        ContentBounds::Bounded(held) => {
+                            composited(held, layer.composite_clip.as_ref())
+                        }
+                        held => held,
+                    }
                 }
-                DrawItem::Filter(op) => rect_to_bounds(op.content_bounds),
+                DrawItem::Filter(op) => composited(op.content_bounds, op.composite_clip.as_ref()),
                 other => item_bounds(other, Reach::Geometry),
             };
             acc.union(bounds)

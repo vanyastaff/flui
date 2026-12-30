@@ -140,12 +140,19 @@ fn a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats() {
 /// again as its client has it look and shorten: the run answers within that.
 #[test]
 fn an_exploration_is_waited_for_as_long_as_it_takes() {
-    let (mut driver, sent) = silent(&[method::AppReload::NAME, method::AppExplore::NAME]);
+    let (mut driver, sent) = silent(&[
+        method::AppReload::NAME,
+        method::AppExplore::NAME,
+        method::AppCheck::NAME,
+    ]);
     for (method, params) in [
         (method::AppReload::NAME, json!({})),
         (method::AppExplore::NAME, json!({})),
         (method::AppExplore::NAME, Value::Null),
         (method::AppExplore::NAME, json!({ "seconds": 600 })),
+        (method::AppCheck::NAME, json!({})),
+        (method::AppCheck::NAME, Value::Null),
+        (method::AppCheck::NAME, json!({ "seconds": 45 })),
     ] {
         let _ = unanswered_as(driver.call_value(method, params));
     }
@@ -157,7 +164,8 @@ fn an_exploration_is_waited_for_as_long_as_it_takes() {
         .collect();
     assert_eq!(
         waited,
-        [0, 30 + 60, 30 + 60, 600 + 60].map(|seconds| Some(Duration::from_secs(seconds))),
+        [0, 30 + 60, 30 + 60, 600 + 60, 60 + 100, 60 + 100, 90 + 100]
+            .map(|seconds| Some(Duration::from_secs(seconds))),
         "past the build"
     );
 }

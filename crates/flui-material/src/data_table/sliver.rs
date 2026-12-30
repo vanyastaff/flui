@@ -287,9 +287,11 @@ impl StatelessView for SliverDataTable {
         // The two are there without a decoration too: one that comes or goes keeps the rows.
         let decoration = style.decoration.clone().unwrap_or_default();
         let (behind, border) = around_the_heading(decoration);
-        DecoratedSliver::new(border)
-            .foreground()
-            .child(DecoratedSliver::new(behind).child(table))
+        look.limited(
+            DecoratedSliver::new(border)
+                .foreground()
+                .child(DecoratedSliver::new(behind).child(table)),
+        )
     }
 }
 

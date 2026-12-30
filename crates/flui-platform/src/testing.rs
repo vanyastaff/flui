@@ -46,10 +46,12 @@ pub use http::{ScriptedHttp, ScriptedResponse};
 mod launcher;
 mod sound;
 mod spelling;
+mod web_page;
 
 pub use launcher::{LaunchRequest, ScriptedLauncher};
 pub use sound::RecordedSounds;
 pub use spelling::WordListChecker;
+pub use web_page::{PageCall, ScriptedEngine, ScriptedPage};
 
 pub mod mock_window;
 

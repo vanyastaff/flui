@@ -11,6 +11,9 @@
 
 mod against;
 mod report;
+mod served;
+
+pub(super) use served::checker;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,9 +21,10 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flui_driver::explore::Tried;
-use flui_driver::{Driver, Explore, Launch};
+use flui_driver::explore::{Exploration, Progress, Tried};
+use flui_driver::{Driver, Explore, Interrupt, Launch};
 use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
+use flui_protocol::locator::Locator;
 use flui_protocol::method::{AuditScreen, PerfStart, PerfStop};
 use flui_protocol::perf::{PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
@@ -313,6 +317,80 @@ impl Seen {
     }
 }
 
+/// What a check does with an application that was built for it.
+#[derive(Debug)]
+struct Search<'a> {
+    seed: u64,
+    /// The most steps taken.
+    steps: u32,
+    /// The time after which no step is taken, and as long again at most for the ways there and back.
+    lasting: Duration,
+    /// What is left alone, and all within it.
+    avoid: &'a [Locator],
+    /// What the app is started with.
+    args: &'a [String],
+    /// The time each failure found is shortened for at most.
+    shortening: Duration,
+    /// The most failures it goes on for: those the check it is held against had must not end it before
+    /// it comes upon a new one.
+    failures: usize,
+}
+
+/// What a [`Search`] came to.
+struct Checked {
+    explored: Exploration,
+    shown: Shown,
+    lasted: Duration,
+}
+
+impl Search<'_> {
+    /// Explores `app` and looks at it after each step, until `stop` is raised at the latest.
+    fn of(
+        &self,
+        app: &BuiltApp,
+        stop: &Interrupt,
+        watch: impl FnMut(&Progress),
+    ) -> flui_driver::Result<Checked> {
+        let started = Instant::now();
+        let seen = RefCell::new(Seen::default());
+        let launch = || {
+            let fresh = app.launch().quiet().interruptible(stop);
+            Driver::launch(self.args.iter().fold(fresh, Launch::arg))
+        };
+        let mut explore = Explore::new(launch)
+            .seed(self.seed)
+            .steps(self.steps)
+            .lasting(self.lasting)
+            .shortening_for(self.shortening)
+            .repeating_for(self.lasting)
+            .failures(self.failures)
+            .interruptible(stop)
+            .watch(watch)
+            .see_each_step(|sight, driver| {
+                let after = sight.after.as_ref().map(After::of);
+                seen.borrow_mut().look(sight.window, after, driver);
+            });
+        if !self.avoid.is_empty() {
+            explore =
+                explore.avoid(|node| self.avoid.iter().any(|locator| locator.describes(node)));
+        }
+        let explored = explore.run()?;
+        let seen = seen.into_inner();
+        Ok(Checked {
+            explored,
+            shown: Shown {
+                frames: seen.frames,
+                slow: seen.slow,
+                views: seen.views.into_values().collect(),
+                defects: seen.defects.into_values().collect(),
+                defect_kinds: seen.defect_kinds.into_values().collect(),
+                audits: seen.audits,
+            },
+            lasted: started.elapsed(),
+        })
+    }
+}
+
 /// Checks the application of the project in the working directory.
 ///
 /// # Errors
@@ -342,25 +420,19 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     if let Some(earlier) = &earlier {
         earlier.is_of(app.package(), app.name())?;
     }
-    let started = Instant::now();
-    let seen = RefCell::new(Seen::default());
     let spinner = ui::spinner();
     spinner.start("Checking");
-    let stop = interrupt::for_calls();
-    let launch = || {
-        let fresh = app.launch().quiet().interruptible(stop);
-        Driver::launch(asked.args.iter().fold(fresh, Launch::arg))
+    let search = Search {
+        seed: asked.seed,
+        steps: asked.steps,
+        lasting: asked.lasting,
+        avoid: &[],
+        args: &asked.args,
+        shortening: asked.lasting,
+        failures: FAILURES + earlier.as_ref().map_or(0, Earlier::failures),
     };
-    let explored = Explore::new(launch)
-        .seed(asked.seed)
-        .steps(asked.steps)
-        .lasting(asked.lasting)
-        .shortening_for(asked.lasting)
-        .repeating_for(asked.lasting)
-        // Those the earlier check had must not end this one before it comes upon a new one.
-        .failures(FAILURES + earlier.as_ref().map_or(0, Earlier::failures))
-        .interruptible(stop)
-        .watch(|progress| {
+    let checked = search
+        .of(&app, interrupt::for_calls(), |progress| {
             spinner.say(match (progress.shortening, progress.rounds) {
                 (Some(steps), _) => format!("Shortening a failure: {steps} steps reach it"),
                 (None, rounds @ 1..) => {
@@ -372,11 +444,6 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
                 ),
             });
         })
-        .see_each_step(|sight, driver| {
-            let after = sight.after.as_ref().map(After::of);
-            seen.borrow_mut().look(sight.window, after, driver);
-        })
-        .run()
         .map_err(|error| {
             if interrupt::is_ending() {
                 spinner.stop("Interrupted");
@@ -385,23 +452,15 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
             spinner.error("The app cannot be checked");
             CliError::Refused(printable(&error))
         })?;
-    let lasted = started.elapsed();
-    spinner.stop(format!("Checked in {:.0} s", lasted.as_secs_f64()));
-    let seen = seen.into_inner();
+    spinner.stop(format!("Checked in {:.0} s", checked.lasted.as_secs_f64()));
+    let explored = checked.explored;
     let mut report = Report::new(
         app.name(),
         app.package(),
         asked.repeated(),
-        lasted,
+        checked.lasted,
         &explored,
-        Shown {
-            frames: seen.frames,
-            slow: seen.slow,
-            views: seen.views.into_values().collect(),
-            defects: seen.defects.into_values().collect(),
-            defect_kinds: seen.defect_kinds.into_values().collect(),
-            audits: seen.audits,
-        },
+        checked.shown,
     );
     if let Some(earlier) = &earlier {
         report.hold_against(earlier);
