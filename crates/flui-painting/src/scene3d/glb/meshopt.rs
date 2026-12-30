@@ -1,4 +1,4 @@
-//! Views of a `.glb` packed as `KHR_meshopt_compression` and the `EXT_meshopt_compression` before it say,
+//! Views of a file packed as `KHR_meshopt_compression` and the `EXT_meshopt_compression` before it say,
 //! which `gltfpack -c` writes. [The extension][khr] states the format; the names of its parts are kept here.
 //!
 //! [khr]: https://github.com/KhronosGroup/glTF/blob/748284ce8a88a147e7369ac404963d561a80b44f/extensions/2.0/Khronos/KHR_meshopt_compression/README.md
@@ -18,8 +18,8 @@ pub(super) const EXTENSIONS: [&str; 2] = ["KHR_meshopt_compression", "EXT_meshop
 
 /// The elements of a view as the file packs them.
 pub(super) struct Packed {
-    /// The binary chunk is the only buffer a `.glb` brings.
-    is_in_file: bool,
+    /// The buffer that holds them.
+    buffer: usize,
     offset: usize,
     length: usize,
     stride: usize,
@@ -48,7 +48,7 @@ impl Packed {
         let filter = stated.get("filter").map_or(Some("NONE"), JsonValue::as_str);
         let stride = needed("byteStride")?;
         Ok(Some(Self {
-            is_in_file: needed("buffer")? == 0,
+            buffer: needed("buffer")?,
             offset: whole_number(stated, "byteOffset")?.unwrap_or(0),
             length: needed("byteLength")?,
             stride,
@@ -59,9 +59,14 @@ impl Packed {
         }))
     }
 
-    /// Whether the file holds them in a way this reader knows. The view may state them as they are as well.
+    /// The buffer that holds them.
+    pub(super) fn buffer(&self) -> usize {
+        self.buffer
+    }
+
+    /// Whether they are packed in a way this reader knows.
     pub(super) fn is_readable(&self) -> bool {
-        self.is_in_file && self.codec.is_some()
+        self.codec.is_some()
     }
 
     /// How many bytes its elements have, and `None` for more than this target can address.
@@ -69,11 +74,11 @@ impl Packed {
         self.count.checked_mul(self.stride)
     }
 
-    /// Its elements out of `binary`, the chunk that holds them. `None` where they are not packed as the extension
+    /// Its elements out of `bytes`, the buffer that holds them. `None` where they are not packed as the extension
     /// says.
-    pub(super) fn unpack(&self, binary: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn unpack(&self, bytes: &[u8]) -> Option<Vec<u8>> {
         let end = self.offset.checked_add(self.length)?;
-        let stream = Stream(binary.get(self.offset..end)?);
+        let stream = Stream(bytes.get(self.offset..end)?);
         match self.codec? {
             Codec::Attributes(filter) => {
                 let mut elements = attributes::unpack(stream, self.count, self.stride)?;

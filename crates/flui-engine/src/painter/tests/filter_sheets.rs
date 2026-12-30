@@ -56,7 +56,8 @@ fn fill(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
 ///
 /// ```diff
 /// src/record/filter_sheet.rs
-/// -|| parts.iter().any(|one| one.is_drawn_on_by(part))
+/// -.any(|other| parts.iter().any(|one| one.is_drawn_on_by(*other)))
+/// +.any(|_| false)
 /// ```
 #[test]
 fn blurs_in_one_sheet_look_as_in_their_own() {
@@ -247,6 +248,7 @@ fn a_picture_under_the_rest_of_a_cut_one_has_an_input_of_its_own() {
 /// ```diff
 /// src/record/filter_sheet.rs
 /// -if texels > room {
+/// -// It keeps what it holds for the sheet it begins.
 /// -return false;
 /// -}
 /// ```
@@ -276,8 +278,8 @@ fn blurs_of_many_texels_take_a_sheet_after_another() {
 ///
 /// ```diff
 /// src/record/filter_sheet.rs
-/// -(grown, SheetInput::Of(holder))
-/// +(texels_of(op.fb_dim), SheetInput::Of(holder))
+/// -let texels = taken.map_or_else(|| op.held_texels(), |(grown, _)| grown);
+/// +let texels = op.held_texels();
 /// ```
 #[test]
 fn an_input_counts_the_texels_between_its_pictures() {
@@ -325,7 +327,7 @@ fn turn(area: Rect<f64>, [about_y, about_x]: [f64; 2]) -> Matrix4 {
 }
 
 /// Draws a card of `area` by `draw`, turned by the `angles` of [`turn`].
-fn turned(
+pub(super) fn turned(
     painter: &mut FramePainter,
     area: Rect<f64>,
     angles: [f64; 2],

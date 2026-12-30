@@ -434,6 +434,8 @@ mod scene3d_glb_packed;
 mod scene3d_glb_quantized;
 #[path = "scene3d_mesh_tree.rs"]
 mod scene3d_mesh_tree;
+#[path = "scene3d_gltf_files.rs"]
+mod scene3d_gltf_files;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
