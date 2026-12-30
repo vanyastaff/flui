@@ -12,6 +12,7 @@
 //!
 //! [`InspectTree`]: flui_foundation::inspect::InspectTree
 
+use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
 
 use crate::track::TrackTime;
@@ -128,6 +129,9 @@ impl Inspect for Layer {
                 out.field("follower_anchor", &layer.follower_anchor())
                     .unit(Unit::Fraction);
                 out.field("leader_clip", &layer.leader_clip());
+                out.field("origin", &layer.origin())
+                    .unit(Unit::LogicalPx)
+                    .default(&Offset::ZERO);
                 out.field("size", &layer.size()).unit(Unit::LogicalPx);
             }
             Layer::AnnotatedRegion(layer) => {

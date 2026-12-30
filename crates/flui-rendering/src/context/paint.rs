@@ -226,8 +226,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
     },
     /// A leader (`RenderLeaderLayer`, and each place a text publishes): what its followers and
-    /// watches resolve against. Pushed whether or not anything is painted inside, since it is an
-    /// anchor and not an effect. Its offset is node-local.
+    /// watches resolve against. An anchor and not an effect, so nothing is painted inside. Its
+    /// offset is node-local.
     Leader(LeaderLayer),
     /// Follower-layer link tag (`RenderFollowerLayer`) — positions
     /// everything painted inside relative to whichever `Leader`
@@ -1041,24 +1041,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
-    /// Wraps everything painted inside `f` in `leader`, whose offset is from this node's origin
-    /// (`RenderLeaderLayer`, and the places a text publishes).
+    /// Publishes `leader`, whose offset is from this node's origin (`RenderLeaderLayer`, and the
+    /// places a text publishes).
     ///
-    /// Pushed UNCONDITIONALLY, unlike [`Self::with_shader_mask`]/
-    /// [`Self::with_backdrop_filter`]: a leader is a coordinate anchor, not a visual effect, so one
-    /// with nothing inside still needs its own compositor layer.
-    pub fn with_leader(&mut self, leader: LeaderLayer, f: impl FnOnce(&mut Self)) {
+    /// A leader is a coordinate anchor and not an effect: it stands beside what the node paints
+    /// and holds none of it. Its layer moves what is inside it to its offset, where this node's
+    /// drawing already stands at its own place.
+    pub fn publish_leader(&mut self, leader: LeaderLayer) {
         self.rec.push_scope(FragmentScope::Leader(leader));
-        f(self);
         self.rec.pop_scope();
     }
 
     /// Wraps everything painted inside `f` in `follower`, publishing this
-    /// node's own paint-time size as the layer's `size` the same way
-    /// [`Self::with_leader`] does (`RenderFollowerLayer`).
+    /// node's own paint-time size as the layer's `size` (`RenderFollowerLayer`).
     ///
-    /// Also pushed UNCONDITIONALLY — the no-leader/hidden decision and the
-    /// resolved transform are both determined at composite time, not here.
+    /// Pushed unconditionally: whether it is hidden, and where it goes, are
+    /// decided at composite time, not here.
     pub fn with_follower(&mut self, follower: FollowerLayer, f: impl FnOnce(&mut Self)) {
         self.rec
             .push_scope(FragmentScope::Follower(follower.with_size(self.size)));

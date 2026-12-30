@@ -40,6 +40,7 @@
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint, track |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
 //! | `RenderNativeView` | `harness_native_view_*` | yes | yes | yes | yes | hole over the stand-in, semantics |
+//! | `RenderVideo` | `harness_video_*` | yes | yes | yes | yes | hole of the fitted picture, semantics |
 //! | `RenderOverPopups` | `harness_over_popups_*` | yes | yes | yes | no | over the pages of popups |
 //! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
@@ -267,6 +268,8 @@ mod transform_motion;
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
+#[path = "harness/video.rs"]
+mod video;
 #[path = "harness/wheel.rs"]
 mod wheel;
 #[path = "harness/wrap_overflow.rs"]
@@ -384,6 +387,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedDecoratedBox",
     "RenderPaintAnchor",
     "RenderNativeView",
+    "RenderVideo",
     "RenderOverPopups",
     "RenderPopup",
     "RenderSkeleton",
@@ -10240,6 +10244,56 @@ fn harness_leader_layer_always_pushes_layer_even_with_zero_children() {
     );
 }
 
+/// A child is painted where it is laid out with a leader around it, and a follower's child at the
+/// leader, however far from the origin of its own content the follower stands. A follower in what
+/// another one shows is on its own leader.
+fn harness_leader_and_follower_children_are_painted_in_their_places() {
+    let (link, inner) = (LayerLink::new(), LayerLink::new());
+    let run = RenderTester::mount(
+        box_node(RenderStack::new())
+            .child(
+                box_node(Mounted::new(RenderPadding::all(20.0))).child(
+                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                        .child(box_node(RenderColoredBox::red(30.0, 30.0))),
+                ),
+            )
+            .child(
+                box_node(Mounted::new(RenderPadding::all(120.0)))
+                    .child(box_node(Mounted::new(RenderLeaderLayer::new(inner)))),
+            )
+            .child(
+                box_node(Mounted::new(RenderPadding::all(70.0))).child(
+                    box_node(Mounted::new(RenderFollowerLayer::new(link))).child(
+                        box_node(RenderStack::new())
+                            .child(box_node(RenderColoredBox::red(10.0, 10.0)))
+                            .child(
+                                box_node(Mounted::new(RenderPadding::all(5.0))).child(
+                                    box_node(Mounted::new(RenderFollowerLayer::new(inner)))
+                                        .child(box_node(RenderColoredBox::red(6.0, 6.0))),
+                                ),
+                            ),
+                    ),
+                ),
+            ),
+    )
+    .with_constraints(loose(300.0))
+    .run_frame();
+    let painted: Vec<Rect> = run
+        .draw_list()
+        .rects()
+        .into_iter()
+        .map(|(place, _)| place)
+        .collect();
+    assert_eq!(
+        painted,
+        [
+            Rect::from_ltwh(20.0, 20.0, 30.0, 30.0),
+            Rect::from_ltwh(20.0, 20.0, 10.0, 10.0),
+            Rect::from_ltwh(120.0, 120.0, 6.0, 6.0),
+        ]
+    );
+}
+
 /// a leader+follower pair under two DIFFERENT
 /// `Stack`-positioned `RenderRepaintBoundary` branches — the
 /// cross-repaint-boundary case that motivated the whole render-time
@@ -10395,10 +10449,9 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
     );
 }
 
-/// A follower laid out 10 px into its repaint boundary paints that offset
-/// inside its leader's scale, so under a scale of 2 its 10x10 child covers
-/// x = 20-40; hit-testing maps the same way. Applying the follower transform
-/// after subtracting the layout offset would hit-test x = 10-30 instead.
+/// A follower laid out 10 px into its repaint boundary goes to its leader
+/// whole, so under a scale of 2 its 10x10 child covers x = 0-20, and is hit
+/// there: the 10 px are no part of the way to the leader.
 fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     let link = LayerLink::new();
     let scaled = box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
@@ -10436,8 +10489,8 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
         .with_size(Size::new(300.0, 300.0))
         .run_frame();
 
-    assert_eq!(run.hit_first(35.0, 5.0), Some(run.id("follower_child")));
-    assert_eq!(run.hit_first(15.0, 5.0), None);
+    assert_eq!(run.hit_first(15.0, 5.0), Some(run.id("follower_child")));
+    assert_eq!(run.hit_first(25.0, 5.0), None);
 }
 
 /// A mounted follower of a name takes the link of the newest leader that claims it: a claim that is
@@ -18305,6 +18358,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     lazy_demand,
     live_paint,
     native_view,
+    video,
     mesh_gradient,
     one_child_boxes,
     overflow_bar,
@@ -20748,6 +20802,10 @@ fn family_layer_links() {
                 harness_leader_layer_always_pushes_layer_even_with_zero_children,
             ),
             (
+                "leader_and_follower_children_are_painted_in_their_places",
+                harness_leader_and_follower_children_are_painted_in_their_places,
+            ),
+            (
                 "follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries",
                 harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries,
             ),
@@ -21858,6 +21916,27 @@ fn family_native_view() {
             (
                 "native_view_has_no_press_its_ancestors_keep",
                 native_view::harness_native_view_has_no_press_its_ancestors_keep,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_video() {
+    run_family(
+        "video",
+        &[
+            (
+                "video_has_the_proportion_of_its_picture",
+                video::harness_video_has_the_proportion_of_its_picture,
+            ),
+            (
+                "video_puts_its_picture_where_the_fit_says",
+                video::harness_video_puts_its_picture_where_the_fit_says,
+            ),
+            (
+                "video_hides_its_stand_in_as_it_is_seen",
+                video::harness_video_hides_its_stand_in_as_it_is_seen,
             ),
         ],
     );

@@ -4,17 +4,14 @@
 
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_layer::{LayerLink, LeaderLayer};
-use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 
 /// A render object that publishes its own position and size under a
 /// [`LayerLink`] so linked [`RenderFollowerLayer`](super::follower::RenderFollowerLayer)
 /// instances can anchor to it.
 ///
-/// It draws nothing of its own. It pushes its layer whether or not it has a
-/// child, where a [`RenderBackdropFilter`](crate::RenderBackdropFilter) pushes
-/// one only around a child: a leader is a coordinate anchor, not a visual
-/// effect.
+/// It draws nothing of its own, and publishes its place whether or not it has a
+/// child. The child paints as it would without it.
 #[derive(Debug, RenderConfig)]
 pub struct RenderLeaderLayer {
     #[affects(paint)]
@@ -43,9 +40,7 @@ impl Render for RenderLeaderLayer {
     type Children = Through;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
-        ctx.with_leader(
-            LeaderLayer::new(shown.node.link, shown.size),
-            PaintContext::paint_children_in_order,
-        );
+        ctx.publish_leader(LeaderLayer::new(shown.node.link, shown.size));
+        ctx.paint_children_in_order();
     });
 }

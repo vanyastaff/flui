@@ -7,6 +7,7 @@ mod hold_orientation;
 mod inherited_theme_capture;
 mod keep_screen_on;
 mod native_view;
+mod video_view;
 mod web_view;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
@@ -22,4 +23,5 @@ const PAGES: &[&Page] = &[
     &inherited_theme_capture::PAGE,
     &native_view::PAGE,
     &web_view::PAGE,
+    &video_view::PAGE,
 ];
