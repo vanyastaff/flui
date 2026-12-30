@@ -13,9 +13,10 @@ use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
     CubicBezierTrack, DamageRegion, DecorationTrack, Effect, FullReason, ImageFilterLayer,
-    LayerClip, LayerFilter, LensTrack, MeshMotionLayer, MeshTrack, MotionTrack, OpacityLayer,
-    PictureMotionLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
-    SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    LayerClip, LayerFilter, LensTrack, LineFigure, LineTrack, LitLine, LitPart, MeshMotionLayer,
+    MeshTrack, MotionTrack, OpacityLayer, PhaseKeys, PhaseLeg, PictureMotionLayer, RepeatTrack,
+    RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack,
+    SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{
     BlendMode, Clip, FilterLength, GlassLens, ImageFilter, Paint, TileMode,
@@ -851,6 +852,53 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
             "at {at:?}: another decoration"
         );
     }
+}
+
+/// A bar with a gap at both ends in a line, between pixels, and the arc of a spinner, its ends round.
+///
+/// Red-check: record the line at phase 0 in place of the one at the tick, and nothing moves; bound the
+/// layer by the middle of the line, and the outer half of the tick before stays.
+#[test]
+fn a_tick_of_a_line_draws_what_a_full_frame_does() {
+    let keys =
+        |start, legs: &[PhaseLeg]| PhaseKeys::try_new(start, legs.iter().copied()).expect("keys");
+    let to = |until, value| PhaseLeg::to(until, value, CubicBezier::EASE);
+    let part = LitPart::new(
+        keys(0.1, &[to(1.0, 0.7)]),
+        keys(0.15, &[to(0.8, 0.9), PhaseLeg::rest(1.0)]),
+    );
+    let level = LineFigure::Level {
+        y: 7.3,
+        from: 160.4,
+        to: 0.0,
+    };
+    let bar = LitLine::try_new(level, 9.5, Color::GREEN, [part.clone()])
+        .and_then(|bar| bar.try_with_rest(Color::BLUE, 6.0))
+        .expect("a bar");
+    let circle = LineFigure::Circle {
+        center: Point::new(40.0, 40.0),
+        radius: 30.0,
+        angle: -1.0,
+    };
+    let turn = keys(0.0, &[]).try_with_even(1.0).expect("a turn");
+    let arc = LitLine::try_new(circle, 9.0, Color::WHITE, [part])
+        .expect("an arc")
+        .shifted(turn);
+    let round = RepeatTrack::try_new(START, Duration::from_millis(400), 0.0, 1.0).expect("a round");
+    let lines = [
+        (bar, Offset::new(150.3, 100.6)),
+        (arc, Offset::new(700.0, 800.4)),
+    ];
+    tick_to_rest(2, |content, writer| {
+        for (owner, (line, at)) in (1..).zip(&lines) {
+            let layer =
+                PictureMotionLayer::line(LineTrack::new(line.clone(), round)).translated(*at);
+            let reach = layer.reach();
+            content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
+            content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));
+            content.pop_effect();
+        }
+    });
 }
 
 /// Two boxes of a mesh gradient, one of whose points goes across and whose colours turn over, one

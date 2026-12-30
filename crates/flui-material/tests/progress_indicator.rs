@@ -361,6 +361,50 @@ pub fn the_bars_move_without_the_tree_and_with_it_alike() {
     t.finish_unchecked(RUNS);
 }
 
+/// In a box higher than the indicator the bars are as thick as their track and lie on it, whoever
+/// draws them.
+pub fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
+    let scheme = ThemeData::light().color_scheme;
+    let colors = [scheme.primary, scheme.secondary_container];
+    let sides = |t: &mut Tester, state: &str| {
+        let shown = t.frame().shown_commands();
+        let mut seen = [0; 2];
+        for shown in shown {
+            let DrawOp::Rect { rect, paint } = shown.command.op else {
+                continue;
+            };
+            let Some(of) = colors.iter().position(|color| *color == paint.color) else {
+                continue;
+            };
+            seen[of] += 1;
+            assert_eq!(
+                (rect.top(), rect.bottom()),
+                (8.0, 12.0),
+                "{state}: {rect:?}"
+            );
+        }
+        assert!(seen.iter().all(|seen| *seen > 0), "{state}: {seen:?}");
+    };
+    for (value, state) in [(Some(0.5), "determinate"), (None, "by the raster side")] {
+        let indicator = LinearProgressIndicator::new().value(value);
+        let higher = TestWindow::new(WindowSpec::new(WIDTH as u32, 20));
+        let mut t = Tester::mount_in(view(TextDirection::Ltr, indicator), higher);
+        t.pump_for(ms(1100));
+        sides(&mut t, state);
+        if value.is_none() {
+            let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+            t.platform()
+                .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+            t.pump_for(ms(16));
+            sides(&mut t, "by the tree");
+            t.platform().set_motion(MotionOverride::Reduce);
+            t.pump_for(ms(16));
+            sides(&mut t, "still");
+        }
+        t.finish_unchecked(RUNS);
+    }
+}
+
 /// With both bars on the track, the track stops a gap short of each of them on either side.
 pub fn the_track_is_cut_around_both_indeterminate_bars() {
     const GAP: f64 = 4.0;

@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-30)
 - **Date:** 2026-12-30
+- **Supersedes:** [ADR-0192](ADR-0192-accessible-loading-motion.md), for its rule that repeating controllers and
+  their registry time the indicators; what they show without motion stands
 - **Related:** [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
   (a motion is data the raster side reads; §2 lists what may move),
   [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
@@ -37,7 +39,7 @@ Which value carries a line that grows and shrinks to the raster side, and which 
 Chosen option: 1, because it is the only one that keeps both sides on one function of time at the cost of a few numbers.
 
 **§1 One phase, and keys read by it.** `PhaseKeys` is a value over the phase of a round, `0.0..=1.0`: the value a round starts
-at and up to 16 legs, each with the phase it ends at, the value it ends with and the `CubicBezier` it goes by. A leg to the
+at and up to 16 legs (one more where an even motion goes on past the last), each with the phase it ends at, the value it ends with and the `CubicBezier` it goes by. A leg to the
 same value is a rest, and one that ends where it starts a jump. `PhaseKeys::value_at(phase)` is a pure function, and the keys
 are shared by an `Arc`. The phase comes from one even `RepeatTrack` from 0 to 1, which stays as it is and `Copy`: keys inside
 that track would have to be carried through what it does besides, ending, scaling and stepping, and each end of a line
@@ -50,8 +52,8 @@ times a round: one table of keys, not two.
 
 **§2 A line lit in parts.** A `LitLine` holds
 - a `LineFigure`: a level line from one point to another, or an arc of a circle from an angle all the way round;
-- its lit parts, one or two, each a start and an end as `PhaseKeys` in shares of the figure, and for a circle a shift, one more
-  `PhaseKeys` in rounds, that every part is moved by. Two cubics with unlike time controls do not add up to a cubic, so an arc
+- its lit parts, one or two, each a start and an end as `PhaseKeys` in shares of the figure, and perhaps a shift, one more
+  `PhaseKeys` in the same shares, that every part is moved by. Two cubics with unlike time controls do not add up to a cubic, so an arc
   that grows by one curve while it turns by another is a part and a shift, and not a start and an end;
 - the paint of the lit parts, a width and a colour with butt or round caps, and for a level line the colour of the rest and the
   length of the gap left at each lit part, in logical pixels.
@@ -67,8 +69,8 @@ and answers for either: `picture_at(at)`, `reach()`, `settles_at()` and `moves_b
 the audit ask the layer and do not know which it is. The old name is gone.
 
 **§4 Who states it.** `CustomPaintContext::draw_moving_line` states a `LineTrack`. A widget that repeats has three pictures:
-the track while `RepeatingMotion::track` gives one, `LitLine::picture_at_phase` at the phase of the controller otherwise, and a
-still one where motion is reduced or its ticker is off, which is its own to choose: at phase 0 both bars of a linear indicator are
+the track while `RepeatingMotion::track` gives one, `LitLine::paint_at` at the phase of the controller otherwise, and a
+still one where motion is reduced or its ticker is off, which is its own to choose (ADR-0192): at phase 0 both bars of a linear indicator are
 empty. The first two read one `LitLine`, so the keys are written once; `ActivityArc`, which the wavy indicator samples, answers from
 the same keys.
 

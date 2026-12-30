@@ -1685,8 +1685,14 @@ impl LaidOut {
         let Some(tree) = self.layer_tree() else {
             return Vec::new();
         };
+        let is_replaced = |node: &flui_layer::LayerNode| {
+            let parent = node.parent().and_then(|parent| tree.get(parent));
+            // The one command under it bounds it and is not drawn.
+            parent
+                .is_some_and(|parent| matches!(parent.layer(), flui_layer::Layer::PictureMotion(_)))
+        };
         let mut ops = Vec::new();
-        for (_, node) in tree.iter() {
+        for (_, node) in tree.iter().filter(|(_, node)| !is_replaced(node)) {
             match node.layer() {
                 flui_layer::Layer::Picture(picture) => {
                     ops.extend(picture.picture().iter().map(|command| command.to_buf()));

@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
+- **Superseded-by:** [ADR-0605](ADR-0605-a-line-lit-in-parts-moves-by-the-ends-of-its-parts-and-one-layer-draws-any-picture-that-is-a-function-of-time.md) §4, for the rule that repeating
+  controllers and their registry time the indicators; the feedback without motion stands here.
 - **Supersedes:** [ADR-0195](ADR-0195-presentation-motion-policy.md), loading indicator behavior only.
 - **Related:** [ADR-0179](ADR-0179-controller-registration-ownership.md), [ADR-0191](ADR-0191-single-parent-animation-registries.md).
 

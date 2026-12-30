@@ -246,6 +246,8 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
         tight(200.0, 200.0),
         vsync,
     );
+    // The tree paints the arc anew at each tick; the raster side would leave the whole scene be.
+    slow_down(&laid);
     laid.pump_for(Duration::ZERO);
     // The red box is the first run the scene records, in paint order; a tick
     // that keeps the boundary's content keeps that run, which a recording
@@ -542,11 +544,26 @@ fn indicator_paused_paints_static_frame() {
         assert_angle(start, 0.0, "first frame");
         assert!((sweep - 0.1 * TAU).abs() < 1e-9);
     };
+    // A detached VsyncScope: there is no registry.
+    let vsync = Vsync::new();
+    let detached = VsyncScope::detached(Center::new().child(ActivityIndicator::new()));
+    let mut laid = lay_out_animated(detached, loose(200.0), vsync);
+    for _ in 0..2 {
+        laid.pump_for(ms(450));
+        first_frame(only_arc(&laid));
+    }
     // A disabled TickerMode mutes the registry the indicator joined.
     let mut t =
         shown(TickerMode::new(Center::new().child(ActivityIndicator::new())).enabled(false));
     t.pump_for(ms(900));
     first_frame(the_arc(&mut t));
+}
+
+/// Has the tree move the indicators, at half the speed: the raster side moves none under a host that
+/// scales durations.
+fn slow_down(laid: &LaidOut) {
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    laid.set_system_preferences(SystemPreferences::default().with_motion(slowed));
 }
 
 fn two_indicators(count: usize) -> Row {
@@ -617,10 +634,7 @@ fn indicator_callback_requests_removal(source: usize) {
 
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(SizedBox::shrink(), loose(200.0), vsync.clone());
-    // The tree moves the indicators, at half the speed: the raster side moves none under a host that
-    // scales durations.
-    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
-    laid.set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    slow_down(&laid);
     let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
     let count = reactive.signal(2usize);
     laid.pump_widget(VsyncScope::new(vsync.clone(), VisibleIndicators(count)));

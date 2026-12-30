@@ -1742,6 +1742,7 @@ mod lines {
         CubicBezier, LineFigure, LineTrack, LitLine, LitPart, PhaseKeys, PhaseLeg,
         PictureMotionLayer, RepeatTrack, TrackError, TrackTime,
     };
+    use flui_painting::DrawOp;
     use flui_painting::styling::Color;
 
     fn keys(start: f64, legs: impl IntoIterator<Item = PhaseLeg>) -> PhaseKeys {
@@ -1918,6 +1919,102 @@ mod lines {
         assert_eq!(lit(circle, 0.5, 0.75, 1.0), [(1.5, 1.75)]);
         assert_eq!(lit(circle, 0.5, 2.0, 0.0), [(0.5, 1.5)]);
         assert_eq!(lit(circle, 0.5, 0.25, 0.0), []);
+    }
+
+    /// The pieces drawn, in order: the rest with its gaps, then the parts lit, from either end and where the
+    /// layer stands; and a round goes over into the next without a step.
+    #[test]
+    fn a_line_is_drawn_as_its_rest_and_its_parts() {
+        let start = TrackTime::from_nanos(0);
+        let round = RepeatTrack::try_new(start, Duration::from_secs(1), 0.0, 1.0).expect("a round");
+        let level = |from, to| LineFigure::Level { y: 2.0, from, to };
+        let line = |figure, parts: Vec<LitPart>| {
+            LitLine::try_new(figure, 4.0, Color::RED, parts).expect("a line")
+        };
+        let still = |from, to| LitPart::new(constant(from), constant(to));
+        let rows = [
+            (
+                level(0.0, 100.0),
+                [
+                    (0.0, 15.0),
+                    (30.0, 55.0),
+                    (80.0, 100.0),
+                    (60.0, 75.0),
+                    (20.0, 25.0),
+                ],
+            ),
+            (
+                level(100.0, 0.0),
+                [
+                    (85.0, 100.0),
+                    (45.0, 70.0),
+                    (0.0, 20.0),
+                    (25.0, 40.0),
+                    (75.0, 80.0),
+                ],
+            ),
+        ];
+        for (figure, wanted) in rows {
+            let line = line(figure, vec![still(0.6, 0.75), still(0.2, 0.25)]);
+            let line = line.try_with_rest(Color::BLUE, 5.0).expect("a rest");
+            let layer = PictureMotionLayer::line(LineTrack::new(line, round))
+                .translated(Offset::new(7.0, 9.0));
+            let picture = layer.picture_at(start);
+            let drawn: Vec<_> = picture
+                .iter()
+                .map(|command| match command.op {
+                    DrawOp::Rect { rect, paint } => (*rect, paint.color),
+                    _ => panic!("a level line is rectangles: {command:?}"),
+                })
+                .collect();
+            let wanted = wanted.iter().enumerate().map(|(at, (from, to))| {
+                let color = if at < 3 { Color::BLUE } else { Color::RED };
+                (Rect::from_ltwh(7.0 + from, 9.0, to - from, 4.0), color)
+            });
+            assert_eq!(drawn.len(), 5, "{figure:?}");
+            for ((rect, color), (wanted, tint)) in drawn.into_iter().zip(wanted) {
+                let off = [rect.left() - wanted.left(), rect.right() - wanted.right()];
+                assert!(
+                    off.iter().all(|off| off.abs() < 1e-9),
+                    "{figure:?}: {rect:?} {wanted:?}"
+                );
+                assert_eq!((rect.top(), rect.bottom(), color), (9.0, 13.0, tint));
+            }
+        }
+        let gap = |figure, gap| {
+            let line = line(figure, vec![still(0.0, 1.0)]);
+            line.try_with_rest(Color::BLUE, gap).map(drop)
+        };
+        assert_eq!(gap(level(0.0, 9.0), 0.0), Ok(()));
+        assert_eq!(gap(level(0.0, 9.0), -1.0), Err(TrackError::Line));
+        assert_eq!(gap(level(0.0, 9.0), f64::NAN), Err(TrackError::NonFinite));
+        let circle = LineFigure::Circle {
+            center: Point::new(20.0, 20.0),
+            radius: 18.0,
+            angle: 0.0,
+        };
+        assert_eq!(gap(circle, 1.0), Err(TrackError::Line));
+
+        let turn = constant(0.0).try_with_even(2.0).expect("finite");
+        let line = line(circle, vec![still(0.0, 0.25)]).shifted(turn);
+        let layer = PictureMotionLayer::line(LineTrack::new(line, round));
+        let angle_at = |nanos| {
+            let picture = layer.picture_at(TrackTime::from_nanos(nanos));
+            let command = picture.iter().next().expect("an arc");
+            let DrawOp::Arc {
+                start_angle,
+                sweep_angle,
+                ..
+            } = command.op
+            else {
+                panic!("a circle is an arc");
+            };
+            assert!((sweep_angle - TAU / 4.0).abs() < 1e-9);
+            *start_angle
+        };
+        let (last, first) = (angle_at(999_999_999), angle_at(1_000_000_000));
+        let step = (first - last).rem_euclid(TAU);
+        assert!(step < 1e-6, "{last} goes on as {first}");
     }
 
     /// The layer draws within its reach at every time of a round, wherever it stands, right to left too, and moves

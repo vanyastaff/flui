@@ -53,7 +53,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
     ColorTrack, CrossingLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack,
-    LineTrack, MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
+    MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -1002,13 +1002,6 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     pub fn draw_moving_decoration(&mut self, track: DecorationTrack, rect: Rect<f64>) {
         let layer = PictureMotionLayer::decoration(track, rect, self.device_pixel_ratio());
         self.rec.draw_moving_picture(layer);
-    }
-
-    /// Draws the line `track` has at each time, stated once and drawn by the raster side at each tick
-    /// (ADR-0605).
-    pub fn draw_moving_line(&mut self, track: LineTrack) {
-        self.rec
-            .draw_moving_picture(PictureMotionLayer::line(track));
     }
 
     /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by

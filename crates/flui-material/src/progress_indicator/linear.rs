@@ -11,6 +11,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_sdk::animation::Animation;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Rect, Size};
@@ -18,7 +19,7 @@ use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{
     Canvas, CubicBezier, CustomPaintContext, CustomPainter, LineFigure, LineTrack, LitLine,
-    LitPart, PhaseKeys, PhaseLeg, TrackError,
+    LitPart, PhaseKeys, PhaseLeg, RepeatTrack, TrackError,
 };
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
@@ -228,9 +229,13 @@ impl ViewState<LinearProgressIndicator> for LinearProgressIndicatorState {
         let painter = BarPainter {
             progress: match (fraction, &self.sweep) {
                 (Some(fraction), _) => Progress::Determinate(fraction),
-                (None, Some(sweep)) => {
-                    Progress::Indeterminate(sweep.round.shown(ctx), Rc::clone(&sweep.bars))
-                }
+                (None, Some(sweep)) => match sweep.round.shown(ctx) {
+                    RepeatingPhase::Track(round) => Progress::Drawn(round, Rc::clone(&sweep.bars)),
+                    RepeatingPhase::Animated(phase) => {
+                        Progress::Animated(phase, Rc::clone(&sweep.bars))
+                    }
+                    RepeatingPhase::Still => Progress::Still,
+                },
                 (None, None) => Progress::Still,
             },
             track: colors.secondary_container,
@@ -261,8 +266,10 @@ enum Progress {
     Determinate(f64),
     /// A centred segment, which conveys activity and suggests no percentage.
     Still,
-    /// Two bars at the phase of the cycle.
-    Indeterminate(RepeatingPhase, Rc<Bars>),
+    /// Two bars the raster side moves by the round.
+    Drawn(RepeatTrack, Rc<Bars>),
+    /// Two bars at the phase of the round, painted anew as it moves.
+    Animated(Rc<dyn Animation<f64>>, Rc<Bars>),
 }
 
 #[derive(Debug)]
@@ -286,7 +293,7 @@ impl BarPainter {
         let y = size.height / 2.0;
         let figure = LineFigure::Level { y, from, to };
         let line = LitLine::try_new(figure, STROKE.min(size.height), self.bar, parts)?;
-        Ok(line.with_rest(self.track, GAP))
+        line.try_with_rest(self.track, GAP)
     }
 
     /// Draws a fixed `span` of the track lit, with the stop at its end where that is a fraction of the work.
@@ -326,18 +333,18 @@ impl CustomPainter for BarPainter {
             Progress::Determinate(fraction) => ctx.draw_within(bounds, |ctx| {
                 self.paint_span(ctx.canvas(), size, (0.0, *fraction), Some(self.bar));
             }),
-            Progress::Still | Progress::Indeterminate(RepeatingPhase::Still, _) => {
+            Progress::Still => {
                 ctx.draw_within(bounds, |ctx| {
                     self.paint_span(ctx.canvas(), size, STILL_SPAN, None);
                 });
             }
-            Progress::Indeterminate(RepeatingPhase::Track(round), bars) => {
+            Progress::Drawn(round, bars) => {
                 // A box of no height shows no line.
                 if let Ok(line) = self.line(size, bars.parts()) {
                     ctx.draw_moving_line(&LineTrack::new(line, *round));
                 }
             }
-            Progress::Indeterminate(RepeatingPhase::Animated(phase), bars) => {
+            Progress::Animated(phase, bars) => {
                 if let Ok(line) = self.line(size, bars.parts()) {
                     ctx.draw_within(bounds, |ctx| line.paint_at(phase.value(), ctx.canvas()));
                 }
@@ -355,8 +362,11 @@ impl CustomPainter for BarPainter {
             || match (&old.progress, &self.progress) {
                 (Progress::Determinate(a), Progress::Determinate(b)) => a != b,
                 (Progress::Still, Progress::Still) => false,
-                (Progress::Indeterminate(a, bars), Progress::Indeterminate(b, other)) => {
+                (Progress::Drawn(a, bars), Progress::Drawn(b, other)) => {
                     a != b || !Rc::ptr_eq(bars, other)
+                }
+                (Progress::Animated(a, bars), Progress::Animated(b, other)) => {
+                    !Rc::ptr_eq(a, b) || !Rc::ptr_eq(bars, other)
                 }
                 _ => true,
             }
@@ -364,8 +374,8 @@ impl CustomPainter for BarPainter {
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
         match &self.progress {
-            Progress::Determinate(_) | Progress::Still => None,
-            Progress::Indeterminate(round, _) => round.repaint(),
+            Progress::Determinate(_) | Progress::Still | Progress::Drawn(..) => None,
+            Progress::Animated(phase, _) => Some(Rc::clone(phase) as Rc<dyn Listenable>),
         }
     }
 }

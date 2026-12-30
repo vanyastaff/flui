@@ -1397,6 +1397,10 @@ fn linear_progress_indeterminate_keyframes() {
             progress_indicator::indeterminate_bars_follow_the_published_timing,
         ),
         (
+            "the bars are as thick as the track in a higher box",
+            progress_indicator::the_bars_are_as_thick_as_the_track_in_a_higher_box,
+        ),
+        (
             "the bars move without the tree and with it alike",
             progress_indicator::the_bars_move_without_the_tree_and_with_it_alike,
         ),

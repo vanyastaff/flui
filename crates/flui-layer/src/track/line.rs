@@ -123,11 +123,20 @@ impl LitLine {
     }
 
     /// The same with the rest of a level line in `color`, a `gap` in logical pixels left free beside each
-    /// lit part, though no longer than the part. A circle shows no rest.
-    #[must_use]
-    pub const fn with_rest(mut self, color: Color, gap: f64) -> Self {
+    /// lit part, though no longer than the part.
+    ///
+    /// # Errors
+    /// [`TrackError::NonFinite`] for a gap that is not finite and [`TrackError::Line`] for one below zero
+    /// or a circle, whose rest is not drawn.
+    pub fn try_with_rest(mut self, color: Color, gap: f64) -> Result<Self, TrackError> {
+        if !gap.is_finite() {
+            return Err(TrackError::NonFinite);
+        }
+        if gap < 0.0 || !matches!(self.figure, LineFigure::Level { .. }) {
+            return Err(TrackError::Line);
+        }
         self.rest = Some((color, gap));
-        self
+        Ok(self)
     }
 
     /// The parts lit at `phase`, each from one share of the line to another past it. One of a circle may lie
