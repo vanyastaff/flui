@@ -136,9 +136,15 @@ impl Scene3d {
         let (low, high) = mesh.bounds();
         let (low, high) = (listed(low.map(finite)), listed(high.map(finite)));
         let count = vertices.len();
+        // A reader may take from a file only the extensions it lists.
+        let used = if material.unlit {
+            r#""extensionsUsed":["KHR_materials_unlit"],"#
+        } else {
+            ""
+        };
         let json = format!(
             concat!(
-                r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"#,
+                r#"{{"asset":{{"version":"2.0"}},{used}"scene":0,"scenes":[{{"nodes":[0]}}],"#,
                 r#""nodes":[{{"mesh":0,"matrix":[{matrix}]}}],"materials":[{material}],"#,
                 r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TANGENT":2,"#,
                 r#""TEXCOORD_0":3{attribute}}},"indices":4,"material":0}}]}}],"#,
@@ -152,6 +158,7 @@ impl Scene3d {
             ),
             matrix = listed(matrix),
             material = material_json(material),
+            used = used,
             length = binary.bytes.len(),
             views = binary.views.join(","),
             count = count,

@@ -6,7 +6,7 @@
   (how light reaches the other surfaces),
   [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   (what an alpha means),
-  [ADR-0568](ADR-0568-a-live-3d-surface-is-rasterised-at-the-size-the-camera-shows-it.md)
+  [ADR-0568](ADR-0568-a-meshs-live-surface-is-rasterised-at-the-size-the-camera-shows-it.md)
   (an interface on a surface)
 - **Sources:** glTF, `KhronosGroup/glTF@748284ce8a88a147e7369ac404963d561a80b44f`
   `extensions/2.0/Khronos/KHR_materials_unlit/README.md`; the renderer of the Khronos samples,
@@ -55,8 +55,8 @@ of the Khronos samples shows such a surface without its tone map as well.
 
 - Good, because a button on a screen in the scene is the blue it is in a dialog beside it.
 - Good, because the lamps are not summed for such a surface.
-- Bad, because a colour past white, of an image of a wide range, is cut off on a screen of standard range, as in the
-  plane where no headroom is.
+- Neutral, because an image of a wide range is brought down to the range of the screen as an image in the plane is
+  (ADR-0477), and a factor past one is cut off at white.
 
 ### Confirmation
 
@@ -84,4 +84,4 @@ of the Khronos samples shows such a surface without its tone map as well.
 ### Option 4: a glow
 
 - Good, because nothing is added.
-- Bad, because the glow goes through the tone map, and the alpha and the image of the base colour do not reach it.
+- Bad, because the glow goes through the tone map, and the image of the base colour does not reach it.

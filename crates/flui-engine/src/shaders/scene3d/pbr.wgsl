@@ -112,7 +112,7 @@ struct InstanceIn {
     @location(11) base_color: vec4<f32>,
     // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
     @location(12) pbr_params: vec4<f32>,
-    // xyz = linear emissive, w = has_mr_map
+    // xyz = linear emissive, w = where the finish is found (`finish_reading`)
     @location(13) emissive: vec4<f32>,
 }
 
@@ -331,7 +331,6 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
 //   0.0 = no base texture (white 1.0 linear)
 //   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
 //   2.0 = premultiplied sRGB image or live 2D surface (unpremultiply + decode sRGB)
-//   3.0 = premultiplied linear live 2D surface on a hardware *_Srgb format (unpremultiply only)
 fn premultipliedBase(in: VertexOut, texel: vec4<f32>) -> vec4<f32> {
     let raw = vec4<f32>(texel.rgb, select(texel.a, 1.0, in.factors.y > 2.5));
     return select(vec4<f32>(raw.rgb * raw.a, raw.a), raw, in.pbr_params.w > 1.5);
@@ -370,7 +369,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
 
     let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
-    let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
+    let needs_srgb_decode = in.pbr_params.w > 0.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     // A pixel the triangle covers beside its middle mixes the colours past those of the vertices.
     let vertex_color = clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));

@@ -1,8 +1,12 @@
 //! GPU readbacks of 3D surfaces no light reaches, against the colours they are of (ADR-0608).
 
-use flui_foundation::geometry::Matrix4;
+use std::sync::Arc;
+
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::SceneBuilder;
 use flui_painting::{
-    paint::Image,
+    Canvas,
+    paint::{Image, Paint},
     scene3d::{
         AlphaMode, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
         PointLight3d,
@@ -10,7 +14,9 @@ use flui_painting::{
     styling::Color,
 };
 
-use super::scene3d_readback::{front_orthographic, pixel_at, render_160x100, unlit};
+use super::scene3d_readback::{
+    front_orthographic, pixel_at, render_16x16_on_srgb, render_160x100, unlit,
+};
 
 /// The middle of a wall of `material`, black behind it, in a scene `lit` or not.
 fn middle(
@@ -78,5 +84,71 @@ fn an_unlit_surface_shows_its_own_colour() {
                 }
             }
         }
+    }
+}
+
+/// An interface on such a surface has its colours too, and so have both on a target that encodes `sRGB` itself and
+/// on one of a wide range.
+///
+/// Red-check: a colour is encoded twice where the target does it
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        return shown;
+/// +        return linearToSrgb(shown);
+/// ```
+///
+/// Red-check: a target of a wide range stores a colour as light
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        return image_srgb_encode(linear);
+/// +        return linear;
+/// ```
+///
+/// Red-check: an interface is taken for light where the target is of a wide range
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let needs_srgb_decode = in.pbr_params.w > 0.5;
+/// +    let needs_srgb_decode = in.pbr_params.w > 0.5 && (in.pbr_params.w < 1.5 || scene_u.camera_pos.w < 0.5);
+/// ```
+#[test]
+fn an_unlit_surface_shows_its_colour_on_every_target() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let rgb = [220.0, 90.0, 30.0];
+    let color = Color::rgb(220, 90, 30);
+    let screen = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+    let mut interface = Canvas::new();
+    interface.draw_rect(screen, &Paint::fill(color));
+    let interface = PbrMaterial::default()
+        .try_live_2d_surface(Arc::new(interface.finish()), 16, 16, Color::WHITE)
+        .expect("one surface deep");
+    for (what, material) in [
+        ("colour", PbrMaterial::from_color(color, 0.5)),
+        ("interface", interface),
+    ] {
+        let material = material.unlit(true);
+        let assert_shown = |target: &str, is: [f32; 4]| {
+            let near = |(is, level): (f32, f32)| (is * 255.0 - level).abs() <= 1.5;
+            assert!(
+                is.into_iter().zip(rgb).all(near),
+                "{what} on {target}: {is:?}"
+            );
+        };
+        let bytes = |pixel: [u8; 4]| pixel.map(|channel| f32::from(channel) / 255.0);
+        let plain = middle(&renderer, material.clone(), true);
+        assert_shown("Rgba8Unorm", bytes(plain));
+
+        let wall = MeshInstance3d::new(Mesh3d::quad(3.2, 2.0), material, Matrix4::IDENTITY);
+        let scene = unlit(front_orthographic()).with_instance(wall);
+        let encoded = render_16x16_on_srgb(scene.clone());
+        assert_shown("Rgba8UnormSrgb", bytes(pixel_at(&encoded, 16, 8, 8)));
+
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(screen, scene);
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let wide = renderer.render_scene_rgba16f(&builder.build(), (16, 16));
+        assert_shown("Rgba16Float", wide.expect("the frame is drawn")[8 * 16 + 8]);
     }
 }

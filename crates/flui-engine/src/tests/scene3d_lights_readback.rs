@@ -14,7 +14,7 @@ use flui_painting::{
 use flui_painting::pixels::compare_rgba8;
 
 use super::scene3d_readback::{
-    front_orthographic, pixel_at, render_160x100, shaded_channel, unlit,
+    front_orthographic, pixel_at, render_16x16_on_srgb, render_160x100, shaded_channel, unlit,
 };
 use crate::replay::scene3d::sample_dfg;
 
@@ -440,18 +440,9 @@ fn a_thousand_instances_lit_by_point_and_spot_lights_draw_their_analytic_radianc
 
 #[test]
 fn partial_metallic_direct_brdf_avoids_double_attenuation_and_srgb_target_linearizes_clear() {
-    use std::sync::Arc;
-
-    use flui_foundation::geometry::Rect;
-    use flui_layer::SceneBuilder;
-    use flui_painting::Canvas;
-
-    use crate::painter::FramePainter;
-
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-
     // 1. A white rough plane with `metallic = 0.5` has `f0 = mix(0.04, 1.0, 0.5) = 0.52`
     //    and `diffuse_color = 1.0 * (1.0 - 0.5) = 0.5`. `directBrdf` must weight diffuse
     //    by `(1.0 - f)` ONCE, not `(1.0 - f) * (1.0 - metallic)` a second time.
@@ -518,53 +509,12 @@ fn partial_metallic_direct_brdf_avoids_double_attenuation_and_srgb_target_linear
     //    matching `Rgba8Unorm` (`[128, 64, 192, 255]`) for opaque clear colours and matching
     //    `pbr.wgsl`'s linear-premultiplied `out_mode == 1.0` convention (`[114, 56, 172, 200]`)
     //    for translucent clear colours.
-    let (device, queue) = crate::tests::support::test_device_and_queue("Scene3dSrgbClear Device");
-    let mut srgb_painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        (16, 16),
-    );
-    let (srgb_target, srgb_view) = crate::tests::support::create_sampleable_target(
-        &device,
-        "Scene3d Rgba8UnormSrgb target",
-        16,
-        16,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-    );
     for (clear_color, expected_srgb) in [
         (Color::rgb(128, 64, 192), [128_u8, 64, 192, 255]),
         (Color::rgba(128, 64, 192, 200), [114_u8, 56, 172, 200]),
     ] {
-        let clear_scene_3d = unlit(front_orthographic()).with_clear_color(clear_color);
-        let mut sb = SceneBuilder::new();
-        let mut cv = Canvas::new();
-        cv.draw_scene3d(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), clear_scene_3d);
-        sb.add_picture(cv.finish());
-        let scene = sb.build();
-
-        crate::tests::support::clear_target(&device, &queue, &srgb_view, wgpu::Color::TRANSPARENT);
-        srgb_painter.begin_frame().expect("begin sRGB frame");
-        {
-            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut srgb_painter);
-            crate::layers::recorder::record_scene(
-                scene.version(),
-                None,
-                crate::record::cache::CachePolicy::Enabled,
-                &mut dispatcher,
-            )
-            .expect("record sRGB Scene3d");
-        }
-        let mut enc = crate::device::encoder::FrameEncoder::new(&device, None);
-        srgb_painter
-            .render_to_texture(&srgb_target, &mut enc)
-            .expect("render Scene3d on Rgba8UnormSrgb");
-        srgb_painter.submit_encoder(enc).expect("submit sRGB");
-        srgb_painter.finish_frame();
-
-        let srgb_bytes =
-            crate::tests::support::readback_bytes(&device, &queue, &srgb_target, 16, 16);
-        let p_srgb = pixel_at(&srgb_bytes, 16, 8, 8);
+        let scene = unlit(front_orthographic()).with_clear_color(clear_color);
+        let p_srgb = pixel_at(&render_16x16_on_srgb(scene), 16, 8, 8);
         for ch in 0..4 {
             assert!(
                 p_srgb[ch].abs_diff(expected_srgb[ch]) <= 2,

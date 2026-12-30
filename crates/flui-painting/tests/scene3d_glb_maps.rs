@@ -423,6 +423,13 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
 /// -    let light = if material.unlit {
 /// +    let light = if false {
 /// ```
+///
+/// Red-check: a written file does not list the extension
+/// ```diff
+/// src/scene3d/glb/writer.rs
+/// -            used = used,
+/// +            used = "",
+/// ```
 #[test]
 fn a_file_states_that_no_light_reaches_a_material() {
     assert!(!load(r#"{"extensions":{"KHR_materials_emissive_strength":{}}}"#).unlit);
@@ -437,6 +444,8 @@ fn a_file_states_that_no_light_reaches_a_material() {
         let material = sign.clone().unlit(unlit);
         let mesh = Mesh3d::quad(1.0, 1.0);
         let file = Scene3d::encode_single_mesh_glb(&mesh, &material, Matrix4::IDENTITY);
+        let listed = br#""extensionsUsed":["KHR_materials_unlit"]"#;
+        assert_eq!(file.windows(listed.len()).any(|at| at == listed), unlit);
         let scene = Scene3d::from_glb_bytes(&file).expect("the file reads");
         assert_eq!(scene.instances()[0].material.unlit, unlit);
     }
