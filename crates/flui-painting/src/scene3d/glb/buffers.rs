@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::Matrix4;
 
-use super::super::mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES};
+use super::super::mesh::MAX_MESH_INDICES;
 use super::{
     GlbError,
     json::{JsonObject, JsonValue, whole_number},
@@ -16,6 +16,10 @@ const UNSIGNED_SHORT: u32 = 5123;
 const UNSIGNED_INT: u32 = 5125;
 const FLOAT: u32 = 5126;
 
+/// The most vectors one accessor is read for: four times what a mesh may have vertices. One that names no
+/// bytes, or only a few, may state any number of them.
+pub(super) const MAX_VECTORS: usize = 4_194_304;
+
 /// A range of the binary chunk, and how far apart its elements stand where they are not packed.
 struct View {
     offset: usize,
@@ -25,13 +29,23 @@ struct View {
 
 /// `count` elements of `components` numbers in a view.
 struct Accessor {
-    /// `None` where the file names no view, or puts other values over some of its elements (`sparse`): no
-    /// reader here takes either.
+    /// `None` for zeros.
     view: Option<usize>,
+    sparse: Option<Sparse>,
     offset: usize,
     component_type: u32,
     components: usize,
     count: usize,
+}
+
+/// The elements an accessor states apart from its view, each by its index, ascending.
+struct Sparse {
+    count: usize,
+    /// The view of the indices and the offset in it.
+    indices: (usize, usize),
+    index_type: u32,
+    /// The view of the elements and the offset in it.
+    values: (usize, usize),
 }
 
 /// What the accessors of a file read.
@@ -71,9 +85,9 @@ impl<'a> Buffers<'a> {
         Ok(self.accessor(at)?.count)
     }
 
-    /// Vectors of `N` floats, as many as a mesh may have vertices.
+    /// Vectors of `N` floats.
     pub(super) fn floats<const N: usize>(&self, at: usize) -> Result<Vec<[f32; N]>, GlbError> {
-        let accessor = self.vertices(at, N)?;
+        let accessor = self.vectors(at, N)?;
         if accessor.component_type != FLOAT {
             return Err(GlbError::InvalidAccessor);
         }
@@ -84,24 +98,24 @@ impl<'a> Buffers<'a> {
             }
             vector
         };
-        Ok(self.elements(accessor, 4)?.map(read).collect())
+        self.elements(accessor, 4, accessor.count, read)
     }
 
     /// Texture coordinates: floats, or integers whose largest is `1`.
     pub(super) fn texture_coordinates(&self, at: usize) -> Result<Vec<[f32; 2]>, GlbError> {
-        let accessor = self.vertices(at, 2)?;
+        let accessor = self.vectors(at, 2)?;
         match accessor.component_type {
             FLOAT => self.floats(at),
             UNSIGNED_BYTE => {
                 let read = |uv: &[u8]| [uv[0], uv[1]].map(|part| f32::from(part) / 255.0);
-                Ok(self.elements(accessor, 1)?.map(read).collect())
+                self.elements(accessor, 1, accessor.count, read)
             }
             UNSIGNED_SHORT => {
                 let read = |uv: &[u8]| {
                     [[uv[0], uv[1]], [uv[2], uv[3]]]
                         .map(|part| f32::from(u16::from_le_bytes(part)) / 65_535.0)
                 };
-                Ok(self.elements(accessor, 2)?.map(read).collect())
+                self.elements(accessor, 2, accessor.count, read)
             }
             _ => Err(GlbError::InvalidAccessor),
         }
@@ -115,9 +129,9 @@ impl<'a> Buffers<'a> {
         self.normalized(at)
     }
 
-    /// Vectors of four parts, each a float or an integer whose largest is `1`: rotations, joint weights.
-    pub(super) fn normalized(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
-        let accessor = self.vertices(at, 4)?;
+    /// Vectors of `N` parts, each a float or an integer whose largest is `1`: rotations, weights.
+    pub(super) fn normalized<const N: usize>(&self, at: usize) -> Result<Vec<[f32; N]>, GlbError> {
+        let accessor = self.vectors(at, N)?;
         let (size, part): (usize, fn(&[u8]) -> f32) = match accessor.component_type {
             FLOAT => return self.floats(at),
             BYTE => (1, |part| {
@@ -133,19 +147,19 @@ impl<'a> Buffers<'a> {
             _ => return Err(GlbError::InvalidAccessor),
         };
         let read = |vector: &[u8]| std::array::from_fn(|at| part(&vector[at * size..]));
-        Ok(self.elements(accessor, size)?.map(read).collect())
+        self.elements(accessor, size, accessor.count, read)
     }
 
     /// The numbers of the four joints each vertex follows.
     pub(super) fn joints(&self, at: usize) -> Result<Vec<[u16; 4]>, GlbError> {
-        let accessor = self.vertices(at, 4)?;
+        let accessor = self.vectors(at, 4)?;
         let (size, number): (usize, fn(&[u8]) -> u16) = match accessor.component_type {
             UNSIGNED_BYTE => (1, |number| u16::from(number[0])),
             UNSIGNED_SHORT => (2, |number| u16::from_le_bytes([number[0], number[1]])),
             _ => return Err(GlbError::InvalidAccessor),
         };
         let read = |vertex: &[u8]| std::array::from_fn(|at| number(&vertex[at * size..]));
-        Ok(self.elements(accessor, size)?.map(read).collect())
+        self.elements(accessor, size, accessor.count, read)
     }
 
     /// The first `count` matrices, by their columns.
@@ -162,69 +176,114 @@ impl<'a> Buffers<'a> {
             }
             Matrix4::from(parts)
         };
-        let matrices = self.elements(accessor, 4)?.take(count);
-        Ok(matrices.map(read).collect())
+        self.elements(accessor, 4, count, read)
     }
 
-    /// The indices of a mesh.
+    /// The indices of a mesh. Ones that name no view draw nothing, and may be any number of zeros.
     pub(super) fn indices(&self, at: usize) -> Result<Vec<u32>, GlbError> {
         let accessor = self.accessor(at)?;
-        if accessor.components != 1 || accessor.count > MAX_MESH_INDICES {
+        if accessor.components != 1 || accessor.count > MAX_MESH_INDICES || accessor.view.is_none()
+        {
             return Err(GlbError::InvalidAccessor);
         }
-        let size = match accessor.component_type {
-            UNSIGNED_BYTE => 1,
-            UNSIGNED_SHORT => 2,
-            UNSIGNED_INT => 4,
-            _ => return Err(GlbError::InvalidAccessor),
-        };
-        let read = |index: &[u8]| {
-            let mut bytes = [0; 4];
-            bytes[..size].copy_from_slice(index);
-            u32::from_le_bytes(bytes)
-        };
-        Ok(self.elements(accessor, size)?.map(read).collect())
+        let size = index_bytes(accessor.component_type)?;
+        self.elements(accessor, size, accessor.count, whole)
     }
 
     fn accessor(&self, at: usize) -> Result<&Accessor, GlbError> {
         self.accessors.get(at).ok_or(GlbError::InvalidAccessor)
     }
 
-    /// The accessor `at` where it holds `components` numbers for each vertex of a mesh.
-    fn vertices(&self, at: usize, components: usize) -> Result<&Accessor, GlbError> {
+    /// The accessor `at` where it holds vectors of `components` numbers.
+    fn vectors(&self, at: usize, components: usize) -> Result<&Accessor, GlbError> {
         let accessor = self.accessor(at)?;
-        if accessor.components == components && accessor.count <= MAX_MESH_VERTICES {
+        if accessor.components == components && accessor.count <= MAX_VECTORS {
             Ok(accessor)
         } else {
             Err(GlbError::InvalidAccessor)
         }
     }
 
-    /// The bytes of each element of `accessor`, whose components have `component_bytes` each. All of
-    /// them lie in the view before the first is answered.
-    fn elements(
+    /// The first `count` elements of `accessor`, whose components have `component_bytes` each, as `read`
+    /// takes them: those of its view, zeros where it names none, and over them the ones it states apart.
+    fn elements<T: Clone>(
         &self,
         accessor: &Accessor,
         component_bytes: usize,
-    ) -> Result<impl Iterator<Item = &'a [u8]> + use<'a>, GlbError> {
+        count: usize,
+        read: impl Fn(&[u8]) -> T,
+    ) -> Result<Vec<T>, GlbError> {
         let size = component_bytes * accessor.components;
+        let mut elements = match accessor.view {
+            Some(view) => {
+                let bytes = self.run(view, accessor.offset, size, accessor.count)?;
+                bytes.take(count).map(&read).collect()
+            }
+            None => vec![read(&vec![0; size]); count],
+        };
+        if let Some(sparse) = &accessor.sparse {
+            let width = index_bytes(sparse.index_type)?;
+            let (view, offset) = sparse.indices;
+            let indices = self.run(view, offset, width, sparse.count)?;
+            let (view, offset) = sparse.values;
+            let values = self.run(view, offset, size, sparse.count)?;
+            let mut next = 0;
+            for (index, value) in indices.map(whole).zip(values) {
+                let index = index as usize;
+                if index < next || index >= accessor.count {
+                    return Err(GlbError::InvalidAccessor);
+                }
+                next = index + 1;
+                if let Some(element) = elements.get_mut(index) {
+                    *element = read(value);
+                }
+            }
+        }
+        Ok(elements)
+    }
+
+    /// The bytes of `count` elements of `size` each in the view `view`, from `offset` in it. All of them lie
+    /// in the view before the first is answered.
+    fn run(
+        &self,
+        view: usize,
+        offset: usize,
+        size: usize,
+        count: usize,
+    ) -> Result<impl Iterator<Item = &'a [u8]> + use<'a>, GlbError> {
         let run = || {
-            let view = accessor.view?;
             let bytes = self.view(view)?;
             let stride = self.views[view].stride.unwrap_or(size);
             if stride < size {
                 return None;
             }
-            let Some(last) = accessor.count.checked_sub(1) else {
+            let Some(last) = count.checked_sub(1) else {
                 return Some((&bytes[..0], stride));
             };
             let length = last.checked_mul(stride)?.checked_add(size)?;
-            let end = accessor.offset.checked_add(length)?;
-            Some((bytes.get(accessor.offset..end)?, stride))
+            let end = offset.checked_add(length)?;
+            Some((bytes.get(offset..end)?, stride))
         };
         let (bytes, stride) = run().ok_or(GlbError::InvalidAccessor)?;
         Ok(bytes.chunks(stride).map(move |element| &element[..size]))
     }
+}
+
+/// How many bytes an index of `component_type` has.
+fn index_bytes(component_type: u32) -> Result<usize, GlbError> {
+    match component_type {
+        UNSIGNED_BYTE => Ok(1),
+        UNSIGNED_SHORT => Ok(2),
+        UNSIGNED_INT => Ok(4),
+        _ => Err(GlbError::InvalidAccessor),
+    }
+}
+
+/// The index `bytes` are, four of them at most.
+fn whole(bytes: &[u8]) -> u32 {
+    let mut whole = [0; 4];
+    whole[..bytes.len()].copy_from_slice(bytes);
+    u32::from_le_bytes(whole)
 }
 
 impl View {
@@ -253,11 +312,37 @@ impl Accessor {
             _ => return Err(GlbError::InvalidAccessor),
         };
         Ok(Self {
-            view: number("bufferView")?.filter(|_| !accessor.contains_key("sparse")),
+            view: number("bufferView")?,
+            sparse: Sparse::read(accessor)?,
             offset: number("byteOffset")?.unwrap_or(0),
             component_type: component_type.ok_or(GlbError::InvalidAccessor)?,
             components,
             count: number("count")?.ok_or(GlbError::InvalidAccessor)?,
         })
+    }
+}
+
+impl Sparse {
+    /// Those `accessor` states, where it does.
+    fn read(accessor: &JsonObject) -> Result<Option<Self>, GlbError> {
+        let Some(sparse) = accessor.get("sparse") else {
+            return Ok(None);
+        };
+        let sparse = sparse.as_obj().ok_or(GlbError::InvalidAccessor)?;
+        let place = |name| {
+            let run = sparse.get(name).and_then(JsonValue::as_obj);
+            let run = run.ok_or(GlbError::InvalidAccessor)?;
+            let view = whole_number(run, "bufferView")?.ok_or(GlbError::InvalidAccessor)?;
+            let offset = whole_number(run, "byteOffset")?.unwrap_or(0);
+            Ok((run, (view, offset)))
+        };
+        let (indices, at) = place("indices")?;
+        let index_type = indices.get("componentType").and_then(JsonValue::as_u32);
+        Ok(Some(Self {
+            count: whole_number(sparse, "count")?.ok_or(GlbError::InvalidAccessor)?,
+            indices: at,
+            index_type: index_type.ok_or(GlbError::InvalidAccessor)?,
+            values: place("values")?.1,
+        }))
     }
 }

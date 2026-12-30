@@ -313,7 +313,7 @@ fn a_surface_on_a_mesh_goes_with_its_pose() {
 /// Red-check: only the numbers of the joints are looked at
 /// ```diff
 /// src/scene3d/scene.rs
-/// -                    && inst.has_finite_pose()
+/// -                    && inst.has_finite_vertices()
 /// ```
 #[test]
 fn a_pose_past_the_numbers_of_a_shader_is_not_finite() {

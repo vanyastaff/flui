@@ -1,7 +1,6 @@
 //! A mesh that bends: which joints each vertex follows, and where a pose puts them (ADR-0592).
 
 use std::{
-    borrow::Cow,
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -11,7 +10,7 @@ use rustc_hash::FxHasher;
 
 use super::{
     mesh::{MeshError, Vertex3d},
-    scene::MeshInstance3d,
+    morph::{Extent, unit},
 };
 
 /// The joints one vertex of a [`Mesh3d`](super::Mesh3d) follows, four at most, and how much it follows
@@ -128,6 +127,7 @@ pub(super) struct MeshSkin {
     vertices: Vec<VertexJoints>,
     /// The box around the vertices that follow each joint, for the joints that some do.
     reaches: Vec<Reach>,
+    content_hash: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,8 +149,11 @@ impl MeshSkin {
             });
         }
         let mut reaches: Vec<Option<Reach>> = Vec::new();
+        let mut hasher = FxHasher::default();
         for (followed, vertex) in joints.iter_mut().zip(vertices) {
             *followed = followed.normalized().ok_or(MeshError::InvalidWeight)?;
+            followed.joints.hash(&mut hasher);
+            (followed.weights.map(|weight| (weight + 0.0).to_bits())).hash(&mut hasher);
             for (joint, weight) in followed.joints.into_iter().zip(followed.weights) {
                 if weight <= 0.0 {
                     continue;
@@ -173,11 +176,16 @@ impl MeshSkin {
         Ok(Self {
             vertices: joints,
             reaches: reaches.into_iter().flatten().collect(),
+            content_hash: hasher.finish(),
         })
     }
 
     pub(super) fn joints(&self) -> &[VertexJoints] {
         &self.vertices
+    }
+
+    pub(super) const fn content_hash(&self) -> u64 {
+        self.content_hash
     }
 
     /// How many joints a pose has to place for each followed one to have a place.
@@ -186,9 +194,9 @@ impl MeshSkin {
         last.map_or(0, |reach| usize::from(reach.joint) + 1)
     }
 
-    /// A box around the mesh in `pose`. A vertex stands between the places its joints take it to, each of
-    /// them in the box of that joint.
-    pub(super) fn bounds(&self, pose: &SkinPose3d) -> ([f32; 3], [f32; 3]) {
+    /// A box around the mesh in `pose`, each vertex first moved within `moved`. A vertex stands between the
+    /// places its joints take it to, each of them in the box of that joint.
+    pub(super) fn bounds(&self, pose: &SkinPose3d, moved: Extent) -> ([f32; 3], [f32; 3]) {
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
         for reach in &self.reaches {
@@ -197,7 +205,11 @@ impl MeshSkin {
                 let wide = row.map(f64::from);
                 let (mut least, mut greatest) = (wide[3], wide[3]);
                 for of in 0..3 {
-                    let ends = [reach.low[of], reach.high[of]].map(|end| wide[of] * f64::from(end));
+                    let ends = [
+                        f64::from(reach.low[of]) + moved.0[of],
+                        f64::from(reach.high[of]) + moved.1[of],
+                    ];
+                    let ends = ends.map(|end| wide[of] * end);
                     least += ends[0].min(ends[1]);
                     greatest += ends[0].max(ends[1]);
                 }
@@ -208,16 +220,9 @@ impl MeshSkin {
         (low, high)
     }
 
-    /// `vertices`, those of the mesh, where `pose` puts them.
-    pub(super) fn bend<'a>(
-        &'a self,
-        vertices: &'a [Vertex3d],
-        pose: &'a SkinPose3d,
-    ) -> impl ExactSizeIterator<Item = Vertex3d> + 'a {
-        vertices
-            .iter()
-            .zip(&self.vertices)
-            .map(|(vertex, followed)| bent(vertex, &blend(followed, pose)))
+    /// `vertex`, that of the mesh at `at`, where `pose` puts it.
+    pub(super) fn bend(&self, at: usize, vertex: &Vertex3d, pose: &SkinPose3d) -> Vertex3d {
+        bent(vertex, &blend(&self.vertices[at], pose))
     }
 }
 
@@ -267,54 +272,4 @@ fn cross(a: [f32; 4], b: [f32; 4]) -> [f32; 3] {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
-}
-
-/// `vector` at a length of one, or `otherwise` where it has none.
-fn unit(vector: [f32; 3], otherwise: [f32; 3]) -> [f32; 3] {
-    let length = vector.iter().map(|part| part * part).sum::<f32>().sqrt();
-    if length > 0.0 && length.is_finite() {
-        vector.map(|part| part / length)
-    } else {
-        otherwise
-    }
-}
-
-impl MeshInstance3d {
-    /// A box around the mesh before `transform`, `(min, max)`: of the mesh as it is, or around the reach of
-    /// each of its joints where it is posed.
-    #[must_use]
-    pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        match self.bends() {
-            Some((skin, pose)) => skin.bounds(pose),
-            None => self.mesh.bounds(),
-        }
-    }
-
-    /// The vertices of the mesh where its pose puts them, before `transform`. `None` where they stand as
-    /// [`Mesh3d::vertices`](super::Mesh3d::vertices) has them: the mesh has no joints, or the instance no pose.
-    #[must_use]
-    pub fn bent_vertices(&self) -> Option<impl ExactSizeIterator<Item = Vertex3d> + '_> {
-        let (skin, pose) = self.bends()?;
-        Some(skin.bend(self.mesh.vertices(), pose))
-    }
-
-    /// Whether its pose, if it has one, leaves each vertex at a place an `f32` holds.
-    pub(super) fn has_finite_pose(&self) -> bool {
-        self.bends().is_none_or(|(skin, pose)| {
-            let (low, high) = skin.bounds(pose);
-            low.iter().chain(&high).all(|part| part.is_finite())
-        })
-    }
-
-    /// The vertices as they are shown, before `transform`.
-    pub(super) fn vertices(&self) -> Cow<'_, [Vertex3d]> {
-        match self.bent_vertices() {
-            Some(bent) => Cow::Owned(bent.collect()),
-            None => Cow::Borrowed(self.mesh.vertices()),
-        }
-    }
-
-    fn bends(&self) -> Option<(&MeshSkin, &SkinPose3d)> {
-        self.mesh.skin().zip(self.pose.as_ref())
-    }
 }

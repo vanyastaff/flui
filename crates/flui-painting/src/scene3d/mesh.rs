@@ -12,6 +12,7 @@ use rustc_hash::FxHasher;
 
 use super::{
     bvh::{MeshBvh, MeshHit, Ray3d, Sides},
+    morph::{MorphTarget3d, MorphTargets},
     skin::{MeshSkin, VertexJoints},
 };
 
@@ -56,6 +57,14 @@ pub enum MeshError {
     /// A vertex follows a joint by a share that is negative or no number.
     #[error("a joint weight is negative or not finite")]
     InvalidWeight,
+    /// A morph target moves a vertex the mesh does not have.
+    #[error("a morph target moves vertex {vertex} of a mesh of {vertex_count}")]
+    OffsetOutOfBounds {
+        /// The vertex.
+        vertex: u32,
+        /// The vertices of the mesh.
+        vertex_count: usize,
+    },
     /// Mesh identity counter exhausted.
     #[error("mesh 3D identity space exhausted")]
     IdExhausted,
@@ -110,6 +119,8 @@ impl Vertex3d {
 #[derive(Clone, Debug)]
 pub struct Mesh3d {
     id: NonZeroU64,
+    /// Of the vertices and the triangles alone.
+    geometry_hash: u64,
     content_hash: u64,
     vertices: Arc<[Vertex3d]>,
     indices: Arc<[u32]>,
@@ -117,6 +128,7 @@ pub struct Mesh3d {
     aabb_max: [f32; 3],
     bvh: Arc<MeshBvh>,
     skin: Option<Arc<MeshSkin>>,
+    morph: Option<Arc<MorphTargets>>,
 }
 
 impl PartialEq for Mesh3d {
@@ -125,7 +137,8 @@ impl PartialEq for Mesh3d {
             || (self.content_hash == other.content_hash
                 && self.indices == other.indices
                 && self.vertices == other.vertices
-                && self.joints() == other.joints())
+                && self.joints() == other.joints()
+                && self.morph_targets() == other.morph_targets())
     }
 }
 
@@ -170,17 +183,19 @@ impl Mesh3d {
             }
         }
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
-        let content_hash = hash_mesh_geometry(&vertices, &indices);
+        let geometry_hash = hash_mesh_geometry(&vertices, &indices);
         let bvh = Arc::new(MeshBvh::build(&vertices, &indices));
         Ok(Self {
             id,
-            content_hash,
+            geometry_hash,
+            content_hash: geometry_hash,
             vertices: Arc::from(vertices),
             indices: Arc::from(indices),
             aabb_min,
             aabb_max,
             bvh,
             skin: None,
+            morph: None,
         })
     }
 
@@ -192,23 +207,60 @@ impl Mesh3d {
     /// [`MeshError::JointCount`] for another number of entries than vertices,
     /// [`MeshError::InvalidWeight`] for a weight below zero or one that is not finite.
     pub fn with_joints(self, joints: Vec<VertexJoints>) -> Result<Self, MeshError> {
-        let skin = MeshSkin::try_new(&self.vertices, joints)?;
+        let skin = Arc::new(MeshSkin::try_new(&self.vertices, joints)?);
+        let morph = self.morph.clone();
+        self.bending_by(Some(skin), morph)
+    }
+
+    /// This mesh with other shapes of it: one that an instance shows as much of as its
+    /// [weights](super::MeshInstance3d::morphed) say, and that is drawn as it is where one has none. The
+    /// targets come before the joints of the mesh, which may be stated before them or after.
+    ///
+    /// ```
+    /// use flui_painting::scene3d::{Mesh3d, MorphTarget3d, VertexOffset3d};
+    ///
+    /// // The upper edge of a page, lifted off the table.
+    /// let lifted = [2, 3].map(|vertex| VertexOffset3d {
+    ///     vertex,
+    ///     position: [0.0, 0.0, 0.5],
+    ///     ..VertexOffset3d::default()
+    /// });
+    /// let page = Mesh3d::quad(1.0, 1.0)
+    ///     .with_morph_targets(vec![MorphTarget3d::new(lifted).named("lifted")])?;
+    /// assert_eq!(page.morph_targets()[0].name(), Some("lifted"));
+    /// # Ok::<(), flui_painting::scene3d::MeshError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`MeshError::OffsetOutOfBounds`] for a vertex the mesh does not have,
+    /// [`MeshError::NonFiniteAttribute`] for an offset that is not finite.
+    pub fn with_morph_targets(self, targets: Vec<MorphTarget3d>) -> Result<Self, MeshError> {
+        let morph = Arc::new(MorphTargets::try_new(&self.vertices, targets)?);
+        let skin = self.skin.clone();
+        self.bending_by(skin, Some(morph))
+    }
+
+    /// The mesh whose vertices `skin` and `morph` move, in place of those it has.
+    fn bending_by(
+        self,
+        skin: Option<Arc<MeshSkin>>,
+        morph: Option<Arc<MorphTargets>>,
+    ) -> Result<Self, MeshError> {
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
         let mut hasher = FxHasher::default();
-        // Of the mesh before any joints: those it may have already go.
-        let bare = match &self.skin {
-            Some(_) => hash_mesh_geometry(&self.vertices, &self.indices),
-            None => self.content_hash,
-        };
-        bare.hash(&mut hasher);
-        for followed in skin.joints() {
-            followed.joints.hash(&mut hasher);
-            (followed.weights.map(|weight| (weight + 0.0).to_bits())).hash(&mut hasher);
-        }
+        self.geometry_hash.hash(&mut hasher);
+        skin.as_ref()
+            .map(|skin| skin.content_hash())
+            .hash(&mut hasher);
+        morph
+            .as_ref()
+            .map(|morph| morph.content_hash())
+            .hash(&mut hasher);
         Ok(Self {
             id,
             content_hash: hasher.finish(),
-            skin: Some(Arc::new(skin)),
+            skin,
+            morph,
             ..self
         })
     }
@@ -219,8 +271,18 @@ impl Mesh3d {
         self.skin.as_deref().map(MeshSkin::joints)
     }
 
+    /// The other shapes of the mesh, in the order the weights of an instance go by.
+    #[must_use]
+    pub fn morph_targets(&self) -> &[MorphTarget3d] {
+        self.morph.as_deref().map_or(&[], MorphTargets::targets)
+    }
+
     pub(super) fn skin(&self) -> Option<&MeshSkin> {
         self.skin.as_deref()
+    }
+
+    pub(super) fn morph(&self) -> Option<&MorphTargets> {
+        self.morph.as_deref()
     }
 
     /// Unique process-scoped cache key for GPU vertex/index buffer caching.
@@ -230,7 +292,7 @@ impl Mesh3d {
         self.id
     }
 
-    /// Deterministic geometry hash across vertices and indices.
+    /// Deterministic hash of the vertices, the indices, the joints and the morph targets.
     #[inline]
     #[must_use]
     pub const fn content_hash(&self) -> u64 {

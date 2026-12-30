@@ -128,8 +128,8 @@ fn assert_near(is: &Matrix4, expected: &Matrix4, case: &str) {
 /// Red-check: a curve is read through its tangents
 /// ```diff
 /// src/scene3d/model/animation.rs
-/// -            Interpolation::CubicSpline => self.vector(key * 3 + 1),
-/// +            Interpolation::CubicSpline => self.vector(key * 3),
+/// -            Interpolation::CubicSpline => self.vector(key * 3 + 1, column),
+/// +            Interpolation::CubicSpline => self.vector(key * 3, column),
 /// ```
 #[test]
 fn a_property_goes_from_key_to_key_as_its_file_says() {

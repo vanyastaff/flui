@@ -28,6 +28,7 @@ use super::{
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
     mesh::{Mesh3d, Vertex3d},
+    morph::MorphWeights3d,
     radiance::RadianceSh9,
     skin::SkinPose3d,
     surface::LayerSurface,
@@ -502,6 +503,9 @@ pub struct MeshInstance3d {
     pub transform: Matrix4,
     /// Where the joints of the mesh stand, before `transform`. Of a mesh without joints it says nothing.
     pub pose: Option<SkinPose3d>,
+    /// How much of each morph target of the mesh is shown, before `pose`. Of a mesh without targets it says
+    /// nothing.
+    pub weights: Option<MorphWeights3d>,
 }
 
 impl MeshInstance3d {
@@ -513,6 +517,7 @@ impl MeshInstance3d {
             material,
             transform,
             pose: None,
+            weights: None,
         }
     }
 
@@ -522,6 +527,21 @@ impl MeshInstance3d {
         self.pose = Some(pose);
         self
     }
+
+    /// The instance showing as much of each morph target of its mesh as `weights` say.
+    #[must_use]
+    pub fn morphed(mut self, weights: MorphWeights3d) -> Self {
+        self.weights = Some(weights);
+        self
+    }
+}
+
+/// Where an instance stands and how its mesh is moved before that.
+#[derive(Clone, Debug)]
+pub(super) struct InstancePlace {
+    pub(super) transform: Matrix4,
+    pub(super) pose: Option<SkinPose3d>,
+    pub(super) weights: Option<MorphWeights3d>,
 }
 
 /// Complete `3D-in-2D` PBR scene, drawn with a depth buffer at one or four
@@ -608,19 +628,28 @@ impl Scene3d {
         self.content_hash = OnceLock::new();
     }
 
-    /// This scene with its instances at `places`, one for each in their order: a transform, and the pose of
-    /// one that has joints.
-    pub(super) fn with_places(
-        &self,
-        places: impl Iterator<Item = (Matrix4, Option<SkinPose3d>)>,
-    ) -> Self {
+    /// This scene with its instances at `places`, one for each in their order.
+    pub(super) fn with_places(&self, places: impl Iterator<Item = InstancePlace>) -> Self {
         let mut moved = self.clone();
-        for (instance, (transform, pose)) in moved.instances.iter_mut().zip(places) {
-            instance.transform = transform;
-            instance.pose = pose;
+        for (instance, place) in moved.instances.iter_mut().zip(places) {
+            instance.transform = place.transform;
+            instance.pose = place.pose;
+            instance.weights = place.weights;
         }
         moved.changed();
         moved
+    }
+
+    /// The instance at `instance` shows as much of each morph target of its mesh as `weights` say, in place
+    /// of the weights it had: a face of a model speaks by what the application hears. An index past the
+    /// instances changes nothing but the scene's identity.
+    #[must_use]
+    pub fn with_morph_weights(mut self, instance: usize, weights: MorphWeights3d) -> Self {
+        if let Some(target) = self.instances.get_mut(instance) {
+            target.weights = Some(weights);
+        }
+        self.changed();
+        self
     }
 
     /// The scene's content changed: it takes a new identity, and its content hash is
@@ -766,7 +795,7 @@ impl Scene3d {
             && self.punctual_lights.iter().all(PunctualLight3d::is_finite)
             && self.instances.iter().all(|inst| {
                 inst.material.is_finite()
-                    && inst.has_finite_pose()
+                    && inst.has_finite_vertices()
                     && inst
                         .transform
                         .m
@@ -997,6 +1026,10 @@ impl ContentHasher {
         self.0.write_u8(u8::from(instance.pose.is_some()));
         if let Some(pose) = &instance.pose {
             self.0.write_u64(pose.content_hash());
+        }
+        self.0.write_u8(u8::from(instance.weights.is_some()));
+        if let Some(weights) = &instance.weights {
+            self.0.write_u64(weights.content_hash());
         }
         for &value in &instance.transform.m {
             self.f64(value);
