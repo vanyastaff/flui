@@ -52,7 +52,7 @@ pub(crate) use shader_fills::{
     FillPass, GradientPatches, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
     ShaderFillPaint, TexturedMeshVertex,
 };
-pub(crate) use shared_target::{LayerQuad, OwnedQuad, SharedTarget};
+pub(crate) use shared_target::SharedTarget;
 pub(crate) use silhouette::{Silhouette, TilePlacement};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
@@ -610,11 +610,6 @@ pub(crate) struct SealedSegment(Box<DrawSegment>);
 impl SealedSegment {
     pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
-    }
-
-    /// [`DrawSegment::is_apart_from`].
-    pub(crate) fn is_apart_from(&mut self, pixels: PixelBox) -> bool {
-        self.0.is_apart_from(pixels)
     }
 
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
