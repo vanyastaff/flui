@@ -1726,6 +1726,27 @@ by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
 answer, since only the layout knows the lines. The family `many_line_editing`
 (`tests/editable_text_lines.rs`) pins each rule.
 
+### A field brings its caret into view in the page after the frame
+
+**Choice:** the scopes around a field (`RevealTarget`: a scrollable, a collapsing header, a scene)
+are moved by `editable_text/page_reveal.rs` once a frame is laid out, since a field cannot correct
+an ancestor's offset from inside its own layout. It asks for the line of the caret, or the whole
+height of a field of one line, as the field takes the focus from the keyboard or the program, as its
+caret, text or controller changes, and as the page loses room (`RevealTarget::room`), which is how a
+keyboard that a scaffold takes out of the insets is seen. The 20 px above and below the line, as
+Flutter's `EditableText.scrollPadding`, go to the scopes beside the rectangle (`clearance`): a
+scrollable that moves leaves them, a header that shows the line does not expand for them, and there
+are none to the sides, where they would turn the page of a pager.
+
+A scroll takes no room, so the page stays where the user put it: a header answers with its expanded
+extent for what is in it, and gives the body under it what it covers of the body. A contact in the
+field brings nothing into view, and neither does the focus a field takes by a press on its box or its
+padding (`FocusCause::Press`), so no press moves the text from under the finger; room lost meanwhile
+is answered when it lifts, unless the field does not show its caret. The cursor-area loop looks at the room while an input method serves the
+field; a field that takes no edit has no loop, so a page that loses room does not follow it.
+
+**Tests:** `tests/editable_text_page.rs`.
+
 ### Focused document selection uses the normal action chain
 
 `DefaultFocusTraversal` binds `SelectAllTextIntent` to Cmd+A on macOS/iOS and
@@ -2797,7 +2818,13 @@ correction moves the target with the content, except one at the start; a target 
 the end again once it grows, and what an ancestor took of the steps the run falls short of its target by. A
 correction is told from a move by a clamp by `ScrollPosition::corrected_by_layout`
 (`a_list_that_shrinks_under_an_animation_goes_on_from_its_end`,
-`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). User code the rebuild calls that
+`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). A turn to a page is such a run to the page's
+own offset, which an unpadded pager may be short of, and so is a settle
+(`a_pager_on_its_way_to_the_last_page_goes_on_to_it_as_more_come`). A leaf that rested on a target of its snap
+policy, an end included, and that new extents leave between two settles as a release from rest would; one that a jump
+put elsewhere stays (`ScrollOwner::settle_at_new_extents`,
+`a_pager_at_its_end_comes_to_rest_on_a_page_as_more_come`, `a_pager_put_between_pages_stays_there_as_more_come`).
+User code the rebuild calls that
 moves the offset takes the run over: the obsolete run stops where it is, and a run that code started goes on; a
 position notify from inside the rebuild starts no second one, and a physics that panics
 ends the run, its failure resuming after the owner's bookkeeping. `ClampingScrollPhysics` returns a release from past an edge to it on a

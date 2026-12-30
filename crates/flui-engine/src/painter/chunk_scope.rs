@@ -220,6 +220,7 @@ impl FramePainter {
                     .texture_cache_mut()
                     .retain(recording.image_placements())
                 && self.batcher.path_cache.retain(recording.path_placements())
+                && self.batcher.line_cache.retain(recording.line_placements())
             {
                 let active_clip = self.state.active_clip();
                 let clip_full =

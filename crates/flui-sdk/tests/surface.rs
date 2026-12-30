@@ -405,6 +405,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::interaction::GestureEndReason) -> flui_sdk::interaction::GestureEndReason =
         |x| x;
     let _: fn(flui::interaction::DragDownDetails) -> flui_sdk::interaction::DragDownDetails = |x| x;
+    let _: fn(flui::interaction::FocusCause) -> flui_sdk::interaction::FocusCause = |x| x;
     let _: fn(flui::interaction::FocusNode) -> flui_sdk::interaction::FocusNode = |x| x;
     let _: fn(
         flui::interaction::FocusNodeChangeCallback,
@@ -653,6 +654,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_interaction::drag::SpringLoading;",
         "pub use flui_interaction::events::PointerEvent;",
         "pub use flui_interaction::events::PointerEventExt;",
+        "pub use flui_interaction::focus::FocusCause;",
         "pub use flui_interaction::focus::FocusNode;",
         "pub use flui_interaction::focus::FocusNodeChangeCallback;",
         "pub use flui_interaction::focus::FocusRequestOutcome;",

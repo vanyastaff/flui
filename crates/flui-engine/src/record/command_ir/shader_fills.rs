@@ -1,4 +1,4 @@
-//! The draws of image shaders and of fragment programs.
+//! The draws of image shaders and of fragment programs, and those of the lines of a mesh.
 
 use std::ops::Range;
 
@@ -15,6 +15,7 @@ use crate::{
         clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
         ink::{PixelBox, sdf_box_bounds},
+        line_cache::LinePlace,
     },
     resources::{generation::Generation, recency::EntryId},
     shaders::keys::ShaderGeometryKind,
@@ -36,6 +37,8 @@ pub(crate) enum ShaderFillPaint {
     Gradient(MeshGradient),
     /// A gradient over a grid of points, which fills a [`ShaderFillGeometry::Patches`] alone.
     Patches(GradientPatches),
+    /// The pen of a line mesh, which fills a [`ShaderFillGeometry::Lines`] alone.
+    Pen(LinePen),
     /// A program that masks what its target holds (`ProgramUse::Mask`,
     /// ADR-0467 §2).
     Mask(FragmentShader),
@@ -56,6 +59,33 @@ pub(crate) struct MeshGradient {
     /// holds it.
     pub(crate) geometry: [f32; 4],
     pub(crate) focal: [f32; 4],
+}
+
+/// The colour and the width of the lines of a mesh, as `line_mesh.wgsl` takes them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinePen {
+    /// Straight, without its alpha, which is the opacity of the fill.
+    pub(crate) color: [f32; 3],
+    /// In device pixels.
+    pub(crate) width: f32,
+}
+
+impl LinePen {
+    /// Half the width the lines are drawn in: a pixel at the least, since a narrower one would miss
+    /// the centres of the pixels it crosses.
+    pub(crate) const fn half_width(self) -> f32 {
+        (self.width * 0.5).max(0.5)
+    }
+
+    /// What a line narrower than a pixel keeps of its colour, drawn a pixel wide.
+    pub(crate) const fn share(self) -> f32 {
+        self.width.min(1.0)
+    }
+
+    /// How far past the points the colour goes: over the half pixel an edge is smoothed over.
+    pub(crate) const fn reach(self) -> f32 {
+        self.half_width() + 0.5
+    }
 }
 
 /// A gradient over a grid of coloured points, as `gradient_patches.wgsl` takes it.
@@ -102,7 +132,7 @@ impl ShaderFillPaint {
                 first_stop: by(patches.first_stop)?,
                 ..*patches
             }),
-            Self::Image(_) | Self::Program { .. } | Self::Mask(_) => self.clone(),
+            Self::Image(_) | Self::Program { .. } | Self::Mask(_) | Self::Pen(_) => self.clone(),
         })
     }
 }
@@ -141,18 +171,21 @@ pub(crate) enum ShaderFillGeometry {
     /// The patches of a gradient over a grid of points, which lie in the bounds and are placed by
     /// the vertex stage (ADR-0571).
     Patches,
+    /// The segments of a line mesh, whose points the line cache keeps at this place and the vertex
+    /// stage makes quads of.
+    Lines(LinePlace),
 }
 
 impl ShaderFillGeometry {
     /// The pipeline geometry an image or a program fills this by; `None` for the patches of a
-    /// gradient, which has a pipeline of its own.
+    /// gradient and for lines, which have a pipeline of their own.
     pub(crate) const fn kind(&self) -> Option<ShaderGeometryKind> {
         Some(match self {
             Self::Box => ShaderGeometryKind::Quad,
             Self::Mesh(_) => ShaderGeometryKind::Mesh,
             Self::Tiles(_) => ShaderGeometryKind::Tiles,
             Self::TexturedMesh { .. } => ShaderGeometryKind::TexturedMesh,
-            Self::Patches => return None,
+            Self::Patches | Self::Lines(_) => return None,
         })
     }
 
@@ -160,7 +193,23 @@ impl ShaderFillGeometry {
     pub(crate) const fn tiles(&self) -> Option<&PlacedPath> {
         match self {
             Self::Tiles(placed) => Some(placed),
-            Self::Box | Self::Mesh(_) | Self::TexturedMesh { .. } | Self::Patches => None,
+            Self::Box
+            | Self::Mesh(_)
+            | Self::TexturedMesh { .. }
+            | Self::Patches
+            | Self::Lines(_) => None,
+        }
+    }
+
+    /// Where the points it is drawn from are, where it is lines.
+    pub(crate) const fn lines(&self) -> Option<LinePlace> {
+        match self {
+            Self::Lines(place) => Some(*place),
+            Self::Box
+            | Self::Mesh(_)
+            | Self::TexturedMesh { .. }
+            | Self::Patches
+            | Self::Tiles(_) => None,
         }
     }
 
@@ -168,7 +217,7 @@ impl ShaderFillGeometry {
     pub(crate) const fn vertex_blend(&self) -> Option<VertexBlendMode> {
         match self {
             Self::TexturedMesh { blend, .. } => *blend,
-            Self::Box | Self::Mesh(_) | Self::Tiles(_) | Self::Patches => None,
+            Self::Box | Self::Mesh(_) | Self::Tiles(_) | Self::Patches | Self::Lines(_) => None,
         }
     }
 
@@ -187,6 +236,7 @@ impl ShaderFillGeometry {
             Self::Box => Self::Box,
             Self::Patches => Self::Patches,
             Self::Tiles(placed) => Self::Tiles(*placed),
+            Self::Lines(place) => Self::Lines(*place),
             Self::Mesh(indices) => Self::Mesh(moved(indices, mesh)?),
             Self::TexturedMesh { indices, blend } => Self::TexturedMesh {
                 indices: moved(indices, textured)?,
@@ -297,7 +347,8 @@ impl ShaderFill {
         match &self.paint {
             ShaderFillPaint::Image(_)
             | ShaderFillPaint::Gradient(_)
-            | ShaderFillPaint::Patches(_) => 0,
+            | ShaderFillPaint::Patches(_)
+            | ShaderFillPaint::Pen(_) => 0,
             ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
                 shader.uniform_bytes().len()
             }

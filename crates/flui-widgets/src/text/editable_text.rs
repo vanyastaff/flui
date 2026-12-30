@@ -70,6 +70,7 @@ mod key_handler;
 mod line_keys;
 mod menu;
 mod obscuring;
+mod page_reveal;
 mod platform_selection;
 mod pointer;
 mod press;
@@ -80,6 +81,7 @@ use cursor_area::CursorAreaLoop;
 pub(super) use edit_commands::FieldCommands;
 use edit_commands::{HistoryAction, SelectAllTextAction};
 use input_requests::{CompositionCommit, KeyboardRequest};
+use page_reveal::PageReveal;
 use platform_selection::PlatformSelection;
 
 use drag_claim::FieldDragClaim;
@@ -187,6 +189,12 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// last-sent cache each attach, rather than shared across the field's
 /// lifetime) and ADR-0030 for the composing-rect-over-caret-rect fallback
 /// order this loop now applies.
+///
+/// # In a page that scrolls
+///
+/// The field scrolls what is around it so that its caret is in view, 20 px clear of the edge: as it
+/// takes the focus from the keyboard or the program, as its caret or text changes, and as the page
+/// loses room, to the on-screen keyboard for one. A page the user scrolls stays there until then.
 ///
 /// # Select all
 ///
@@ -888,6 +896,8 @@ pub struct EditableTextState {
     /// Brings a chip that takes the shown focus into the field's view, and hands what the field
     /// shows of it to the scroll view around the field.
     chip_reveal: Rc<ScrollReveal>,
+    /// Brings the caret into view in what scrolls around the field.
+    page_reveal: Rc<PageReveal>,
     /// Whether the focused field brings its caret into view: not while a
     /// contact in the field gave it the focus or selected a paragraph whose break
     /// alone is below the view, until the caret moves, so a
@@ -964,11 +974,31 @@ impl StatefulView for EditableText {
             spelling.hides_text();
         }
         spelling.follow(self.checks_spelling());
+        let chip_reveal = Rc::new(ScrollReveal::new(Rc::clone(&focus_node)));
+        let observed_focus_node = Rc::new(RefCell::new(Rc::clone(&focus_node)));
+        let inner_anchor = flui_objects::SubtreeAnchor::new();
+        let selection_drag = Rc::new(Cell::new(None));
+        let touch_handles = FieldHandles::new();
+        let lines = Rc::new(Cell::new(self.shown_lines()));
+
+        let page_reveal = Rc::new(PageReveal {
+            field: Rc::clone(&chip_reveal),
+            node: Rc::clone(&observed_focus_node),
+            inner_anchor: inner_anchor.clone(),
+            contact: Rc::clone(&selection_drag),
+            handles: Rc::clone(&touch_handles),
+            lines: Rc::clone(&lines),
+            pipeline: RefCell::new(None),
+            post_frame: RefCell::new(None),
+            is_owed: Cell::new(false),
+            room: Cell::default(),
+        });
         EditableTextState {
             spelling,
             focus_node: Rc::clone(&focus_node),
-            chip_reveal: Rc::new(ScrollReveal::new(Rc::clone(&focus_node))),
-            observed_focus_node: Rc::new(RefCell::new(focus_node)),
+            chip_reveal,
+            page_reveal,
+            observed_focus_node,
             accepts_semantics_actions: Rc::new(Cell::new(self.enabled)),
             focus_manager: ctx.focus_manager(),
             focus_attachment: Rc::new(RefCell::new(None)),
@@ -976,7 +1006,7 @@ impl StatefulView for EditableText {
             position_registration: None,
             key_handler_registration: None,
             anchor: flui_objects::SubtreeAnchor::new(),
-            inner_anchor: flui_objects::SubtreeAnchor::new(),
+            inner_anchor,
             press_probe: Rc::new(RefCell::new(None)),
             pipeline_owner: None,
             key_rules: OnceCell::new(),
@@ -992,9 +1022,9 @@ impl StatefulView for EditableText {
             ime_handle: None,
             ime_token: Rc::new(RefCell::new(None)),
             post_frame_handle: None,
-            cursor_area_alive: Rc::new(RefCell::new(None)),
+            cursor_area_alive: Rc::default(),
             writer: ctx.writer_source(),
-            touch_handles: FieldHandles::new(),
+            touch_handles,
             claims: AnchorClaims::of(&self.anchors),
             platform: Rc::new(Cell::new(TargetPlatform::Unknown)),
             direction: Rc::new(Cell::new(TextDirection::Ltr)),
@@ -1006,11 +1036,11 @@ impl StatefulView for EditableText {
             reports_edits: Rc::new(Cell::new(true)),
             clipboard: None,
             primary: Rc::default(),
-            selection_drag: Rc::new(Cell::new(None)),
+            selection_drag,
             presses: Rc::new(Cell::new(None)),
             obscure: Rc::new(Cell::new(self.obscure_text)),
             read_only: Rc::new(Cell::new(self.read_only)),
-            lines: Rc::new(Cell::new(self.shown_lines())),
+            lines,
             scroll: ScrollController::new(),
             reveals_caret: Rc::new(Cell::new(true)),
             text_input: Rc::new(Cell::new(self.text_input)),
@@ -1256,6 +1286,7 @@ impl EditableTextState {
         let handles = Rc::downgrade(&self.touch_handles);
         let scroll = self.scroll.clone();
         let reveals_caret = Rc::clone(&self.reveals_caret);
+        let page_reveal = Rc::downgrade(&self.page_reveal);
         let drag = Rc::downgrade(&self.selection_drag);
         let spelling = Rc::downgrade(&self.spelling);
         Rc::new(move || {
@@ -1269,6 +1300,9 @@ impl EditableTextState {
             }
             failure.contain(|| rebuild_notifier.notify_listeners());
             failure.contain(|| claim_primary(&primary, &controller, &obscure));
+            if let Some(page) = page_reveal.upgrade() {
+                failure.contain(|| page.caret_changed());
+            }
             if let Some(handles) = handles.upgrade() {
                 handles.controller_changed(&mut failure);
             }

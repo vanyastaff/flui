@@ -79,9 +79,15 @@ pub(crate) fn button(mask: isize) -> flui_platform::input::pointer::PointerButto
     }
 }
 
+/// Whether `point` is off a view of `size`, whose origin is its corner: the
+/// cursor is over something else, or past the window's edge.
+pub(crate) fn is_outside((x, y): (f64, f64), (width, height): (f64, f64)) -> bool {
+    !(0.0..width).contains(&x) || !(0.0..height).contains(&y)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{IndirectGestures, button, phase};
+    use super::{IndirectGestures, button, is_outside, phase};
     use crate::input::assembly::GesturePhase::{Began, Cancelled, Changed, Ended};
     use flui_platform::input::pointer::PointerButton;
 
@@ -148,5 +154,21 @@ mod tests {
             "the first press leads"
         );
         assert_eq!(button(0), PointerButton::PRIMARY, "no mask: a tap");
+    }
+
+    /// The far edges are the first points past the view.
+    #[test]
+    fn a_point_past_an_edge_is_outside() {
+        let size = (100.0, 50.0);
+        for (point, outside) in [
+            ((0.0, 0.0), false),
+            ((99.5, 49.5), false),
+            ((100.0, 10.0), true),
+            ((10.0, 50.0), true),
+            ((-0.5, 10.0), true),
+            ((10.0, -0.5), true),
+        ] {
+            assert_eq!(is_outside(point, size), outside, "{point:?}");
+        }
     }
 }

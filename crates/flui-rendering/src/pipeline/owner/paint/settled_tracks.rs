@@ -37,11 +37,13 @@ impl PipelineOwner {
                 let rests = layer
                     .track_settles_at()
                     .is_some_and(|settles| at >= settles);
-                if rests && !settled.contains(&owner) {
+                if rests {
                     settled.push(owner);
                 }
             }
         }
+        settled.sort_unstable();
+        settled.dedup();
         let mut first = FirstPanic::new();
         for &id in &settled {
             let Some(node) = self.render_tree.get_mut(id) else {

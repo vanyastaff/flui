@@ -1698,6 +1698,7 @@ impl UiRuntime {
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),
+            memory_line_meshes_bytes = held(MemoryHolderKind::LineMeshes),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),

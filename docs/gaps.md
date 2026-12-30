@@ -1154,7 +1154,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Users who edit more than a few lines and expect the keys and gestures of the platform's text view · **Parity:** none (text editing has no row)
 
 - A selection dragged past the field's edge scrolls it as the pointer moves, and stops with the pointer; the platforms go on scrolling while it is held there.
-- A caret that moves scrolls the field, never the scroll view around it, so a tall field's caret can stand below the edge of the page or under the on-screen keyboard.
 - A finger that scrolls the page from inside a field focuses the field, since `RawTextField` and the Material fields ask for focus as the finger goes down.
 - The field publishes no scroll position or scroll action, so assistive technology reads all of its text and cannot scroll it.
 - An input method is told where a composition lies by one rectangle around it, and one that wraps covers both of its lines (ADR-0030 §6).

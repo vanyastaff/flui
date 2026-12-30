@@ -197,13 +197,16 @@ pub enum FocusTreeError {
 ///
 /// The cause decides the presentation's input modality: a transition caused
 /// by keyboard traversal or by assistive technology makes focus visible
-/// ([`FocusNode::has_visible_focus`]); a programmatic one leaves the modality
+/// ([`FocusNode::has_visible_focus`]); a programmatic one or a press leaves the modality
 /// as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FocusCause {
     /// Application or framework code asked for focus.
     Programmatic,
+    /// A press on the node's own control: what takes the focus is under the pointer, so nothing moves
+    /// to show it.
+    Press,
     /// Keyboard traversal (Tab, arrows, a list's own navigation keys).
     Traversal,
     /// Keyboard traversal that goes back (Shift+Tab, the arrows up and left): it comes to a node

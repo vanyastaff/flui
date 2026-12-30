@@ -430,6 +430,10 @@ fn action_component_contracts() {
             chip::disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch,
         ),
         (
+            "chip::the check of a filter chip fills three quarters of its cell",
+            chip::the_check_of_a_filter_chip_fills_three_quarters_of_its_cell,
+        ),
+        (
             "chip::tapping the delete icon fires on deleted only not the chip tap",
             chip::tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap,
         ),

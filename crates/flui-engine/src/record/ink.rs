@@ -6,7 +6,7 @@ use flui_foundation::geometry::Rect;
 use crate::pixel_space::RootRect;
 use crate::record::command_ir::{
     DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill,
-    ShaderFillGeometry, TessellatedBatch, spans_within,
+    ShaderFillGeometry, ShaderFillPaint, TessellatedBatch, spans_within,
 };
 use crate::record::glyph_quad::GlyphQuad;
 use crate::record::path_tiles::MAX_HALF_BOX;
@@ -750,6 +750,22 @@ impl DrawSegment {
                 // Their outer sides are smoothed over half a pixel, by triangles a pixel wider.
                 let drawn = [left - 1.0, top - 1.0, right + 1.0, bottom + 1.0];
                 visit(reach.of(([left, top, right, bottom], drawn)), fill.scissor);
+                return Some(());
+            }
+            ShaderFillGeometry::Lines(_) => {
+                let ShaderFillPaint::Pen(pen) = &fill.paint else {
+                    return None;
+                };
+                let around =
+                    transform_quad_aabb([0.0, 0.0, width, height], fill.transform, fill.translate)?;
+                let grown = |by: f32| {
+                    let [left, top, right, bottom] = around;
+                    [left - by, top - by, right + by, bottom + by]
+                };
+                visit(
+                    reach.of((grown(pen.half_width()), grown(pen.reach()))),
+                    fill.scissor,
+                );
                 return Some(());
             }
             ShaderFillGeometry::Tiles(placed) => {

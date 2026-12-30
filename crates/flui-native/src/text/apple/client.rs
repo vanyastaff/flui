@@ -44,6 +44,8 @@ use flui_platform::text::store::{
 };
 
 use super::lines;
+#[cfg(any(target_os = "ios", test))]
+use crate::input::apple::ios_keys::TypingKey;
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::text::host_queue::HostQueue;
 use crate::text::mirror_host::{self, MirrorHost, MirrorHostOp};
@@ -134,6 +136,8 @@ enum PublicationContext {
 pub(crate) enum Typed {
     /// The Return key: the caller sends the field an Enter press.
     Return,
+    /// The key ended a composition and does nothing else.
+    Dropped,
     /// The text went into the field.
     Inserted,
 }
@@ -181,6 +185,9 @@ pub(crate) struct TextClient {
     /// client (`setMarkedText:` with text, until a commit, an unmark or a
     /// discard).
     marked: Cell<bool>,
+    /// The hardware key the keyboard types Enter, Tab or Backspace of.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) typing_key: RefCell<TypingKey>,
     /// The requests made while the client is inside a call into a store.
     queue: HostQueue<MirrorHostOp>,
     retired: Cell<bool>,
@@ -367,6 +374,8 @@ impl TextClient {
             context: RefCell::new(None),
             publication: RefCell::new(PublicationContext::Idle),
             marked: Cell::new(false),
+            #[cfg(any(target_os = "ios", test))]
+            typing_key: RefCell::default(),
             queue: HostQueue::new(),
             retired: Cell::new(false),
             selection_ui,
@@ -1043,6 +1052,9 @@ impl TextClient {
     /// [`insert_text`](Self::insert_text) inserts it.
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn type_text(&self, text: String) -> Typed {
+        if self.typing_key.borrow().has_ended_composition_with(&text) {
+            return Typed::Dropped;
+        }
         if text == "\n" {
             return Typed::Return;
         }
