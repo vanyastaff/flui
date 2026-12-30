@@ -867,3 +867,60 @@ fn a_reading_place_grows_nothing() {
         assert_eq!(spent.allocations, 0, "into the content at depth {depth}");
     }
 }
+
+/// A box that draws over its child has recorded that before the child paints, so a warm repaint
+/// of such boxes in each other has as many runs on the way at once as there are boxes, each in a
+/// buffer of its own from the frame before.
+#[test]
+fn a_warm_repaint_of_boxes_that_draw_over_their_child_allocates_nothing() {
+    use flui_objects::{DecorationPosition, RenderDecoratedBox};
+    use flui_painting::styling::{
+        Border, BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration, Color,
+    };
+
+    for depth in 1..=4 {
+        let framed = || {
+            let decoration = BoxDecoration::default()
+                .set_border(Some(Border::all(BorderSide::new(
+                    Color::RED,
+                    1.0,
+                    BorderStyle::Solid,
+                ))))
+                .set_border_radius(Some(BorderRadius::circular(4.0)));
+            Box::new(Mounted::new(
+                RenderDecoratedBox::new(decoration).with_position(DecorationPosition::Foreground),
+            ))
+        };
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(framed());
+        let mut parent = root;
+        for _ in 1..depth {
+            let inset = owner
+                .insert_child_render_object(parent, Box::new(Mounted::new(RenderPadding::all(2.0))))
+                .expect("the box is in the tree");
+            parent = owner
+                .insert_child_render_object::<BoxProtocol>(inset, framed())
+                .expect("the padding is in the tree");
+        }
+        owner
+            .insert_child_render_object(parent, Box::new(RenderColoredBox::red(40.0, 40.0)))
+            .expect("the innermost box is in the tree");
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(80.0, 80.0))));
+        let mut scene = SceneHost::new();
+        let mut repaint = |owner: &mut PipelineOwner| {
+            owner.mark_needs_paint(root);
+            let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
+            frame.expect("the frame paints");
+            scene.shown();
+        };
+        for _ in 0..8 {
+            repaint(&mut owner);
+        }
+        let (spent, ()) = HeapCounts::during(|| repaint(&mut owner));
+        assert_eq!(
+            (spent.allocations, spent.reallocations),
+            (0, 0),
+            "{depth} boxes in each other"
+        );
+    }
+}
