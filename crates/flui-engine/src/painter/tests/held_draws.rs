@@ -1,16 +1,11 @@
 //! A draw that its clip holds whole asks nothing of it, and looks as one that asks.
 
-use super::{
-    clip_frames::Stage,
-    external_texture::{external_descriptor, external_pixels},
-    *,
-};
+use super::{clip_frames::Stage, *};
 use crate::{
     record::{
         clip_chain::ClipForm, clip_slot::ClipSlot, clip_table::MAX_SEGMENT_CLIPS,
         command_ir::DrawItem,
     },
-    resources::external_textures::{ExternalAlpha, ExternalSampling},
     tests::support::{Numbers, path_around, renderer_or_skip, shaped_and_filled},
 };
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
@@ -56,18 +51,7 @@ pub(super) struct Contents {
 impl Contents {
     /// What is shown on `stage`, whose painter knows [`TEXTURE`] from here on.
     pub(super) fn new(stage: &mut Stage) -> Self {
-        let (device, queue) = test_device_and_queue();
-        let texels = [200, 90, 10, 255, 10, 60, 220, 255];
-        let texture = external_pixels(&device, &queue, 2, &texels);
-        stage
-            .frame(|painter| {
-                let read = external_descriptor(ExternalAlpha::Straight, ExternalSampling::Linear);
-                let registry = painter.external_texture_registry_mut();
-                registry
-                    .register(TEXTURE, texture, read)
-                    .expect("a texture");
-            })
-            .expect("an empty frame renders");
+        stage.lend(TEXTURE, [200, 90, 10, 255, 10, 60, 220, 255]);
         let line = |style: TextStyle| {
             let span = TextSpan::styled("Held", style.with_font_size(15.0));
             shaped_and_filled(&FontCollection::new(), span)

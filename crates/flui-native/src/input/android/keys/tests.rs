@@ -32,14 +32,33 @@ fn a_remapped_key_is_named_by_its_scan_code() {
     }
 }
 
-/// The Menu key opens the focused item's context menu on Android, so it
-/// must arrive named; character keys stay to the key map.
+/// The key-code table names none of these, and their key map gives nothing or,
+/// for the numeric pad's Enter, a newline: each must arrive named. Character
+/// keys stay to the key map.
+///
+/// Red-check: leave the numeric pad's Enter to its newline.
+/// ```diff
+/// src/input/android.rs
+/// -            KEYCODE_DPAD_CENTER | KEYCODE_NUMPAD_ENTER => Some(NamedKey::Enter),
+/// +            KEYCODE_DPAD_CENTER => Some(NamedKey::Enter),
+/// ```
 #[test]
-fn the_menu_key_is_named_context_menu() {
+fn a_key_the_table_leaves_out_is_named() {
     const KEYCODE_A: i32 = 29;
     const KEYCODE_F10: i32 = 140;
     for (keycode, named) in [
         (KEYCODE_MENU, Some(NamedKey::ContextMenu)),
+        (23, Some(NamedKey::Enter)),
+        (160, Some(NamedKey::Enter)),
+        (28, Some(NamedKey::Clear)),
+        (63, Some(NamedKey::Symbol)),
+        (120, Some(NamedKey::PrintScreen)),
+        (121, Some(NamedKey::Pause)),
+        (174, Some(NamedKey::BrowserFavorites)),
+        (259, Some(NamedKey::Help)),
+        (277, Some(NamedKey::Cut)),
+        (278, Some(NamedKey::Copy)),
+        (279, Some(NamedKey::Paste)),
         (KEYCODE_A, None),
         (KEYCODE_F10, None),
     ] {

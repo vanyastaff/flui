@@ -53,8 +53,8 @@ const DEFAULT_MARGIN: f64 = 4.0;
 /// The M3 card also wraps the child in two `Semantics` nodes (semantic
 /// container / explicit child nodes) and threads a border-on-foreground flag
 /// (painting the shape's border in front of vs. behind the child) — neither
-/// has a home in this crate yet ([`Material`] paints no border at all,
-/// and FLUI's semantics tree has no container merge knob wired to
+/// has a home in this crate yet ([`Material::side`] is painted under the
+/// child, and FLUI's semantics tree has no container merge knob wired to
 /// a `StatelessView` this shallow). Both are named, not silently dropped.
 ///
 /// # Deferred, and named
@@ -62,7 +62,7 @@ const DEFAULT_MARGIN: f64 = 4.0;
 /// - **`Card::filled` / `Card::outlined`** — the two other M3 variants. Add
 ///   them once a caller needs them; the M3 token tables are already known
 ///   (`surfaceContainerHighest`/`elevation 0.0` for filled,
-///   `ColorScheme.surface` + an `OutlinedBorder` side in
+///   `ColorScheme.surface` + a [`Material::side`] in
 ///   `ColorScheme.outlineVariant` for outlined) but nothing is wired.
 /// - **`borderOnForeground`**, **`semanticContainer`** — see above.
 #[derive(Clone, StatelessView)]

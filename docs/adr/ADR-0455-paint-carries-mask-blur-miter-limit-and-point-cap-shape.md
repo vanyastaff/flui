@@ -15,7 +15,8 @@
 - **Revised:** 2026-12-24: no first set is named in the consequences, since there is none (ADR-0513).
 - **Revised:** 2026-12-28 (§2: an arc and a double rounded rectangle blur, as their paths; the
   stroke of a double rounded rectangle follows both contours)
-- **Revised:** 2026-12-30 (§3: the corners of a stroke widened to a pixel are cut shorter)
+- **Revised:** 2026-12-30 (§3: the corners of a stroke widened to a pixel are cut to one pixel past its
+  extent; a longer one stayed in a partial frame once the stroke was gone)
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
@@ -208,8 +209,8 @@ angle keeps its miter from a limit of √2 and a limit of 1 or less, negative in
 join. Lyon measures the miter from the stroke's centre, half that length, so it is handed half the
 limit, set on `StrokeOptions::miter_limit` because `with_miter_limit` panics below 1. A
 non-finite limit fails the stroke (`a_miter_limit_is_the_svg_ratio_and_below_one_bevels_every_join`).
-A stroke widened to a pixel (ADR-0454 §5) is cut to a smaller limit, `4 + limit * w` for its own width `w` in pixels:
-its corners then reach no more than two pixels past what the extent below tells of it.
+A stroke widened to a pixel (ADR-0454 §5) is cut to a smaller limit, `2 + limit * w` for its own width `w` in pixels:
+its corners then reach no more than one pixel past what the extent below tells of it, the one damage adds around it.
 
 A mitred join reaches `limit / 2` stroke widths past its corner, so the damage of a stroke that
 turns corners (a path, an arc, a double rounded rectangle, a polygon of points) reaches the larger

@@ -20,7 +20,7 @@ use crate::{
     shaders::keys::BlendSources,
     tests::support::{Numbers, shaped_and_filled},
 };
-use flui_foundation::geometry::{Offset, Point, RRect, Vec2};
+use flui_foundation::geometry::{Offset, Point, RRect, Size, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
     FontCollection, VertexMesh,
@@ -50,8 +50,8 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// between them, are drawn alike by both routes and in fewer passes.
 ///
 /// Red-check: have `DrawSegment::append` leave the offset of the gradient stops as it was, let
-/// layers that meet draw in one target (`layer_share::join`), take a layer that draws past its
-/// bounds (`layer_share::may_share`), or leave the blur of a pane out of what is held until a
+/// layers that meet draw in one target (`layer_share::join`), leave what a layer draws past its
+/// bounds to show in a neighbour (`layer_share::hold_target`), or leave the blur of a pane out of what is held until a
 /// segment draws it (`FrameGraphBuilder::show_panes`).
 /// ```diff
 /// src/record/command_ir/append.rs
@@ -64,8 +64,8 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// ```
 /// ```diff
 /// src/record/layer_share.rs
-/// -parts.iter().any(|part| shown.cut_to(*part) == shown)
-/// +parts.iter().any(|part| shown.cut_to(*part) == shown) || true
+/// -layer.final_segment.cut_to(pixels_of(*bounds), on.pixels);
+/// +let _ = bounds;
 /// ```
 /// ```diff
 /// src/graph/frame.rs
@@ -335,8 +335,8 @@ fn a_layer_that_ends_a_rect_is_drawn_in_it() {
     assert_eq!(items, ["target of 1", "segment with 1", "segment with 0"]);
 }
 
-/// Cards that the edge of the window cuts join, and one whose draws go past its bounds inside the
-/// window keeps its target while its neighbours join past it.
+/// Cards that the edge of the window cuts join, and so does one whose draws go past its bounds. One that holds a pane
+/// of glass keeps its target while its neighbours join past it.
 #[test]
 fn a_layer_that_cannot_share_leaves_its_neighbours_to() {
     let cut = Vec2::new(0.0, f64::from(WINDOW.1) - 40.0);
@@ -346,18 +346,30 @@ fn a_layer_that_cannot_share_leaves_its_neighbours_to() {
         }
     });
     assert_eq!(at_the_edge, ["target of 6", "segment with 6"]);
-    let one_is_wider = items_of(|painter| {
-        for at in 0..3 {
-            let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
-            let bounds = card(at).inflate(if at == 1 { -4.0 } else { 0.0 }, 0.0);
-            painter.save_layer(Some(bounds), &paint);
-            label(painter, card(at));
-            label(painter, card(at).inflate(-9.0, -9.0));
-            painter.restore_layer();
-        }
+    let of_three = |draw: fn(&mut FramePainter, Rect<f64>)| {
+        items_of(|painter| {
+            for at in 0..3 {
+                let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
+                painter.save_layer(Some(card(at)), &paint);
+                label(painter, card(at));
+                if at == 1 {
+                    draw(painter, card(at));
+                }
+                label(painter, card(at).inflate(-9.0, -9.0));
+                painter.restore_layer();
+            }
+        })
+    };
+    let one_is_wider = of_three(|painter, area| label(painter, area.inflate(4.0, 0.0)));
+    assert_eq!(one_is_wider, ["target of 3", "segment with 3"]);
+    let one_has_glass = of_three(|painter, area| {
+        let blur = ImageFilter::blur(FilterLength::new(3.0));
+        let pane = area.inflate(-20.0, -20.0);
+        let recorded = painter.record_backdrop_filter(pane, &blur, BlendMode::SrcOver, None, None);
+        recorded.expect("the backdrop records");
     });
     assert_eq!(
-        one_is_wider,
+        one_has_glass,
         ["target of 2", "target of 1", "segment with 3"]
     );
 }
@@ -406,7 +418,19 @@ fn a_page_of_layers_and_its_ground_cost_two_passes() {
         assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
         assert_eq!(shared.work.render_passes, passes);
     };
+    // A picture that covers more than the rounded card it fades in under.
+    let covered = |painter: &mut FramePainter| {
+        for at in 0..24 {
+            painter.draw_rect(card(at), &ground);
+            painter.save();
+            painter.clip_rrect(RRect::from_rect_circular(card(at), 9.0), Clip::AntiAlias);
+            let picture = card(at).inflate(f64::from(at), f64::from(at % 5) * 7.0);
+            fading(painter, picture, 0.5);
+            painter.restore();
+        }
+    };
     costs(&on_grounds, 2);
+    costs(&covered, 2);
     costs(&cut, 3);
     // A shape that mixes what is under it takes passes of its own, and the layers around it one target.
     let around_a_shape = |painter: &mut FramePainter| {
@@ -1101,8 +1125,8 @@ fn a_page_of_layers_in_layers_takes_a_pass_for_each_depth() {
 /// Layers in layers at random, under clips, modes and fades, whose draws go past them or not,
 /// look alike whether they share targets or not.
 ///
-/// Red-check: forget the numbers a target is shown by when it draws in an earlier one, or let a layer
-/// that draws past its bounds share a target.
+/// Red-check: forget the numbers a target is shown by when it draws in an earlier one, or leave what a layer
+/// draws past its bounds to show in a neighbour.
 /// ```diff
 /// src/record/layer_share.rs
 /// -holder.shown_as.append(&mut drawn.shown_as);
@@ -1110,8 +1134,8 @@ fn a_page_of_layers_in_layers_takes_a_pass_for_each_depth() {
 /// ```
 /// ```diff
 /// src/record/layer_share.rs
-/// -parts.iter().any(|part| shown.cut_to(*part) == shown)
-/// +parts.iter().any(|part| shown.cut_to(*part) == shown) || true
+/// -layer.final_segment.cut_to(pixels_of(*bounds), on.pixels);
+/// +let _ = bounds;
 /// ```
 #[test]
 fn layers_in_layers_look_as_in_targets_of_their_own() {
@@ -1253,36 +1277,170 @@ fn piles_in_cards_hold_no_more_than_the_target_around_them() {
     assert!(held.sum::<f64>() <= area(page));
 }
 
-/// A clip opened inside a card lets the layer in it be wider than the card. Such cards keep their targets, each
-/// of which cuts the inner one to the card: the one around them all would leave it whole.
+/// A clip opened inside a card lets the layer in it be wider than the card. Such cards share a target, which holds of
+/// the inner layers what each card did.
 ///
-/// Red-check: let an inner layer of any size go along.
+/// Red-check: let an inner layer hold what its card does not show.
 /// ```diff
 /// src/record/layer_share.rs
-/// -&& parts_of(inner, &whole)
-/// -.iter()
-/// -.all(|part| stays_in_one(*part))
+/// -let bounds = (seen.and_then(|seen| own.intersect(&seen))).unwrap_or(own);
+/// +let bounds = own;
+/// +let _ = seen;
 /// ```
 #[test]
-fn a_card_with_a_wider_layer_in_it_keeps_its_target() {
-    let page = |wider: f64| {
-        items_of(|painter| {
-            for at in 0..2 {
-                fading_with(painter, card(at), |painter| {
-                    let around = card(at).inflate(wider, wider);
-                    painter.save();
-                    painter.clip_rrect(RRect::from_rect_circular(around, 9.0), Clip::AntiAlias);
-                    painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
-                    label(painter, around);
-                    label(painter, around.inflate(-9.0, -9.0));
+fn a_card_shows_no_more_of_a_wider_layer_than_it_holds() {
+    for wider in [-6.0, 5.0, 40.0] {
+        let page = |painter: &mut FramePainter, at: u32| {
+            fading_with(painter, card(at), |painter| {
+                let around = card(at).inflate(wider, wider);
+                painter.save();
+                painter.clip_rrect(RRect::from_rect_circular(around, 9.0), Clip::AntiAlias);
+                painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+                label(painter, around);
+                label(painter, around.inflate(-9.0, -9.0));
+                painter.restore_layer();
+                painter.restore();
+            });
+        };
+        let items = items_of(|painter| (0..2).for_each(|at| page(painter, at)));
+        assert_eq!(items, ["target of 2", "segment with 2"], "{wider}");
+        let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+            (0..2).for_each(|at| page(painter, at));
+        });
+        painter.release_frame_graph_for_test();
+        let Some(DrawItem::OpacityLayer(cards)) = items.first() else {
+            panic!("the cards are layers");
+        };
+        for item in &cards.items {
+            if let DrawItem::OpacityLayer(inner) = item {
+                let (inner, around) = (inner.target(), cards.target());
+                let fits = inner.width() <= around.width() && inner.height() <= around.height();
+                assert!(fits, "{wider}: {inner:?} in {around:?}");
+            }
+        }
+        let mut stage = Stage::new(WINDOW);
+        let mut drawn = |apart: bool| {
+            let frame = stage.frame(|painter| {
+                let graph = painter.replay_resources.frame_graph_mut();
+                graph.keeps_composites_apart = apart;
+                (0..24).for_each(|at| page(painter, at));
+            });
+            frame.expect("the frame renders")
+        };
+        let (own, shared) = (drawn(true), drawn(false));
+        let worst = farthest(&own.pixels, &shared.pixels);
+        assert!(worst.0 <= 1, "{wider}: {worst:?} apart");
+        assert!(
+            shared.work.render_passes * 3 < own.work.render_passes,
+            "{wider}: {:?} passes where {:?} were",
+            shared.work.render_passes,
+            own.work.render_passes
+        );
+    }
+}
+
+/// A draw of any kind that goes past the bounds of its layer shows nothing in the neighbour whose target it shares.
+///
+/// Red-check: leave a kind of draw as wide as it is.
+/// ```diff
+/// src/record/command_ir/shared_scissors.rs
+/// -DrawRun::Rect(range) => cut_spans(&mut self.rect_scissors, range, within),
+/// +DrawRun::Rect(_) => {}
+/// ```
+/// ```diff
+/// src/record/command_ir/shared_scissors.rs
+/// -cut(&mut draw.scissor, within);
+/// +let _ = (draw, within);
+/// ```
+#[test]
+fn what_goes_past_a_layer_shows_in_no_neighbour() {
+    let mut stage = Stage::new(SIZE);
+    let contents = Contents::new(&mut stage);
+    for kind in 0..KINDS {
+        let mut frame = |apart: bool| {
+            let page = stage.frame(|painter| {
+                let graph = painter.replay_resources.frame_graph_mut();
+                graph.keeps_composites_apart = apart;
+                painter.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, 160.0, 120.0),
+                    &Paint::fill(Color::rgb(40, 120, 220)),
+                );
+                for at in 0..4 {
+                    let (x, y) = (f64::from(at % 2) * 62.0, f64::from(at / 2) * 52.0);
+                    let area = Rect::from_xywh(x + 20.0, y + 12.0, 50.0, 40.0);
+                    painter.save_layer(Some(area), &Paint::fill(Color::BLACK).with_opacity(0.6));
+                    painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+                    let color = Color::rgba(30, 220, 90, 200);
+                    // To one side of it and to the other.
+                    let wide = area
+                        .inflate(18.0, 14.0)
+                        .translate(Vec2::new(at.into(), 2.0));
+                    draw(painter, kind, wide, color, &contents);
                     painter.restore_layer();
-                    painter.restore();
+                }
+            });
+            page.expect("the frame renders")
+        };
+        let (own, shared) = (frame(true), frame(false));
+        let worst = farthest(&own.pixels, &shared.pixels);
+        let most = if kind == READING_LAYER { 4 } else { 1 };
+        assert!(worst.0 <= most, "kind {kind}: {worst:?} apart");
+        assert!(
+            shared.work.render_passes < own.work.render_passes,
+            "kind {kind}: {:?} passes where {:?} were",
+            shared.work.render_passes,
+            own.work.render_passes
+        );
+    }
+}
+
+/// Two layers in each card draw past the card: nothing of them shows in the layers of the next card, whose targets
+/// they share in the end.
+///
+/// Red-check: cut what a layer draws past its bounds the first time its list is shared alone, when its own card held
+/// none of that.
+/// ```diff
+/// src/record/layer_share.rs
+/// -let (own, seen) = (layer.bounds, on.pixels.rect());
+/// +let is_first = layer.shared.is_none();
+/// +let (own, seen) = (layer.bounds, on.pixels.rect());
+/// @@
+/// -layer.final_segment.cut_to(pixels_of(*bounds), on.pixels);
+/// +if is_first {
+/// +layer.final_segment.cut_to(pixels_of(*bounds), on.pixels);
+/// +}
+/// ```
+#[test]
+fn what_goes_past_a_card_shows_in_no_layer_of_the_next() {
+    let mut stage = Stage::new(WINDOW);
+    let mut frame = |apart: bool| {
+        let page = stage.frame(|painter| {
+            let graph = painter.replay_resources.frame_graph_mut();
+            graph.keeps_composites_apart = apart;
+            for at in 0..12 {
+                let around = card(at);
+                fading_with(painter, around, |painter| {
+                    // Each lies at one side of the card and goes past it there alone.
+                    for side in [-1.0, 1.0] {
+                        let center = Point::new(around.center().x + side * 26.5, around.center().y);
+                        let area = Rect::from_center_size(center, Size::new(37.0, 60.0));
+                        painter
+                            .save_layer(Some(area), &Paint::fill(Color::BLACK).with_opacity(0.5));
+                        let color = Color::rgb(20 * at as u8, 200, 90);
+                        let past = area.union(&area.translate(Vec2::new(side * 48.0, 0.0)));
+                        painter.draw_rect(past, &Paint::fill(color));
+                        painter.draw_circle(center, 14.0, &Paint::fill(Color::WHITE));
+                        painter.restore_layer();
+                    }
                 });
             }
-        })
+        });
+        page.expect("the frame renders")
     };
-    assert_eq!(page(-6.0), ["target of 2", "segment with 2"]);
-    assert_eq!(page(40.0), ["target of 1", "target of 1", "segment with 2"]);
+    let (own, shared) = (frame(true), frame(false));
+    let worst = farthest(&own.pixels, &shared.pixels);
+    assert!(worst.0 <= 1, "{worst:?} apart");
+    assert!(shared.work.render_passes * 6 < own.work.render_passes);
 }
 
 /// A path with no analytic shadow, in `area`.
@@ -1343,10 +1501,8 @@ fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u
 /// ```
 /// ```diff
 /// src/record/layer_share.rs
-/// -&& parts_of(inner, &whole)
-/// -.iter()
-/// -.all(|part| stays_in_one(*part))
-/// +&& stays_in_one(whole)
+/// -DrawItem::OpacityLayer(inner) => !inner.shown_as.is_empty(),
+/// +DrawItem::OpacityLayer(inner) => inner.shared.is_none(),
 /// ```
 #[test]
 fn cards_with_shadows_and_blurs_in_them_share_their_passes() {

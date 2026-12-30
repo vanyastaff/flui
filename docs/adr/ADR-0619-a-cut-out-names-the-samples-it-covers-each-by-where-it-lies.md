@@ -65,6 +65,7 @@ other; a flat share is drawn with more contrast there, a low one with less of it
 An edge seen from its other side has the way the alpha grows turned round, and a share of one less this one.
 `is_other` picks one side of each line, and there the thresholds are one less those of the other. So of two surfaces
 that part a pixel each sample goes to the one or to the other, at every level.
+Where the alpha of both is the same all over the pixel there is no side to tell, and both take the same samples.
 
 ### §2 The depth is drawn by a mask, on OpenGL by an alpha
 
@@ -80,6 +81,7 @@ The light is drawn as before (ADR-0583 §2), where the depth is equal and a samp
 - Good, because the samples of a cut-out are the same on Vulkan, Metal, Direct3D 12 and WebGPU.
 - Good, because two cut-outs that part a pixel along one edge cover all of it, near and far, and from near so do a
   cut-out and a solid mesh.
+- Bad, because two cut-outs of a flat share that meet far away take the same samples of a pixel both cross.
 - Bad, because from afar a cut-out beside a solid mesh may still leave a sample to what is behind them.
 - Bad, because there are two entry points for one depth, and OpenGL has the faults named above.
 - Neutral, because an edge that is neither upright nor level crosses other samples than before: a pixel is covered

@@ -6,7 +6,9 @@ use flui_driver::protocol::timeline::{
 use flui_driver::protocol::tree::WindowId;
 use std::sync::Arc;
 
-use flui_driver::time_line::{Bar, KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine};
+use flui_driver::time_line::{
+    Bar, Breakdown, CallTree, KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine,
+};
 
 fn window() -> WindowId {
     WindowId::nth(1).expect("a window")
@@ -349,4 +351,131 @@ fn a_subject_within_itself_took_no_longer_than_its_outermost() {
     // The paint is work of another kind, and has a share of its own.
     let told = [(1, 4, 530.0, 550.0), (1, 1, 20.0, 20.0)];
     assert_eq!(shares(&segment), told);
+}
+
+/// The kinds and the shares of two frames together are the sums of each one's.
+#[test]
+fn a_breakdown_of_several_segments_adds_them_up() {
+    let frame = worked();
+    let told = Breakdown::of([&frame, &frame]);
+    let kinds = [
+        told.build_us,
+        told.layout_us,
+        told.semantics_us,
+        told.scene_us,
+        told.rest_us,
+    ];
+    assert_eq!(kinds, [500.0, 900.0, 120.0, 80.0, 400.0]);
+    let heaviest = &told.shares[0];
+    assert_eq!((heaviest.subject, heaviest.times), (4, 2));
+    assert_eq!((heaviest.own_us, heaviest.spent_us), (600.0, 1000.0));
+}
+
+/// A tree as lines, each node under what holds it, with how often and how long.
+fn lines(tree: &CallTree) -> Vec<String> {
+    let mut left: Vec<(usize, usize)> = tree.roots().iter().rev().map(|&at| (at, 0)).collect();
+    let mut lines = Vec::new();
+    while let Some((at, depth)) = left.pop() {
+        let node = &tree.nodes()[at];
+        lines.push(format!(
+            "{}{} {}: {} x, {} own, {} in all",
+            "  ".repeat(depth),
+            node.kind.name(),
+            node.subject,
+            node.times,
+            node.own_us,
+            node.spent_us,
+        ));
+        left.extend(node.held.iter().rev().map(|&held| (held, depth + 1)));
+    }
+    lines
+}
+
+/// The same work in the same place of two frames is one node, and in another place another.
+///
+/// Red-check: let every bar stand at the root.
+/// ```diff
+/// src/time_line/call_tree.rs
+/// -                let holder = place.holder.and_then(|holder| node_of[holder]);
+/// +                let holder: Option<usize> = None;
+/// ```
+#[test]
+fn a_call_tree_tells_what_held_what_over_all_its_segments() {
+    let frame = worked();
+    let other = Segment {
+        bars: vec![
+            // The view that the layout held, built by itself here.
+            bar(WorkKind::Build, 0, 10, 900.0, 2),
+            bar(WorkKind::Phase, 0, 0, 1000.0, 5),
+        ],
+        ..Segment::default()
+    };
+    let told = [
+        "layout 4: 2 x, 600 own, 1000 in all",
+        "  layout 3: 2 x, 300 own, 400 in all",
+        "    build 2: 2 x, 100 own, 100 in all",
+        "build 2: 1 x, 900 own, 900 in all",
+        "build 1: 4 x, 400 own, 400 in all",
+        "semantics 6: 2 x, 120 own, 120 in all",
+        "scene 7: 2 x, 80 own, 80 in all",
+    ];
+    assert_eq!(lines(&CallTree::of([&frame, &frame, &other])), told);
+}
+
+/// Work told before the frame that holds it has ended stands at the root, and is not lost.
+#[test]
+fn a_segment_without_its_end_has_a_call_tree() {
+    let mut frame = worked();
+    frame.bars.pop();
+    assert_eq!(CallTree::of([&frame]), CallTree::of([&worked()]));
+    assert_eq!(CallTree::of([]), CallTree::default());
+}
+
+/// A share and a node lead to the bar that took the longest of theirs, whichever segment it is in.
+#[test]
+fn a_share_and_a_node_name_their_longest_bar() {
+    let mut frames = [worked(), worked()];
+    (frames[0].number, frames[1].number) = (8, 9);
+    frames[1].bars[1].spent_us = 101.0;
+    let told = Breakdown::of(&frames);
+    let share = told.shares.iter().find(|share| share.subject == 1);
+    let tree = CallTree::of(&frames);
+    let node = tree.nodes().iter().find(|node| node.subject == 1);
+    for longest in [share.map(|it| it.longest), node.map(|it| it.longest)] {
+        let longest = longest.expect("the view was built");
+        assert_eq!(
+            (longest.segment, longest.bar, longest.spent_us),
+            (9, 1, 101.0)
+        );
+    }
+}
+
+/// Bars that began in one microsecond stand in the order they were done, each before what it held:
+/// the times of the app's clock tell neither.
+///
+/// Red-check: put what a bar held after the ones beside it.
+/// ```diff
+/// src/time_line/breakdown.rs
+/// -            left.extend(beside[at]);
+///              left.extend(first_held[at]);
+/// +            left.extend(beside[at]);
+/// ```
+#[test]
+fn bars_in_order_stand_each_before_what_it_held() {
+    let frame = Segment {
+        bars: vec![
+            bar(WorkKind::Layout, 1, 10, 0.2, 3),
+            bar(WorkKind::Layout, 0, 10, 0.4, 2),
+            bar(WorkKind::Layout, 1, 10, 0.1, 5),
+            bar(WorkKind::Layout, 0, 10, 0.4, 4),
+            bar(WorkKind::Phase, 0, 10, 1.0, 1),
+        ],
+        ..Segment::default()
+    };
+    let told: Vec<u64> = (frame.in_order().iter())
+        .map(|placed| frame.bars[placed.bar].subject)
+        .collect();
+    assert_eq!(told, [1, 2, 3, 4, 5]);
+    let own: f64 = frame.in_order().iter().map(|placed| placed.own_us).sum();
+    assert!((own - 1.0).abs() < 1e-9, "{own}");
 }

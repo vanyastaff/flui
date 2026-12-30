@@ -69,7 +69,8 @@
   which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
   read each effect and slot whenever a child drew back from a side it alone held.
   2026-12-30: §2 takes the stretch of a clean child over without a walk of it; a repaint ran the paint of every
-  node of the boundary in view.
+  node of the boundary in view. §4 reads a footprint with no bound in its space by its parts; it took
+  all the clips around it showed.
 
 ## Context and problem statement
 
@@ -426,7 +427,9 @@ taken to the box of its projected corners. What stands behind the camera lands n
 the layer. A
 node's stored bound, which the cull and the footprint of a placed or slotted node read, keeps the strip
 however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. It has no
-bound across a camera, since how far the flat pixels show follows from the maps above the node. A
+bound across a camera, since how far the flat pixels show follows from the maps above the node: a footprint
+whose scope has none in its space is the union of its parts, effects and slots read down to those that have
+one, each through the whole chain, or the clips around it past 1024 of them. The cull enters such a node. A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A

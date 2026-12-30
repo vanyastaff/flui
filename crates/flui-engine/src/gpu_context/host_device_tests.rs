@@ -148,7 +148,7 @@ fn drawn_on(host: HostDevice) -> (GpuContext, SlotId) {
 }
 
 fn draw(context: &mut GpuContext, slot: SlotId) -> Result<()> {
-    context.render_slot(slot, &filled(Color::GREEN))
+    context.render_slot(slot, &filled(Color::GREEN), flui_layer::TrackTime::REST)
 }
 
 fn fault_of(drawn: &Result<()>) -> Option<GpuFault> {
