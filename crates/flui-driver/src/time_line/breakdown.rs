@@ -8,18 +8,22 @@ use super::{Bar, Lane, Segment, Step};
 
 /// What the time of one [`Segment`] went to, in microseconds.
 ///
-/// The first four add up to the time of the whole segment, once the app has told the last of its
+/// The first six add up to the time of the whole segment, once the app has told the last of its
 /// events: a layout that held a build is told without it, and the build by itself.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 pub struct Breakdown {
     /// Spent in the builds of views.
     pub build_us: f64,
-    /// Spent in the layouts of render objects.
+    /// Spent in the layouts of render objects and in the walk between them.
     pub layout_us: f64,
-    /// Spent in painting render objects.
+    /// Spent in painting render objects and in the walk between them.
     pub paint_us: f64,
-    /// Spent in none of the three.
+    /// Spent in telling accessibility readers what the tree says.
+    pub semantics_us: f64,
+    /// Spent in making what was painted the scene that is shown.
+    pub scene_us: f64,
+    /// Spent in none of these.
     pub rest_us: f64,
     /// The raster steps of the frame, the first time it was drawn.
     pub raster_us: f64,
@@ -58,6 +62,8 @@ impl Segment {
                 WorkKind::Build => &mut told.build_us,
                 WorkKind::Layout => &mut told.layout_us,
                 WorkKind::Paint => &mut told.paint_us,
+                WorkKind::Semantics => &mut told.semantics_us,
+                WorkKind::Scene => &mut told.scene_us,
                 _ => &mut told.rest_us,
             } += place.own_us;
             if bar.kind == WorkKind::Phase {

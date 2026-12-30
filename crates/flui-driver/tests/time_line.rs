@@ -219,8 +219,8 @@ fn bar(kind: WorkKind, depth: u8, began_us: u64, spent_us: f64, subject: u64) ->
     }
 }
 
-/// A frame of 1000: two builds of one view of 100 each, and a layout of 500 that held a layout of
-/// 200, which held a build of 50.
+/// A frame of 1000: two builds of one view of 100 each, a layout of 500 that held a layout of 200,
+/// which held a build of 50, then 60 of semantics and 40 of the scene.
 fn worked() -> Segment {
     Segment {
         bars: vec![
@@ -229,6 +229,8 @@ fn worked() -> Segment {
             bar(WorkKind::Build, 2, 350, 50.0, 2),
             bar(WorkKind::Layout, 1, 320, 200.0, 3),
             bar(WorkKind::Layout, 0, 300, 500.0, 4),
+            bar(WorkKind::Semantics, 0, 820, 60.0, 6),
+            bar(WorkKind::Scene, 0, 890, 40.0, 7),
             bar(WorkKind::Phase, 0, 0, 1000.0, 5),
         ],
         ..Segment::default()
@@ -246,8 +248,15 @@ fn shares(segment: &Segment) -> Vec<(u64, u32, f64, f64)> {
 #[test]
 fn the_kinds_add_up_to_the_whole_segment() {
     let told = worked().breakdown();
-    let kinds = [told.build_us, told.layout_us, told.paint_us, told.rest_us];
-    assert_eq!(kinds, [250.0, 450.0, 0.0, 300.0]);
+    let kinds = [
+        told.build_us,
+        told.layout_us,
+        told.paint_us,
+        told.semantics_us,
+        told.scene_us,
+        told.rest_us,
+    ];
+    assert_eq!(kinds, [250.0, 450.0, 0.0, 60.0, 40.0, 200.0]);
     assert_eq!(kinds.iter().sum::<f64>(), 1000.0);
 }
 
@@ -257,7 +266,9 @@ fn a_share_is_told_with_and_without_what_it_held_the_heaviest_first() {
         (4, 1, 300.0, 500.0),
         (1, 2, 200.0, 200.0),
         (3, 1, 150.0, 200.0),
+        (6, 1, 60.0, 60.0),
         (2, 1, 50.0, 50.0),
+        (7, 1, 40.0, 40.0),
     ];
     assert_eq!(shares(&worked()), told);
 }

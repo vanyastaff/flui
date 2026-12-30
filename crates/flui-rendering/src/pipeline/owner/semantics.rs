@@ -22,6 +22,7 @@
 
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::work_track::WorkKind;
 use flui_foundation::{RenderId, TextDirection};
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions, SemanticsTree};
 use rustc_hash::FxHashMap;
@@ -93,6 +94,17 @@ impl PipelineOwner {
         )
         .entered();
 
+        // A pass that finds nothing marked assembles nothing, and is no work to tell of.
+        let assembles = self.scheduler.semantics_queue_len() > 0
+            || self.semantics_root_vacated
+            || self
+                .semantics_owner
+                .as_ref()
+                .is_some_and(|owner| owner.tree().is_empty());
+        let track = assembles.then(|| self.work_track.upgrade()).flatten();
+        let _pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Semantics, "semantics"));
         self.scheduler.enter_phase(PhaseKind::Semantics);
         // Assembly runs authored code (configurations, Flow delegates). Every
         // return leaves the phase itself; an unwind leaves it here, so a host
@@ -1081,26 +1093,26 @@ fn build_semantics_fragments_impl<'f>(
             };
             clip_inside &= inside_rect(child.clips.paint);
             let above = handed_down.for_child(&child);
-            let (surroundings, at) = Surroundings::split(&above);
             let keeps_this = may_keep
                 && (keeps_each
                     || walk.last.is_some_and(|last| {
                         last.marks.is_marked(child_id) || last.subtrees.knows(child_id)
                     }));
+            // Read of a child that may be kept alone: most nodes have one child, and are walked with it.
+            let split = keeps_this.then(|| Surroundings::split(&above));
             // The surroundings as a record before has them, a sibling's or the child's own.
-            let recorded = siblings_surroundings
-                .take()
-                .filter(|recorded| keeps_this && **recorded == surroundings)
-                .or_else(|| {
-                    let last = walk.last.filter(|_| keeps_this)?;
-                    last.subtrees.recorded(child_id, &surroundings)
-                });
-            let place = keeps_this.then(|| ChildPlace {
+            let recorded = split.as_ref().and_then(|(surroundings, _)| {
+                siblings_surroundings
+                    .take()
+                    .filter(|recorded| **recorded == *surroundings)
+                    .or_else(|| walk.last?.subtrees.recorded(child_id, surroundings))
+            });
+            let place = split.as_ref().map(|(surroundings, at)| ChildPlace {
                 id: child_id,
                 node: child.node,
                 parent: id,
-                surroundings: recorded.as_deref().unwrap_or(&surroundings),
-                at,
+                surroundings: recorded.as_deref().unwrap_or(surroundings),
+                at: *at,
             });
             let last = place.zip(walk.last);
             let kept = last.and_then(|(place, last)| last.subtrees.take(place, last, arena));
@@ -1916,6 +1928,24 @@ fn transformed_rect(transform: Matrix4, rect: Rect<f64>) -> Option<Rect<f64>> {
     /// How near the eye a box is cut, of the depth of its farthest corner.
     const CUT: f64 = 1e-6;
     let m = &transform.m;
+    // With no perspective nothing is behind the camera, and the bounds are those of the corners.
+    if [m[3], m[7], m[11], m[15]] == [0.0, 0.0, 0.0, 1.0] {
+        let along = |row: usize| {
+            let (left, right) = (m[row] * rect.min.x, m[row] * rect.max.x);
+            let (top, bottom) = (m[4 + row] * rect.min.y, m[4 + row] * rect.max.y);
+            let at =
+                [left + top, right + top, right + bottom, left + bottom].map(|at| at + m[12 + row]);
+            at.iter().all(|at| at.is_finite()).then(|| {
+                let first = (at[0], at[0]);
+                at[1..]
+                    .iter()
+                    .fold(first, |(min, max), &at| (min.min(at), max.max(at)))
+            })
+        };
+        let ((left, right), (top, bottom)) = (along(0)?, along(1)?);
+        let bounds = Rect::from_ltrb(left, top, right, bottom);
+        return (bounds.width().is_finite() && bounds.height().is_finite()).then_some(bounds);
+    }
     let corners = [
         rect.min,
         Point::new(rect.max.x, rect.min.y),
@@ -1954,4 +1984,66 @@ fn transformed_rect(transform: Matrix4, rect: Rect<f64>) -> Option<Rect<f64>> {
         }
     }
     seen.filter(|seen| seen.width().is_finite() && seen.height().is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matrix(m: [f64; 16]) -> Matrix4 {
+        Matrix4 { m }
+    }
+
+    /// Turned, scaled, mirrored or moved, the bounds are the box around the four corners.
+    ///
+    /// Red-check: take two opposite corners for all four.
+    /// ```diff
+    /// src/pipeline/owner/semantics.rs
+    /// -                [left + top, right + top, right + bottom, left + bottom].map(|at| at + m[12 + row]);
+    /// +                [left + top, left + top, right + bottom, right + bottom].map(|at| at + m[12 + row]);
+    /// ```
+    #[test]
+    fn bounds_without_perspective_hold_the_four_corners() {
+        let rect = Rect::from_ltrb(10.0, 20.0, 40.0, 30.0);
+        // A quarter less a bit of a turn, then twice as wide, mirrored and moved.
+        let (sin, cos) = (0.6, 0.8);
+        let turned = matrix([
+            2.0 * cos,
+            -sin,
+            0.0,
+            0.0, //
+            2.0 * -sin,
+            -cos,
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            1.0,
+            0.0, //
+            5.0,
+            -7.0,
+            0.0,
+            1.0,
+        ]);
+        let got = transformed_rect(turned, rect).expect("a turned box has bounds");
+        // x = 1.6x - 1.2y + 5 and y = -0.6x - 0.8y - 7 of each corner.
+        let want = Rect::from_ltrb(-15.0, -55.0, 45.0, -29.0);
+        for (got, want) in [
+            (got.min.x, want.min.x),
+            (got.min.y, want.min.y),
+            (got.max.x, want.max.x),
+            (got.max.y, want.max.y),
+        ] {
+            assert!((got - want).abs() < 1e-9, "{got} against {want}");
+        }
+    }
+
+    /// A bound no number holds is refused, whatever the transform makes of it.
+    #[test]
+    fn bounds_past_every_number_are_refused() {
+        let endless = Rect::from_ltrb(0.0, 0.0, f64::INFINITY, 10.0);
+        assert_eq!(transformed_rect(Matrix4::IDENTITY, endless), None);
+        let wide = Rect::from_ltrb(-f64::MAX, 0.0, f64::MAX, 10.0);
+        assert_eq!(transformed_rect(Matrix4::IDENTITY, wide), None);
+    }
 }

@@ -641,6 +641,8 @@ fn split_of(spent: &Breakdown, colors: &ColorScheme) -> BoxedView {
         ("Build", spent.build_us, inks.build),
         ("Layout", spent.layout_us, inks.layout),
         ("Paint", spent.paint_us, inks.paint),
+        ("Semantics", spent.semantics_us, inks.semantics),
+        ("Scene", spent.scene_us, inks.scene),
         ("Rest", spent.rest_us, inks.rest),
         ("Raster", spent.raster_us, inks.raster),
         ("GPU", spent.gpu_us, inks.gpu),
@@ -652,7 +654,7 @@ fn split_of(spent: &Breakdown, colors: &ColorScheme) -> BoxedView {
             .alignment(Alignment::CENTER_LEFT)
             .child(SizedBox::height(8.0).child(ColoredBox::new(ink)));
         Row::new((
-            SizedBox::width(48.0).child(line(name, colors.on_surface)),
+            SizedBox::width(60.0).child(line(name, colors.on_surface)),
             Expanded::new(bar),
             time(us, colors.on_surface),
         ))

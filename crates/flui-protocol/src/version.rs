@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 103);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 104);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,6 +532,16 @@ pub const BREAKING: &[Break] = &[
         adr: "ADR-0610",
         // What a person grants gains a value a client reads alone (`references`): an app speaking 0.103
         // refuses older clients, which do not know it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 104),
+        adr: "ADR-0603",
+        // The kinds of work of a time line gain two values a client reads alone (`semantics`, `scene`): an
+        // app speaking 0.104 refuses older clients, which do not know them. From here on a kind a client
+        // does not know reads as `unknown`, so the next one is no break.
         renamed: &[],
         removed: &[],
         required: &[],

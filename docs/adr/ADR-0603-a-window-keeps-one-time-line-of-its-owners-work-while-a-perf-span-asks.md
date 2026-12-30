@@ -82,21 +82,22 @@ many clients read, and a window holds 4 MiB of events at most.
 |---|---|---|
 | `began` | 6 bytes | microseconds since the track was made; 8.9 years |
 | `spent` | 4 bytes, in units of 100 ns | 7 minutes, saturating |
-| `kind` | 1 byte | `Build`, `Layout`, `Paint`, `Phase` |
+| `kind` | 1 byte | `Build`, `Layout`, `Paint`, `Semantics`, `Scene`, `Phase` |
 | `depth` | 1 byte | how many events of the track were open when it began, saturating at 255 |
 | `subject` | 4 bytes | an index into the track's table of subjects |
 
 A subject is fixed in the program's text: the `type_name` of a view with its `CreationSite` where
 the build keeps sites, the kind a render object says it is (`Inspect::kind`, the name the
-inspector shows it by, which two types may share), or the name of a phase. The table only grows, by the program's size and not by the length of the measurement, and
-an index names the same subject for the life of the track.
+inspector shows it by, which two types may share), or the name of a pass or of the whole run. The
+table only grows, by the program's size and not by the length of the measurement, and an index names
+the same subject for the life of the track.
 
 `BuildOwner::track_work` and `PipelineOwner::track_work` take a `Weak` of the track, as
 `BuildOwner::profile_builds` does for a `BuildProfile`. The owners write while an `Rc` lives and
 pay one check when none does. The track is written by its window's owner thread alone, through a
 `RefCell` whose borrow spans the write of one event and no code of the application.
 
-Four places write, and no other:
+Six places write, and no other:
 
 - **Build:** where `BuildProfiles::start` and `built` bracket a build. The clock is read there when
   a profile or a track is held, and one pair of reads feeds both, so a view's total and its events
@@ -105,13 +106,21 @@ Four places write, and no other:
   its children write theirs, so its `spent` includes them and `depth` says the nesting.
 - **Paint:** around the paint of a node that records for the frame. A paint that only measures
   (`RecordedFor::Measure`) writes none.
+- **Semantics:** the pipeline, one event for an assembly of what an accessibility reader is told.
+- **Scene:** the runtime, one event from where the patch the owners staged is applied to where the
+  version it made is published.
 - **Phase:** the runtime, one event for a whole segment, from where its owners begin to where they
   end. The frame clock keeps how long each phase took and not when it began, and a build that a
   layout asks for runs between two layouts, so a segment has no three stretches to tell apart: a
   reader takes them from the events. The event is timed on the track's own clock, since a
   presentation's clock can be a test's.
 
-Layout and paint events are written by a guard's `Drop`, so an unwind writes them too; the
+The layout, the paint and the semantics of a frame each run as a pass over the tree, and a pass is
+one event of its kind around those of its nodes: what it spent between them, on its queues and its
+walk, is time of that kind and not time nobody names. A pass that finds nothing marked writes no
+event, so a segment that only turned still reads as one.
+
+The events of the pipeline are written by a guard's `Drop`, so an unwind writes them too; the
 segment's event is written where the frame path has caught what unwound.
 
 ### §3. Three journals, each of facts that never change
@@ -157,7 +166,8 @@ Each entry has its `seq`, the last
 times. `max_entries` is 64 when absent and at most 256.
 
 An entry of `work` holds its events as five lists of one length, `began_us`, `spent_us` (numbers
-with one decimal place), `kind`, `depth` and `subject`: the n-th of each is one event. An answer is
+with one decimal place), `kind`, `depth` and `subject`: the n-th of each is one event. A reader takes
+a `kind` it does not know as work it cannot name, so a new writer is no break of the protocol. An answer is
 cut by its size: it holds whole entries up to half of the protocol's longest line. At their longest
 spelling 8192 events take 408 KiB, under that half, so every read moves on.
 
