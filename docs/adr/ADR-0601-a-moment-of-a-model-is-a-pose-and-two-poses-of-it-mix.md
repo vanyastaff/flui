@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30: two poses mix in a part of a model (§4).
 - **Related:** [ADR-0588](ADR-0588-a-model-keeps-its-nodes-and-an-animation-answers-a-scene-for-each-moment.md)
   (a model, its animations and the scene of a moment),
   [ADR-0592](ADR-0592-a-mesh-that-bends-at-its-joints-is-bent-once-before-the-passes-that-draw-it.md)
@@ -74,6 +75,31 @@ How long a fade takes, along which curve, and at which time each animation is wh
 says by the `t` and the times it asks for. One that is cut short keeps the pose it showed last and goes on
 from there.
 
+### §4 Two poses mix in a part of a model
+
+A node and all it holds is a part of the model, and `Model3d::part("LeftArm")` finds it by the name the file
+gives the node. Where two nodes share a name, the part that holds the one meant is asked for it:
+`figure.part("LeftArm")?.part("Hand")`. `ModelPose3d::lerp_part(&walk, &wave, part, t)` is the pose of §2 in
+the part and `walk` in the rest, so at `t = 1` the arm waves over the walk. The nodes of the part keep their
+places in the node that holds them, so the arm goes where the walk takes the shoulder. The shape of a mesh goes
+with the node that holds the mesh. A part of another model is refused as a pose of one is.
+
+A figure that does several things is several mixes, the later over the earlier. "The trunk without the head"
+is the trunk by the wave and then the head by the walk again, so a part needs no algebra of its own. The
+nodes of a model are in the order of a walk down from its roots, so a part is a range of them, and each mix
+costs what §2 costs, however small its part.
+
+Three other shapes were weighed:
+
+- A share for each joint, as ozz-animation takes (`include/ozz/animation/runtime/blending_job.h:50-52`). It
+  says the most, and says a share that rises along a spine in one call, which here is a mix for each joint of
+  it. It asks the caller for a list by the numbers of the joints, which the names of the file do not give. It
+  can be added beside a part where a figure needs it, over the same walk.
+- A mask in what plays the animations: on a clip or a blend by groups of bones it leaves out (Bevy,
+  `graph.rs:81-97`), or on a clip by a set of nodes (`AnimationMask.subtree`, flutter_scene
+  `CHANGELOG.md:21`). It belongs to the graph of option 1 or to a player, and neither is here.
+- A bare `&str` in `lerp_part`. A name the file does not have would then read as a pose of another model.
+
 ### Consequences
 
 - Good, because whatever gives a number drives a fade: a controller, a scroll offset, a joystick between a
@@ -85,15 +111,24 @@ from there.
   it is not evaluated again, and stands still while the second takes over.
 - Bad, because a node that two poses turn half a turn apart goes by the shorter arc, which changes sides where
   the two move past the half. Every mix by the shorter arc does.
-- Neutral, because a part of a model that plays another animation, an arm that waves over a walk, needs a
-  share for each node. It is a mix of the same poses with more to say, and is not here.
+- Bad, because a node without a name is reached only by its place in `Model3d::parts`, and a file that spells
+  a name otherwise is found out at run time, by `None`.
+- Bad, because shares of a part inside a part compound: the trunk at a quarter and then the chest at a half is
+  a chest at five eighths. For a share of its own, the chest is mixed at 1 with the two poses mixed at a half.
+- Bad, because a mesh with a skin follows its joints and keeps the shape of its own node. In a file that holds
+  the mesh beside the joints, the part of the head turns the head and leaves the smile, which is the part of
+  the mesh's node.
+- Bad, because a part stands in the space of what holds it: a trunk that goes by another pose leans with the
+  hips of the first. Holding its direction in the world is a mix of another kind, and is not here.
 
 ### Confirmation
 
 - `scene3d_poses`: `a_node_goes_between_two_poses`, `a_node_keeps_its_distance_from_one_that_turns`,
   `a_mix_goes_on_past_its_ends`, `a_shape_goes_between_two_poses`,
   `a_mirrored_node_stays_mirrored_between_two_poses`,
-  `poses_of_two_models_do_not_mix`, `a_mix_allocates_once_for_any_number_of_nodes`.
+  `poses_of_two_models_do_not_mix`, `a_mix_allocates_once_for_any_number_of_nodes`,
+  `a_part_of_a_model_goes_by_another_pose`, `a_shape_goes_with_the_part_that_holds_it`,
+  `a_part_is_found_in_the_one_that_holds_it`, `a_part_of_another_model_does_not_mix`.
 - A pose outlives the model it was asked of: `poses_of_two_models_do_not_mix` drops the model first.
 
 ## Pros and cons of the options
