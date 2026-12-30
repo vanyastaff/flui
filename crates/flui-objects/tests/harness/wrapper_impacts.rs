@@ -39,7 +39,7 @@ use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render, Targets};
 use flui_rendering::view::ScrollPosition;
-use flui_semantics::arguments::ArgumentForms;
+use flui_semantics::arguments::{ArgumentForm, ArgumentKind};
 use flui_semantics::{SemanticsAction, SemanticsActionHandler};
 
 #[derive(Debug)]
@@ -122,6 +122,8 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     };
     let route = routed_by(SemanticsActionHandler::new(|_call| {}));
     let other_route = routed_by(SemanticsActionHandler::new(|_call| {}));
+    let heard_elsewhere = route.clone().with_assistive_focus(Rc::new(|_within| {}));
+    let name_form = || ArgumentForm::new("name", ArgumentKind::Flag, false.into());
     let clicks = || RoutedActions::new(route.clone(), [SemanticsAction::Click]);
     let routing = |routed: RoutedActions| about().with_routed_actions(Some(routed));
     let outline = |size: Size| Path::rectangle(Rect::from_origin_size(Point::ZERO, size));
@@ -185,7 +187,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 77] = [
+    let table: [(&str, [Impact; 4], Impact); 79] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -328,11 +330,31 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             SEM,
         ),
         (
-            "RenderSemanticsAnnotations.routed_actions, arguments",
+            "RenderSemanticsAnnotations.routed_actions, the click's arguments",
             marks!(
                 routing,
                 clicks(),
-                clicks().with_click_arguments(Some(ArgumentForms::default()))
+                clicks().with_click_arguments(vec![name_form()].into())
+            ),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, registered in another order",
+            marks!(
+                |actions: [SemanticsAction; 2]| routing(RoutedActions::new(route.clone(), actions)),
+                [SemanticsAction::Click, SemanticsAction::Focus],
+                [SemanticsAction::Focus, SemanticsAction::Click]
+            ),
+            NONE,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, another assistive handler",
+            marks!(
+                |route: &SemanticsActionRoute| {
+                    routing(RoutedActions::new(route.clone(), []).hearing_assistive_focus(true))
+                },
+                &route,
+                &heard_elsewhere
             ),
             SEM,
         ),
@@ -742,6 +764,19 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     assert_eq!(change(RenderPaintAnchor, RenderPaintAnchor), NONE);
     assert_eq!(change(RenderTapRegionScope, RenderTapRegionScope), NONE);
     assert_eq!(change(RenderIgnoreBaseline, RenderIgnoreBaseline), NONE);
+
+    // What a node declares with them is its own configuration and the actions, and its own stays
+    // as it was.
+    let named = RenderSemanticsAnnotations::from_configuration(super::labelled("Save"));
+    let offering = named
+        .clone()
+        .with_routed_actions(Some(clicks().hearing_assistive_focus(true)));
+    let declared = offering.configuration();
+    assert_eq!(declared.label(), Some("Save"));
+    assert!(declared.has_action(SemanticsAction::Click));
+    assert!(!declared.has_action(SemanticsAction::Focus));
+    assert_ne!(*declared, *named.configuration());
+    assert!(!named.configuration().has_action(SemanticsAction::Click));
 }
 
 /// Another filter or another pivot of an image filter reaches the layer only while the shown

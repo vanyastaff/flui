@@ -1185,8 +1185,11 @@ impl Semantics {
     /// The owner-local actions the render object offers through `route`.
     fn routed_actions(&self, route: SemanticsActionRoute) -> RoutedActions {
         let click = self.event_actions.click.as_ref();
-        RoutedActions::new(route, self.event_actions.actions())
-            .with_click_arguments(click.map(|click| click.arguments.clone()))
+        let actions = click.map(|_| SemanticsAction::Click).into_iter();
+        RoutedActions::new(route, actions.chain(self.event_actions.actions()))
+            .with_click_arguments(
+                click.map_or_else(ArgumentForms::default, |click| click.arguments.clone()),
+            )
             .hearing_assistive_focus(self.event_actions.assistive_focus.is_some())
     }
 
@@ -1271,14 +1274,14 @@ impl Semantics {
         route.with_assistive_focus(Self::assistive_focus_route(target))
     }
 
-    /// The route the mounted configuration advertises its actions through.
+    /// The route the mounted node offers its actions through.
     fn shown_route(shown: Option<&RenderSemanticsAnnotations>) -> Option<&SemanticsActionRoute> {
         shown.and_then(RenderSemanticsAnnotations::action_route)
     }
 
     /// Bring the render object's lane registration in line with this build:
     /// replace the table under the existing ticket (keeping its handler, so
-    /// the configuration still compares equal), register one if none exists,
+    /// what the node declares still compares equal), register one if none exists,
     /// or release it when this build has no actions left.
     fn sync_actions(
         &self,

@@ -68,11 +68,11 @@ impl std::fmt::Debug for GatedCustomAction {
 
 /// Where a semantics node's owner-local action handlers live.
 /// A widget whose action handlers are owner-local closures keeps them in the
-/// owner's interaction lane under `target`, and advertises each action in the
-/// configuration through one shared `handler` that resolves `target`
+/// owner's interaction lane under `target`, and offers each action ([`RoutedActions`])
+/// through one shared `handler` that resolves `target`
 /// when the action is invoked. The render object stores the pair so a rebuild
 /// can replace the lane payload under the same ticket and reuse the same
-/// `handler`, which keeps the configuration comparing equal.
+/// `handler`, which keeps what the node declares comparing equal.
 #[derive(Clone)]
 pub struct SemanticsActionRoute {
     target: LocalPayloadTarget,
@@ -132,9 +132,10 @@ impl std::fmt::Debug for SemanticsActionRoute {
 #[derive(Clone, Debug)]
 pub struct RoutedActions {
     route: SemanticsActionRoute,
+    /// Each once, in the order of the enum: the order a build registers them in declares nothing.
     actions: SmallVec<[SemanticsAction; 4]>,
-    /// What a click takes, where it is offered with arguments.
-    click_arguments: Option<ArgumentForms>,
+    /// What a click takes, none for most.
+    click_arguments: ArgumentForms,
     /// Whether the node is told where the assistive technology's cursor is.
     hears_assistive_focus: bool,
 }
@@ -146,17 +147,20 @@ impl RoutedActions {
         route: SemanticsActionRoute,
         actions: impl IntoIterator<Item = SemanticsAction>,
     ) -> Self {
+        let mut actions: SmallVec<_> = actions.into_iter().collect();
+        actions.sort_unstable_by_key(|&action| action as u8);
+        actions.dedup();
         Self {
             route,
-            actions: actions.into_iter().collect(),
-            click_arguments: None,
+            actions,
+            click_arguments: ArgumentForms::default(),
             hears_assistive_focus: false,
         }
     }
 
-    /// Offers a click with the arguments it takes, where `arguments` are given.
+    /// What a click among the actions takes.
     #[must_use]
-    pub fn with_click_arguments(mut self, arguments: Option<ArgumentForms>) -> Self {
+    pub fn with_click_arguments(mut self, arguments: ArgumentForms) -> Self {
         self.click_arguments = arguments;
         self
     }
@@ -177,23 +181,16 @@ impl RoutedActions {
 
     /// The actions of `routed`, where a node with them declares anything beyond its configuration.
     fn declaring(routed: Option<&Self>) -> Option<&Self> {
-        routed.filter(|it| !it.declares_nothing())
-    }
-
-    /// Whether a node with these declares nothing beyond its own configuration.
-    fn declares_nothing(&self) -> bool {
-        self.actions.is_empty()
-            && self.click_arguments.is_none()
-            && self.assistive_focus_handler().is_none()
+        routed.filter(|it| !it.actions.is_empty() || it.assistive_focus_handler().is_some())
     }
 
     fn declare(&self, configuration: &mut SemanticsConfiguration) {
         for &action in &self.actions {
-            configuration.add_action(action, self.route.handler().clone());
-        }
-        if let Some(arguments) = &self.click_arguments {
-            let handler = self.route.handler().clone().offering(arguments.clone());
-            configuration.add_action(SemanticsAction::Click, handler);
+            let mut handler = self.route.handler().clone();
+            if action == SemanticsAction::Click {
+                handler = handler.offering(self.click_arguments.clone());
+            }
+            configuration.add_action(action, handler);
         }
         if let Some(handler) = self.assistive_focus_handler() {
             configuration.add_assistive_focus_handler(Rc::clone(handler));
