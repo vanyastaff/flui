@@ -45,9 +45,18 @@ fn scene(instances: impl IntoIterator<Item = MeshInstance3d>) -> Scene3d {
     instances.into_iter().fold(scene, Scene3d::with_instance)
 }
 
+/// How many bytes of two frames differ by more than one step. A card may be a step off between two
+/// frames of the same triangles: an RTX 3070 Ti on Direct3D 12 is along edges, by what else the pass
+/// draws, and a UHD 770 on Vulkan is under blending, from one run to the next.
+fn bytes_apart(one: &[u8], other: &[u8]) -> usize {
+    assert_eq!(one.len(), other.len());
+    let bytes = one.iter().zip(other);
+    bytes.filter(|(a, b)| a.abs_diff(**b) > 1).count()
+}
+
 /// Three instances of one mesh, two of them bent each its own way and the one between as it was made, draw
-/// what three meshes made so do, to the bit: the colour, the depth and the shadow, whatever the way a
-/// surface is drawn.
+/// what three meshes made so do: the colour, the depth and the shadow, whatever the way a surface is
+/// drawn.
 ///
 /// Red-check: every instance is drawn with the vertices of the mesh
 /// ```diff
@@ -118,7 +127,7 @@ fn a_bent_mesh_is_drawn_as_one_made_so() {
         for (x, y) in [(20, 40), (80, 50), (125, 62)] {
             assert_ne!(pixel_at(&bent, 160, x, y), wall, "{case}: ({x}, {y})");
         }
-        let apart = bent.iter().zip(&made).filter(|(a, b)| a != b).count();
+        let apart = bytes_apart(&bent, &made);
         assert_eq!(apart, 0, "{case}: bytes that are not alike");
     }
 }
@@ -170,7 +179,7 @@ fn the_scenes_of_one_frame_each_draw_their_own_bent_meshes() {
         .zip(together.chunks(160 * 100 * 4))
     {
         let alone = render_160x100(&renderer, scene);
-        let apart = alone.iter().zip(drawn).filter(|(a, b)| a != b).count();
+        let apart = bytes_apart(&alone, drawn);
         assert_eq!(apart, 0, "scene {at}: bytes that are not alike");
     }
 }

@@ -145,11 +145,12 @@ fn mixGradientPoints(t: f32, count: u32, first_stop: u32) -> vec4<f32> {
 // `color` with noise of up to half a step of eight bits added to its encoded channels at the
 // fragment `fragment` (ADR-0525 §4), the same in each: interleaved gradient noise (J. Jimenez,
 // "Next Generation Post Processing in Call of Duty: Advanced Warfare", 2014), whose neighbours
-// are far apart. It does not depend on the target's format. No channel crosses zero, and none
+// are far apart. It does not depend on the target's format. The noise stays short of the half
+// step, so that a colour eight bits hold is written as it is. No channel crosses zero, and none
 // is clamped above, so an extended stop keeps its range.
 fn ditherGradientColor(color: vec4<f32>, fragment: vec2<f32>) -> vec4<f32> {
     let along = dot(fragment, vec2<f32>(0.06711056, 0.00583715));
-    let noise = (fract(52.9829189 * fract(along)) - 0.5) / 255.0;
+    let noise = (fract(52.9829189 * fract(along)) - 0.5) / 256.0;
     let kept = max(abs(color.rgb) + vec3<f32>(noise), vec3<f32>(0.0));
     return vec4<f32>(select(-kept, kept, color.rgb >= vec3<f32>(0.0)), color.a);
 }
