@@ -374,6 +374,8 @@ pub(crate) mod motion {
     };
     use web_time::Instant;
 
+    use crate::version::gate::android::{AndroidApi, TouchpadGestures};
+
     use crate::input::assembly::{
         Assembled, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
         GesturePhase, GestureReading, MoveBatch, NativeCancel, NativeContact, NativeDevice,
@@ -684,6 +686,8 @@ pub(crate) mod motion {
         /// device and pointer id.
         fingers: FxHashMap<(i32, i32), (f64, f64)>,
         scrolling: ScrollPhases,
+        /// The system, whose release says which buttons it sends as keys.
+        api: AndroidApi,
     }
 
     /// The label of a native device id, preserving its sign bits injectively.
@@ -737,7 +741,7 @@ pub(crate) mod motion {
     impl AndroidMotion {
         /// A decoder over `contacts`.
         #[must_use]
-        pub fn with_registry(contacts: ContactRegistry) -> Self {
+        pub(crate) fn with_registry(contacts: ContactRegistry, api: AndroidApi) -> Self {
             Self {
                 contacts,
                 devices: FxHashMap::default(),
@@ -749,6 +753,7 @@ pub(crate) mod motion {
                 captured: false,
                 fingers: FxHashMap::default(),
                 scrolling: ScrollPhases::default(),
+                api,
             }
         }
 
@@ -892,18 +897,20 @@ pub(crate) mod motion {
             }
         }
 
-        /// Whether `motion` is a mouse's, for whose Back and Forward buttons the
-        /// system sends `KEYCODE_BACK` and `KEYCODE_FORWARD` beside them
-        /// (`CursorInputMapper`, through `synthesizeButtonKeys`; a touchpad's
-        /// buttons have no such key). That key is the press: with the button too
-        /// one click would go back twice.
-        fn keys_its_side_buttons(motion: &Motion<'_>) -> bool {
-            motion.source & SOURCE_MOUSE_RELATIVE == SOURCE_MOUSE_RELATIVE
-                || (motion.source & SOURCE_MOUSE == SOURCE_MOUSE
-                    && motion
-                        .pointers
-                        .iter()
-                        .any(|pointer| pointer.tool == Tool::Mouse))
+        /// Whether the system sends `KEYCODE_BACK` and `KEYCODE_FORWARD` beside
+        /// the Back and Forward buttons of `motion`'s device. That key is the
+        /// press: with the button too one click would go back twice.
+        ///
+        /// `CursorInputMapper` and `TouchInputMapper` send it for every device
+        /// (`synthesizeButtonKeys`); the touchpad's own readers of Android 14
+        /// (`TouchpadInputMapper`) send none.
+        fn keys_side_buttons_of(&self, motion: &Motion<'_>) -> bool {
+            let touchpad = motion.source & SOURCE_TOUCHPAD == SOURCE_TOUCHPAD
+                || motion
+                    .pointers
+                    .first()
+                    .is_some_and(|pointer| is_touchpad(motion.source, pointer.tool));
+            !touchpad || self.api.since::<TouchpadGestures>().is_none()
         }
 
         /// The input `motion` delivers, at `scale` physical pixels per logical
@@ -917,7 +924,7 @@ pub(crate) mod motion {
             now: Instant,
         ) -> Assembled {
             let without_sides;
-            let motion = if Self::keys_its_side_buttons(motion) {
+            let motion = if self.keys_side_buttons_of(motion) {
                 const SIDES: u32 = button::BACK | button::FORWARD;
                 without_sides = Motion {
                     action_button: motion.action_button & !SIDES,
@@ -1918,7 +1925,6 @@ fn motion_device(
 /// capability cache compares by identity, the scroll factors and the pending
 /// dead-key accent. No user
 /// callback lives here.
-#[derive(Default)]
 #[cfg(target_os = "android")]
 pub(crate) struct AndroidInput {
     state: CrossThreadMutex<AndroidInputState>,
@@ -1926,6 +1932,18 @@ pub(crate) struct AndroidInput {
     /// The accent a hardware dead key left pending, and the key each held key
     /// was pressed as. A `CrossThreadMutex` because `ActivityInput` is `Send + Sync`.
     held_keys: CrossThreadMutex<HeldKeys>,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidInput {
+    /// The translation on a system of `api`.
+    pub(crate) fn new(api: AndroidApi) -> Self {
+        Self {
+            state: CrossThreadMutex::new(AndroidInputState::new(api)),
+            scroll_factors: CrossThreadMutex::default(),
+            held_keys: CrossThreadMutex::default(),
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -2056,10 +2074,10 @@ struct AndroidInputState {
 }
 
 #[cfg(target_os = "android")]
-impl Default for AndroidInputState {
-    fn default() -> Self {
+impl AndroidInputState {
+    fn new(api: AndroidApi) -> Self {
         Self {
-            motion: AndroidMotion::with_registry(ContactRegistry::new(uptime_clock())),
+            motion: AndroidMotion::with_registry(ContactRegistry::new(uptime_clock()), api),
             devices: FxHashMap::default(),
             history: Vec::new(),
         }

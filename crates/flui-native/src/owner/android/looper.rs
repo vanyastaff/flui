@@ -408,7 +408,7 @@ impl AndroidLoop {
             activity_callbacks,
             window: RefCell::new(None),
             clipboard,
-            input: H::input(),
+            input: H::input(api),
             owner_signal,
             turn: Rc::default(),
             loop_reads: Cell::new(LoopReads::first()),

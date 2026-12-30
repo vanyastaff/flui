@@ -159,7 +159,7 @@ mod hooks {
 
         /// The input of `app`'s queue: the loop hands it each event it
         /// drains and answers the table's input position.
-        fn input() -> Rc<dyn ActivityInput>;
+        fn input(api: AndroidApi) -> Rc<dyn ActivityInput>;
     }
 
     /// What one of the Activity's events means; two inputs fit without

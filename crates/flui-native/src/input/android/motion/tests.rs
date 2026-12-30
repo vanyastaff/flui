@@ -11,6 +11,7 @@ use crate::input::android::motion::{
     pointer_kind, touch_exploration,
 };
 use crate::input::assembly::{Assembled, ContactRegistry, NativeCancel, NativeClock, PenAngles};
+use crate::version::gate::android::AndroidApi;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
@@ -57,7 +58,10 @@ fn pointer(id: i32, tool: Tool, axes: Axes) -> PointerFacts<'static> {
 
 /// A decoder of events already on the event timeline.
 fn decoder() -> AndroidMotion {
-    AndroidMotion::with_registry(ContactRegistry::new(NativeClock::epoch_only()))
+    AndroidMotion::with_registry(
+        ContactRegistry::new(NativeClock::epoch_only()),
+        AndroidApi::from_level(34),
+    )
 }
 
 /// A decoder fed events of one device, each at its own millisecond unless
@@ -723,7 +727,8 @@ fn an_uptime_stamp_lands_on_the_event_timeline() {
         Duration::from_secs(400_000),
         None,
     );
-    let motion = AndroidMotion::with_registry(ContactRegistry::new(clock));
+    let motion =
+        AndroidMotion::with_registry(ContactRegistry::new(clock), AndroidApi::from_level(34));
     for (case, uptime, expected) in [
         ("at the reading", 400_000 * SECOND, Some(2_000_000_000)),
         ("after it", 400_000 * SECOND + 7, Some(2_000_000_007)),
@@ -744,8 +749,10 @@ fn an_uptime_stamp_lands_on_the_event_timeline() {
 fn an_anchored_clock_reads_its_uptime_as_now() {
     let uptime = Duration::from_secs(400_000);
     let before = EventTime::now();
-    let motion =
-        AndroidMotion::with_registry(ContactRegistry::new(NativeClock::anchored(uptime, None)));
+    let motion = AndroidMotion::with_registry(
+        ContactRegistry::new(NativeClock::anchored(uptime, None)),
+        AndroidApi::from_level(34),
+    );
     let after = EventTime::now();
     let stamp = motion
         .event_time(uptime.as_nanos().try_into().expect("an uptime in range"))
@@ -1203,7 +1210,10 @@ fn a_source_with_no_place_in_the_window_is_no_pointer() {
         let mut feed = Feed::new();
         feed.motion.capture_changed(true);
         let stick = [pointer(0, Tool::Unknown, at(0.5, -0.25))];
-        let events = feed.event(source, action, 1, 0, &stick);
+        // A pad's first event only says where its finger is.
+        feed.event(source, action, 1, 0, &stick);
+        let stick = [pointer(0, Tool::Unknown, at(9.5, 7.75))];
+        let events = feed.event(source, action, 2, 0, &stick);
         assert_eq!(
             moved_and_done(&events),
             (Vec::new(), Vec::new()),
@@ -1242,20 +1252,50 @@ fn a_mouse_back_button_is_left_to_its_key() {
     assert_eq!(verbs(&pressed).len(), 1, "another button is one press");
 }
 
-/// A touchpad's Back button has no key beside it, so it stays a button.
+/// A click of a side button under the lock is its key alone too.
 #[test]
-fn a_touchpad_back_button_is_a_button() {
+fn a_locked_mouse_back_button_is_left_to_its_key() {
+    let mut feed = Feed::new();
+    let mouse = [pointer(0, Tool::Mouse, at(40.0, 20.0))];
+    feed.event(SOURCE_MOUSE, MotionAction::HoverMove, 1, 0, &mouse);
+    feed.motion.capture_changed(true);
+    let still = [pointer(0, Tool::Mouse, at(0.0, 0.0))];
+    let action = MotionAction::ButtonPress;
+    let events = feed.event(SOURCE_MOUSE_RELATIVE, action, 2, button::BACK, &still);
+    assert_eq!(verbs(&events), Vec::<String>::new());
+}
+
+/// Before Android 14 the system sends a key beside a touchpad's Back button
+/// as beside a mouse's; from it on the button is all there is.
+#[test]
+fn a_touchpad_back_button_is_a_button_where_no_key_comes() {
+    for (level, expected) in [(33, vec![]), (34, vec!["down 1"])] {
+        let mut feed = Feed::new();
+        feed.motion = AndroidMotion::with_registry(
+            ContactRegistry::new(NativeClock::epoch_only()),
+            AndroidApi::from_level(level),
+        );
+        feed.touchpad(MotionAction::HoverMove, 1, &[at(40.0, 20.0)]);
+        let finger = [pointer(0, Tool::Finger, at(40.0, 20.0))];
+        let action = MotionAction::ButtonPress;
+        let pressed = feed.event(SOURCE_MOUSE, action, 2, button::BACK, &finger);
+        assert_eq!(verbs(&pressed), expected, "API {level}");
+    }
+}
+
+/// A press of a captured touchpad the system cancels ends there.
+#[test]
+fn a_cancelled_press_of_a_captured_touchpad_ends() {
     let mut feed = Feed::new();
     feed.touchpad(MotionAction::HoverMove, 1, &[at(40.0, 20.0)]);
-    let finger = [pointer(0, Tool::Finger, at(40.0, 20.0))];
-    let pressed = feed.event(
-        SOURCE_MOUSE,
-        MotionAction::ButtonPress,
-        2,
-        button::BACK,
-        &finger,
-    );
+    feed.motion.capture_changed(true);
+    let finger = [pointer(0, Tool::Finger, at(900.0, 500.0))];
+    let one = button::PRIMARY;
+    feed.event(SOURCE_TOUCHPAD, MotionAction::Down, 2, 0, &finger);
+    let pressed = feed.event(SOURCE_TOUCHPAD, MotionAction::ButtonPress, 3, one, &finger);
     assert_eq!(verbs(&pressed), ["down 1"]);
+    let cancelled = feed.event(SOURCE_TOUCHPAD, MotionAction::Cancel, 4, 0, &finger);
+    assert_eq!(verbs(&cancelled), ["cancel 1"]);
 }
 
 /// The system moves one cursor with every mouse and touchpad: a mouse that
