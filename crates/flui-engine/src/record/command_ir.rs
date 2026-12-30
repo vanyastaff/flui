@@ -1787,6 +1787,9 @@ pub(crate) struct BackdropOp {
     /// Whether it is the last item of a rect of a partial frame. What follows is drawn in the pass
     /// of another rect, whose attachment may hold no pixel of this one.
     pub(crate) ends_a_rect: bool,
+    /// The pixels it reads or writes, or more, once a list drawn after it has asked for them
+    /// (`FramePainter::go_beneath`).
+    pub(crate) read: Option<PixelBox>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

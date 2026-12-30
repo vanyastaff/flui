@@ -129,6 +129,8 @@ mod agent_rig;
 mod agent_row_holds;
 #[path = "contracts/agent_screenshot.rs"]
 mod agent_screenshot;
+#[path = "contracts/agent_time_line.rs"]
+mod agent_time_line;
 #[path = "contracts/agent_trail.rs"]
 mod agent_trail;
 #[path = "contracts/agent_typing.rs"]

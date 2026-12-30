@@ -1733,8 +1733,19 @@ app's code bounds.
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other
 span. A span goes when its lease ends, and
-a closed window drops its spans with its slot. With no span running a frame pays one borrow per
-presentation. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
+a closed window drops its spans with its slot.
+A span that asks with `timeline` holds the window's time line (`agent_perf/time_line.rs`,
+ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout
+and paint to, and a journal of what became of each segment's frame. The spans hold it and the
+window's agent slot holds it weakly, so the first asking span makes it, a later one joins it and
+it goes with the last. The frame path tells it five things through `AgentSide::frame_fact`: a
+segment began, it ended, its frame was handed over under an epoch, an epoch was counted under a frame number,
+and the steps and passes the sink timed, which the runtime asks of the sink only while
+`AgentSide::times_frames`. `perf.read` answers one journal after `since` and takes nothing, so a
+read asked again answers the same; it is refused `invalid_argument` through a lease whose span
+asked for no time line. Pinned by `tests/contracts/agent_time_line.rs` and
+`src/ui_runtime/tests/agent_time_line.rs`. With no span running, a frame of a window an agent
+serves pays one borrow of its lease table and, at each of those facts, one of its agent slot. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
 
 **Enablement.** Every window handle shares one `SemanticsHandle`, so semantics are
 collected while any clone lives, whatever assistive technology does; the tree an agent reads is

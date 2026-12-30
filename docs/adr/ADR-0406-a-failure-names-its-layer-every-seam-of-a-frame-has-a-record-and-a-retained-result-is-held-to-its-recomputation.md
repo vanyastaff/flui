@@ -26,7 +26,8 @@
   (`flui_rendering::testing::seam::semantics`), held while the window's semantics are on, not the
   agent's outline, which prints ids the process mints and no geometry; `FrameCapture::write`
   replaces the capture a directory holds and refuses a directory that holds anything else.
-  2026-12-23: the lane that runs the readbacks on GL (§5) is the full lane, not every run of main
+  2026-12-23: the lane that runs the readbacks on GL (§5) is the full lane, not every run of main.
+  2026-12-30: a run may ask every test's end for the recomputation (§3)
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
@@ -330,7 +331,9 @@ A test that failed without calling it names no seam by itself: the stale result 
 more run of the same commit with the verb before the failed step, and no second commit is needed.
 A tester's end does not call it: at the end of every test it takes `flui-cupertino` 1.65 times as
 long, past the 1.25 the spec allows, and a test that fails a build on purpose or builds a new focus
-node would need a refusal of its own.
+node would need a refusal of its own. With `FLUI_TEST_RECOMPUTE` set, to anything but an empty value,
+the end of every headless tester makes the comparison as a check of its own, `recompute`, which a weekly
+run over main asks of the suites of the three widget crates.
 
 No counterpart in Flutter: `debugCheckIntrinsicSizes` (`rendering/box.dart:2657`) recomputes one
 cache, the intrinsics. The departure is an addition a retained pipeline needs; it changes nothing
@@ -582,7 +585,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   a kit's render object or view keeps a result past its input, and `try_recompute` returns
   `Stale` naming that seam and node. The `Scene` row is `a_stale_scene_node_is_named_at_the_scene`:
   no render object keeps a scene node stale, so the scene itself loses what a patch publishes.
-  `recompute_of_a_hidden_window_is_refused`.
+  `recompute_of_a_hidden_window_is_refused`. Work a test holds stays held through the verb:
+  `held_background_work_stays_held_through_a_recomputation`. The end of a test makes the comparison
+  where the run asks for it: `a_stale_result_fails_the_end_of_its_test`.
 - `an_image_kept_past_its_scene_is_named_at_the_pixels` (`flui-testing`) is the `Pixels` row, with no
   adapter: a renderer of rectangles that leaves its first image as it was stands behind the seam.
   Beside it `a_window_s_kept_image_is_its_scene_drawn_whole`,

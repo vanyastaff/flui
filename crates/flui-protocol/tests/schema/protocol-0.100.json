@@ -4501,6 +4501,77 @@
       ],
       "type": "object"
     },
+    "FrameFact": {
+      "properties": {
+        "complete": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frame": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/FrameFactKind"
+        },
+        "segment": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spans": {
+          "items": {
+            "$ref": "#/$defs/TimedSpan"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "kind",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    "FrameFactKind": {
+      "oneOf": [
+        {
+          "const": "submitted",
+          "type": "string"
+        },
+        {
+          "const": "settled",
+          "type": "string"
+        },
+        {
+          "const": "steps",
+          "type": "string"
+        },
+        {
+          "const": "passes",
+          "type": "string"
+        }
+      ]
+    },
     "FrameGpuTime": {
       "properties": {
         "frame": {
@@ -10285,6 +10356,12 @@
             "null"
           ]
         },
+        "timeline": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "views": {
           "format": "uint32",
           "minimum": 0,
@@ -12131,12 +12208,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"
@@ -15105,6 +15176,113 @@
         }
       ]
     },
+    "TimedSpan": {
+      "properties": {
+        "began_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "spent_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "began_us",
+        "spent_us"
+      ],
+      "type": "object"
+    },
+    "Timeline": {
+      "properties": {
+        "dropped": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frames": {
+          "items": {
+            "$ref": "#/$defs/FrameFact"
+          },
+          "type": "array"
+        },
+        "origin_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subjects": {
+          "items": {
+            "$ref": "#/$defs/WorkSubject"
+          },
+          "type": "array"
+        },
+        "work": {
+          "items": {
+            "$ref": "#/$defs/WorkEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "dropped",
+        "origin_us"
+      ],
+      "type": "object"
+    },
+    "TimelineJournal": {
+      "oneOf": [
+        {
+          "const": "work",
+          "type": "string"
+        },
+        {
+          "const": "frames",
+          "type": "string"
+        },
+        {
+          "const": "subjects",
+          "type": "string"
+        }
+      ]
+    },
+    "TimelineParams": {
+      "properties": {
+        "journal": {
+          "$ref": "#/$defs/TimelineJournal"
+        },
+        "max_entries": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "since": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "journal"
+      ],
+      "type": "object"
+    },
     "TouchGeometry": {
       "properties": {
         "double_tap_slop": {
@@ -17030,6 +17208,128 @@
       },
       "required": [
         "windows"
+      ],
+      "type": "object"
+    },
+    "WorkEntry": {
+      "properties": {
+        "began_us": {
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "depth": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "heap_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "items": {
+            "$ref": "#/$defs/WorkKind"
+          },
+          "type": "array"
+        },
+        "last": {
+          "type": "boolean"
+        },
+        "lost": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segment": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spent_us": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "subject": {
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "segment",
+        "last",
+        "began_us",
+        "spent_us",
+        "kind",
+        "depth",
+        "subject"
+      ],
+      "type": "object"
+    },
+    "WorkKind": {
+      "oneOf": [
+        {
+          "const": "build",
+          "type": "string"
+        },
+        {
+          "const": "layout",
+          "type": "string"
+        },
+        {
+          "const": "paint",
+          "type": "string"
+        },
+        {
+          "const": "phase",
+          "type": "string"
+        }
+      ]
+    },
+    "WorkSubject": {
+      "properties": {
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "name"
       ],
       "type": "object"
     },
@@ -19407,6 +19707,20 @@
         "$ref": "#/$defs/PerfExpectParams"
       },
       "served_by": "driver",
+      "tier": "perf"
+    },
+    "perf.read": {
+      "effect": "read_only",
+      "leaves": {
+        "touches": "span"
+      },
+      "output": {
+        "$ref": "#/$defs/Timeline"
+      },
+      "params": {
+        "$ref": "#/$defs/TimelineParams"
+      },
+      "served_by": "agent",
       "tier": "perf"
     },
     "perf.start": {

@@ -1391,7 +1391,7 @@ pub(super) fn harness_stack_aligns_its_non_positioned_children() {
     let mut mismatches = Mismatches::default();
     for (name, alignment) in NINE_ALIGNMENTS {
         let stack = over(
-            box_node(RenderStack::new().with_alignment(alignment)),
+            box_node(Mounted::new(RenderStack::new().with_alignment(alignment))),
             vec![leaf(40.0, 20.0)],
         );
         let run = frame(stack, BoxConstraints::tight(Size::new(100.0, 100.0)));
@@ -1404,11 +1404,9 @@ pub(super) fn harness_stack_aligns_its_non_positioned_children() {
         );
 
         let indexed = over(
-            box_node(
-                RenderIndexedStack::new()
-                    .with_index(Some(0))
-                    .with_alignment(alignment),
-            ),
+            box_node(Mounted::new(RenderIndexedStack::of(
+                RenderStack::new().with_alignment(alignment),
+            ))),
             vec![leaf(40.0, 20.0)],
         );
         let run = frame(indexed, BoxConstraints::tight(Size::new(100.0, 100.0)));
@@ -1454,7 +1452,7 @@ pub(super) fn harness_stack_fit_decides_its_non_positioned_constraints() {
     for (name, fit, size, child) in cases {
         let run = frame(
             over(
-                box_node(RenderStack::new().with_fit(fit)),
+                box_node(Mounted::new(RenderStack::new().with_fit(fit))),
                 vec![leaf(30.0, 30.0)],
             ),
             constraints,
@@ -1469,7 +1467,9 @@ pub(super) fn harness_stack_fit_decides_its_non_positioned_constraints() {
 
         let run = frame(
             over(
-                box_node(RenderIndexedStack::new().with_index(Some(0)).with_fit(fit)),
+                box_node(Mounted::new(RenderIndexedStack::of(
+                    RenderStack::new().with_fit(fit),
+                ))),
                 vec![leaf(30.0, 30.0)],
             ),
             constraints,
@@ -1586,7 +1586,7 @@ pub(super) fn harness_stack_positioned_insets_place_and_size_children() {
     for (name, data, alignment, expected) in cases {
         let run = frame(
             over(
-                box_node(RenderStack::new().with_alignment(alignment)),
+                box_node(Mounted::new(RenderStack::new().with_alignment(alignment))),
                 vec![leaf(40.0, 20.0).with_stack_parent_data(data)],
             ),
             BoxConstraints::tight(Size::new(200.0, 100.0)),

@@ -143,7 +143,7 @@ fn another_value() -> Planted {
 
 /// A render object that lays itself out at another size once its knob turns, with no layout
 /// mark.
-fn another_size() -> Planted {
+pub(crate) fn another_size() -> Planted {
     let width = Rc::new(Cell::new(10.0));
     let view = Unmarked::new(RenderUnmarked::sized(Rc::clone(&width)));
     Planted {

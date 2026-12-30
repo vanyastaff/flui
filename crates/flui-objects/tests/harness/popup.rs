@@ -57,7 +57,7 @@ fn page() -> TreeNode {
 /// The window's content under [`page`], `shown` or not, whose popup stands under a clip to the window, at half
 /// opacity, in a node of its own at half its size.
 fn window(corner: Point, shown: bool) -> TreeNode {
-    box_node(RenderStack::new())
+    box_node(Mounted::new(RenderStack::new()))
         .child(
             box_node(RenderColoredBox::green(WINDOW.width, WINDOW.height))
                 .label("content")
@@ -80,7 +80,7 @@ fn window(corner: Point, shown: bool) -> TreeNode {
                     .label("route")
                     .child(
                         box_node(Mounted::new(RenderOpacity::new(0.5))).child(
-                            box_node(RenderStack::new()).child(at(
+                            box_node(Mounted::new(RenderStack::new())).child(at(
                                 corner,
                                 box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
                                     0.5, 0.5, 1.0,
@@ -304,10 +304,12 @@ fn a_row_past_the_edge_is_hidden_again_when_its_popup_goes() {
             BoxConstraints::tight(Size::new(40.0, 10.0)),
         )))
         .child(
-            box_node(RenderStack::new().with_clip_behavior(Clip::None))
-                .label("stack")
-                .child(at(Point::ZERO, wide))
-                .child(at(Point::ZERO, popup)),
+            box_node(Mounted::new(
+                RenderStack::new().with_clip_behavior(Clip::None),
+            ))
+            .label("stack")
+            .child(at(Point::ZERO, wide))
+            .child(at(Point::ZERO, popup)),
         ),
     );
     // A second child: what a frame knows of a subtree it keeps where the tree branches.
@@ -362,7 +364,7 @@ fn a_page_out_of_the_tree_is_no_popup_root() {
         (id, page.child(box_node(RenderColoredBox::red(5.0, 5.0))))
     };
     let ((menu, first), (submenu, second)) = (popup("menu"), popup("submenu"));
-    let tree = box_node(RenderStack::new()).label("stack");
+    let tree = box_node(Mounted::new(RenderStack::new())).label("stack");
     let tree = tree.child(first).child(second);
     let mut run = RenderTester::mount(tree)
         .with_constraints(BoxConstraints::tight(WINDOW))
@@ -524,7 +526,7 @@ fn a_page_hides_what_is_under_it() {
         at(corner, box_node(Mounted::new(popup)).child(child)).label(label)
     };
     let older = box_node(RenderColoredBox::red(60.0, 60.0)).label("older");
-    let newer = box_node(RenderStack::new())
+    let newer = box_node(Mounted::new(RenderStack::new()))
         .child(box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::tight(Size::new(60.0, 60.0)),
         ))))
@@ -533,7 +535,7 @@ fn a_page_hides_what_is_under_it() {
             box_node(RenderColoredBox::red(20.0, 20.0)).label("newer"),
         ));
     let run = mounted(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::green(
                 WINDOW.width,
                 WINDOW.height,
@@ -574,7 +576,7 @@ pub(crate) fn harness_over_popups_are_painted_past_the_window() {
         let over = box_node(Mounted::new(RenderOverPopups)).child(ink);
         mounted(
             box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     // A clip leaves out one of several children, and never an only one.
                     .child(box_node(RenderColoredBox::green(5.0, 5.0)))
                     .child(at(Point::new(x, 40.0), over)),

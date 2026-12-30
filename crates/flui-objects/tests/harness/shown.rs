@@ -5,8 +5,9 @@
 //! by the box's size, clipped or not. For a lazy sliver, paint, hit testing,
 //! the semantics visit and the reported clip all read it.
 //!
-//! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderGrid`, `RenderAnimatedSize`, and the configurations `RenderAnimatedInset`,
+//! The overflow boxes (`RenderWrap`,
+//! `RenderGrid`, and the configurations `RenderStack`, `RenderIndexedStack`,
+//! `RenderAnimatedSize`, `RenderAnimatedInset`,
 //! `RenderFittedBox` and `RenderConstraintsTransformBox`) are each built by an
 //! [`OverflowBox`] over the same content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
@@ -139,9 +140,11 @@ fn content(target_leaf: TreeNode) -> TreeNode {
     )))
     .label("content")
     .child(
-        box_node(RenderStack::new().with_clip_behavior(Clip::None))
-            .child(content_child("target", target_leaf, TARGET))
-            .child(content_child("wholly", leaf_of(WHOLLY), WHOLLY)),
+        box_node(Mounted::new(
+            RenderStack::new().with_clip_behavior(Clip::None),
+        ))
+        .child(content_child("target", target_leaf, TARGET))
+        .child(content_child("wholly", leaf_of(WHOLLY), WHOLLY)),
     )
 }
 
@@ -246,6 +249,7 @@ macro_rules! configured_overflow_box {
     };
 }
 
+/// The clip the box tells of the children it shows, or would of one where it has none.
 fn clip_of_configured<T: BoxLayout>(
     owner: &PipelineOwner,
     id: RenderId,
@@ -254,9 +258,11 @@ fn clip_of_configured<T: BoxLayout>(
     let object = owner
         .render_object::<Mounted<T>>(id)
         .expect("the box is the type under test");
-    flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
-        object, 0, size,
-    )
+    (0..owner.render_tree().children(id).len().max(1)).find_map(|slot| {
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            object, slot, size,
+        )
+    })
 }
 
 /// The constraints that size every box but the animated one to [`BOX`].
@@ -278,7 +284,7 @@ fn remove_the_child(run: &mut FrameRun) {
 
 fn stack(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
-        box_node(RenderStack::new().with_clip_behavior(clip)).child(
+        box_node(Mounted::new(RenderStack::new().with_clip_behavior(clip))).child(
             child.with_stack_parent_data(StackParentData::new().with_left(0.0).with_top(0.0)),
         ),
     )
@@ -286,21 +292,19 @@ fn stack(clip: Clip, child: TreeNode) -> TreeNode {
 
 fn indexed_stack(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
-        box_node(
-            RenderIndexedStack::new()
-                .with_index(Some(0))
-                .with_clip_behavior(clip),
-        )
+        box_node(Mounted::new(RenderIndexedStack::of(
+            RenderStack::new().with_clip_behavior(clip),
+        )))
         .child(child.with_stack_parent_data(StackParentData::new().with_left(0.0).with_top(0.0))),
     )
 }
 
 fn hide_the_index(run: &mut FrameRun) {
     let id = run.id("box");
-    flui_rendering::testing::update_render_object::<RenderIndexedStack>(
+    flui_rendering::testing::update_render_object::<Mounted<RenderIndexedStack>>(
         run.owner_mut(),
         id,
-        |stack| stack.set_index(None),
+        |stack| stack.update(&mut stack.configuration().clone().with_index(None)),
     );
 }
 
@@ -441,13 +445,21 @@ fn grid(clip: Clip, child: TreeNode) -> TreeNode {
     )
 }
 
-const STACK: OverflowBox = overflow_box!("stack", RenderStack, stack, remove_the_child);
-const INDEXED_STACK: OverflowBox = overflow_box!(
-    "indexed_stack",
-    RenderIndexedStack,
-    indexed_stack,
-    hide_the_index
-);
+const STACK: OverflowBox = configured_overflow_box!("stack", RenderStack, stack, |shown, clip| {
+    shown.clone().with_clip_behavior(clip)
+});
+const INDEXED_STACK: OverflowBox = OverflowBox {
+    empty: hide_the_index,
+    ..configured_overflow_box!(
+        "indexed_stack",
+        RenderIndexedStack,
+        indexed_stack,
+        |shown, clip| {
+            RenderIndexedStack::of(shown.stack().clone().with_clip_behavior(clip))
+                .with_index(shown.index())
+        }
+    )
+};
 const WRAP: OverflowBox = overflow_box!("wrap", RenderWrap, wrap, remove_the_child);
 const GRID: OverflowBox = overflow_box!("grid", RenderGrid, grid, remove_the_child);
 /// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
@@ -781,15 +793,16 @@ fn hits_and_publishes_a_child_only_where_it_paints<T: 'static>(
 }
 
 pub(super) fn harness_stack_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderStack>(STACK, || {
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderStack>>(STACK, || {
         stack(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 
 pub(super) fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderIndexedStack>(INDEXED_STACK, || {
-        indexed_stack(Clip::HardEdge, content(leaf_of(TARGET)))
-    });
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderIndexedStack>>(
+        INDEXED_STACK,
+        || indexed_stack(Clip::HardEdge, content(leaf_of(TARGET))),
+    );
 }
 
 pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
@@ -2887,6 +2900,8 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
         let reads_no_line = [
+            STACK.name,
+            INDEXED_STACK.name,
             FITTED_BOX.name,
             ANIMATED_SIZE.name,
             CONSTRAINTS_TRANSFORM_BOX.name,
@@ -2989,11 +3004,12 @@ pub(super) fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails
             let mut run = mount(
                 Host::Alone,
                 tight_box(
-                    box_node(
-                        RenderIndexedStack::new()
-                            .with_index(Some(shown))
-                            .with_clip_behavior(Clip::HardEdge),
-                    )
+                    box_node(Mounted::new(
+                        RenderIndexedStack::of(
+                            RenderStack::new().with_clip_behavior(Clip::HardEdge),
+                        )
+                        .with_index(Some(shown)),
+                    ))
                     .child(failing)
                     .child(fitting),
                 ),
@@ -3098,8 +3114,10 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     let run = mount(
         Host::Alone,
         sized(
-            box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
-                .child(leaf().with_stack_parent_data(far())),
+            box_node(Mounted::new(
+                RenderStack::new().with_clip_behavior(Clip::HardEdge),
+            ))
+            .child(leaf().with_stack_parent_data(far())),
         ),
     );
     assert_fits(&run, STACK, "stack positioned at the far edge");
@@ -3107,11 +3125,9 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     let run = mount(
         Host::Alone,
         sized(
-            box_node(
-                RenderIndexedStack::new()
-                    .with_index(Some(0))
-                    .with_clip_behavior(Clip::HardEdge),
-            )
+            box_node(Mounted::new(RenderIndexedStack::of(
+                RenderStack::new().with_clip_behavior(Clip::HardEdge),
+            )))
             .child(leaf().with_stack_parent_data(far())),
         ),
     );
@@ -3290,9 +3306,11 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
                 BoxConstraints::tight(Size::new(width, width)),
             )))
             .child(
-                box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
-                    .label("box")
-                    .child(leaf().with_stack_parent_data(from_far)),
+                box_node(Mounted::new(
+                    RenderStack::new().with_clip_behavior(Clip::HardEdge),
+                ))
+                .label("box")
+                .child(leaf().with_stack_parent_data(from_far)),
             ),
         );
         assert_fits(
@@ -3385,18 +3403,22 @@ pub(super) fn harness_no_overflow_reports_no_clip() {
 pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
     let size = BOX.size();
     let clip = Some(BOX);
-    let stack = RenderStack::new().with_clip_behavior(Clip::HardEdge);
-    assert!(stack.has_visual_overflow(), "stack");
+    let stack = Mounted::new(RenderStack::new().with_clip_behavior(Clip::HardEdge));
     assert_eq!(
-        stack.describe_approximate_paint_clip(0, size),
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            &stack, 0, size
+        ),
         clip,
         "stack"
     );
 
-    let indexed = RenderIndexedStack::new().with_clip_behavior(Clip::HardEdge);
-    assert!(indexed.has_visual_overflow(), "indexed_stack");
+    let indexed = Mounted::new(RenderIndexedStack::of(
+        RenderStack::new().with_clip_behavior(Clip::HardEdge),
+    ));
     assert_eq!(
-        indexed.describe_approximate_paint_clip(0, size),
+        flui_rendering::traits::RenderObject::<BoxProtocol>::describe_approximate_paint_clip(
+            &indexed, 0, size
+        ),
         clip,
         "indexed_stack"
     );
@@ -3556,8 +3578,10 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         let run = mount(
             Host::Alone,
             tight_box(
-                box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
-                    .child(leaf().with_stack_parent_data(side.positioned_at())),
+                box_node(Mounted::new(
+                    RenderStack::new().with_clip_behavior(Clip::HardEdge),
+                ))
+                .child(leaf().with_stack_parent_data(side.positioned_at())),
             ),
         );
         assert_clips(&run, STACK, &format!("stack {side:?}"));
@@ -3566,8 +3590,10 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         let run = mount(
             Host::Alone,
             tight_box(
-                box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
-                    .child(leaf().with_stack_parent_data(side.positioned_past(0.01))),
+                box_node(Mounted::new(
+                    RenderStack::new().with_clip_behavior(Clip::HardEdge),
+                ))
+                .child(leaf().with_stack_parent_data(side.positioned_past(0.01))),
             ),
         );
         assert_clips(&run, STACK, &format!("stack {side:?} by 0.01"));
@@ -3577,11 +3603,11 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         let run = mount(
             Host::Alone,
             tight_box(
-                box_node(
+                box_node(Mounted::new(
                     RenderStack::new()
                         .with_alignment(side.pushing_alignment())
                         .with_clip_behavior(Clip::HardEdge),
-                )
+                ))
                 .child(leaf()),
             ),
         );
@@ -3589,12 +3615,11 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         let run = mount(
             Host::Alone,
             tight_box(
-                box_node(
-                    RenderIndexedStack::new()
-                        .with_index(Some(0))
+                box_node(Mounted::new(RenderIndexedStack::of(
+                    RenderStack::new()
                         .with_alignment(side.pushing_alignment())
                         .with_clip_behavior(Clip::HardEdge),
-                )
+                )))
                 .child(leaf()),
             ),
         );
@@ -3676,23 +3701,23 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
     }
 
     // Child 0 lies inside the box and child 1 leaves it by the right.
-    let indexed =
-        |index: usize| {
-            mount(
-                Host::Alone,
-                tight_box(
-                    box_node(
-                        RenderIndexedStack::new()
-                            .with_index(Some(index))
-                            .with_clip_behavior(Clip::HardEdge),
-                    )
-                    .child(leaf().with_stack_parent_data(
+    let indexed = |index: usize| {
+        mount(
+            Host::Alone,
+            tight_box(
+                box_node(Mounted::new(
+                    RenderIndexedStack::of(RenderStack::new().with_clip_behavior(Clip::HardEdge))
+                        .with_index(Some(index)),
+                ))
+                .child(
+                    leaf().with_stack_parent_data(
                         StackParentData::new().with_left(20.0).with_top(20.0),
-                    ))
-                    .child(leaf().with_stack_parent_data(Side::Right.positioned_at())),
-                ),
-            )
-        };
+                    ),
+                )
+                .child(leaf().with_stack_parent_data(Side::Right.positioned_at())),
+            ),
+        )
+    };
     assert_clips(
         &indexed(1),
         INDEXED_STACK,
@@ -3939,21 +3964,20 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
         [
             (
                 || {
-                    box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge)).child(
-                        fitting().with_stack_parent_data(
-                            StackParentData::new().with_left(0.0).with_top(0.0),
-                        ),
-                    )
+                    box_node(Mounted::new(
+                        RenderStack::new().with_clip_behavior(Clip::HardEdge),
+                    ))
+                    .child(fitting().with_stack_parent_data(
+                        StackParentData::new().with_left(0.0).with_top(0.0),
+                    ))
                 },
                 STACK,
             ),
             (
                 || {
-                    box_node(
-                        RenderIndexedStack::new()
-                            .with_index(Some(0))
-                            .with_clip_behavior(Clip::HardEdge),
-                    )
+                    box_node(Mounted::new(RenderIndexedStack::of(
+                        RenderStack::new().with_clip_behavior(Clip::HardEdge),
+                    )))
                     .child(fitting().with_stack_parent_data(
                         StackParentData::new().with_left(0.0).with_top(0.0),
                     ))
@@ -4220,8 +4244,8 @@ fn keepers<'a>(sources: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
 }
 
 /// The type arguments of the calls of the shared row in `source`'s code:
-/// `hits_and_publishes_a_child_only_where_it_paints::<RenderStack>` names
-/// `RenderStack`. A call in a comment names nothing.
+/// `hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>` names
+/// `RenderWrap`. A call in a comment names nothing.
 fn shared_row_calls(source: &str) -> BTreeSet<String> {
     let call = format!("{SHARED_ROW}::<");
     source
@@ -4275,7 +4299,7 @@ fn every_keeper_of_a_shown_record_runs_the_shared_row() {
     let sources = crate_sources();
     let keepers = keepers(sources.iter().map(|(_, source)| source.as_str()));
     assert!(
-        keepers.contains("RenderStack") && keepers.contains("RenderIndexedStack"),
+        keepers.contains("RenderWrap") && keepers.contains("RenderToolbarItems"),
         "precondition: the guard finds the keepers it knows, directly and through a field: \
          {keepers:?}"
     );

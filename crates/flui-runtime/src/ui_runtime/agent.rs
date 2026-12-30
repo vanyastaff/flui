@@ -793,6 +793,8 @@ pub(crate) struct DevAgentSlot {
     pub(super) log: super::agent_log::WindowLog,
     /// The window's leases: the one record of what each client holds in it (ADR-0421 §1).
     pub(super) leases: Rc<RefCell<super::agent_lease::Leases>>,
+    /// The window's time line, which the perf spans that asked for it hold (ADR-0603 §1).
+    pub(super) time_line: RefCell<std::rc::Weak<super::agent_perf::WindowTimeLine>>,
 }
 
 /// The development seam's port: a [`flui_view::dev_agent::AgentWindow`] and its leases enqueue
@@ -1711,6 +1713,7 @@ impl UiRuntime {
                     journal: super::agent_journal::InputJournal::since(state.written.so_far()),
                     log: super::agent_log::WindowLog::default(),
                     leases: Rc::default(),
+                    time_line: RefCell::default(),
                 }
             });
             let kept = slot.collecting.upgrade();

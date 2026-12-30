@@ -3,9 +3,10 @@
 //! and input-region walks read the reported clip.
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
-//! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
+//! one of them lies outside it (`RenderWrap`, `RenderGrid`,
 //! `RenderSingleChildViewport`). A box written as its
-//! configuration (ADR-0521) keeps none: its node keeps where the child lies (`Kept`), and its hook
+//! configuration (ADR-0521) keeps none: its node keeps where the child lies, or whether it holds the
+//! several it shows (`Kept`), and its hook
 //! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
 //! that shows some of the children it lays out, whole or each under a clip of its own
 //! (`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
@@ -20,7 +21,7 @@
 //! - **One writer, on every exit.** `perform_layout` begins with [`OverflowClip::begin`], runs
 //!   the object's own `lay_out`, which returns its size together with whether a child lies
 //!   outside it, and ends with [`OverflowClip::commit`] (or [`OverflowClip::commit_shown`]) of
-//!   that result. An early `return Ok(..)` inside `lay_out` (no children, a hidden index) gives
+//!   that result. An early `return Ok(..)` inside `lay_out` (no children) gives
 //!   an answer as the last line does. A layout that returns `Err`, or panics and is caught by the
 //!   pipeline, leaves what `begin` wrote: the box clips to the size it keeps, because the failed
 //!   pass may already have moved children and no earlier answer is true of them. A box that keeps
@@ -37,7 +38,7 @@
 //!   `perform_layout` returns commits no answer either, since the box keeps its old geometry. A
 //!   box that lays out children it does
 //!   not show refuses only a stand-in among the children its answer reads
-//!   ([`OverflowClip::commit_shown`]): an indexed stack, its shown child; a wrap that stops, the
+//!   ([`OverflowClip::commit_shown`]): a wrap that stops, the
 //!   children its runs read. A hidden child that stays poisoned does not keep the shown ones
 //!   clipped.
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
@@ -187,8 +188,8 @@ impl OverflowClip {
     }
 
     /// Ends a layout like [`Self::commit`], for a box that lays out children it does not show
-    /// (an indexed stack, a wrap that stops). `Ok((size, Some(overflows)))` is an answer read
-    /// from the children that decide it (the stack's shown child, the children the wrap's runs
+    /// (a wrap that stops). `Ok((size, Some(overflows)))` is an answer read
+    /// from the children that decide it (those the wrap's runs
     /// read); `Ok((size, None))` is a pass in which one of them read a stand-in, which stores
     /// nothing. A stand-in among the other children holds the answer back no more than where
     /// they lie does: they are neither painted, hit nor published.
