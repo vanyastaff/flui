@@ -519,7 +519,7 @@ fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
         });
         let first = stage.frame();
         let measured = stage.owner.counters().nodes_measured;
-        let shown = [45.0, 90.0, 101.0].map(|scroll| {
+        let shown = [101.0, 45.0, 90.0].map(|scroll| {
             stage.update_window(|window| window.scroll = scroll);
             stage.frame()
         });
@@ -528,7 +528,7 @@ fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
     let (plain, apart) = (rows(false), rows(true));
     assert!(plain.1 > 0, "premise: a row is measured");
     assert_eq!(apart, plain);
-    let last = &plain.2[2];
+    let last = &plain.2[0];
     assert_eq!(
         last.len(),
         1,
