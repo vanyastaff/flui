@@ -443,7 +443,7 @@ const BACK: &str = "\u{E5C4}";
 fn shown_card(t: &mut Tester, glyph: &str) -> (Rect, f64, f64) {
     let card = t
         .frame()
-        .only::<RenderPhysicalModel>()
+        .only::<Mounted<RenderPhysicalModel>>()
         .expect("the toolbar has one card")
         .rect()
         .expect("the card is laid out");
