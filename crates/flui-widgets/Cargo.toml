@@ -228,6 +228,10 @@ harness = false
 name = "scroll_frame"
 harness = false
 
+[[bench]]
+name = "growth"
+harness = false
+
 [package.metadata.flui]
 tier = "K"
 tier-kind = "internal"
