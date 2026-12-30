@@ -325,8 +325,6 @@ const NOTHING_SCROLLS_IT: &str =
     "a table wider than its window has nothing to scroll it sideways (docs/gaps.md)";
 const ROWS_KEEP_THEIR_HEIGHT: &str =
     "a data table's rows keep their height whatever their text (docs/gaps.md)";
-const NARROW_AT_ANY_SIZE: &str =
-    "the button that opens what did not fit is narrow at any size (docs/gaps.md)";
 
 /// The one text of the page that `max_lines` cuts.
 const CUT_TEXT: &str = "the text \"A paragraph long enough to wrap onto a s…\" made at ";
@@ -366,20 +364,6 @@ const STANDING: &[StandsAtTwice] = &[
         "this cell's hit region is 14.92 × 48 ",
         11,
         "the last column stands past the window, as the table's overflow above",
-    ),
-    StandsAtTwice::new(
-        ("toolbar-items", 390),
-        AuditRule::TargetSize,
-        "this button's hit region is 36.91 × 56.04 ",
-        1,
-        NARROW_AT_ANY_SIZE,
-    ),
-    StandsAtTwice::new(
-        ("toolbar-pages", 390),
-        AuditRule::TargetSize,
-        "this button's hit region is 32.91 × 56.04 ",
-        1,
-        NARROW_AT_ANY_SIZE,
     ),
 ];
 

@@ -80,6 +80,7 @@ use flui_view::{
     BoxedView, BuildContext, Child, EventContext, IntoView, LifecycleContext, ViewExt, ViewState,
 };
 
+use crate::interaction::ContactAdmission;
 use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
     FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
@@ -260,6 +261,8 @@ pub struct Scrollable {
     /// Set when a control scrolls its own content through this scrollable: see
     /// [`Scrollable::part_of_control`].
     part_of_control: bool,
+    /// See [`Scrollable::leaves_drags_when_it_fits`].
+    leaves_drags_when_it_fits: bool,
     /// What an audit is told of the drag: see [`Scrollable::told_gestures`].
     told_gestures: Option<ToldGestures>,
     #[view(site)]
@@ -273,6 +276,7 @@ impl std::fmt::Debug for Scrollable {
             .field("axis_direction", &self.axis_direction)
             .field("anchored", &self.anchored.is_some())
             .field("part_of_control", &self.part_of_control)
+            .field("leaves_drags_when_it_fits", &self.leaves_drags_when_it_fits)
             .finish_non_exhaustive()
     }
 }
@@ -305,6 +309,7 @@ impl Scrollable {
             viewport,
             anchored: None,
             part_of_control: false,
+            leaves_drags_when_it_fits: false,
             told_gestures: None,
             site: CreationSite::here(),
         }
@@ -340,6 +345,14 @@ impl Scrollable {
     #[must_use]
     pub(crate) fn part_of_control(mut self) -> Self {
         self.part_of_control = true;
+        self
+    }
+
+    /// A drag that starts while the content fits is left to what encloses this scrollable, such as
+    /// a row swiped away along the same axis.
+    #[must_use]
+    pub(crate) fn leaves_drags_when_it_fits(mut self, leaves: bool) -> Self {
+        self.leaves_drags_when_it_fits = leaves;
         self
     }
 
@@ -1011,7 +1024,7 @@ impl ViewState<Scrollable> for ScrollableState {
         } else {
             let pan_position = self.scroll_controller.position();
             listener.scroll_axis(view.config.scroll_direction, move || {
-                pan_position.max_scroll_extent() > pan_position.min_scroll_extent()
+                can_move(&pan_position)
             })
         };
         // One handler for the content and for a bar over it, so a tick moves
@@ -1181,6 +1194,12 @@ impl ScrollableState {
             .anchored
             .as_ref()
             .and_then(|leaf| leaf.admission.clone());
+        let admission = admission.or_else(|| {
+            view.leaves_drags_when_it_fits.then(|| {
+                let position = self.scroll_controller.position();
+                ContactAdmission::new(move |_| can_move(&position))
+            })
+        });
         let cancelled = view
             .anchored
             .as_ref()
@@ -2272,6 +2291,11 @@ impl StatelessView for PositionStop {
         }
         .child(ringed)
     }
+}
+
+/// Whether the content of `position` is larger than its viewport.
+fn can_move(position: &ScrollPosition) -> bool {
+    position.max_scroll_extent() > position.min_scroll_extent()
 }
 
 /// Native range adjustment and directional actions share the gesture activity and physics path.

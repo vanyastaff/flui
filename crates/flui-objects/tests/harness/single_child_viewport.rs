@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_objects::{
     AspectRatioFactor, RenderAlign, RenderAspectRatio, RenderColoredBox, RenderConstrainedBox,
-    RenderFlex, RenderPadding, RenderSemanticsAnnotations, RenderSingleChildViewport,
+    RenderFlex, RenderPadding, RenderSemanticsAnnotations, RenderSingleChildViewport, RenderWrap,
 };
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
@@ -514,4 +514,69 @@ pub(super) fn harness_single_child_viewport_describes_its_configuration() {
     let direction = node.field("axis_direction").expect("described");
     assert_eq!(direction.value.to_string(), "LeftToRight");
     assert_eq!(node.kind_args, [std::any::type_name::<ScrollPosition>()]);
+}
+
+/// A child that wraps first is laid out in the room of the viewport, and in its least extent where
+/// the room is less: only then is there something to scroll. Its dry layout and intrinsic extents
+/// say the same.
+///
+/// Red-check: give the child no bound along the scroll axis; give it the room alone, which cuts it
+/// at the edge; ask its height with no bound.
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -                (min, max.max(least))
+/// +                (min, f64::INFINITY)
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -                (min, max.max(least))
+/// +                (min, max)
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -            Axis::Horizontal if !self.wraps_first => Ok(f64::INFINITY),
+/// +            Axis::Horizontal => Ok(f64::INFINITY),
+/// ```
+pub(super) fn harness_single_child_viewport_wraps_its_child_before_it_scrolls() {
+    // Four boxes of 40 by 10 wrap into lines: 160 at the widest, 40 at the least.
+    let wrapping = || {
+        let mut wrap = box_node(RenderWrap::new()).label("content");
+        for _ in 0..4 {
+            wrap = wrap.child(box_node(RenderColoredBox::red(40.0, 10.0)));
+        }
+        wrap
+    };
+    for (what, room, size, content, left_to_scroll) in [
+        ("fits in a line", 200.0, (160.0, 10.0), (160.0, 10.0), 0.0),
+        ("wraps", 90.0, (80.0, 20.0), (80.0, 20.0), 0.0),
+        ("at its least", 30.0, (30.0, 40.0), (40.0, 40.0), 10.0),
+        (
+            "without a bound",
+            f64::INFINITY,
+            (160.0, 10.0),
+            (160.0, 10.0),
+            0.0,
+        ),
+    ] {
+        let position = ScrollPosition::fixed(0.0);
+        let mut viewport =
+            RenderSingleChildViewport::with_offset(AxisDirection::LeftToRight, position.clone());
+        let _ = viewport.set_wraps_first(true);
+        let constraints = BoxConstraints::new(0.0, room, 0.0, f64::INFINITY);
+        let mut run = RenderTester::mount(box_node(viewport).child(wrapping()))
+            .with_constraints(constraints)
+            .run_layout();
+        let root = run.root();
+        let size = Size::new(size.0, size.1);
+        assert_eq!(run.box_geometry(root), size, "{what}");
+        assert_eq!(
+            run.box_geometry(run.id("content")),
+            Size::new(content.0, content.1),
+            "{what}: the content"
+        );
+        assert_eq!(position.max_scroll_extent(), left_to_scroll, "{what}");
+        assert_eq!(run.dry_layout(root, constraints), size, "{what}: dry");
+        assert_eq!(run.max_intrinsic_height(root, room), size.height, "{what}");
+        assert_eq!(run.min_intrinsic_height(root, room), size.height, "{what}");
+    }
 }
