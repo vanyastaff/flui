@@ -49,7 +49,7 @@ pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, RecordedFollowers,
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
 pub(in crate::pipeline::owner) use stretches::PaintSerials;
-use stretches::{Around, Place, Spot};
+use stretches::{Around, Place, Spot, stands_at};
 
 /// How far past the clips a repaint boundary's reach may lie and the boundary still be
 /// placed, in the content's units (ADR-0490 §6): a viewport's default cache extent
@@ -841,12 +841,9 @@ impl PipelineOwner {
             read_anchor,
             inside,
         } = recorded;
-        let PaintSite {
-            origin,
-            space,
-            anchor,
-            ..
-        } = inside;
+        let mut standing = Standing::from(inside);
+        // Where the fragment stood outside each moved space open now.
+        let mut stood: SmallVec<[Standing; 1]> = SmallVec::new();
         composer.note_painted();
         let visit = composer.begin_visit(node_id, !owed.paint && placed_as_before && !read_anchor);
         let children_placed_as_before = placed_as_before && !owed.own && !read_anchor;
@@ -884,6 +881,11 @@ impl PipelineOwner {
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
+            let Standing {
+                origin,
+                space,
+                anchor,
+            } = standing;
             let Some((slots, offset_override)) = composer.children_at(at) else {
                 let held = composer
                     .child_under_transform(at)
@@ -891,6 +893,22 @@ impl PipelineOwner {
                 let Some(op) = composer.take_op(at) else {
                     break;
                 };
+                match op {
+                    FragmentOp::PushMove(by) => {
+                        reach.open_move(by);
+                        painted_children.open_transform();
+                        let by_layer = Matrix4::translation(by.dx, by.dy, 0.0);
+                        composer
+                            .push_layer(node_id, Effect::from(TransformLayer::at_rest(by_layer)));
+                        stood.push(standing);
+                        standing = standing.in_moved_space(by);
+                        continue;
+                    }
+                    FragmentOp::Pop if reach.is_in_move() => {
+                        standing = stood.pop().unwrap_or(standing);
+                    }
+                    _ => {}
+                }
                 replay_own(
                     composer,
                     op,
@@ -1150,7 +1168,7 @@ impl PipelineOwner {
         let spot = Spot::from(site);
         let left = composer.work.reach.stretches.left_in(around, child_id);
         if let Some((before, left, Some(stood))) = &left
-            && *stood == spot
+            && stood.records_alike(&spot, left.walked.reach, left.len.children > 0)
             && !child_node.owes_paint_work()
             && composer.take_over(self, child_id, left, before.at, around.now)
         {
@@ -1316,6 +1334,11 @@ impl PipelineOwner {
                 |record| record.placed.placement,
             )
         };
+        // A place in a moved space comes back within its rounding: the scene is not told of that.
+        let placement = committed
+            .map(|record| record.placed.placement)
+            .filter(|&before| stands_at(before, placement))
+            .unwrap_or(placement);
         let region_anchor = anchor.map(|frame| frame.rebased(placement));
         // A boundary reaches a viewport's default cache extent past its ink:
         // the rows a lazy list lays out ahead of a scroll keep their layers,
@@ -1603,6 +1626,9 @@ fn replay_own(
             painted_children.close_scope();
             composer.pop_layer();
         }
+        FragmentOp::PushMove(_) => {
+            debug_assert!(false, "BUG: the walk moves the place it stands at itself");
+        }
         FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => {
             debug_assert!(
                 false,
@@ -1620,7 +1646,8 @@ struct PaintSite {
     origin: Offset,
     /// Where the layer space begins in the content, as the paint anchors above read it: the
     /// places of the children painted under a transform around the node, each in a layer space
-    /// of its own, less the own moves around it, which stand for transform layers
+    /// of its own, and the moved spaces it is in, less the own moves around it, which stand for
+    /// transform layers
     /// ([`RenderObject::own_move`](crate::traits::RenderObject::own_move)).
     space: Offset,
     /// The paint-anchor frame in force.
@@ -1667,6 +1694,45 @@ impl PaintSite {
             });
         }
         inside
+    }
+}
+
+/// Where the parts of a fragment stand in the content: in the space of the innermost scope open
+/// that moves what is in it ([`FragmentOp::PushMove`]).
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    /// The node's origin in the space.
+    origin: Offset,
+    /// See [`PaintSite::space`].
+    space: Offset,
+    /// The paint-anchor frame of the space.
+    anchor: Option<AnchorFrame>,
+}
+
+impl From<PaintSite> for Standing {
+    fn from(site: PaintSite) -> Self {
+        let PaintSite {
+            origin,
+            space,
+            anchor,
+            ..
+        } = site;
+        Self {
+            origin,
+            space,
+            anchor,
+        }
+    }
+}
+
+impl Standing {
+    /// The same place in a space that has moved by `by`.
+    fn in_moved_space(self, by: Offset) -> Self {
+        Self {
+            origin: self.origin - by,
+            space: self.space + by,
+            anchor: self.anchor.map(|frame| frame.moved(by)),
+        }
     }
 }
 

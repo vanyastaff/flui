@@ -302,6 +302,17 @@ does not count in yet ([gaps](../../docs/gaps.md)).
 `harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` covers the
 three viewport types at four ratios.
 
+### A viewport holds its scroll in one layer
+
+The three viewports paint their children in `PaintContext::in_moved_space`, moved by `scrolled_by` of the
+offset the last layout used (`src/sliver/viewport/core.rs`,
+[ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)).
+A row that the scroll moved is recorded at the place it was recorded at before, so a scroll records the rows its
+edges cut and changes one layer. A sliver paints and is hit tested where layout put it in the window; what it
+keeps still there (a pinned header) moves in the space and is painted again. The offset is taken modulo
+`MOVED_SPACE_EXTENT`, so that places keep their precision; across that step the rows are painted once more.
+`harness_viewport_holds_its_scroll_in_one_layer` covers the three types in four directions.
+
 ### A viewport is a repaint boundary
 
 `RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport`

@@ -7,13 +7,14 @@
 //! enters the content.
 
 use flui_foundation::RenderId;
+use smallvec::SmallVec;
 
 use super::super::{PipelineOwner, subtree_arena::ensure_stack};
 use super::child_order::PaintedChildren;
 use super::composer::FragmentComposer;
 use super::node::{Entered, Recorded, RecordedFor};
 use super::reach::{Cull, FragmentReach, Reach, ScopeReach, Walked};
-use super::{PaintInputs, PaintSite, painted_box};
+use super::{PaintInputs, PaintSite, Standing, painted_box};
 use crate::context::FragmentOp;
 use crate::storage::RenderNode;
 
@@ -128,13 +129,10 @@ impl PipelineOwner {
             read_anchor,
             inside,
         } = recorded;
-        let PaintSite {
-            around,
-            origin,
-            space,
-            anchor,
-            ..
-        } = inside;
+        let around = inside.around;
+        let mut standing = Standing::from(inside);
+        // Where the fragment stood outside each moved space open now.
+        let mut stood: SmallVec<[Standing; 1]> = SmallVec::new();
         let children = render_node.children().len();
         let mut painted_children = PaintedChildren::default();
         let mut reach = FragmentReach::new(cull, own);
@@ -142,6 +140,11 @@ impl PipelineOwner {
         // fragment says no more.
         let stopped = 'fragment: {
             for at in start..end {
+                let Standing {
+                    origin,
+                    space,
+                    anchor,
+                } = standing;
                 let Some(op) = composer.take_op(at) else {
                     break;
                 };
@@ -169,12 +172,22 @@ impl PipelineOwner {
                         }
                         continue;
                     }
+                    FragmentOp::PushMove(by) => {
+                        reach.open_move(by);
+                        painted_children.open_transform();
+                        stood.push(standing);
+                        standing = standing.in_moved_space(by);
+                        continue;
+                    }
                     FragmentOp::PushTransform(_) => {
                         reach.open_transform();
                         painted_children.open_transform();
                         continue;
                     }
                     FragmentOp::Pop => {
+                        if reach.is_in_move() {
+                            standing = stood.pop().unwrap_or(standing);
+                        }
                         reach.close();
                         painted_children.close_scope();
                         continue;

@@ -395,6 +395,49 @@ fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
     }
 }
 
+/// A list scrolled within a row, by whole pixels a frame: its rows stand still in the space the
+/// list holds its scroll in, so none is placed in the scene again (ADR-0622).
+///
+/// Red-check: paint the rows where the scroll puts them.
+/// ```diff
+/// /crates/flui-objects/src/sliver/viewport/core.rs
+/// -            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
+/// +            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by * 0.0, in_order);
+/// ```
+#[test]
+fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
+    const FRAMES: usize = 4;
+    let mut app = mount();
+    let mut at = 10.0 * ROW_HEIGHT;
+    let mut tick = |app: &mut Mounted| {
+        at += 3.0;
+        app.writer.set_pixels(at, OffsetWriteCause::Programmatic);
+        app.pump_many(1)
+    };
+    app.laid.pump_for(FRAME);
+    app.writer
+        .set_pixels(10.0 * ROW_HEIGHT, OffsetWriteCause::Programmatic);
+    app.pump_many(2);
+    tick(&mut app);
+    let (report, cost) = measure(|| {
+        let mut total = FrameReport::default();
+        for _ in 0..FRAMES {
+            total += &tick(&mut app);
+        }
+        total
+    });
+    let _baseline = hold_report("list_10k_scroll_within_a_row", &report, &cost);
+    // Each row stands in a repaint boundary, so what a scroll costs it is its place in the scene.
+    // The scene is told of the list's content, and of the rows that come in.
+    let visible_rows = ((HEIGHT - LABEL_HEIGHT) / ROW_HEIGHT) as u64;
+    let ops = counter(&report, "scene_ops");
+    assert!(
+        ops < visible_rows,
+        "{FRAMES} frames of a scroll tell the scene of less than one frame's rows \
+         ({visible_rows}), got {ops}: {report:#?}"
+    );
+}
+
 /// One-screen scrolls a scenario pumps before it measures a steady one: enough
 /// for the scene owner's spare contents to take the sizes of the band's
 /// contents (ADR-0304 §7), which takes about nine. The scenario asserts that

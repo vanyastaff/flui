@@ -26,7 +26,7 @@ use flui_rendering::{
     view::{ScrollPosition, ViewportLayout as _, ViewportOffset},
 };
 
-use super::core::{DEFAULT_CACHE_EXTENT, ScrollRange, grow_along_axis};
+use super::core::{DEFAULT_CACHE_EXTENT, ScrollRange, grow_along_axis, scrolled_by};
 use super::subscribed_offset::SubscribedOffset;
 use crate::shown::OverflowClip;
 
@@ -406,10 +406,14 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
+        let by = scrolled_by(self.axis_direction, self.scroll_offset);
+        let paint_child = |ctx: &mut PaintContext<'_, Single>| {
+            ctx.in_moved_space(by, PaintContext::<Single>::paint_child);
+        };
         if let Some(bounds) = self.overflow.clip(Clip::HardEdge, ctx.size()) {
-            ctx.with_clip_rect(bounds, Clip::HardEdge, PaintContext::<Single>::paint_child);
+            ctx.with_clip_rect(bounds, Clip::HardEdge, paint_child);
         } else {
-            ctx.paint_child();
+            paint_child(ctx);
         }
     }
 
