@@ -93,8 +93,8 @@ impl Bars {
         let foot = top + ROW;
         let fill = Paint::fill(self.inks.line.with_opacity(0.3));
         let drawn = &self.sheet.tracks;
-        for (left, right, held) in drawn.levels_drawn(memory, &self.shown, width, until_us) {
-            let part = (held - least) as f64 / (most - least).max(1) as f64;
+        for (left, right, level) in drawn.levels_drawn(memory, &self.shown, width, until_us) {
+            let part = (level.bytes - least) as f64 / (most - least).max(1) as f64;
             let high = (LEAST + (1.0 - LEAST) * part) * (ROW - 2.0);
             let at = Rect::from_ltrb(left, foot - high, right, foot);
             ctx.canvas().draw_rect(at, &fill);

@@ -286,7 +286,11 @@ impl Subject {
             );
             // Refused also where no time line is recorded and nothing takes them.
             if is_told && telling.try_send(event.clone()).is_err() {
-                refusing.fetch_add(1, Ordering::Relaxed);
+                let missed = match &event {
+                    Event::EventsGap(gap) => gap.missed,
+                    _ => 1,
+                };
+                refusing.fetch_add(missed, Ordering::Relaxed);
             }
             tell.send_if_modified(|news| {
                 match event {
@@ -429,8 +433,8 @@ impl Subject {
     }
 
     /// Has the app record the time line of the window that was read last while it is `wanted`,
-    /// and answers what it recorded so far, or why it records none. `None` where none is wanted
-    /// or no window was read yet.
+    /// and answers what it recorded so far, or why it records none. One that is wanted no longer is
+    /// read a last time. `None` where none was, or no window was read yet.
     ///
     /// The app keeps a time line for as long as a span of this conversation asks, so one that is
     /// wanted no longer costs the app nothing more.
@@ -447,14 +451,24 @@ impl Subject {
         let wanted = window
             .filter(|_| wanted)
             .map(|window| Stage { run, window });
-        if let Some((take, _)) = &self.recorded
-            && wanted != Some(take.stage)
+        if let Some((take, mut line)) = self
+            .recorded
+            .take_if(|(take, _)| wanted != Some(take.stage))
         {
+            // What the app did since the last reading, unless it is another window that is wanted.
+            let last = wanted.is_none().then(|| line.read(&mut self.driver));
             // The window may have closed, and its span with it.
             let _ = self
                 .driver
                 .call::<PerfStop>(WindowParams::new(take.stage.window));
-            self.recorded = None;
+            if let Some(read) = last {
+                self.hear_out(&mut line);
+                return match self.or_why(read) {
+                    Ok(Ok(_)) => Ok(Some(Ok(Sheet::of(take, &line)))),
+                    Ok(Err(_)) => Ok(None),
+                    Err(error) => Err(self.failed(error)),
+                };
+            }
         }
         let Some(stage) = wanted else {
             return Ok(None);
@@ -475,11 +489,7 @@ impl Subject {
             }
         };
         let read = line.read(&mut self.driver);
-        while let Ok(event) = self.told.try_recv() {
-            line.tell(&event);
-        }
-        let refused = self.refused.swap(0, Ordering::Relaxed);
-        line.tell(&Event::EventsGap(GapEvent::new(refused)));
+        self.hear_out(&mut line);
         let sheet = Sheet::of(take, &line);
         self.recorded = Some((take, line));
         match self.or_why(read) {
@@ -496,6 +506,15 @@ impl Subject {
             }
             Err(error) => Err(self.failed(error)),
         }
+    }
+
+    /// Tells `line` what the app told unasked since the last reading.
+    fn hear_out(&mut self, line: &mut TimeLine) {
+        while let Ok(event) = self.told.try_recv() {
+            line.tell(&event);
+        }
+        let refused = self.refused.swap(0, Ordering::Relaxed);
+        line.tell(&Event::EventsGap(GapEvent::new(refused)));
     }
 
     /// `error`, which a call answered with, by what it means for the next reading.

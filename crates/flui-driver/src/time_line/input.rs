@@ -1,5 +1,5 @@
 //! What the app told unasked while its time line was kept: the inputs of the window with the frames
-//! they led to, and what the GPU held after each frame.
+//! that followed them, and what the GPU held after each frame.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -58,8 +58,14 @@ impl TimeLine {
                 true
             }
             Event::WindowFrame(told) if told.window == self.window => {
-                let led = told.inputs.filter(|_| told.presented);
-                let is_led = led.is_some_and(|led| self.lead(led, told.frame));
+                if !told.presented {
+                    // One that was lost after it was told of as presented showed nothing: the
+                    // next that presents is told with its inputs.
+                    return self.lose(told.frame);
+                }
+                let is_led = told
+                    .inputs
+                    .is_some_and(|inputs| self.follow(inputs, told.frame));
                 let held = told.raster.and_then(|raster| raster.gpu_memory_bytes);
                 if let Some(gpu_memory_bytes) = held {
                     self.hold(ToldFrame {
@@ -94,18 +100,29 @@ impl TimeLine {
         self.untold
     }
 
-    /// Marks the inputs `led` as those that led to `frame`, and says whether there were any.
-    fn lead(&mut self, led: JournalSpan, frame: u64) -> bool {
-        let first = self.inputs.partition_point(|input| input.seq < led.from);
+    /// Marks `inputs` as those that `frame` followed, and says whether that is new of any.
+    fn follow(&mut self, inputs: JournalSpan, frame: u64) -> bool {
+        let first = self.inputs.partition_point(|input| input.seq < inputs.from);
         let mut is_led = false;
         for input in self.inputs.range_mut(first..) {
-            if input.seq > led.to {
+            if input.seq > inputs.to {
                 break;
             }
             is_led |= input.frame.is_none();
             input.frame = input.frame.or(Some(frame));
         }
         is_led
+    }
+
+    /// Has no input followed by `frame`, and says whether any was.
+    fn lose(&mut self, frame: u64) -> bool {
+        let mut is_lost = false;
+        // It is one of the last.
+        let told = self.inputs.iter_mut().rev();
+        for input in told.take_while(|input| input.frame.is_none_or(|told| told >= frame)) {
+            is_lost |= input.frame.take_if(|told| *told == frame).is_some();
+        }
+        is_lost
     }
 
     /// Writes what the GPU held after a frame on its segment, or keeps it for when that is known.
@@ -128,8 +145,8 @@ impl TimeLine {
         Some(told.gpu_memory_bytes)
     }
 
-    /// Lets the inputs go that came before the work of `gone`, a segment that is kept no longer:
-    /// what they led to is not kept either.
+    /// Lets the inputs go that came before the work of `gone`, a segment that is kept no longer,
+    /// but for one whose frame may still be on the time line.
     pub(super) fn forget_the_inputs_before(&mut self, gone: &Segment) {
         let began = gone.bars.iter().map(|bar: &Bar| bar.began_us).min();
         let Some(began_us) = self
@@ -139,7 +156,11 @@ impl TimeLine {
         else {
             return;
         };
-        while (self.inputs.front()).is_some_and(|input| input.began_us < began_us) {
+        let oldest = self.segments.iter().find_map(|segment| segment.frame);
+        let is_kept = |frame: u64| oldest.is_none_or(|oldest| oldest <= frame);
+        while (self.inputs.front())
+            .is_some_and(|input| input.began_us < began_us && !input.frame.is_some_and(is_kept))
+        {
             self.inputs.pop_front();
         }
     }

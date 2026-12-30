@@ -575,12 +575,15 @@ fn an_input_is_told_with_the_first_frame_that_presented_after_it() {
     assert!(frame(7, true, 1, 2));
     assert!(frame(8, true, 2, 3));
     assert!(!frame(9, true, 1, 3), "each was told of already");
+    // The GPU lost the last one: the next that presents is told with its inputs.
+    assert!(frame(8, false, 0, 0));
+    assert!(frame(10, true, 3, 3));
 
     assert!(work.tell(&Event::EventsGap(GapEvent::new(5))));
     assert_eq!(work.untold(), 5);
     work.take(TimelineJournal::Work, of_work(Vec::new()));
     let told: Vec<_> = work.inputs().map(|input| input.frame).collect();
-    assert_eq!(told, [Some(7), Some(7), Some(8), None]);
+    assert_eq!(told, [Some(7), Some(7), Some(10), None]);
 }
 
 /// What an input led to goes with the oldest segments, and the input with it.
@@ -603,6 +606,35 @@ fn the_inputs_before_the_oldest_segments_go_with_them() {
     assert_eq!(segments(&work)[0].number, 2);
     let told: Vec<_> = work.inputs().map(|input| input.began_us).collect();
     assert_eq!(told, [200, 300, 400], "the one at 100 led to nothing kept");
+}
+
+/// An input whose frame is still on the time line stays with it, whatever turned between the two.
+#[test]
+fn an_input_stays_while_its_frame_does() {
+    let mut work = TimeLine::of(window());
+    let input = JournalEntry::new(1, DeviceClass::Mouse, InputKind::Scroll, 600);
+    work.tell(&Event::InputEntryAdded(InputEvent::new(window(), input)));
+    let mut told = FrameEvent::new(window(), 9, true);
+    told.inputs = Some(JournalSpan { from: 1, to: 1 });
+    work.tell(&Event::WindowFrame(Box::new(told)));
+
+    // The second has the frame, and the third takes the room of the first.
+    let half = |began| vec![(began, 1.0, WorkKind::Layout, 0); KEPT_EVENTS / 2];
+    let read = of_work(vec![
+        entry(1, 1, true, &half(150)),
+        entry(2, 2, true, &[(250, 1.0, WorkKind::Paint, 0)]),
+    ]);
+    work.take(TimelineJournal::Work, read);
+    let mut submitted = fact(1, FrameFactKind::Submitted, 40);
+    submitted.segment = Some(2);
+    let mut settled = fact(2, FrameFactKind::Settled, 40);
+    settled.frame = Some(9);
+    work.take(TimelineJournal::Frames, of_frames(vec![submitted, settled]));
+    let read = of_work(vec![entry(3, 3, true, &half(350))]);
+    work.take(TimelineJournal::Work, read);
+
+    assert_eq!(segments(&work)[0].number, 2);
+    assert_eq!(work.inputs().count(), 1);
 }
 
 /// The steps and the passes are added up by their names over all the segments, a redraw at a tick

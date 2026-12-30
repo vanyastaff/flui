@@ -49,7 +49,7 @@ pub(crate) struct Sheet {
     pub(crate) tracks: Tracks,
     /// Entries the app dropped before they were read.
     pub(crate) dropped: u64,
-    /// Events the app told that did not come: inputs and frames that are missing here.
+    /// Events the app told that did not come; any may have been an input or a frame.
     pub(crate) untold: u64,
 }
 
@@ -424,7 +424,14 @@ impl Sheet {
                 offer(0.0, Marked::Input { seq });
             }
             Some(Track::Memory(memory)) => {
-                let segment = self.tracks.level_at(memory, us)?.segment;
+                let until_us = self.span_us()?.1;
+                let drawn = self
+                    .tracks
+                    .levels_drawn(memory, shown, f64::INFINITY, until_us);
+                let here = drawn
+                    .iter()
+                    .rfind(|(left, right, _)| *left <= x && x <= *right);
+                let segment = here?.2.segment;
                 offer(0.0, Marked::Level { segment, memory });
             }
             Some(Track::Engine(lane)) => {
@@ -635,7 +642,10 @@ impl Sheet {
             | Marked::Step { segment, .. }
             | Marked::Level { segment, .. } => segment,
             Marked::Input { seq } => {
-                let answered = self.tracks.input(seq)?;
+                // One that was let go was before all that is kept.
+                let Some(answered) = self.tracks.input(seq) else {
+                    return Some((0, 0));
+                };
                 if let Answer::Drawn { segment, .. } = answered.answer {
                     segment
                 } else {

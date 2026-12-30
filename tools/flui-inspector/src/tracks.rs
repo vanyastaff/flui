@@ -42,8 +42,9 @@ impl Track {
 
 /// The longest the owners may have done nothing between an input and the segment of its frame for
 /// the whole of it to be drawn as a wait, in microseconds. The first frame after an input that
-/// changed nothing may come minutes later, and of something else.
-const IDLE: f64 = 1_000_000.0;
+/// changed nothing may come minutes later, and of something else; a handler that ran for as long is
+/// told the same way, and five seconds is when a window that answers nothing is taken for hung.
+const IDLE: f64 = 5_000_000.0;
 
 /// What came after an input.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,7 +87,7 @@ impl Answered {
         }
     }
 
-    /// How long it is drawn. A point is all there is of one that no picture came of for longer than
+    /// How long it is drawn. A point is all there is of one that no work came after for longer than
     /// [`IDLE`], and of a pointer that only moves, which tells one place after another.
     pub(crate) fn drawn_us(&self) -> f64 {
         match self.answer {
@@ -267,15 +268,6 @@ impl Tracks {
         }
     }
 
-    /// The level of `memory` that held at `us`.
-    pub(crate) fn level_at(&self, memory: Memory, us: f64) -> Option<&Level> {
-        let levels = self.levels(memory);
-        levels
-            .partition_point(|level| level.from_us <= us)
-            .checked_sub(1)
-            .and_then(|place| levels.get(place))
-    }
-
     /// The place among the levels of `memory` of the one that was counted after `segment`.
     pub(crate) fn level_after(&self, memory: Memory, segment: u64) -> Option<usize> {
         let numbered = |level: &Level| level.segment;
@@ -284,23 +276,23 @@ impl Tracks {
             .ok()
     }
 
-    /// The steps that a chart `width` wide that shows `shown` draws of `memory`, which was told
-    /// `until_us`: the left and the right edge of each, and the most that was held between them, so
-    /// that what was held for less than a pixel is seen.
+    /// The stretches that a chart `width` wide that shows `shown` draws of `memory`, which was told
+    /// `until_us`: the left and the right edge of each, and the level between them, the most of
+    /// those that were each held for less than a pixel, so that none is missed.
     pub(crate) fn levels_drawn(
         &self,
         memory: Memory,
         shown: &Shown,
         width: f64,
         until_us: f64,
-    ) -> Vec<(f64, f64, u64)> {
+    ) -> Vec<(f64, f64, Level)> {
         let levels = self.levels(memory);
         let first = levels.partition_point(|level| level.from_us <= shown.us_at(0.0));
         let first = first.saturating_sub(1);
         let mut drawn = Vec::new();
         // Where the levels that are too short for a pixel of their own began, and the most of them.
-        let mut short: Option<(f64, u64)> = None;
-        for (place, level) in levels.iter().enumerate().skip(first) {
+        let mut short: Option<(f64, Level)> = None;
+        for (place, &level) in levels.iter().enumerate().skip(first) {
             let mut left = shown.x_of(level.from_us).max(0.0);
             if left > width {
                 break;
@@ -308,8 +300,13 @@ impl Tracks {
             let next = levels.get(place + 1).map(|next| next.from_us);
             let right = shown.x_of(next.unwrap_or(until_us)).min(width);
             if right - left < 1.0 {
-                let (from, most) = short.unwrap_or((left, 0));
-                short = Some((from, most.max(level.bytes)));
+                let (from, most) = short.unwrap_or((left, level));
+                let most = if most.bytes < level.bytes {
+                    level
+                } else {
+                    most
+                };
+                short = Some((from, most));
             }
             if let Some((from, most)) = short.filter(|(from, _)| right - from >= 1.0) {
                 // One that is wide enough follows in what is left of its place.
@@ -322,10 +319,10 @@ impl Tracks {
                 (short, left) = (None, to);
             }
             if right - left >= 1.0 {
-                drawn.push((left, right, level.bytes));
+                drawn.push((left, right, level));
             } else if right > left && short.is_none() {
                 // What the pixel of the short ones left of it.
-                short = Some((left, level.bytes));
+                short = Some((left, level));
             }
         }
         drawn.extend(short.map(|(from, most)| (from, from + 1.0, most)));
@@ -360,21 +357,22 @@ impl Drawn {
 }
 
 /// Those of `bars`, each from one time to another, that are drawn on a chart `width` wide that
-/// shows `shown`, with their left and their right edge: a pixel wide at the least. One that would
-/// fall into the pixel of the one before it adds nothing a person could see.
+/// shows `shown`, with their left and their right edge: a pixel wide at the least. One that begins
+/// in the pixel the one before it began in and goes on no longer adds nothing a person could see.
 pub(crate) fn bars_drawn<T>(
     bars: impl Iterator<Item = (T, f64, f64)>,
     shown: &Shown,
     width: f64,
 ) -> impl Iterator<Item = (T, f64, f64)> {
-    let mut ended = f64::NEG_INFINITY;
+    let mut last = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     bars.filter_map(move |(bar, from, to)| {
         let left = shown.x_of(from);
         let right = shown.x_of(to).max(left + 1.0);
-        if right < 0.0 || left > width || right <= ended + 0.5 {
+        let is_seen = left >= last.0 + 0.5 || right > last.1 + 0.5;
+        if right < 0.0 || left > width || !is_seen {
             return None;
         }
-        ended = right;
+        last = (left, right);
         Some((bar, left, right))
     })
 }
@@ -487,7 +485,7 @@ mod tests {
     }
 
     /// Owners that are at work keep an input waiting; those that do nothing do not for longer than
-    /// a second, whatever else has the window turn meanwhile.
+    /// five seconds, whatever else has the window turn meanwhile.
     ///
     /// Red-check:
     /// ```diff
@@ -497,14 +495,14 @@ mod tests {
     /// ```
     #[test]
     fn an_input_that_changed_nothing_does_not_wait_for_a_later_frame() {
-        // A turn of three seconds; a turn every 90 ms for 2.7 s.
-        let mut worked = vec![(0, 3_000_000.0)];
-        worked.extend((0..30).map(|turn| (3_000_000 + turn * 90_000, 100.0)));
+        // A turn of six seconds; a turn every 90 ms for 5.4 s.
+        let mut worked = vec![(0, 6_000_000.0)];
+        worked.extend((0..60).map(|turn| (6_000_000 + turn * 90_000, 100.0)));
         let last = worked.len() as u64;
         let mut read = read_of(&worked);
         input(&mut read, 1, InputKind::PointerDown, 500_000);
         frame(&mut read, 9, 1, 1, None);
-        input(&mut read, 2, InputKind::PointerDown, 3_000_050);
+        input(&mut read, 2, InputKind::PointerDown, 6_000_050);
         frame(&mut read, last + 7, 2, 2, None);
         let sheet = Sheet::of(take(), &read);
         let [during, dead] = sheet.tracks.inputs() else {
@@ -512,14 +510,14 @@ mod tests {
         };
         assert_eq!(
             during.drawn_us(),
-            2_500_100.0,
+            5_500_100.0,
             "the owners worked all along"
         );
         assert_eq!(dead.drawn_us(), 0.0);
         let Answer::Drawn { idle_us, .. } = dead.answer else {
             panic!("a frame followed it");
         };
-        assert_eq!(idle_us, 29.0 * 89_900.0);
+        assert_eq!(idle_us, 59.0 * 89_900.0);
     }
 
     /// What is said of `what`, in the row that it is drawn in.
@@ -543,12 +541,12 @@ mod tests {
         let mut sheet = sheet();
         let at = |x, track| told(&sheet, &SHOWN, x, track);
         assert_eq!(
-            at(20.0, Track::Input).as_deref(),
+            at(7.0, Track::Input).as_deref(),
             Some(
                 "scroll of the mouse: 40.40 ms to the next picture; segment 2, frame 9, no work in \
                  38.90 ms of it"
             ),
-            "the first of three that waited for one picture"
+            "before the two others that waited for the same picture"
         );
         assert_eq!(
             at(4500.5, Track::Input).as_deref(),
@@ -573,33 +571,50 @@ mod tests {
         );
         assert_eq!(sheet.owners_top(), AXIS + 5.0 * ROW);
 
+        assert_eq!(at(4700.0, gpu), None, "past the end of what was recorded");
+
         // An app that counts no memory has no row of it.
         sheet.tracks = Tracks::default();
         assert_eq!(sheet.top_of_track(heap), None);
         assert_eq!(sheet.owners_top(), AXIS + 3.0 * ROW);
     }
 
-    /// Where two inputs waited at once the later is drawn over the earlier, and a press over the
-    /// moves that share its pixel; a point tells the one that is seen there.
+    /// Where two inputs waited at once the later is drawn over the earlier, also for the same picture,
+    /// and a press over the moves that share its pixel; a point tells the one that is seen there.
     #[test]
     fn a_point_tells_the_input_that_is_drawn_over_the_others() {
-        let mut read = read_of(&[(0, 1.0), (15_000, 100.0), (18_000, 100.0)]);
+        let mut read = read_of(&[(0, 1.0), (15_000, 100.0), (18_000, 5.0), (20_000, 100.0)]);
         for (seq, (kind, time_us)) in (1..).zip([
             (InputKind::PointerMove, 9990),
             (InputKind::PointerDown, 10_000),
             (InputKind::PointerUp, 12_000),
             (InputKind::PointerMove, 12_010),
+            (InputKind::KeyDown, 18_050),
+            (InputKind::KeyUp, 18_500),
         ]) {
             input(&mut read, seq, kind, time_us);
         }
         frame(&mut read, 9, 1, 2, None);
         frame(&mut read, 10, 3, 4, None);
+        frame(&mut read, 11, 5, 6, None);
         let sheet = Sheet::of(take(), &read);
         let at = |x| told(&sheet, &SHOWN, x, Track::Input).expect("an input");
         assert!(at(100.2).starts_with("pointer down"), "{}", at(100.2));
         assert!(at(110.0).starts_with("pointer down"), "{}", at(110.0));
         assert!(at(130.0).starts_with("pointer up"), "{}", at(130.0));
         assert!(at(170.0).starts_with("pointer up"), "{}", at(170.0));
+        assert!(at(181.0).starts_with("key down"), "{}", at(181.0));
+        assert!(at(190.0).starts_with("key up"), "{}", at(190.0));
+    }
+
+    /// A level that is drawn wider than it lasted is the one a point of it tells.
+    #[test]
+    fn a_point_tells_the_short_level_that_is_drawn_there() {
+        // 6, 5 and 4 KiB after the three: the 6 KiB last 30 µs of a pixel of 100.
+        let sheet = Sheet::of(take(), &read_of(&[(0, 100.0), (110, 20.0), (5000, 100.0)]));
+        let at = |x| told(&sheet, &SHOWN, x, Track::Memory(Memory::Heap)).expect("a level");
+        assert!(at(1.5).starts_with("Heap: 6.0 KiB"), "{}", at(1.5));
+        assert!(at(3.0).starts_with("Heap: 5.0 KiB"), "{}", at(3.0));
     }
 
     /// The chart goes as far as the inputs, those after the last work included.
@@ -629,7 +644,11 @@ mod tests {
                 heap: levels.collect(),
                 ..Tracks::default()
             };
-            tracks.levels_drawn(Memory::Heap, &SHOWN, 1000.0, until_us)
+            let drawn = tracks.levels_drawn(Memory::Heap, &SHOWN, 1000.0, until_us);
+            let stretches = drawn
+                .iter()
+                .map(|(left, right, level)| (*left, *right, level.bytes));
+            stretches.collect::<Vec<_>>()
         };
         // A spike of 0.3 px between two levels of two hundred and of a hundred.
         let spike = [(0.0, 1), (20_000.0, 100), (20_030.0, 1)];
@@ -675,6 +694,8 @@ mod tests {
         let segment = sheet.segment_of(input(2)).map(|segment| segment.number);
         assert_eq!(segment, Some(2));
         assert_eq!((beside(5, false), beside(5, true)), (Some(3), None));
+        // One that was let go was before all that is kept.
+        assert_eq!((beside(0, false), beside(0, true)), (None, Some(1)));
         assert_eq!(sheet.segment_of(input(5)), None);
     }
 }
