@@ -21,8 +21,8 @@
 | TP5 | `flui-view` и `flui-rendering`: `Recorder<V>`, `FrameRun::paint()` | сделана | `crates/flui-view/tests/recorder.rs` (`a_recorder_records_each_lifecycle_call_and_runs_its_hooks`) |
 | TP5a | Чтения кадра на уровне рендера, контракты каждого типа | сделана | `RenderReads`, `crates/flui-objects/tests/render_object_harness.rs` (`harness/frame_contracts.rs`) |
 | TP6 | `flui-material`: кнопки и элементы выбора | сделана | `crates/flui-material/tests/{elevated_button,icon_button,floating_action_button,checkbox,switch,radio,chip}.rs` без `lay_out`, `LaidOut`, `HeadlessHost` |
-| TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | частично | остальные файлы на `scenario::Tester`; нет: тесты в `ink_well.rs`, `ink_ripple.rs`, `text_field.rs`, `theme.rs`, `progress_indicator.rs`, `progress_variants.rs` |
-| TP8 | `flui-material`: навигация, диалоги, приложение, каркас | частично | `dialog.rs`, `show_dialog.rs`, `navigation_bar.rs` и др. на `scenario::Tester`; нет: тесты в `drawer.rs`, `gesture_alternatives.rs`, `material_app.rs`, `open_container.rs`, `page_transitions.rs`, `scaffold.rs`, `snack_bar.rs`, `tabs.rs` |
+| TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | сделана | `crates/flui-material/tests` без `lay_out`, `LaidOut`, `HeadlessHost` |
+| TP8 | `flui-material`: навигация, диалоги, приложение, каркас | сделана | `crates/flui-material/tests/{drawer,open_container,page_transitions}.rs` на `scenario::Tester` |
 | TP9 | `flui-widgets`: раскладка | частично | `wrap.rs`, `table.rs`, `composition.rs`, `layout_builder.rs` на `scenario::Tester`; нет: часть `stack_positioned.rs`, `overflow_probe.rs`, `directionality_dependency.rs` |
 | TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs`, `context_menu_area.rs` |
 | TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, часть `scroll.rs`, `page_view.rs`, `nested_scroll.rs`; нет: остаток этих файлов и `reorderable_grid.rs`, `interactive_viewer.rs` и др. |
@@ -102,45 +102,12 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 - **Проверка:** счётчик использований из правил по `crates/flui-cupertino` = 0 (держится);
   `FLUI_PERF_BASELINE=check` по правилу E2.
 
-### TP6–TP8. `flui-material`: остаток
+### TP6–TP8. `flui-material`
 
-- **Проверка:** nextest `-p flui-material`; счётчик использований из правил по крейту равен
-  числу мест, ждущих названного чтения; perf по правилу E2.
-- **TP7, остались на `lay_out`** (документ каждого теста называет недостающее чтение):
-  - `ink_well::a_well_with_its_painter_attached_follows_its_states_without_rebuilding` (сборки
-    кадра, который доставляет событие указателя; `Frame::report` отчитывает кадры последнего
-    хода часов);
-  - `text_field::replacing_and_unmounting_the_field_withdraws_its_node_subscription` (ожидающие
-    внешние сборки и узел в корневой области фокуса);
-  - `text_field::the_field_carries_its_label_hint_and_error_for_assistive_technology` (у `Node`
-    нет placeholder, invalid, required и live);
-  - `text_field::the_text_input_reaches_the_text_store` (активное хранилище текста);
-  - `theme::retained_theme_roles_paint_distinct_numeric_sizing_answers` (`TextSizing` по
-    профилю);
-  - `ink_ripple::a_well_without_a_frame_clock_shows_the_pressed_layer`, случай `detached scope`
-    в `progress_indicator::initially_inactive_loading_stays_visible_without_a_percentage` и часть
-    «без тикающей области» в `progress_variants::loading_indicator_stands_still` (окно
-    тестера всегда ставит свои часы кадров);
-  - `progress_indicator::indeterminate_bars_follow_the_published_timing` (второй реестр кадров
-    на часах своего начала);
-  - `progress_variants::circular_determinate_arcs` (числовое значение узла и его максимум).
-- **TP8, остались на `lay_out`:**
-  - `material_app::two_presentations_resolve_different_themes_simultaneously` и
-    `material_app::contrast_selects_authored_themes_in_a_retained_app` (у окна тестера нет
-    яркости платформы и смены размера);
-  - `snack_bar::a_shown_snack_bar_is_announced_as_a_polite_status` (у `Node` нет live);
-  - `gesture_alternatives::the_end_tabs_have_no_step_beyond_them` и
-    `gesture_alternatives::replacing_the_controller_moves_the_pager_and_bar_to_the_new_one`
-    (тестер не читает и не вызывает custom actions узла);
-  - `tabs::a_tab_is_one_node_that_takes_its_contents_and_their_actions` (нет действия фокуса
-    доступности и чтения менеджера фокуса);
-  - `drawer::grabbing_a_closing_drawer_preserves_its_panel` (снятие регистрации тикера ящика;
-    `Settled::ticking` видит идущие тикеры, а не зарегистрированные) и
-    `drawer::drawer_slides_without_rebuilding_per_frame` (сборки кадра, который доставляет
-    движение указателя);
-  - `page_transitions.rs` и `open_container.rs` (альфа, с которой страница и закрытое
-    содержимое композитятся: `Frame::draw_list` ставит команду через слои без их
-    непрозрачности).
+- **Проверка:** nextest `-p flui-material`; счётчик использований из правил по крейту = 0
+  (держится); perf по правилу E2.
+- Проверка жестов без замены (`flui_testing::gesture_alternatives`) ещё строит свои окна на
+  старом стенде и берёт жест как `PointerScript`: она переходит с `flui-widgets`.
 
 ### TP9–TP14. `flui-widgets`: остаток
 

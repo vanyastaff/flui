@@ -1335,7 +1335,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 | `flui-painting` | [crates/flui-painting/src/testing.rs](../crates/flui-painting/src/testing.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
-| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}`, shared by `flui-widgets` / `flui-material` / `flui-cupertino`, for the cases the tester cannot reach yet |
+| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}` for the `flui-widgets` cases the tester cannot reach yet |
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -1457,8 +1457,8 @@ let _ = host.pump(Duration::from_millis(16));
 
 `flui_testing::widgets::lay_out` and its `LaidOut` are the widget harness the tester replaces
 (ADR-0400 §1): it mounts the tree in a `HeadlessHost` and adds geometry probes, shared by
-`flui-widgets` (through its `tests/common/mod.rs` re-export), `flui-material` and
-`flui-cupertino`. A new test does not use it; an existing one stays on it only for a read or a verb
+`flui-widgets` (through its `tests/common/mod.rs` re-export) and `flui-testing`'s own tests.
+A new test does not use it; an existing one stays on it only for a read or a verb
 the tester lacks, which the gaps entry lists. Two behaviours of the harness to know before
 writing an assertion on it:
 
@@ -1766,11 +1766,13 @@ pixel is told by. A new draw or effect layer is a `Shape` or an `Under` of the m
 
 ### Accessibility
 
-`laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then
-`published_a11y_tree` on a bare host) gives an `A11yTree` of
-AccessKit nodes, translated by the same `flui_semantics::tree_to_update` a
-platform adapter uses — so a test and a screen reader cannot disagree. Query by
-role rather than by node index.
+`t.platform().accessibility_tree()` (`HeadlessHost::enable_semantics` then `published_a11y_tree` on a
+bare host) gives an `A11yTree` of AccessKit nodes, as the window handed it to the platform's adapter,
+so a test and a screen reader cannot disagree. Query by role or label rather than by node index.
+`t.platform().accessibility_action(request)` asks one of its nodes for an action, a custom one
+included, and answers what came of it. A test of what a user does finds its element with
+`Tester::read` and acts with `Tester::semantics_action`: the tree is for what a
+`Node` has no word for (a live region, a placeholder, an invalid state, a custom action).
 
 Real screen readers read an app in `crates/flui-driver/tests/`: the scenario app's form is filled
 in by ear (`spoken::fill_in_the_form`), the same steps with Orca and with NVDA. Nobody listens:
