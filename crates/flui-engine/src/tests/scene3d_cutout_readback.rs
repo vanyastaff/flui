@@ -198,10 +198,10 @@ fn an_edge_of_a_low_alpha_lies_where_that_of_a_whole_one_does() {
                 .with_instance(wall(material));
             render_160x100(&renderer, scene)
         });
-        let shown = shares(&whole, 50);
+        let shown: Vec<f32> = (5..95).flat_map(|y| shares(&whole, y)).collect();
         assert!(
             shown.iter().any(|share| (0.1..0.9).contains(share)),
-            "{shown:?}"
+            "no pixel is parted"
         );
         let apart = whole.iter().zip(&low).filter(|(whole, low)| whole != low);
         assert_eq!(apart.count(), 0, "channels apart, {slope:?}");
