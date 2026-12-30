@@ -5,7 +5,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
 
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
-use super::shown::{ChildPlace, ChildRecord};
+use super::shown::{ChildPlace, ChildRecord, SliverLaid};
 use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
@@ -86,7 +86,17 @@ impl<T: Render> Mounted<T> {
         self.child.place()
     }
 
-    /// A layout begins, and until it ends nothing says where the child lies.
+    /// What the last layout of a sliver was given and gave, where its hooks read it.
+    pub(super) fn laid(&self) -> Option<&SliverLaid> {
+        self.child.laid()
+    }
+
+    /// Whether its hooks read a layout that has not ended.
+    pub(super) fn is_awaiting_layout(&self) -> bool {
+        self.child.is_awaited()
+    }
+
+    /// A layout begins, and until it ends nothing says what it leaves.
     pub(super) fn begin_layout(&mut self) {
         self.child.begin();
     }
@@ -94,6 +104,11 @@ impl<T: Render> Mounted<T> {
     /// A layout ended with the child at `place`.
     pub(super) fn end_layout(&mut self, place: ChildPlace) {
         self.child.commit(place);
+    }
+
+    /// The layout of a sliver ended with `laid`.
+    pub(super) fn end_sliver_layout(&mut self, laid: SliverLaid) {
+        self.child.commit_sliver(laid);
     }
 
     pub(super) fn memory(&self) -> &MemoryOf<T> {

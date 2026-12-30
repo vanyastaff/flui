@@ -223,6 +223,10 @@ impl MountedNativeView for Page {
         self.0.borrow_mut().push(format!("focus from {from:?}"));
     }
 
+    fn unfocus(&mut self) {
+        self.0.borrow_mut().push("unfocus".to_owned());
+    }
+
     fn message(&mut self, message: &NativeViewMessage) -> Option<isize> {
         self.0
             .borrow_mut()
@@ -604,7 +608,7 @@ fn the_window_takes_the_keyboard_back_from_a_view() {
     window.turn();
     assert_eq!(
         window.told(),
-        ["keyboard back from 1"],
+        ["keyboard back from 1", "unfocus"],
         "its coming is old news once it was taken back"
     );
     comes();

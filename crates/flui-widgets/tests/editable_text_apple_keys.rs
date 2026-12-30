@@ -59,7 +59,15 @@ pub(crate) fn a_field_of_one_line_goes_to_its_ends() {
 }
 
 /// Option+Right stops at the end of a word and Option+Left at the start of one, past the space and
-/// the punctuation between them, and from a selection each goes on from its near end.
+/// the punctuation between them, and from a selection each goes on from its near end. With Shift
+/// a selection the key takes back stops where it began.
+///
+/// Red-check: go on past the anchor.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -    move_by_unit(controller, TextPosition::downstream(to), extend, true);
+/// +    move_by_unit(controller, TextPosition::downstream(to), extend, false);
+/// ```
 pub(crate) fn option_and_an_arrow_pass_over_punctuation() {
     assert_selects(
         FieldLines::ONE,
@@ -75,11 +83,15 @@ pub(crate) fn option_and_an_arrow_pass_over_punctuation() {
             ("Alt+ArrowLeft", (10, 10), (5, 5)),
             ("Alt+ArrowLeft", (5, 5), (0, 0)),
             ("Alt+ArrowLeft", (5, 8), (0, 0)),
+            ("Alt+Shift+ArrowLeft", (6, 8), (6, 6)),
+            ("Alt+Shift+ArrowLeft", (6, 6), (5, 6)),
+            ("Alt+Shift+ArrowRight", (6, 5), (6, 6)),
         ],
     );
 }
 
 /// Option with Up and Down goes by paragraph, over the break once it stands at an end.
+/// With Shift a selection the key takes back stops where it began.
 pub(crate) fn option_up_and_down_go_by_paragraph() {
     assert_selects(
         FieldLines::many(..),
@@ -94,6 +106,9 @@ pub(crate) fn option_up_and_down_go_by_paragraph() {
             ("Alt+ArrowUp", (9, 9), (8, 8)),
             ("Alt+Shift+ArrowDown", (5, 5), (5, 7)),
             ("Alt+ArrowUp", (4, 6), (4, 4)),
+            ("Alt+Shift+ArrowUp", (5, 7), (5, 5)),
+            ("Alt+Shift+ArrowUp", (5, 5), (4, 5)),
+            ("Alt+Shift+ArrowDown", (5, 4), (5, 5)),
         ],
     );
 }
@@ -161,6 +176,12 @@ fn after(
 }
 
 /// The keys that delete, take out and put back, swap and open a line.
+///
+/// Red-check: leave Cmd+Delete to what encloses the field.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -                self.line_keys.delete_to_line_end(controller);
+/// ```
 pub(crate) fn the_editing_chords_of_an_apple_field() {
     let many = FieldLines::many(..);
     for (text, selected, keys, expected, caret) in [
@@ -168,6 +189,9 @@ pub(crate) fn the_editing_chords_of_an_apple_field() {
         ("ab\ncd", (4, 4), &["Meta+Backspace"], "ab\nd", 3),
         ("ab\ncd", (3, 3), &["Meta+Backspace"], "ab\ncd", 3),
         ("ab\ncd", (3, 4), &["Meta+Backspace"], "ab\nd", 3),
+        ("ab cd", (1, 1), &["Meta+Delete"], "a", 1),
+        ("ab\ncd", (1, 1), &["Meta+Delete"], "a\ncd", 1),
+        ("ab\ncd", (2, 2), &["Meta+Delete"], "ab\ncd", 2),
         ("ab, cd", (0, 0), &["Alt+Delete"], ", cd", 0),
         ("a, b (c)", (1, 1), &["Alt+Delete"], "a (c)", 1),
         ("a, b (c)", (3, 3), &["Alt+Backspace"], "b (c)", 0),

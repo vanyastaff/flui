@@ -38,7 +38,7 @@ web-sys = { version = "0.3", features = [
 
 # The same page in Edge's web view.
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39.1"
+webview2-com = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",

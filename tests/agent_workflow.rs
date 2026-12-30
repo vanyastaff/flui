@@ -93,6 +93,7 @@ fn agent_can_mount_read_drive_and_assert_the_counter() {
 /// button composes, and the painted text, read off the paragraph under the shown count.
 mod render_tree {
     use flui::prelude::*;
+    use flui::rendering::layout::Mounted;
     use flui::rendering::objects::{RenderParagraph, RenderPhysicalModel};
     use flui::testing::scenario::{Find, Tester, find};
 
@@ -117,7 +118,9 @@ mod render_tree {
 
         // `ElevatedButton` composes a Material surface as a `RenderPhysicalModel`.
         assert!(
-            !t.frame().render_all::<RenderPhysicalModel>().is_empty(),
+            !t.frame()
+                .render_all::<Mounted<RenderPhysicalModel>>()
+                .is_empty(),
             "expected ElevatedButton's RenderPhysicalModel in the render tree"
         );
         let paragraphs = t.frame().render_all::<RenderParagraph>().len();

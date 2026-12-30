@@ -4,10 +4,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const String _version = String.fromEnvironment('FLUTTER_VERSION');
+final String? _version = FlutterVersion.version;
 
 void main() {
   final File cases = File('../cases.json');
@@ -16,7 +17,7 @@ void main() {
 
   test('the run is on the Flutter the cases name', () {
     expect(_version, corpus['flutter'],
-        reason: 'pass --dart-define=FLUTTER_VERSION=<frameworkVersion>');
+        reason: 'run the Flutter the cases name');
   });
 
   testWidgets('every case is laid out and written', (WidgetTester tester) async {
