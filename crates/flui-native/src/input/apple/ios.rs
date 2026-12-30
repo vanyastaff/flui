@@ -488,7 +488,19 @@ impl TouchInputState {
             )
             .into_vec();
         }
-        self.assemble(&reading)
+        let mut events = self.assemble(&reading);
+        // UIKit ends the cursor's hover as a button goes down, and begins it
+        // again only over the view: a button let go elsewhere leaves none.
+        if contact == CURSOR
+            && phase == TouchPhase::Up
+            && let Some(view) = &view
+        {
+            let (at, size) = (touch.locationInView(Some(view)), view.bounds().size);
+            if crate::input::apple::indirect::is_outside((at.x, at.y), (size.width, size.height)) {
+                events.extend(self.assemble(&read(touch, ReadingAction::Leave)));
+            }
+        }
+        events
     }
 
     fn assemble(&mut self, reading: &NativeReading) -> Vec<PlatformInput> {
