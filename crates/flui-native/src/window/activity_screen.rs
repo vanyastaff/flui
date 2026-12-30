@@ -216,14 +216,14 @@ impl ActivityScreen {
         })
     }
 
-    pub(crate) fn ask_icons(&self, bar: SystemBar, style: SystemUiOverlayStyle) -> bool {
+    pub(crate) fn ask_icons(&self, bar: SystemBar, style: Option<SystemUiOverlayStyle>) -> bool {
         self.ask(|asked| match bar {
             SystemBar::Status => ScreenRequest {
-                status_icons: Some(style),
+                status_icons: style,
                 ..asked
             },
             SystemBar::Navigation => ScreenRequest {
-                navigation_icons: Some(style),
+                navigation_icons: style,
                 ..asked
             },
             // A bar the contract adds later is none of Android's.
@@ -305,8 +305,8 @@ mod tests {
 
         assert!(screen.ask_fullscreen(true));
         assert!(!screen.ask_fullscreen(true), "asked once");
-        assert!(screen.ask_icons(SystemBar::Status, Dark));
-        assert!(screen.ask_icons(SystemBar::Navigation, Dark));
+        assert!(screen.ask_icons(SystemBar::Status, Some(Dark)));
+        assert!(screen.ask_icons(SystemBar::Navigation, Some(Dark)));
         assert_eq!(flags(&screen, LAYOUT, 29), LAYOUT | 0x1006 | 0x2010);
         assert_eq!(
             flags(&screen, LAYOUT, 25),
@@ -321,7 +321,7 @@ mod tests {
         );
 
         assert!(screen.ask_fullscreen(false));
-        assert!(screen.ask_icons(SystemBar::Status, Light));
+        assert!(screen.ask_icons(SystemBar::Status, Some(Light)));
         assert_eq!(flags(&screen, LAYOUT | 0x3016, 29), LAYOUT | 0x10);
         screen.wrote(screen.owed().asked);
         assert_eq!(flags(&screen, theirs, 29), theirs | 0x10);
@@ -332,9 +332,9 @@ mod tests {
     fn the_appearance_names_the_bars_that_were_asked_for() {
         let screen = ActivityScreen::default();
         assert_eq!(screen.owed().asked.appearance(), (0, 0));
-        assert!(screen.ask_icons(SystemBar::Navigation, Light));
+        assert!(screen.ask_icons(SystemBar::Navigation, Some(Light)));
         assert_eq!(screen.owed().asked.appearance(), (0, 0x10));
-        assert!(screen.ask_icons(SystemBar::Status, Dark));
+        assert!(screen.ask_icons(SystemBar::Status, Some(Dark)));
         assert_eq!(screen.owed().asked.appearance(), (0x8, 0x18));
     }
 
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(screen.owed().asked.appearance(), (0x18, 0x18));
         assert_eq!(flags(&screen, LAYOUT, 29), LAYOUT | 0x2010);
 
-        assert!(screen.ask_icons(SystemBar::Status, Light));
+        assert!(screen.ask_icons(SystemBar::Status, Some(Light)));
         assert_eq!(screen.owed().asked.appearance(), (0x10, 0x18));
         assert!(screen.stand_on(OpaqueColor::BLACK));
         assert_eq!(screen.owed().asked.appearance(), (0, 0x18));
@@ -412,7 +412,7 @@ mod tests {
         assert!(!screen.open_window(false), "nothing to take back");
         assert!(screen.ask_fullscreen(true));
         assert!(screen.ask_orientation(Some(Landscape)));
-        assert!(screen.ask_icons(SystemBar::Status, Dark));
+        assert!(screen.ask_icons(SystemBar::Status, Some(Dark)));
         assert!(screen.open_window(false));
         let asked = screen.owed().asked;
         assert_eq!((asked.fullscreen, asked.orientation), (false, None));

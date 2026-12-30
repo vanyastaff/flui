@@ -230,6 +230,10 @@ fn component_contracts() {
             nav_bar::leading_middle_and_trailing_all_mount,
         ),
         (
+            "nav_bar::the bar names the icons seen on its background",
+            nav_bar::the_bar_names_the_icons_seen_on_its_background,
+        ),
+        (
             "nav_bar::the middle announces as a level one heading",
             nav_bar::the_middle_announces_as_a_level_one_heading,
         ),

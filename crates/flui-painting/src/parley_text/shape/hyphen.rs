@@ -251,7 +251,8 @@ impl ClusterEnds {
                     break Some((broken, end, hyphen, advance));
                 }
                 reach = advance;
-                most = box_for(advance, indent).next_down();
+                // An indent leaves a line of one cluster past the box: it is asked for no wider one.
+                most = box_for(advance, indent).next_down().min(width);
             };
             let Some((broken, end, hyphen, advance)) = line else {
                 break;

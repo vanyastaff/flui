@@ -12,8 +12,9 @@
 //! The model holds a list of entries, each with an identity and the run it is in, and the page
 //! each popup is over, and nothing of navigators or transitions.
 //!
-//! A guard refuses and redirects by rules that change between the steps, and is asked again. Blockers
-//! and branches are not here, nor is a route or a popup whose own code navigates:
+//! A guard refuses and redirects by rules that change between the steps, and is asked again. A page
+//! may hold the stack by a `NavigationBlocker`, which is told of each edit it blocked. Branches
+//! are not here, nor is a route or a popup whose own code navigates:
 //! `outlet`, `router_guard`, `router_nextgen` and `branches` hold those.
 
 use std::cell::{Cell, RefCell};
@@ -29,8 +30,8 @@ use flui_view::navigation::RoutePath;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Guard, Nested, Outlet, PageHandle, PopupRoute, Recheck, Restore, ResultType, RouteResult,
-    RouterError, RunStart, SizedBox,
+    BlockerCause, BlockerDecision, Guard, NavigationBlocker, Nested, Outlet, PageHandle,
+    PopupRoute, Recheck, Restore, ResultType, RouteResult, RouterError, RunStart, SizedBox,
 };
 use proptest::{collection::vec, option, prelude::*};
 
@@ -164,6 +165,8 @@ enum Step {
     Close(u8, Verdict),
     /// Ask the guard about the stack, through the handle of a run or the Router's.
     Recheck(Option<u8>),
+    /// A page of the stack that was mounted at the last rest, shells among them, holds, or lets go.
+    Hold(u8, bool),
     /// Save, close, and open another Router on what was saved.
     Reopen,
 }
@@ -229,6 +232,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => Just(Step::Frame),
         4 => Just(Step::Rest),
         1 => Just(Step::Reopen),
+        3 => (any::<u8>(), prop::bool::weighted(0.7)).prop_map(|(part, holds)| Step::Hold(part, holds)),
         2 => (place(), option::weighted(0.7, verdict())).prop_map(|(page, verdict)| Step::Rule(page, verdict)),
         1 => (any::<u8>(), verdict()).prop_map(|(part, verdict)| Step::Close(part, verdict)),
         2 => option::weighted(0.3, any::<u8>()).prop_map(Step::Recheck),
@@ -236,15 +240,20 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 /// What follows a sign-out: the guard closes the top page and is asked again, with a popup left open
-/// over that page or under it now and then.
+/// over that page or under it now and then, or with a page under it that holds.
 fn sign_out() -> impl Strategy<Value = Vec<Step>> {
-    let popup = option::of((any::<u8>(), option::of(place())));
-    (popup, verdict()).prop_map(|(popup, verdict)| {
-        let mut steps = Vec::new();
-        if let Some((part, cover)) = popup {
-            steps.push(Step::Popup(part));
-            steps.extend(cover.map(|page| Step::Edit(Edit::Push(page))));
-        }
+    let push = |page| Step::Edit(Edit::Push(page));
+    let left = prop_oneof![
+        2 => Just(Vec::new()),
+        1 => (any::<u8>(), option::of(place())).prop_map(move |(part, cover)| {
+            let popup = [Step::Popup(part)];
+            popup.into_iter().chain(cover.map(push)).collect()
+        }),
+        1 => place().prop_map(move |cover| {
+            vec![Step::Rest, Step::Hold(u8::MAX, true), push(cover)]
+        }),
+    ];
+    (left, verdict()).prop_map(|(mut steps, verdict)| {
         steps.extend([Step::Close(u8::MAX, verdict), Step::Recheck(None)]);
         steps
     })
@@ -387,6 +396,9 @@ impl Chain {
     }
 }
 
+/// Who was told of an edit it blocked: which page, from where, to where and by what.
+type Blocked = (Id, Option<RoutePath>, Option<RoutePath>, BlockerCause);
+
 /// The identity of an entry, or of a run.
 type Id = usize;
 
@@ -417,6 +429,10 @@ struct Model {
     popups: Vec<(Id, Id)>,
     /// What the guard says, which the Router asks too.
     rules: Rc<RefCell<Rules>>,
+    /// The pages that hold what is on top of the stack, entries and shells.
+    holds: BTreeSet<Id>,
+    /// What the pages that hold were told they blocked, since the last step.
+    blocked: Vec<Blocked>,
 }
 
 impl Model {
@@ -514,6 +530,36 @@ impl Model {
         }
     }
 
+    /// Asks the pages on top that hold about an edit that goes `to`, each of which is told that it
+    /// blocked it.
+    fn asks_top(&mut self, to: Option<&Place>, cause: BlockerCause) -> Result<(), RouterError> {
+        let pages = self.stack.last().map(|top| [Some(top.id), top.run]);
+        self.asks(self.stack.len(), pages.unwrap_or_default(), to, cause)
+    }
+
+    /// Asks those of `pages` that hold about an edit that takes the entry below `end` off, or is
+    /// made on top of it.
+    fn asks(
+        &mut self,
+        end: usize,
+        pages: [Option<Id>; 2],
+        to: Option<&Place>,
+        cause: BlockerCause,
+    ) -> Result<(), RouterError> {
+        let from = end.checked_sub(1).map(|at| self.stack[at].route.to_path());
+        let holds = pages
+            .into_iter()
+            .flatten()
+            .filter(|id| self.holds.contains(id));
+        let blocked = holds.map(|id| (id, from.clone(), to.map(Place::to_path), cause));
+        let before = self.blocked.len();
+        self.blocked.extend(blocked);
+        if self.blocked.len() > before {
+            return Err(RouterError::Blocked);
+        }
+        Ok(())
+    }
+
     /// What `value` is refused with, and else takes the popup on top off, or the top page unless it
     /// is the last.
     fn pop(&mut self, value: Option<u8>) -> Result<bool, RouterError> {
@@ -534,6 +580,7 @@ impl Model {
         }
         let top = self.stack.len().saturating_sub(1);
         if top > 0 {
+            self.asks_top(None, BlockerCause::Pop)?;
             self.take(top..top + 1, value);
         }
         Ok(top > 0)
@@ -584,6 +631,7 @@ impl Model {
     /// new, or else what it allows of the Router's floor.
     fn open(&mut self, was: Vec<Entry>, rules: &Rules) {
         self.popups.clear();
+        self.holds.clear();
         self.stack.clear();
         let routes: Vec<_> = was.iter().map(|entry| entry.route.clone()).collect();
         let opens = (!routes.is_empty()).then(|| rules.open(routes)).flatten();
@@ -649,7 +697,7 @@ impl Model {
 
     /// Takes the first entry the guard does not allow off with those above it, and goes where it
     /// is sent, unless that is the bottom one: the Router then opens on its floor.
-    fn recheck(&mut self, rules: &Rules) -> Recheck {
+    fn recheck(&mut self, rules: &Rules, reached: &Reached) -> Recheck {
         let stopped = rules.stops(self.stack.iter().map(|entry| &entry.route));
         let (at, verdict) = match stopped {
             None if self.stack.is_empty() => (0, &Verdict::Refuse),
@@ -673,6 +721,15 @@ impl Model {
         let Verdict::Redirect(to) = verdict else {
             return Recheck::Cut;
         };
+        let holds = |top: &Entry| {
+            [Some(top.id), top.run]
+                .iter()
+                .flatten()
+                .any(|id| self.holds.contains(id))
+        };
+        reached
+            .sent_over_hold
+            .reach_if(self.stack.last().is_some_and(holds));
         let mut chain = Chain::default();
         let goes = chain
             .follow(&from, to)
@@ -723,6 +780,8 @@ struct Mounted {
     page: PageHandle,
     navigator: NavigatorHandle,
     run: Option<RouterHandle<Paper>>,
+    /// Whether it blocks an edit that takes it off or goes on from it.
+    holds: Rc<Cell<bool>>,
 }
 
 impl Mounted {
@@ -744,6 +803,8 @@ struct Seen {
     router: RefCell<Option<RouterHandle<Place>>>,
     /// The popups mounted, in the order they were.
     popups: Open,
+    /// What the pages that hold were told they blocked.
+    blocked: RefCell<Vec<Blocked>>,
 }
 
 #[derive(Clone, StatefulView)]
@@ -757,6 +818,7 @@ struct Content {
 struct ContentState {
     seen: Rc<Seen>,
     number: usize,
+    holds: Rc<Cell<bool>>,
 }
 
 impl StatefulView for Content {
@@ -767,17 +829,20 @@ impl StatefulView for Content {
         self.seen.count.set(number + 1);
         let router = Router::<Place>::of(ctx).expect("a Router is above");
         self.seen.router.borrow_mut().get_or_insert(router);
+        let holds = Rc::new(Cell::new(false));
         let mounted = Mounted {
             kind: self.kind,
             route: self.route.clone(),
             page: PageHandle::of(ctx).expect("content is on a page"),
             navigator: NavigatorHandle::maybe_of(ctx).expect("a page is on a navigator"),
             run: Router::<Paper>::of(ctx).ok(),
+            holds: Rc::clone(&holds),
         };
         self.seen.mounted.borrow_mut().insert(number, mounted);
         ContentState {
             seen: Rc::clone(&self.seen),
             number,
+            holds,
         }
     }
 }
@@ -787,7 +852,7 @@ impl ViewState<Content> for ContentState {
         let mut mounted = self.seen.mounted.borrow_mut();
         let this = mounted.get_mut(&self.number).expect("this is mounted");
         this.route = view.route.clone();
-        match (view.kind, view.route.desk_of()) {
+        let content = match (view.kind, view.route.desk_of()) {
             (Kind::Shell, Some(desk)) => {
                 let (seen, number) = (Rc::clone(&self.seen), self.number);
                 Outlet::new(move |paper: &Paper, _ctx: &dyn BuildContext| {
@@ -801,7 +866,21 @@ impl ViewState<Content> for ContentState {
                 .boxed()
             }
             _ => SizedBox::new(10.0, 10.0).boxed(),
-        }
+        };
+        let (holds, seen, number) = (Rc::clone(&self.holds), Rc::clone(&self.seen), self.number);
+        NavigationBlocker::<Place>::new(content)
+            .when_fn(move |_| {
+                if holds.get() {
+                    BlockerDecision::Block
+                } else {
+                    BlockerDecision::Allow
+                }
+            })
+            .on_blocked(move |_ctx, blocked| {
+                let (from, to) = (blocked.from().cloned(), blocked.to().cloned());
+                let mut told = seen.blocked.borrow_mut();
+                told.push((number, from, to, blocked.cause()));
+            })
     }
 
     fn dispose(&mut self) {
@@ -986,8 +1065,27 @@ impl App {
         );
     }
 
+    /// The pages found of what is on the stack, with their numbers.
+    fn on_stack(&self, model: &Model) -> impl Iterator<Item = (Id, usize)> {
+        let on_stack = |id| {
+            let mut entries = model.stack.iter();
+            entries.any(|entry| entry.id == id || entry.run == Some(id))
+        };
+        let known = self.known.iter().map(|(id, number)| (*id, *number));
+        known.filter(move |(id, _)| on_stack(*id))
+    }
+
     /// The parts of the model that hold at once.
-    fn agrees_with(&self, model: &Model) {
+    fn agrees_with(&self, model: &mut Model) {
+        let told = self.seen.blocked.take();
+        let expected: BTreeSet<_> = std::mem::take(&mut model.blocked)
+            .into_iter()
+            .map(|(page, from, to, cause)| (self.known[&page], from, to, cause))
+            .map(|told| format!("{told:?}"))
+            .collect();
+        assert_eq!(told.len(), expected.len(), "each was told once: {told:?}");
+        let told: BTreeSet<_> = told.iter().map(|told| format!("{told:?}")).collect();
+        assert_eq!(told, expected, "what was blocked");
         assert_eq!(self.router.stack(), model.routes());
         let top = model.stack.last();
         assert_eq!(self.router.current(), top.map(|top| top.route.clone()));
@@ -1025,6 +1123,11 @@ struct Reached {
     twice_alike: Goal,
     from_the_middle: Goal,
     popup_left: Goal,
+    blocked: Goal,
+    covered_blocked: Goal,
+    both_blocked: Goal,
+    sent_over_hold: Goal,
+    last_held: Goal,
     refused: Goal,
     looped: Goal,
     cut: Goal,
@@ -1056,7 +1159,9 @@ fn both<R: Routable>(
     let answers = match edit {
         Edit::Push(to) => {
             let expected = current.and_then(|()| {
-                let (place, within) = rules.admit(route(to), run)?;
+                let to = route(to);
+                model.asks_top(Some(&to), BlockerCause::Push)?;
+                let (place, within) = rules.admit(to, run)?;
                 model.add(place, within);
                 Ok(true)
             });
@@ -1070,6 +1175,7 @@ fn both<R: Routable>(
                 Err(mismatch())
             };
             let expected = returns.and_then(|()| {
+                model.asks_top(Some(&place), BlockerCause::Push)?;
                 let (place, within) = rules.admit(place, run)?;
                 model.add(place, within);
                 Ok(true)
@@ -1082,7 +1188,9 @@ fn both<R: Routable>(
         }
         Edit::Replace(to) => {
             let expected = current.and_then(|()| {
-                let (place, within) = rules.admit(route(to), run)?;
+                let to = route(to);
+                model.asks_top(Some(&to), BlockerCause::Replace)?;
+                let (place, within) = rules.admit(to, run)?;
                 model.replace(place, within);
                 Ok(true)
             });
@@ -1095,6 +1203,10 @@ fn both<R: Routable>(
                 // The location of a run's handle is the desk's own.
                 if run.is_some() {
                     way.remove(0);
+                }
+                let there = model.stack[base..].iter().map(|entry| &entry.route);
+                if !there.eq(&way) {
+                    model.asks_top(way.last(), BlockerCause::Go)?;
                 }
                 model.go_guarded(base, way, run, &rules, Chain::default())?;
                 Ok(true)
@@ -1195,7 +1307,26 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 let Some((id, range)) = chosen(*part, &pages).cloned() else {
                     continue;
                 };
-                let goes = range.len() < model.stack.len();
+                let holds = |entry: &Entry| model.holds.contains(&entry.own_page());
+                reached
+                    .last_held
+                    .reach_if(range.len() == model.stack.len() && model.stack.iter().any(holds));
+                let goes = range.len() < model.stack.len() && {
+                    let entries = &model.stack[range.clone()];
+                    let last = entries.last().expect("a page is of an entry");
+                    let (entry, run) = (last.id, last.run);
+                    let left = |run: &Id| model.run(*run).len() == range.len();
+                    if range.end == model.stack.len() {
+                        model.asks_top(None, BlockerCause::Pop)
+                    } else {
+                        let pages = [Some(entry), run.filter(left)];
+                        model.asks(range.end, pages, None, BlockerCause::Pop)
+                    }
+                    .is_ok()
+                };
+                reached
+                    .covered_blocked
+                    .reach_if(range.end < model.stack.len() && !model.blocked.is_empty());
                 assert_eq!(app.pages[&id].dismiss(), Ok(goes), "a page was dismissed");
                 if goes {
                     reached
@@ -1213,8 +1344,9 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 }
             }
             Step::Back => {
-                let goes = model.pop(None).expect("no value is given");
-                assert_eq!(app.t.platform().system_back(), goes, "Back was taken");
+                // A Back that a page blocks is taken all the same: nothing else hears it.
+                let taken = model.pop(None).unwrap_or(true);
+                assert_eq!(app.t.platform().system_back(), taken, "Back was taken");
             }
             Step::Frame => {
                 app.t.pump_for(FRAME);
@@ -1245,6 +1377,18 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 app = opened;
                 app.rest(&model);
             }
+            Step::Hold(part, holds) => {
+                let on_stack: Vec<_> = app.on_stack(&model).collect();
+                let Some(&(id, number)) = chosen(*part, &on_stack) else {
+                    continue;
+                };
+                app.seen.mounted.borrow()[&number].holds.set(*holds);
+                if *holds {
+                    model.holds.insert(id);
+                } else {
+                    model.holds.remove(&id);
+                }
+            }
             Step::Rule(page, verdict) => {
                 model.rules.borrow_mut().set(page, verdict.clone());
             }
@@ -1265,7 +1409,7 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 }
                 let popups = model.popups.clone();
                 let rules = model.rules.borrow().clone();
-                let did = model.recheck(&rules);
+                let did = model.recheck(&rules, reached);
                 let answer = match &run {
                     Some((_, handle)) => handle.recheck(),
                     None => app.router.recheck(),
@@ -1303,7 +1447,9 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 .windows(2)
                 .any(|two| two[0].route == two[1].route),
         );
-        app.agrees_with(&model);
+        reached.blocked.reach_if(!model.blocked.is_empty());
+        reached.both_blocked.reach_if(model.blocked.len() > 1);
+        app.agrees_with(&mut model);
         app.returns(&model);
     }
     app.rest(&model);
@@ -1322,6 +1468,12 @@ fn a_router_does_what_the_model_of_its_stack_says() {
         twice_alike: goals.must("two equal routes stood one on the other"),
         from_the_middle: goals.must("a page left from under another"),
         popup_left: goals.must("a page was dismissed with its popup"),
+        blocked: goals.must("a page blocked an edit"),
+        covered_blocked: goals.must("a covered page blocked its dismissal"),
+        both_blocked: goals.must("a page and its shell blocked one edit"),
+        sent_over_hold: goals
+            .must("the guard, asked again, sent the Router on over a page that holds"),
+        last_held: goals.must("the last page was dismissed as it held"),
         refused: goals.must("the guard refused a navigation"),
         looped: goals.must("the guard sent a navigation in a loop"),
         cut: goals.must("the guard, asked again, took pages off"),

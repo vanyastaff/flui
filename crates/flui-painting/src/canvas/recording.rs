@@ -30,7 +30,8 @@ pub struct Recorded {
     pub moves_with_start: bool,
     /// Whether the painter drew without reading back the commands it had drawn
     /// ([`Canvas::display_list`]), asking how many there are or where they lie
-    /// ([`Canvas::len`], [`Canvas::bounds`]) after a bounded drawing or a text's shadow, which may
+    /// ([`Canvas::len`], [`Canvas::bounds`]) after a bounded drawing, or after a text with a background,
+    /// a decoration or a shadow of some of its spans, which may
     /// have recorded nothing, or beginning a recording of its own, so that a
     /// [`MeasuringCanvas`](super::MeasuringCanvas) would have answered for it. What it read inside
     /// a bounded drawing does not count.

@@ -751,6 +751,7 @@ fn is_effect(layer: &Layer) -> bool {
             | Layer::ClipSuperellipse(_)
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
+            | Layer::Crossing(_)
             | Layer::MeshMotion(_)
             | Layer::DecorationMotion(_)
             | Layer::ImageFilter(_)

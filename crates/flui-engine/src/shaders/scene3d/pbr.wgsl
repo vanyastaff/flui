@@ -306,7 +306,11 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     );
     out.world_normal = safeNormalize(nmat * in.normal, vec3<f32>(0.0, 0.0, 1.0));
     let wt = safeNormalize((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
-    out.world_tangent = vec4<f32>(wt, in.tangent.w);
+    // The map of the normals keeps the outside outside, so under a mirror the two axes of the surface and
+    // its normal turn the other way around.
+    let bitangent = (model * vec4<f32>(cross(in.normal, in.tangent.xyz), 0.0)).xyz;
+    let is_mirrored = dot(cross(out.world_normal, wt), bitangent) < 0.0;
+    out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, is_mirrored));
     out.uv = in.uv;
     out.base_color = instance.base_color;
     out.pbr_params = instance.pbr_params;

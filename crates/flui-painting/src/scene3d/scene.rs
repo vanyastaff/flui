@@ -863,11 +863,10 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let (winding_sign, sides) = match (det >= 0.0, self.material.culls_backs()) {
-            (true, true) => (1.0, Sides::Front),
-            (false, true) => (-1.0, Sides::MirroredFront),
-            (true, false) => (1.0, Sides::Both),
-            (false, false) => (-1.0, Sides::Both),
+        let sides = match (self.material.culls_backs(), self.is_mirrored_by_pose()) {
+            (false, _) => Sides::Both,
+            (true, false) => Sides::Front,
+            (true, true) => Sides::MirroredFront,
         };
         let is_there = |uv| self.material.is_there(uv);
         let local_hit = if self.is_bent() {
@@ -888,9 +887,9 @@ impl MeshInstance3d {
 
         let it = inv_model.transpose();
         let [nx, ny, nz] = local_hit.normal.map(f64::from);
-        let wnx = (it.m[0] * nx + it.m[4] * ny + it.m[8] * nz) * winding_sign;
-        let wny = (it.m[1] * nx + it.m[5] * ny + it.m[9] * nz) * winding_sign;
-        let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
+        let wnx = it.m[0] * nx + it.m[4] * ny + it.m[8] * nz;
+        let wny = it.m[1] * nx + it.m[5] * ny + it.m[9] * nz;
+        let wnz = it.m[2] * nx + it.m[6] * ny + it.m[10] * nz;
         let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
         let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));

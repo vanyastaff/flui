@@ -14,6 +14,9 @@ pub(super) struct DrawnMesh {
     pub(super) mesh: NonZeroU64,
     /// The instance, by its place in the scene, whose own vertices they join, where it is bent.
     pub(super) bent: Option<u32>,
+    /// Whether it is [mirrored](MeshInstance3d::is_mirrored), so that its triangles are the mesh's with their
+    /// corners the other way around.
+    pub(super) is_mirrored: bool,
 }
 
 impl DrawnMesh {
@@ -23,6 +26,7 @@ impl DrawnMesh {
         Self {
             mesh: instance.mesh.id(),
             bent: instance.is_bent().then(index),
+            is_mirrored: instance.is_mirrored(),
         }
     }
 }

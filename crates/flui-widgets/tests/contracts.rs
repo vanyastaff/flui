@@ -754,6 +754,11 @@ fn pointer_and_gesture_recognition() {
 ///
 /// Red-check: drop the settling step from the runtime's frame — the removed
 /// field stays primary until the next input, and the removal rows fail.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame.rs
+/// -        if Self::settle_orphaned_focus(presentation) {
+/// +        if false {
+/// ```
 #[test]
 fn focus_survives_rebuild_and_moves_on_removal() {
     run_cases(

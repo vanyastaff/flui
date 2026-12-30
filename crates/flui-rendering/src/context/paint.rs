@@ -52,8 +52,8 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, DecorationMotionLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer,
-    LensTrack, MeshTrack, MotionTrack, TransformTrack,
+    ColorTrack, CrossingLayer, DecorationMotionLayer, DecorationTrack, FollowerLayer, LayerFilter,
+    LeaderLayer, LensTrack, MeshTrack, MotionTrack, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -103,7 +103,7 @@ pub enum FragmentOp {
     Measured(DamageExtent),
 
     /// The painter of what was drawn since the operation before read what it had drawn, counted it
-    /// after a bounded drawing, or drew on another canvas than the one it was lent
+    /// after a draw a measure cannot count, or drew on another canvas than the one it was lent
     /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
     /// measure, so only a paint tells how far it reaches.
     Unmeasured,
@@ -189,6 +189,8 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Planes that go through each other, or one of them, drawn in parts (ADR-0591 §2).
+    Crossing(CrossingLayer),
     /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
     MoveMesh(MeshTrack),
     /// Draws the moving decoration of a box in place of what is drawn inside (ADR-0439 §2).
@@ -954,6 +956,16 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// raster side at each tick (ADR-0439 §2).
     pub fn with_tint(&mut self, track: ColorTrack, f: impl FnOnce(&mut Self)) {
         self.rec.push_scope(FragmentScope::Tint(track));
+        f(self);
+        self.rec.pop_scope();
+    }
+
+    /// Draws the planes recorded inside `f` by the places of their parts, whatever the order they are
+    /// recorded in: `layer` is the [space](CrossingLayer::space) around calls of this for its
+    /// [planes](CrossingLayer::plane), which hold all that is recorded in it. The clips of the parts are in
+    /// the coordinates of this node (ADR-0591 §2).
+    pub fn with_crossing(&mut self, layer: CrossingLayer, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Crossing(layer));
         f(self);
         self.rec.pop_scope();
     }

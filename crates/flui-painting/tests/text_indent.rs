@@ -3,7 +3,7 @@
 use flui_foundation::TextDirection;
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    LineMetrics, TextAlign, TextIndent, TextOverflow, TextPosition, TextSpan, TextWrap,
+    LineMetrics, TextAlign, TextIndent, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
 };
 use flui_painting::{TextContext, TextLayoutError, TextMeasurementError, TextPainter};
 
@@ -376,4 +376,15 @@ pub(crate) fn balanced_and_hyphenated_lines_stand_in() {
         let end = lines.line_metrics()[0].end_index;
         assert_eq!(end, first_line.len(), "in {width}");
     }
+
+    // An indent wider than the box leaves no cluster in it, a hyphen that gives way included.
+    let closer = TextStyle::new()
+        .with_font_size(10.0)
+        .with_letter_spacing(-3.0);
+    let text = TextSpan::new("ill \u{ad}e\u{301}").with_style(closer);
+    let closed = laid_out(painter(text).with_indent(TextIndent::Hanging(2.3)), 0.0);
+    assert_eq!(
+        closed.line_metrics().last().map(|line| line.end_index),
+        Some(9)
+    );
 }

@@ -1153,7 +1153,9 @@ under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
 `[web] base_href` as its `<base href>`, a checked `BaseHref` (absolute, plain
 segments, no escape: it cannot name another site), states `[web] description`
 and `[web] theme_color` escaped for their context, and asks for
-`viewport-fit=cover`, which the host's safe area needs. The manifest a build
+`viewport-fit=cover`, which the host's safe area needs, and for
+`<meta name="text-scale" content="scale">`, which gives the host the system's text
+scale and turns off the page zoom Chromium on Windows applies in its place. The manifest a build
 writes for a project that keeps none and the one `flui platform add web`
 scaffolds come from one renderer (`web_page::manifest`), which writes JSON
 through `serde_json`.

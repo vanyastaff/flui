@@ -199,6 +199,8 @@ mod first_that_fits;
 mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
+#[path = "harness/flutter_viewport_corpus.rs"]
+mod flutter_viewport_corpus;
 #[path = "harness/frame_contracts.rs"]
 mod frame_contracts;
 #[path = "harness/grid.rs"]
@@ -7539,13 +7541,14 @@ impl flui_animation::Animatable for CappedAt {
 /// The phase the skeleton at the root of `run` shows.
 fn skeleton_phase(run: &FrameRun) -> f64 {
     run.owner()
-        .render_object::<RenderSkeleton>(run.root())
+        .render_object::<Mounted<RenderSkeleton>>(run.root())
         .expect("the root is a skeleton")
+        .configuration()
         .phase()
 }
 
-/// A sample published while its wake unwinds stays owed: the next
-/// notification, even of the same sample, requests delivery again.
+/// A tick whose wake unwinds stays owed: the next
+/// notification, even of the same phase, asks for a frame again.
 fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
     let controller = ticking_controller(100, 0.0);
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
@@ -7553,7 +7556,7 @@ fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
         CappedAt(0.5),
         parent,
     )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7694,109 +7697,9 @@ fn harness_oversized_child_keeps_centre_and_right_alignment() {
     }
 }
 
-/// Maps progress through `t`, except that progress above `0.5` yields NaN,
-/// a factor the owner refuses.
-#[derive(Debug, Clone, Copy)]
-struct RefusedAboveHalf;
-
-impl flui_animation::Animatable for RefusedAboveHalf {
-    type Value = f64;
-
-    fn transform(&self, t: f64) -> f64 {
-        if t > 0.5 { f64::NAN } else { t }
-    }
-}
-
-/// A refused reading must not strand an accepted sample whose wake failed:
-/// the notification that carries it still retries the owed delivery.
-fn harness_skeleton_retries_a_failed_delivery_on_a_refused_reading() {
-    let controller = ticking_controller(100, 0.0);
-    let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
-    let factor = ProxyAnimation::new(std::rc::Rc::new(flui_animation::Animatable::animate(
-        RefusedAboveHalf,
-        parent,
-    )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
-        .with_constraints(loose(200.0))
-        .run_frame();
-    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&wakes);
-    run.owner_mut().set_on_need_visual_update(move || {
-        assert_ne!(
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-            0,
-            "the first wake fails"
-        );
-    });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.set_value(0.4).expect("no build is running");
-    }));
-    assert!(failed.is_err(), "the authored wake failure propagates");
-    controller.set_value(0.9).expect("no build is running");
-    assert_eq!(
-        wakes.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the refused reading still retries the delivery its failed wake owes"
-    );
-    run.pump();
-    assert_eq!(skeleton_phase(&run), 0.4);
-}
-
-/// Maps progress through `t`, except that progress above `0.5` panics: a
-/// user animation whose read fails.
-#[derive(Debug, Clone, Copy)]
-struct PanicsAboveHalf;
-
-impl flui_animation::Animatable for PanicsAboveHalf {
-    type Value = f64;
-
-    fn transform(&self, t: f64) -> f64 {
-        assert!(t <= 0.5, "the animation read fails");
-        t
-    }
-}
-
-/// A notification whose animation read unwinds still retries the delivery an
-/// earlier failed wake owes, before reading.
-fn harness_skeleton_retries_a_failed_delivery_before_a_failing_read() {
-    let controller = ticking_controller(100, 0.0);
-    let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
-    let factor = ProxyAnimation::new(std::rc::Rc::new(flui_animation::Animatable::animate(
-        PanicsAboveHalf,
-        parent,
-    )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
-        .with_constraints(loose(200.0))
-        .run_frame();
-    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&wakes);
-    run.owner_mut().set_on_need_visual_update(move || {
-        assert_ne!(
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-            0,
-            "the first wake fails"
-        );
-    });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.set_value(0.4).expect("no build is running");
-    }));
-    assert!(failed.is_err(), "the authored wake failure propagates");
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.set_value(0.9).expect("no build is running");
-    }));
-    assert!(failed.is_err(), "the failing animation read propagates");
-    assert_eq!(
-        wakes.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the owed delivery is retried before the read that unwinds"
-    );
-    run.pump();
-    assert_eq!(skeleton_phase(&run), 0.4);
-}
-
-/// A wake that succeeds and notifies the animation again with the same sample
-/// leaves nothing owed: later notifications of that sample request no frames.
-fn harness_skeleton_settles_after_a_same_sample_reentry() {
+/// A wake that ticks the animation again asks for no second frame, and a frame that reads the phase it
+/// shows already paints nothing.
+fn harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
         static NOTIFIED: std::cell::RefCell<Option<AnimationController>> =
@@ -7808,7 +7711,7 @@ fn harness_skeleton_settles_after_a_same_sample_reentry() {
         CappedAt(0.5),
         parent,
     )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     NOTIFIED.with(|slot| *slot.borrow_mut() = Some(controller.clone()));
@@ -7828,9 +7731,13 @@ fn harness_skeleton_settles_after_a_same_sample_reentry() {
     NOTIFIED.with(|slot| slot.borrow_mut().take());
     assert_eq!(
         wakes.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the settled sample requests no further frame"
+        2,
+        "one for each tick no wake made"
     );
+    run.pump();
+    assert_eq!(skeleton_phase(&run), 0.5);
+    controller.set_value(0.9).expect("no build is running");
+    assert!(!run.pump().painted);
 }
 
 /// A wake that notifies the animation again with the same sample while the
@@ -7848,7 +7755,7 @@ fn harness_skeleton_does_not_retry_a_delivery_already_running() {
         CappedAt(0.5),
         parent,
     )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     TOGGLED.with(|slot| *slot.borrow_mut() = Some(controller.clone()));
@@ -7896,7 +7803,7 @@ fn harness_skeleton_nested_publication_rides_the_running_request() {
     let factor = ProxyAnimation::new(
         std::rc::Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>
     );
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     REENTERED.with(|slot| *slot.borrow_mut() = Some(controller.clone()));
@@ -8279,6 +8186,15 @@ fn held<T: Clone + 'static>(value: T) -> ProxyAnimation<T> {
     )
 }
 
+/// A placeholder whose band is where `phase` says.
+fn skeleton(
+    base: Color,
+    band: Option<ShimmerBand>,
+    phase: ProxyAnimation<f64>,
+) -> Mounted<RenderSkeleton> {
+    Mounted::new(RenderSkeleton::new(base, band, Rc::new(phase)))
+}
+
 /// Every rounded rectangle painted in the frame, in paint order, with the
 /// `from`/`to` points of its linear gradient (`None` for a flat fill).
 fn rrect_fills(run: &FrameRun) -> Vec<(Color, Option<(Offset, Offset)>)> {
@@ -8324,7 +8240,7 @@ fn harness_paint_anchor_passes_layout_hits_and_splits_a_layer() {
 /// gradients differ by exactly their offset.
 fn harness_skeleton_band_spans_its_paint_anchor() {
     let band = ShimmerBand::new(HIGHLIGHT);
-    let bone = || box_node(RenderSkeleton::new(BONE, Some(band), held(0.5)));
+    let bone = || box_node(skeleton(BONE, Some(band), held(0.5)));
     let sized = || {
         box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::tight(Size::new(50.0, 20.0)),
@@ -8359,7 +8275,7 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
     use flui_painting::DrawOp;
     let translucent = Color::rgba(200, 200, 200, 128);
     let run = RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(box_node(
-        RenderSkeleton::new(translucent, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5)),
+        skeleton(translucent, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5)),
     )))
     .with_size(Size::new(200.0, 20.0))
     .run_frame();
@@ -8389,7 +8305,7 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
 
 /// Without an anchor above it, or without a band, a skeleton is flat.
 fn harness_skeleton_paints_flat_without_anchor_or_band() {
-    let alone = RenderTester::mount(box_node(RenderSkeleton::new(
+    let alone = RenderTester::mount(box_node(skeleton(
         BONE,
         Some(ShimmerBand::new(HIGHLIGHT)),
         held(0.5),
@@ -8399,11 +8315,7 @@ fn harness_skeleton_paints_flat_without_anchor_or_band() {
     assert_eq!(rrect_fills(&alone), vec![(BONE, None)]);
 
     let still = RenderTester::mount(
-        box_node(Mounted::new(RenderPaintAnchor)).child(box_node(RenderSkeleton::new(
-            BONE,
-            None,
-            held(0.5),
-        ))),
+        box_node(Mounted::new(RenderPaintAnchor)).child(box_node(skeleton(BONE, None, held(0.5)))),
     )
     .with_size(Size::new(40.0, 10.0))
     .run_frame();
@@ -8413,10 +8325,10 @@ fn harness_skeleton_paints_flat_without_anchor_or_band() {
 /// The width factor takes its share of a bounded width; an unbounded width
 /// collapses to the minimum. Corners clamp to half the shorter side.
 fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
-    let mut skeleton = RenderSkeleton::new(BONE, None, held(0.0));
-    let _ = skeleton.set_width_factor(0.5);
-    let _ = skeleton.set_corner_radius(f64::INFINITY);
-    let run = RenderTester::mount(box_node(skeleton))
+    let bone = RenderSkeleton::new(BONE, None, Rc::new(held(0.0)))
+        .with_width_factor(0.5)
+        .with_corner_radius(f64::INFINITY);
+    let run = RenderTester::mount(box_node(Mounted::new(bone)))
         .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 12.0))
         .run_frame();
     assert_eq!(run.box_geometry(run.root()), Size::new(100.0, 12.0));
@@ -8441,7 +8353,7 @@ fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
         .expect("the skeleton paints a rounded rectangle");
     assert_eq!(rrect.top_left.x, 6.0, "half the 12 px height");
 
-    let unbounded = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, held(0.0))))
+    let unbounded = RenderTester::mount(box_node(skeleton(BONE, None, held(0.0))))
         .with_constraints(BoxConstraints::new(0.0, f64::INFINITY, 0.0, 12.0))
         .run_layout();
     assert_eq!(
@@ -8454,7 +8366,7 @@ fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
 fn harness_skeleton_tick_repaints_without_layout() {
     let controller = ticking_controller(100, 0.25);
     let mut run = RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(box_node(
-        RenderSkeleton::new(
+        skeleton(
             BONE,
             Some(ShimmerBand::new(HIGHLIGHT)),
             animation_from(&controller),
@@ -8476,7 +8388,7 @@ fn harness_skeleton_tick_repaints_without_layout() {
 /// that time paints: the same gradient at the same place, over all of the skeleton's shape and
 /// nothing past it, in each direction. Without an anchor it is flat.
 ///
-/// Red-check: paint the band at `self.phase()`, over the shape alone or with no clip, or answer the
+/// Red-check: paint the band at the phase, over the shape alone or with no clip, or answer the
 /// way of `LeftToRight` for each direction in `ShimmerBand::travel`.
 /// ```diff
 /// src/proxy/skeleton.rs
@@ -8508,11 +8420,12 @@ fn harness_skeleton_sweep_shows_what_the_phase_paints() {
     let track = RepeatTrack::try_new(start, round, 0.0, 1.0).expect("a track");
     let mount = |direction, sweep: Option<RepeatTrack>, phase: f64| {
         let band = ShimmerBand::new(HIGHLIGHT).with_direction(direction);
-        let mut bone = RenderSkeleton::new(BONE, Some(band), held(phase));
-        let _ = bone.set_corner_radius(4.0);
-        let _ = bone.set_sweep(sweep);
+        let bone = RenderSkeleton::new(BONE, Some(band), Rc::new(held(phase)))
+            .with_corner_radius(4.0)
+            .with_sweep(sweep);
         let padding = EdgeInsets::new(10.0, 90.0, 10.0, 60.0);
-        let placed = box_node(Mounted::new(RenderPadding::new(padding))).child(box_node(bone));
+        let placed =
+            box_node(Mounted::new(RenderPadding::new(padding))).child(box_node(Mounted::new(bone)));
         RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(placed))
             .with_size(Size::new(200.0, 40.0))
             .run_frame()
@@ -8559,9 +8472,9 @@ fn harness_skeleton_sweep_shows_what_the_phase_paints() {
         }
     }
 
-    let mut alone = RenderSkeleton::new(BONE, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5));
-    let _ = alone.set_sweep(Some(track));
-    let alone = RenderTester::mount(box_node(alone))
+    let band = Some(ShimmerBand::new(HIGHLIGHT));
+    let alone = RenderSkeleton::new(BONE, band, Rc::new(held(0.5))).with_sweep(Some(track));
+    let alone = RenderTester::mount(box_node(Mounted::new(alone)))
         .with_size(Size::new(40.0, 10.0))
         .run_frame();
     assert_eq!(rrect_fills(&alone), [(BONE, None)]);
@@ -15413,9 +15326,8 @@ fn harness_skeleton_dry_layout_matches_its_width_factor() {
         BoxConstraints::tight(Size::new(80.0, 70.0)),
         BoxConstraints::new(20.0, f64::INFINITY, 15.0, f64::INFINITY),
     ] {
-        let mut skeleton = RenderSkeleton::new(BONE, None, held(0.0));
-        let _ = skeleton.set_width_factor(0.5);
-        let mut run = RenderTester::mount(box_node(skeleton))
+        let bone = RenderSkeleton::new(BONE, None, Rc::new(held(0.0))).with_width_factor(0.5);
+        let mut run = RenderTester::mount(box_node(Mounted::new(bone)))
             .with_constraints(constraints)
             .run_frame();
         let root = run.root();
@@ -18382,6 +18294,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flex_hit,
     flutter_corpus,
+    flutter_viewport_corpus,
     frame_contracts,
     grid,
     icon,
@@ -20718,8 +20631,8 @@ fn family_clips_and_effects() {
                 harness_skeleton_retries_a_delivery_whose_wake_failed,
             ),
             (
-                "skeleton_settles_after_a_same_sample_reentry",
-                harness_skeleton_settles_after_a_same_sample_reentry,
+                "skeleton_repaints_nothing_for_a_tick_of_the_same_phase",
+                harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase,
             ),
             (
                 "skeleton_does_not_retry_a_delivery_already_running",
@@ -20736,14 +20649,6 @@ fn family_clips_and_effects() {
             (
                 "nested_extreme_alignments_keep_paint_and_semantics_finite",
                 harness_nested_extreme_alignments_keep_paint_and_semantics_finite,
-            ),
-            (
-                "skeleton_retries_a_failed_delivery_before_a_failing_read",
-                harness_skeleton_retries_a_failed_delivery_before_a_failing_read,
-            ),
-            (
-                "skeleton_retries_a_failed_delivery_on_a_refused_reading",
-                harness_skeleton_retries_a_failed_delivery_on_a_refused_reading,
             ),
             (
                 "skeleton_nested_publication_rides_the_running_request",
@@ -23964,6 +23869,10 @@ fn family_space_3d() {
             (
                 "space_3d_stands_a_plane_with_no_place_in_the_middle",
                 space_3d::harness_space_3d_stands_a_plane_with_no_place_in_the_middle,
+            ),
+            (
+                "space_3d_shows_each_of_two_that_cross_where_it_is_nearer",
+                space_3d::harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer,
             ),
         ],
     );

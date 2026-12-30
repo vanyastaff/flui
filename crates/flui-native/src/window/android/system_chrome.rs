@@ -181,7 +181,7 @@ impl crate::host::Chrome<crate::owner::android::ActivityRef> for AndroidSystemCh
 }
 
 impl PlatformSystemChrome for AndroidSystemChrome {
-    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, bar: SystemBar, style: Option<SystemUiOverlayStyle>) {
         if self.screen.ask_icons(bar, style) {
             write(&self.app, self.api, &self.screen, &self.signal);
         }
