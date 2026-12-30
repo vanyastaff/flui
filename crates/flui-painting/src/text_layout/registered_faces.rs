@@ -139,8 +139,8 @@ impl Lists {
     }
 }
 
-/// The families to walk past a style's own for `families`, all those `font` has: the same faces, but
-/// for no private character.
+/// The families to walk past a style's own for `families`, all those `font` has: the same faces, not
+/// to be chosen for a private character.
 ///
 /// Such a character means something in the face that defines it alone. An icon whose face is absent
 /// stays `.notdef` (ADR-0397), where another registered icon face would draw a picture of its own.
@@ -163,8 +163,8 @@ fn without_private_characters(
         };
         return collection.register_fonts(font, Some(second));
     }
-    // One name for the families of a file would leave one face of each weight to them all. Such a
-    // file is one of text: fontique tells its families in no order, so by their faces.
+    // Under one name, a family of the file without the weight a text asks for would give way to one
+    // that has it. fontique tells the families in no order, so they go by their faces.
     families.sort_by_key(|(_, faces)| faces.iter().map(FontInfo::index).min());
     families
 }

@@ -89,15 +89,21 @@ A face with colour glyph tables leads the emoji generic, behind the host's colou
 list. It also ends the text order, after the other registered faces: ❤ and ✈ are text without a selector, and a
 colour face may have the digits.
 
-No registered face draws a private character for a text that does not name its family. Such a character means
-something in the face that defines it alone, and icon faces keep their icons there: an icon whose face is absent
-stays `.notdef` (ADR-0397) and does not turn into another font's picture. So a registration adds the faces twice,
-under their family and under one no style names, whose `unicode_range` leaves the private areas out. Telling icon
-fonts from text fonts instead was tried: Material Symbols and Font Awesome have the Latin letters, and a music
-font has more private characters than others. Two limits stay. A few icon fonts (Cupertino Icons, Tabler) run past
-U+F8FF into characters Unicode names, and there an icon can stand for a rare Han or Arabic form no other face has.
-A file of several families is added as it is, private characters too: one name for them all would keep one face of
-each weight.
+A registered face is not chosen for a private character of a text that does not name its family. Such a character
+means something in the face that defines it alone, and icon faces keep their icons there: an icon whose face is
+absent stays `.notdef` (ADR-0397) and does not turn into another font's picture. So a registration adds the faces
+twice, under their family and under one no style names, whose `unicode_range` leaves the private areas out. Telling
+icon fonts from text fonts instead was tried: Material Symbols and Font Awesome have the Latin letters, and a music
+font has more private characters than others. The limits:
+
+- The range chooses a face and does not hold back what the chosen one draws. A private character joined by a mark
+  only a registered face has, or a text where no other face exists at all (no bundled one, none of a host), is drawn
+  with whatever that face has for it.
+- A few icon fonts (Cupertino Icons, Tabler) run past U+F8FF into characters Unicode names, and there an icon can
+  stand for a rare Han or Arabic form no other face has.
+- A family FLUI's tables name is walked there under its own name, private characters too.
+- So is a file of several families: under one name, a family without the weight a text asks for would give way to one
+  that has it.
 
 The collection's lists are one a script, some 170, and only that of Han characters is written: fontique walks it
 after the list of any other script. That is its workaround for punctuation (`linebender/parley#597`) and no promise,

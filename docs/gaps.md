@@ -1122,7 +1122,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all with host fonts · **Who it hurts:** Apps that ship a font FLUI's tables name (`Noto Sans CJK JP`, `Noto Sans Thai`) for hosts whose own faces for the script are others · **Parity:** none (text layout has no row)
 
-- A family the application registered is walked last ([ADR-0505](adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)), but `install_into` resolves the names of the tables among all the families the collection holds. So one registered before the host's faces land, or before a change of locale, stands at its place in the tables, ahead of what the host has only in its common list, and one registered later moves there at the next change. A Japanese text drawn in a shipped Chinese face takes a shipped Japanese one only then.
+- A family the application registered is walked last ([ADR-0505](adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)), but `install_into` resolves the names of the tables among all the families the collection holds. So one registered before the host's faces land, or before a change of locale, stands at its place in the tables, ahead of what the host has only in its common list, and one registered later moves there at the next change. There it draws its private characters too, for any text. A Japanese text drawn in a shipped Chinese face takes a shipped Japanese one only then.
 - The entry closes when a registered family stands at one place whichever came first, held by a test that registers one the tables name before and after a feed.
 
 ### A field of many lines lacks some of the platform's own editing
