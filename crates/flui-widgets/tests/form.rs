@@ -962,3 +962,81 @@ pub(crate) fn a_reconfigured_field_is_validated_by_its_forms_mode() {
         t.finish();
     }
 }
+
+/// A form submitted with errors saves nothing and moves the focus to the first field that has one,
+/// in the order Tab visits them and past a field nothing can focus. The field comes back into view.
+/// Once every value passes, the form is saved.
+///
+/// Red-check: leave the focus on the button; take the fields in the order they joined the form.
+/// ```diff
+/// src/form/mod.rs
+/// -        if let Some(node) = self.first_error_to_focus() {
+/// +        if let Some(node) = self.first_error_to_focus().filter(|_| false) {
+/// ```
+/// ```diff
+/// src/form/mod.rs
+/// -        (scope.sorted_traversal_order(None).into_iter()).find(|node| {
+/// +        (places[0].descendants()).find(|node| {
+/// ```
+#[test]
+fn a_form_submitted_with_errors_takes_the_focus_to_the_first() {
+    use flui_testing::scenario::{Tester, find};
+    use flui_view::prelude::*;
+    use flui_widgets::{Column, RawButton, Semantics, SingleChildScrollView, Text};
+
+    let form = FormHandle::new();
+    let saved = Rc::new(Cell::new(0));
+    let country_is_known = Rc::new(Cell::new(false));
+    let field = |label: &'static str, enabled: bool| {
+        let saved = Rc::clone(&saved);
+        let known = Rc::clone(&country_is_known);
+        Semantics::new()
+            .label(label)
+            .child(
+                RawTextFormField::with_initial_value("")
+                    .enabled(enabled)
+                    .validator(move |text: &String| {
+                        let passes = if enabled {
+                            !text.is_empty()
+                        } else {
+                            known.get()
+                        };
+                        (!passes).then(|| format!("{label} is required"))
+                    })
+                    .on_saved(move |_ctx, _text| saved.set(saved.get() + 1)),
+            )
+            .boxed()
+    };
+    let submit = form.clone();
+    let mut t = Tester::mount(
+        SingleChildScrollView::new().child(
+            Form::new(Column::new(vec![
+                field("Country", false),
+                field("Name", true),
+                field("City", true),
+                SizedBox::new(100.0, 2000.0).boxed(),
+                RawButton::new(Text::new("Send"))
+                    .on_pressed(move |ctx| submit.submit(ctx).map(drop))
+                    .boxed(),
+            ]))
+            .handle(form),
+        ),
+    );
+    let send = find::button("Send");
+    let node = |label: &'static str| find::role(flui_protocol::wire::Role::TextInput).name(label);
+    t.scroll_into_view(&send);
+    t.tap(&send);
+    t.expect(&node("Name"), flui_testing::scenario::matcher::focused());
+    let shown = t.rect(&node("Name"));
+    assert!(shown.y >= 0.0 && shown.y < 600.0, "in view: {shown:?}");
+    assert_eq!(saved.get(), 0);
+
+    country_is_known.set(true);
+    for label in ["Name", "City"] {
+        t.type_text(&node(label), "Oslo");
+    }
+    t.scroll_into_view(&send);
+    t.tap(&send);
+    assert_eq!(saved.get(), 3, "every field is saved once");
+    t.finish();
+}

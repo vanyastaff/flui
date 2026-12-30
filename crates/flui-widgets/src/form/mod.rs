@@ -34,6 +34,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
+use flui_interaction::focus::FocusNode;
 use flui_semantics::SemanticsRole;
 use flui_view::EventContextError;
 use flui_view::element::ElementKind;
@@ -79,6 +80,8 @@ pub(crate) trait FormFieldEntry {
     fn has_interacted_by_user(&self) -> bool;
     fn has_error(&self) -> bool;
     fn is_enabled(&self) -> bool;
+    /// The node the content of the mounted field stands under in the focus tree.
+    fn place(&self) -> Option<Rc<FocusNode>>;
 }
 
 /// The form's shared state; fields hold it weakly.
@@ -199,6 +202,44 @@ impl FormHandle {
     pub fn validate(&self) -> bool {
         self.inner.interacted.set(true);
         self.validate_fields()
+    }
+
+    /// Validate every field, as [`Self::validate`] does, and save the form when all of them pass;
+    /// otherwise move the focus to the first field that has an error, in the order Tab visits
+    /// them. `true` when the form was saved.
+    ///
+    /// What a submit button does: `.on_pressed(move |ctx| form.submit(ctx).map(drop))`. The focus
+    /// brings a field that is out of view back into it, and a screen reader reads the field with
+    /// its error each time the form is submitted. Flutter's `validate` shows the errors and leaves
+    /// the focus on the button.
+    ///
+    /// # Errors
+    /// Refuses a detached form, a foreign presentation or a build-time call before validating, and
+    /// what [`Self::save`] refuses.
+    pub fn submit(&self, ctx: &mut EventContext<'_>) -> Result<bool, EventContextError> {
+        drop(self.checked_fields(ctx)?);
+        if self.validate() {
+            self.save(ctx)?;
+            return Ok(true);
+        }
+        if let Some(node) = self.first_error_to_focus() {
+            let _ = node.request_focus();
+        }
+        Ok(false)
+    }
+
+    /// Where the focus goes to correct the first field that has an error: the first node Tab
+    /// visits in it.
+    fn first_error_to_focus(&self) -> Option<Rc<FocusNode>> {
+        let places: Vec<_> = (self.fields().iter())
+            .filter(|field| field.has_error())
+            .filter_map(|field| field.place())
+            .collect();
+        let scope = places.first()?.enclosing_scope()?;
+        (scope.sorted_traversal_order(None).into_iter()).find(|node| {
+            node.ancestors()
+                .any(|above| places.iter().any(|place| Rc::ptr_eq(place, &above)))
+        })
     }
 
     /// Call every field's `on_saved` with its current value, in registration
