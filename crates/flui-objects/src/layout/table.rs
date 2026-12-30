@@ -298,7 +298,12 @@ impl RenderTable {
         let line = across.baseline();
         for ((cell, &width), &left) in row.into_iter().zip(widths).zip(starts) {
             let (cell, below) = match cell {
-                Cell::Fills(cell) => (cell.layout(Room::tight(Size::new(width, height)))?, 0.0),
+                Cell::Fills(cell) => {
+                    cell.overlay(Room::tight(Size::new(width, height)), |_| {
+                        Offset::new(left, top)
+                    })?;
+                    continue;
+                }
                 Cell::Below(cell, share) => {
                     let below = (height - cell.size().height) * share;
                     (cell, below)

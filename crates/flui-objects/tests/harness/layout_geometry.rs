@@ -16,11 +16,6 @@
 )]
 
 use std::any::Any;
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
-use std::collections::HashMap;
 use std::fmt::Debug;
 use std::rc::Rc;
 
@@ -3163,14 +3158,6 @@ impl RenderBox for AreaLeaf {
     }
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
-fn column_widths(widths: [TrackSize; 3]) -> HashMap<usize, TrackSize> {
-    widths.into_iter().enumerate().collect()
-}
-
 /// `RenderTable._computeColumnWidths`, one row of three cells whose intrinsic
 /// widths are 30, 50 and 20 (heights 10, 20, 15): each column starts at its
 /// maximum intrinsic width (a flex column's is 0, a fraction's is
@@ -3351,11 +3338,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
     for (name, widths, direction, constraints, size, lefts, expected_widths) in cases {
         let run = frame(
             over(
-                box_node(
-                    RenderTable::new(3)
-                        .with_column_widths(column_widths(widths))
-                        .with_text_direction(direction),
-                ),
+                box_node(Mounted::new(
+                    RenderTable::new(widths).with_text_direction(direction),
+                )),
                 vec![leaf(30.0, 10.0), leaf(50.0, 20.0), leaf(20.0, 15.0)],
             ),
             constraints,
@@ -3441,7 +3426,7 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
         )
     };
-    let table = |widths| RenderTable::new(3).with_column_widths(column_widths(widths));
+    let table = |widths: [TrackSize; 3]| RenderTable::new(widths);
     let area_widths = || {
         [
             TrackSize::Intrinsic { flex: None },
@@ -3620,7 +3605,10 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
     for case in cases {
         let name = case.name;
         let count = case.cells.len();
-        let mut run = frame(over(box_node(case.table), case.cells), case.constraints);
+        let mut run = frame(
+            over(box_node(Mounted::new(case.table)), case.cells),
+            case.constraints,
+        );
         mismatches.check(name, "box size", run.box_geometry(run.root()), case.size);
         mismatches.check(name, "cells", placements(&run, count), case.placements);
         let root = run.root();
@@ -3710,11 +3698,10 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
         };
         let run = frame(
             over(
-                box_node(
-                    RenderTable::new(2)
-                        .with_default_column_width(TrackSize::Fixed(50.0))
-                        .with_default_vertical_alignment(default),
-                ),
+                box_node(Mounted::new(
+                    RenderTable::new(vec![TrackSize::Fixed(50.0); 2])
+                        .with_vertical_alignment(default),
+                )),
                 vec![
                     cell,
                     leaf(50.0, 40.0).with_table_parent_data(
@@ -3754,11 +3741,10 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
     let constraints = BoxConstraints::new(0.0, 300.0, 0.0, INF);
     let mut run = frame(
         over(
-            box_node(
-                RenderTable::new(3)
-                    .with_default_column_width(TrackSize::Fixed(50.0))
+            box_node(Mounted::new(
+                RenderTable::new(vec![TrackSize::Fixed(50.0); 3])
                     .with_text_baseline(Some(TextBaseline::Alphabetic)),
-            ),
+            )),
             vec![
                 baseline(30.0, Some(20.0)),
                 baseline(20.0, Some(5.0)),
@@ -3804,11 +3790,9 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
     // With no text baseline to line up on, a baseline cell stands at the top of its row.
     let run = frame(
         over(
-            box_node(
-                RenderTable::new(2)
-                    .with_default_column_width(TrackSize::Fixed(50.0))
-                    .with_text_baseline(None),
-            ),
+            box_node(Mounted::new(
+                RenderTable::new(vec![TrackSize::Fixed(50.0); 2]).with_text_baseline(None),
+            )),
             vec![baseline(30.0, Some(20.0)), baseline(20.0, Some(5.0))],
         ),
         constraints,

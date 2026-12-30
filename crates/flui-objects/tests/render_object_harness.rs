@@ -280,7 +280,7 @@ mod wrap_overflow;
 #[path = "harness/wrapper_impacts.rs"]
 mod wrapper_impacts;
 
-use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{any::Any, cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::SharedCurve;
@@ -16359,19 +16359,16 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
     // column to fill the 150px remainder). Row heights are each row's
     // tallest cell: row 0 = max(20, 30) = 30; row 1 = max(15, 10) = 15.
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2).with_column_widths(HashMap::from([(0, TrackSize::Fixed(50.0))])),
-        )
+        box_node(Mounted::new(RenderTable::new([
+            TrackSize::Fixed(50.0),
+            TrackSize::Flex(1.0),
+        ])))
         .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(150.0, 30.0)).label("b"))
         .child(box_node(RenderColoredBox::blue(50.0, 15.0)).label("c"))
@@ -16401,7 +16398,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderTable",
-        &["column_count", "default_vertical_alignment"],
+        &["column_count", "vertical_alignment"],
     );
 }
 
@@ -16411,11 +16408,11 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
     // no `horizontal_inside` line since there's only 1 row).
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2)
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
                 .with_row_decorations(vec![Some(BoxDecoration::with_color(Color::RED))])
                 .with_border(Some(border)),
-        )
+        ))
         .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("a"))
         .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("b")),
     )
@@ -16452,44 +16449,43 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
 
 /// A border and a row decoration take no room: changing them repaints and lays nothing out.
 fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
-    let mut table = RenderTable::new(2);
+    let table = || RenderTable::new([TrackSize::Flex(1.0)]);
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
-    let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
-
-    assert_eq!(
-        table.set_border(Some(border)),
-        flui_rendering::RenderUpdateImpact::PAINT
-    );
-    assert_eq!(
-        table.set_row_decorations(decorations),
-        RenderUpdateImpact::PAINT
-    );
+    let red = BoxDecoration::with_color(Color::RED);
+    for mut next in [
+        table().with_border(Some(border)),
+        table().with_row_decorations(vec![Some(red)]),
+        table().with_rows_around(true, false),
+        table().with_rows_around(false, true),
+    ] {
+        let impact = Mounted::new(table()).update(&mut next);
+        assert_eq!(impact, RenderUpdateImpact::PAINT, "{next:?}");
+    }
 }
 
 /// A row of a larger table is a node of its own under any parent, and so is each of its cells.
 fn harness_table_with_a_row_index_is_a_row_of_nodes() {
-    let mut config = SemanticsConfiguration::new();
-    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
-    assert!(!config.is_semantics_boundary());
-
-    let mut row = RenderTable::new(1);
+    let row = |index| RenderTable::new([TrackSize::Flex(1.0)]).with_row_index(index);
     let third = std::num::NonZeroUsize::new(3);
-    assert_eq!(
-        row.set_row_index(third),
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    );
-    assert_eq!(
-        row.set_row_index(third),
-        flui_rendering::RenderUpdateImpact::NONE
-    );
-    RenderBox::describe_semantics_configuration(&row, &mut config);
+    let told = |row: &Mounted<RenderTable>| {
+        let mut config = SemanticsConfiguration::new();
+        flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::describe_semantics_configuration(row, &mut config);
+        config
+    };
+    let mut shown = Mounted::new(row(None));
+    assert!(!told(&shown).is_semantics_boundary());
+
+    let impact = shown.update(&mut row(third));
+    assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+    assert_eq!(shown.update(&mut row(third)), RenderUpdateImpact::NONE);
+    let config = told(&shown);
     assert_eq!(config.role(), SemanticsRole::Row);
     assert_eq!(config.row_index(), third);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
 
-    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
-    let mut config = SemanticsConfiguration::new();
-    RenderBox::describe_semantics_configuration(&row, &mut config);
+    let impact = shown.update(&mut row(None));
+    assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+    let config = told(&shown);
     assert_eq!(config.row_index(), None);
     assert!(!config.is_semantics_boundary());
 }
@@ -16569,17 +16565,11 @@ fn harness_table_draws_the_line_it_shares_with_another() {
         (false, true, &[10.0, 20.0]),
         (true, true, &[0.0, 10.0, 20.0]),
     ] {
-        let mut table = RenderTable::new(1).with_border(Some(border));
-        let changes = [
-            (table.set_line_above(above), above),
-            (table.set_line_below(below), below),
-        ];
-        for (impact, changed) in changes {
-            assert_eq!(impact.needs_paint(), changed);
-            assert!(!impact.needs_layout());
-        }
+        let table = RenderTable::new([TrackSize::Flex(1.0)])
+            .with_border(Some(border))
+            .with_rows_around(above, below);
         let run = RenderTester::mount(
-            box_node(table)
+            box_node(Mounted::new(table))
                 .child(box_node(RenderColoredBox::green(20.0, 10.0)))
                 .child(box_node(RenderColoredBox::green(20.0, 10.0))),
         )
@@ -16673,29 +16663,32 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
     // "tall"). "short" (baseline 10) must be pushed down by 30 - 10 = 20 so
     // its own baseline coincides with "tall"'s at y=30 from the row top.
     let run = RenderTester::mount(
-        box_node(RenderTable::new(2).with_text_baseline(Some(TextBaseline::Alphabetic)))
-            .child(
-                box_node(Mounted::new(RenderBaseline::new(
-                    TextBaseline::Alphabetic,
-                    30.0,
-                )))
-                .child(box_node(RenderColoredBox::red(20.0, 10.0)))
-                .with_table_parent_data(
-                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
-                )
-                .label("tall"),
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
+                .with_text_baseline(Some(TextBaseline::Alphabetic)),
+        ))
+        .child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                30.0,
+            )))
+            .child(box_node(RenderColoredBox::red(20.0, 10.0)))
+            .with_table_parent_data(
+                TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
             )
-            .child(
-                box_node(Mounted::new(RenderBaseline::new(
-                    TextBaseline::Alphabetic,
-                    10.0,
-                )))
-                .child(box_node(RenderColoredBox::green(20.0, 5.0)))
-                .with_table_parent_data(
-                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
-                )
-                .label("short"),
-            ),
+            .label("tall"),
+        )
+        .child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                10.0,
+            )))
+            .child(box_node(RenderColoredBox::green(20.0, 5.0)))
+            .with_table_parent_data(
+                TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
+            )
+            .label("short"),
+        ),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -19704,10 +19697,10 @@ fn harness_sliver_main_axis_group_composes_scroll_extents_and_places_children() 
 /// pass and with `Fill` in the position pass.
 fn harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it() {
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2)
-                .with_default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight),
-        )
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
+                .with_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight),
+        ))
         .child(box_node(RenderColoredBox::red(100.0, 40.0)).label("short"))
         .child(box_node(RenderColoredBox::green(100.0, 90.0)).label("tall")),
     )
@@ -22173,7 +22166,7 @@ fn family_grid() {
             ),
             (
                 "grid_setters_report_what_they_change",
-                grid::harness_grid_setters_report_what_they_change,
+                grid::harness_grid_marks_what_a_change_of_its_configuration_needs,
             ),
             (
                 "grid_describes_its_tracks_alignment_and_direction",
@@ -23573,24 +23566,19 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "RenderTable::with_column_widths takes std HashMap"
-)]
-fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
+fn render_table_relayout_allocates_only_its_lines_and_handles_infinite_flex_tracks() {
     let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
     let last_layout = Rc::clone(&meter.layout);
 
-    let mut table = box_node(
-        RenderTable::new(4)
-            .with_column_widths(HashMap::from([
-                (0, TrackSize::Fixed(40.0)),
-                (1, TrackSize::Flex(1.0)),
-                (2, TrackSize::Flex(2.0)),
-                (3, TrackSize::Fraction(0.2)),
-            ]))
-            .with_text_baseline(Some(TextBaseline::Alphabetic)),
-    )
+    let mut table = box_node(Mounted::new(
+        RenderTable::new([
+            TrackSize::Fixed(40.0),
+            TrackSize::Flex(1.0),
+            TrackSize::Flex(2.0),
+            TrackSize::Fraction(0.2),
+        ])
+        .with_text_baseline(Some(TextBaseline::Alphabetic)),
+    ))
     .label("table");
     for row in 0..12 {
         for col in 0..4 {
@@ -23620,17 +23608,20 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
         .set_root_constraints(Some(table_tight_width_loose_height(360.0, 800.0)));
     run.pump_frames(1);
     let counts = last_layout.get();
+    // The edges of 12 rows are more than a node holds in itself, and a layout leaves its value whole or
+    // not at all, so it writes no block that the last one left.
     assert_eq!(
-        counts.allocations, 0,
-        "steady-state RenderTable::perform_layout over 12x4 cells must allocate 0 heap blocks, got {counts:?}"
+        (counts.allocations, counts.allocated_bytes),
+        (1, 13 * size_of::<f64>() as u64),
+        "a table of 12x4 cells laid out again allocates its rows' edges: {counts:?}"
     );
 
     // An `Intrinsic { flex: Some(1.0) }` column whose cell reports an infinite max intrinsic width
     // and finite min intrinsic width under a finite table width must shrink cleanly without `inf - inf = NaN`.
     let inf_table = RenderTester::mount(
-        box_node(RenderTable::new(2).with_column_widths(HashMap::from([
-            (0, TrackSize::Intrinsic { flex: Some(1.0) }),
-            (1, TrackSize::Fixed(50.0)),
+        box_node(Mounted::new(RenderTable::new([
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Fixed(50.0),
         ])))
         .child(box_node(RenderTestBox::new(40.0, f64::INFINITY, 20.0, 20.0)).label("inf_cell"))
         .child(box_node(RenderColoredBox::blue(50.0, 20.0)).label("fixed_cell")),

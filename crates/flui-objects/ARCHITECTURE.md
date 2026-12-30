@@ -422,15 +422,12 @@ transform and no expanded hit area, declares it; `each_box_says_whether_it_is_hi
 (`tests/harness/flex_hit.rs`) holds the catalog to that and lists the boxes that are hit outside
 their size on purpose or test their child first (`RenderTransform`, `RenderHitSlop`, a follower,
 `RenderContainer`, which may hold a transform). Those must not declare it.
-`RenderTable::hit_test` binary-searches its `row_tops` and calls
-`try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
-stayed inside its row interval, falling back to scanning otherwise. `RenderWrap` names its runs by the
-hook `in_runs`: a binary search over where the children start across the runs ends beside the run under
-the position, whose ends are read off the rects, so the wrap keeps no list of runs.
-`RenderGrid::hit_test` binary-searches its committed row intervals and calls
-`try_hit_test_children_in_sequence` on each candidate row's horizontal range when every child has
-a single-row span, stays inside its cell, and appears in row-major order, falling back to scanning
-otherwise. The slivers still test every child. The rows of
+`RenderTable`, `RenderWrap` and `RenderGrid` name their rows and runs by the hook `in_runs`: a binary
+search over where the children start across the runs ends beside the run under the position, whose ends
+are read off the rects, so none of them keeps a list of runs. No cell of a table leaves its row. The grid
+does so while every child has a single-row span, stays inside its cell and appears in row-major order,
+which its layout finds out and keeps (`#[keeps(RowByRow)]`); otherwise every child is tested. The slivers
+still test every child. The rows of
 [`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan on both
 axes and directions, all six main and three cross alignments, two spacings, whole and fractional
 sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
@@ -678,8 +675,8 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderGrid` and
-`RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
+`RenderSingleChildViewport`, `RenderToolbarItems` and `RenderToolbarPages` keep whether they must clip to
+their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
 answer, and ends with `commit`. An early
@@ -695,8 +692,7 @@ walk and the input-region walk cut a child where paint does, as they do under a
 `RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
 under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
-under a scrollable). The public `has_visual_overflow()` of the wrap and the grid reads the record, so it
-is `true` before the first layout and after a pass that commits no answer. The record is a bool,
+under a scrollable). The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
 
@@ -704,8 +700,8 @@ not a rectangle: the hook builds the rectangle from the size the walk hands it
 their node keeps where the
 child lies and whether that is known (`One<BoxProtocol, Kept>`, ADR-0521 §3), and their `clip` hook
 answers from it, with the same rule for a pass that fails, is degraded or is refused. Nor do
-`RenderStack` and `RenderIndexedStack`, whose node keeps whether it holds the children it shows
-(`Many<BoxProtocol, StackParentData, Kept>`): a stand-in counts for the child it lies under and for no
+`RenderStack`, `RenderIndexedStack`, `RenderWrap` and `RenderGrid`, whose node keeps whether it holds the
+children it shows (`Many<BoxProtocol, _, Kept>`): a stand-in counts for the child it lies under and for no
 other, so a hidden child that stays poisoned does not keep the shown one clipped.
 
 A descendant whose own layout fails hands the box a stand-in size, one this pass

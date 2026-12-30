@@ -348,7 +348,7 @@ pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking(
     let mut t = mount(ThemeData::light(), table);
     let size = t
         .frame()
-        .only::<RenderTable>()
+        .only::<Mounted<RenderTable>>()
         .expect("mounted table")
         .size
         .expect("laid out");

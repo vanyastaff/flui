@@ -712,9 +712,6 @@ impl BoxLayout for RenderGrid {
         )?;
         let height = span_extent(&heights, 0, heights.len(), self.row_gap);
         let size = room.clamp(Size::new(width, height));
-        if room.is_content() {
-            return Ok(size);
-        }
 
         let lefts = starts(&widths, self.column_gap);
         let tops = starts(&heights, self.row_gap);
@@ -729,22 +726,21 @@ impl BoxLayout for RenderGrid {
                 TextDirection::Ltr => lefts[area.column],
                 TextDirection::Rtl => size.width - lefts[area.column] - cell.width,
             };
-            let child = child.layout(Room::tight(cell).loosen())?;
-            let taken = child.size();
             let alignment = spec.alignment.unwrap_or(self.alignment);
             let alignment = alignment.resolve(self.text_direction);
-            let free = Size::new(cell.width - taken.width, cell.height - taken.height);
-            let along = alignment.along_size(free);
-            child.place(Offset::new(
-                finite_coordinate(left, along.dx),
-                finite_coordinate(tops[area.row], along.dy),
-            ));
-
             let at = (area.row, area.column);
-            // The size of a child whose layout failed is its last one, which was for another cell.
-            let fits = taken.width <= cell.width && taken.height <= cell.height;
-            lies_row_by_row &=
-                area.rows == 1 && fits && stays_inside(alignment) && before < Some(at);
+            child.overlay(Room::tight(cell).loosen(), |taken| {
+                // The size of a child whose layout failed is its last one, which was for another cell.
+                let fits = taken.width <= cell.width && taken.height <= cell.height;
+                lies_row_by_row &=
+                    area.rows == 1 && fits && stays_inside(alignment) && before < Some(at);
+                let free = Size::new(cell.width - taken.width, cell.height - taken.height);
+                let along = alignment.along_size(free);
+                Offset::new(
+                    finite_coordinate(left, along.dx),
+                    finite_coordinate(tops[area.row], along.dy),
+                )
+            })?;
             before = Some(at);
         }
         if lies_row_by_row {

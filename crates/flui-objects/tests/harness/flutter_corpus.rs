@@ -311,16 +311,15 @@ pub(super) fn tree(node: &Value) -> TreeNode {
         }
         "Table" => {
             let tracks = node["tracks"].as_array().expect("a table lists its tracks");
-            let table = RenderTable::new(tracks.len())
-                .with_column_widths(tracks.iter().map(track).enumerate().collect())
-                .with_default_vertical_alignment(cell_alignment(text(node, "alignment")))
+            let table = RenderTable::new(tracks.iter().map(track).collect::<Vec<_>>())
+                .with_vertical_alignment(cell_alignment(text(node, "alignment")))
                 .with_text_baseline(Some(TextBaseline::Alphabetic))
                 .with_text_direction(match text(node, "textDirection") {
                     "ltr" => TextDirection::Ltr,
                     "rtl" => TextDirection::Rtl,
                     other => panic!("no text direction {other}"),
                 });
-            box_node(table).children(slots(node).iter().map(|slot| {
+            box_node(Mounted::new(table)).children(slots(node).iter().map(|slot| {
                 let mut data = TableCellParentData::new();
                 if slot.get("alignment").is_some() {
                     data = data.with_alignment(cell_alignment(text(slot, "alignment")));

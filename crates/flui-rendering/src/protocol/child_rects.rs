@@ -133,34 +133,31 @@ impl<'a> ChildRects<'a> {
         })
     }
 
-    /// The children in `range` that the walk may let be hit at `position`, highest index first,
+    /// The children that the walk may let be hit at `position`, highest index first,
     /// for children laid out one after another along `axis`, in index order or its reverse, none
     /// overlapping the next. Returns `None` when nothing is lent or when a child the search reads
     /// has no rect: the caller then falls back to scanning.
     ///
-    /// The order is read from the first and last children of `range`. A binary search finds the
+    /// The order is read from the first and last children. A binary search finds the
     /// last child, in that order, that starts at or before `position`; no later one can be hit
     /// there, since the position lies before its start. That child and the ones before it are read
     /// back to the second that is not empty along `axis`, which covers a position within one
     /// rounding step of a boundary; an empty child is never hit. Of those, the ones whose rect
-    /// holds the position are returned. O(log `range.len()`) reads, past a run of empty children.
+    /// holds the position are returned. O(log n) reads, past a run of empty children.
     /// A child narrower than one rounding step of its offset is not covered: it could let a third
     /// child back hold the position.
-    pub(crate) fn children_under_in_range(
+    pub(crate) fn children_under_in_sequence(
         &self,
-        range: std::ops::Range<usize>,
         axis: Axis,
         position: Offset,
     ) -> Option<SmallVec<[usize; 2]>> {
-        self.lent?;
+        let lent = self.lent?;
         let mut found = SmallVec::new();
-        let count = range.len();
-        let Some(last_rank) = count.checked_sub(1) else {
+        let count = lent.children.len();
+        let Some(last_index) = count.checked_sub(1) else {
             return Some(found);
         };
-        let first_index = range.start;
-        let last_index = range.start + last_rank;
-        let (first, last) = (self.child(first_index)?, self.child(last_index)?);
+        let (first, last) = (self.child(0)?, self.child(last_index)?);
         let first_end = first.start(axis) + first.extent(axis);
         let last_end = last.start(axis) + last.extent(axis);
         // Equal starts: every child but one is empty and starts there, and the one that is not
@@ -168,11 +165,7 @@ impl<'a> ChildRects<'a> {
         let ascending = first.start(axis) < last.start(axis)
             || (first.start(axis) == last.start(axis) && first_end <= last_end);
         let index_at = |rank: usize| {
-            if ascending {
-                first_index + rank
-            } else {
-                last_index - rank
-            }
+            if ascending { rank } else { last_index - rank }
         };
         let along = match axis {
             Axis::Horizontal => position.dx,
@@ -221,8 +214,8 @@ impl<'a> ChildRects<'a> {
     /// out in runs as [`Runs`] says. Returns `None` when nothing is lent or when a child the search
     /// reads is shown and has no rect: the caller then tests every child.
     ///
-    /// Where a run ends is recorded nowhere: it is read off the rects, which begin a run anew where a
-    /// child does not stand past the one before it. The children of a run above the position start
+    /// Where a run ends is recorded nowhere: it is read off the rects, which begin a run anew where a child
+    /// does not stand past the middle of the one before it. The children of a run above the position start
     /// above it and those of a run below start below it, so a binary search over where each starts
     /// across the runs ends in the run that holds the position or at one of its ends, however the
     /// children stand in that run. The runs on both sides of that place are read whole, and one more

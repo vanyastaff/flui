@@ -112,6 +112,12 @@
 - **`flui-rendering`**: the hook `in_runs` with `layout::Runs`, for a box that places its children in runs:
   a hit test finds where a run ends from the places of the children, so the box keeps no list of them.
   `Kids` is read from its end too, for a last child that is not like the others.
+- **`flui-rendering`**: what a layout leaves for the hooks of its node, `#[keeps(G)]` on a configuration: the
+  body gives it to `Cx::keep`, and `Shown::kept` reads it with the size and the places of the same layout. The
+  hook `kept_line` reads the line of text of the box from it. `Kids::peek` asks a child about its size before
+  the body takes the children in turn.
+- **`flui-rendering`**: `Cx::contribute` with `Gathers`, a record that several nodes are laid out by and that
+  each adds what it measured to, inside the layout pass, so that they agree in the frame that is painted.
 
 ### Changed
 
@@ -295,6 +301,24 @@
   the line of text of its first child, which is the lowest, as a `Column` that goes up does. An
   `Expanded` in it takes what it needs, as in any flex without an end. A body without children takes no
   width, where it took all there is.
+- **`flui-objects`**: `RenderTable` is a configuration, mounted as `Mounted::new(RenderTable::new(columns))`
+  and changed by `Mounted::update`. It takes the size of every column in their order, in place of a count, a
+  map and a default; the other setters are the builders `with_vertical_alignment`, `with_shared_content`,
+  `with_rows_around` and `with_row_index` beside those it had. A `ColumnContent` is cloned to be shared, in
+  place of an `Rc` around it. A layout asks a cell only what its alignment needs, so a cell that is not
+  aligned by its line is not asked for one. A layout of up to four columns and one row allocates nothing for
+  the lines of the table; one of more rows allocates one block for them.
+- **`flui-objects`**: `RenderGrid` is a configuration, mounted as `Mounted::new(RenderGrid::new())` and
+  changed by `Mounted::update`. It holds its tracks as `Rc<[TrackSize]>`, so a rebuild of the widget `Grid`
+  copies none. It reads no line of a child in its layout. Its `has_visual_overflow` is the field of that name
+  in a snapshot.
+- **`flui-widgets`**: `Grid::columns` and `Grid::rows` take anything that becomes an `Rc<[TrackSize]>`, an
+  array and a `Vec` among them.
+- **`flui-rendering`**: the hook `in_runs` reads `Shown` and answers an `Option`, for a box that learns from
+  its children whether they lie in runs. `TableCellParentData` holds the alignment of a cell alone: its
+  offset and its column and row, which nothing read, are gone, and `new` takes nothing.
+- **`flui-rendering`**: `BoxHitTestContext::try_hit_test_children_in_sequence`, the search of a part of the
+  children, is gone: a box whose children lie in runs names them by `in_runs`.
 
 ### Fixed
 
