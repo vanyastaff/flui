@@ -846,6 +846,12 @@ impl MacOSWindow {
             window.exclude_from_capture(true);
         }
 
+        if options.material != flui_platform::WindowMaterial::Opaque
+            && let Err(error) = window.apply_material(options.material)
+        {
+            tracing::warn!(%error, "the window opens without its material");
+        }
+
         // The traffic lights over a title bar of the application's, hidden
         // or moved as it asked.
         window.place_system_controls();
@@ -1142,6 +1148,14 @@ impl crate::host_window::HostWindow for MacOSWindow {
     /// last frame again the moment it is uncovered.
     fn occluded_surface(&self) -> flui_platform::OccludedSurface {
         flui_platform::OccludedSurface::Kept
+    }
+
+    /// A size and its frame reach the screen in one Core Animation transaction, so only a native view that has
+    /// painted nothing leaves a place for it.
+    fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
+        let [red, green, blue, _] = color.color().to_rgba_f32_array().map(f64::from);
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0);
+        self.native_views.set_uncovered_color(color);
     }
 }
 

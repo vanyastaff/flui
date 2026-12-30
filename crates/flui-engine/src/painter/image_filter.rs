@@ -6,7 +6,7 @@ use super::{
     FramePainter,
     bounds::{
         ContentBounds, backdrop_reads, layer_content_bounds, layer_geometric_bounds,
-        unclipped_geometric_bounds,
+        undamaged_geometric_bounds,
     },
     filter_demand::FilterDemand,
     filter_plan::{FilterPlan, FrameLimits, LayerReads, Unplanned},
@@ -133,7 +133,7 @@ impl FramePainter {
                 return;
             }
         };
-        let content_bounds = match unclipped_geometric_bounds(&input, &items) {
+        let content_bounds = match undamaged_geometric_bounds(&input, &items) {
             ContentBounds::Bounded(bounds) => bounds,
             ContentBounds::Empty | ContentBounds::Unbounded => self.viewport_bounds(),
         };
@@ -154,6 +154,7 @@ impl FramePainter {
                 fb_origin: plan.input.origin,
                 fb_dim: plan.input.dim,
                 shown_as: None,
+                shared: None,
                 stage: None,
             })));
     }

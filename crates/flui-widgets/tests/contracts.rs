@@ -1156,6 +1156,26 @@ fn toolbar_pages() {
                 "toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar",
                 crate::toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar,
             ),
+            (
+                "toolbar_pages::a_fling_over_a_toolbar_turns_its_page",
+                crate::toolbar_pages::a_fling_over_a_toolbar_turns_its_page,
+            ),
+            (
+                "toolbar_pages::a_toolbar_with_a_transition_fades_between_its_pages",
+                crate::toolbar_pages::a_toolbar_with_a_transition_fades_between_its_pages,
+            ),
+            (
+                "toolbar_pages::steps_within_a_toolbar_s_fade_all_count",
+                crate::toolbar_pages::steps_within_a_toolbar_s_fade_all_count,
+            ),
+            (
+                "toolbar_pages::a_widened_toolbar_keeps_the_page_two_steps_return_to",
+                crate::toolbar_pages::a_widened_toolbar_keeps_the_page_two_steps_return_to,
+            ),
+            (
+                "toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once",
+                crate::toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once,
+            ),
         ],
     );
 }

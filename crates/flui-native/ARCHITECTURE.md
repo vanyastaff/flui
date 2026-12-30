@@ -174,15 +174,15 @@ trait depends on `flui-platform` instead.
   unavailable on this device, so admission refuses with `NotOnThisDevice`,
   and `Win32Window::set_backdrop` answers the same; every write of the
   attribute takes the gate's proof. A refusal of the desktop window manager
-  is `ApplyError::Platform`. A Win32 window opens on Mica through the same
-  gate. The snapshot's `backdrop` says whether a material is drawn behind
+  is `ApplyError::Platform`. A window that opens on a material
+  (`WindowOptions::material`) takes it through the same gate. The snapshot's `backdrop` says whether a material is drawn behind
   the content, whatever drew it (ADR-0469 §1): Win32 reads
   `DWMWA_SYSTEMBACKDROP_TYPE` back and AppKit reads which view holds FLUI's
-  (`draws_backdrop` in each `backdrop.rs`), the Mica a window opens on, an
+  (`draws_backdrop` in each `backdrop.rs`), the material a window opens on, an
   applied `SetMaterial` and the extensions' `set_backdrop` included, and each
   path that writes a backdrop publishes the snapshot after its write; the
   hosts that draw none report `false`, and headless reports the material
-  its policy opened with or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
+  it opened on or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
   material behind FLUI's view, on the main thread every AppKit window is
   made on. Where the OS draws a material and the host does not yet (UIKit,
   Android from API 31 with cross-window blur on), the capability is
@@ -348,9 +348,9 @@ trait depends on `flui-platform` instead.
     session's lock and a key the application let through), which the hook
     that handles each announces in hook order where it is complete. The
     input's state of a window (its message clock, pointer registry, touchpad
-    viewport, hover, modifiers, dead keys and a pending surrogate) is its
+    viewport, hover, dead keys and a pending surrogate) is its
     own; what the window, drag and drop and haptics read of it the owner
-    names (`WindowInputs`: the hover, the modifiers, the kind of a press, a
+    names (`WindowInputs`: the hover, the kind of a press, a
     pen in range), read-only, through the class on their thread
     (`owner::windows::window_inputs`). The text services' state of a window
     is theirs too; the window hands out its text-store host through the
@@ -3037,7 +3037,10 @@ Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
 portal gives as text and signals no change of, so a running application may keep the old one until
 it starts again. That portal lists only what the user changed: a key missing from the group is back
 at its default, while an answer without the group keeps it. An interval of over five seconds is refused, and the title bars of both hosts take the same
-interval as content does, 400 ms where none is named. A value of the
+interval as content does, 400 ms where none is named. On X11 the interval the settings manager of
+the screen names (XSETTINGS `Net/DoubleClickTime`, `preferences::linux::xsettings`) holds over the
+portal's: Xfce, MATE and Cinnamon keep theirs outside what a portal reads, and one may still
+answer with GNOME's default there. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`
@@ -4868,7 +4871,8 @@ canonical getModifierState observations, including AltGraph and toggle states,
 alongside the four convenience booleans. Supported legacy Hyper/Super modifiers
 normalize to Meta. No source inference from Ctrl+Alt, AltRight or a named-key
 sequence is made; raw facts remain distinct from widget command interpretation
-(ADR-0201). Native observation completeness is not implied by the owned DTO.
+(ADR-0201). What each native host observes is the keyboard row of
+`platform-parity.toml`.
 
 The browser page's `observed-modifiers`, `modifier-getter-reentry` and
 `modifier-getter-retirement` controls tested registered DOM delivery through public
@@ -5176,7 +5180,7 @@ manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
 window the platform selects the union of what each feature asked, kept in one
-owner-local table the windows, the drag and the loop share
+owner-local table the windows, the drag, the screen's settings and the loop share
 (`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is

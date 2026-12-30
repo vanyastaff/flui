@@ -64,10 +64,6 @@ pub struct HeadlessWindowPolicy {
     /// Whether the host declines to maximize a window: the maximize request
     /// is accepted and the window stays as it was.
     pub refuses_maximize: bool,
-    /// The material the host draws behind a window it opens, before any
-    /// [`WindowCommand::SetMaterial`], as Win32 opens a window on Mica.
-    /// [`WindowMaterial::Opaque`], none, by default.
-    pub opening_material: WindowMaterial,
 }
 
 #[cfg(feature = "scripted")]
@@ -83,13 +79,6 @@ impl HeadlessWindowPolicy {
     #[must_use]
     pub const fn refusing_maximize(mut self) -> Self {
         self.refuses_maximize = true;
-        self
-    }
-
-    /// Open windows on `material`.
-    #[must_use]
-    pub const fn opening_material(mut self, material: WindowMaterial) -> Self {
-        self.opening_material = material;
         self
     }
 }
@@ -524,7 +513,7 @@ pub struct HeadlessWindowSystem {
     pub input_capabilities: flui_platform::input::capabilities::InputCapabilities,
     /// The material the simulated system draws behind the window: the last
     /// [`WindowCommand::SetMaterial`] it applied, the one it opened on
-    /// ([`HeadlessWindowPolicy::opening_material`]) before any.
+    /// ([`WindowOptions::material`]) before any.
     pub material: WindowMaterial,
     /// The grab the simulated system holds for the window.
     pub cursor_grab: CursorGrab,
@@ -550,6 +539,9 @@ pub struct HeadlessWindowSystem {
     /// Where the window last told its accessibility bridge it lies, as every
     /// native window tells its own ([`WindowAccessibility::bounds_changed`](crate::host::WindowAccessibility::bounds_changed)).
     pub accessibility_bounds: Option<ScreenBounds>,
+    /// What the window shows where its frames do not reach
+    /// ([`HostWindow::set_uncovered_color`]): `None` before the runner told it.
+    pub uncovered_color: Option<flui_painting::styling::OpaqueColor>,
 }
 
 /// The native window of the headless host.
@@ -896,6 +888,7 @@ struct HeadlessHostWindowState {
     reported: Option<WindowState>,
     /// What [`HeadlessHostWindow::simulate_interaction`] last said.
     interaction: WindowInteraction,
+    uncovered_color: Option<flui_painting::styling::OpaqueColor>,
     /// Where the accessibility bridge was last told the window lies.
     bridge_bounds: Option<ScreenBounds>,
     /// The popups on the screen, in the order they opened.
@@ -1229,7 +1222,11 @@ impl HeadlessHostWindow {
             frame_rate_hints: Vec::new(),
             timed_frame_requests: Vec::new(),
             materials: Vec::new(),
-            material: limits.opening_material,
+            material: if capabilities.material().is_available() {
+                options.material
+            } else {
+                WindowMaterial::Opaque
+            },
             title: options.title.clone(),
             position,
             size: opening.content.get(),
@@ -1267,6 +1264,7 @@ impl HeadlessHostWindow {
             capabilities,
             reported: None,
             interaction: WindowInteraction::None,
+            uncovered_color: None,
             bridge_bounds: None,
             popups: ShownPopups::default(),
             menu_bar: None,
@@ -1624,6 +1622,7 @@ impl HeadlessHostWindow {
             screen_on: state.screen_on && !state.closed,
             orientation: state.orientation.filter(|_| !state.closed),
             accessibility_bounds: state.bridge_bounds,
+            uncovered_color: state.uncovered_color,
         }
     }
 
@@ -2277,6 +2276,10 @@ impl HostWindow for HeadlessHostWindow {
     /// The headless host composites nothing a covering could leave behind.
     fn occluded_surface(&self) -> flui_platform::OccludedSurface {
         flui_platform::OccludedSurface::Discarded
+    }
+
+    fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
+        self.state.borrow_mut().uncovered_color = Some(color);
     }
 
     fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {

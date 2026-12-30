@@ -1414,6 +1414,9 @@ impl FluiView {
             state.0,
             (location.x, location.y),
             stamp,
+            crate::input::apple::keys::modifiers_of_flags(
+                recognizer.modifierFlags().0.cast_unsigned(),
+            ),
         );
         self.with_input_frame(|| {
             let mut any = false;

@@ -52,6 +52,7 @@ mod image;
 mod interaction;
 mod layout;
 mod paint_subscriptions;
+mod painter_part;
 mod proxy;
 mod scene3d;
 mod shimmer;
@@ -122,7 +123,7 @@ pub use interaction::{
 // --- flat re-exports (text) ---
 pub use text::{
     AnchoredText, FieldLines, LineMove, LineStep, RenderEditable, RenderIcon, RenderParagraph,
-    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    ShownLinksListener, TextCutListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 
 // --- flat re-exports (image) ---

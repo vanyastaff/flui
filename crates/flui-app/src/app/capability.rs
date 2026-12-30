@@ -683,4 +683,25 @@ mod tests {
             "no store once the run releases it"
         );
     }
+
+    /// A storage kept for the engine alone is the host's and no widget's: each hears the refusal it was
+    /// installed with, and the run before leaves neither.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_storage_for_the_engine_alone_reaches_no_widget() {
+        let slot = StorageSlot::default();
+        slot.install(Arc::new(flui_platform::testing::MemoryStorage::new()));
+        let engines: Arc<dyn Storage> = Arc::new(flui_platform::testing::MemoryStorage::new());
+        let refused = Unsupported::of::<flui_view::persist::StorageCapability>(
+            UnsupportedReason::NotRegistered,
+        );
+        slot.refuse(refused, Some(Arc::clone(&engines)));
+        assert_eq!(slot.widget_storage().err(), Some(refused));
+        assert!(
+            slot.host()
+                .is_some_and(|current| Arc::ptr_eq(&current, &engines))
+        );
+        slot.refuse(refused, None);
+        assert!(slot.host().is_none(), "the run before leaves no storage");
+    }
 }

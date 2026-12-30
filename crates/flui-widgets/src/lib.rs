@@ -268,7 +268,7 @@ pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
     VisibilityObserver, VisibilityObserverState, VisibilityThresholds, VisibilityThresholdsError,
 };
-pub use popup_menu::{MenuStyle, PlainSelectionMenu};
+pub use popup_menu::{MenuPopup, MenuStyle, PlainSelectionMenu};
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
@@ -371,18 +371,19 @@ pub use swipe::{
 };
 pub use text::{
     AnchoredText, AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls,
-    DefaultSelectionStyle, DefaultTextStyle, DotHandles, EditRangeError, EditableText,
-    EditableTextState, EditingPlaceholder, EditingSegment, EditingSnapshot, EditingText,
-    FieldLines, HandleInfo, HandleSide, InlineContent, InlineContentBuilder,
+    DefaultSelectionStyle, DefaultTextLimits, DefaultTextStyle, DotHandles, EditRangeError,
+    EditableText, EditableTextState, EditingPlaceholder, EditingSegment, EditingSnapshot,
+    EditingText, FieldLines, HandleInfo, HandleSide, InlineContent, InlineContentBuilder,
     InsertPlaceholderError, LeaderPart, LeaderParts, LinkedText, LongPressSelection, MagnifierInfo,
     PlaceholderContent, PlaceholderHandle, PlaceholderId, PlainMagnifier, PopupOrigin,
     RawTextField, RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea,
     SelectionChange, SelectionChangeCause, SelectionContainer, SelectionController,
     SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy,
     SelectionPopup, SelectionStyle, SubmitCallback, Text, TextAnchor, TextAnchorGeometry,
-    TextAnchorObserver, TextAnchorObserverState, TextEditingController, TextFollower, ToolbarItems,
-    ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
-    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold, ToolbarUnfoldState,
+    TextAnchorObserver, TextAnchorObserverState, TextCut, TextEditingController, TextFollower,
+    ToolbarItems, ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages,
+    ToolbarPagesState, ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold,
+    ToolbarUnfoldState,
 };
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
@@ -420,7 +421,7 @@ pub mod prelude {
         Column, ConstrainedBox, Container, ContentShape, CopySelectionTextIntent,
         CustomMultiChildLayout, CustomPaint, CustomScrollView, CustomSingleChildLayout,
         DecoratedBox, DecoratedSliver, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextStyle,
+        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextLimits, DefaultTextStyle,
         DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState, DotHandles,
         DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
         ExcludeSemantics, Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible,
@@ -449,7 +450,7 @@ pub mod prelude {
         SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
         SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter, SliverVisibility, Space3d,
         Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextAnchor,
-        TextAnchorObserver, TextEditingController, TextFollower, TickerMode, Transform,
+        TextAnchorObserver, TextCut, TextEditingController, TextFollower, TickerMode, Transform,
         Transform3d, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
         VisibilityGate, VisibilityObserver, WidgetState, WidgetStateConstraint,
         WidgetStateProperty, WidgetStates, WidgetStatesController, WidgetsApp,

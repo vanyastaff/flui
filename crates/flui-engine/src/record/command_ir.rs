@@ -52,7 +52,7 @@ pub(crate) use shader_fills::{
     FillPass, GradientPatches, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
     ShaderFillPaint, TexturedMeshVertex,
 };
-pub(crate) use shared_target::{LayerQuad, OwnedQuad, SharedTarget};
+pub(crate) use shared_target::SharedTarget;
 pub(crate) use silhouette::{Silhouette, TilePlacement};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
@@ -610,11 +610,6 @@ pub(crate) struct SealedSegment(Box<DrawSegment>);
 impl SealedSegment {
     pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
-    }
-
-    /// [`DrawSegment::is_apart_from`].
-    pub(crate) fn is_apart_from(&mut self, pixels: PixelBox) -> bool {
-        self.0.is_apart_from(pixels)
     }
 
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
@@ -1802,9 +1797,17 @@ impl BackdropOp {
 
     /// The box of the pixels the filter writes; `None` where its clips leave none.
     pub(crate) fn written(&self) -> Option<Rect<f64>> {
+        let own = self.within_own_clips()?;
+        (self.layer_clip_bounds)
+            .map_or(Some(own), |shown| own.intersect(&shown))
+            .filter(|written| !written.is_empty())
+    }
+
+    /// The box of the filter in the layer that holds it: under the clips in that layer, whatever the
+    /// clips around the layer show of it. `None` where its clips leave none.
+    pub(crate) fn within_own_clips(&self) -> Option<Rect<f64>> {
         let shown = [
             self.scissor.map(crate::pixel_space::RootRect::bounds),
-            self.layer_clip_bounds,
             // Replay reports a clip whose bounds are refused.
             self.clip.chain.root_pixels().ok().flatten(),
         ];

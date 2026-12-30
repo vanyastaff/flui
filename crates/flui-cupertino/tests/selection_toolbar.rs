@@ -404,6 +404,60 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
         t.finish();
     }
 }
+/// A toolbar under the line that the window's end pushes up over the room kept for
+/// the handle still points its arrow at the line.
+///
+/// Red-check: tell the look the handle's foot in place of the line.
+/// ```diff
+/// /crates/flui-widgets/src/text/selection_menu/toolbar.rs
+/// -            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),
+/// +            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+/// ```
+pub fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
+    let shown = |height| {
+        let mut t = app(
+            Brightness::Light,
+            TextDirection::Ltr,
+            TargetPlatform::iOS,
+            400,
+            1.0,
+            height,
+            Align::new(Alignment::TOP_CENTER)
+                .child(SelectionArea::new(Text::new("alpha beta gamma")))
+                .boxed(),
+        );
+        long_press_middle(&mut t);
+        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let word = highlight(&mut t, 1.0);
+        let [(body, _)] = found.bars.as_slice() else {
+            panic!("the toolbar draws one bar: {found:?}");
+        };
+        let body = *body;
+        t.finish();
+        (body, word, found.arrows)
+    };
+    let (free, _, _) = shown(300);
+    // The window keeps 8 px under the box, which ends 7 px under the bar; fourteen
+    // pixels less than that push the box up by fourteen, over the handle's room.
+    let height = (free.bottom() + 7.0 + 8.0 - 14.0).ceil();
+    let (body, word, arrows) = shown(height as u32);
+    let pushed = free.top() - body.top();
+    assert!(
+        pushed > 12.0 && pushed < 18.0 && body.top() - 7.0 > word.bottom(),
+        "the bar moved up by {pushed} and covers no word: {body:?}, {word:?}"
+    );
+    let [arrow] = arrows.as_slice() else {
+        panic!("the toolbar draws one arrow: {arrows:?}");
+    };
+    let [_, tip, _] = arrow.as_slice() else {
+        panic!("the arrow is a triangle: {arrow:?}");
+    };
+    assert!(
+        near(tip.y, body.top() - 7.0) && near(tip.x, word.center().x),
+        "the arrow points up at the word {word:?}: {arrow:?}, bar {body:?}"
+    );
+}
+
 /// A window with room for the toolbar on neither side of the line, the
 /// toolbar placed over it and under it: the bar covers the selection and
 /// draws no arrow, which would point away from it.
@@ -554,6 +608,43 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
         );
         t.finish();
     }
+}
+
+/// A chevron turns the page over a fade of 125 ms out and 125 ms in: the page
+/// that leaves shows until it is faded out.
+///
+/// Red-check: turn the pages at once.
+/// ```diff
+/// src/selection_toolbar.rs
+/// -const PAGE_FADE: Duration = Duration::from_millis(125);
+/// +const PAGE_FADE: Duration = Duration::from_millis(1);
+/// ```
+pub fn a_page_fades_out_before_the_next_one_shows() {
+    let mut t = app(
+        Brightness::Light,
+        TextDirection::Ltr,
+        TargetPlatform::iOS,
+        150,
+        1.0,
+        300,
+        Align::new(Alignment::CENTER)
+            .child(
+                SelectionArea::new(Text::new("alpha beta"))
+                    .menu_command(GestureCommand::new("Go", Go)),
+            )
+            .boxed(),
+    );
+    long_press_middle(&mut t);
+    let next = t.rect(&find::button("More")).center();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, next);
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(64));
+    assert_eq!(buttons_named(&mut t, "Back"), 0, "the first page fades out");
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(buttons_named(&mut t, "Back"), 1, "the next page shows");
+    t.pump_for(Duration::from_millis(200));
+    t.finish();
 }
 
 /// A tap held on a button tints the whole of it, the page button too, and

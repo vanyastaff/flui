@@ -24,10 +24,9 @@
 //! stays empty and takes no touch. The host places the whole box, so the
 //! bar stands 7 px further from the window's edge than Flutter's, and a
 //! toolbar needs 7 px more room above the line than Flutter's to stand
-//! there. No arrow is drawn where the placement's anchor lies inside the
-//! box: the toolbar covers the selection, or, placed under it, the window
-//! pushed it up into the room the host keeps for the handle under the line,
-//! since the anchor below is the handle's foot.
+//! there. No arrow is drawn where the selection's line reaches inside the box:
+//! the toolbar covers it. A toolbar under the line that the window pushed up over
+//! the handle still points at the line.
 //! Flutter's back chevron points left and
 //! sits at the left under a right-to-left direction too; here the pages
 //! mirror and each chevron points the way its button steps.
@@ -35,18 +34,21 @@
 //! Flutter shows this toolbar on iOS, Android and Fuchsia
 //! (`CupertinoAdaptiveTextSelectionToolbar.build`,
 //! `cupertino/adaptive_text_selection_toolbar.dart:211-225`); under any other
-//! [`PlatformConvention`] the menu shows the plain toolbar, which the macOS
-//! and desktop looks are still to replace. The popup a secondary click opens
-//! stays the plain one. The toolbar is built in the overlay, so its colours
+//! [`PlatformConvention`] a touch shows the plain toolbar, and a secondary click
+//! the menu of `selection_popup`, which Flutter shows for both. The toolbar is
+//! built in the overlay, so its colours
 //! follow the app's `CupertinoTheme`, not one a page wraps the selection in.
 //! A button is tinted while a tap on it is held, until the contact lifts or
 //! moves past the tap slop. The bar cuts its buttons to its rounded corners,
 //! where they take no touch either.
-//! A label wider than its page ends in an ellipsis. The fade and size
-//! transition between pages and the swipe that steps them are not drawn yet
-//! (issue #3960).
+//! A label wider than its page ends in an ellipsis. A page turns on a chevron or
+//! a horizontal fling, over the 125 ms fades of Flutter (line 58), and the bar
+//! runs to the next page's width under the second. Flutter turns one page for two
+//! taps within a fade and swipes left to right in either direction; here both taps
+//! count and the swipe mirrors with the pages.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_sdk::foundation::{Listenable, TextDirection};
 use flui_sdk::geometry::{EdgeInsets, Offset, Point, Radius, Rect, Size};
@@ -69,6 +71,7 @@ use flui_sdk::widgets::{
 };
 
 use crate::colors::CupertinoDynamicColor;
+use crate::selection_popup::CupertinoSelectionPopup;
 use crate::theme::CupertinoTheme;
 
 /// The bar's corner radius, Flutter's `_kToolbarBorderRadius`.
@@ -96,6 +99,10 @@ const MIN_TARGET: f64 = 44.0;
 const FONT_SIZE: f64 = 15.0;
 const LETTER_SPACING: f64 = -0.15;
 
+/// How long a page fades out, and the next one in, Flutter's
+/// `_kToolbarTransitionDuration`.
+const PAGE_FADE: Duration = Duration::from_millis(125);
+
 /// The shadow's opacity and blur, in the light only.
 const SHADOW_OPACITY: f64 = 0.2;
 const SHADOW_BLUR: f64 = 15.0;
@@ -122,7 +129,7 @@ const PRESSED: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness(
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CupertinoSelectionMenu;
 
-/// One command of the toolbar: `child` centred in its padding, `label` heard,
+/// One command of the toolbar: `child` centred in its padding, `item`'s label heard,
 /// `item` performed on a tap, `pressed` painted behind it while a tap on it is
 /// held. It never takes the focus, so the field keeps it and its input
 /// session.
@@ -389,6 +396,7 @@ impl SelectionMenu for CupertinoSelectionMenu {
             .collect();
         let pages = ToolbarPages::new(buttons)
             .divider(divider, 1.0 / ratio)
+            .transition(PAGE_FADE)
             .page_button(move |step, states, ctx| {
                 let rtl = Directionality::maybe_of(ctx) == Some(TextDirection::Rtl);
                 let points_left = (step == ToolbarPageStep::Back) != rtl;
@@ -433,6 +441,6 @@ impl SelectionMenu for CupertinoSelectionMenu {
     }
 
     fn popup(&self) -> Rc<dyn SelectionPopup> {
-        PlainSelectionMenu.popup()
+        Rc::new(CupertinoSelectionPopup::default())
     }
 }

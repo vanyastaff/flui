@@ -186,12 +186,12 @@ impl WindowContext {
             .window_moved(&self.native_views_in(hwnd));
     }
 
-    /// The window has another colour.
+    /// The window has another ground.
     pub(super) fn recolor_native_views(&self) {
         let held = &self.native_views;
         // Made for the first view, whose source may let the window hear of it before it is held.
         if held.device.get().is_some() {
-            held.composition.recolor(self.appearance.get());
+            held.composition.recolor(self.ground());
         }
     }
 
@@ -369,11 +369,7 @@ impl NativeViewHost for OnWindow<'_> {
             .and_then(|device| unsafe { device.CreateVisual() })
             .map_err(|error| refused(&error))?;
         (held.composition)
-            .hold(
-                view,
-                HandedVisual::of(&visual),
-                self.context.appearance.get(),
-            )
+            .hold(view, HandedVisual::of(&visual), self.context.ground())
             .map_err(|error| refused(&error))?;
         Ok(Rc::new(ViewContainer { id: view, visual }))
     }

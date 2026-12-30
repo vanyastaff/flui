@@ -1,6 +1,7 @@
 //! What the Apple hosts decide about a keystroke from the physical key it is
 //! of ([`super::super::physical_keys`]): the key it names where it types no
-//! text ([`named_key`]), whether a modifier went down ([`modifier_down`]), and
+//! text ([`named_key`]), whether a modifier went down ([`modifier_down`]), which
+//! modifiers the event's flags state ([`modifiers_of_flags`]), and
 //! the text a press types ([`typed_text`]).
 //!
 //! Like [`crate::input::keys`], it is free of `cfg` gates and platform types:
@@ -17,7 +18,7 @@
 
 #![forbid(unsafe_code)]
 
-use flui_platform::input::keyboard::{Code, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, Modifiers, NamedKey};
 
 /// The key at `code`, where the event's characters do not tell it; `None`
 /// means they do.
@@ -68,6 +69,8 @@ mod flags {
     pub(super) const CONTROL: usize = 1 << 18;
     pub(super) const OPTION: usize = 1 << 19;
     pub(super) const COMMAND: usize = 1 << 20;
+    #[cfg(test)]
+    pub(super) const NUMERIC_PAD: usize = 1 << 21;
     pub(super) const FUNCTION: usize = 1 << 23;
 
     pub(super) const LEFT_CONTROL: usize = 0x0001;
@@ -108,6 +111,27 @@ pub fn modifier_down(code: Code, modifier_flags: usize) -> Option<bool> {
         .filter(|_| modifier_flags & flags::DEVICE != 0)
         .unwrap_or(shared);
     Some(modifier_flags & bit != 0)
+}
+
+/// The modifiers `NSEvent.modifierFlags` and `UIKey.modifierFlags` state,
+/// whose bits for these five are the same.
+///
+/// Two flags say less than a modifier does and are left out. The numeric
+/// pad's (AppKit and UIKit) says which key was pressed, not that Num Lock is
+/// on; AppKit's function flag is set for an arrow or a function key pressed
+/// without Fn as well.
+#[must_use]
+pub fn modifiers_of_flags(modifier_flags: usize) -> Modifiers {
+    [
+        (flags::CAPS_LOCK, Modifiers::CAPS_LOCK),
+        (flags::SHIFT, Modifiers::SHIFT),
+        (flags::CONTROL, Modifiers::CONTROL),
+        (flags::OPTION, Modifiers::ALT),
+        (flags::COMMAND, Modifiers::META),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| modifier_flags & flag != 0)
+    .fold(Modifiers::NONE, |held, (_, modifier)| held | modifier)
 }
 
 /// The text a key press types, from its `characters` and its
@@ -233,6 +257,30 @@ mod tests {
             ("not a modifier", Code::KeyA, flags::SHIFT, None),
         ] {
             assert_eq!(modifier_down(code, modifier_flags), down, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_events_flags_state_its_modifiers() {
+        for (name, modifier_flags, modifiers) in [
+            ("none", 0, Modifiers::NONE),
+            ("Shift", flags::SHIFT, Modifiers::SHIFT),
+            ("Control", flags::CONTROL, Modifiers::CONTROL),
+            ("Option", flags::OPTION, Modifiers::ALT),
+            ("Command", flags::COMMAND, Modifiers::META),
+            ("Caps Lock", flags::CAPS_LOCK, Modifiers::CAPS_LOCK),
+            (
+                "Command and Shift with Caps Lock on",
+                flags::COMMAND | flags::SHIFT | flags::LEFT_SHIFT | flags::CAPS_LOCK,
+                Modifiers::META | Modifiers::SHIFT | Modifiers::CAPS_LOCK,
+            ),
+            (
+                "an arrow key, which carries both flags without Fn or a lock",
+                flags::FUNCTION | flags::NUMERIC_PAD,
+                Modifiers::NONE,
+            ),
+        ] {
+            assert_eq!(modifiers_of_flags(modifier_flags), modifiers, "{name}");
         }
     }
 

@@ -15,8 +15,9 @@ use std::thread::JoinHandle;
 use flui_foundation::NativeViewId;
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_painting::styling::OpaqueColor;
 use flui_platform::native_view::{FramePlaces, NativeViewPlacement, NativeViewPlaces};
-use flui_platform::{Brightness, LayerSurface, SurfaceLayers};
+use flui_platform::{LayerSurface, SurfaceLayers};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
@@ -64,16 +65,16 @@ enum Work {
     Show(OwnedHandle, Option<FramePlaces>, mpsc::Sender<bool>),
     /// The views stand where the frame on the screen has them.
     Place(FramePlaces),
-    /// A view whose source fills this visual, in a window that is drawn in this appearance.
+    /// A view whose source fills this visual, in a window of this ground.
     Hold(
         NativeViewId,
         HandedVisual,
-        Brightness,
+        OpaqueColor,
         mpsc::Sender<std::io::Result<()>>,
     ),
     LetGo(NativeViewId),
-    /// The window is drawn in this appearance from now on.
-    Recolor(Brightness),
+    /// The ground of the window is in this colour from now on.
+    Recolor(OpaqueColor),
 }
 
 /// A visual handed from one thread to another.
@@ -140,22 +141,22 @@ impl Composition {
         })
     }
 
-    /// The window, drawn in `appearance`, has the native view `id` from now on, whose source fills
+    /// The window, whose ground is `ground`, has the native view `id` from now on, whose source fills
     /// `container`. It is out of sight until a frame places it.
     pub(super) fn hold(
         &self,
         id: NativeViewId,
         container: HandedVisual,
-        appearance: Brightness,
+        ground: OpaqueColor,
     ) -> std::io::Result<()> {
         let (answer, held) = mpsc::channel();
-        self.ask(Work::Hold(id, container, appearance, answer))?;
+        self.ask(Work::Hold(id, container, ground, answer))?;
         held.recv().unwrap_or_else(|_| Err(ended()))
     }
 
-    /// The colour under the views is the one of `appearance` from now on.
-    pub(super) fn recolor(&self, appearance: Brightness) {
-        let _ = self.ask(Work::Recolor(appearance));
+    /// The colour under the views is `ground` from now on.
+    pub(super) fn recolor(&self, ground: OpaqueColor) {
+        let _ = self.ask(Work::Recolor(ground));
     }
 
     pub(crate) fn let_go(&self, id: NativeViewId) {
@@ -235,14 +236,14 @@ fn compose(hwnd: HWND, work: &mpsc::Receiver<Work>) {
                 shown
             }
             Work::Place(frame) => stage.place(frame).and_then(|()| stage.commit()),
-            Work::Hold(id, container, appearance, answer) => {
-                stage.color(appearance);
+            Work::Hold(id, container, ground, answer) => {
+                stage.color(ground);
                 let _ = answer.send(stage.hold(id, &container).map_err(Into::into));
                 Ok(())
             }
             Work::LetGo(id) => stage.let_go(id),
-            Work::Recolor(appearance) => {
-                stage.color(appearance);
+            Work::Recolor(ground) => {
+                stage.color(ground);
                 stage.commit()
             }
         };
@@ -402,13 +403,13 @@ impl Stage {
         unsafe { self.device.Commit() }
     }
 
-    /// What is under the views is in the colour of `appearance` from the next commit. A window
+    /// What is under the views is `ground` from the next commit. A window
     /// whose system draws none has its views without it.
-    fn color(&mut self, appearance: Brightness) {
+    fn color(&mut self, ground: OpaqueColor) {
         let colored = if let Some(backing) = &mut self.backing {
-            backing.paint(appearance)
+            backing.paint(ground)
         } else {
-            Backing::new(&self.device, appearance).and_then(|made| {
+            Backing::new(&self.device, ground).and_then(|made| {
                 let made = self.backing.insert(made);
                 // The views held since an earlier try failed have none.
                 self.held.iter().try_for_each(|held| held.lay_on(made))
@@ -455,13 +456,14 @@ impl Stage {
         // SAFETY: calls on objects of this tree. The visuals of the other device leave it here, and
         // not whenever the last reference to it goes.
         unsafe {
-            if self.standing.contains(&id) {
-                self.standing.retain(|standing| *standing != id);
-                self.views.RemoveVisual(&held.cut)?;
-            }
             held.placed.RemoveAllVisuals()?;
             held.stretch.RemoveAllVisuals()?;
+            if self.standing.contains(&id) {
+                self.views.RemoveVisual(&held.cut)?;
+            }
         }
+        // Last: the next frame lays all anew where a view it does not have is said to stand.
+        self.standing.retain(|standing| *standing != id);
         self.commit()
     }
 
@@ -471,17 +473,21 @@ impl Stage {
             .filter(|view| self.held.iter().any(|held| held.id == *view))
             .collect();
         if order != self.standing {
+            let (all, standing) = (&self.held, &mut self.standing);
             // SAFETY: calls on objects of this tree.
             unsafe {
                 self.views.RemoveAllVisuals()?;
-                self.standing.clear();
+                standing.clear();
                 let mut under: Option<&IDCompositionVisual> = None;
-                for held in order.iter().filter_map(|view| self.held(*view)) {
+                for view in order {
+                    let Some(held) = all.iter().find(|held| held.id == view) else {
+                        continue;
+                    };
                     self.views.AddVisual(&held.cut, under.is_some(), under)?;
                     under = Some(&held.cut);
+                    standing.push(view);
                 }
             }
-            self.standing = order;
         }
         for place in &frame.placed {
             if let Some(held) = self.held(place.view) {

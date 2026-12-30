@@ -148,7 +148,7 @@ fn under_a_pointer<A: Along, D: IntoView>(
 
 /// Goes where `event` means, if it means a place.
 fn press(along: &impl Along, ctx: &mut EventContext<'_>, event: &KeyEvent) -> KeyEventResult {
-    if !matches!(event.state, KeyState::Down(_)) || !event.modifiers.is_empty() {
+    if !matches!(event.state, KeyState::Down(_)) || !event.modifiers.without_locks().is_empty() {
         return KeyEventResult::Ignored;
     }
     // Refused only once the pane has gone, and what it is of with it.
