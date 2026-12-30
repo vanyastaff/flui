@@ -1004,8 +1004,11 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
         })
     };
     let mut run = frame(
-        box_node(Mounted::new(RenderIntrinsicHeight::new()))
-            .child(box_node(RenderWrap::new()).label("wrap").child(wide())),
+        box_node(Mounted::new(RenderIntrinsicHeight::new())).child(
+            box_node(Mounted::new(RenderWrap::new()))
+                .label("wrap")
+                .child(wide()),
+        ),
         BoxConstraints::new(0.0, 100.0, 0.0, 1000.0),
     );
     let wrap = run.id("wrap");
@@ -1016,9 +1019,11 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
 
     let mut run = frame(
         box_node(Mounted::new(RenderIntrinsicWidth::new(None, None))).child(
-            box_node(RenderWrap::new().with_direction(Axis::Vertical))
-                .label("wrap")
-                .child(box_node(Mounted::new(RenderRotatedBox::new(1))).child(wide())),
+            box_node(Mounted::new(
+                RenderWrap::new().with_direction(Axis::Vertical),
+            ))
+            .label("wrap")
+            .child(box_node(Mounted::new(RenderRotatedBox::new(1))).child(wide())),
         ),
         BoxConstraints::new(0.0, 1000.0, 0.0, 100.0),
     );
@@ -1029,7 +1034,7 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
 
     for direction in [Axis::Horizontal, Axis::Vertical] {
         let mut run = frame(
-            box_node(RenderWrap::new().with_direction(direction)).label("wrap"),
+            box_node(Mounted::new(RenderWrap::new().with_direction(direction))).label("wrap"),
             BoxConstraints::UNCONSTRAINED,
         );
         let wrap = run.id("wrap");
@@ -1647,7 +1652,7 @@ fn wrap_run(wrap: RenderWrap, vertical: bool) -> FrameRun {
         wrap.with_direction(Axis::Horizontal)
     };
     frame(
-        over(box_node(wrap), children),
+        over(box_node(Mounted::new(wrap)), children),
         BoxConstraints::tight(Size::new(200.0, 200.0)),
     )
 }
