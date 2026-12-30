@@ -183,6 +183,7 @@ mod text_field;
 
 #[path = "text_form_field.rs"]
 mod text_form_field;
+mod text_limits;
 #[path = "theme.rs"]
 mod theme;
 

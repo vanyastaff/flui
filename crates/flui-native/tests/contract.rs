@@ -236,9 +236,9 @@ mod native_windows {
         UI::Input::KeyboardAndMouse::{
             ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetCapture, GetKeyState,
             GetKeyboardLayout, GetKeyboardState, HKL, KLF_ACTIVATE, LoadKeyboardLayoutW,
-            ReleaseCapture, SetCapture, SetKeyboardState, ToUnicodeEx, VIRTUAL_KEY, VK_CONTROL,
-            VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON,
-            VK_RMENU, VK_SHIFT,
+            ReleaseCapture, SetCapture, SetKeyboardState, ToUnicodeEx, VIRTUAL_KEY, VK_CAPITAL,
+            VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU,
+            VK_NUMLOCK, VK_RBUTTON, VK_RMENU, VK_SCROLL, VK_SHIFT,
         },
         UI::WindowsAndMessaging::{
             CWPSTRUCT, CallNextHookEx, DispatchMessageW, GetClientRect, GetQueueStatus, IsIconic,
@@ -1504,8 +1504,13 @@ mod native_windows {
         /// Sets each key down (`true`) or up in this thread's
         /// queue-synchronized state only; the physical (`GetAsyncKeyState`)
         /// state is untouched. Explicit ups keep a case independent of
-        /// whatever the snapshot inherited from real input.
+        /// whatever the snapshot inherited from real input; every lock is off.
         fn with_keys(keys: &[(VIRTUAL_KEY, bool)]) -> Self {
+            Self::with_keys_and_locks(keys, &[])
+        }
+
+        /// [`Self::with_keys`] with `locks` on and every other lock off.
+        fn with_keys_and_locks(keys: &[(VIRTUAL_KEY, bool)], locks: &[VIRTUAL_KEY]) -> Self {
             let mut original = [0; 256];
             // SAFETY: a complete writable snapshot on the current owner thread.
             unsafe { GetKeyboardState(&mut original) }.expect("snapshot thread keyboard state");
@@ -1515,6 +1520,10 @@ mod native_windows {
                 owner_thread: PhantomData,
             };
             let mut state = original;
+            for lock in [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL] {
+                let slot = &mut state[usize::from(lock.0)];
+                *slot = (*slot & !1) | u8::from(locks.contains(&lock));
+            }
             for &(key, down) in keys {
                 let slot = &mut state[usize::from(key.0)];
                 *slot = if down { *slot | 0x80 } else { *slot & !0x80 };
@@ -3213,33 +3222,47 @@ mod native_windows {
     /// The thread's queue-synchronized state for the keys a mouse message's
     /// `MK_*` mask reports, as retrieving that message from the queue would
     /// leave it.
-    fn queue_state_for(mask: usize) -> ThreadKeyboardState {
-        ThreadKeyboardState::with_keys(&[
-            (VK_LBUTTON, mask & MK_LBUTTON != 0),
-            (VK_RBUTTON, mask & MK_RBUTTON != 0),
-            (VK_MBUTTON, false),
-            (
-                windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON1,
-                mask & 0x0020 != 0,
-            ),
-            (
-                windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON2,
-                mask & 0x0040 != 0,
-            ),
-            (VK_SHIFT, mask & MK_SHIFT != 0),
-            (VK_LSHIFT, mask & MK_SHIFT != 0),
-        ])
+    fn queue_state_for(mask: usize, locks: &[VIRTUAL_KEY]) -> ThreadKeyboardState {
+        ThreadKeyboardState::with_keys_and_locks(
+            &[
+                (VK_LBUTTON, mask & MK_LBUTTON != 0),
+                (VK_RBUTTON, mask & MK_RBUTTON != 0),
+                (VK_MBUTTON, false),
+                (
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON1,
+                    mask & 0x0020 != 0,
+                ),
+                (
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON2,
+                    mask & 0x0040 != 0,
+                ),
+                (VK_SHIFT, mask & MK_SHIFT != 0),
+                (VK_LSHIFT, mask & MK_SHIFT != 0),
+            ],
+            locks,
+        )
     }
 
     /// Dispatches a mouse message synchronously, with the queue-synchronized
     /// key state its mask reports in place for the dispatch.
     #[expect(unsafe_code, reason = "synchronous mouse dispatch to an owned window")]
-    fn send_mouse(hwnd: HWND, msg: u32, mask: usize, lparam: LPARAM) {
-        let mut state = queue_state_for(mask);
+    fn send_mouse_with_locks(
+        hwnd: HWND,
+        msg: u32,
+        mask: usize,
+        lparam: LPARAM,
+        locks: &[VIRTUAL_KEY],
+    ) {
+        let mut state = queue_state_for(mask, locks);
         // SAFETY: the fixture's live window, on its creating thread; mouse
         // messages carry only integers and dereference no caller memory.
         unsafe { SendMessageW(hwnd, msg, Some(WPARAM(mask)), Some(lparam)) };
         state.restore();
+    }
+
+    /// [`send_mouse_with_locks`] with every lock off.
+    fn send_mouse(hwnd: HWND, msg: u32, mask: usize, lparam: LPARAM) {
+        send_mouse_with_locks(hwnd, msg, mask, lparam, &[]);
     }
 
     #[expect(unsafe_code, reason = "reads the calling thread's mouse capture")]
@@ -3304,7 +3327,7 @@ mod native_windows {
         send_mouse(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mouse_lparam(10, 10));
         assert_eq!(captured(), hwnd, "a press captures the mouse");
         // The button is still down when the capture moves.
-        let mut held = queue_state_for(MK_LBUTTON);
+        let mut held = queue_state_for(MK_LBUTTON, &[]);
         // SAFETY: the fixture's other live window, on its creating thread.
         unsafe { SetCapture(hwnd_of(&thief)) };
         held.restore();
@@ -3667,7 +3690,7 @@ mod native_windows {
             mouse_lparam(10, 10),
         );
         assert_eq!(captured(), hwnd, "an extended press captures");
-        let mut held = queue_state_for(0x0020);
+        let mut held = queue_state_for(0x0020, &[]);
         // SAFETY: another live window created by this fixture on this thread.
         unsafe { SetCapture(hwnd_of(&thief)) };
         held.restore();
@@ -5658,6 +5681,13 @@ mod native_windows {
 
         send_mouse(hwnd, WM_MOUSEMOVE, MK_SHIFT, mouse_lparam(5, 5));
         send_mouse(hwnd, WM_MOUSEMOVE, 0, mouse_lparam(6, 6));
+        send_mouse_with_locks(
+            hwnd,
+            WM_MOUSEMOVE,
+            0,
+            mouse_lparam(7, 7),
+            &[VK_NUMLOCK, VK_SCROLL],
+        );
 
         let log = events.lock();
         let modifiers: Vec<flui_platform::input::keyboard::Modifiers> = log
@@ -5671,7 +5701,9 @@ mod native_windows {
             modifiers,
             [
                 flui_platform::input::keyboard::Modifiers::SHIFT,
-                flui_platform::input::keyboard::Modifiers::NONE
+                flui_platform::input::keyboard::Modifiers::NONE,
+                flui_platform::input::keyboard::Modifiers::NUM_LOCK
+                    | flui_platform::input::keyboard::Modifiers::SCROLL_LOCK
             ]
         );
         drop(log);

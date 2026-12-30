@@ -540,6 +540,37 @@ text yet, and report a `None` between two places.
 `a_replaced_text_leaves_its_anchor_no_frame_without_a_place`,
 `a_callback_that_never_settles_is_reported_with_its_anchor`.
 
+### The limits of a text are a scope of their own, apart from its style
+
+**Choice:** `DefaultTextLimits` provides the line limit and the overflow of the `Text`s below, and
+`DefaultTextStyle` the style and the alignment. A scope of limits replaces the one above it whole:
+`new` takes both, and `merge` reads those above and changes one.
+
+**Why:** Flutter's `DefaultTextStyle` holds all four
+(`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:63-73`), and each component that
+styles its texts inserts one, so a limit set for a toolbar or a table ends at the first card, row or
+button in it. A style that read the scope above for what it leaves unset would cost each
+`DefaultTextStyle` a second element, or each `Text` a dependency on every style above it. The text
+pays one more lookup instead, and a subtree that sets limits one element.
+**Test:** `a_text_takes_the_limits_around_it`, `merged_limits_change_what_they_name`,
+flui-material's `limits_reach_the_texts_of_components`.
+
+### A text says that it is cut after the frame, to a handle that counts
+
+**Choice:** `RenderParagraph::is_cut` answers from the committed layout with the judgement
+`content_fit` makes, and a `TextCutListener` hears a change of it inside layout. `TextCut` holds how
+many of the texts given it are cut and queues one write of a signal in the post-frame lane. A text's
+claim is dropped in `dispose` or when a rebuild takes the handle away, which takes the text out of the
+count. It asks the window that reads the answer for a frame, since the text may stand in another.
+
+**Why:** a callback with the layout, as Compose's `onTextLayout`, runs in the middle of the frame,
+where nothing may be written; and a flag each text wrote would hold what the last one said, so a cut
+text that replaces another would show the button gone for a frame. Reading the answer is reading a
+signal, so only what reads it is built again.
+**Test:** `what_is_built_from_a_cut_text_stands_while_it_is_cut`,
+`a_handle_answers_for_the_texts_that_hold_it_now`,
+`a_replaced_text_leaves_no_build_with_another_answer`, `a_text_in_another_window_reports_its_cut`.
+
 ### Controlled catalog inputs
 
 `Slider` and `Disclosure` implement ADR-0124. Input proposes values through

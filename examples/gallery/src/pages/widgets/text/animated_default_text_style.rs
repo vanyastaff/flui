@@ -40,13 +40,12 @@ pub(super) const PAGE: Page = Page {
             build: || motion::on_press(switching),
         },
         Story {
-            name: "An alignment and a line limit, applied at once",
+            name: "An alignment, applied at once",
             build: || {
                 stage::left(
                     SizedBox::width(240.0).child(
                         AnimatedDefaultTextStyle::new(TextStyle::new(), Text::new(PARAGRAPH))
-                            .text_align(TextAlign::Center)
-                            .max_lines(2),
+                            .text_align(TextAlign::Center),
                     ),
                 )
             },

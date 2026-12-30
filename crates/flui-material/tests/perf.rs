@@ -310,9 +310,10 @@ fn perf_chip_over_text() {
             },
         ),
     );
-    // One of the elements is the `Flexible` that keeps a long label inside the chip.
+    // Of the elements, the `Flexible` keeps a long label inside the chip and the
+    // `DefaultTextLimits` keeps it on one line.
     assert!(
-        cost.elements <= 15,
+        cost.elements <= 16,
         "a chip adds {} elements",
         cost.elements
     );
@@ -341,7 +342,7 @@ fn perf_filter_chip_over_text() {
     );
     // A chip's composition and the slot of its checkmark.
     assert!(
-        cost.elements <= 16,
+        cost.elements <= 17,
         "a filter chip adds {} elements",
         cost.elements
     );
