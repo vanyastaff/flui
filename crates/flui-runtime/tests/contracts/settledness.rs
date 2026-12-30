@@ -799,7 +799,7 @@ fn a_presentation_whose_device_was_given_up_is_named_for_no_frame() {
     use flui_runtime::frame_failure::DeviceRecovery;
 
     let clock = ManualClock::new();
-    let (runtime, _held, window) = run_until_idle(&clock, mounted_runtime(&clock, true));
+    let (runtime, _held, _window) = run_until_idle(&clock, mounted_runtime(&clock, true));
     runtime.note_primary_device_recovery(Some(DeviceRecovery::Abandoned { attempts: 3 }));
     runtime.request_redraw();
     let named = listed(&runtime, &clock);
