@@ -389,6 +389,13 @@ impl TestError {
                 if report.truncated > 0 {
                     write!(f, " and {} more not listed", report.truncated)?;
                 }
+                for skipped in &report.text_scales_not_checked {
+                    write!(
+                        f,
+                        "\nthe text scale {} was not judged: {}",
+                        skipped.scale, skipped.reason
+                    )?;
+                }
                 for skipped in &report.not_checked {
                     write!(
                         f,

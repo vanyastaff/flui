@@ -9,7 +9,7 @@ shows!(IgnoreBaseline);
 /// A row that lines its children up on their baselines: a small word, then `second`.
 fn on_baselines(second: BoxedView) -> BoxedView {
     stage::ground(
-        72.0,
+        104.0,
         Row::new((Text::new("Small"), second))
             .cross_axis_alignment(CrossAxisAlignment::Baseline)
             .text_baseline(TextBaseline::Alphabetic)

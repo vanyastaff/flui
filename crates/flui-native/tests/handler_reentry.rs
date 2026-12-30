@@ -586,6 +586,11 @@ fn headless_failing_method_keeps_the_first_failure() {
 /// untracked from the platform. Red-check: with `complete_close` running its
 /// steps uncontained, the handler stays held and the platform still tracks
 /// the window.
+/// ```diff
+/// src/window/headless.rs
+/// -failure.contain(|| self.delivery.dispatch_close());
+/// +self.delivery.dispatch_close();
+/// ```
 fn headless_close_whose_handler_panics_still_releases_the_window() {
     within("headless close whose handler panics", || {
         let platform = HeadlessPlatform::new();

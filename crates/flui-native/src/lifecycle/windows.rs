@@ -1085,6 +1085,11 @@ pub(crate) mod messages {
         /// both is seen only once it is connected and unlocked. Logon, logoff,
         /// remote control and other sessions change nothing. Red-check: map
         /// `WTS_REMOTE_DISCONNECT` to nothing, and the remote rows fail.
+        /// ```diff
+        /// src/lifecycle/windows.rs
+        /// -            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => Some(SessionChange::Disconnected),
+        /// +            WTS_CONSOLE_DISCONNECT => Some(SessionChange::Disconnected),
+        /// ```
         fn a_disconnected_session_hides_its_windows_until_it_connects() {
             const LOGON: usize = 0x0005;
             const LOGOFF: usize = 0x0006;

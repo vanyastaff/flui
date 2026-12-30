@@ -173,8 +173,24 @@ mod tests {
     /// waited behind another, or for longer than any depth has it, says nothing, and neither
     /// does a display that shows a new frame at every second refresh.
     ///
-    /// Red-check: take the word of one late present, of one that waited behind another, or of
-    /// one after another on a display that runs at half its rate.
+    /// Red-check: take the word of one late present.
+    /// ```diff
+    /// src/owner/apple/server_depth.rs
+    /// -            if self.tries || self.later.replace(0).is_some() {
+    /// +            if true {
+    /// ```
+    /// Or of one that waited behind another.
+    /// ```diff
+    /// src/owner/apple/server_depth.rs
+    /// -            is_free && !self.was_free && (self.refreshes + 1..=Self::MOST).contains(&least);
+    /// +            !self.was_free && (self.refreshes + 1..=Self::MOST).contains(&least);
+    /// ```
+    /// Or of one after another on a display that runs at half its rate.
+    /// ```diff
+    /// src/owner/apple/server_depth.rs
+    /// -            is_free && !self.was_free && (self.refreshes + 1..=Self::MOST).contains(&least);
+    /// +            is_free && (self.refreshes + 1..=Self::MOST).contains(&least);
+    /// ```
     #[test]
     fn the_depth_is_what_the_presents_shown_leave_open() {
         let (free, behind) = (20, 10);
@@ -214,6 +230,11 @@ mod tests {
     ///
     /// Red-check: judge both by one, and a frame that took the GPU longer than those after it
     /// moves the depth.
+    /// ```diff
+    /// src/owner/apple/server_depth.rs
+    /// -        let least = whole(shortest.saturating_sub(period / 16));
+    /// +        let least = whole(longest.saturating_sub(period / 16));
+    /// ```
     #[test]
     fn a_frame_whose_end_is_not_known_moves_nothing() {
         let mut display = slow();
@@ -228,6 +249,11 @@ mod tests {
     /// were in time for is over: a hitch after it is not its failure.
     ///
     /// Red-check: count the late ones for as long as none is in time for certain.
+    /// ```diff
+    /// src/owner/apple/server_depth.rs
+    /// -        self.later = (self.later.map(|ago| ago + 1)).filter(|ago| *ago < Self::NEAR);
+    /// +        self.later = self.later.map(|ago| ago + 1);
+    /// ```
     #[test]
     fn a_hitch_long_ago_says_nothing_of_the_server() {
         let mut display = Display::new();

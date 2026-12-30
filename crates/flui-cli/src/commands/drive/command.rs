@@ -584,6 +584,11 @@ mod tests {
                 json!({ "damage": true, "recorded": false, "layer_bounds": false }),
             ),
             (
+                &["audit", "text-scale", "--scales", "1.5", "2"],
+                "audit.text_scale",
+                json!({ "scales": [1.5, 2.0] }),
+            ),
+            (
                 &["audit", "screen", "--rules", "unnamed", "target_size"],
                 "audit.screen",
                 json!({ "rules": ["unnamed", "target_size"] }),

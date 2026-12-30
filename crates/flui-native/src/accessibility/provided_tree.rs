@@ -385,7 +385,12 @@ mod tests {
     /// none, the root is told once, and nothing the owner posted
     /// before it heard is applied. A repeated report tells nobody.
     /// Red-check: let the stop only tell the root (the adapter keeps its
-    /// tree and applies the update posted after the stop).
+    /// tree).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -            std::mem::take(&mut provided.adapter)
+    /// +            A::default()
+    /// ```
     #[test]
     fn the_last_service_stopping_ends_the_tree_and_tells_the_root_once() {
         let (tree, shared, heard) = heard_tree();
@@ -424,6 +429,11 @@ mod tests {
     /// told, and the adapter holds nothing once it returns, so no frame
     /// builds semantics again. Red-check: let the activation tell the root
     /// whatever the services (the root hears `true` again and stays on).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -                let answer = if self.watch.services_enabled.load(Ordering::Acquire) {
+    /// +                let answer = if true {
+    /// ```
     #[test]
     fn a_hover_posted_before_the_last_service_stopped_starts_nothing() {
         let (tree, shared, heard) = heard_tree();
@@ -447,7 +457,13 @@ mod tests {
 
     /// A question from no service at all (Assist structure, autofill
     /// compatibility) before any service was reported: answered, nothing
-    /// told, nothing kept. Red-check: as above.
+    /// told, nothing kept. Red-check: let the activation tell the root
+    /// whatever the services (the root hears `true`).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -                let answer = if self.watch.services_enabled.load(Ordering::Acquire) {
+    /// +                let answer = if true {
+    /// ```
     #[test]
     fn a_question_with_no_service_enabled_tells_nobody_and_keeps_nothing() {
         let shared = Arc::new(BridgeShared::new());
@@ -470,6 +486,11 @@ mod tests {
     /// asked again, and the whole tree then replaces the placeholder.
     /// Red-check: hand every update to the adapter (the placeholder takes the
     /// fragment and the adapter panics).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -                Held::Placeholder if update.tree.is_none() => {
+    /// +                Held::Placeholder if false => {
+    /// ```
     #[test]
     fn a_fragment_never_reaches_a_placeholder() {
         let (tree, shared, heard) = heard_tree();
@@ -502,8 +523,13 @@ mod tests {
 
     /// The root is told with the tree already ended and the adapter free: a
     /// listener that reads the bridge or calls back into the adapter finds
-    /// the state it is told of. Red-check: tell the root before the adapter's
-    /// tree is taken, inside the borrow (the listener's call answers `Busy`).
+    /// the state it is told of. Red-check: tell the root inside the borrow
+    /// of the adapter (the listener's call answers `Busy`).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -            self.shared.deactivate();
+    /// +            let _ = self.with(|_| self.shared.deactivate());
+    /// ```
     #[test]
     fn the_root_is_told_once_the_tree_ended_and_the_adapter_is_free() {
         let shared = Arc::new(BridgeShared::new());
@@ -534,8 +560,13 @@ mod tests {
 
     /// A report of no service that arrives while a call is inside the adapter
     /// waits for that call, and every call it nests, to return. Red-check:
-    /// drop the pending stop when the adapter is borrowed (the tree outlives
-    /// the report).
+    /// drop the pending stop when the adapter is borrowed (the root never
+    /// hears of it).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    ///              let Some(provided) = slot.as_mut() else {
+    /// +                self.stop_pending.store(false, Ordering::Release);
+    /// ```
     #[test]
     fn a_stop_during_a_call_into_the_adapter_ends_the_tree_as_the_call_returns() {
         let (tree, shared, heard) = heard_tree();
@@ -583,8 +614,13 @@ mod tests {
 
     /// A service enabled again asks again: the root is told, the activation
     /// answers no stale tree, and the whole tree the root then builds once
-    /// replaces the placeholder. Red-check: keep a tree published before the
-    /// stop (the activation answers `Submit`).
+    /// replaces the placeholder. Red-check: leave the adapter its tree at the
+    /// stop (the reader reads `Submit`).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -            std::mem::take(&mut provided.adapter)
+    /// +            A::default()
+    /// ```
     #[test]
     fn a_service_starting_again_gets_the_whole_tree_built_for_it() {
         let (tree, shared, heard) = heard_tree();
@@ -609,6 +645,11 @@ mod tests {
     /// root is told as the service is reported, before its first question,
     /// and the tree published since, with its changes, is the answer. Red-check: tell the root
     /// from the first question alone (the answer is a placeholder).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -        if enabled && !was_enabled && !self.stop_pending.load(Ordering::Acquire) {
+    /// +        if false {
+    /// ```
     #[test]
     fn a_service_that_asks_once_reads_the_tree_built_as_it_was_reported() {
         let (tree, shared, heard) = heard_tree();
@@ -632,7 +673,12 @@ mod tests {
     /// A service that stops and starts while a call is inside the adapter:
     /// the root hears the stop and then the start as the call returns, so it
     /// is left building the tree. Red-check: tell the start at once (the
-    /// stop is told last and the root builds nothing for a running service).
+    /// root hears of it while the call still runs).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -        if enabled && !was_enabled && !self.stop_pending.load(Ordering::Acquire) {
+    /// +        if enabled && !was_enabled {
+    /// ```
     #[test]
     fn a_start_during_a_pending_stop_is_told_after_it() {
         let (tree, shared, heard) = heard_tree();
@@ -651,6 +697,11 @@ mod tests {
     /// (the bridge reads inactive) is still told when the last service stops,
     /// and a root that panicked on the stop is told again by the next report
     /// of none. Red-check: tell only an active bridge (neither is told).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -        if !enabled && (was_enabled || self.shared.is_active()) {
+    /// +        if !enabled && self.shared.is_active() {
+    /// ```
     #[test]
     fn a_stop_reaches_a_root_that_failed_to_take_a_change_whole() {
         let shared = Arc::new(BridgeShared::new());

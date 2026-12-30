@@ -147,6 +147,19 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
 /// Red-check: count from the send alone (the body's silence lasts to the
 /// deadline); count a request's body as on its way from the send (a server
 /// that is never reached is waited for as long).
+/// ```diff
+/// src/http/blocking/body.rs
+/// -        self.exchange.listen();
+///          let read = self.connection.read();
+/// ```
+/// ```diff
+/// src/http/blocking.rs
+/// -    exchange.listen();
+/// +    if request.body.is_empty() {
+/// +        exchange.listen();
+/// +    }
+///      let head = connection.send(&|upload| match upload {
+/// ```
 #[test]
 fn a_silent_server_ends_the_request_at_its_idle_limit() {
     let limit = Duration::from_millis(40);
@@ -180,6 +193,16 @@ fn a_silent_server_ends_the_request_at_its_idle_limit() {
 ///
 /// Red-check: count from the send (the upload times out); leave the count on
 /// while the queue is full (the paused reader's body fails).
+/// ```diff
+/// src/http/blocking.rs
+/// -        Upload::Started => exchange.heard(),
+/// +        Upload::Started => {}
+/// ```
+/// ```diff
+/// src/http/blocking/body.rs
+///          let read = self.connection.read();
+/// -        self.exchange.heard();
+/// ```
 #[test]
 fn only_the_servers_silence_counts() {
     let limit = Duration::from_millis(40);
@@ -240,6 +263,14 @@ fn a_stopped_request_gives_its_body_up() {
 ///
 /// Red-check: let the panic end the watchdog's thread (the second request
 /// waits for ever).
+/// ```diff
+/// src/http/blocking/watchdog.rs
+/// -            let next = catch(|| exchange?.upgrade()?.look(now)).unwrap_or_else(|panic| {
+/// -                discard_payload(panic.into_payload());
+/// -                None
+/// -            });
+/// +            let next = exchange.and_then(|exchange| exchange.upgrade()?.look(now));
+/// ```
 #[test]
 fn a_panicking_waker_leaves_the_other_deadlines() {
     let (stack, _) = Scripted::answering(|_| Ok(Reply::silent()));

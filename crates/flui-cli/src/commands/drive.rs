@@ -421,6 +421,10 @@ mod tests {
             ("clock.set", json!({ "request": { "rate": 0.0 } })),
             ("dialog.set_answerer", json!({ "answerer": "client" })),
             (
+                "emulation.set_preferences",
+                json!({ "preferences": { "text_scale": 2.0 } }),
+            ),
+            (
                 "events.subscribe",
                 json!({ "events": [{ "event": "window.closed" }] }),
             ),
@@ -482,6 +486,7 @@ mod tests {
         let sent = [
             ("clock.set", json!({ "request": { "step_ms": 16 } })),
             ("element.tap", json!({ "target": { "element": "e5@7f2m" } })),
+            ("audit.text_scale", json!({})),
             ("window.list", json!({})),
             ("app.reload", json!({})),
         ];

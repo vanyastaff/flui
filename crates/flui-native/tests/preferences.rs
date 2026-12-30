@@ -245,6 +245,11 @@ fn setting_messages_wake_the_owner_without_a_user_window() {
 /// A change of the colour DWM tints frames with, which follows the accent,
 /// marks the preferences stale as a setting change does. Red-check: observe
 /// `WM_SETTINGCHANGE` alone.
+/// ```diff windows
+/// src/preferences/windows.rs
+/// -let changed = message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED;
+/// +let changed = message == WM_SETTINGCHANGE;
+/// ```
 #[cfg(target_os = "windows")]
 fn a_colorization_change_wakes_the_owner_without_a_user_window() {
     broadcast_wakes_the_owner_without_a_user_window(

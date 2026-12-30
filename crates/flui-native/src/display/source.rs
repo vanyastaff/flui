@@ -785,6 +785,10 @@ mod tests {
     /// after it, and its own stays.
     ///
     /// Red-check: publish without waiting for the commit before.
+    /// ```diff
+    /// src/display/source.rs
+    /// -        let _publishing = self.publishing.lock();
+    /// ```
     #[test]
     fn the_data_of_the_newest_snapshot_stays() {
         let source = DisplaySource::new();

@@ -113,6 +113,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   it answers `NotFound`, for the session's `timeout`, before input goes out, and `Window::on_lane`
   runs a capture, a read of the OS tree or an activation that found nothing once more when the
   window came. What is not found in a window on the screen is answered at once.
+- **The audit of larger text is a method the driver composes.** `audit.text_scale` runs
+  `flui_protocol::client::audit_text_scale` with the driver as its connection, on the window the call
+  names (`Driver::connected_to`), and the window the connection had stands again after it, a panic
+  included. What the window emulated before is given back though the caller stopped waiting
+  (`Connection::give_back` outlasts an interrupt): `an_audit_its_caller_leaves_gives_back_what_it_found`.
 - **OS input rules are held at the seam, not by each lane.** `compose::choose_path` never falls
   back to the OS path; `lane::admit` (over `os_input::admit`, the guard's one source being
   `Lane::guard`) refuses OS input in process, and on the shared desktop or a physical device

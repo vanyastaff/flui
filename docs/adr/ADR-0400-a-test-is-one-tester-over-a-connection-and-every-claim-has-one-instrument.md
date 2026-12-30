@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2026-12-30 (`platform` is the host's report alone, `Tester::emulate` the preferences on every connection, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§5: the instrument of a place, [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Amended:** 2026-12-12, §7: a window the application closed is settled on the host's own
   list and not audited, since no agent answers for it and it holds no tree.
@@ -483,7 +484,10 @@ focused and shown. Each write is a step, delivered through the host's own entry 
 `set_window_visible`), so no preference is resolved twice; it runs no frame. The runtime hears it at
 once, as from a backend's callback, so a lifecycle listener runs inside the write, and the next
 `pump`, `pump_for` or `settle` builds what it changed. A device's operating system owns these
-values, so they are no verb of `Tester<C>`. Closing the window is not among them: the last
+values, so they are no verb of `Tester<C>`: `platform` is the host's report and nothing else.
+`Tester::emulate` lays a user's preferences (text scale, brightness, motion, high contrast) over that
+report on every connection, a device's too, and leaves the report as it is (ADR-0605 §1). Closing the
+window is not among them: the last
 window's close retires the runtime the tester runs, which the end of the test does.
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own

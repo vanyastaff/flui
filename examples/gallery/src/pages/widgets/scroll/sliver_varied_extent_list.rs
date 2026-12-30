@@ -6,13 +6,13 @@ use crate::pages::{stage, swatch};
 
 shows!(SliverVariedExtentList);
 
-/// Rows 32 and 56 px high in turn, whatever the window.
+/// Rows 52 and 76 px high in turn, whatever the window.
 #[derive(Debug)]
 struct Alternating;
 
 impl ItemExtentDelegate for Alternating {
     fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
-        if index.is_multiple_of(2) { 32.0 } else { 56.0 }
+        if index.is_multiple_of(2) { 52.0 } else { 76.0 }
     }
 
     fn depends_on_dimensions(&self) -> bool {
@@ -24,13 +24,13 @@ impl ItemExtentDelegate for Alternating {
     }
 }
 
-/// Rows a tenth as tall as the list is wide, so a wider window gives taller rows.
+/// Rows a sixth as tall as the list is wide, so a wider window gives taller rows.
 #[derive(Debug)]
-struct TenthOfTheWidth;
+struct SixthOfTheWidth;
 
-impl ItemExtentDelegate for TenthOfTheWidth {
+impl ItemExtentDelegate for SixthOfTheWidth {
     fn extent(&self, _index: usize, dimensions: &ItemExtentDimensions) -> f64 {
-        dimensions.cross_axis_extent / 10.0
+        dimensions.cross_axis_extent / 6.0
     }
 
     fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
@@ -60,7 +60,7 @@ fn rows(count: usize, delegate: impl ItemExtentDelegate) -> BoxedView {
     )
 }
 
-/// Twenty sections of fifteen rows, 32 and 56 px high in turn, whose header sticks at the top
+/// Twenty sections of fifteen rows, 52 and 76 px high in turn, whose header sticks at the top
 /// until the next one pushes it off.
 fn sections() -> BoxedView {
     const SECTION: usize = 15;
@@ -95,12 +95,12 @@ pub(super) const PAGE: Page = Page {
     shows: SHOWS,
     stories: &[
         Story {
-            name: "200 rows of 32 and 56 in turn: the scroll extent is exact from the first frame",
+            name: "200 rows of 52 and 76 in turn: the scroll extent is exact from the first frame",
             build: || rows(200, Alternating),
         },
         Story {
-            name: "Rows a tenth as tall as the list is wide",
-            build: || rows(50, TenthOfTheWidth),
+            name: "Rows a sixth as tall as the list is wide",
+            build: || rows(50, SixthOfTheWidth),
         },
         Story {
             name: "Sections whose header sticks at the top until the next one pushes it off",

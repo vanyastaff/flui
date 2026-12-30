@@ -54,9 +54,9 @@ pub(super) const PAGE: Page = Page {
     shows: SHOWS,
     stories: &[
         Story {
-            name: "10 000 rows of 40, two columns as wide as their content, the header stays",
+            name: "10 000 rows of 60, two columns as wide as their content, the header stays",
             build: || {
-                shown(orders(10_000, RowExtent::fixed(40.0), |index| {
+                shown(orders(10_000, RowExtent::fixed(60.0), |index| {
                     format!("Row {index}")
                 }))
             },
@@ -74,7 +74,7 @@ pub(super) const PAGE: Page = Page {
             build: || {
                 let line = BorderSide::new(swatch::LINE, 1.0, BorderStyle::Solid);
                 shown(
-                    orders(30, RowExtent::fixed(40.0), |index| format!("Row {index}"))
+                    orders(30, RowExtent::fixed(60.0), |index| format!("Row {index}"))
                         .border(TableBorder::all(line)),
                 )
             },

@@ -19,7 +19,9 @@ use crate::tree::WindowId;
 use crate::wait::{Condition, WaitOutcome};
 
 mod end;
+mod text_scale;
 pub use end::{EndChecks, ExpectedFinding, SETTLE_LIMIT};
+pub use text_scale::audit_text_scale;
 
 /// How long an expectation holds out on a connection that was told no other limit.
 pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
@@ -48,6 +50,16 @@ pub trait Connection {
     ///
     /// [`Addressed::address`]: crate::method::Addressed::address
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError>;
+
+    /// As [`Self::call`], for a call that puts the application back as it was found: it is made
+    /// though whoever asked waits for the connection's calls no longer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call`].
+    fn give_back<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        self.call::<M>(params)
+    }
 
     /// Hold out until the application answers `condition` (ADR-0400 §3), at most `limit` of the
     /// connection's clock. A wait that runs out is an answer, unsatisfied, not an error.
@@ -87,6 +99,13 @@ pub trait Connection {
     /// them as cannot-verify. An empty list is a clean end.
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
 
+    /// Whether whoever asked waits for the connection's calls no longer, so that one of them goes
+    /// unanswered for that alone. A connection nobody can interrupt is never withdrawn, as this
+    /// default says.
+    fn is_withdrawn(&self) -> bool {
+        false
+    }
+
     /// Write the records of the window's frame to `directory` (ADR-0406 §2), the capture's
     /// header naming `step` of the asking tester's journal. A connection that reads no frame in
     /// process, an application it reaches over a wire among them, writes nothing and answers
@@ -107,6 +126,10 @@ impl<C: Connection> Connection for &mut C {
 
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
         C::call::<M>(self, params)
+    }
+
+    fn give_back<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        C::give_back::<M>(self, params)
     }
 
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
@@ -131,6 +154,10 @@ impl<C: Connection> Connection for &mut C {
 
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         C::finish(self, checks)
+    }
+
+    fn is_withdrawn(&self) -> bool {
+        C::is_withdrawn(self)
     }
 
     fn write_frame_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {

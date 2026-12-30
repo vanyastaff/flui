@@ -181,8 +181,22 @@ impl Fixture {
     }
 }
 
-/// Red-checks: drop the `InvalidateRect` (no frame is requested), keep the
+/// Red-check: drop the `InvalidateRect` (no frame is requested), keep the
 /// timer when the viewport rests, or skip `keep_pumping`.
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+/// ```
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+///          } else {
+/// -            Self::stop_pumping(hwnd);
+/// ```
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+///          if animating {
+/// -            Self::keep_pumping(hwnd);
+/// ```
 fn a_moving_viewport_requests_its_own_frames_and_a_resting_one_none(f: &Fixture) {
     validate(f.hwnd);
     push(f.hwnd, &[status(Running), content(-8.0)]);
@@ -203,8 +217,18 @@ fn a_moving_viewport_requests_its_own_frames_and_a_resting_one_none(f: &Fixture)
     assert!(!take_timer(f.hwnd), "and has no timer");
 }
 
-/// Red-check: move the pump after the frame callback in `WM_PAINT`, or
+/// Red-check: leave the pump out of the frame in `WM_PAINT`, or
 /// pump a resting viewport there.
+/// ```diff windows
+/// src/input/windows/mod.rs
+/// -            WindowStep::Painting => input.pump_touchpad_for_frame(hwnd),
+/// +            WindowStep::Painting => {}
+/// ```
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -            .is_some_and(TouchpadHost::animating)
+/// +            .is_some()
+/// ```
 fn a_frame_pumps_a_moving_viewport_before_its_callback(f: &Fixture) {
     push(f.hwnd, &[status(Running), content(-8.0)]);
     pump(f.hwnd);
@@ -226,6 +250,19 @@ fn a_frame_pumps_a_moving_viewport_before_its_callback(f: &Fixture) {
 
 /// Red-check: dispatch each pump's input directly instead of through the
 /// outbox (the nested step overtakes the outer one).
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -        slot.outbox.borrow_mut().extend(inputs);
+/// -        if slot.delivering.replace(true) {
+/// -            return;
+/// -        }
+/// +        if true {
+/// +            for input in inputs {
+/// +                self.delivery.dispatch_input(input);
+/// +            }
+/// +            return;
+/// +        }
+/// ```
 fn a_pump_nested_in_an_input_callback_delivers_in_order(f: &Fixture) {
     push(f.hwnd, &[status(Running), content(-8.0), content(-12.0)]);
     pump(f.hwnd);
@@ -238,6 +275,16 @@ fn nested_pump(hwnd: HWND) {
 }
 
 /// Red-check: leave `WM_ENTERSIZEMOVE` or `WM_EXITSIZEMOVE` unhandled.
+/// ```diff windows
+/// src/input/windows/mod.rs
+/// -            WindowStep::SizeMoveStarted => input.pause_touchpad(hwnd),
+/// +            WindowStep::SizeMoveStarted => {}
+/// ```
+/// ```diff windows
+/// src/input/windows/mod.rs
+/// -            WindowStep::SizeMoveEnded => input.resume_touchpad(),
+/// +            WindowStep::SizeMoveEnded => {}
+/// ```
 fn the_size_and_move_loop_cancels_and_pauses_until_it_ends(f: &Fixture) {
     push(f.hwnd, &[status(Running), content(-8.0)]);
     pump(f.hwnd);
@@ -261,8 +308,19 @@ fn the_size_and_move_loop_cancels_and_pauses_until_it_ends(f: &Fixture) {
     let _ = f.lines();
 }
 
-/// Red-checks: leave `WM_KILLFOCUS` without `cancel_pointers`, or have the
+/// Red-check: leave `WM_KILLFOCUS` without `cancel_pointers`, or have the
 /// cancellation unpause a viewport the size-and-move loop paused.
+/// ```diff windows
+/// src/input/windows/mod.rs
+/// -            WindowStep::Minimized | WindowStep::FocusLost => input.cancel_pointers(hwnd),
+/// +            WindowStep::Minimized => input.cancel_pointers(hwnd),
+/// +            WindowStep::FocusLost => {}
+/// ```
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -        host.paused |= pause;
+/// +        host.paused = pause;
+/// ```
 fn focus_loss_cancels_without_pausing(f: &Fixture) {
     push(f.hwnd, &[status(Running), content(-8.0)]);
     pump(f.hwnd);
@@ -343,6 +401,10 @@ fn the_window_pumps_paces_and_pauses_its_viewport() {
 ///
 /// Red-check: deliver the touchpad's input without raising the window
 /// clock's floor.
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -        self.message_clock.observe(&inputs);
+/// ```
 #[test]
 fn a_focus_loss_stamps_its_cancellations_in_order() {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -392,6 +454,10 @@ fn a_focus_loss_stamps_its_cancellations_in_order() {
 
 /// Red-check: drop `release_touchpad` from `WM_DESTROY` (the open pan is
 /// never cancelled).
+/// ```diff windows
+/// src/input/windows/mod.rs
+/// -        input.release_touchpad(input.window.hwnd());
+/// ```
 #[test]
 fn destroying_the_window_cancels_what_is_open_before_it_closes() {
     let f = fixture(None);
@@ -420,6 +486,11 @@ fn capabilities(hwnd: HWND) -> InputCapabilities {
 /// manager and an abandoned viewport, so the viewport is told to fail its
 /// next `Update`. Red-check: have `pump_touchpad` release the viewport
 /// without republishing the capabilities.
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -                self.touchpad_failed(hwnd);
+/// +                self.release_touchpad(hwnd);
+/// ```
 #[test]
 fn a_failed_viewport_withdraws_the_touchpad_capabilities() {
     let f = fixture(None);
@@ -466,6 +537,12 @@ fn queued(hwnd: HWND) -> usize {
 /// last read; one the cursor was never read for is dropped, with no timer
 /// left pumping it and nothing kept queued. Red-check: keep pumping when
 /// no frame can be made.
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+///              drop(viewport);
+/// -            self.abandon_touchpad(hwnd, false);
+/// +            Self::keep_pumping(hwnd);
+/// ```
 #[test]
 fn an_unreadable_cursor_never_places_a_manipulation_at_the_origin() {
     let f = fixture(None);
@@ -510,6 +587,11 @@ fn the_viewport_handler_is_bound_to_its_apartment() {
 /// viewport is gone is answered and reports to nobody.
 ///
 /// Red-check: drop the `send` in the handler's `com_method`.
+/// ```diff windows
+/// src/input/windows/direct_manipulation.rs
+/// -                        let _ = self.readings.send(reading);
+/// +                        let _ = reading;
+/// ```
 #[test]
 fn a_handler_callback_queues_its_reading() {
     use windows::Win32::Graphics::DirectManipulation::{

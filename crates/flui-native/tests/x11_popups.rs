@@ -257,7 +257,13 @@ fn click(xtest: &Xtest<'_>, handler: &RecordingWindowHandler) -> PressId {
 /// reaches that, and one past both takes the menu away with nothing else told, and lets go of the
 /// pointer.
 ///
-/// Red-check: open it with no grab, or leave out the corner of the page.
+/// Red-check: open it with no grab.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -press.map_or(Ok(()), |press| self.grab_for_popup(xid, press))
+/// +let _ = press;
+/// +Ok(())
+/// ```
 fn the_x11_menu_grabs_and_is_dismissed_outside() {
     let (fixture, handler) = focused("with a menu");
     let PopupArea::Screen(areas) = fixture.window.state().popup_area else {
@@ -339,6 +345,16 @@ fn the_x11_menu_grabs_and_is_dismissed_outside() {
 /// keyboard, and one past every window takes it away.
 ///
 /// Red-check: give the key no press, or take its keyboard for a pointer.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -let minted = || self.pointers.key_pressed();
+/// +let minted = || None;
+/// ```
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -xinput::DeviceType::MASTER_KEYBOARD => (paired.attachment, paired.deviceid),
+/// +xinput::DeviceType::MASTER_KEYBOARD => (paired.deviceid, paired.attachment),
+/// ```
 fn an_x11_menu_a_key_opened_grabs() {
     let (fixture, handler) = focused("with a menu of the keyboard");
     let xtest = Xtest::new(&fixture);
@@ -372,6 +388,11 @@ fn an_x11_menu_a_key_opened_grabs() {
 }
 
 /// Red-check: grab at the server's time when no press is named.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -press.map_or(Ok(()), |press| self.grab_for_popup(xid, press))
+/// +self.grab_for_popup(xid, press.unwrap_or(ServerPress { time: x11rb::CURRENT_TIME, master: XiMaster(2) }))
+/// ```
 fn an_x11_popup_no_press_opened_grabs_nothing() {
     let (fixture, handler) = focused("with a popup");
     handler.take_calls();
@@ -410,6 +431,20 @@ fn until_destroyed(server: &RustConnection, window: u32) {
 /// with its window, which reports it. One with no place, or past the server's numbers, is refused.
 ///
 /// Red-check: place it at its opening alone, or let it outlive a hidden window.
+/// ```diff linux
+/// src/window/linux/x11/window/popups.rs
+/// -popup.window.place(place, placed.page);
+/// +let _ = place;
+/// ```
+/// ```diff linux
+/// src/window/popups.rs
+///  take_unasked(host, failure);
+///  } else {
+/// -    leave(host, failure);
+/// @@
+/// -leave(host, failure);
+///  if !host.is_closed() {
+/// ```
 fn an_x11_popup_stands_by_its_window() {
     let (mut fixture, handler) = focused("that moves");
     let first = PopupShow::new(popup(1), page((420.0, 10.0), (100.0, 60.0)));
@@ -473,6 +508,12 @@ fn an_x11_popup_stands_by_its_window() {
 /// away.
 ///
 /// Red-check: keep a popup whose grab failed.
+/// ```diff linux
+/// src/window/linux/x11/window/popups.rs
+/// -let stays = self.input.popup_opened(heard, show.opened_by).is_ok();
+/// +let _ = self.input.popup_opened(heard, show.opened_by);
+/// +let stays = true;
+/// ```
 fn an_x11_menu_refused_its_grab_is_dismissed() {
     let (fixture, handler) = focused("beside a grab");
     let xtest = Xtest::new(&fixture);
@@ -499,6 +540,21 @@ fn an_x11_menu_refused_its_grab_is_dismissed() {
 }
 
 /// Red-check: let go of the grab as any popup closes, or leave it with the older.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -(!taken_over).then_some(gone)
+/// +if taken_over {
+/// +    state.popup_grabs.clear();
+/// +}
+/// +Some(gone)
+/// ```
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -press.map_or(Ok(()), |press| self.grab_for_popup(xid, press))
+/// +press
+/// +    .filter(|_| self.with_state(|state| state.popup_grabs.is_empty()))
+/// +    .map_or(Ok(()), |press| self.grab_for_popup(xid, press))
+/// ```
 fn a_newer_x11_menu_takes_the_grab_over() {
     let (fixture, handler) = focused("with two menus");
     let xtest = Xtest::new(&fixture);
@@ -520,6 +576,15 @@ fn a_newer_x11_menu_takes_the_grab_over() {
 }
 
 /// Red-check: let the popups go with the window's handler.
+/// ```diff linux
+/// src/window/linux/x11/window.rs
+///  // Before the window they belong to.
+/// -self.take_popups(&mut failure);
+/// @@
+///  let mut failure = FirstPanic::new();
+/// -self.take_popups(&mut failure);
+///  failure.contain(|| self.input.window_closed(self.window_ref()));
+/// ```
 fn an_x11_window_closes_its_popups_before_itself() {
     let (mut fixture, handler) = focused("that closes");
     for id in [1, 2] {
@@ -554,6 +619,20 @@ fn an_x11_window_closes_its_popups_before_itself() {
 ///
 /// Red-check: leave out the input region, or the room for the shadow from its place, or keep the popup
 /// as the manager goes.
+/// ```diff linux
+/// src/window/linux/x11/window/popups.rs
+/// -native.take_input_on(page);
+/// ```
+/// ```diff linux
+/// src/window/popups.rs
+/// -let corner = f64::from(origin) + snap(scale.to_device(at)) - f64::from(shadow);
+/// +let corner = f64::from(origin) + snap(scale.to_device(at));
+/// ```
+/// ```diff linux
+/// src/window/popups.rs
+/// -.map(|shown| (shown.id, shown.native.clone(), room != Some(shown.shadow)))
+/// +.map(|shown| (shown.id, shown.native.clone(), false))
+/// ```
 fn a_press_on_the_shadow_of_an_x11_popup_falls_through() {
     let (server, _) = RustConnection::connect(None).expect("the X server answers");
     let owner = server.generate_id().expect("an id");
@@ -642,6 +721,16 @@ fn open_menu(fixture: &X11Fixture, xtest: &Xtest<'_>, handler: &RecordingWindowH
 ///
 /// Red-check: deliver each event where the server reports it, or let go of the pointer with the
 /// menu.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -let Some(held) = held.filter(|held| held.xid != xid && self.is_held(held, &event)) else {
+/// +let Some(held) = held.filter(|_| false) else {
+/// ```
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -let kept = pressed.is_some_and(|(xid, press)| self.hold_press(xid, gone, press));
+/// +let kept = false;
+/// ```
 fn a_press_under_an_x11_menu_ends_where_it_began() {
     let (fixture, handler) = focused("dragged under a menu");
     let xtest = Xtest::new(&fixture);
@@ -690,6 +779,11 @@ fn a_press_under_an_x11_menu_ends_where_it_began() {
 /// the menu.
 ///
 /// Red-check: take the press for older than the grab, as a time before it is.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -time: press.time,
+/// +time: press.time.wrapping_sub(1000),
+/// ```
 fn an_x11_menu_opens_by_a_press_a_window_manager_held_back() {
     let (fixture, handler) = focused("clicked to focus");
     let (other, _) = RustConnection::connect(None).expect("the X server answers");
@@ -737,9 +831,8 @@ fn an_x11_menu_opens_by_a_press_a_window_manager_held_back() {
     xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
 }
 
-/// The keyboard is another client's, and the pointer the menu got first is let go of again.
-///
-/// Red-check: leave the pointer grabbed as the keyboard is refused.
+/// The keyboard is another client's, and the pointer the menu got first is let go of again: by the
+/// host, and by the server as the menu's window goes.
 fn an_x11_menu_refused_the_keyboard_keeps_no_pointer() {
     let (fixture, handler) = focused("beside a keyboard grab");
     let xtest = Xtest::new(&fixture);
@@ -758,8 +851,13 @@ fn an_x11_menu_refused_the_keyboard_keeps_no_pointer() {
     assert!(!fixture.pointer_grabbed_elsewhere());
 }
 
-/// Red-check: let go of the grab as the newer menu goes, or let the window hold a pointer a menu
-/// has.
+/// Red-check: let go of the grab as the newer menu goes.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -self.give_back(held);
+/// +self.ungrab(held.pointer);
+/// +self.ungrab(held.keyboard);
+/// ```
 fn an_older_x11_menu_has_the_grab_back() {
     let (fixture, handler) = focused("with a menu over a menu");
     let xtest = Xtest::new(&fixture);
@@ -786,6 +884,11 @@ fn an_older_x11_menu_has_the_grab_back() {
 /// does with no menu.
 ///
 /// Red-check: follow the focus only where no grab is on.
+/// ```diff linux
+/// src/input/linux/x11/live.rs
+/// -if matches!(focus.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED) {
+/// +if focus.mode == NotifyMode::NORMAL {
+/// ```
 fn the_focus_that_leaves_under_an_x11_menu_ends_the_keys() {
     let (fixture, handler) = focused("that loses the focus");
     let xtest = Xtest::new(&fixture);
@@ -807,6 +910,11 @@ fn the_focus_that_leaves_under_an_x11_menu_ends_the_keys() {
 /// A press on the title bar the application draws takes the menu away and moves nothing.
 ///
 /// Red-check: let the chrome take the press before the menu.
+/// ```diff linux
+/// src/window/linux/x11/window.rs
+/// -_ if self.input.dismiss_menu() => {
+/// +_ if false => {
+/// ```
 fn a_press_on_the_title_bar_takes_an_x11_menu_away() {
     park_pointer();
     let handler = RecordingWindowHandler::new();
@@ -847,6 +955,16 @@ fn a_press_on_the_title_bar_takes_an_x11_menu_away() {
 /// that press.
 ///
 /// Red-check: give the pointer back at the server's time, or let go of it with the first menu.
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -let time = later(menu.time, press);
+/// +let time = x11rb::CURRENT_TIME;
+/// ```
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -let kept = pressed.is_some_and(|(xid, press)| self.hold_press(xid, gone, press));
+/// +let kept = false;
+/// ```
 fn the_press_that_closed_an_x11_menu_opens_the_next() {
     let (fixture, handler) = focused("with one menu after another");
     let xtest = Xtest::new(&fixture);
@@ -859,6 +977,10 @@ fn the_press_that_closed_an_x11_menu_opens_the_next() {
     };
     let press = handler.calls().into_iter().find_map(press);
     apply(&fixture, PopupCommand::Close(popup(7)));
+    assert!(
+        fixture.pointer_grabbed_elsewhere(),
+        "the window holds it for the press"
+    );
     xtest.send(BUTTON_RELEASE_EVENT, 1, (0, 0));
     handler.take_calls();
     let next = PopupShow::new(popup(8), page((420.0, 100.0), (100.0, 60.0)))
@@ -871,6 +993,11 @@ fn the_press_that_closed_an_x11_menu_opens_the_next() {
 /// The window's hover follows a press that crossed from the menu to it, or the other way round.
 ///
 /// Red-check: leave out the crossings held back while the button was down.
+/// ```diff linux
+/// src/input/linux/x11/live.rs
+/// -if xid != window && ended {
+/// +if false {
+/// ```
 fn the_hover_follows_a_press_across_an_x11_menu() {
     let (fixture, handler) = focused("hovered past a menu");
     let xtest = Xtest::new(&fixture);
@@ -914,6 +1041,15 @@ fn the_hover_follows_a_press_across_an_x11_menu() {
 /// the menu goes, as a compositor takes it away on Wayland.
 ///
 /// Red-check: leave the pointer with the menu, or hear the drag's pointer on its window alone.
+/// ```diff linux
+/// src/input/linux/x11/live.rs
+/// -self.give_to_drag(window);
+/// ```
+/// ```diff linux
+/// src/input/linux/x11/live/popups.rs
+/// -state.window_under(held.xid) == window && state.is_held(held, &held.press)
+/// +held.xid == window && state.is_held(held, &held.press)
+/// ```
 fn a_drag_begun_under_an_x11_menu_drops() {
     let (fixture, handler) = focused("dragged from a menu");
     let xtest = Xtest::new(&fixture);
@@ -968,6 +1104,14 @@ fn start_drag(fixture: &X11Fixture, ended: &Rc<RefCell<Option<OsDragEnd>>>) {
 /// is past the edge of; one over a popup that goes leaves the window.
 ///
 /// Red-check: leave out the call of `LoopDrag::popup_opened`, or of `popup_closed`.
+/// ```diff linux
+/// src/window/linux/x11/window/popups.rs
+/// -self.drag.popup_opened(native.xid.get(), self.window_ref());
+/// ```
+/// ```diff linux
+/// src/window/linux/x11/window/popups.rs
+/// -failure.contain(|| self.drag.popup_closed(popup.window.xid.get()));
+/// ```
 fn an_os_drag_over_an_x11_popup_is_its_windows() {
     let (fixture, handler) = focused("dragged over a popup");
     let xtest = Xtest::new(&fixture);

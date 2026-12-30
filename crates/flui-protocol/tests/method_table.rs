@@ -220,6 +220,7 @@ fn only_these_rows_change_the_app() {
             "app.explore",
             "app.launch",
             "app.reload",
+            "audit.text_scale",
             "clock.set",
             "dialog.answer",
             "dialog.answer_path",
@@ -236,6 +237,7 @@ fn only_these_rows_change_the_app() {
             "element.swipe",
             "element.tap",
             "element.type_text",
+            "emulation.set_preferences",
             "input.inject",
             "input.perform_actions",
             "input.release_actions",
@@ -514,6 +516,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
         driver_composed,
         [
             "app.launch",
+            "audit.text_scale",
             "input.perform_actions",
             "perf.expect",
             "session.attach",

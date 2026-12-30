@@ -13,9 +13,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    ClockSet, DialogSetAnswerer, EventsSubscribe, EventsUnsubscribe, Hold, InputInject,
-    InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus, PerfRead, PerfStart,
-    PerfStop, RecordingStart, RecordingStop,
+    ClockSet, DialogSetAnswerer, EmulationSetPreferences, EventsSubscribe, EventsUnsubscribe, Hold,
+    InputInject, InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus,
+    PerfRead, PerfStart, PerfStop, RecordingStart, RecordingStop,
 };
 use crate::input::{
     ActionSequence, InputSource, KeyAction, PointerAction, PointerButton, ScrollPhase,
@@ -136,6 +136,13 @@ impl Touching for ClockSet {
 
 /// Writes who answers the window's dialogs, the system writing none.
 impl Touching for DialogSetAnswerer {
+    fn touch(_: &Self::Params) -> Touch {
+        Touch::Sets
+    }
+}
+
+/// Writes the preferences the lease sets for the window, the empty set writing none.
+impl Touching for EmulationSetPreferences {
     fn touch(_: &Self::Params) -> Touch {
         Touch::Sets
     }

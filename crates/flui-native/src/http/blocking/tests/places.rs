@@ -40,6 +40,16 @@ fn sent(counters: &Counters, from: usize) -> Vec<String> {
 ///
 /// Red-check: count no origin (every request opens at once); hold every origin
 /// to one count (the other origin waits too).
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -        let sure = self.waiting.len().min(SURE.saturating_sub(self.taken));
+/// +        let sure = self.waiting.len();
+/// ```
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -        state.wait(origin, job);
+/// +        state.wait("", job);
+/// ```
 #[test]
 fn an_origin_is_sent_a_few_requests_at_once() {
     let (stack, counters) = servers();
@@ -85,8 +95,30 @@ fn an_origin_is_sent_a_few_requests_at_once() {
 /// Red-check: give every origin the larger room (an HTTP/1.1 server is opened
 /// a connection for each); count no shared places (the second origin takes as
 /// many, and leaves the client's threads to nobody else).
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -        let shared = if self.multiplexes {
+/// +        let shared = if true {
+/// ```
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -            self.shared += 1;
+/// @@
+/// -            self.shared -= 1;
+/// ```
 #[test]
 fn a_connection_that_carries_many_makes_room_for_more() {
+    {
+        let (stack, counters) = servers();
+        let plain = http(stack);
+        let _silent: Vec<_> = (0..=SURE)
+            .map(|_| plain.send(get("https://plain.test/silent")))
+            .collect();
+        eventually("the origin's room is taken", || counters.opened() >= SURE);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(counters.opened(), SURE, "one that carries one at a time");
+    }
+
     let (stack, counters) = servers();
     let http = http(stack);
     // The heads arrived, and their bodies are never read.
@@ -123,6 +155,11 @@ fn a_connection_that_carries_many_makes_room_for_more() {
 /// longest.
 ///
 /// Red-check: take the longest waiting (the busy origin's request is next).
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -                Some((origin, (entry.taken, *turn)))
+/// +                Some((origin, *turn))
+/// ```
 #[test]
 fn the_next_place_goes_to_the_origin_with_the_fewest_under_way() {
     let (stack, counters) = servers();
@@ -155,6 +192,11 @@ fn the_next_place_goes_to_the_origin_with_the_fewest_under_way() {
 ///
 /// Red-check: follow it on the place it has (the other origin is sent one
 /// more than its room).
+/// ```diff
+/// src/http/blocking.rs
+/// -            Ok(Hop::Redirected) if request.url.origin() == from.origin() => {}
+/// +            Ok(Hop::Redirected) if true => {}
+/// ```
 #[test]
 fn a_redirect_waits_for_a_place_at_its_new_origin() {
     let (stack, counters) = servers();
@@ -192,6 +234,15 @@ fn a_redirect_waits_for_a_place_at_its_new_origin() {
 /// kept is given up as it ends rather than when they fall.
 ///
 /// Red-check: start a thread per request; leave the deadline to fall.
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -            .saturating_sub(state.idle + state.starting + free)
+/// +            .saturating_sub(state.starting + free)
+/// ```
+/// ```diff
+/// src/http/blocking/watchdog.rs
+/// -            watched.set(self.id, None);
+/// ```
 #[test]
 fn requests_in_a_row_leave_one_thread_and_no_deadline() {
     let (stack, _) = Scripted::new(Body::Chunks(1));
@@ -224,6 +275,11 @@ fn an_idle_thread_leaves() {
 /// place up; while other threads run, it waits for one of them.
 ///
 /// Red-check: answer nothing (the caller waits for its deadline).
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -            Err(error) if state.threads == 0 => {
+/// +            Err(error) if false => {
+/// ```
 #[test]
 fn a_request_no_thread_starts_for_is_refused_or_waits() {
     let (stack, counters) = servers();
@@ -253,6 +309,14 @@ fn a_request_no_thread_starts_for_is_refused_or_waits() {
 /// the request's place.
 ///
 /// Red-check: let the panic through (the thread ends, and its place with it).
+/// ```diff
+/// src/http/blocking/workers.rs
+/// -            let moved = catch(|| job(&place)).unwrap_or_else(|panic| {
+/// -                discard_payload(panic.into_payload());
+/// -                None
+/// -            });
+/// +            let moved = job(&place);
+/// ```
 #[test]
 fn a_panicking_waker_costs_neither_a_thread_nor_a_place() {
     let (stack, _) = Scripted::answering(|_| {

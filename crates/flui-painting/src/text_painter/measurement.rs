@@ -394,7 +394,7 @@ fn apply_resolved_style(
             let factor = match (&sizing.0, intent) {
                 (_, TextSizingIntent::Fixed) | (Policy::Fixed, _) => 1.0,
                 (Policy::Linear(factor), _) => *factor,
-                (Policy::Exact(_), _) => resolved / request.size.value(),
+                (Policy::Exact(..), _) => resolved / request.size.value(),
             };
             sized = sized.with_letter_spacing(spacing * factor);
         }

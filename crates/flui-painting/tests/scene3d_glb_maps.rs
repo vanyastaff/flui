@@ -387,6 +387,8 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
         ("[1,-1]", [1.0, 0.0, 0.0, 1.0]),
         ("[-1,1]", [-1.0, 0.0, 0.0, 1.0]),
         ("[-0.00001,0.00001]", [-1.0, 0.0, 0.0, 1.0]),
+        ("[1e-20,1]", [1.0, 0.0, 0.0, -1.0]),
+        ("[-1e-20,1]", [-1.0, 0.0, 0.0, 1.0]),
     ] {
         let material = format!(
             r#"{{"normalTexture":{{"index":0,"extensions":{{"KHR_texture_transform":{{"scale":{scale}}}}}}}}}"#

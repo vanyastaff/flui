@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// How many panes a later one in no group looks back over.
-const MOST_PANES: usize = 32;
+pub(super) const MOST_PANES: usize = 32;
 
 impl FramePainter {
     /// Record a backdrop read at this position, before recording its children.
@@ -161,6 +161,7 @@ impl FramePainter {
             is_group_given: group.is_some(),
             region_pass: self.region_pass,
             ends_a_rect: false,
+            read: None,
             stage: None,
         };
         self.join_an_earlier_pane(&mut op, domain);
@@ -248,7 +249,7 @@ impl FramePainter {
 
     /// The pixels `op`, which is under no image filter, reads of the target, or more: a layer it is in may
     /// be cut to fewer.
-    fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
+    pub(super) fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
         let target = Attachment {
             origin: AttachmentOrigin::ROOT,
             size: self.size,

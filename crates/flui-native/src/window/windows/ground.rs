@@ -209,6 +209,12 @@ mod tests {
     /// A window that the application put into FLUI's keeps what it has drawn as the ground changes.
     ///
     /// Red-check: leave `WS_CLIPCHILDREN` out of the style a window is made with.
+    /// ```diff windows
+    /// src/window/windows/window.rs
+    /// -            let style = WS_CLIPCHILDREN
+    /// -                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(frame_style(
+    /// +            let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(frame_style(
+    /// ```
     #[test]
     fn the_ground_stays_off_a_window_inside() {
         /// `SS_WHITERECT`: a rectangle of one of the system's colours.
@@ -257,9 +263,17 @@ mod tests {
     /// Where no frame reaches, a window is in the colour of its frames, opaque, and a window on a
     /// material is clear, both from the moment that changes.
     ///
-    /// Red-check: have `WM_ERASEBKGND` leave the surface as it is, or fill it with a brush, which
-    /// writes no alpha; leave `ground_changed` out of `SetMaterial`, and the window shows its
-    /// colour where Mica is to be.
+    /// Red-check: have `WM_ERASEBKGND` leave the surface as it is, or leave `ground_changed`
+    /// out of `SetMaterial`, and the window shows its colour where Mica is to be.
+    /// ```diff windows
+    /// src/window/windows/proc.rs
+    ///                          let surface = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+    /// -                        ctx.lays_ground(hwnd, surface);
+    /// ```
+    /// ```diff windows
+    /// src/window/windows/window.rs
+    /// -                    ctx.ground_changed(self.hwnd);
+    /// ```
     #[test]
     fn a_window_has_its_colour_where_no_frame_reaches_and_nothing_on_a_material() {
         let platform = crate::WindowsPlatform::try_new().expect("platform");

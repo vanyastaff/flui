@@ -49,6 +49,12 @@ fn the_quit_is_heard_once() {
 ///
 /// Red-check: quit whatever the handler answers — the kept-running rows find
 /// the platform stopped.
+/// ```diff
+/// src/owner/app_delivery.rs
+/// -let Asked { answer, after } = self.question(<dyn AppHandler>::quit_asked);
+/// +let Asked { after, .. } = self.question(<dyn AppHandler>::quit_asked);
+/// +let answer = Called::Returned(QuitAnswer::Quit);
+/// ```
 fn a_quit_the_user_asks_for_is_the_handlers_to_decide() {
     use flui_native::QuitAnswer::{KeepRunning, Quit};
     for (case, answer, panics) in [

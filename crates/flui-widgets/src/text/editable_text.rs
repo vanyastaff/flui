@@ -59,6 +59,7 @@ use flui_view::handler::ref_callback;
 mod apple_keys;
 mod clipboard;
 mod cursor_area;
+mod drag_claim;
 mod edit_commands;
 mod edit_observer;
 mod field_semantics;
@@ -81,6 +82,7 @@ use edit_commands::{HistoryAction, SelectAllTextAction};
 use input_requests::{CompositionCommit, KeyboardRequest};
 use platform_selection::PlatformSelection;
 
+use drag_claim::FieldDragClaim;
 pub use handles::{CaretHandle, LongPressSelection};
 use handles::{FieldHandles, FieldLongPress, HandleParts};
 
@@ -241,7 +243,7 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 ///
 /// A drag of a mouse or a pen selects. A double click selects a word and a third one a
 /// paragraph, a line on Linux and all of a field of one line, and a mouse drag from there
-/// goes on by as much. A click with Shift selects from where the selection began, on macOS
+/// goes on by as much, a finger's from a double tap by word. A click with Shift selects from where the selection began, on macOS
 /// and iOS from its farther end. A touch shows handles.
 ///
 /// # Not supported
@@ -519,7 +521,7 @@ impl EditableText {
     /// - Up, Down, Page Up and Page Down move the caret by the lines on
     ///   screen, keeping its x through shorter ones; Home and End, and the
     ///   chords with Cmd or Ctrl, follow the platform (ADR-0485).
-    /// - A mouse or a pen drag selects; a finger scrolls the field and places
+    /// - A mouse or a pen drag selects, and a finger's after a double tap; any other finger scrolls the field and places
     ///   the caret with a tap.
     ///
     /// ```
@@ -933,6 +935,7 @@ pub struct EditableTextState {
     direction: Rc<Cell<TextDirection>>,
     /// The touch long press that selects a word and shows its handles.
     long_press: FieldLongPress,
+    drag_claim: FieldDragClaim,
     /// Whether the host serving the field draws its selection UI, which the
     /// field then draws and recognizes none of.
     platform_selection: Rc<PlatformSelection>,
@@ -996,6 +999,7 @@ impl StatefulView for EditableText {
             platform: Rc::new(Cell::new(TargetPlatform::Unknown)),
             direction: Rc::new(Cell::new(TextDirection::Ltr)),
             long_press: FieldLongPress::new(),
+            drag_claim: FieldDragClaim::default(),
             platform_selection: Rc::new(PlatformSelection::new(ctx.rebuild_handle())),
             on_submitted: Rc::new(RefCell::new(self.on_submitted.clone())),
             on_changed: Rc::new(RefCell::new(self.on_changed.clone())),
@@ -1043,9 +1047,11 @@ impl EditableTextState {
             flui_view::environment::VsyncScope::maybe_of(ctx),
             ctx.haptics(),
         );
+        let policy = flui_view::environment::GesturePolicy::of(ctx);
+        self.drag_claim.build(policy.clone(), &self.selection_drag);
         let drag = Rc::downgrade(&self.selection_drag);
         self.long_press.build(
-            flui_view::environment::GesturePolicy::of(ctx),
+            policy,
             &self.touch_handles,
             // A long press takes its contact from the field's own drag.
             Rc::new(move || {

@@ -497,6 +497,16 @@ which also apply at once.
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
 
+### An app bar's title is one line that grows as far as the bar has room
+
+`AppBar` publishes, over its title, a limit of one line with an ellipsis and a `MediaQuery` whose text
+sizing is at most the toolbar's height over the height of the title's line, and never below 1. The bar has a
+fixed height, so a title that wraps or grows past it is painted over what is under the bar. For the default bar
+and title that is twice the authored size, the growth WCAG 2.2 SC 1.4.4 asks for, where a fixed factor would not
+follow a taller bar. A sizing the platform answers size by size is left as it is, since it has no one factor.
+
+**Test** (`tests/app_bar.rs`): `a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar`.
+
 ### A control's state colours are one record read at paint
 
 `ButtonStyleButtonCore`'s state and its controller's listener share one `ButtonStyleSource`, the

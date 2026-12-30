@@ -46,6 +46,24 @@ fn a_check_that_did_not_pass_says_why() {
             Some("the audit could not check 0 of its rules"),
         ),
         (
+            "audit.text_scale",
+            json!({ "verdict": "cannot_verify", "checked": ["text_cut"], "text_scales_not_checked": [
+                { "scale": 1.5, "reason": "the window did not settle" },
+                { "scale": 2.0, "reason": "the window did not settle" },
+            ] }),
+            Some("the audit could not judge the window at 2 of its text scales"),
+        ),
+        (
+            "audit.text_scale",
+            json!({ "verdict": "cannot_verify", "checked": ["text_cut"],
+                "not_checked": [{ "rule": "unreachable", "reason": "at 1: a region is unread" }],
+                "text_scales_not_checked": [{ "scale": 2.0, "reason": "the window did not settle" }] }),
+            Some(
+                "the audit could not judge the window at 1 of its text scales, nor check 1 of its \
+                 rules at the others",
+            ),
+        ),
+        (
             "app.reload",
             json!({ "outcome": "unchanged", "elapsed_ms": 4 }),
             None,
