@@ -125,6 +125,15 @@ impl BandParts<'_> {
                 obstruction: 0.0,
             });
         };
+        if outside && self.items.geometry.scroll_offset_correction.is_some() {
+            // The walk moved the anchor, so the viewport lays the list out again and the header is
+            // settled then: a header that moved the anchor back here would leave no correction to
+            // return, and the rows would stay where the walk put them before it.
+            return Ok(Stuck {
+                kept: Some(header),
+                obstruction: 0.0,
+            });
+        }
         if outside {
             let anchor = (
                 virtualizer

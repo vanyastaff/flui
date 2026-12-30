@@ -722,3 +722,65 @@ pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_
         assert_eq!(kept(&run, list_kind), Some(0), "{list_kind:?}");
     }
 }
+
+/// [`Extents`] after a change: header 0 took from row 40 the 10 px it grew by.
+#[derive(Debug)]
+struct Traded;
+
+impl ItemExtentDelegate for Traded {
+    fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        match index {
+            0 => ROW + 10.0,
+            40 => ROW - 10.0,
+            _ => ROW,
+        }
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        false
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        true
+    }
+}
+
+/// In one frame a row of the band above the leading edge shrinks by what the stuck header, which
+/// the band has left, grows. The two moves of the row at the leading edge cancel, and the frame
+/// shows it where it was, not where the first of them put it.
+pub(super) fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place() {
+    let axis = AxisDirection::TopToBottom;
+    for list_kind in LISTS {
+        let every: Vec<usize> = (0..70).collect();
+        let node = list(list_kind, axis, ROW, true, &every);
+        let mut run = mounted(axis, 0.0, [node]);
+        // Every row above is measured on the way, so none stands at an estimate that could move.
+        for pixels in [300.0, 600.0, PAST_THE_BAND] {
+            scroll_to(&mut run, pixels);
+        }
+        for (label, extent) in [("row0", ROW + 10.0), ("row40", ROW - 10.0)] {
+            let row = run.id(label);
+            run.update::<RenderColoredBox>(row, |row| {
+                let _impact = row.set_preferred_size(sized(axis, extent, CROSS));
+            });
+        }
+        if list_kind == List::Authored {
+            let list = run.id("list");
+            run.update::<RenderSliverVariedExtentList>(list, |list| {
+                let _impact = list.set_delegate(Rc::new(Traded));
+            });
+        }
+        run.pump();
+        assert_eq!(pixels(&run), PAST_THE_BAND, "{list_kind:?}");
+        assert_eq!(
+            rect_in_root(&run, "row0"),
+            physical(axis, (0.0, ROW + 10.0), (0.0, CROSS)),
+            "{list_kind:?}: the header at the leading edge"
+        );
+        assert_eq!(
+            rect_in_root(&run, "row51"),
+            physical(axis, (ROW, 2.0 * ROW), (0.0, CROSS)),
+            "{list_kind:?}: the row after the one at the leading edge"
+        );
+    }
+}

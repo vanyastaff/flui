@@ -676,7 +676,7 @@ impl<'a> Run<'a> {
                 && to <= known
                 && to - from > -KEPT
                 && pixels > NEAR
-                && end - pixels > NEAR
+                && last.index + 1 < self.model.rows.len()
                 && to > NEAR
             {
                 let delta = to - from;
@@ -722,7 +722,8 @@ struct Refused {
 
 /// The shortest sequence of each kind the model once refused: a list that rested past its end over
 /// blank space, one whose two estimates brought each other's rows in sight until the frame gave up, and
-/// rows in sight that were built anew when shorter ones came in above them.
+/// rows in sight that were built anew when shorter ones came in above them, and rows left out of
+/// place under a header that grew by what a row before them shrank.
 #[test]
 fn a_lazy_list_does_what_the_model_once_refused() {
     use Step::{By, Extent, Insert, Move, Remove, To, Viewport};
@@ -787,6 +788,26 @@ fn a_lazy_list_does_what_the_model_once_refused() {
                 reversed: false,
             },
             steps: vec![Viewport(155), Insert(121, vec![1, 1, 10, 10])],
+        },
+        Refused {
+            what: "rows under a header that grew",
+            extents: &[
+                26, 38, 233, 40, 10, 24, 10, 66, 10, 43, 10, 10, 10, 10, 10, 10,
+            ],
+            viewport: 60,
+            shape: Shape {
+                host: Host::Measured,
+                finds: false,
+                sticky: true,
+                reversed: false,
+            },
+            steps: vec![
+                Move(5, 16),
+                Insert(21, vec![10, 10, 10]),
+                Insert(44, vec![10, 16, 14, 11]),
+                By(294),
+                Move(161, 116),
+            ],
         },
     ];
     for case in refused {
