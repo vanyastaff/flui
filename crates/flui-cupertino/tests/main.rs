@@ -42,6 +42,8 @@ mod performs;
 mod refresh_indicator;
 #[path = "selection_handles.rs"]
 mod selection_handles;
+#[path = "selection_popup.rs"]
+mod selection_popup;
 #[path = "selection_toolbar.rs"]
 mod selection_toolbar;
 
@@ -114,6 +116,14 @@ fn component_contracts() {
         (
             "selection_handles::a caret box takes the touch over the line",
             selection_handles::a_caret_box_takes_the_touch_over_the_line,
+        ),
+        (
+            "selection_popup::a secondary click opens the macOS menu on a desktop",
+            selection_popup::a_secondary_click_opens_the_macos_menu_on_a_desktop,
+        ),
+        (
+            "selection_popup::a phone keeps the plain menu",
+            selection_popup::a_phone_keeps_the_plain_menu,
         ),
         (
             "selection_toolbar::the toolbar is a rounded bar whose arrow points at the selection",

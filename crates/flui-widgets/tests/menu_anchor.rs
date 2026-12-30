@@ -11,12 +11,15 @@ use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset};
-use flui_objects::CrossAxisAlignment;
-use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+use flui_objects::{CrossAxisAlignment, RenderBackdropFilter, RenderClipRRect, RenderDecoratedBox};
+use flui_painting::DrawOp;
+use flui_painting::paint::{FilterLength, ImageFilter};
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, BoxShadow, Color};
 use flui_painting::typography::TextStyle;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
@@ -583,7 +586,9 @@ fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
         ("hover label", plain.clone().hover_label(red), false),
         (
             "backdrop",
-            plain.clone().backdrop(ImageFilter::blur(FilterLength::new(2.0))),
+            plain
+                .clone()
+                .backdrop(ImageFilter::blur(FilterLength::new(2.0))),
             false,
         ),
         (
@@ -685,7 +690,7 @@ fn the_label_under_the_mouse_takes_its_own_colour() {
     let mut live = Scene::new().style(style).mount();
     live.press_export();
     let csv = live.item(CSV);
-    let mut labels = |live: &mut Live| {
+    let labels = |live: &mut Live| {
         let drawn = live
             .t
             .frame()
@@ -763,12 +768,15 @@ fn a_backdrop_is_filtered_within_the_surface_s_corners() {
         Some((menu.width, menu.height)),
         "the filter covers the menu"
     );
-    let clips = frame.read_all::<Mounted<RenderClipRRect>, BorderRadius>(|clip| {
-        *clip.configuration().border_radius()
+    let clips = frame.read_all::<Mounted<RenderClipRRect>, f64>(|clip| {
+        clip.configuration().shape().0.top_left.x
     });
     assert_eq!(
-        clips.iter().map(|(_, radius)| *radius).collect::<Vec<BorderRadius>>(),
-        [BorderRadius::circular(8.0)],
+        clips
+            .iter()
+            .map(|(_, radius)| *radius)
+            .collect::<Vec<f64>>(),
+        [8.0],
         "the filter ends at the surface's corners"
     );
     let decorations = frame.read_all::<Mounted<RenderDecoratedBox>, (bool, bool)>(|decorated| {

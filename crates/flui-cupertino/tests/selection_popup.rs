@@ -1,0 +1,163 @@
+//! The menu a secondary click opens over a selection under a `CupertinoApp`: on
+//! a desktop a frosted panel 222 px wide with corners of radius 8 whose item
+//! under the mouse takes the theme's colour, on a phone the plain menu.
+
+use flui_cupertino::{CupertinoApp, CupertinoThemeData};
+use flui_objects::{RenderBackdropFilter, RenderDecoratedBox};
+use flui_protocol::locator::Locator;
+use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
+use flui_sdk::painting::DrawOp;
+use flui_sdk::painting::styling::Color;
+use flui_sdk::platform::{Brightness, TargetPlatform};
+use flui_sdk::widgets::{GestureCommand, Intent, SelectionArea, Text};
+use flui_testing::scenario::{Find, HeldPointer, One, TestWindow, Tester, WindowSpec, find};
+
+const TEXT: &str = "alpha beta";
+const THEME: Color = Color::rgb(0x12, 0x34, 0x56);
+const CONTRAST: Color = Color::rgb(0xFE, 0xDC, 0xBA);
+
+/// A command of the page's own.
+#[derive(Clone, Copy, Debug)]
+struct Look;
+impl Intent for Look {}
+
+/// The menu item `label` names.
+fn item(label: &str) -> Find<One> {
+    Find::from_locator(Locator::role(Role::MenuItem).name(label))
+}
+
+/// An app on `platform` whose text was clicked with the secondary button.
+fn clicked(brightness: Brightness, platform: TargetPlatform) -> Tester {
+    let mut theme = CupertinoThemeData::default();
+    theme.brightness = Some(brightness);
+    theme.primary_color = Some(THEME.into());
+    theme.primary_contrasting_color = Some(CONTRAST.into());
+    let mut t = Tester::mount_in(
+        CupertinoApp::new(
+            SelectionArea::new(Text::new(TEXT)).menu_command(GestureCommand::new("Look", Look)),
+        )
+        .theme(theme),
+        TestWindow::new(WindowSpec::new(500, 400).platform(platform)),
+    );
+    t.secondary_tap(&find::text(TEXT));
+    t.settle();
+    t
+}
+
+/// The fills of the menu's boxes and the colours of its labels, in painting order.
+fn looks(t: &mut Tester) -> (Vec<Color>, Vec<Color>) {
+    let menu = t.rect(&find::role(Role::Menu));
+    let mut frame = t.frame();
+    let fills = frame
+        .read_all::<Mounted<RenderDecoratedBox>, Option<Color>>(|decorated| {
+            decorated.configuration().decoration().color
+        })
+        .into_iter()
+        .filter(|(at, _)| at.rect().is_some_and(|at| at.left() >= menu.x && at.top() >= menu.y))
+        .filter_map(|(_, color)| color)
+        .collect();
+    let labels = frame
+        .draw_commands(&find::role(Role::Menu))
+        .expect("the menu is drawn")
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Paragraph { fill, .. } => fill.color(),
+            _ => None,
+        })
+        .collect();
+    (fills, labels)
+}
+
+/// On a desktop the menu is the macOS panel in the light and in the dark, and
+/// the item under the mouse takes the theme's primary colour with the contrasting
+/// label.
+///
+/// Red-check: keep the plain popup; follow no brightness; draw no blur; leave the
+/// label its colour under the mouse.
+/// ```diff
+/// src/selection_popup.rs
+/// -        self.menu.styled_presenter(ctx, origin, self.style(ctx))
+/// +        self.menu.presenter(ctx, origin)
+/// ```
+/// ```diff
+/// src/selection_popup.rs
+/// -            Some((of, style)) if *of == colors => Rc::clone(style),
+/// +            Some((_, style)) => Rc::clone(style),
+/// ```
+/// ```diff
+/// src/selection_popup.rs
+/// -            .hover_label(self.hover_label)
+/// +
+/// ```
+pub fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
+    for platform in [
+        TargetPlatform::macOS,
+        TargetPlatform::Linux,
+        TargetPlatform::Windows,
+    ] {
+        for (brightness, background, label) in [
+            (
+                Brightness::Light,
+                Color::rgba(0xFF, 0xFF, 0xFF, 0xB2),
+                Color::BLACK,
+            ),
+            (
+                Brightness::Dark,
+                Color::rgba(0x30, 0x30, 0x30, 0xB2),
+                Color::WHITE,
+            ),
+        ] {
+            let case = format!("{platform:?} {brightness:?}");
+            let mut t = clicked(brightness, platform);
+            let menu = t.rect(&find::role(Role::Menu));
+            assert!((menu.width - 222.0).abs() < 1e-6, "{case}: {menu:?}");
+            assert!(
+                t.frame().only::<Mounted<RenderBackdropFilter>>().is_ok(),
+                "{case}: the panel is frosted"
+            );
+            let look = t.rect(&item("Look"));
+            assert!(
+                (look.x - menu.x - 6.0).abs() < 1.5 && (21.0..=26.0).contains(&look.height),
+                "{case}: a row fills the panel but for its padding: {look:?} in {menu:?}"
+            );
+            let (fills, labels) = looks(&mut t);
+            assert!(fills.contains(&background), "{case}: {fills:?}");
+            assert!(!fills.contains(&THEME), "{case}: nothing is under the mouse");
+            assert!(labels.contains(&label), "{case}: {labels:?}");
+            assert!(!labels.contains(&CONTRAST), "{case}: {labels:?}");
+            HeldPointer::mouse().move_to(&mut t, look.center());
+            t.settle();
+            let (fills, labels) = looks(&mut t);
+            assert!(fills.contains(&THEME), "{case}: the item is lit: {fills:?}");
+            assert_eq!(
+                labels.iter().filter(|color| **color == CONTRAST).count(),
+                1,
+                "{case}: its label alone contrasts: {labels:?}"
+            );
+            t.finish();
+        }
+    }
+}
+
+/// A phone's menu, which a mouse beside it opens, keeps the plain look with
+/// rows a finger can hit.
+///
+/// Red-check: give iOS the desktop's menu.
+/// ```diff
+/// src/selection_popup.rs
+/// -            TargetPlatform::iOS | TargetPlatform::Android | TargetPlatform::Fuchsia
+/// +            TargetPlatform::Android | TargetPlatform::Fuchsia
+/// ```
+pub fn a_phone_keeps_the_plain_menu() {
+    for platform in [TargetPlatform::iOS, TargetPlatform::Android] {
+        let mut t = clicked(Brightness::Light, platform);
+        assert!(
+            t.frame().only::<Mounted<RenderBackdropFilter>>().is_err(),
+            "{platform:?}: the menu is not frosted"
+        );
+        let look = t.rect(&item("Look"));
+        assert!(look.height >= 44.0, "{platform:?}: {look:?}");
+        t.finish();
+    }
+}
