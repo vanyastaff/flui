@@ -1,6 +1,7 @@
 //! Turning the executor for one window's slot, the failures that turn leaves
 //! and the device's health as the host reports it.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::shared_host::resume_unless_unwinding;
 use super::{HostSlot, Placed, RasterHost, SlotTurn};
 
@@ -307,18 +308,6 @@ impl RasterHost {
         SlotTurn::Clean
     }
 
-    /// The web gives no device up here: its owner replaces the whole context
-    /// (ADR-0305 §8), and no application's request reaches the host.
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn turn_device_return(
-        &mut self,
-        _address: PresentationAddress,
-        _now: web_time::Instant,
-        _asked: bool,
-    ) -> bool {
-        false
-    }
-
     /// Move the return of a given-up device on (ADR-0602), before `address`'s
     /// frame at `now`: `asked` when its application asked for a try. A full
     /// lifecycle queue is turned for that window's slot and sent to again.
@@ -462,6 +451,8 @@ impl Placed {
     pub(super) fn user_acted(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         self.device_return.act();
+        #[cfg(target_arch = "wasm32")]
+        debug_assert!(!self.is_given_up(), "BUG: the web gives no device up here");
     }
 
     /// When a window's frame next has something to do for the return of a
@@ -469,8 +460,9 @@ impl Placed {
     pub(super) fn return_deadline(&self, now: web_time::Instant) -> Option<web_time::Instant> {
         #[cfg(not(target_arch = "wasm32"))]
         let deadline = self.device_return.deadline(self, now);
+        // Never given up there (`is_given_up`).
         #[cfg(target_arch = "wasm32")]
-        let deadline = None;
+        let deadline = self.is_given_up().then_some(now);
         deadline
     }
 }

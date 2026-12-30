@@ -543,7 +543,11 @@ impl RasterHost {
         wanted: SurfaceWants,
         retry: bool,
     ) -> BeforeFrame {
+        #[cfg(not(target_arch = "wasm32"))]
         let retry_failed = self.turn_device_return(address, now, retry);
+        // The web replaces its whole context (ADR-0305 §8): no try is made here.
+        #[cfg(target_arch = "wasm32")]
+        let retry_failed = retry;
         let restored = self.restore_due(address, now);
         let changed = self.follow_display(address, wanted.display)
             | self.follow_text_stripes(address, wanted.stripes)

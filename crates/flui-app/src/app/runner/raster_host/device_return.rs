@@ -68,6 +68,9 @@ pub(super) struct DeviceReturn {
     used: usize,
     /// Since when the device renders.
     healthy_since: Option<Instant>,
+    /// The `RetryDevice` commands sent: while the executor served fewer, a
+    /// device is on its way to it.
+    sent: u64,
     /// Workers no longer waited for that may still ask the driver.
     hanging: Vec<WorkerRun>,
 }
@@ -203,9 +206,7 @@ impl DeviceReturn {
             Attempt::Driver { worker, .. } if worker.has_ended() => Some(now),
             Attempt::Driver { until, .. } => Some(*until),
             Attempt::Surface(_) => act,
-            Attempt::Sent => {
-                (placed.sender.device().retries.served >= placed.retries_sent).then_some(now)
-            }
+            Attempt::Sent => (placed.sender.device().retries.served >= self.sent).then_some(now),
             Attempt::Waiting if !waits.asked.is_empty() => Some(now),
             Attempt::Waiting => {
                 let answers_again = self.hanging.iter().any(WorkerRun::has_ended);
@@ -241,7 +242,7 @@ impl DeviceReturn {
             Attempt::Waiting => return self.start_due(&turn),
             Attempt::Sent => {
                 let retries = turn.placed.sender.device().retries;
-                if retries.served < turn.placed.retries_sent {
+                if retries.served < self.sent {
                     waits.attempt = Attempt::Sent;
                     return;
                 }
@@ -271,6 +272,9 @@ impl DeviceReturn {
         });
         match moved {
             Ok(attempt) => {
+                if matches!(attempt, Attempt::Sent) {
+                    self.sent += 1;
+                }
                 if let Some(waits) = &mut self.given_up {
                     waits.act = false;
                     waits.attempt = attempt;
@@ -347,7 +351,6 @@ where
         } = probe;
         (self.send)(self.placed, RasterCommand::RetryDevice { device }).map_err(Failed::Refused)?;
         self.placed.surfaces = factory;
-        self.placed.retries_sent += 1;
         Ok(Attempt::Sent)
     }
 
