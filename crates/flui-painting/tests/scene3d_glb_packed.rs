@@ -1,6 +1,6 @@
 //! A `.glb` whose views are packed as `KHR_meshopt_compression` says.
 //!
-//! The packed bytes are those `meshoptimizer` holds its own decoder to
+//! The packed bytes come from `meshoptimizer`: most are those it holds its own decoder to
 //! (`demo/tests.cpp` at `f2b5da2c1fbc763a63f273c0f26fcf7e99e974ce`), so both read them alike.
 
 use flui_painting::scene3d::{GlbError, Mesh3d, Scene3d};
@@ -38,6 +38,13 @@ const VERTICES_EVERY_WAY: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x62
 ];
 
+/// Sixteen elements of two shorts, 260 and 514 by turns with 250 and 510, whose differences are of shorts.
+const HALVES: &[u8] = &[
+    0xa1, 0x9b, 0x00, 0x13, 0x14, 0x13, 0x14, 0x13, 0x14, 0x13, 0x14, 0x13, 0x14, 0x13, 0x14, 0x13,
+    0x14, 0x13, 0x02, 0x07, 0x87, 0x87, 0x87, 0x87, 0x87, 0x87, 0x87, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x01,
+    0x02, 0x02, 0x01,
+];
 /// Triangles that start anew and state an index beside the last.
 const TRIANGLES: &[u8] = &[
     0xe1, 0xf0, 0x10, 0xfe, 0x1f, 0x3d, 0x00, 0x0a, 0x00, 0x76, 0x87, 0x56, 0x67, 0x78, 0xa9, 0x86,
@@ -172,6 +179,18 @@ fn vertices_come_out_of_every_packing() {
     for packed in [VERTICES_0, VERTICES_1, VERTICES_EVERY_WAY] {
         let read = vertices((packed, r#""mode":"ATTRIBUTES""#), (12, 4), (5123, 8));
         assert_eq!(read.expect("the vertices read"), square, "{:x}", packed[1]);
+    }
+
+    let read = vertices((HALVES, r#""mode":"ATTRIBUTES""#), (4, 16), (5121, 2));
+    let bytes = |x: u16, z: u16| [x.to_le_bytes(), z.to_le_bytes()].concat();
+    for (at, (place, uv)) in read.expect("the vertices read").into_iter().enumerate() {
+        let element = if at % 2 == 0 {
+            bytes(260, 514)
+        } else {
+            bytes(250, 510)
+        };
+        let [x, y, z, w] = [0, 1, 2, 3].map(|at| f32::from(element[at]));
+        assert_eq!((place, uv), ([x, y, z], [z, w]), "{at}");
     }
 
     let many: Vec<[u8; 4]> = (0..600_u32)
