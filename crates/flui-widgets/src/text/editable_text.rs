@@ -229,7 +229,7 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 ///
 /// The field answers [`CopySelectionTextIntent`] and [`PasteTextIntent`] on
 /// its own focus node — the chain a `Shortcuts` resolves an intent against
-/// when this field holds the primary focus — so the clipboard
+/// when this field holds the primary focus, so the clipboard
 /// bindings [`DefaultFocusTraversal`](crate::DefaultFocusTraversal) installs
 /// under every application root ([`app_root`](crate::app_root)) reach it.
 /// Its actions are layered over the chain visible at its position, and are
