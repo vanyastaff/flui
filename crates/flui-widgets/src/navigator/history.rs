@@ -462,6 +462,9 @@ pub(crate) enum DeferredEffect {
     /// on the next one, which is exactly the timing ADR-0064's
     /// navigator-consumer constraint rules out.
     AwaitPush(RouteId, AnimationRunFuture),
+    /// This route entered with another over it, which the top never changed for:
+    /// it takes no focus until it is on top.
+    AddedUnder(RouteId),
     /// This route was told of a new neighbour below or above it, so what its
     /// `PageHandle` answers may have changed: its overlay entry rebuilds,
     /// outside the borrow, as Flutter's `ModalRoute.didChangePrevious` calls
@@ -1075,8 +1078,8 @@ impl RouteHistory {
 
     /// Replace the entries between `keep` (the bottom, for `None`) and `stays`
     /// with `below`, in one flush: those that left complete, and the new ones
-    /// enter quietly. `stays` and all above it are as they were. Nothing changes
-    /// when `stays` is not here above `keep`.
+    /// enter quietly. `stays`, which is above `keep`, and all above it are as they
+    /// were.
     ///
     /// Each route arrives with the id the caller already bound it to.
     pub(crate) fn replace_under_with_ids<R: Route>(
@@ -1085,11 +1088,12 @@ impl RouteHistory {
         below: Vec<(RouteId, R)>,
         stays: RouteId,
     ) {
-        let place = |id| self.entries.iter().position(|entry| entry.id() == id);
-        let first = keep.and_then(place).map_or(0, |index| index + 1);
-        let Some(end) = place(stays).filter(|&end| end >= first) else {
-            return;
+        let place = |id| {
+            let found = self.entries.iter().position(|entry| entry.id() == id);
+            found.expect("BUG: a page the Router read from this navigator just now is here")
         };
+        let first = keep.map_or(0, |keep| place(keep) + 1);
+        let end = place(stays);
         let mut displaced = Vec::new();
         for entry in &mut self.entries[first..end] {
             if entry.state.is_present() {
@@ -1305,6 +1309,10 @@ impl RouteHistory {
                 RouteLifecycle::Adding => {
                     if can_remove_or_add || next.is_none() {
                         self.entries[position].did_add(next.is_none());
+                        if next.is_some() {
+                            let added = self.entries[position].id();
+                            self.owed.push(DeferredEffect::AddedUnder(added));
+                        }
                         advance = false;
                     }
                 }

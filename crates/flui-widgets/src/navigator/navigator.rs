@@ -520,6 +520,15 @@ impl NavigatorShared {
                     // settle within that same flush instead of on the next
                     // one.
                     DeferredEffect::AwaitPush(route, future) => self.await_push(route, future),
+                    // Before its page is built, whose autofocus would take the
+                    // keyboard from the top.
+                    DeferredEffect::AddedUnder(route) => {
+                        let modals =
+                            modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
+                        if let Some(modal) = modals.get(&route) {
+                            failure.contain(|| modal.set_focusable(false));
+                        }
+                    }
                     // Cloned out, so the registry guard is released before
                     // `mark_needs_build` schedules the rebuild.
                     DeferredEffect::NeighboursChanged(route) => {

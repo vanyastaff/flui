@@ -640,7 +640,7 @@ fn a_hidden_router_whose_animations_go_on_runs_its_transitions() {
                     AnimatedBuilder::new(
                         Rc::new(ChangeNotifier::new()) as Rc<dyn flui_foundation::Listenable>,
                         move || {
-                            let _held = &held;
+                            assert!(held.as_ref().is_none_or(|held| Rc::strong_count(held) > 1));
                             SizedBox::new(10.0, 10.0).boxed()
                         },
                     )

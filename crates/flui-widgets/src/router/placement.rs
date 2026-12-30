@@ -7,7 +7,8 @@
 //! entries, then brings each navigator to what the entries say it shows
 //! ([`RouterShared::sync`]): the pages both share
 //! from the bottom stay, a page added on top is pushed, a top page replaced
-//! is replaced, pages above the shared part pop, and any other change
+//! is replaced, pages above the shared part pop, what is under a shell that
+//! stays is replaced there with no entrance, and any other change
 //! replaces the tail with the new top alone running its entrance. A pop a
 //! navigator makes reaches the entries the other way, through its observer
 //! and [`RouterShared::pages`].

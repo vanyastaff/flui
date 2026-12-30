@@ -1,5 +1,8 @@
 //! Tabs under a prefix of their own, over the page their location puts under them.
 
+use flui_interaction::focus::FocusNode;
+use flui_widgets::Focus;
+
 use super::*;
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -26,7 +29,9 @@ enum SiteTab {
 fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
     let seen = Rc::new(Seen::default());
     let router: Rc<RefCell<Option<RouterHandle<Site>>>> = Rc::default();
+    let home = FocusNode::new();
     let page = {
+        let field = Rc::clone(&home);
         let (seen, router) = (Rc::clone(&seen), Rc::clone(&router));
         move |route: &Site, ctx: &dyn BuildContext| {
             *router.borrow_mut() = Router::<Site>::of(ctx).ok();
@@ -35,7 +40,10 @@ fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
                 seen: Rc::clone(&seen),
             };
             match route {
-                Site::Home => named("home").boxed(),
+                Site::Home => Focus::new(named("home"))
+                    .focus_node(Rc::clone(&field))
+                    .autofocus(true)
+                    .boxed(),
                 Site::About => named("about").boxed(),
                 Site::Tabs(_) => {
                     let seen = Rc::clone(&seen);
@@ -66,10 +74,12 @@ fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
     assert_eq!(mounted.get("feed/"), Some(&feed), "as it was");
     assert!(!mounted.contains_key("about"), "the page under them left");
     assert!(mounted.contains_key("home"), "and another took its place");
+    assert!(!home.has_focus(), "with no focus while it is covered");
 
     assert!(t.platform().system_back());
     t.pump_for(FRAME * 10);
     assert_eq!(router().stack(), [Site::Home]);
+    assert!(home.has_focus(), "which it has once it is on top");
     let mounted = seen.mounted.borrow();
     assert_eq!(mounted.keys().collect::<Vec<_>>(), ["home"]);
 }
