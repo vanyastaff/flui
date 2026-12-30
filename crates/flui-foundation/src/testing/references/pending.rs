@@ -428,6 +428,7 @@ mod tests {
     /// What another program holds open on Windows stays, and is a change no longer; only where not even
     /// the record can be voided does the holder hear that it can still be taken.
     #[test]
+    #[cfg_attr(miri, ignore = "it writes files, which the isolation of miri refuses")]
     fn a_slot_that_cannot_be_removed_is_a_change_no_longer() {
         let store = std::env::temp_dir().join(format!("flui-voided-{}", std::process::id()));
         let slot = store.join("of/one");

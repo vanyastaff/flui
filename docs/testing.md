@@ -1666,9 +1666,20 @@ and scopes. Nodes come, go and move, stop taking the focus and take it again; re
 entered move it. The manager's listener hears a chain of moves that ends where the focus is, and what a node's
 listener last read of it is still so. A new way to move the focus is a `Step` of the model.
 
+`crates/flui-widgets/tests/drag_model.rs` holds two `Draggable` cards over three `DropTarget`s, one inside another, to
+who takes what. Two fingers and a mouse carry the cards, a cut or a copy waits for a paste beside them, and cards and
+targets come, go and change what they take. After each step it compares the starts, drops and ends that were told, what
+each target shows and where the feedbacks are. A new way to end a drag is a `Step` of the model.
+
+`crates/flui-widgets/tests/reorder_model.rs` holds a `ReorderableList` down, along and from right to left, and a
+`ReorderableGrid`, to one rule: the gap opens at the place where its middle is nearest the finger, whatever the drag passed
+before. Three pointers drag while the rows are still on their way, and commands and the application move
+rows too. At rest the rows stand in the model's order, and at every step the application was asked for the model's
+moves and no row's state was made twice.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

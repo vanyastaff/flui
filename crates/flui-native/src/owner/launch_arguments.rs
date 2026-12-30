@@ -28,6 +28,34 @@ pub(crate) fn opened_by_arguments(
     is_file: impl Fn(&Path) -> bool,
     absolute: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Opened {
+    let (urls, files) = read(arguments, convention, is_file, absolute);
+    super::opened::bounded(urls, files, 0, OpenTarget::Application, Launch::Cold)
+}
+
+/// What a later launch hands the running instance: what its `arguments`
+/// open, or `None` when they open more, or a longer URL, than an [`Opened`]
+/// keeps. That launch runs as an instance of its own, which reports what it
+/// drops: handed on without it, it would end as if all of it had opened.
+#[cfg(any(all(windows, feature = "single-instance"), linux_host))]
+#[cfg_attr(
+    not(feature = "single-instance"),
+    expect(dead_code, reason = "a build without one instance hands nothing on")
+)]
+pub(crate) fn handed_on(arguments: Vec<OsString>) -> Option<Opened> {
+    let (urls, files) = read(arguments, PathConvention::HOST, Path::is_file, |path| {
+        std::path::absolute(path).ok()
+    });
+    let (opened, overflow) = Opened::bounded(urls, files, OpenTarget::Application, Launch::Cold);
+    overflow.is_empty().then_some(opened)
+}
+
+/// The URLs and the files `arguments` open, unbounded.
+fn read(
+    arguments: impl IntoIterator<Item = OsString>,
+    convention: PathConvention,
+    is_file: impl Fn(&Path) -> bool,
+    absolute: impl Fn(&Path) -> Option<PathBuf>,
+) -> (Vec<String>, Vec<OpenedFile>) {
     let mut urls = Vec::new();
     let mut files = Vec::new();
     for argument in arguments {
@@ -41,7 +69,7 @@ pub(crate) fn opened_by_arguments(
             ),
         }
     }
-    super::opened::bounded(urls, files, 0, OpenTarget::Application, Launch::Cold)
+    (urls, files)
 }
 
 /// The process's launch arguments, without its own name: what a desktop

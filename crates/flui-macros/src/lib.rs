@@ -433,16 +433,17 @@ pub fn derive_argument(input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// `#[remembers(Phase)]` on the struct names the type a node of it remembers between frames.
+/// `#[keeps(Rows)]` names the type a layout of it leaves for its hooks.
 ///
 /// A field is compared by its `PartialEq`, except by `by`. A field whose type names a type
 /// parameter bounds the impl by `FieldType: PartialEq`.
 ///
 /// Rejected at compile time, all in one build: a field without the attribute, with an unknown,
 /// empty or second entry; a field whose type names a cell or a lock (`Cell`, `RefCell`, `Mutex`,
-/// an atomic), whose writes would mark nothing; `affects` anywhere but on a field, `remembers`
+/// an atomic), whose writes would mark nothing; `affects` anywhere but on a field, `remembers` or `keeps`
 /// anywhere but on the struct, or twice; an enum or a union. The derive reads the written type: a cell
 /// inside another type, or behind an alias, is not seen.
-#[proc_macro_derive(RenderConfig, attributes(affects, remembers))]
+#[proc_macro_derive(RenderConfig, attributes(affects, remembers, keeps))]
 pub fn derive_render_config(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::render_config::expand(&input)

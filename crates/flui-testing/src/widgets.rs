@@ -1303,9 +1303,7 @@ impl LaidOut {
     ///
     /// It is `true` when a child of the last layout that committed an answer lies outside the box,
     /// and after a layout that failed, that a descendant degraded or whose size the walk refused.
-    /// `RenderGrid` answers whatever its clip is, and `true` before its first
-    /// layout. The others answer by the clip they report: `false` under `Clip::None` and before the
-    /// first layout.
+    /// It answers by the clip the box reports: `false` under `Clip::None` and before the first layout.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
         self.pipeline_owner.with(|owner| {
             let node = owner
@@ -1330,8 +1328,11 @@ impl LaidOut {
             {
                 return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderGrid>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderGrid>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if node
                 .downcast_render_object::<Mounted<RenderFittedBox>>()

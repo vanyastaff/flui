@@ -5,7 +5,7 @@
   for the form of the declaration only (an associated constant)
 - **Date:** 2026-12-12
 - **Revised:** 2026-12-30: a child the layout leaves out does not end the lending (§2), and the runs of a
-  wrap are read off the rects (§6)
+  wrap, a table and a grid are read off the rects (§6)
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the placement stamp a
   lent rect is read under), [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md)
   (a hit-test visit runs contained), [ADR-0113](ADR-0113-finite-inverse-hit-admission.md) (what a
@@ -102,17 +102,20 @@ has no hit-test transform and no expanded hit area, declares §1; the shared sin
 outside their size are a list in the test
 `flex_hit::each_box_says_whether_it_is_hit_outside_its_size`, which walks the catalog of all render
 objects, so a new box is on one side or the other.
-`RenderGrid` and `RenderTable` search by intervals of their own; the slivers do not search yet.
+`RenderGrid` and `RenderTable` are searched by §6; the slivers do not search yet.
 
 §6 **Runs.** `RenderWrap` names the directions of its runs (`in_runs`, ADR-0521 §6) and keeps no list of them:
 a list would be a second copy of what the rects say. A binary search over where each child starts across
 the runs ends in the run that holds the position or at one of its ends, however the children stand in
 that run, since every child of a run above starts above the position and every one of a run below starts
 below it. From there the children are read one by one, a run ending where a child does not stand past the
-one before it: the runs on both sides of that place, and one more for a position within a rounding step of
+middle of the one before it, which a rounding step cannot reach: the runs on both sides of that place, and
+one more for a position within a rounding step of
 its end. That is O(log n) rects and one of each child of three runs. The last child is read apart, since
 the indicator of a wrap that stops stands after hidden children, which the search passes over by the
-placement stamp.
+placement stamp. A table names its rows so, and a grid does while its children, in their order, lie row
+after row, each in one row and inside its cell: its layout keeps that answer (`#[keeps(..)]`), and without
+it every child is tested.
 
 ### Consequences
 

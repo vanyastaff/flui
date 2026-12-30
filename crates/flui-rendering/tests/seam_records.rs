@@ -837,11 +837,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
         Box::new(SliverCrossAxisParentData::new(
             SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
         )),
-        Box::new(TableCellParentData::new(
-            0,
-            0,
-            TableCellVerticalAlignment::Middle,
-        )),
+        Box::new(TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Middle)),
     ];
     let defaults: Vec<Box<dyn ParentData>> = vec![
         Box::new(BoxParentData::default()),

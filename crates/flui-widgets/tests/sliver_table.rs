@@ -20,6 +20,7 @@ use flui_painting::typography::{TextBaseline, TextOverflow, TextStyle};
 use flui_platform::{Locale, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::context::{BoxIntrinsicsContext, BoxLayoutContext};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{BoxParentData, TableCellVerticalAlignment};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::RenderBox;
@@ -418,8 +419,11 @@ fn borders(header: bool, rows: usize) -> (Vec<[f64; 8]>, Vec<f64>) {
         Constrain::tight(Size::new(400.0, 400.0)).child(CustomScrollView::new((table,))),
     );
     t.pump();
-    let outer = t.frame().read_all::<RenderTable, _>(|table| {
-        let border = table.border().expect("each row has a border");
+    let outer = t.frame().read_all::<Mounted<RenderTable>, _>(|table| {
+        let border = table
+            .configuration()
+            .border()
+            .expect("each row has a border");
         [
             border.top.width,
             border.bottom.width,
@@ -498,8 +502,12 @@ fn a_border_of_two_colors_is_round_at_the_ends_of_the_table() {
         });
         let mut t = Tester::mount(CustomScrollView::new((table.border(border),)));
         t.pump();
-        let radii = t.frame().read_all::<RenderTable, _>(|table| {
-            let radius = table.border().expect("each row has a border").border_radius;
+        let radii = t.frame().read_all::<Mounted<RenderTable>, _>(|table| {
+            let radius = table
+                .configuration()
+                .border()
+                .expect("each row has a border")
+                .border_radius;
             (radius.top_left.x, radius.bottom_right.x)
         });
         let radii: Vec<_> = radii.into_iter().map(|(_, radii)| radii).collect();
@@ -693,7 +701,7 @@ fn an_extent_no_row_can_have_shows_no_row() {
         });
         let mut t = Tester::mount(CustomScrollView::new((table,)));
         t.pump();
-        let rows = t.frame().render_all::<RenderTable>().len();
+        let rows = t.frame().render_all::<Mounted<RenderTable>>().len();
         assert_eq!(rows, 0, "{extent:?}");
         t.finish();
     }

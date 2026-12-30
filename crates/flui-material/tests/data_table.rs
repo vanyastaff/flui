@@ -348,7 +348,7 @@ pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking(
     let mut t = mount(ThemeData::light(), table);
     let size = t
         .frame()
-        .only::<RenderTable>()
+        .only::<Mounted<RenderTable>>()
         .expect("mounted table")
         .size
         .expect("laid out");
@@ -672,7 +672,7 @@ pub fn a_row_is_as_tall_as_its_wrapped_text() {
 /// ```
 pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
     let sides = |t: &mut Tester| {
-        let table = t.frame().only::<RenderTable>().expect("one table");
+        let table = t.frame().only::<Mounted<RenderTable>>().expect("one table");
         let table = table.rect().expect("laid out");
         (table.left(), table.right())
     };
