@@ -821,22 +821,22 @@ macro_rules! __method_table {
             /// End a recording, once its `end` row was sent.
             RecordingStop = "recording.stop", Agent(window), ReadOnly, touches recording, Record,
                 $crate::record::RecordStopParams => $crate::record::RecordSummary;
-            /// Take changes of the project's goldens and layouts, each as it was drawn when the test ran:
+            /// Take changes of the project's references, each as it was drawn when the test ran:
             /// its bytes become the file. One whose file changed since, or that another run replaced, is
             /// refused and its file left as it was; each change is answered for itself. Take only what was
             /// asked for and looked at (`references.show`). Never under CI.
             ReferencesAccept = "references.accept", Driver, Destructive, leaves nothing needs references, Pixels,
                 $crate::references::ReferencesParams => $crate::references::ReferencesOutcome;
-            /// What the project's tests would change in the files they hold, its goldens and layouts: each file
+            /// What the project's tests would change in its references, the files they hold a result to: each
             /// with its numbers and the test that left it. Needs no running app. A person takes or refuses them
             /// with `flui test --review`, and a model only with tools that were allowed for it.
             ReferencesList = "references.list", Driver, ReadOnly, leaves nothing, Pixels,
                 $crate::references::ListReferencesParams => $crate::references::ReferenceChanges;
-            /// Refuse changes of the project's goldens and layouts: the files stay as they are, and the changes wait
+            /// Refuse changes of the project's references: the files stay as they are, and the changes wait
             /// no more. Each is answered for itself. Never under CI.
             ReferencesRefuse = "references.refuse", Driver, Destructive, leaves nothing needs references, Pixels,
                 $crate::references::ReferencesParams => $crate::references::ReferencesOutcome;
-            /// One change of a golden or a layout: of a picture the part that differs, before, after and
+            /// One change of a reference: of a picture the part that differs, before, after and
             /// marked, in one image; of a text the lines that differ.
             ReferencesShow = "references.show", Driver, ReadOnly, leaves nothing, Pixels,
                 $crate::references::ShowReferenceParams => $crate::references::ReferenceReading;

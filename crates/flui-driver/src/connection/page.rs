@@ -140,7 +140,7 @@ impl PageConnection {
                 Heard::Hello(hello) => return Ok(*hello),
                 Heard::Answer(Err(refused)) => return Err(refused),
                 Heard::Event(event) => self.events.push(event),
-                Heard::Answer(Ok(_)) | Heard::Other => {}
+                Heard::Queued | Heard::Answer(Ok(_)) | Heard::Other => {}
             }
         }
     }
@@ -215,7 +215,7 @@ impl Wire for PageConnection {
 }
 
 impl Transport for PageConnection {
-    fn call(&mut self, call: Call) -> Result<Reply> {
+    fn call(&mut self, mut call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
         let posted = self.post(&line)?;
         // A page that is busy takes the line when it runs again, and its caller may stop waiting
@@ -234,7 +234,7 @@ impl Transport for PageConnection {
             }
         }
         let until = Instant::now() + call.longest();
-        waiting::answer(self, id, &call, until)
+        waiting::answer(self, id, &mut call, until)
     }
 
     fn ended(&mut self) -> Option<String> {

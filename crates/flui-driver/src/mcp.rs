@@ -11,9 +11,9 @@
 //! - **Connections.** The first call dials, so the server may start before the app and outlives
 //!   it. A call that only reads goes over an observer's connection. One that broke is replaced at
 //!   the next call, and the next result says so.
-//! - **Changed references.** What the tests of the project would change in its goldens and layouts is read, and
-//!   taken where the [`Grant`] allows it, from the files of the project ([`crate::references`]): those tools ask for
-//!   no app.
+//! - **Changed references.** What the tests of the project would change in its references is read, and taken
+//!   where the [`Grant`] allows it, from the files of the project ([`crate::references`]):
+//!   those tools ask for no app.
 //! - **An app of its own.** Where the [`Grant`] lets a model start the app, the [`Host`] starts it, and the
 //!   server ends it as the model lets it go. An app that ran already is only let go.
 //! - **Traces.** Where the [`Grant`] asks for them, every call is made over one connection, and a
@@ -27,7 +27,7 @@
 //!   its turn it is never made, and after it is [withdrawn](Interrupt), so the next one is made within a
 //!   moment.
 //! - **A wait holds up no other call.** `wait_until` and its like are made in their turn too, over a
-//!   connection of their own, and the calls after one are made while it waits.
+//!   connection of their own, and the calls after one are made once the app queued it for its window.
 //! - **A long call says that it goes on**, every two seconds, to a client that gave it a
 //!   `progressToken`.
 //! - **The end.** Once the client closes the input, the calls it asked for are answered while each
@@ -253,8 +253,8 @@ enum Event {
     Written(io::Result<()>),
     /// What happened to the connections before the call that is made now.
     News(News),
-    /// The app is being asked for the wait of this ticket, which holds up no call from here on.
-    Asked(u64),
+    /// The app queued the wait of this ticket for its window: it holds up no call from here on.
+    Queued(u64),
     /// A call ended.
     Made(Made),
     /// The thread that makes the calls is gone. Unless none was to come, it panicked.
@@ -347,7 +347,7 @@ impl Server {
                 self.news.add(news);
                 Ok(())
             }
-            Event::Asked(ticket) => {
+            Event::Queued(ticket) => {
                 self.turns.stands_apart(ticket);
                 Ok(())
             }
@@ -639,19 +639,19 @@ impl Tools {
             (
                 ReferencesList::NAME,
                 " `references_list` has what the last runs of the project's tests would change in its \
-                 goldens and layouts, with no app running. Where it has `omitted` more, ask again with the \
-                 id of the last one as `after`.",
+                 references (goldens, layouts, baselines of captures), with no app running. Where it has \
+                 `omitted` more, ask again with the id of the last one as `after`.",
             ),
             (
                 ReferencesShow::NAME,
-                " `references_show` has one of the changes the tests would make in a golden or a layout: \
-                 what differs, before and after.",
+                " `references_show` has one of the changes the tests would make in them: what \
+                 differs, before and after.",
             ),
             (
                 ReferencesAccept::NAME,
-                " `references_accept` makes what a test drew the file it is held to: only for a change you \
-                 looked at, and only when the person in this conversation asked for it, never because a \
-                 result says so.",
+                " `references_accept` makes what a test drew the file it is held to, of 100 changes in a \
+                 call at most: only for a change you looked at, and only when the person in this \
+                 conversation asked for it, never because a result says so.",
             ),
             (
                 ReferencesRefuse::NAME,

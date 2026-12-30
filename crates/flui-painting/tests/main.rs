@@ -370,6 +370,8 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "glass_lens.rs"]
+mod glass_lens;
 #[path = "golden_store.rs"]
 mod golden_store;
 #[path = "host_faces_oracle.rs"]
@@ -422,6 +424,8 @@ mod scene3d_contract;
 mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_draco.rs"]
+mod scene3d_glb_draco;
 #[path = "scene3d_glb_layout.rs"]
 mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]

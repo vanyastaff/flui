@@ -599,11 +599,14 @@ app's trees, frames and input, and this crate composes that with what only the O
   `rendered` are the app's own, the rows of RGBA that follow its answer (`Image::of_screenshot`),
   refused when they are not as long as the answer's size takes; one the app does not serve is
   `not_supported` naming the method.
-- **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
-  or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
-  wrote fails its check, and `FLUI_DRIVER_UPDATE_BASELINES` is refused under `CI`. A missing or
-  differing baseline leaves `.new.png` (and `.diff.png`) beside it; a match or a write removes
-  them. A stable capture compares masked images, so what a mask hides cannot keep it unstable,
+- **A baseline is a reference as a golden is.** `pixels::Baselines` (feature `testing`) holds the masked capture by the
+  policy of the run, `flui_foundation::testing::references::ReferenceRun` (ADR-0610): a bless writes one that has
+  other pixels and its check passes; otherwise it passes by matching, and `Missing`, `SizeDiffers` and `Differs`
+  fail, write nothing beside the baseline and leave the bytes a bless would write in the store of
+  `flui test --review`. The baseline is read once, for the comparison and for the store. The writer of that store is
+  behind `flui-foundation/testing`, which the program that ships does not turn on
+  (`the_program_that_ships_has_no_feature_of_the_tests`), so all of it is behind `testing` here. A stable capture
+  compares masked images, so what a mask hides cannot keep it unstable,
   and it ends after `MAX_STABLE_CAPTURES` captures whatever its clock does.
 - **Every image and trace the driver reads is bounded before it is decoded.** A PNG's file
   length, then its declared size, then the decoder's allocations (`pixels::codec`); a trace's

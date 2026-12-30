@@ -1,5 +1,6 @@
 //! `references.list`, `references.show`, `references.accept` and `references.refuse`: what the runs of
-//! a project's tests would change in the files they hold, its goldens and layouts (ADR-0610).
+//! a project's tests would change in its references, the files that they hold a result to: a golden, a layout, the
+//! baseline of a capture (ADR-0610).
 //!
 //! The driver answers them with no application running, from the store in cargo's directory. A client
 //! names a change by its [`ChangeId`] and never a file: a reference is a file of the project, and only
@@ -117,7 +118,7 @@ impl ShowReferenceParams {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct ReferencesParams {
-    /// The changes, as `references.list` names them, 1024 at most.
+    /// The changes, as `references.list` names them: 1024 at most, and from a model 100.
     pub ids: Vec<ChangeId>,
 }
 
