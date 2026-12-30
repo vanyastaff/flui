@@ -1,4 +1,6 @@
-//! The materials a `.glb` lists, with the images its binary chunk holds.
+//! The materials a glTF file lists, with their images.
+
+use std::collections::BTreeMap;
 
 use super::super::{
     alpha::AlphaMode,
@@ -10,6 +12,7 @@ use super::{
     GlbError,
     buffers::Buffers,
     coordinates::Coordinates,
+    files,
     json::{JsonObject, JsonValue, extension, whole_number},
 };
 use crate::{paint::Image, styling::linear_to_srgb};
@@ -83,9 +86,7 @@ impl Textures {
             .map(sampling)
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            images: (list("images").iter())
-                .map(|item| embedded_image(item, buffers))
-                .collect(),
+            images: read_images(list("images"), buffers),
             sources: list("textures").iter().map(source).collect(),
             samplings,
         })
@@ -182,10 +183,35 @@ impl Default for FileMaterial {
     }
 }
 
-/// The image `item` holds in the file, and `None` for one it only points to.
-fn embedded_image(item: &JsonValue, buffers: &Buffers<'_>) -> Option<Image> {
-    let view = item.as_obj()?.get("bufferView")?.as_usize()?;
-    let bytes = buffers.view(view)?;
+/// The images `list` holds or names, and `None` for one that is not at hand or cannot be read. Bytes that many
+/// of them name are decoded once.
+fn read_images(list: &[JsonValue], buffers: &Buffers<'_>) -> Vec<Option<Image>> {
+    let mut decoded = BTreeMap::new();
+    let images = list.iter().map(|item| {
+        let place = image_place(item)?;
+        let image = decoded.entry(place).or_insert_with(|| match place {
+            ImagePlace::View(view) => image_of(buffers.view(view)?),
+            ImagePlace::Named(uri) => image_of(&buffers.named(uri)?),
+        });
+        image.clone()
+    });
+    images.collect()
+}
+
+/// Where the bytes of an image are.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ImagePlace<'a> {
+    View(usize),
+    Named(&'a str),
+}
+
+fn image_place(item: &JsonValue) -> Option<ImagePlace<'_>> {
+    let view = item.as_obj()?.get("bufferView");
+    let view = view.and_then(JsonValue::as_usize).map(ImagePlace::View);
+    view.or_else(|| files::uri(item).map(ImagePlace::Named))
+}
+
+fn image_of(bytes: &[u8]) -> Option<Image> {
     let blocks = Image::from_ktx2_bytes(bytes).ok();
     #[cfg(feature = "decode")]
     let blocks = blocks.or_else(|| Image::decode_as_stored(bytes).ok());
@@ -193,7 +219,7 @@ fn embedded_image(item: &JsonValue, buffers: &Buffers<'_>) -> Option<Image> {
 }
 
 /// The image of the texture `item`: a plain one, or the `KTX2` one of `KHR_texture_basisu`.
-fn source(item: &JsonValue) -> Option<usize> {
+pub(super) fn source(item: &JsonValue) -> Option<usize> {
     let texture = item.as_obj()?;
     let named = |of: &JsonObject| of.get("source").and_then(JsonValue::as_usize);
     named(texture).or_else(|| named(extension(texture, "KHR_texture_basisu")?))

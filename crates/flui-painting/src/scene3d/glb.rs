@@ -1,5 +1,5 @@
-//! Zero-dependency Khronos **glTF 2.0** binary container (`.glb`) parser and
-//! encoder for [`Mesh3d`] and [`Scene3d`].
+//! Zero-dependency Khronos **glTF 2.0** parser, of the binary container (`.glb`) and of the JSON with files
+//! beside it (`.gltf`), and encoder of the container, for [`Mesh3d`], [`Scene3d`] and [`Model3d`].
 //!
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
@@ -11,12 +11,14 @@
 mod animations;
 mod buffers;
 mod coordinates;
+mod files;
 mod json;
 mod lights;
 mod materials;
 mod meshes;
 mod meshopt;
 mod nodes;
+mod reference;
 mod skins;
 mod targets;
 mod writer;
@@ -27,8 +29,11 @@ use super::{
     scene::Scene3d,
 };
 use buffers::Buffers;
-use json::JsonObject;
+use files::Files;
+pub use files::{ModelFile3d, NeededFile3d};
+use json::{JsonObject, JsonValue};
 use nodes::Placed;
+use std::ops::Range;
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
 const GLB_VERSION_2: u32 = 2;
@@ -74,6 +79,18 @@ pub enum GlbError {
     /// The file requires an extension of glTF that is not read, and would be drawn as another without it.
     #[error("the glTF 2.0 asset requires the extension `{0}`, which is not read")]
     UnreadExtension(String),
+    /// A buffer is in no file beside the glTF one: its URI has a scheme, is absolute or leaves the folder.
+    #[error("the glTF 2.0 asset has a buffer at {0:?}, which is no file beside it")]
+    UnreachableFile(String),
+    /// A file that holds a buffer was not [brought](ModelFile3d::bring).
+    #[error("the glTF 2.0 asset needs the file {0:?}, which was not brought")]
+    MissingFile(String),
+    /// A file was brought that the asset does not name, or that is shorter than the buffer it holds.
+    #[error("the file {0:?} is not named by the glTF 2.0 asset, or is shorter than its buffer")]
+    WrongFile(String),
+    /// The asset and the files beside it have more than 256 MiB together.
+    #[error("the glTF 2.0 asset and the files beside it have more than 256 MiB together")]
+    TooLarge,
 }
 
 impl Mesh3d {
@@ -96,6 +113,9 @@ impl Mesh3d {
 impl Scene3d {
     /// Parses a complete [`Scene3d`] (node hierarchy, meshes, and PBR metallic-roughness
     /// materials + embedded `KTX2` textures) from a Khronos glTF 2.0 `.glb` buffer.
+    ///
+    /// One that names files beside it is read whole by a [`ModelFile3d`]. Here a buffer in such a file refuses it, and
+    /// a picture in one is left out.
     ///
     /// A file whose nodes place `KHR_lights_punctual` lights is lit by them, in the order the
     /// nodes are walked, and not by [`DirectionalLight3d::default`](super::DirectionalLight3d).
@@ -144,12 +164,27 @@ fn read(
     animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
 ) -> Result<Model3d, GlbError> {
     let (json, binary) = chunks(bytes)?;
-    let json = std::str::from_utf8(json).map_err(|_| GlbError::MalformedChunk)?;
-    let root = json::parse_json(json).ok_or(GlbError::MalformedChunk)?;
-    let root = root.as_obj().ok_or(GlbError::MalformedChunk)?;
+    let root = read_root(&bytes[json])?;
+    read_model(&root, Files::of_container(&bytes[binary]), animations)
+}
 
-    check_required(root)?;
-    let buffers = Buffers::read(root, binary)?;
+/// The JSON of a glTF file, which requires nothing that is not read.
+fn read_root(json: &[u8]) -> Result<JsonObject, GlbError> {
+    let json = std::str::from_utf8(json).map_err(|_| GlbError::MalformedChunk)?;
+    let Some(JsonValue::Obj(root)) = json::parse_json(json) else {
+        return Err(GlbError::MalformedChunk);
+    };
+    check_required(&root)?;
+    Ok(root)
+}
+
+/// The model `root` says, whose bytes are in `files`.
+fn read_model(
+    root: &JsonObject,
+    files: Files<'_>,
+    animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
+) -> Result<Model3d, GlbError> {
+    let buffers = Buffers::read(root, files)?;
     let materials = materials::read_materials(root, &buffers)?;
     let meshes = meshes::read_meshes(root, &buffers, &materials)?;
     let placed = nodes::place(root, &meshes)?;
@@ -184,9 +219,9 @@ fn check_required(root: &JsonObject) -> Result<(), GlbError> {
     Ok(())
 }
 
-/// The JSON chunk of the container `bytes`, and its binary one, empty where it has none. The first of
+/// Where the JSON chunk of the container `bytes` is, and its binary one, empty where it has none. The first of
 /// each kind counts, and a chunk of another kind is passed over.
-fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), GlbError> {
+fn chunks(bytes: &[u8]) -> Result<(Range<usize>, Range<usize>), GlbError> {
     let word = |at: usize| {
         let word = bytes.get(at..).and_then(|rest| rest.first_chunk::<4>());
         word.map(|word| u32::from_le_bytes(*word))
@@ -205,7 +240,7 @@ fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), GlbError> {
         let end = start.checked_add(size as usize);
         let end = end.filter(|&end| end <= length);
         let end = end.ok_or(GlbError::MalformedChunk)?;
-        let chunk = &bytes[start..end];
+        let chunk = start..end;
         match kind {
             CHUNK_JSON => json = json.or(Some(chunk)),
             CHUNK_BIN => binary = binary.or(Some(chunk)),
