@@ -302,7 +302,7 @@ impl fmt::Debug for MenuBar {
 ///
 /// [`MenuBarStyle::new`] is theme-free: black titles on a light grey strip,
 /// the title of an open menu on a darker grey, and the menus of
-/// [`MenuStyle::new`] with a hover.
+/// [`MenuStyle::new`] with a hover and items at least 32 px high.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuBarStyle {
     surface: Color,

@@ -181,10 +181,14 @@ pub fn the_menu_follows_a_theme_that_changed_between_openings() {
     assert!(!looks(&mut t).0.contains(&dark), "the light menu");
     t.replace_root(page(Brightness::Dark));
     t.settle();
-    if t.find_all(&find::role(Role::Menu).all()).is_empty() {
-        t.secondary_tap(&find::text(TEXT));
-        t.settle();
-    }
+    assert!(
+        !looks(&mut t).0.contains(&dark),
+        "an open menu keeps its theme"
+    );
+    t.press_keys(&["Escape"]);
+    t.settle();
+    t.secondary_tap(&find::text(TEXT));
+    t.settle();
     let (fills, _) = looks(&mut t);
     assert!(fills.contains(&dark), "the dark menu: {fills:?}");
     t.finish();

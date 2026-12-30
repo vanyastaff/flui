@@ -40,7 +40,7 @@ use crate::interaction::{
     MenuLine, MenuPresenter, MenuRequest, MouseRegion, Shortcuts, SingleActivator, begins_with,
 };
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
-use crate::navigator::anchored_page::{AnchorRect, PageAnchor};
+use crate::navigator::anchored_page::{AnchorRect, OnPopupSurface, PageAnchor};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PageHandle, PopupRoute, RouteId};
 use crate::surface_point::surface_point_in_root;
@@ -384,6 +384,9 @@ impl MenuStyle {
 
     /// Filters what lies behind the surface, within its corners, for a surface
     /// whose colour lets it through: the frosted glass of a desktop menu.
+    ///
+    /// A menu past the window's edge stands on a surface of its own, which has
+    /// nothing behind it to filter: there the surface's colour is drawn opaque.
     #[must_use]
     pub fn backdrop(mut self, filter: ImageFilter) -> Self {
         self.backdrop = Some(filter);
@@ -963,6 +966,11 @@ impl ViewState<MenuPanel> for MenuPanelState {
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
         let content = Padding::new(style.padding).child(column);
         let surface = match &style.backdrop {
+            Some(_) if OnPopupSurface::of(ctx) => {
+                let mut surface = style.surface.clone();
+                surface.color = surface.color.map(|color| color.with_alpha(u8::MAX));
+                DecoratedBox::new(surface).child(content).boxed()
+            }
             Some(filter) => frosted(&style.surface, filter.clone(), content),
             None => DecoratedBox::new(style.surface.clone())
                 .child(content)

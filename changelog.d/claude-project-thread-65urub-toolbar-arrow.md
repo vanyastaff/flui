@@ -4,7 +4,7 @@
 
 ### Changed
 
-- flui-cupertino: a secondary click on a selection opens a menu with the look of macOS on every platform but iOS, Android and Fuchsia: a frosted panel 222 px wide whose item under the mouse takes the theme's primary colour.
+- flui-cupertino: a secondary click on a selection opens a menu with the look of macOS on every platform but iOS, Android and Fuchsia: a frosted panel 222 px wide, opaque where it stands past the window's edge, whose item under the mouse takes the theme's primary colour.
 - flui-widgets: `MenuStyle::item_height` is the least height of an item, where a taller label overflowed it, and `MenuBarStyle` pads its items by 6 px above and below.
 
 ### Fixed

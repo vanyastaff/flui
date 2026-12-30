@@ -9,6 +9,9 @@
 //! wide with corners of radius 8, two thirds opaque over a blurred and saturated
 //! backdrop; the item under the mouse takes the theme's primary colour and its
 //! label the contrasting one.
+//! On a surface past the window's edge, where the window cannot filter what
+//! lies behind, the panel is opaque ([`MenuStyle::backdrop`]). An open menu keeps the
+//! theme it opened in.
 //!
 //! Flutter's shapes are superellipses; here the corners are circular, which
 //! differs by less than a pixel at this radius. Flutter's panel takes no arrow

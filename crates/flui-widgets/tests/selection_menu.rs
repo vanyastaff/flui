@@ -1053,8 +1053,8 @@ impl Scene {
 /// the selected word to the left).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
-/// +        Point::new(over.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
+/// +        Point::new(over.dx, under.dy + HANDLE_ROOM),
 /// ```
 /// Red-check: place it in the whole overlay (the second row stands over the
 /// line, in the safe area).
@@ -1067,7 +1067,7 @@ impl Scene {
 /// the line).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
 /// +        Point::new(under.dx, under.dy),
 /// ```
 /// Red-check: shrink it to the roomier side (the third row's toolbar is

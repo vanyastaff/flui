@@ -20,6 +20,9 @@ use flui_interaction::gesture::MultiTapCount;
 use flui_interaction::ids::PointerId;
 use flui_interaction::pointer::{EventPropagation, HitTestBehavior, PointerDispatch};
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_objects::{RenderBackdropFilter, RenderDecoratedBox};
+use flui_painting::paint::{FilterLength, ImageFilter};
+use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::typography::TextSpan;
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::{
@@ -31,6 +34,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{JournalParams, PointerDevice, ScrollPhase};
 use flui_protocol::method::InputJournal;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{Connection as _, HeldPointer, TestWindow, Tester, WindowSpec, find};
@@ -41,7 +45,7 @@ use flui_view::{BoxedView, WindowHandle};
 use flui_widgets::{
     Actions, Align, CallbackAction, ContextMenuArea, DefaultTextStyle, Directionality, DragSlot,
     EditableText, GestureCommand, GestureDetector, Intent, LayoutBuilder, Listener, MenuAnchor,
-    MenuBar, MenuEntry, MouseRegion, Padding, PageHandle, PlacementSide, PopupPlacement,
+    MenuBar, MenuEntry, MenuStyle, MouseRegion, Padding, PageHandle, PlacementSide, PopupPlacement,
     PopupRoute, RawButton, SelectionArea, SelectionController, SizedBox, Stack, TapRegion, Text,
     TextEditingController, WidgetsApp,
 };
@@ -1808,6 +1812,62 @@ fn a_menu_names_the_gesture_that_opened_it() {
         }
         settle(&mut t);
         assert_eq!(shown(&mut t).opened_by, Some(press), "{name}");
+        t.finish();
+    }
+}
+
+/// A menu whose style filters its backdrop does so in the window; past the
+/// window's edge nothing lies behind it to filter, and its translucent colour is
+/// drawn opaque.
+///
+/// Red-check: filter on the popup's surface too, and leave its colour as it is.
+/// ```diff
+/// src/popup_menu.rs
+/// -            Some(_) if OnPopupSurface::of(ctx) => {
+/// +            Some(_) if false => {
+/// ```
+/// ```diff
+/// src/popup_menu.rs
+/// -                surface.color = surface.color.map(|color| color.with_alpha(u8::MAX));
+/// +
+/// ```
+#[test]
+fn a_backdrop_menu_past_the_window_is_opaque() {
+    let pane = Color::rgba(10, 20, 30, 0xB2);
+    let opaque = Color::rgb(10, 20, 30);
+    for (area, color, filters) in [(None, pane, 1), (Some(screen()), opaque, 0)] {
+        let anchor = MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(BUTTON.width(), BUTTON.height())
+                .child(RawButton::new(Text::new("Export")).on_pressed(move |ctx| menu.toggle(ctx)))
+        })
+        .style(
+            MenuStyle::new()
+                .surface(BoxDecoration::with_color(pane))
+                .backdrop(ImageFilter::blur(FilterLength::new(2.0))),
+        )
+        .item(GestureCommand::new("Export CSV", Export));
+        let past = area.is_some();
+        let page =
+            Actions::new(in_the_corner(anchor)).action(CallbackAction::new(|_ctx, _: &Export| {}));
+        let mut t = open(page, area);
+        press_button(&mut t);
+        settle(&mut t);
+        assert_eq!(!shows_none(&mut t), past);
+        let mut frame = t.frame();
+        assert_eq!(
+            frame
+                .read_all::<Mounted<RenderBackdropFilter>, ()>(|_| ())
+                .len(),
+            filters,
+            "past the window: {past}"
+        );
+        let colors = frame.read_all::<Mounted<RenderDecoratedBox>, Option<Color>>(|decorated| {
+            decorated.configuration().decoration().color
+        });
+        assert!(
+            colors.iter().any(|(_, seen)| *seen == Some(color)),
+            "past the window: {past}: {colors:?}"
+        );
         t.finish();
     }
 }
