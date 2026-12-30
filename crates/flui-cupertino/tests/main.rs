@@ -118,8 +118,12 @@ fn component_contracts() {
             selection_handles::a_caret_box_takes_the_touch_over_the_line,
         ),
         (
-            "selection_popup::a secondary click opens the macOS menu on a desktop",
+            "selection_popup::a secondary click opens the macos menu on a desktop",
             selection_popup::a_secondary_click_opens_the_macos_menu_on_a_desktop,
+        ),
+        (
+            "selection_popup::the menu follows a theme that changed between openings",
+            selection_popup::the_menu_follows_a_theme_that_changed_between_openings,
         ),
         (
             "selection_popup::a phone keeps the plain menu",

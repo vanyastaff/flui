@@ -11,7 +11,7 @@ use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::{Brightness, TargetPlatform};
 use flui_sdk::widgets::{GestureCommand, Intent, SelectionArea, Text};
-use flui_testing::scenario::{Find, HeldPointer, One, TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 const TEXT: &str = "alpha beta";
 const THEME: Color = Color::rgb(0x12, 0x34, 0x56);
@@ -23,21 +23,26 @@ struct Look;
 impl Intent for Look {}
 
 /// The menu item `label` names.
-fn item(label: &str) -> Find<One> {
+fn item(label: &str) -> Find {
     Find::from_locator(Locator::role(Role::MenuItem).name(label))
 }
 
-/// An app on `platform` whose text was clicked with the secondary button.
-fn clicked(brightness: Brightness, platform: TargetPlatform) -> Tester {
+/// The app, themed in `brightness`.
+fn page(brightness: Brightness) -> CupertinoApp {
     let mut theme = CupertinoThemeData::default();
     theme.brightness = Some(brightness);
     theme.primary_color = Some(THEME.into());
     theme.primary_contrasting_color = Some(CONTRAST.into());
+    CupertinoApp::new(
+        SelectionArea::new(Text::new(TEXT)).menu_command(GestureCommand::new("Look", Look)),
+    )
+    .theme(theme)
+}
+
+/// An app on `platform` whose text was clicked with the secondary button.
+fn clicked(brightness: Brightness, platform: TargetPlatform) -> Tester {
     let mut t = Tester::mount_in(
-        CupertinoApp::new(
-            SelectionArea::new(Text::new(TEXT)).menu_command(GestureCommand::new("Look", Look)),
-        )
-        .theme(theme),
+        page(brightness),
         TestWindow::new(WindowSpec::new(500, 400).platform(platform)),
     );
     t.secondary_tap(&find::text(TEXT));
@@ -54,7 +59,10 @@ fn looks(t: &mut Tester) -> (Vec<Color>, Vec<Color>) {
             decorated.configuration().decoration().color
         })
         .into_iter()
-        .filter(|(at, _)| at.rect().is_some_and(|at| at.left() >= menu.x && at.top() >= menu.y))
+        .filter(|(at, _)| {
+            at.rect()
+                .is_some_and(|at| at.left() >= menu.x && at.top() >= menu.y)
+        })
         .filter_map(|(_, color)| color)
         .collect();
     let labels = frame
@@ -73,17 +81,11 @@ fn looks(t: &mut Tester) -> (Vec<Color>, Vec<Color>) {
 /// the item under the mouse takes the theme's primary colour with the contrasting
 /// label.
 ///
-/// Red-check: keep the plain popup; follow no brightness; draw no blur; leave the
-/// label its colour under the mouse.
+/// Red-check: keep the plain popup; leave the label its colour under the mouse.
 /// ```diff
 /// src/selection_popup.rs
 /// -        self.menu.styled_presenter(ctx, origin, self.style(ctx))
 /// +        self.menu.presenter(ctx, origin)
-/// ```
-/// ```diff
-/// src/selection_popup.rs
-/// -            Some((of, style)) if *of == colors => Rc::clone(style),
-/// +            Some((_, style)) => Rc::clone(style),
 /// ```
 /// ```diff
 /// src/selection_popup.rs
@@ -92,7 +94,7 @@ fn looks(t: &mut Tester) -> (Vec<Color>, Vec<Color>) {
 /// ```
 pub fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
     for platform in [
-        TargetPlatform::macOS,
+        TargetPlatform::MacOS,
         TargetPlatform::Linux,
         TargetPlatform::Windows,
     ] {
@@ -123,7 +125,10 @@ pub fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
             );
             let (fills, labels) = looks(&mut t);
             assert!(fills.contains(&background), "{case}: {fills:?}");
-            assert!(!fills.contains(&THEME), "{case}: nothing is under the mouse");
+            assert!(
+                !fills.contains(&THEME),
+                "{case}: nothing is under the mouse"
+            );
             assert!(labels.contains(&label), "{case}: {labels:?}");
             assert!(!labels.contains(&CONTRAST), "{case}: {labels:?}");
             HeldPointer::mouse().move_to(&mut t, look.center());
@@ -160,4 +165,27 @@ pub fn a_phone_keeps_the_plain_menu() {
         assert!(look.height >= 44.0, "{platform:?}: {look:?}");
         t.finish();
     }
+}
+
+/// The menu of an app whose theme turned dark since it last opened is dark.
+///
+/// Red-check: keep the first style whatever the colours became.
+/// ```diff
+/// src/selection_popup.rs
+/// -            Some((of, style)) if *of == colors => Rc::clone(style),
+/// +            Some((_, style)) => Rc::clone(style),
+/// ```
+pub fn the_menu_follows_a_theme_that_changed_between_openings() {
+    let mut t = clicked(Brightness::Light, TargetPlatform::MacOS);
+    let dark = Color::rgba(0x30, 0x30, 0x30, 0xB2);
+    assert!(!looks(&mut t).0.contains(&dark), "the light menu");
+    t.replace_root(page(Brightness::Dark));
+    t.settle();
+    if t.find_all(&find::role(Role::Menu).all()).is_empty() {
+        t.secondary_tap(&find::text(TEXT));
+        t.settle();
+    }
+    let (fills, _) = looks(&mut t);
+    assert!(fills.contains(&dark), "the dark menu: {fills:?}");
+    t.finish();
 }

@@ -44,9 +44,10 @@ const PADDING: f64 = 6.0;
 const BLUR_SIGMA: FilterLength = FilterLength::new(20.0);
 const SATURATION: FilterAmount = FilterAmount::new(3.0);
 
-/// An item's padding, `_kToolbarButtonPadding`, and the height it gives a 14 pt
-/// line.
-const ITEM_PADDING: EdgeInsets = EdgeInsets::new(2.0, 8.0, 5.0, 8.0);
+/// An item's padding and the height it gives a 14 pt line. Flutter's
+/// `_kToolbarButtonPadding` is 2 px above and 5 px below, which sets the label
+/// above the middle of its highlight; here the 7 px are shared equally.
+const ITEM_PADDING: EdgeInsets = EdgeInsets::new(3.5, 8.0, 3.5, 8.0);
 const ITEM_HEIGHT: f64 = 22.0;
 /// The corners of an item's highlight.
 const ITEM_RADIUS: f64 = 4.0;
