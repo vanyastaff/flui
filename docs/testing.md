@@ -2032,6 +2032,15 @@ thread count, with the per-channel tolerance measured for it. The store and the 
 reads the run's variables below for every holder. A frame drawn on any other adapter is
 `CannotVerify`: the test skips and prints why, and fails when `FLUI_REQUIRE_GOLDENS` is set.
 
+A `goldens.toml` with a `[likeness]` table, as the engine's is, holds such a frame too, to look alike
+([ADR-0598](adr/ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)).
+`beyond` is the most a channel may lie outside the range the other image has in that pixel and the eight
+around it, and `drift` the most the mean of a channel may differ in any square of sixteen pixels. An edge
+that falls to the other side of a pixel moves neither by much; a lost line moves the first, and a shift, a
+fade or a wrong blend the second. So a card's own defect fails the test on the machine that has the card,
+and the nightly run holds the engine's goldens on Metal and Direct3D 12. Such a frame still verifies
+nothing on the named adapter: under `FLUI_REQUIRE_GOLDENS` it fails, and it is never blessed.
+
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only

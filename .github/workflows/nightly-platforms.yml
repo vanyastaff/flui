@@ -307,6 +307,9 @@ jobs:
           status=0
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast || status=1
+          # The goldens, drawn on lavapipe, held to look alike here (docs/testing.md, "Engine goldens").
+          cargo nextest run -p flui-engine --features testing --test golden \
+            --locked --no-fail-fast || status=1
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast \
             || status=1

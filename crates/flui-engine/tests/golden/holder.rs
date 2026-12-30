@@ -14,7 +14,7 @@ use flui_engine::HeadlessRenderer;
 use flui_painting::pixels::{GoldenFrame, GoldenRun, GoldenStore, Held};
 
 /// The reference images and the record that names their adapter.
-const STORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens");
+pub(crate) const STORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens");
 
 fn run() -> GoldenRun {
     GoldenRun::from_env(concat!(env!("CARGO_TARGET_TMPDIR"), "/goldens"))

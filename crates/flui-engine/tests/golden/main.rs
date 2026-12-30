@@ -34,6 +34,7 @@ use flui_painting::{
     typography::{TextSpan, TextStyle},
 };
 
+mod breaks;
 mod holder;
 mod matrix;
 
