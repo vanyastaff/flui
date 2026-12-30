@@ -377,8 +377,8 @@ fn the_first_paragraph_with_a_letter_orders_the_lines() {
 /// Red-check: answer an empty range.
 /// ```diff
 /// src/parley_text/caret.rs
-/// -(!range.is_empty() && range.end <= line.text_end)
-/// +(range.end <= line.text_end)
+/// -(!range.is_empty() && range.end <= line.line.text_end)
+/// +(range.end <= line.line.text_end)
 /// ```
 /// Red-check: end a paragraph at U+2028.
 /// ```diff
