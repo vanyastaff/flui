@@ -37,7 +37,11 @@ fn bubble(area: Rect<f64>) -> Path {
     path
 }
 
-fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FramePainter)) {
+pub(super) fn blurred(
+    painter: &mut FramePainter,
+    sigma: f64,
+    draw: impl FnOnce(&mut FramePainter),
+) {
     painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
         sigma_x: sigma as f32,
         sigma_y: sigma as f32,
@@ -49,7 +53,11 @@ fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FrameP
 }
 
 /// One frame by the route that composites each content on its own, or by the other.
-fn frame(stage: &mut Stage, apart: bool, draw: impl FnOnce(&mut FramePainter)) -> Rendered {
+pub(super) fn frame(
+    stage: &mut Stage,
+    apart: bool,
+    draw: impl FnOnce(&mut FramePainter),
+) -> Rendered {
     let drawn = stage.frame(|painter| {
         let graph = painter.replay_resources.frame_graph_mut();
         graph.keeps_composites_apart = apart;
@@ -257,8 +265,8 @@ fn shadows_of_many_texels_take_a_sheet_after_another() {
     );
 }
 
-/// A page of path shadows costs the three passes of one, and the page; each blurred card costs its content, a
-/// halving and two Gaussians, for the page's draw enlarges what they leave.
+/// A page of path shadows costs the three passes of one, and the page, and one of blurred cards the content, a
+/// halving and two Gaussians of one, for the page's draw enlarges what they leave.
 #[test]
 fn a_page_of_contents_costs_one_pass_of_the_page() {
     let mut stage = Stage::new(WINDOW);
@@ -282,7 +290,7 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
         });
         drawn.work.render_passes
     };
-    assert_eq!(blurs(24), 24 * 4 + 1);
+    assert_eq!(blurs(24), 4 + 1);
 }
 
 /// A blur holds the texels it leaves, a quarter of the pixels it shows, until its segment draws it: four
@@ -296,7 +304,9 @@ fn a_blur_is_held_as_the_texels_it_leaves() {
             blurred(painter, 6.0, |painter| label(painter, area));
         }
     });
-    assert_eq!(drawn.work.render_passes, 4 * 4 + 1);
+    // Two of them are blurred at once, what they hold being most of the window: an input each and three
+    // passes for both.
+    assert_eq!(drawn.work.render_passes, 2 * (2 + 3) + 1);
 }
 
 /// The last segment of a frame shows contents of each kind from one texture each: the shadows from
