@@ -228,7 +228,7 @@ fn the_scenes_of_one_frame_each_draw_their_own_bent_meshes() {
     let right = Matrix4::translation(0.9, 0.2, 0.0);
     // More vertices than the first buffer has room for.
     let ball = Mesh3d::uv_sphere(0.4, 64, 32);
-    let whole = vec![VertexJoints::whole(1); ball.vertices().len()];
+    let whole = std::iter::repeat_n(VertexJoints::whole(1), ball.vertices().len()).collect();
     let ball = ball.with_joints(whole).expect("a joint for each vertex");
     let scenes = [
         posed(cube(), [left, left * Matrix4::rotation_y(0.5)]),

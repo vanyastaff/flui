@@ -169,7 +169,7 @@ impl<'a> Buffers<'a> {
         Ok(directions)
     }
 
-    /// The shares of the four joints each vertex follows: floats, or integers without a sign.
+    /// The shares in a row of four joints for each vertex: floats, or integers without a sign.
     pub(super) fn shares(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
         if matches!(self.accessor(at)?.component_type, BYTE | SHORT) {
             return Err(GlbError::InvalidAccessor);
@@ -232,7 +232,7 @@ impl<'a> Buffers<'a> {
         self.elements(accessor, size, accessor.count, read)
     }
 
-    /// The numbers of the four joints each vertex follows.
+    /// The numbers in a row of four joints for each vertex.
     pub(super) fn joints(&self, at: usize) -> Result<Vec<[u16; 4]>, GlbError> {
         let accessor = self.vectors(at, 4)?;
         let (size, number): (usize, fn(&[u8]) -> u16) = match accessor.component_type {
