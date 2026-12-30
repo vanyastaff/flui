@@ -465,3 +465,19 @@ fn a_gesture_without_another_way_is_found_and_one_with_it_is_not() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// What a row's drag tells follows the list: the row that is left alone has no command to move it, and
+/// no gesture to tell of either.
+#[test]
+fn the_row_a_list_is_left_with_tells_no_gesture() {
+    let mut t = Tester::mount(reorderable(3));
+    for count in [1, 3, 1] {
+        t.replace_root(reorderable(count));
+        t.settle();
+        let report = t
+            .try_audit(&[AuditRule::NoAlternative])
+            .unwrap_or_else(|error| panic!("a list of {count}: {error}"));
+        assert_eq!(report.checked, [AuditRule::NoAlternative]);
+    }
+    t.finish();
+}

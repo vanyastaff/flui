@@ -1911,8 +1911,18 @@ mod tests {
     /// A premultiplied channel is the nearest code to `channel * alpha / 255`, for every channel
     /// under every alpha, and the alpha stays.
     ///
-    /// Red-check: leave out the rounding constant, or let one channel's product carry into the
-    /// next, and a code differs.
+    /// Red-check: leave out the rounding constant, and a code differs.
+    /// ```diff
+    /// src/resources/texture_cache/rows.rs
+    /// -            let product = pair * alpha + 0x0080_0080;
+    /// +            let product = pair * alpha;
+    /// ```
+    /// Red-check: let one channel's product carry into the next, and a code differs.
+    /// ```diff
+    /// src/resources/texture_cache/rows.rs
+    /// -            ((product + ((product >> 8) & PAIR)) >> 8) & PAIR
+    /// +            ((product + (product >> 8)) >> 8) & PAIR
+    /// ```
     #[test]
     fn a_premultiplied_channel_is_the_nearest_code() {
         for alpha in 0..=255_u8 {

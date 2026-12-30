@@ -116,7 +116,8 @@ impl Tree {
                 return Ok(());
             }
             let mut fell = false;
-            for (file, bytes) in errors(&String::from_utf8_lossy(&build.stdout)) {
+            let errors = errors(&String::from_utf8_lossy(&build.stdout));
+            for (file, bytes) in errors.iter().filter_map(place_of) {
                 let file = file.strip_prefix(&self.root).unwrap_or(&file);
                 let Some(changed) = files.get_mut(file) else {
                     continue;
@@ -129,8 +130,12 @@ impl Tree {
             }
             ensure!(
                 fell,
-                "{}: the tests do not build\n{}",
+                "{}: the tests do not build\n{}\n{}",
                 package.display(),
+                errors
+                    .iter()
+                    .filter_map(|error| error["rendered"].as_str())
+                    .collect::<String>(),
                 tail(&build)
             );
             for changed in files.values_mut() {
@@ -256,20 +261,22 @@ impl<'a> Built<'a> {
     }
 }
 
-/// Where the errors stand that a build told of in cargo's JSON lines: the file, as rustc names it,
-/// and the bytes.
-fn errors(said: &str) -> Vec<(PathBuf, Range<usize>)> {
+/// The errors that a build told of in cargo's JSON lines, as rustc writes them.
+fn errors(said: &str) -> Vec<Value> {
     said.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|line| line["message"]["level"] == "error")
-        .filter_map(|line| {
-            let spans = line["message"]["spans"].as_array()?;
-            let span = (spans.iter())
-                .find(|span| span["is_primary"] == true)
-                .or(spans.first())?;
-            place(span)
-        })
+        .map(|mut line| line["message"].take())
+        .filter(|message| message["level"] == "error")
         .collect()
+}
+
+/// Where `error` stands: the file, as rustc names it, and the bytes.
+fn place_of(error: &Value) -> Option<(PathBuf, Range<usize>)> {
+    let spans = error["spans"].as_array()?;
+    let span = (spans.iter())
+        .find(|span| span["is_primary"] == true)
+        .or(spans.first())?;
+    place(span)
 }
 
 /// Where `span` stands in the code, the call of the outermost macro where one wrote it.

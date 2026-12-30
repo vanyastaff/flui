@@ -15,7 +15,6 @@ use flui_layer::{
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, MeshGradient};
 
-use super::stated::Drawn;
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
@@ -250,6 +249,40 @@ pub struct Tracked<V: ReadOff, T = Infallible> {
     value: V,
     drawn: Drawn<T>,
     subscription: Option<Subscription>,
+}
+
+/// The track of a field, drawn until it settles.
+#[derive(Debug, Clone)]
+struct Drawn<T> {
+    track: Option<T>,
+    /// Whether `track` was drawn to its end.
+    settled: bool,
+}
+
+impl<T> Drawn<T> {
+    const fn new(track: Option<T>) -> Self {
+        Self {
+            track,
+            settled: false,
+        }
+    }
+
+    /// The track, until it settled.
+    fn track(&self) -> Option<&T> {
+        self.track.as_ref().filter(|_| !self.settled)
+    }
+
+    /// Leaves the track out from now on, stated again or not.
+    const fn settle(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl<T: PartialEq> Drawn<T> {
+    /// Whether `next` states the track this one does. One drawn to its end is not drawn again.
+    fn states_the_same(&self, next: &Self) -> bool {
+        self.track == next.track
+    }
 }
 
 impl<V: ReadOff, T: Track<V>> Tracked<V, T> {

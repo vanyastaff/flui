@@ -456,8 +456,22 @@ mod tests {
     /// display and by whether the clip above it leaves parts of pixels, so another of any tries it
     /// again. The time is nothing to a list.
     ///
-    /// Red-check: leave one of them out of `RecordedFrom`'s comparison and its row is not tried;
-    /// keep the time of a list and the last row is.
+    /// Red-check: leave the ambient key or the clip out of `RecordedFrom`'s
+    /// comparison and its rows are not tried; keep the time of a list and the last
+    /// row is.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            && self.ambient == other.ambient
+    /// ```
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            && self.is_cut == other.is_cut
+    /// ```
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -                (EntryContent::List(chunk.version()), textures, None)
+    /// +                (EntryContent::List(chunk.version()), textures, Some(under.track_time))
+    /// ```
     #[test]
     fn a_held_list_is_tried_under_another_target_or_clip() {
         let mut owner = SceneOwner::new();
@@ -491,9 +505,19 @@ mod tests {
     /// A follower is recorded where its leader puts it, which another boundary may move while the
     /// follower's own content stays as it is. As for a list, a move by whole pixels is none.
     ///
-    /// Red-check: leave the leader's transform out of `RecordedFrom` and the follower stays out
-    /// once its leader moved by a part of a pixel; compare the matrix as it is, and it is tried
-    /// after the move by whole pixels.
+    /// Red-check: leave the leader's transform out of `RecordedFrom` and the follower
+    /// stays out once its leader moved by a part of a pixel.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -                if let Some(led) = scene.follower_transform(at) {
+    /// +                if let Some(led) = scene.follower_transform(at).filter(|_| false) {
+    /// ```
+    /// Compare the matrix as it is, and it is tried after a move by whole pixels.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -        match RasterKey::from_ctm(ctm) {
+    /// +        match RasterKey::from_ctm(ctm).filter(|_| false) {
+    /// ```
     #[test]
     fn a_held_follower_is_tried_when_its_leader_moved() {
         use flui_foundation::geometry::{Offset, Size};
@@ -547,8 +571,18 @@ mod tests {
     /// layer, and, while its track moves, from the time. At rest the time is nothing to it, nor to
     /// a layer without a track.
     ///
-    /// Red-check: leave the track's time out of `RecordedFrom` and the second row is not tried;
-    /// take the time as it is and the third is.
+    /// Red-check: leave the track's time out of `RecordedFrom` and the second row is
+    /// not tried.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            && self.track_time == other.track_time
+    /// ```
+    /// Take the time as it is, and the third row is tried.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -                    .map(|settles| under.track_time.min(settles));
+    /// +                    .map(|_| under.track_time);
+    /// ```
     #[test]
     fn a_held_effect_is_tried_when_its_track_moved_it() {
         use flui_foundation::geometry::Offset;
@@ -620,8 +654,13 @@ mod tests {
     /// An entry that waits for its turn and is no longer met, scrolled off the screen, holds up no
     /// other: the frame after tries the one that is met.
     ///
-    /// Red-check: keep `waits_since` of an entry the frame before did not meet and the third frame
-    /// tries nothing.
+    /// Red-check: keep `waits_since` of an entry the frame before did not meet and
+    /// the last frame tries nothing.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            if Some(held.met_in) != last {
+    /// +            if false && Some(held.met_in) != last {
+    /// ```
     #[test]
     fn an_entry_no_frame_comes_to_holds_up_no_other() {
         let mut owner = SceneOwner::new();
@@ -643,8 +682,13 @@ mod tests {
     /// An entry whose repeated draw ended before it came to it, by a panic of the frame's own say,
     /// was read by none: the next frame tries it, though the scene is the same.
     ///
-    /// Red-check: leave `ThisFrame` as it is in `begin_frame` and the next frame takes what it
-    /// meets for what the entry panicked on.
+    /// Red-check: leave `ThisFrame` as it is in `begin_frame` and the next frame takes
+    /// what it meets for what the entry panicked on.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            if matches!(held.panicked_on, PanickedOn::ThisFrame) {
+    /// +            if false && matches!(held.panicked_on, PanickedOn::ThisFrame) {
+    /// ```
     #[test]
     fn an_entry_the_repeated_draw_did_not_come_to_is_tried_again() {
         let mut owner = SceneOwner::new();
@@ -662,7 +706,12 @@ mod tests {
     /// A panic with no place after a frame that ended in an entry is no entry's: the note of that
     /// frame does not outlast it.
     ///
-    /// Red-check: leave `recording` as it is in `begin_frame` and the list is held for it.
+    /// Red-check: leave `recording` as it is in `begin_frame` and the list is held for
+    /// it.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -        self.recording = None;
+    /// ```
     #[test]
     fn a_frame_takes_no_note_from_the_one_before() {
         let mut owner = SceneOwner::new();
@@ -678,8 +727,13 @@ mod tests {
     /// Of the entries that are due the one that waited longest is tried, whichever was repainted
     /// since and whichever the scene draws first.
     ///
-    /// Red-check: take the latest frame for the turn and the third frame tries the first list
-    /// again, which panicked in the first.
+    /// Red-check: take the latest frame for the turn and the third frame tries the
+    /// first list again, which panicked in the first.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -                (Some(turn), Some(since)) => Some(turn.min(since)),
+    /// +                (Some(turn), Some(since)) => Some(turn.max(since)),
+    /// ```
     #[test]
     fn the_entry_that_waited_longest_has_the_turn() {
         let mut owner = SceneOwner::new();
@@ -704,7 +758,13 @@ mod tests {
     /// An entry that waited for its turn and is again what it panicked on waits for nothing, so an
     /// idle window comes to rest.
     ///
-    /// Red-check: keep `waits_since` of an entry met as it panicked and every frame owes one more.
+    /// Red-check: keep `waits_since` of an entry met as it panicked and the first list
+    /// does not get the turn again.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    ///              PanickedOn::Read(before) if **before == now => {
+    /// -                held.waits_since = None;
+    /// ```
     #[test]
     fn an_entry_that_is_what_it_panicked_on_again_waits_no_more() {
         let mut owner = SceneOwner::new();
@@ -727,6 +787,11 @@ mod tests {
     /// Another texture tries no entry that draws none: neither a list nor an effect layer.
     ///
     /// Red-check: make every held entry due in `textures_changed`.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            if matches!(&held.panicked_on, PanickedOn::Read(from) if from.draws_textures) {
+    /// +            if matches!(&held.panicked_on, PanickedOn::Read(_)) {
+    /// ```
     #[test]
     fn a_texture_tries_no_entry_that_draws_none() {
         let mut owner = SceneOwner::new();
@@ -754,8 +819,12 @@ mod tests {
     /// A partial frame that draws a held entry again owes one more, a full one does not, and
     /// neither does the partial frame after them.
     ///
-    /// Red-check: leave `drawn_again` as it is in `begin_frame` and each partial frame owes one
-    /// more from then on.
+    /// Red-check: leave `drawn_again` as it is in `begin_frame` and each partial frame
+    /// owes one more from then on.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -        self.drawn_again = false;
+    /// ```
     #[test]
     fn a_partial_frame_that_draws_an_entry_again_owes_one_more() {
         let mut owner = SceneOwner::new();
@@ -779,8 +848,13 @@ mod tests {
     /// A frame that came to no entry, being hidden, takes no entry's turn: the next tries the one
     /// that waited, and one repainted since waits, though the scene draws it first.
     ///
-    /// Red-check: compare `met_in` with the number of the frame before, and the first list is
-    /// tried.
+    /// Red-check: compare `met_in` with the number of the frame before, and the first
+    /// list is tried.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -        let last = self.held.values().map(|held| held.met_in).max();
+    /// +        let last = Some(self.frame);
+    /// ```
     #[test]
     fn a_frame_that_was_not_drawn_takes_no_turn() {
         let mut owner = SceneOwner::new();
@@ -804,8 +878,18 @@ mod tests {
     /// The record holds [`MOST_HELD`] entries, and the frame that brings one more fails, since none
     /// that the scene has is dropped for it. Those the scene has no more make room.
     ///
-    /// Red-check: insert past the bound and the frame of one list more is drawn; keep the entries
-    /// that are gone and the scene of other lists fails.
+    /// Red-check: insert past the bound and the frame of one list more is drawn.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -        if self.held.len() >= MOST_HELD {
+    /// -            return None;
+    /// -        }
+    /// ```
+    /// Keep the entries that are gone, and the scene of other lists fails.
+    /// ```diff
+    /// src/painter/poisoned.rs
+    /// -            self.held.retain(|place, _| place.is_in(scene));
+    /// ```
     #[test]
     fn a_record_holds_so_many_entries_and_drops_those_that_are_gone() {
         let mut owner = SceneOwner::new();

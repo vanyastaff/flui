@@ -504,6 +504,24 @@ mod tests {
     ///
     /// Red-check: ignore `blend_modes`, swap the geometries or drop the
     /// dedup in `ProgramDraws::pipelines` and the keys differ.
+    /// ```diff
+    /// src/pipelines/registered.rs
+    ///  if self.paint {
+    /// -            for &mode in &self.blend_modes {
+    /// +            for &mode in &[BlendMode::SrcOver] {
+    /// ```
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -            (self.mesh || self.stroked_mesh, ProgramGeometry::Tiles),
+    /// -            (self.mesh, ProgramGeometry::Mesh),
+    /// +            (self.mesh, ProgramGeometry::Mesh),
+    /// +            (self.mesh || self.stroked_mesh, ProgramGeometry::Tiles),
+    /// ```
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -                if !keys.contains(&key) {
+    /// +                if true {
+    /// ```
     #[test]
     fn draws_ask_for_one_pipeline_per_output_and_geometry() {
         let draws = ProgramDraws::new(program("draws"))
@@ -555,8 +573,18 @@ mod tests {
     /// its bound, and takes a replacement at the bound.
     ///
     /// Red-check: append in `Programs::with` without removing the earlier
-    /// draws and the narrower keys keep the wider ones; drop the bound and
-    /// the program past it is taken.
+    /// draws and the narrower keys keep the wider ones.
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -        let list: Arc<[ProgramDraws]> = others.cloned().chain(std::iter::once(draws)).collect();
+    /// +        let list: Arc<[ProgramDraws]> = self.0.iter().cloned().chain(std::iter::once(draws)).collect();
+    /// ```
+    /// Drop the bound and the program past it is taken.
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -        if others.clone().count() >= MAX_REGISTERED_PROGRAMS {
+    /// +        if false {
+    /// ```
     #[test]
     fn a_registration_replaces_the_programs_draws_and_stops_at_the_bound() {
         let wide = program("wide");

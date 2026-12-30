@@ -679,8 +679,14 @@ mod surface_acquisition_tests {
     /// backend a frame that failed costs the next acquisition nothing, and leaves a suboptimal
     /// episode as open as it was.
     ///
-    /// Red-check: note the lent image whatever the backend in `acquire_surface_texture_with`
-    /// and the second frame of the first row configures.
+    /// Red-check: note the lent image whatever the backend in
+    /// `acquire_surface_texture_with` and the second frame of the first row
+    /// configures.
+    /// ```diff
+    /// src/surface/present.rs
+    /// -        owed.has_an_image_out = owed.loses_dropped_images && answer.lends_an_image();
+    /// +        owed.has_an_image_out = answer.lends_an_image();
+    /// ```
     #[test]
     fn a_failed_frame_configures_no_swap_chain_that_gets_its_image_back() {
         for backend in [
@@ -715,9 +721,25 @@ mod surface_acquisition_tests {
     /// drops none in its unwind; the event of a suboptimal image comes once the surface is
     /// configured for it, and the episode is answered then whatever the subscriber does.
     ///
-    /// Red-check: raise an event in the suboptimal arm of `acquire_surface_texture_with` and the
-    /// acquisition unwinds; raise the one of `AfterPresent::settle` before its configure and the
-    /// surface is not configured.
+    /// Red-check: raise an event in the suboptimal arm of
+    /// `acquire_surface_texture_with` and the acquisition unwinds.
+    /// ```diff
+    /// src/surface/present.rs
+    /// -            SurfaceAcquireOutcome::Suboptimal(frame) => (frame, !owed.has_answered_suboptimal),
+    /// +            SurfaceAcquireOutcome::Suboptimal(frame) => {
+    /// +                tracing::debug!("suboptimal");
+    /// +                (frame, !owed.has_answered_suboptimal)
+    /// +            }
+    /// ```
+    ///
+    /// Red-check: raise one in `AfterPresent::settle` before its configure and
+    /// the surface is not configured.
+    /// ```diff
+    /// src/surface/present.rs
+    /// +            tracing::debug!("suboptimal");
+    ///              backend.reconfigure();
+    ///              owed.has_answered_suboptimal = true;
+    /// ```
     #[cfg(feature = "testing")]
     #[test]
     fn no_event_is_raised_with_an_image_in_hand() {
@@ -758,8 +780,15 @@ mod surface_acquisition_tests {
     /// the texture a slot draws into: a texture keeps the answer it came
     /// with, and an answer without one stays what it was.
     ///
-    /// Red-check: swap two arms of `SurfaceAcquireOutcome::map` and the row
-    /// of the first no longer matches.
+    /// Red-check: swap two arms of `SurfaceAcquireOutcome::map` and the row of
+    /// the first no longer matches.
+    /// ```diff
+    /// src/surface/present.rs
+    /// -            Self::Timeout => SurfaceAcquireOutcome::Timeout,
+    /// -            Self::Occluded => SurfaceAcquireOutcome::Occluded,
+    /// +            Self::Timeout => SurfaceAcquireOutcome::Occluded,
+    /// +            Self::Occluded => SurfaceAcquireOutcome::Timeout,
+    /// ```
     #[test]
     fn mapping_an_answer_changes_its_texture_alone() {
         let doubled =
@@ -780,8 +809,14 @@ mod surface_acquisition_tests {
     /// An answer of wgpu that carries no texture keeps its name in the
     /// seam's.
     ///
-    /// Red-check: swap two arms of the `From` impl and a row no longer
-    /// matches.
+    /// Red-check: swap two arms of the `From` impl and a row no longer matches.
+    /// ```diff
+    /// src/surface/present.rs
+    /// -            wgpu::CurrentSurfaceTexture::Timeout => Self::Timeout,
+    /// -            wgpu::CurrentSurfaceTexture::Occluded => Self::Occluded,
+    /// +            wgpu::CurrentSurfaceTexture::Timeout => Self::Occluded,
+    /// +            wgpu::CurrentSurfaceTexture::Occluded => Self::Timeout,
+    /// ```
     #[test]
     fn an_answer_of_wgpu_without_a_texture_keeps_its_name() {
         let named: [(wgpu::CurrentSurfaceTexture, SurfaceAcquireOutcome<()>); 5] = [

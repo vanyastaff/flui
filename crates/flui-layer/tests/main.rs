@@ -1113,6 +1113,10 @@ fn camera_damage() {
                 d::a_change_under_a_camera_damages_where_it_is_shown,
             ),
             (
+                "another_box_of_a_card_damages_all_of_it",
+                d::another_box_of_a_card_damages_all_of_it,
+            ),
+            (
                 "a_card_that_turns_damages_both_its_places",
                 d::a_card_that_turns_damages_both_its_places,
             ),

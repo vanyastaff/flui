@@ -105,6 +105,20 @@ fn a_paragraph_goes_on_in_the_next_segment_where_its_stops_find_no_room() {
 /// and goes with the pages of the atlas: it would keep them alive in the device.
 ///
 /// Red-check: let go of the group before the smaller pages have their textures.
+///
+/// ```diff
+/// src/painter/memory.rs
+///      fn fit_glyph_pages(&mut self) {
+/// +        self.replay
+/// +            .gradient_stops
+/// +            .release_glyph_pages_but(self.glyph_atlas.bindings());
+///          if self.glyph_atlas.is_resized() {
+/// @@
+///          }
+/// -        self.replay
+/// -            .gradient_stops
+/// -            .release_glyph_pages_but(self.glyph_atlas.bindings());
+/// ```
 #[test]
 fn the_group_over_the_glyph_pages_goes_when_they_do() {
     let text = words();

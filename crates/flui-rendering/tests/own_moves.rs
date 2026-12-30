@@ -266,8 +266,9 @@ fn an_own_move_shows_what_a_transform_layer_does() {
 /// Red-check: build the own effects at the moved origin.
 /// ```diff
 /// src/pipeline/owner/paint/node.rs
-/// -            own_effect_layers(render_node.paint_effects(), site.origin, own_effects);
-/// +            own_effect_layers(render_node.paint_effects(), inside.origin, own_effects);
+///                  render_node.paint_effects(),
+/// -                site.origin,
+/// +                inside.origin,
 /// ```
 #[test]
 fn an_own_move_is_inside_the_nodes_own_clip() {

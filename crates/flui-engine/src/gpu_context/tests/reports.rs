@@ -49,9 +49,21 @@ fn unread_counters_are_keyed_per_slot_rather_than_shared() {
 /// no error (ADR-0388).
 ///
 /// Red-check: skip `GpuTimestamps::collect` in the offscreen frame arm of
-/// `GpuContext::draw_slot` and no time
-/// arrives; publish the time under the frame being drawn instead of the
-/// entry's epoch and the epochs are off by one.
+/// `GpuContext::draw_prepared` and no time arrives; publish the time under
+/// another epoch than the entry's and the epochs are off by one.
+/// ```diff
+/// src/gpu_context/draw.rs
+///                      entry.last_frame = Some(frame);
+///                  }
+///                  if let Some(ring) = ring {
+/// -                    ring.collect();
+/// +                    let _ = ring;
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+/// -            self.publish(GpuFrameTime::new(stamped.epoch, gpu));
+/// +            self.publish(GpuFrameTime::new(stamped.epoch.next(), gpu));
+/// ```
 #[test]
 fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
     let Some(context) = context_or_skip() else {
@@ -143,9 +155,14 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
 /// blurs nothing reads none of them, from the same painter. A device without
 /// timestamps reads nothing.
 ///
-/// Red-check: publish the pass times of both rings into one list shared by the
-/// context instead of each ring's own (`GpuTimestamps::publish_stamps`)
-/// and the plain slot reads the blurred slot's passes.
+/// Red-check: answer `take_pass_times` from the first slot's ring, whichever slot
+/// asks, and the plain slot reads no passes of its own.
+/// ```diff
+/// src/gpu_context.rs
+/// -        let ring = self.slots.get_mut(slot)?.timestamps.as_mut()?;
+/// +        let _ = slot;
+/// +        let ring = self.slots.iter_mut().next()?.1.timestamps.as_mut()?;
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn two_armed_slots_each_read_only_their_own_passes() {
@@ -357,8 +374,19 @@ fn fragment_scene() -> Scene {
 /// failed frame settles as a retry and reports nothing.
 ///
 /// Red-check: drop the painter's pipeline count when a frame fails (on the
-/// `Err` arm of `GpuContext::draw_slot`, or before `drop_torn_painter` on its
-/// unwound path) and the other slot's report counts no build.
+/// error path of `GpuContext::draw_once`, or before the painter is dropped in
+/// `GpuContext::drop_torn_painter`) and the other slot's report counts no build.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// +        if drawn.is_err() {
+/// +            let _ = painter.take_pipeline_builds();
+/// +        }
+///          self.painter = Some(painter);
+/// ```
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        self.painter_reports.gather(&mut painter);
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
@@ -433,6 +461,10 @@ fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
 ///
 /// Red-check: drop the `gather` in `GpuContext::drop_torn_painter` and the
 /// eviction goes with the torn cache.
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        self.painter_reports.gather(&mut painter);
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_torn_painters_evictions_reach_the_next_report() {
@@ -495,6 +527,10 @@ fn a_torn_painters_evictions_reach_the_next_report() {
 ///
 /// Red-check: keep `GpuContext::painter_reports` across `install` and the
 /// first report on the new device carries the lost device's build.
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -        self.painter_reports = PainterReports::default();
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
@@ -555,6 +591,11 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
 ///
 /// Red-check: make `PipelineLibrary::take_pipeline_builds` take only the
 /// current set's count and the first format's report counts no build.
+/// ```diff
+/// src/replay/pipeline_library.rs
+/// -        self.sets.iter().fold(0_u32, |builds, set| {
+/// +        self.sets[self.current..=self.current].iter().fold(0_u32, |builds, set| {
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
@@ -620,8 +661,23 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// none over another, and when its passes ran on the GPU, every one named; one that never asked, or stopped
 /// asking, gets nothing. What an owner leaves undrained is bounded.
 ///
-/// Red-check: arm the ring of every slot in `GpuContext::draw_slot`, keep `SlotRecord::time_line` once its
+/// Red-check: arm the ring of every slot in `GpuContext::draw_prepared`, keep `SlotRecord::time_line` once its
 /// owner stopped asking, or hold timings without a bound in `InboxState::hold_timing`.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        let armed = armed_by_kit || time_line.is_some();
+/// +        let armed = true;
+/// ```
+/// ```diff
+/// src/gpu_context.rs
+/// -                record.time_line = None;
+/// +                let _ = record;
+/// ```
+/// ```diff
+/// src/executor/inbox.rs
+/// -        if self.timings.len() >= UNDRAINED_TIMINGS {
+/// +        if false {
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_slot_that_asks_gets_the_time_line_of_its_frames() {

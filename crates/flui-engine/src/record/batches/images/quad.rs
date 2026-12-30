@@ -312,6 +312,11 @@ mod tests {
     /// distances it would vanish; one as thin that stands upright is weighed.
     ///
     /// Red-check: leave `tells_its_sides` out of `drawn`, and the leaning quad is weighed.
+    /// ```diff
+    /// src/record/batches/images/quad.rs
+    /// -        if drawn.tells_its_sides([across * wide, down * high]) {
+    /// +        if true {
+    /// ```
     #[test]
     fn a_thin_quad_that_leans_past_what_f32_tells_keeps_its_hard_sides() {
         let smooth = |x: [f64; 2], y: [f64; 2]| {

@@ -450,11 +450,10 @@ of guessing from pixels.
 
 ### Coverage of the parity matrix
 
-- **R45.** Every row of `docs/platform-parity.md` that a driver can exercise has a named
-  scenario. A ✅ cell cites the scenario, the report's date and the host it ran on. A
-  `cargo xtask parity` gate fails when a ✅ cell cites no scenario, or a scenario that does not
-  exist. `flui drive report --parity` prints the rows a run proved, ready to paste. Each
-  `docs/gaps.md` entry names the scenario that will close it, or says why none can.
+- **R45.** Every row of `docs/platform-parity.md` that a run can exercise names the test that holds
+  it, or says why none can. The names stand in `crates/flui-native/platform-parity.toml`, from which the
+  table is rendered, and tests of `flui-native` refuse a name that is not one test of the sources
+  (ADR-0610 §5). A named test that did not run on its host in the night fails the night.
 
 ### Self-contained by construction
 
@@ -479,20 +478,19 @@ needs none of them. Everything comes in the box.
   command that installs it, never a silent download. The driver opens no network
   connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
-  - **Visual and layout review:** `flui drive baselines review` and the inspector's review view list
-    every changed, new and missing baseline (pixel and layout file). Each shows expected,
-    actual and diff side by side with the numeric layout diff, and is accepted or rejected per item,
-    writing the baseline files. This is Chromatic's and Percy's review loop, local and in git.
-  - **Reports for people and CI:** a static HTML report per run (checks, findings, captures,
-    crops, perf charts, trace link) that opens from disk with no server, plus JUnit XML
-    for any CI and SARIF for audit findings, so code hosts show them inline.
-  - **Devices:** local emulators and simulators are created, booted and wiped by the driver, so a
-    matrix runs on one machine. The management code moves from `flui-cli`'s `emulators` command
-    into the driver's Android and iOS lanes, and `flui emulators` calls it there. A device cloud is never
-    required; one reachable over `adb` is just another Android target.
-  - **Trace viewing:** in the inspector and in the HTML report, never a hosted viewer.
-  - **Flake triage:** `--repeat N` and `--retain-on-failure` with a per-check pass rate in the
-    report, so a flaky check is visible and is never retried into a pass.
+  - **Visual and layout review:** `flui test --review` shows every golden and layout a run found to differ
+    or to be new, but for the first golden of a crate, whose `goldens.toml` a bless writes, with its numbers and
+    the files of before, after and difference, and each is
+    accepted or refused alone, which writes the reference or leaves it (ADR-0610). A page with the pictures
+    side by side, the same for a model, and the inspector's review view join on it. This is
+    Chromatic's and Percy's review loop, local and in git.
+  - **Reports for CI:** JUnit XML of a test run for any CI (`flui test --junit`), and the exit code and
+    `--min-score` of a check.
+  - **Devices:** local emulators and simulators are listed and started by `flui emulators`. A device
+    cloud is never required; one reachable over `adb` is just another Android target.
+  - **Trace viewing:** in the inspector, never a hosted viewer.
+  - **Flake triage:** `flui test --retries` runs a failed test again and names one that then passes, in the
+    summary and in the JUnit file, so a flaky check is visible and is never retried into a silent pass.
 - **R49.** Licences: everything the driver and inspector link passes `deny.toml`, so a user can ship
   and modify them under FLUI's own terms.
 
@@ -552,7 +550,7 @@ and each idea was accepted or rejected there with a reason.
   observer and time stays on spans; the driver joins them by element id.
 - **R54.** **Creation sites.** A debug-only `CreationSite` moves from `flui-animation` to
   `flui-foundation`. It is zero-sized in release and filled by `#[track_caller]` constructors.
-  Elements copy it at mount, and the inspector, findings (SARIF locations), errors and traces show
+  Elements copy it at mount, and the inspector, findings, errors and traces show
   `file:line:col`. Struct-literal construction gets no site; the inspector then shows the line the
   view's type is written on, which the derive records.
 - **R55.** **Errors with tree context.** A `TreeError<E>` wrapper carries an ancestor path (kind
@@ -648,11 +646,11 @@ and each idea was accepted or rejected there with a reason.
   near-miss alignment (R40–R43).
 - **D19.** No verdict without evidence: reports list what ran and what did not, and MCP's
   `audit_screen` is a core tool (R44).
-- **D20.** The driver proves the parity matrix: ✅ cells cite scenario runs, and a gate checks
-  them (R45).
+- **D20.** The parity matrix is held by tests: its cells name them, and `flui-native` checks the names
+  (R45).
 
 - **D21 (owner, 2026-10-18).** Self-contained: the library provides everything a user needs to
-  test, check and improve an app, with no paid or third-party service. Review, reports, devices
+  test, check and improve an app, with no paid or third-party service. Review, reports
   and trace viewing are built in, and no check depends on an AI model (R46–R49).
 
 - **D22 (owner, 2026-10-18).** `Diagnosticable` is replaced by a typed `Inspect` model.

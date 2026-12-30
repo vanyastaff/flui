@@ -126,7 +126,11 @@ fn built_ins(slots: &CapabilitySlots) -> BuiltIns {
         slot: Rc::clone(&slots.primary_selection),
     });
     #[cfg(feature = "http")]
-    let built_ins = built_ins.http(super::http_host::HostHttp::new(Rc::clone(&slots.execution)));
+    let built_ins = built_ins.http(super::http_host::HostHttp::new(
+        Rc::clone(&slots.execution),
+        #[cfg(not(target_arch = "wasm32"))]
+        Rc::clone(&slots.kept_answers),
+    ));
     // The escape hatch from a widget: its window as the core host hands it out.
     #[cfg(feature = "native")]
     let built_ins = built_ins.host_specific::<super::native_window::NativeWindowCapability>(
@@ -219,6 +223,8 @@ pub(crate) struct CapabilitySlots {
     pub(crate) storage: StorageSlot,
     pub(crate) assets: super::asset_host::AssetSlot,
     pub(crate) execution: ExecutionSlot,
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    pub(crate) kept_answers: super::http_host::KeptAnswersSlot,
     pub(crate) clipboard: ClipboardSlot,
     pub(crate) primary_selection: PrimarySelectionSlot,
     /// What the installed platform offers providers beyond the window.

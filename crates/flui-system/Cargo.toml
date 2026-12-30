@@ -39,7 +39,7 @@ serde = { workspace = true }
 spellbook = "0.4.2"
 tracing = { workspace = true }
 zbus = { workspace = true }
-zruntime = { version = "0.2", default-features = false, features = ["runtime", "event", "unblock"] }
+zruntime = { version = "0.3", default-features = false, features = ["runtime", "event", "unblock"] }
 
 # The Windows providers: the shell's COM objects and Win32 calls, each run on
 # the thread and apartment its documentation names (ADR-0154 §1, §5).
@@ -354,7 +354,7 @@ web-sys = { version = "0.3", features = [
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = { workspace = true }
 zbus = { workspace = true, features = ["service"] }
-zruntime = { version = "0.2", default-features = false, features = ["runtime", "helper"] }
+zruntime = { version = "0.3", default-features = false, features = ["runtime", "helper"] }
 
 [features]
 default = []

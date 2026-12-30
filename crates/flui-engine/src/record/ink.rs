@@ -674,7 +674,7 @@ impl DrawSegment {
                     transform,
                     translate,
                 } = placement(instance);
-                let Some(mesh) = &span.mesh else {
+                let Some(mesh) = span.mesh() else {
                     let boxes = sdf_box_bounds(bounds, transform, translate, 0.0)?;
                     visit(reach.of(boxes), span.scissor);
                     continue;

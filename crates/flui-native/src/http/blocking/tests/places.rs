@@ -42,13 +42,13 @@ fn sent(counters: &Counters, from: usize) -> Vec<String> {
 /// to one count (the other origin waits too).
 /// ```diff
 /// src/http/blocking/workers.rs
-/// -        let sure = self.waiting.len().min(SURE.saturating_sub(self.taken));
-/// +        let sure = self.waiting.len();
+/// -        let sure = waiting.min(SURE.saturating_sub(self.taken));
+/// +        let sure = waiting;
 /// ```
 /// ```diff
 /// src/http/blocking/workers.rs
-/// -        state.wait(origin, job);
-/// +        state.wait("", job);
+/// -        state.wait(origin, job, true);
+/// +        state.wait("", job, true);
 /// ```
 #[test]
 fn an_origin_is_sent_a_few_requests_at_once() {
@@ -157,8 +157,8 @@ fn a_connection_that_carries_many_makes_room_for_more() {
 /// Red-check: take the longest waiting (the busy origin's request is next).
 /// ```diff
 /// src/http/blocking/workers.rs
-/// -                Some((origin, (entry.taken, *turn)))
-/// +                Some((origin, *turn))
+/// -                Some((origin, (is_behind, entry.taken, turn)))
+/// +                Some((origin, (is_behind, turn)))
 /// ```
 #[test]
 fn the_next_place_goes_to_the_origin_with_the_fewest_under_way() {
@@ -193,9 +193,9 @@ fn the_next_place_goes_to_the_origin_with_the_fewest_under_way() {
 /// Red-check: follow it on the place it has (the other origin is sent one
 /// more than its room).
 /// ```diff
-/// src/http/blocking.rs
-/// -            Ok(Hop::Redirected) if request.url.origin() == from.origin() => {}
-/// +            Ok(Hop::Redirected) if true => {}
+/// src/http/blocking/serving.rs
+/// -                    if self.first_of(&request) != from.origin() {
+/// +                    if false {
 /// ```
 #[test]
 fn a_redirect_waits_for_a_place_at_its_new_origin() {
@@ -246,7 +246,7 @@ fn a_redirect_waits_for_a_place_at_its_new_origin() {
 #[test]
 fn requests_in_a_row_leave_one_thread_and_no_deadline() {
     let (stack, _) = Scripted::new(Body::Chunks(1));
-    let client = Arc::new(BlockingClient::new(stack));
+    let client = Arc::new(BlockingClient::new(stack, None));
     let http = Http::new(Arc::clone(&client) as Arc<dyn HttpClient>);
     for _ in 0..50 {
         let response = block_on(http.send(get("https://example.test/a"))).expect("an answer");
@@ -254,7 +254,7 @@ fn requests_in_a_row_leave_one_thread_and_no_deadline() {
         eventually("the thread is free again", || client.workers.idle() == 1);
     }
     assert_eq!(client.workers.threads(), 1);
-    assert_eq!(client.watchdog.kept(), 0);
+    assert_eq!(client.service.watchdog.kept(), 0);
 }
 
 /// A thread that finds nothing to do leaves after a while, and the next
@@ -263,7 +263,7 @@ fn requests_in_a_row_leave_one_thread_and_no_deadline() {
 fn an_idle_thread_leaves() {
     let (stack, _) = Scripted::new(Body::Chunks(1));
     let workers = Workers::new(Duration::from_millis(20));
-    let client = Arc::new(BlockingClient::with_workers(stack, workers));
+    let client = Arc::new(BlockingClient::with_workers(stack, None, workers));
     let http = Http::new(Arc::clone(&client) as Arc<dyn HttpClient>);
     for _ in 0..2 {
         assert!(block_on(http.send(get("https://example.test/a"))).is_ok());
@@ -283,7 +283,7 @@ fn an_idle_thread_leaves() {
 #[test]
 fn a_request_no_thread_starts_for_is_refused_or_waits() {
     let (stack, counters) = servers();
-    let client = Arc::new(BlockingClient::new(stack));
+    let client = Arc::new(BlockingClient::new(stack, None));
     let http = Http::new(Arc::clone(&client) as Arc<dyn HttpClient>);
     let fail = || {
         let fails = &client.workers.fail_next_spawn;
@@ -322,7 +322,7 @@ fn a_panicking_waker_costs_neither_a_thread_nor_a_place() {
     let (stack, _) = Scripted::answering(|_| {
         Ok(Reply::new(200, Body::Chunks(1)).after_upload(Duration::from_millis(30)))
     });
-    let client = Arc::new(BlockingClient::new(stack));
+    let client = Arc::new(BlockingClient::new(stack, None));
     let http = Http::new(Arc::clone(&client) as Arc<dyn HttpClient>);
     let (waker, panics) = panicking();
     for woken in 1..=SURE + 1 {

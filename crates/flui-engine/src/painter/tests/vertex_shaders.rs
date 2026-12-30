@@ -105,6 +105,30 @@ fn furthest(a: &[u8], b: &[u8]) -> (u8, usize) {
 /// `mesh.box_and_opacity.z` out of it, or take the bounds without their room in
 /// `draw_shaded_vertices` for the origin of the places. Take the paint's own alpha for a solid shader
 /// there, and the colour of the last row fades.
+///
+/// ```diff
+/// src/shaders/mesh_gradient.wgsl
+/// -let straight = gradientColorAt(gradient, in.place, in.world_pos);
+/// +let straight = gradientColorAt(gradient, in.clip_position.xy, in.world_pos);
+/// ```
+///
+/// ```diff
+/// src/shaders/mesh_gradient.wgsl
+/// -return ShadedFragment(color * mesh.box_and_opacity.z, clip_alpha);
+/// +return ShadedFragment(color, clip_alpha);
+/// ```
+///
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -_ => (sampled, [1.0; 2]),
+/// +_ => (bounds, [1.0; 2]),
+/// ```
+///
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -Shader::Solid { .. } => &whole,
+/// +Shader::Solid { .. } => paint,
+/// ```
 #[test]
 fn a_mesh_without_coordinates_shows_what_a_rectangle_shows() {
     let program = program(
@@ -145,6 +169,19 @@ fn a_mesh_without_coordinates_shows_what_a_rectangle_shows() {
 ///
 /// Red-check: pass `vertices` for `shader_points` in `DrawBatcher::draw_vertices`, or clamp the
 /// `uv` in `programUv` of `fragment_program_vertices.wgsl`.
+///
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -shader_points: tex_coords.unwrap_or(vertices),
+/// +shader_points: vertices,
+/// ```
+///
+/// ```diff
+/// src/shaders/fragment_program_vertices.wgsl
+///  fn programUv(in: VertexOutput) -> vec2<f32> {
+/// -return in.uv;
+/// +return clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
+/// ```
 #[test]
 fn a_mesh_reads_its_paint_at_the_texture_coordinates() {
     // The ramp runs over x from 1000 to 1100, and the mesh shows it backwards.
@@ -199,6 +236,17 @@ fn a_mesh_reads_its_paint_at_the_texture_coordinates() {
 ///
 /// Red-check: leave `mesh.box_and_opacity.z` out of `mesh_gradient.wgsl`, or the paint's alpha out
 /// after `withVertexColor` in `fragment_program_host.wgsl`.
+///
+/// ```diff
+/// src/shaders/mesh_gradient.wgsl
+/// -return ShadedFragment(color * mesh.box_and_opacity.z, clip_alpha);
+/// +return ShadedFragment(color, clip_alpha);
+/// ```
+///
+/// ```diff
+/// src/shaders/fragment_program_host.wgsl
+/// -user_color.a = user_color.a * flui_host.paint_meta.x;
+/// ```
 #[test]
 fn a_paint_combines_with_the_vertex_colours_by_the_mode() {
     let source = Color::rgba(0, 0, 255, 64);
@@ -285,6 +333,13 @@ fn a_paint_combines_with_the_vertex_colours_by_the_mode() {
 /// rectangle does.
 ///
 /// Red-check: build every pipeline of `mesh_gradient` for `BlendMode::SrcOver`.
+///
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// +let output = FillOutput::Folded(BlendMode::SrcOver);
+///  self.mesh_gradient_pipelines
+///  .entry(output)
+/// ```
 #[test]
 fn a_mesh_in_a_gradient_blends_as_a_rectangle_does() {
     let gradient = gradients()[0].clone();
@@ -317,6 +372,12 @@ fn a_mesh_in_a_gradient_blends_as_a_rectangle_does() {
 /// the first.
 ///
 /// Red-check: leave the seal out of `place_mesh_gradient`.
+///
+/// ```diff
+/// src/record/batches/gradients.rs
+///  if held + ramp.len() > GRADIENT_STOPS_PER_SEGMENT {
+/// -target.seal();
+/// ```
 #[test]
 fn a_mesh_goes_on_in_the_next_segment_where_its_stops_find_no_room() {
     let paint = shaded(gradients()[0].clone());

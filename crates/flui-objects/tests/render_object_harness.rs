@@ -330,7 +330,7 @@ use flui_rendering::{
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
         box_node, sliver_node, update_render_object,
     },
-    traits::{RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{
@@ -4333,7 +4333,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         container = container.with_decoration(decoration);
     }
     if let Some(transform) = transform {
-        container = container.with_transform(transform);
+        container = container.with_transform(PaintTransform::at_rest(transform));
     }
     let collapsed = RenderTester::mount(box_node(Mounted::new(container)).child(build_child()))
         .with_constraints(constraints)
@@ -4892,7 +4892,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         ("none to a turn", None, Some(turn), false),
     ] {
         let of = |matrix: Option<Matrix4>| match matrix {
-            Some(matrix) => RenderContainer::new().with_transform(matrix),
+            Some(matrix) => RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
             None => RenderContainer::new(),
         };
         let impact = Mounted::new(of(from)).update(&mut of(to));
@@ -4928,9 +4928,9 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
     let run = RenderTester::mount(
-        box_node(Mounted::new(
-            RenderContainer::new().with_transform(Matrix4::scaling(0.0, 1.0, 1.0)),
-        ))
+        box_node(Mounted::new(RenderContainer::new().with_transform(
+            PaintTransform::at_rest(Matrix4::scaling(0.0, 1.0, 1.0)),
+        )))
         .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -5082,7 +5082,9 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
             ),
             (
                 "RenderContainer",
-                box_node(Mounted::new(RenderContainer::new().with_transform(matrix))),
+                box_node(Mounted::new(
+                    RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
+                )),
             ),
             (
                 "RenderFlow",
@@ -15122,11 +15124,11 @@ fn harness_wrap_describes_its_reading_and_vertical_directions() {
         (VerticalDirection::Down, TextDirection::Ltr, "Down", "Ltr"),
     ] {
         let run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_vertical_direction(vertical)
                     .with_text_direction(text),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_size(Size::new(100.0, 100.0))
@@ -15189,7 +15191,7 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(wrap)
+                        box_node(Mounted::new(wrap))
                             .child(box_node(SizedBaselineProbe {
                                 box_size: sizes[0],
                                 alphabetic_offset: Some(baselines[0]),
@@ -15217,22 +15219,22 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
     }
 }
 
-/// A line whose distance from the top is past what an `f64` holds: a wrap has none, and a stack has it
-/// at the largest distance there is, as a box of one child has. Neither answers an infinite one.
+/// A line whose distance from the top is past what an `f64` holds is at the largest distance there is, and
+/// no box answers an infinite one.
 fn harness_positioned_baselines_answer_no_infinite_sum() {
     let constraints = BoxConstraints::tight(Size::new(100.0, f64::MAX));
     let stack = || RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT);
-    for (name, candidate, expected) in [
+    for (name, candidate) in [
         (
             "wrap",
-            box_node(RenderWrap::new().with_run_alignment(WrapAlignment::End)),
-            None,
+            box_node(Mounted::new(
+                RenderWrap::new().with_run_alignment(WrapAlignment::End),
+            )),
         ),
-        ("stack", box_node(Mounted::new(stack())), Some(f64::MAX)),
+        ("stack", box_node(Mounted::new(stack()))),
         (
             "indexed stack",
             box_node(Mounted::new(RenderIndexedStack::of(stack()))),
-            Some(f64::MAX),
         ),
     ] {
         let mut run = RenderTester::mount(candidate.child(box_node(SizedBaselineProbe {
@@ -15243,7 +15245,7 @@ fn harness_positioned_baselines_answer_no_infinite_sum() {
         .run_layout();
         let root = run.root();
         let answer = run.dry_baseline(root, constraints, TextBaseline::Alphabetic);
-        assert_eq!(answer, expected, "{name}");
+        assert_eq!(answer, Some(f64::MAX), "{name}");
         assert!(run.box_geometry(root).is_finite(), "{name}");
     }
 }
@@ -15438,11 +15440,11 @@ fn harness_wrap_intrinsics_include_required_spacing() {
             ),
         };
         let mut run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_direction(direction)
                     .with_spacing(7.0),
-            )
+            ))
             .child(box_node(RenderSizedBox::fixed(first.width, first.height)))
             .child(box_node(RenderSizedBox::fixed(second.width, second.height))),
         )
@@ -15509,7 +15511,7 @@ fn harness_render_wrap_wraps_to_second_run() {
     // This assertion FAILS if wrapping is not implemented — without wrapping,
     // c would be placed at main=80 instead of starting a new run at cross=40.
     let run = RenderTester::mount(
-        box_node(RenderWrap::new())
+        box_node(Mounted::new(RenderWrap::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("a"))
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("b"))
             .child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("c")),
@@ -19991,11 +19993,11 @@ fn harness_flex_row_rtl_lays_children_out_from_the_right() {
 fn harness_wrap_horizontal_rtl_packs_its_run_against_the_right_edge() {
     let wrap = |direction| {
         RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_direction(Axis::Horizontal)
                     .with_text_direction(direction),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("narrow"))
             .child(box_node(RenderColoredBox::red(80.0, 20.0)).label("wide")),
         )
@@ -21378,6 +21380,10 @@ fn family_item_effect() {
                 item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
             ),
             (
+                "item_effect_states_the_box_of_a_tilted_item",
+                item_effect::harness_item_effect_states_the_box_of_a_tilted_item,
+            ),
+            (
                 "item_effect_leaves_the_scroll_extent_unchanged",
                 item_effect::harness_item_effect_leaves_the_scroll_extent_unchanged,
             ),
@@ -22753,8 +22759,8 @@ fn family_wrap_overflow() {
                 wrap_overflow::harness_wrap_keeps_its_split_over_a_stand_in,
             ),
             (
-                "wrap_shows_nothing_after_a_layout_that_fails",
-                wrap_overflow::harness_wrap_shows_nothing_after_a_layout_that_fails,
+                "wrap_keeps_what_it_showed_after_a_layout_that_fails",
+                wrap_overflow::harness_wrap_keeps_what_it_showed_after_a_layout_that_fails,
             ),
         ],
     );
@@ -23819,7 +23825,9 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         AxisDirection::BottomToTop,
     ));
     let mut stack = box_node(Mounted::new(RenderStack::new()));
-    let mut wrap = box_node(RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0));
+    let mut wrap = box_node(Mounted::new(
+        RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0),
+    ));
     for idx in 0..16 {
         list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));
         let stack_child = box_node(RenderSizedBox::fixed(30.0, 20.0));
@@ -23985,6 +23993,10 @@ fn family_space_3d() {
             (
                 "space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest",
                 space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
+            ),
+            (
+                "space_3d_states_the_box_of_each_plane",
+                space_3d::harness_space_3d_states_the_box_of_each_plane,
             ),
             (
                 "space_3d_draws_a_wide_plane_behind_a_narrow_one_first",

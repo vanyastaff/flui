@@ -21,7 +21,7 @@ mod apple;
     target_os = "windows",
     apple_host,
     ureq_host,
-    test
+    all(test, not(target_arch = "wasm32"))
 ))]
 pub(crate) mod blocking;
 #[cfg(any(
@@ -43,6 +43,15 @@ mod ureq_stack;
 mod web;
 #[cfg(any(target_os = "windows", test))]
 mod winhttp;
+
+#[cfg(any(
+    target_os = "android",
+    target_os = "windows",
+    apple_host,
+    ureq_host,
+    all(test, not(target_arch = "wasm32"))
+))]
+pub use blocking::KeptAnswers;
 
 #[cfg(target_os = "android")]
 pub use android::UrlConnectionClient;

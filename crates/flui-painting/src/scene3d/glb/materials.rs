@@ -192,6 +192,7 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
         _ => {}
     }
     material.double_sided = stated.get("doubleSided").and_then(JsonValue::as_bool) == Some(true);
+    material.unlit = extension(stated, "KHR_materials_unlit").is_some();
     Ok(FileMaterial {
         material,
         coordinates: maps.coordinates.unwrap_or_default(),

@@ -424,12 +424,15 @@ impl UiRuntime {
                 None
             }
         };
+        let outer_turn_finished = self.geometry_turn.borrow().is_none();
+        if outer_turn_finished {
+            first.absorb(self.settle_deferred_contests());
+        }
         let state = if first.is_held() {
             crate::owner::RecoveryState::PreservingFailure
         } else {
             crate::owner::RecoveryState::Healthy
         };
-        let outer_turn_finished = self.geometry_turn.borrow().is_none();
         // Deadline refresh runs contained so the pump finishes its turn.
         first.contain(|| {
             match deadlines {
@@ -445,6 +448,10 @@ impl UiRuntime {
                 DeadlineWork::Poll => self.sample_background_deadlines(state),
             }
         });
+        if outer_turn_finished && matches!(deadlines, DeadlineWork::Poll) {
+            // A due deadline runs callbacks, which can leave a contest as well.
+            first.absorb(self.settle_deferred_contests());
+        }
         // An inbox drain can run inside a larger pump/background transaction.
         // Its reports wait for that enclosing turn as well as any owner lease.
         if outer_turn_finished {
@@ -464,6 +471,25 @@ impl UiRuntime {
             caught.raise();
         }
         value.expect("BUG: a successful owner operation retains its result")
+    }
+
+    /// Settle the contests a turn left to be settled: the recognizer that held one was cancelled
+    /// or dropped by a build, a command, a post-frame callback or a task, and on a still screen
+    /// nothing else comes back for the contenders that stayed. A verdict's callback can leave
+    /// another contest, so a window is asked until it has none. Returns the first panic; one ends
+    /// its window's pass, and what is left there waits for the next turn.
+    fn settle_deferred_contests(&self) -> FirstPanic {
+        let mut first = FirstPanic::new();
+        self.enter(|runtime| {
+            for presentation in runtime.presentations.iter() {
+                let gestures = presentation.gestures();
+                while first
+                    .contain(|| gestures.drain_deferred_arena_resolutions())
+                    .is_some_and(|settled| settled > 0)
+                {}
+            }
+        });
+        first
     }
 }
 

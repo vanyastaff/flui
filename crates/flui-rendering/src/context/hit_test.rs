@@ -48,6 +48,7 @@ use flui_foundation::Arity;
 use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, Size};
 use flui_interaction::pointer::{CursorRequest, PointerTarget};
 
+use crate::layout::Runs;
 use crate::{
     parent_data::ParentData,
     protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol},
@@ -402,6 +403,20 @@ impl<'ctx, A: Arity, PD: ParentData> HitTestContext<'ctx, BoxProtocol, A, PD> {
                     .rev()
                     .any(|index| self.hit_test_child_at_layout_offset(index))
             })
+    }
+
+    /// Tests the children that the last layout placed in runs as `runs` says, the topmost first, as
+    /// testing each from the last does. Where the walk lends their rects a search finds those under
+    /// the position (ADR-0440).
+    pub(crate) fn hit_test_children_in_runs(&mut self, runs: Runs) -> bool {
+        if let Some(under) = self.child_rects.children_under_in_runs(runs, self.position) {
+            return under
+                .into_iter()
+                .any(|index| self.hit_test_child_at_layout_offset(index));
+        }
+        (0..self.child_count)
+            .rev()
+            .any(|index| self.hit_test_child_at_layout_offset(index))
     }
 
     /// Searches a contiguous `range` of children placed in sequence along

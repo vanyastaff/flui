@@ -941,6 +941,16 @@ mod tests {
     /// once: no piece holds a copy of another.
     ///
     /// Red-check: make `CLIP_CARRIED` one `ShaderText::Piece` of a `concat!` of its four files.
+    /// ```diff
+    /// src/shaders.rs
+    /// -const CLIP_CARRIED: ShaderText = assembly![SDF, CLIP_SHAPE, CLIP_MASK_READ, CLIP];
+    /// +const CLIP_CARRIED: ShaderText = ShaderText::Piece(concat!(
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/sdf.wgsl")),
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/clip_shape.wgsl")),
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/clip_mask_read.wgsl")),
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/clip.wgsl")),
+    /// +));
+    /// ```
     #[test]
     fn a_piece_of_a_shader_is_linked_once() {
         fn collect(text: ShaderText, pieces: &mut BTreeSet<&'static str>) {
@@ -1141,14 +1151,27 @@ mod tests {
         }
     }
 
-    /// No shader copies a whole struct that holds a matrix out of an array indexed at run time: the compiler
-    /// of Adreno drivers crashes on it (Galaxy S21, Android 15), and the application with it as soon
-    /// as the warm-up reaches the pipeline. Read each member where it is used.
+    /// No shader copies a whole struct out of an array indexed at run time where the struct holds a matrix or
+    /// goes on to a function. The compiler of Adreno drivers (Galaxy S21, Android 15) crashes on the first, and
+    /// the application with it as soon as the warm-up reaches the pipeline; the second comes out with wrong
+    /// numbers. Read each member where it is used.
     ///
     /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    /// ```diff
+    /// src/shaders/effects/color_chain.wgsl
+    /// -        if u.stages[i].kind == 1u {
+    /// +        let stage = u.stages[i];
+    /// +        if stage.kind == 1u {
+    /// ```
+    ///
+    /// ```diff
+    /// src/shaders/include/clip_table.wgsl
+    /// -            coverage = clipShapeCoverage(clipInTable(clip_id), world_pos);
+    /// +            coverage = clipShapeCoverage(clip_table.entries[min(clip_id, CLIP_ENTRIES - 1u)], world_pos);
+    /// ```
     #[test]
-    fn no_shader_copies_a_matrix_out_of_an_indexed_array() {
-        use wgpu::naga::{Expression, Function, Handle, Module, TypeInner};
+    fn no_shader_copies_a_struct_out_of_an_indexed_array() {
+        use wgpu::naga::{Block, Expression, Function, Handle, Module, Statement, TypeInner};
 
         fn holds_a_matrix(module: &Module, ty: Handle<wgpu::naga::Type>) -> bool {
             match &module.types[ty].inner {
@@ -1159,6 +1182,27 @@ mod tests {
                 }
                 _ => false,
             }
+        }
+
+        // Whether `block`, or a block inside it, hands `value` to a call, or on to one by a variable or as
+        // what the function returns.
+        fn hands_on(block: &Block, value: Handle<Expression>) -> bool {
+            block.iter().any(|statement| match statement {
+                Statement::Call { arguments, .. } => arguments.contains(&value),
+                Statement::Store { value: kept, .. } => *kept == value,
+                Statement::Return { value: returned } => *returned == Some(value),
+                Statement::Block(inner) => hands_on(inner, value),
+                Statement::If { accept, reject, .. } => {
+                    hands_on(accept, value) || hands_on(reject, value)
+                }
+                Statement::Switch { cases, .. } => {
+                    cases.iter().any(|case| hands_on(&case.body, value))
+                }
+                Statement::Loop {
+                    body, continuing, ..
+                } => hands_on(body, value) || hands_on(continuing, value),
+                _ => false,
+            })
         }
 
         // The type `pointer` leads to within a global, and whether the way there has an index.
@@ -1199,7 +1243,7 @@ mod tests {
             let entries = module.entry_points.iter().map(|entry| &entry.function);
             let functions = module.functions.iter().map(|(_, function)| function);
             for function in functions.chain(entries) {
-                for (_, expression) in function.expressions.iter() {
+                for (value, expression) in function.expressions.iter() {
                     let Expression::Load { pointer } = *expression else {
                         continue;
                     };
@@ -1209,7 +1253,8 @@ mod tests {
                     indexed_loads += 1;
                     let is_whole = matches!(module.types[ty].inner, TypeInner::Struct { .. });
                     assert!(
-                        !(is_whole && holds_a_matrix(&module, ty)),
+                        !(is_whole
+                            && (holds_a_matrix(&module, ty) || hands_on(&function.body, value))),
                         "{name} copies a `{}` out of an indexed array in `{}`",
                         module.types[ty].name.as_deref().unwrap_or("struct"),
                         function.name.as_deref().unwrap_or("an entry point"),

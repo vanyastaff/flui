@@ -41,11 +41,12 @@ pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 pub const MAX_GLB_TOTAL_VERTICES: usize = 1_048_576;
 
 /// The extensions a file may require.
-const READ_EXTENSIONS: [&str; 7] = [
+const READ_EXTENSIONS: [&str; 8] = [
     meshopt::EXTENSIONS[0],
     meshopt::EXTENSIONS[1],
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
     "KHR_mesh_quantization",
     "KHR_texture_basisu",
     "KHR_texture_transform",

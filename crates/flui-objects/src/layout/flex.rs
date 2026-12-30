@@ -288,21 +288,17 @@ impl RenderFlex {
     }
 
     /// Lays `child` out in `room` and takes it into the extent across the flex.
-    fn sit<'p>(
+    fn sit<'p, L: OwnLine>(
         &self,
         child: Kid<'p, FlexParentData>,
         room: Room,
         across: &mut CrossExtent,
-    ) -> RenderResult<Seat<'p>> {
+    ) -> RenderResult<(Laid<'p>, L)> {
         let child = child.layout(room)?;
-        let line = if self.is_on_line() {
-            child.line(self.text_baseline)?
-        } else {
-            None
-        };
+        let line = L::of(&child, self.text_baseline)?;
         let cross = self.direction.axis().opposite();
-        across.take(cross.select_size(child.size()), line);
-        Ok(Seat { child, line })
+        across.take(cross.select_size(child.size()), line.distance());
+        Ok((child, line))
     }
 
     /// Where a child begins across the flex that leaves `left` of it, with its line at `own`, where the
@@ -319,13 +315,135 @@ impl RenderFlex {
             CrossAxisAlignment::Baseline => line.zip(own).map_or(0.0, |(line, own)| line - own),
         }
     }
+
+    /// The one layout of the flex, which keeps an `L` of each child beside it.
+    fn lay_out<L: OwnLine>(&self, room: Room, children: KidsOf<'_, Self>) -> RenderResult<Size> {
+        let main = self.direction.axis();
+        let cross = main.opposite();
+        let count = children.len();
+        let limit = room.limit(main);
+        let own_room = self.room_of_inflexible(room);
+
+        let mut seats: SmallVec<[(Seat<'_>, L); INLINE]> = SmallVec::with_capacity(count);
+        let mut across = CrossExtent::default();
+        let mut length = 0.0;
+        let mut factors = 0_i64;
+        // The greatest length of a child for each unit of its factor, where the content is asked for: one
+        // that is given it by the factors has room for every child.
+        let mut unit = 0.0_f64;
+        for child in children {
+            let data = child.data();
+            let factor = data.flex.unwrap_or(0).max(0);
+            factors += i64::from(factor);
+            if factor > 0 && matches!(limit, Limit::At(_)) {
+                seats.push((Seat::Waits(Some(child), factor, data.fit), L::default()));
+                continue;
+            }
+            let (child, line) = self.sit::<L>(child, own_room, &mut across)?;
+            let own = main.select_size(child.size());
+            if factor > 0 && matches!(limit, Limit::Content(_)) {
+                unit = unit.max(own / f64::from(factor));
+            } else {
+                length += own;
+            }
+            seats.push((Seat::Taken(child), line));
+        }
+        length += self.spacing * count.saturating_sub(1) as f64 + unit * factors as f64;
+
+        if let Limit::At(most) = limit {
+            let free = (most - length).max(0.0);
+            let mut shared = 0.0;
+            for (seat, line) in &mut seats {
+                let Seat::Waits(child, factor, fit) = seat else {
+                    continue;
+                };
+                let Some(child) = child.take() else {
+                    continue;
+                };
+                let share = free * (f64::from(*factor) / factors as f64);
+                let least = match *fit {
+                    FlexFit::Tight => share,
+                    FlexFit::Loose => 0.0,
+                };
+                let room = own_room.give(main, least..=share);
+                let (child, own) = self.sit(child, room, &mut across)?;
+                shared += main.select_size(child.size());
+                (*seat, *line) = (Seat::Taken(child), own);
+            }
+            length += shared;
+        }
+
+        let extent = match limit {
+            Limit::At(most) if self.main_axis_size == MainAxisSize::Max => most,
+            _ => length,
+        };
+        let size = room.clamp(main.make_size_with_cross(extent, across.extent()));
+
+        // Children that need more than there is stand from the near edge and leave at the far one, wherever
+        // the axis begins.
+        let free = (main.select_size(size) - length).max(0.0);
+        let (mut at, between) = self.spaces(free, count);
+        let place = |(child, line): (Laid<'_>, L)| {
+            let own = child.size();
+            let left = cross.select_size(size) - cross.select_size(own);
+            let along = Offset::new(at, self.across(left, across.baseline(), line.distance()));
+            at += main.select_size(own) + self.spacing + between;
+            child.place(match main {
+                Axis::Horizontal => along,
+                Axis::Vertical => Offset::new(along.dy, along.dx),
+            });
+        };
+        let seats = seats.into_iter();
+        let seats = seats.filter_map(|(seat, line)| match seat {
+            Seat::Taken(child) => Some((child, line)),
+            Seat::Waits(..) => None,
+        });
+        if self.begins_at_far_edge(main) {
+            seats.rev().for_each(place);
+        } else {
+            seats.for_each(place);
+        }
+        Ok(size)
+    }
 }
 
-/// A child laid out, and how far below its top the shared line of the row is.
-struct Seat<'p> {
-    child: Laid<'p>,
-    line: Option<f64>,
+/// How far below its top the line of a child is, for a flex that has them all on one. A flex that has not
+/// keeps `()`, which takes no room beside the child.
+trait OwnLine: Copy + Default {
+    fn of(child: &Laid<'_>, kind: TextBaseline) -> RenderResult<Self>;
+
+    fn distance(self) -> Option<f64>;
 }
+
+impl OwnLine for () {
+    fn of(_: &Laid<'_>, _: TextBaseline) -> RenderResult<Self> {
+        Ok(())
+    }
+
+    fn distance(self) -> Option<f64> {
+        None
+    }
+}
+
+impl OwnLine for Option<f64> {
+    fn of(child: &Laid<'_>, kind: TextBaseline) -> RenderResult<Self> {
+        child.line(kind)
+    }
+
+    fn distance(self) -> Option<f64> {
+        self
+    }
+}
+
+/// One child on the way through a layout.
+enum Seat<'p> {
+    /// It takes a share of what the others leave, by its factor: it has its room once they are laid out.
+    Waits(Option<Kid<'p, FlexParentData>>, i32, FlexFit),
+    Taken(Laid<'p>),
+}
+
+// A child that waits is held in the place it is laid out into.
+const _: () = assert!(size_of::<Seat<'_>>() == size_of::<Laid<'_>>());
 
 impl Default for RenderFlex {
     fn default() -> Self {
@@ -377,82 +495,10 @@ impl BoxLayout for RenderFlex {
         children: KidsOf<'_, Self>,
         _: &mut Cx<'_, Self>,
     ) -> RenderResult<Size> {
-        let main = self.direction.axis();
-        let cross = main.opposite();
-        let count = children.len();
-        let limit = room.limit(main);
-        let own_room = self.room_of_inflexible(room);
-
-        let mut seats: SmallVec<[Option<Seat<'_>>; INLINE]> = SmallVec::with_capacity(count);
-        let mut sharing: SmallVec<[_; INLINE]> = SmallVec::new();
-        let mut across = CrossExtent::default();
-        let mut length = 0.0;
-        let mut factors = 0_i64;
-        // The greatest length of a child for each unit of its factor, where the content is asked for: one
-        // that is given it by the factors has room for every child.
-        let mut unit = 0.0_f64;
-        for (slot, child) in children.enumerate() {
-            let data = child.data();
-            let factor = data.flex.unwrap_or(0).max(0);
-            factors += i64::from(factor);
-            if factor > 0 && matches!(limit, Limit::At(_)) {
-                sharing.push((slot, child, factor, data.fit));
-                seats.push(None);
-                continue;
-            }
-            let seat = self.sit(child, own_room, &mut across)?;
-            let own = main.select_size(seat.child.size());
-            if factor > 0 && matches!(limit, Limit::Content(_)) {
-                unit = unit.max(own / f64::from(factor));
-            } else {
-                length += own;
-            }
-            seats.push(Some(seat));
-        }
-        length += self.spacing * count.saturating_sub(1) as f64 + unit * factors as f64;
-
-        if let Limit::At(most) = limit {
-            let free = (most - length).max(0.0);
-            let mut shared = 0.0;
-            for (slot, child, factor, fit) in sharing {
-                let share = free * (f64::from(factor) / factors as f64);
-                let least = match fit {
-                    FlexFit::Tight => share,
-                    FlexFit::Loose => 0.0,
-                };
-                let seat = self.sit(child, own_room.give(main, least..=share), &mut across)?;
-                shared += main.select_size(seat.child.size());
-                seats[slot] = Some(seat);
-            }
-            length += shared;
-        }
-
-        let extent = match limit {
-            Limit::At(most) if self.main_axis_size == MainAxisSize::Max => most,
-            _ => length,
-        };
-        let size = room.clamp(main.make_size_with_cross(extent, across.extent()));
-
-        // Children that need more than there is stand from the near edge and leave at the far one, wherever
-        // the axis begins.
-        let free = (main.select_size(size) - length).max(0.0);
-        let (mut at, between) = self.spaces(free, count);
-        let place = |seat: Seat<'_>| {
-            let own = seat.child.size();
-            let left = cross.select_size(size) - cross.select_size(own);
-            let along = Offset::new(at, self.across(left, across.baseline(), seat.line));
-            at += main.select_size(own) + self.spacing + between;
-            seat.child.place(match main {
-                Axis::Horizontal => along,
-                Axis::Vertical => Offset::new(along.dy, along.dx),
-            });
-        };
-        let seats = seats.into_iter().flatten();
-        if self.begins_at_far_edge(main) {
-            seats.rev().for_each(place);
+        if self.is_on_line() {
+            self.lay_out::<Option<f64>>(room, children)
         } else {
-            seats.for_each(place);
+            self.lay_out::<()>(room, children)
         }
-        Ok(size)
     }
 }

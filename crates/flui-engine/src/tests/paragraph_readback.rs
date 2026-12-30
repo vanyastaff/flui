@@ -692,6 +692,11 @@ fn selection_highlights_the_second_line(renderer: &crate::headless::HeadlessRend
 /// stem (ADR-0552).
 ///
 /// Red-check: record the underline whole and there is none.
+/// ```diff
+/// /crates/flui-painting/src/text_painter/decoration.rs
+/// -            if stretch.value.skip_ink == TextDecorationSkipInk::None {
+/// +            if true {
+/// ```
 fn an_underline_leaves_paper_beside_a_tail(renderer: &crate::headless::HeadlessRenderer) {
     use flui_painting::typography::{TextDecoration, TextDecorationSkipInk};
 
@@ -1136,6 +1141,11 @@ fn a_blurred_text_shadow_inks_outside_the_silhouette(renderer: &crate::headless:
 /// pixels, stated or made of 50 by the scale, and one of 300.
 ///
 /// Red-check: hold the shadow's deviation to 64 and the shadow is narrower than the filter's.
+/// ```diff
+/// src/painter/draw.rs
+/// -        crate::record::filter_chain::pass_lengths(blur, flui_painting::paint::BlurAxis::MAX_SIGMA);
+/// +        crate::record::filter_chain::pass_lengths(blur, 64.0);
+/// ```
 fn a_wide_text_shadow_is_blurred_as_stated(renderer: &crate::headless::HeadlessRenderer) {
     const WINDOW: (u32, u32) = (900, 700);
     let fonts = FontCollection::new();
@@ -1312,8 +1322,17 @@ fn a_colour_emoji_casts_a_silhouette(renderer: &crate::headless::HeadlessRendere
 /// A text shadow's blur is carried by the map that draws the text: under a turn of a stretch the
 /// shadow is the picture of its glyphs under an image filter of the same sigma.
 ///
-/// Red-check: a blur alike along both device axes, by the longer scale of the map, stands where
-/// the filter leaves the target white.
+/// Red-check: a blur alike along both device axes, by the larger of their two
+/// deviations, stands where the filter leaves the target white.
+/// ```diff
+/// src/painter/draw.rs
+/// -        sigma_x,
+/// -        sigma_y,
+/// -        correlation: blur.correlation() as f32,
+/// +        sigma_x: sigma_x.max(sigma_y),
+/// +        sigma_y: sigma_x.max(sigma_y),
+/// +        correlation: 0.0,
+/// ```
 fn a_text_shadows_blur_is_carried_by_its_map(renderer: &crate::headless::HeadlessRenderer) {
     let fonts = FontCollection::new();
     let painter = laid_out(&fonts, "H", black(48.0), TextDirection::Ltr, f64::INFINITY);

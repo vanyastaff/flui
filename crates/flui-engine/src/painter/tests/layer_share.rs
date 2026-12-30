@@ -47,10 +47,31 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// Frames of layers and panes of glass on each other, under clips, with a draw of every kind in them and
 /// between them, are drawn alike by both routes and in fewer passes.
 ///
-/// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let layers that meet draw in
-/// one target (`layer_share::join`), take a layer that draws past its bounds
-/// (`layer_share::may_share`), or leave the blur of a pane out of what is held until a segment draws it
-/// (`FrameGraphBuilder::show_panes`).
+/// Red-check: have `DrawSegment::append` leave the offset of the gradient stops as it was, let
+/// layers that meet draw in one target (`layer_share::join`), take a layer that draws past its
+/// bounds (`layer_share::may_share`), or leave the blur of a pane out of what is held until a
+/// segment draws it (`FrameGraphBuilder::show_panes`).
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -let stops = self.current_gradient_stops.len() as u32;
+/// +let stops = 0;
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& are_apart(parts, more_parts)
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -shown.cut_to(own) == shown
+/// +shown.cut_to(own) == shown || true
+/// ```
+/// ```diff
+/// src/graph/frame.rs
+///  let texture = self.frame.filtered(run).texture;
+///  if !held.contains(&texture) {
+/// -held.push(texture);
+/// +let _ = texture;
+/// ```
 #[test]
 fn layers_in_one_target_look_as_in_their_own() {
     let mut stage = Stage::new(SIZE);
@@ -473,6 +494,11 @@ fn one_segment_holds_an_attachment_of_layers() {
 /// A target that an earlier segment shows counts among what a later one holds as well.
 ///
 /// Red-check: leave `texels` as they are in `Order::sharer`.
+/// ```diff
+/// src/record/content_place.rs
+/// -self.texels += target.texels;
+/// +let _ = target.texels;
+/// ```
 #[test]
 fn a_target_shown_by_two_segments_is_held_by_both() {
     let whole = Rect::from_xywh(0.0, 0.0, f64::from(WINDOW.0), f64::from(WINDOW.1));
@@ -499,6 +525,11 @@ fn a_target_shown_by_two_segments_is_held_by_both() {
 /// pile of large layers beside another keeps no canvas a layer until the last is drawn.
 ///
 /// Red-check: leave `together` out of what `layer_share::share_in` asks.
+/// ```diff
+/// src/record/layer_share.rs
+/// -while near.len() > 1 && (near.len() > MOST_NEAR || together > on.pixels.area()) {
+/// +while near.len() > 1 && near.len() > MOST_NEAR {
+/// ```
 #[test]
 fn targets_that_wait_for_a_layer_hold_an_attachment_together() {
     let (width, height) = (f64::from(WINDOW.0), f64::from(WINDOW.1));
@@ -518,6 +549,16 @@ fn targets_that_wait_for_a_layer_hold_an_attachment_together() {
 /// A layer is held against the latest targets alone.
 ///
 /// Red-check: move `MOST_NEAR`, or take the latest target from `near` in place of the oldest.
+/// ```diff
+/// src/record/layer_share.rs
+/// -const MOST_NEAR: usize = 8;
+/// +const MOST_NEAR: usize = 9;
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -let oldest = usize::from(grown == 0);
+/// +let oldest = near.len() - 1;
+/// ```
 #[test]
 fn a_layer_joins_one_of_the_latest_targets() {
     let left = |area: Rect<f64>| Rect::from_xywh(area.left(), area.top(), 40.0, 90.0);
@@ -538,6 +579,11 @@ fn a_layer_joins_one_of_the_latest_targets() {
 /// A target holds 256 layers at the most: each that comes is held against all of them.
 ///
 /// Red-check: leave `MOST_PARTS` out of what `layer_share::join` asks.
+/// ```diff
+/// src/record/layer_share.rs
+/// -if !(parts.len() + more_parts.len() <= MOST_PARTS
+/// +if !(parts.len() + more_parts.len() <= usize::MAX
+/// ```
 #[test]
 fn a_target_holds_so_many_layers() {
     let items = items_of(|painter| {
@@ -709,6 +755,21 @@ fn a_layer_is_under_the_pane_after_it_that_captures() {
 ///
 /// Red-check: draw the quad by the pipeline of `SrcOver`, leave its mode out of its read, or place a
 /// smoothly cut one without asking `BlendSources::needs_portable`.
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -blend: quad.blend,
+/// +blend: BlendMode::SrcOver,
+/// ```
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -TexelRead::WHOLE.blended(quad.blend)
+/// +TexelRead::WHOLE
+/// ```
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -|| (is_cut_smoothly && !never_clamps && on.sources.needs_portable(blend));
+/// +;
+/// ```
 #[test]
 fn a_blended_layer_is_drawn_in_the_pass_around_it() {
     for (two, sources) in [(false, BlendSources::One), (true, BlendSources::Two)] {
@@ -800,6 +861,11 @@ fn a_page_of_blended_layers_takes_two_passes() {
 /// its filter and is drawn in the pass of the page.
 ///
 /// Red-check: leave `placed_quads` out of `layer_share::may_share`.
+/// ```diff
+/// src/record/layer_share.rs
+/// -layer.placed_quads(on).is_some()
+/// +true
+/// ```
 #[test]
 fn a_layer_composited_apart_takes_no_neighbour_along() {
     let mut stage = Stage::new(SIZE);
@@ -875,6 +941,28 @@ fn a_layer_composited_apart_takes_no_neighbour_along() {
 ///
 /// Red-check: hand `interpolateGradientInSpace`, `gradientColorAt` or `ditherGradientColor` the place in the attachment
 /// (`@builtin(position)`).
+/// ```diff
+/// src/shaders/gradients/linear.wgsl
+///          gradientEncoding(flags),
+/// -        in.world_pos,
+/// +        in.clip_position.xy,
+/// ```
+/// ```diff
+/// src/shaders/gradients/radial.wgsl
+///          gradientEncoding(flags),
+/// -        in.world_pos,
+/// +        in.clip_position.xy,
+/// ```
+/// ```diff
+/// src/shaders/path_fill_gradient.wgsl
+/// -    return gradientColorAt(gradient, input.place, input.world_pos);
+/// +    return gradientColorAt(gradient, input.place, input.clip_position.xy);
+/// ```
+/// ```diff
+/// src/shaders/gradient_patches.wgsl
+/// -    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.world_pos);
+/// +    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.clip_position.xy);
+/// ```
 #[test]
 fn a_gradient_in_a_layer_keeps_its_noise() {
     let mut stage = Stage::new(SIZE);
@@ -967,8 +1055,8 @@ fn a_gradient_in_a_layer_keeps_its_noise() {
 /// The noise of a gradient leaves room for a card that rounds its own way: one of two equal colours is
 /// written as that colour.
 ///
-/// Red-check, on a real card, since lavapipe rounds exactly: make the noise one of half a step in
-/// `ditherGradientColor`. An RTX 3070 Ti and a UHD 770 then write some pixels a level lower.
+/// Only a real card tells, since lavapipe rounds exactly: with a noise of half a step in
+/// `ditherGradientColor` an RTX 3070 Ti and a UHD 770 write some pixels a level lower.
 #[test]
 fn an_even_gradient_keeps_its_colour() {
     let mut stage = Stage::new(SIZE);
@@ -993,4 +1081,49 @@ fn an_even_gradient_keeps_its_colour() {
         }
     }
     assert!(moved.is_empty(), "level, pixels of another: {moved:?}");
+}
+
+/// Cards that a gradient fades out towards an edge, as a list does its ends, share a target and the page's
+/// pass on every device: the mask ends between pixels, so nothing of it is mixed apart.
+///
+/// Red-check: take a gradient without an edge for one that has some.
+///
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -.any(|(_, span)| span.covers_in_part(run) && needs_portable(device, span.blend)),
+/// +.any(|(_, span)| needs_portable(device, span.blend)),
+/// ```
+#[test]
+fn a_page_of_masked_cards_takes_two_passes() {
+    let fade = |area: Rect<f64>| {
+        Shader::simple_linear(
+            Offset::new(area.left(), area.top()),
+            Offset::new(area.right(), area.top()),
+            ColorRamp::from([Color::BLACK, Color::TRANSPARENT]),
+        )
+    };
+    let stages = [true, false].map(|two| Stage::with_two_blend_sources(two, WINDOW));
+    for mut stage in stages.into_iter().flatten() {
+        for inset in [0.0, 0.3] {
+            let mut page = |apart: bool| {
+                let frame = stage.frame(|painter| {
+                    let graph = painter.replay_resources.frame_graph_mut();
+                    graph.keeps_composites_apart = apart;
+                    for at in 0..24 {
+                        let area = card(at).inflate(-inset, -inset);
+                        let mask = fade(area);
+                        assert!(painter.begin_shader_mask(area, &mask).expect("a mask"));
+                        painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+                        painter.draw_rect(area.inflate(-9.0, -9.0), &Paint::fill(Color::WHITE));
+                        (painter.end_shader_mask(area, &mask, BlendMode::DstIn)).expect("masked");
+                    }
+                });
+                frame.expect("the frame renders")
+            };
+            let (own, shared) = (page(true), page(false));
+            assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{inset}");
+            let passes = (own.work.render_passes, shared.work.render_passes);
+            assert_eq!(passes, (49, 2), "inset by {inset}");
+        }
+    }
 }

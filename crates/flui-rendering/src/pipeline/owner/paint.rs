@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_layer::{Effect, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -856,17 +856,20 @@ impl PipelineOwner {
         let leaves_out = children > 1;
         for at in start..end {
             let Some((slots, offset_override)) = composer.children_at(at) else {
+                let held = composer
+                    .child_under_transform(at)
+                    .and_then(|child| self.box_of_child(node_id, render_node, child));
                 let Some(op) = composer.take_op(at) else {
                     break;
                 };
                 replay_own(
                     composer,
                     op,
-                    node_id,
                     origin,
                     &visit,
                     &mut reach,
                     &mut painted_children,
+                    held,
                 );
                 continue;
             };
@@ -936,7 +939,12 @@ impl PipelineOwner {
                             continue;
                         }
                         reach.open_transform();
-                        composer.push_layer(node_id, Effect::from(TransformLayer::at_rest(matrix)));
+                        let placed = TransformLayer::at_rest(matrix);
+                        let placed = match child_node.laid_out_size() {
+                            Some(size) => placed.holding(Rect::from_origin_size(Point::ZERO, size)),
+                            None => placed,
+                        };
+                        composer.push_layer(node_id, Effect::from(placed));
                         ChildSlot {
                             origin: Offset::ZERO,
                             space: space + place,
@@ -1448,16 +1456,17 @@ impl ChildSlot {
     }
 }
 
-/// Replays `op`, which a node painted at `origin` recorded and which splices no child: what it
-/// draws itself, and the scopes it opens and closes.
+/// Replays `op`, recorded by the node of `visit` painted at `origin`, which splices no child: what the
+/// node draws itself, and the scopes it opens and closes. `held` is the box of the child a transform
+/// it opens is for.
 fn replay_own(
     composer: &mut FragmentComposer<'_, '_, '_>,
     mut op: FragmentOp,
-    node_id: RenderId,
     origin: Offset,
     visit: &PaintVisit,
     reach: &mut FragmentReach,
     painted_children: &mut PaintedChildren,
+    held: Option<Rect>,
 ) {
     match &mut op {
         FragmentOp::Run(list) => {
@@ -1482,17 +1491,17 @@ fn replay_own(
             // Layer::Follower: `push_layer` hands back the freshly
             // minted LayerId.
             let is_follower = matches!(scope, FragmentScope::Follower(_));
-            let layer_id = composer.push_layer(node_id, scope_layer(scope, origin));
+            let layer_id = composer.push_layer(visit.owner, scope_layer(scope, origin));
             if is_follower {
-                composer.record_follower_correlation(node_id, layer_id, origin);
+                composer.record_follower_correlation(visit.owner, layer_id, origin);
             }
         }
         FragmentOp::PushTransform(transform) => {
             reach.open_transform();
             painted_children.open_transform();
             composer.push_layer(
-                node_id,
-                Effect::from(effect_layers::transform_layer(*transform, origin)),
+                visit.owner,
+                Effect::from(effect_layers::transform_layer(*transform, origin, held)),
             );
         }
         FragmentOp::Pop => {

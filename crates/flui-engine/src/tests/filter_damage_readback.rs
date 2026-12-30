@@ -344,8 +344,16 @@ type Draw<'a> = &'a dyn Fn(&mut Canvas);
 /// inside the filter, for each way a draw is recorded, so the partial frame
 /// that changes the program leaves none of the pixels the one before it wrote.
 ///
-/// Red-check: answer what a backdrop filter reads with what it writes in `item_bounds`, or an
-/// opacity layer's `bounds` for its `content`.
+/// Red-check: answer what a backdrop filter reads in place of what it writes in `item_bounds`.
+/// ```diff
+/// src/painter/bounds.rs
+/// -        DrawItem::Backdrop(op) => match reach {
+/// -            Reach::Geometry => op.within_own_clips(),
+/// -            Reach::Ink => op.written(),
+/// -        }
+/// -        .map_or(ContentBounds::Empty, rect_to_bounds),
+/// +        DrawItem::Backdrop(_) => backdrop_reads(std::slice::from_ref(item)),
+/// ```
 #[test]
 fn a_program_filter_draws_inside_the_clips_under_it() {
     const BOX: Rect<f64> = Rect::from_ltrb(30.0, 30.0, 42.0, 42.0);
@@ -500,6 +508,14 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
 ///
 /// Red-check: join `backdrop_reads` of the item to what `item_bounds` answers of a backdrop's
 /// shape (`Reach::Geometry`).
+/// ```diff
+/// src/painter/bounds.rs
+/// +        DrawItem::Backdrop(op) if matches!(reach, Reach::Geometry) => op
+/// +            .within_own_clips()
+/// +            .map_or(ContentBounds::Empty, rect_to_bounds)
+/// +            .union(backdrop_reads(std::slice::from_ref(item))),
+///          DrawItem::Backdrop(op) => match reach {
+/// ```
 #[test]
 fn a_programs_uv_spans_the_panel_of_a_backdrop_filter() {
     const PANEL: Rect<f64> = Rect::from_ltrb(24.0, 28.0, 56.0, 44.0);
@@ -563,6 +579,12 @@ fn a_programs_uv_spans_the_panel_of_a_backdrop_filter() {
 ///
 /// Red-check: leave the arm of `DrawItem::OpacityLayer` out of `backdrop_reads`, and the outer
 /// target ends at the panel.
+/// ```diff
+/// src/painter/bounds.rs
+/// -            DrawItem::OpacityLayer(layer) if layer.bounds != layer.content => {
+/// -                return held.union(rect_to_bounds(layer.bounds));
+/// -            }
+/// ```
 #[test]
 fn a_backdrop_filter_reads_past_its_panel_however_deep_its_group_is() {
     const PANEL: Rect<f64> = Rect::from_ltrb(24.0, 28.0, 56.0, 44.0);
