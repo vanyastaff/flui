@@ -346,7 +346,7 @@ forwards it: its method is `#[doc(hidden)]`.
   leaves the last one and still brings the motion read with it. What a field reads is its type (`ReadOff`),
   so a node that draws a run no differently asks for none of it.
 - **`Stated<V, T>`** is a value the view states with the track of its motion, where it holds no animation
-  the node could read: the colour of an `AnimatedContainer`. It is judged by the same `Reading`, and the
+  the node could read: the colour and the decoration of an `AnimatedContainer`. It is judged by the same `Reading`, and the
   derive tells it of a settled track as it tells a `Tracked`. The view states both at once, so a track is
   left out by its time alone, with no value to compare: the rest of a colour's track is its value up to
   the rounding of its components. The same track stated again after that is not drawn again.

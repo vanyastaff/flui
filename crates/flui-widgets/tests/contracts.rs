@@ -1980,6 +1980,7 @@ fn animation_and_visibility() {
             ("implicit_animations::container_refused_property_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_property_motion_preserves_the_admitted_goals),
             ("implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix", crate::implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix),
             ("implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals),
+            ("implicit_animations::container_refused_decoration_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_decoration_motion_preserves_the_admitted_goals),
             ("implicit_animations::an_absent_container_transform_owns_no_frame_registration", crate::implicit_animations::an_absent_container_transform_owns_no_frame_registration),
             ("implicit_animations::container_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::container_registry_migration_finishes_before_a_wake_failure),
             ("implicit_animations::align_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::align_registry_migration_finishes_before_a_wake_failure),
