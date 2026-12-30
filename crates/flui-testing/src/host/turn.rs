@@ -42,14 +42,24 @@ impl HeadlessHost {
     /// held write; a panic goes to `first`.
     fn quit_into(&mut self, first: &mut FirstPanic) {
         self.quit.clear();
+        self.end_activity(first);
         self.quit_windows(first);
         self.close_every_window(first);
         first.contain(|| self.write_published());
     }
 
+    /// End the Activity offered to the providers. Called before a widget goes, so
+    /// a request its state holds outlives the Activity instead of being cancelled
+    /// by its ticket; a panic goes to `first`.
+    pub(crate) fn end_activity(&mut self, first: &mut FirstPanic) {
+        let ending = self.activity.take();
+        first.contain(move || drop(ending));
+    }
+
     /// Commit each open window's composition and close it past every hold; a
     /// panic goes to `first`.
     fn close_every_window(&mut self, first: &mut FirstPanic) {
+        self.end_activity(first);
         for id in self.presentation_ids() {
             first.contain(|| self.ui_runtime().commit_composition_for_close(id));
             first.contain(|| self.close_presentation(id));

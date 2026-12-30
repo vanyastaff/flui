@@ -65,11 +65,11 @@ impl MaterialViews {
         self.base.is_some()
     }
 
-    /// What `material`, the one resolved, binds: its own textures, and the stand-ins that leave
+    /// What the material of `inst`, the one resolved, binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
         &self,
-        material: &PbrMaterial,
+        inst: &MeshInstance3d,
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
     ) -> MaterialBinding {
@@ -77,10 +77,7 @@ impl MaterialViews {
             view.as_ref().unwrap_or(fallback).clone()
         };
         MaterialBinding {
-            sampling: MaterialSampling {
-                wrap: material.effective_wrap(),
-                pixelated: material.shows_pixels(),
-            },
+            samplings: samplings(inst, self),
             base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
@@ -183,6 +180,33 @@ pub(super) fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> Mes
     }
 }
 
+/// How the base colour of `inst` is read, and each of the [`MAPS`], which lie at the second coordinates only where the
+/// mesh has them. A map the material lacks is read as its base colour is,
+/// so that two materials that show the same bind the same.
+fn samplings(inst: &MeshInstance3d, views: &MaterialViews) -> [MaterialSampling; 5] {
+    let material = &inst.material;
+    let has_second = inst.mesh.second_uvs().is_some();
+    let first = MaterialSampling {
+        wrap: material.effective_wrap(),
+        pixelated: material.shows_pixels(),
+    };
+    let second = MaterialSampling {
+        wrap: material.second_maps.wrap,
+        pixelated: material.second_maps.pixelated,
+    };
+    let of = |map, view: &Option<wgpu::TextureView>| match view {
+        Some(_) if has_second && material.second_maps.maps.contains(map) => second,
+        _ => first,
+    };
+    [
+        first,
+        of(MaterialMap::MetallicRoughness, &views.metallic_roughness),
+        of(MaterialMap::Normal, &views.normal),
+        of(MaterialMap::Emissive, &views.emissive),
+        of(MaterialMap::Occlusion, &views.occlusion),
+    ]
+}
+
 /// How `pbr.wgsl` reads the maps of a surface. The first two bits say where its finish is: `0` in the factors of the
 /// material, `1` in its map too, `2` nowhere, for no light reaches it. Each of the next is one of [`MAPS`], read at
 /// the second coordinates.
@@ -192,7 +216,7 @@ fn map_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
         (false, Some(_)) => 1,
         (false, None) => 0,
     };
-    let second = |(at, &map)| u8::from(material.second_uvs.contains(map)) << (at + 2);
+    let second = |(at, &map)| u8::from(material.second_maps.maps.contains(map)) << (at + 2);
     f32::from(
         MAPS.iter()
             .enumerate()

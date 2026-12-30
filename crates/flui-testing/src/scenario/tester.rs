@@ -409,8 +409,9 @@ impl<C: Target> Tester<C> {
 }
 
 impl<C: Connection> Tester<C> {
-    /// The protocol's options for the next gesture only: `force`, which skips every
-    /// actionability check but `attached`, the act's timeout, the input path.
+    /// The protocol's options for the next act only: `force`, which skips every
+    /// actionability check but `attached`, the act's timeout, the input path. A semantics action or a
+    /// command takes the timeout alone.
     pub fn with(&mut self, options: GestureOptions) -> &mut Self {
         self.options = Some(options);
         self
@@ -418,6 +419,12 @@ impl<C: Connection> Tester<C> {
 
     fn take_options(&mut self) -> GestureOptions {
         self.options.take().unwrap_or_default()
+    }
+
+    /// `params` with the timeout the next act was given: a semantics action takes no other option.
+    fn waited_for(&mut self, mut params: ActParams) -> ActParams {
+        params.timeout_ms = self.take_options().timeout_ms;
+        params
     }
 
     // --- Reading ----------------------------------------------------------
@@ -1116,6 +1123,7 @@ impl<C: Connection> Tester<C> {
     ) -> Result<(), TestError> {
         let step = self.step("semantics_action", Location::caller());
         let params = ActParams::new(find.locator().clone(), action).arguments(arguments);
+        let params = self.waited_for(params);
         self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
@@ -1146,7 +1154,7 @@ impl<C: Connection> Tester<C> {
         call: impl Into<CommandCall>,
     ) -> Result<(), TestError> {
         let step = self.step("command", Location::caller());
-        let params = ActParams::command(find.locator().clone(), call);
+        let params = self.waited_for(ActParams::command(find.locator().clone(), call));
         self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
@@ -1172,7 +1180,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn try_set_value(&mut self, find: &Find<One>, value: &str) -> Result<(), TestError> {
         let step = self.step("set_value", Location::caller());
-        let params = ActParams::set_value(find.locator().clone(), value);
+        let params = self.waited_for(ActParams::set_value(find.locator().clone(), value));
         self.act::<ElementPerformAction>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
