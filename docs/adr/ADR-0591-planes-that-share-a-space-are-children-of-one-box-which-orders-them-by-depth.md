@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30: planes that cross or go round in a circle are drawn in parts, where the first
+  text drew them whole (§2, §4)
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   (one tilted card), [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
   (each transform layer flattens, which this record keeps), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
@@ -9,7 +11,9 @@
 - **Sources:** CSS Transforms Module Level 2, §3 "Transform rendering" and `transform-style`,
   `backface-visibility`, <https://www.w3.org/TR/css-transforms-2/>; M. E. Newell, R. G. Newell and
   T. L. Sancha, "A solution to the hidden surface problem", ACM 1972 (the test of one polygon
-  against the plane of another, which §2 does not take)
+  against the plane of another, which §2 takes for planes in a circle alone); H. Fuchs, Z. M. Kedem and
+  B. F. Naylor, "On visible surface generation by a priori tree structures", SIGGRAPH 1980 (cutting by
+  the plane of one of them, §2)
 
 ## Context and problem statement
 
@@ -26,6 +30,7 @@ space, and what keeps drawing, hits, coordinates, damage and semantics in agreem
   beside it would have to reach each of them.
 - What is nearer is drawn later and hit first, by one order.
 - The planes are live widgets: text, focus, input method, semantics.
+- Planes are often translucent and have round corners, so what is behind one shows, also where they cross.
 - A turn of the space is a tick of paint, with no layout and no paint of what stands on the planes.
 
 ## Considered options
@@ -69,17 +74,31 @@ other wherever both are seen; both signs, and the planes cross. A box is cut in 
 first. One that is behind it, or is seen from its edge, is not drawn, hit or spoken, and orders nothing.
 
 Two that differ by less than a thousandth of a logical pixel after that division, which is more in the
-space the farther they are, stand in the order of the list. Of two that cross, the one that is nearer by
-the sum of the differences at those corners is drawn later. The boxes are drawn in a topological order of these relations, which takes the earliest of
-the list where several can be next. Where three or more go round in a circle, as woven bars do, the
-farthest of that circle is drawn first. The hit walk goes through the same order backwards.
+space the farther they are, stand in the order of the list. The boxes are drawn in a topological order of
+these relations, which takes the earliest of the list where several can be next.
+
+Two that cross have no order, and neither have three or more that go round in a circle, as woven bars do.
+Such a circle is cut by the plane of one of its own, the one that cuts the fewest: what is farther than it
+is drawn first, then that plane whole, then what is nearer, each side in its own order by this same rule.
+The line of a cut is where the two depths are equal, which after the division is a straight line of the
+screen. No other plane is cut, and one box that only leans past another is not either. A circle of more
+than eight is not cut but broken, its farthest drawn first and whole, until eight are left: each cut may
+part all the others, and each part costs a drawing. Six that all cross take about 40 parts.
+
+The parts of one plane meet without a gap. Away from the plane that cuts, both sides of the line take
+whole pixels, each pixel in one of the two. Over it the edge of the nearer part is smooth, and through it
+shows the plane that lies under it. For translucent planes the pixels of that edge are a mix that may be off
+by a part of the plane's own share, along a line one pixel wide.
+
+A hit goes through the same parts backwards and asks a plane only where the part holds the point.
 
 Sorting by the distance of the middles alone is what most cube and carousel widgets do, and it is wrong
 where a wide plane passes behind a narrow one: its middle may be nearer. The painter's test of one
 polygon against the plane of the other (Newell) is exact where such a plane divides the two, and has no
-answer for two that lie edge to edge, each through the plane of the other and past its box.
+answer for two that lie edge to edge, each through the plane of the other and past its box. Cutting every
+space by every plane, as a tree of planes made once does, would part the faces of a cube that need no cut.
 
-What a widget draws past its box, a shadow or an open overflow, is not asked about. The order costs a
+What a widget draws past its box, a shadow or an open overflow, is not asked about, and a cut goes through it. The order costs a
 test for each pair. A space is made for tens of planes, and hundreds of cards are a list.
 
 ### §3 What a turn repaints
@@ -89,14 +108,27 @@ and their order. `Space3d` puts each plane's child behind a repaint boundary, so
 the space, and no node that stands on the planes. The size and the text baseline of the space are those of its
 children before any pose.
 
+### §4 A plane in parts stands in the scene once
+
+A node of the scene has one place (ADR-0304), and a plane is a node behind its repaint boundary. So a
+plane that shows in parts is not slotted for each. `CrossingLayer` holds the space, and in it each plane
+once, with its parts: the clips of each and its place among the parts of all. The raster side draws the
+parts by those places, and records the plane again for each. Damage, coordinates, followers, semantics and
+the audits read the plane whole, which is more than any part shows and needs no rule of its own. A changed
+part changes the layer of its plane, whose whole extent is then drawn again. A space in which nothing
+crosses holds no such layer.
+
+A second parent for a node was the other way. The chain from a node to the surface, on which damage, the
+cull and followers rest, would become a set of chains. Drawing each plane once, clipped to where it is the
+nearest, takes one drawing for each and loses what shows through a translucent plane or a round corner.
+
 ### Consequences
 
 - Good, because a hit, a coordinate, a semantics rect and the damage follow with no change to any of
-  their readers. What a reader gets wrong for one tilted card, it gets wrong here: the semantics rect of
-  a plane that goes on past the camera (`docs/gaps.md`).
-- Good, because the order is exact for boxes that neither cross nor go round in a circle.
-- Bad, because those are drawn whole. Cutting them takes a
-  composite of one plane's picture in parts, before and after another's (`docs/gaps.md`).
+  their readers.
+- Good, because each pixel shows the planes in their depth, up to eight in one circle.
+- Bad, because a plane is recorded and drawn again for each of its parts: two that cross take three
+  drawings. One picture composited in parts would take one (`docs/gaps.md`).
 - Bad, because a plane is a picture under a projective resample, as every tilted card is (ADR-0437).
 - Neutral, because the order of the tree, and with it of focus and of what a screen reader reads,
   stays that of the list. A side turned away stays mounted, and the application keeps the keyboard off it
@@ -108,7 +140,10 @@ children before any pose.
   `space_3d_draws_a_wide_plane_behind_a_narrow_one_first`,
   `space_3d_neither_draws_nor_hits_a_hidden_back`; `layout::space_3d::order`'s
   `the_nearer_of_any_two_is_drawn_last`, `no_face_of_a_cube_is_drawn_over_one_that_hides_it` and
-  `a_circle_is_broken_by_one_of_its_own`.
+  `planes_that_cross_at_random_are_each_shown_where_they_are_nearest`.
+- `flui`'s `golden` target, `crossing_planes_readback`: each pixel of two that cross and of three woven,
+  opaque and translucent, is what the poses say, and a window whose planes come to cross and part again is the
+  scene drawn whole.
 - `flui-widgets` `space_3d::a_turn_of_a_space_paints_nothing_on_its_planes`.
 
 ## Pros and cons of the options

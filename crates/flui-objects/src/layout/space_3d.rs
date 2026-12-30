@@ -6,6 +6,7 @@ use std::cell::OnceCell;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Size};
 use flui_foundation::{Variable, inspect};
+use flui_layer::{ClipPathLayer, CrossingLayer, PlanePart};
 use flui_painting::paint::{Clip, Path, PathFillType};
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
@@ -180,22 +181,7 @@ impl RenderSpace3d {
         })
     }
 
-    /// Paints what `cuts` leave of what `paint` does.
-    fn paint_cut(
-        &self,
-        ctx: &mut PaintContext<'_, Variable>,
-        cuts: &[Cut],
-        paint: &mut dyn FnMut(&mut PaintContext<'_, Variable>),
-    ) {
-        let [cut, rest @ ..] = cuts else {
-            paint(ctx);
-            return;
-        };
-        let (path, clip) = self.clip(cut);
-        ctx.with_clip_path(path, clip, |ctx| self.paint_cut(ctx, rest, paint));
-    }
-
-    fn clip(&self, cut: &Cut) -> (Path, Clip) {
+    fn clip(&self, cut: &Cut) -> ClipPathLayer {
         let middle = (self.size.width / 2.0, self.size.height / 2.0);
         let mut path = Path::new();
         let mut add = |corners: Vec<(f64, f64)>| {
@@ -214,15 +200,31 @@ impl RenderSpace3d {
             Cut::whole().shapes().for_each(&mut add);
             path.set_fill_type(PathFillType::EvenOdd);
         }
-        let is_smooth = cut.keep() == Keep::SmoothlyInside;
-        (
-            path,
-            if is_smooth {
-                Clip::AntiAlias
-            } else {
-                Clip::HardEdge
-            },
-        )
+        let edge = if cut.keep() == Keep::SmoothlyInside {
+            Clip::AntiAlias
+        } else {
+            Clip::HardEdge
+        };
+        ClipPathLayer::new(path, edge)
+    }
+
+    /// The parts of each plane that shows, those of the farthest first.
+    fn crossing(&self) -> Vec<(usize, Vec<PlanePart>)> {
+        let mut planes: Vec<(usize, Vec<PlanePart>)> = Vec::new();
+        for (place, part) in (0..).zip(self.drawn()) {
+            let clips = part.cuts.iter().map(|cut| self.clip(cut)).collect();
+            let clipped = PlanePart::new(place, clips);
+            match planes.iter_mut().find(|(plane, _)| *plane == part.plane) {
+                Some((_, parts)) => parts.push(clipped),
+                None => planes.push((part.plane, vec![clipped])),
+            }
+        }
+        planes
+    }
+
+    fn paint_plane(&self, ctx: &mut PaintContext<'_, Variable>, plane: usize) {
+        let transform = PaintTransform::new(self.matrix(plane), self.motion);
+        ctx.with_transform(transform, |ctx| ctx.paint_child(plane));
     }
 
     fn largest(
@@ -397,12 +399,19 @@ impl RenderBox for RenderSpace3d {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        for Part { plane, cuts } in self.drawn() {
-            let transform = PaintTransform::new(self.matrix(*plane), self.motion);
-            self.paint_cut(ctx, cuts, &mut |ctx| {
-                ctx.with_transform(transform, |ctx| ctx.paint_child(*plane));
-            });
+        let drawn = self.drawn();
+        if drawn.iter().all(|part| part.cuts.is_empty()) {
+            for part in drawn {
+                self.paint_plane(ctx, part.plane);
+            }
+            return;
         }
+        ctx.with_crossing(CrossingLayer::space(), |ctx| {
+            for (plane, parts) in self.crossing() {
+                let layer = CrossingLayer::plane(parts);
+                ctx.with_crossing(layer, |ctx| self.paint_plane(ctx, plane));
+            }
+        });
     }
 
     fn apply_paint_transform(

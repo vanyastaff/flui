@@ -7,6 +7,7 @@ use std::f64::consts::TAU;
 
 use flui::geometry::Matrix4;
 use flui::prelude::*;
+use flui::testing::frame::Seam;
 use flui::testing::golden::{self, Screenshot};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
 
@@ -95,6 +96,15 @@ fn expected(sheets: &[Sheet], x: f64, y: f64) -> Option<[f64; 3]> {
     }))
 }
 
+fn page(sheets: &[Sheet]) -> impl IntoView {
+    let planes = sheets.iter().map(|sheet| {
+        let ground = ColoredBox::new(sheet.color);
+        Plane3d::new(SizedBox::new(sheet.width, sheet.height).child(ground)).pose(sheet.pose)
+    });
+    let space = Space3d::new(planes).perspective(500.0);
+    ColoredBox::new(GROUND).child(Center::new().child(space))
+}
+
 fn picture(sheets: &[Sheet]) -> Option<Screenshot> {
     let goldens = golden::goldens!();
     let Some(renderer) = goldens.renderer() else {
@@ -105,22 +115,10 @@ fn picture(sheets: &[Sheet]) -> Option<Screenshot> {
         eprintln!("skipping: no usable GPU");
         return None;
     };
-    let planes = sheets.iter().map(|sheet| {
-        let ground = ColoredBox::new(sheet.color);
-        Plane3d::new(SizedBox::new(sheet.width, sheet.height).child(ground)).pose(sheet.pose)
-    });
-    let space = Space3d::new(planes).perspective(500.0);
-    let page = ColoredBox::new(GROUND).child(Center::new().child(space));
+    let page = page(sheets);
     let window = TestWindow::new(WindowSpec::new(SIDE, SIDE));
     let mut t = Tester::mount_in(page, window);
-    if std::env::var_os("DBG").is_some() { drop(t.settle()); t.finish(); return None; }
     let picture = t.settle().screenshot(renderer);
-    if let Some(dir) = std::env::var_os("FLUI_CROSSING_DIR") {
-        let name = format!("{}-{}.png", sheets.len(), sheets[0].color.to_rgba8()[3]);
-        picture
-            .save_png(std::path::Path::new(&dir).join(name))
-            .expect("written");
-    }
     Some(picture)
 }
 
@@ -186,5 +184,43 @@ fn three_woven_bars_lie_over_and_under_each_other() {
             Sheet::new(turned, (190.0, 30.0), color)
         });
         assert_shows_the_nearest(&bars);
+    }
+}
+
+/// Each frame of the window is held to the same scene drawn whole: what the parts of a plane were and
+/// what they are is drawn again, and nothing beside is lost.
+#[test]
+fn a_window_whose_planes_come_to_cross_and_part_again_keeps_no_old_part() {
+    let renderer = match golden::window_renderer() {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GOLDENS").is_none(),
+                "the run requires a renderer: {error}"
+            );
+            eprintln!("skipping: no usable GPU ({error})");
+            return;
+        }
+    };
+    let turned = |angle: f64, apart: f64| {
+        let [mut first, second] = crossing(128);
+        first.pose =
+            Matrix4::translation(0.0, 0.0, apart) * first.pose * Matrix4::rotation_y(angle);
+        [first, second]
+    };
+    let window = TestWindow::new(WindowSpec::new(SIDE, SIDE)).drawn_by(renderer);
+    let mut t = Tester::mount_in(page(&turned(0.0, 0.0)), window);
+    let mut last = t.frame().capture();
+    for (angle, apart) in [(0.05, 0.0), (0.05, 400.0), (0.05, 0.0), (0.1, -20.0)] {
+        t.replace_root(page(&turned(angle, apart)));
+        drop(t.settle());
+        let next = t.frame().capture();
+        assert_ne!(
+            next.record(Seam::Pixels),
+            last.record(Seam::Pixels),
+            "{angle} {apart}"
+        );
+        assert_eq!(t.recompute().held.last(), Some(&Seam::Pixels));
+        last = next;
     }
 }

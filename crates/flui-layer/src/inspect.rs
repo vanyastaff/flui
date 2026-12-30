@@ -165,6 +165,11 @@ impl Inspect for Layer {
                 out.field("moving", &!layer.track().is_still());
             }
             Layer::OverPopups(_) => {}
+            Layer::Crossing(layer) => {
+                if !layer.is_space() {
+                    out.field("parts", &layer.parts().len());
+                }
+            }
             Layer::Popup(layer) => {
                 out.field("popup", &layer.id().get());
                 out.field("page", &layer.page()).unit(Unit::LogicalPx);

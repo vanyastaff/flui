@@ -108,11 +108,12 @@ pub use external_surface::{
 pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, DecorationMotionLayer,
-    Effect, EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip,
-    LayerFilter, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, MeshMotionLayer,
-    MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer, PopupLayer,
-    RoundedShape, SemanticLabel, ShaderMaskLayer, TransformLayer,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer,
+    DecorationMotionLayer, Effect, EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer,
+    Layer, LayerClip, LayerFilter, LeaderClip, LeaderLayer, LeaderPart, LeaderParts,
+    MeshMotionLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, OverPopupsLayer,
+    PictureLayer, PlanePart, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer,
+    TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
