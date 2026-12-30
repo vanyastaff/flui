@@ -973,6 +973,25 @@ impl GestureSettings {
         }
     }
 
+    /// Whether a press of `kind` goes on with the run of taps the press before it left: a double
+    /// click, a triple one, and on. It landed `moved` from that press, `since_down` after it went
+    /// down and `since_up` after it was let go.
+    #[must_use]
+    pub fn continues_taps(
+        &self,
+        kind: PointerKind,
+        since_down: Duration,
+        since_up: Duration,
+        moved: Offset<f64>,
+    ) -> bool {
+        let since = if self.double_tap_uses_down_time(kind) {
+            since_down
+        } else {
+            since_up
+        };
+        since <= self.double_tap_timeout_for(kind) && !self.exceeds_double_tap_slop(kind, moved)
+    }
+
     pub(crate) fn double_tap_uses_down_time(&self, kind: PointerKind) -> bool {
         kind == PointerKind::Mouse && self.native.mouse_interval.is_some()
     }
