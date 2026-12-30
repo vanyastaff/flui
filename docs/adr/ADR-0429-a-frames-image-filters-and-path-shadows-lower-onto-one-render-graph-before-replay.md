@@ -247,7 +247,7 @@ pixels, which is the bound for a segment of the page too.
 **The picture of a 3D scene, or of a group of cards, is shown in the same way** where it lies on whole pixels
 ([ADR-0473](ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) §3).
 It is no texture of the graph: replay hands it to the segment that shows it, and one lent by the pool goes back once that
-segment is drawn. A scene of which no pixel shows is not drawn at all. A page of six still scenes, whose pictures are kept, is one pass, in place of 13. A scene that is
+segment is drawn. One whose clips leave it no pixel is not drawn at all. A page of six still scenes, whose pictures are kept, is one pass, in place of 13. A scene that is
 magnified, turned or moved between pixels, or cut by a mask, is composited in a pass of its own.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet

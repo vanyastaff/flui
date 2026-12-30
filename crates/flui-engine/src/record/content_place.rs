@@ -313,7 +313,7 @@ impl Order<'_> {
     }
 
     /// A 3D scene, or a group of cards, is drawn in passes of its own, and its picture is shown like a layer.
-    /// One that shows no pixel is not drawn.
+    /// One on whole pixels that shows none of them is not drawn, and what its surfaces failed to record goes unreported.
     fn spatial(&mut self, mut op: SpatialOp) {
         let Some(quads) = op.placed_quads(self.on) else {
             self.apart(DrawItem::Spatial(op));

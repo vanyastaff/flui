@@ -134,7 +134,8 @@ fn scenes_shown_by_a_segment_look_as_on_their_own() {
                 painter.restore();
             }
         };
-        // First by the segment: a scene drawn in the frame before is one whose picture is kept.
+        // First by the segment: a scene drawn in the frame before is one whose picture is kept. Those of cards are
+        // lent by the pool in every frame.
         let shown = frame(&mut stage, false, draw);
         let own = frame(&mut stage, true, draw);
         let worst = farthest(&own.pixels, &shown.pixels);
@@ -176,7 +177,7 @@ fn a_page_of_still_scenes_costs_one_pass() {
     assert_eq!((passes(true), passes(false)), (Some(13), Some(1)));
 }
 
-/// A scene of which a clip leaves no pixel is not drawn, wherever its box lies.
+/// A scene on whole pixels of which a clip leaves none is not drawn.
 ///
 /// Red-check: draw the picture that nothing shows.
 /// ```diff
