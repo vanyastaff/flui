@@ -128,6 +128,10 @@ fn component_contracts() {
             selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
         ),
         (
+            "selection_toolbar::a toolbar pushed over the handle still points at the line",
+            selection_toolbar::a_toolbar_pushed_over_the_handle_still_points_at_the_line,
+        ),
+        (
             "selection_toolbar::a pressed button is tinted while its tap is held",
             selection_toolbar::a_pressed_button_is_tinted_while_its_tap_is_held,
         ),

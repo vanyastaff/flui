@@ -24,10 +24,9 @@
 //! stays empty and takes no touch. The host places the whole box, so the
 //! bar stands 7 px further from the window's edge than Flutter's, and a
 //! toolbar needs 7 px more room above the line than Flutter's to stand
-//! there. No arrow is drawn where the placement's anchor lies inside the
-//! box: the toolbar covers the selection, or, placed under it, the window
-//! pushed it up into the room the host keeps for the handle under the line,
-//! since the anchor below is the handle's foot.
+//! there. No arrow is drawn where the selection's line reaches inside the box:
+//! the toolbar covers it. A toolbar under the line that the window pushed up over
+//! the handle still points at the line.
 //! Flutter's back chevron points left and
 //! sits at the left under a right-to-left direction too; here the pages
 //! mirror and each chevron points the way its button steps.
