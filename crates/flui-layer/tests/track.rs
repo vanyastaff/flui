@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::{
-    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
+    BlurTrack, BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
     OpacityLayer, RepeatTrack, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError,
     TrackSample, TrackTime, TransformLayer, TransformTrack,
 };
@@ -276,6 +276,25 @@ fn a_curve_that_goes_on_is_scaled_whole() {
         let off = (is.value + 2.5 * was.value).abs() + (is.velocity + 2.5 * was.velocity).abs();
         assert!(off < 1e-9, "at {millis}: {is:?} of {was:?}");
     }
+    let spring = spring_track(springs()[0].1, from, 90.0, 0.5);
+    let quarter = Duration::from_millis(250);
+    let round = RepeatTrack::try_new(START, quarter * 4, 10.0, 90.0).expect("a round");
+    let steps = NonZeroU32::new(5).expect("five");
+    let round = round.advanced(quarter).advanced(quarter);
+    assert_eq!(
+        round.evaluate(START).value,
+        50.0,
+        "each goes on from the last"
+    );
+    for track in [spring.into(), round.into(), round.stepped(steps).into()] {
+        let track: MotionTrack = track;
+        let scaled = track.try_scaled(3.0, 1.5).expect("a track");
+        for millis in (0..=400).step_by(20).map(f64::from) {
+            let [was, is] = [track, scaled].map(|track| track.evaluate(after(millis)));
+            let off = (is.value - 3.0 * was.value).abs() + (is.velocity - 3.0 * was.velocity).abs();
+            assert!(off < 1e-9, "at {millis}: {is:?} of {was:?}");
+        }
+    }
     for factor in [f64::NAN, f64::INFINITY, 1e307] {
         assert_eq!(track.try_scaled(factor, 0.5), Err(TrackError::NonFinite));
     }
@@ -328,6 +347,20 @@ fn a_track_refuses_each_number_that_is_none() {
     let long = Duration::from_secs(100);
     let thrown = CubicBezierTrack::try_continuing_from(CubicBezier::EASE, START, long, fast, 1.0);
     assert_eq!(thrown, Err(TrackError::NonFinite));
+}
+
+/// A blur rests when its deviation does, and a time is counted from the clock's epoch up to the end of the
+/// timeline.
+#[test]
+fn a_blur_rests_with_its_deviation() {
+    let length = Duration::from_millis(200);
+    let sigma = CubicBezierTrack::try_new(CubicBezier::EASE, START, length, 4.0, 0.0);
+    let blur = BlurTrack::new(sigma.expect("a track").into());
+    assert_eq!(blur.settles_at(), after(200.0));
+
+    let late = TrackTime::since_epoch(Duration::from_millis(205));
+    assert_eq!(late, after(200.0));
+    assert_eq!(TrackTime::since_epoch(Duration::MAX).as_nanos(), u64::MAX);
 }
 
 /// Rounds longer than a second go so much slower.
@@ -1210,6 +1243,7 @@ mod mesh {
         assert!(track.moves_between(after(150), after(200)));
         assert!(track.moves_between(after(600), after(700)));
         assert!(!track.moves_between(after(1_100), after(1_200)));
+        assert!(!track.is_still() && MeshTrack::still(to(0.2)).is_still());
     }
 
     /// Each point is bent by its own curve and not by that of the point its column and row name swapped.
@@ -2183,6 +2217,11 @@ mod lines {
             LitLine::try_new(figure, width, Color::RED, (0..parts).map(|_| part())).map(drop)
         };
         assert_eq!(of(level(9.0), 4.0, 2), Ok(()));
+        assert_eq!(
+            of(level(5.5), 0.5, 1),
+            Ok(()),
+            "a hairline, and a short one"
+        );
         for (figure, width, parts) in [
             (level(5.0), 4.0, 1),
             (level(9.0), 0.0, 1),
