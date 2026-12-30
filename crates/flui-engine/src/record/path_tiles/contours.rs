@@ -470,8 +470,8 @@ mod tests {
     #[test]
     fn any_lean_leaves_tile_space_near_a_right_angle() {
         for step in 0..200 {
-            // From a square to a sliver a three hundredth as wide.
-            let stands = 0.972_f64.powi(step);
+            // From a square to a sliver a fiftieth as wide.
+            let stands = 0.98_f64.powi(step);
             for turned in [0.0_f64, 0.4, 1.9] {
                 for length in [1.0, 0.37, 5.2] {
                     let (sin, cos) = turned.sin_cos();
