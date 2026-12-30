@@ -419,10 +419,12 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
     }
 }
 
-/// As many `scenes` over `bounds`, of one card each.
-fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, bounds: Rect<f64>) {
+/// As many `scenes` of one card each, turned by `turn`.
+fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, turn: f64) {
     let image = Image::from_rgba8(2, 2, vec![90; 16]);
+    let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
     let mut canvas = Canvas::new();
+    canvas.rotate(turn);
     for _ in 0..scenes {
         let card = Card3d::from_image(
             image.clone(),
@@ -577,11 +579,11 @@ fn a_frame_admits_what_its_draws_bind() {
         }),
         // Each binds its card and the picture it is shown by.
         ("3D scenes of a card", 8, 40, |painter, scenes| {
-            scenes_of_a_card(painter, scenes, Rect::from_xywh(0.0, 0.0, 64.0, 64.0));
+            scenes_of_a_card(painter, scenes, 0.0);
         }),
-        // No segment shows one that lies between pixels.
-        ("3D scenes between pixels", 8, 40, |painter, scenes| {
-            scenes_of_a_card(painter, scenes, Rect::from_xywh(0.5, 0.5, 60.0, 60.0));
+        // No segment shows one that is turned.
+        ("turned 3D scenes", 8, 40, |painter, scenes| {
+            scenes_of_a_card(painter, scenes, 0.1);
         }),
     ];
     for (kind, fits, too_many, draw) in kinds {

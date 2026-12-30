@@ -19,7 +19,7 @@ use crate::{
         DrawItem, DrawSegment, GroupClip, Hides, LayerFilterChain, PendingOpacityLayer,
         ShownContent,
     },
-    record::stage_geometry::tight_attachment_bounds,
+    record::{layer_share::pixels_of, stage_geometry::tight_attachment_bounds},
 };
 
 impl GpuReplay {
@@ -134,25 +134,29 @@ impl GpuReplay {
         }
 
         fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
-        self.withhold_unmasked(&layer.shown_as, held, ctx);
+        self.withhold_unmasked(layer, held, ctx);
         Ok(())
     }
 
-    /// Has the quads that show the `contents` of a layer just drawn draw nothing over the pixels of a mask
+    /// Has the quads that show the contents of `layer`, just drawn, draw nothing over the pixels of a mask
     /// that was refused in it, whose place among [`Self::refused_masks`] is `from` or later: what a mask
-    /// is to hide must not be shown whole (ADR-0467 §3). One that hides the layer around this one too goes on to it.
+    /// is to hide must not be shown whole (ADR-0467 §3). One that hides the layer around this one too goes on to it,
+    /// with the pixels this one holds: its quad covers more, which the target around may show of another layer.
     fn withhold_unmasked(
         &mut self,
-        contents: &[ShownContent],
+        layer: &PendingOpacityLayer,
         from: usize,
         ctx: &mut ReplayContext<'_>,
     ) {
+        let held = pixels_of(layer.target());
         let mut at = from;
         while let Some(mask) = self.refused_masks.get_mut(at) {
-            for &content in contents {
+            let hidden = mask.pixels.cut_to(held);
+            for &content in &layer.shown_as {
                 let graph = ctx.replay_resources.frame_graph_mut();
-                graph.withhold_part(content, mask.pixels);
+                graph.withhold_part(content, hidden);
             }
+            mask.pixels = hidden;
             mask.hides = match mask.hides {
                 Hides::ItsLayer => {
                     self.refused_masks.swap_remove(at);

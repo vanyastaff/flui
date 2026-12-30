@@ -134,8 +134,8 @@ fn cards_masked_by_a_program_share_their_passes() {
 /// withhold all of the texture.
 /// ```diff
 /// src/replay/offscreen.rs
-/// -graph.withhold_part(content, mask.pixels);
-/// +let _ = (graph, content, mask.pixels);
+/// -graph.withhold_part(content, hidden);
+/// +let _ = (graph, content, hidden);
 /// ```
 /// ```diff
 /// src/painter/shader_mask.rs
@@ -191,6 +191,49 @@ fn a_refused_mask_hides_its_own_card_alone() {
             let worst = farthest(&with.pixels, &without.pixels);
             let about = format!("{mode:?}, grouped {is_grouped}");
             assert!(worst.0 <= 1, "{about}: {worst:?} levels off, x, y");
+        }
+    }
+}
+
+/// A refused mask that is alone in its target, beside a card with none, is shown as nothing as well and leaves that card
+/// be: its quad is wider than the layer it masks, and what it hides is not.
+///
+/// Red-check: withhold all its quad covers.
+/// ```diff
+/// src/replay/offscreen.rs
+/// -let hidden = mask.pixels.cut_to(held);
+/// +let hidden = mask.pixels;
+/// ```
+#[test]
+fn a_refused_mask_leaves_the_card_beside_it_be() {
+    let mut stage = Stage::new(SIZE);
+    let refused = refused();
+    for mode in MODES {
+        for (at, beside) in [(0, 1), (1, 0), (1, 5), (5, 1)] {
+            let mut page = |shows_the_refused: bool| {
+                frame(&mut stage, false, |painter| {
+                    ground(painter);
+                    let plain = |painter: &mut FramePainter| {
+                        let faded = Paint::fill(Color::BLACK).with_opacity(0.5);
+                        painter.save_layer(Some(card(beside)), &faded);
+                        painter.draw_rect(card(beside), &Paint::fill(Color::WHITE));
+                        let inner = card(beside).inflate(-3.0, -3.0);
+                        painter.draw_rect(inner, &Paint::fill(Color::BLACK));
+                        painter.restore_layer();
+                    };
+                    if beside < at {
+                        plain(painter);
+                    }
+                    if shows_the_refused {
+                        masked(painter, card(at), (&refused, mode), |_| {});
+                    }
+                    if beside > at {
+                        plain(painter);
+                    }
+                })
+            };
+            let worst = farthest(&page(true).pixels, &page(false).pixels);
+            assert!(worst.0 <= 1, "{mode:?} {at} {beside}: {worst:?}");
         }
     }
 }
