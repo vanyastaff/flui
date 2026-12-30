@@ -1170,7 +1170,8 @@ trait depends on `flui-platform` instead.
   `zwp_relative_pointer_v1`, AppKit's deltas, the web's `movementX/Y`).
 - **The application's handler is passed to `run` (ADR-0254 §4).**
   `AppHandler` (in `platform.rs`) has one method per obligation:
-  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `session_end`,
+  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `opened`,
+  `refused_links`, `session_end`,
   `host_notice`, `exit_policy`, `wake_deadline` and `turn_deadline`, each
   borrowing the owner capability. Every loop keeps one `owner::app_delivery::AppDelivery`
   (`!Send + !Sync`), which its sources report to on the owner thread from construction on: `run` binds the handler on the
@@ -1181,7 +1182,7 @@ trait depends on `flui-platform` instead.
   the call of `ready` (the bind holds the queue for it), or while `ready` or
   another method runs, it waits and is delivered in
   order on the owner thread; the quit is heard once per run. A question (session
-  end, quit, exit policy, wake deadline) is asked at once, re-entrantly if need be,
+  end, quit, a launch's refused links, exit policy, wake deadline) is asked at once, re-entrantly if need be,
   and a report it raises is delivered right after its answer; the answer is
   kept beside the panic of a report delivered after it (`Asked`), and that
   panic takes the path the same report's takes delivered alone, whether or

@@ -153,6 +153,15 @@ struct OpenedLoan { routing: Rc<OpenRouting>, urls: Vec<HeldUrl>, dropped_as: Lo
   starting the application again: once answered, it asks the application to reopen while no window
   shows, as relaunching it does on macOS. A launch that opens URLs or files asks the host for no
   reopen: the runner decides, and opens or shows a window (§2, §4) only for a URL it admits.
+  Before its host answers the later process it asks the runner which of the launch's links it
+  refuses (`AppHandler::refused_links`), and the runner answers by the rule of §1. The question
+  runs no application code and waits for no window, so it is answered inside a modal loop too. The
+  later process hears one of three answers: taken; taken, but for the links refused, each by its
+  reason and none by its text; or handed back, and it runs as an instance of its own (ADR-0254).
+  With links refused its `run` returns `LaunchError::LinksRefused` and the process ends as a
+  failure, though the running instance opens the launch's other links and files. What an admitted
+  link meets afterwards (its window does not open, a newer link takes its place) is reported in the
+  running instance's log (§5, §6): a launcher does not wait for a page.
 
 ### Consequences
 
@@ -162,9 +171,9 @@ struct OpenedLoan { routing: Rc<OpenRouting>, urls: Vec<HeldUrl>, dropped_as: Lo
 - Good, because deep links stay one mechanism: the Router.
 - Bad, because a resident application that wants a link to open a window other than its main one
   has no hook; its main window's factory decides what that window shows.
-- Bad, because the refusal is a log line: the host that delivered the URL hears nothing, and a later
-  launch is acknowledged to its process before the runner refuses its URL
-  ([gaps](../gaps.md#a-later-launch-is-acknowledged-before-its-link-is-routed)).
+- Bad, because the refusal of an admitted URL is a log line: the host that delivered it hears
+  nothing, and a later launch has ended by then. A URL that is not admitted is told to a later
+  launch (§7), and to no other host: macOS, iOS and Android have no answer to take.
 - Neutral, because a URL is parsed twice, by the runner and by the UI runtime, under one rule.
 
 ### Confirmation
@@ -206,7 +215,11 @@ of an installation (§5) in-crate: `a_root_that_is_not_attached_refuses_the_link
 a Router hook's panic is held by the window's runtime, open or reopened by the URL), the in-crate
 `a_loan_whose_navigation_panics_is_refused_for_the_panic` (§6: a panic that escapes it while the
 window is installed refuses the URL for it); the failed-bootstrap rows of
-`app_handler_routes` (§6); in `flui-native`, `only_a_launch_that_opens_nothing_asks_for_a_reopen`
+`app_handler_routes` (§6); in `flui-native`, `only_a_launch_that_opens_nothing_asks_for_a_reopen`,
+`a_launch_is_answered_with_the_links_the_application_refuses`,
+`a_second_launch_hears_the_links_the_application_does_not_open` (the bus) and
+`an_answer_crosses_the_pipe_with_its_reasons` (the Windows pipe's bytes), and in `flui-app`
+`a_later_process_whose_link_is_refused_ends_as_a_failure`, two processes on one bus
 (§7); in `flui-widgets`, `declarations_admit_by_scheme_and_by_domain` and
 `a_page_opens_the_urls_of_its_own_origin` (§1).
 
@@ -245,3 +258,7 @@ AppKit reports a relaunch as `applicationShouldHandleReopen:hasVisibleWindows:` 
 `application:openURLs:`, with no window rule for the latter; Electron leaves `open-url` with no
 window to the application; Tauri's deep-link plugin hands URLs to the application. Flutter has one
 view and no multi-window routing, so the no-window case does not arise there.
+
+GApplication, whose bus interface the Linux host serves, gives its `open` no result: a second
+process learns only that the call arrived, unless the application takes the whole command line
+instead (`command-line`, whose handler sets the exit status).

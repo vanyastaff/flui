@@ -262,13 +262,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - On X11 neither the first launch nor a forwarded one completes its startup notification, so a launcher that shows one waits for its own timeout.
 - A Linux window carries the application id as its Wayland app id and X11 class, and the desktop entry `flui build linux` writes matches it (ADR-0351); no shell (GNOME, KDE) has matched one on a desktop yet, and Windows sets no AppUserModelID ([App identity](platform-parity.md#app-lifecycle)).
 
-### A later launch is acknowledged before its link is routed
-
-> **Environments:** Linux, Windows · **Who it hurts:** A user who opens a link the running application refuses · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle)
-
-- A later launch of a single-instance application hands its links to the running instance, which answers it as taken once the application holds the launch, before the runner admits each link ([ADR-0339](adr/ADR-0339-an-opened-url-has-one-destination-decided-at-the-runner.md) §6). A link the runner then refuses (one the application does not declare, one for a window that closed) is only logged: the later process has exited believing its link was opened, and the user sees nothing.
-- Telling it needs the hand-back to wait for the runner's answer and carry a refusal: a new answer in the Windows pipe frame and the Linux `org.freedesktop.Application` reply, and an `AppHandler::opened` that returns what became of each URL to the host. Until the hand-back carries it, a refusal reaches no host.
-
 ### Some exits of a window's opening have no test
 
 > **Environments:** Headless, desktop · **Who it hurts:** Nobody at run time; a test of these exits · **Parity:** [Windows](platform-parity.md#windows)

@@ -141,7 +141,9 @@ impl Application {
     /// it as any running launch does (its URLs the `Router`, its files
     /// [`on_open_files`](Self::on_open_files)), and the instance's window
     /// comes forward; the later process starts nothing, and its
-    /// [`run`](Self::run) returns `Ok(())`. On by itself when the application
+    /// [`run`](Self::run) returns `Ok(())`, or [`LaunchError::LinksRefused`]
+    /// when the application does not open a link of it, so the process can
+    /// end as a failure. On by itself when the application
     /// declares a URL scheme ([`declares`](Self::declares) or the manifest),
     /// so a link opens in the instance that runs; `false` turns it off.
     ///
