@@ -39,8 +39,12 @@ pay that has no such file?
 
 Chosen: option 1. The feature is `draco`, of `flui-painting`, `flui-sdk` and `flui`. With it
 `Scene3d::from_glb_bytes`, `Model3d::from_glb_bytes` and `ModelFile3d` read a packed primitive as any other. Without
-it a file that requires the extension is refused by its name, `GlbError::UnreadExtension`, and one that only uses it
-is read from the accessors it has beside the stream, as the extension asks (`README.md`, "Conformance").
+it a file that requires the extension is refused by its name, `GlbError::UnreadExtension`.
+
+A file that does not require the extension has the same mesh unpacked, and that copy is read, with the feature as
+without it. The extension allows a reader that (`README.md`, "Conformance"). So turning the feature on, which any crate
+of a program may do, refuses no file that read before, and no copy is decoded twice. A stream is read all the same
+where such a file has no copy.
 
 A primitive is unpacked before it is read. Each of its packed attributes, and its indices, become an accessor of
 their own over the unpacked bytes, so the reader has one way through and an attribute the stream does not have comes
@@ -50,8 +54,10 @@ The packed mesh says how many vertices there are, and the accessor does not. The
 and files of real encoders do not: Draco splits a vertex at a seam of its attributes, and the count in the file is
 often the one before.
 
-What a stream may unpack to is a limit of the decoder, which holds it before it decodes. It is what the file may
-still have of its vertices, of its indices and of the 256 MiB its packed views share.
+The decoder is given the vertices and the triangles the file may still have, and what is left of the 256 MiB all that is
+packed in it may unpack to, and refuses a stream past one of them. Everything a stream holds is taken from the 256 MiB,
+named by the primitive or not, and once more as an accessor: otherwise a thousand primitives could name one stream and
+nothing of it, and pay for nothing.
 
 ### Consequences
 
@@ -60,15 +66,17 @@ still have of its vertices, of its indices and of the 256 MiB its packed views s
   x86-64 Linux that reads one file: 821 KB with it and 581 KB without.
 - Bad, because an application that opens files of others has to know of the feature. The error names the extension,
   and its documentation the feature.
-- Bad, because a `.gltf` with an unpacked copy beside the stream has the file of the copy asked for as well.
 - Bad, because a point cloud and a stream older than Draco's bitstream 2.2, which is the one the extension states, are
-  refused.
+  refused where the file requires it. Strips of triangles are left out, as unpacked ones are.
+- Bad, because a `.gltf` whose copy and stream are in two files asks for both.
 
 ### Confirmation
 
 - `scene3d_glb_draco`: `a_box_packed_by_draco_reads_as_a_box`, over a stream Draco itself wrote,
   `a_packed_primitive_has_its_own_attributes_and_those_beside_it`,
-  `a_packed_primitive_that_does_not_read_refuses_the_file`.
+  `a_packed_primitive_that_does_not_read_refuses_the_file`,
+  `a_file_that_does_not_require_draco_is_read_from_its_unpacked_copy`, `a_small_file_does_not_unpack_without_end`.
+- The build without the feature is held by no test: the tests of `flui-painting` turn it on.
 - Read once by hand: `Box`, `Avocado`, `CesiumMan`, `CesiumMilkTruck` and `BrainStem` of the sample models of glTF and
   `ferrari.glb` of three.js (338 000 vertices in 0.45 s), and 395 799 reads of the first five with up to three bytes
   of the buffer changed, none of which panicked.

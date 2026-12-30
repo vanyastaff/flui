@@ -20,7 +20,7 @@ pub(super) struct Room {
 }
 
 /// `primitive` with its indices and the attributes it has packed in accessors of `buffers` over what they unpack to,
-/// and `None` for one that packs nothing.
+/// and `None` for one that packs nothing or holds the same unpacked, where the file does not require the extension.
 ///
 /// A packed mesh may have more vertices than the accessors of the file state: Draco splits one at a seam of its
 /// attributes. So the count, the parts of a vector and the type of a number are those of the packed mesh, and only
@@ -29,10 +29,23 @@ pub(super) fn unpack(
     primitive: &JsonObject,
     buffers: &mut Buffers<'_>,
     room: &Room,
+    is_required: bool,
 ) -> Result<Option<JsonObject>, GlbError> {
     let Some(stated) = extension(primitive, EXTENSION) else {
         return Ok(None);
     };
+    let named = |object: &JsonObject| {
+        let attributes = object.get("attributes").and_then(JsonValue::as_obj);
+        attributes.cloned().ok_or(GlbError::InvalidAccessor)
+    };
+    let (packed, mut attributes) = (named(stated)?, named(primitive)?);
+    let copies =
+        (attributes.iter()).filter_map(|(name, at)| packed.contains_key(name).then_some(at));
+    let mut copies = copies.chain(primitive.get("indices"));
+    if !is_required && copies.all(|at| at.as_usize().is_some_and(|at| buffers.names_view(at))) {
+        return Ok(None);
+    }
+
     let view = whole_number(stated, "bufferView")?.and_then(|view| buffers.view(view));
     let limits = DecodeLimits::default()
         .with_max_points(room.vertices as u64)
@@ -40,12 +53,10 @@ pub(super) fn unpack(
         .with_max_decoded_bytes(buffers.unpacked_room() as u64);
     let mesh = view.and_then(|stream| MeshDecoder::new().decode_bytes(stream, limits).ok());
     let mesh = mesh.ok_or(GlbError::InvalidAccessor)?;
+    // The work was for all it holds, and as many primitives may name one stream and nothing of it.
+    let all = (0..mesh.num_attributes()).map(|at| vertex_bytes(mesh.attribute(at)));
+    buffers.take_room(all.sum::<usize>().checked_mul(mesh.num_points()))?;
 
-    let named = |object: &JsonObject| {
-        let attributes = object.get("attributes").and_then(JsonValue::as_obj);
-        attributes.cloned().ok_or(GlbError::InvalidAccessor)
-    };
-    let (packed, mut attributes) = (named(stated)?, named(primitive)?);
     for (name, accessor) in &mut attributes {
         // One of an application's own is read by none here.
         let Some(id) = packed.get(name).filter(|_| !name.starts_with('_')) else {
@@ -92,4 +103,9 @@ fn elements(mesh: &Mesh, attribute: &PointAttribute) -> Option<Unpacked> {
         components: usize::from(attribute.num_components()),
         count: mesh.num_points(),
     })
+}
+
+/// How many bytes each vertex has of `attribute`.
+fn vertex_bytes(attribute: &PointAttribute) -> usize {
+    usize::from(attribute.num_components()) * attribute.data_type().byte_length()
 }

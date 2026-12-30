@@ -211,6 +211,14 @@ fn read_model(
     Model3d::try_new(parts).ok_or(GlbError::MalformedChunk)
 }
 
+/// Whether `root` requires the extension `name`.
+#[cfg(feature = "draco")]
+fn requires(root: &JsonObject, name: &str) -> bool {
+    let required = root.get("extensionsRequired").and_then(JsonValue::as_arr);
+    let mut required = required.unwrap_or_default().iter();
+    required.any(|stated| stated.as_str() == Some(name))
+}
+
 /// Whether a file may require the extension `name`.
 fn is_read(name: &str) -> bool {
     #[cfg(feature = "draco")]

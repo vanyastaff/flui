@@ -3,7 +3,7 @@
 use draco_core::{
     DataType, EncoderOptions, FaceIndex, GeometryAttributeType, Mesh, MeshEncoder, PointAttribute,
 };
-use flui_painting::scene3d::{GlbError, Mesh3d, Scene3d, VertexColor3d};
+use flui_painting::scene3d::{GlbError, MAX_GLB_TOTAL_VERTICES, Mesh3d, Scene3d, VertexColor3d};
 
 use crate::scene3d_contract::build_glb;
 
@@ -36,13 +36,15 @@ fn floats(kind: &str, count: usize) -> String {
     format!(r#"{{"componentType":5126,"type":"{kind}","count":{count}}}"#)
 }
 
-/// The file whose primitive packs `attributes` in `packed`, over `accessors`. View 1 is `beside` as it is.
+/// The file whose `primitives` pack `attributes` in `packed`, where they say `PACKED`, over `accessors`. View 1 is
+/// `beside` as it is.
 fn file(
     packed: &[u8],
     attributes: &str,
     primitives: &str,
     accessors: &str,
     beside: &[u8],
+    is_required: bool,
 ) -> Vec<u8> {
     let start = packed.len().next_multiple_of(4);
     let mut binary = packed.to_vec();
@@ -54,11 +56,16 @@ fn file(
     let primitives = primitives.replace("PACKED", &extension);
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_draco_mesh_compression"],
-        "extensionsRequired":["KHR_draco_mesh_compression"],"buffers":[{{"byteLength":{length}}}],
+        "extensionsRequired":[{required}],"buffers":[{{"byteLength":{length}}}],
         "bufferViews":[{{"buffer":0,"byteLength":{packed}}},
         {{"buffer":0,"byteOffset":{start},"byteLength":{beside}}}],
         "accessors":[{accessors}],"meshes":[{{"primitives":[{primitives}]}}],
         "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+        required = if is_required {
+            r#""KHR_draco_mesh_compression""#
+        } else {
+            ""
+        },
         length = binary.len(),
         packed = packed.len(),
         beside = beside.len(),
@@ -113,6 +120,7 @@ fn a_box_packed_by_draco_reads_as_a_box() {
         primitive,
         &accessors,
         &[0],
+        true,
     );
     let mesh = mesh_of(&file).expect("the box reads");
     let vertices = mesh.vertices();
@@ -178,7 +186,7 @@ fn a_packed_primitive_has_its_own_attributes_and_those_beside_it() {
     .join(",");
     let primitive = r#"{"attributes":{"POSITION":0,"TEXCOORD_0":1,"_NUMBER":2,"COLOR_0":3},"indices":4,PACKED}"#;
     let attributes = r#"{"POSITION":0,"TEXCOORD_0":1,"_NUMBER":2}"#;
-    let file = file(&packed, attributes, primitive, &accessors, &beside);
+    let file = file(&packed, attributes, primitive, &accessors, &beside, true);
     let mesh = mesh_of(&file).expect("the square reads");
 
     let corners: Vec<_> = mesh.vertices().iter().map(|at| at.position).collect();
@@ -201,7 +209,7 @@ fn a_packed_primitive_that_does_not_read_refuses_the_file() {
     let accessors = [floats("VEC3", 24), floats("SCALAR", 36)].join(",");
     let primitive = r#"{"attributes":{"POSITION":0},"indices":1,PACKED}"#;
     let read = |packed: &[u8], attributes: &str| {
-        mesh_of(&file(packed, attributes, primitive, &accessors, &[0])).err()
+        mesh_of(&file(packed, attributes, primitive, &accessors, &[0], true)).err()
     };
     let position = r#"{"POSITION":1}"#;
     assert_eq!(read(BOX, position), None);
@@ -210,4 +218,101 @@ fn a_packed_primitive_that_does_not_read_refuses_the_file() {
     assert_eq!(read(&[], position), refused, "no stream");
     assert_eq!(read(BOX, r#"{"POSITION":2}"#), refused, "no such attribute");
     assert_eq!(read(BOX, r#"{"POSITION":-1}"#), refused, "no number");
+}
+
+/// The three corners of a triangle and the numbers of them, unpacked.
+fn triangle() -> Vec<u8> {
+    let corners = CORNERS[..3].as_flattened().iter();
+    let corners = corners.flat_map(|part| part.to_le_bytes());
+    corners.chain([0, 1, 2]).collect()
+}
+
+/// What reads [`triangle`] as accessors 0 and 1.
+const TRIANGLE: &str = r#"{"bufferView":1,"componentType":5126,"type":"VEC3","count":3},
+    {"bufferView":1,"byteOffset":36,"componentType":5121,"type":"SCALAR","count":3}"#;
+
+/// Red-check: a stream is read where the file holds the same unpacked
+/// ```diff
+/// src/scene3d/glb/draco.rs
+/// -    if !is_required && copies.all(|at| at.as_usize().is_some_and(|at| buffers.names_view(at))) {
+/// +    if is_required && copies.all(|_| false) {
+/// ```
+#[test]
+fn a_file_that_does_not_require_draco_is_read_from_its_unpacked_copy() {
+    let read = |packed: &[u8], accessors: &str, is_required| {
+        let primitive = r#"{"attributes":{"POSITION":0},"indices":1,PACKED}"#;
+        let position = r#"{"POSITION":1}"#;
+        let beside = triangle();
+        let file = file(packed, position, primitive, accessors, &beside, is_required);
+        mesh_of(&file).map(|mesh| mesh.vertices().len())
+    };
+    let broken = &[0; 40];
+    assert_eq!(read(broken, TRIANGLE, false), Ok(3));
+    let refused = Err(GlbError::InvalidAccessor);
+    assert_eq!(
+        read(broken, TRIANGLE, true),
+        refused,
+        "the extension says to read the stream"
+    );
+    let no_copy = [floats("VEC3", 24), floats("SCALAR", 36)].join(",");
+    assert_eq!(
+        read(BOX, &no_copy, false),
+        Ok(24),
+        "it says so where there is no copy"
+    );
+}
+
+/// A triangle of `points` vertices, the most of them in none, with `components` whole numbers each of `kind`.
+fn packed_points(points: usize, components: u8, kind: DataType) -> Vec<u8> {
+    let bytes = vec![0; points * usize::from(components) * kind.byte_length()];
+    let role = GeometryAttributeType::Generic;
+    let numbers = PointAttribute::from_packed_bytes(role, components, kind, false, points, bytes);
+    let mut mesh = Mesh::new();
+    mesh.add_attribute(numbers.expect("bytes for every vertex"));
+    mesh.set_num_faces(1);
+    mesh.set_face(FaceIndex(0), [0_u32, 1, 2].map(Into::into));
+    let mut options = EncoderOptions::new();
+    options.set_encoding_method(0);
+    MeshEncoder::encode_to_vec(mesh, &options).expect("a mesh packs")
+}
+
+/// Red-check: a stream may have any number of vertices
+/// ```diff
+/// src/scene3d/glb/draco.rs
+/// -        .with_max_points(room.vertices as u64)
+/// +        .with_max_points(u64::MAX)
+/// ```
+/// Red-check: what a stream holds and no primitive names is unpacked without end
+/// ```diff
+/// src/scene3d/glb/draco.rs
+/// -    buffers.take_room(all.sum::<usize>().checked_mul(mesh.num_points()))?;
+/// +    buffers.take_room(all.sum::<usize>().checked_mul(0))?;
+/// ```
+#[test]
+fn a_small_file_does_not_unpack_without_end() {
+    let read = |packed: &[u8], times: usize| {
+        let primitive = r#"{"attributes":{"POSITION":0},"indices":1,PACKED}"#;
+        let primitives = vec![primitive; times].join(",");
+        mesh_of(&file(
+            packed,
+            "{}",
+            &primitives,
+            TRIANGLE,
+            &triangle(),
+            true,
+        ))
+        .err()
+    };
+    let refused = Some(GlbError::InvalidAccessor);
+    let most = MAX_GLB_TOTAL_VERTICES;
+    assert_eq!(read(&packed_points(most, 1, DataType::Uint8), 1), None);
+    assert_eq!(
+        read(&packed_points(most + 1, 1, DataType::Uint8), 1),
+        refused
+    );
+    // 8 MiB each, of the 256 there are.
+    let many = packed_points(most / 2, 4, DataType::Uint32);
+    assert!(many.len() < 1 << 20, "{}", many.len());
+    assert_eq!(read(&many, 31), None);
+    assert_eq!(read(&many, 33), refused);
 }

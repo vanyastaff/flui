@@ -27,8 +27,8 @@ pub(super) const MAX_VECTORS: usize = 4_194_304;
 /// How the bytes of one component are its number.
 type Component = fn(&[u8]) -> f32;
 
-/// The most bytes the packed views of a file may unpack to, together: as many as a file may have. A few bytes
-/// may stand for thousands of zeros, and many views may name them.
+/// The most bytes what is packed in a file may unpack to, together: as many as a file may have. A few bytes
+/// may stand for thousands of zeros, and many views or primitives may name them.
 const MAX_UNPACKED_BYTES: usize = MAX_GLB_BYTES;
 
 /// The bytes of a view, and how far apart its elements stand where that is not side by side.
@@ -135,11 +135,39 @@ impl<'a> Buffers<'a> {
         self.accessor(at).is_ok_and(|accessor| accessor.normalized)
     }
 
+    /// Whether the accessor `at` is over bytes of the file.
+    #[cfg(feature = "draco")]
+    pub(super) fn names_view(&self, at: usize) -> bool {
+        self.accessor(at)
+            .is_ok_and(|accessor| accessor.view.is_some())
+    }
+
+    /// Takes `bytes` of what may still be unpacked, `None` for more than this target can address.
+    #[cfg(feature = "draco")]
+    pub(super) fn take_room(&mut self, bytes: Option<usize>) -> Result<(), GlbError> {
+        let left = bytes.and_then(|bytes| self.unpacked.checked_sub(bytes));
+        self.unpacked = left.ok_or(GlbError::InvalidAccessor)?;
+        Ok(())
+    }
+
+    /// How many views and accessors there are.
+    #[cfg(feature = "draco")]
+    pub(super) fn held(&self) -> [usize; 2] {
+        [self.views.len(), self.accessors.len()]
+    }
+
+    /// Drops what was [added](Self::add) since there were `held` views and accessors, so that no number of the file
+    /// means it.
+    #[cfg(feature = "draco")]
+    pub(super) fn keep(&mut self, held: [usize; 2]) {
+        self.views.truncate(held[0]);
+        self.accessors.truncate(held[1]);
+    }
+
     /// Holds `elements`, and answers the accessor that reads them.
     #[cfg(feature = "draco")]
     pub(super) fn add(&mut self, elements: Unpacked, normalized: bool) -> Result<usize, GlbError> {
-        let left = self.unpacked.checked_sub(elements.bytes.len());
-        self.unpacked = left.ok_or(GlbError::InvalidAccessor)?;
+        self.take_room(Some(elements.bytes.len()))?;
         self.views.push(View {
             bytes: Some(ViewBytes::Unpacked(elements.bytes)),
             stride: None,
