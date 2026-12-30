@@ -268,3 +268,47 @@ fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
     let blocks = Image::from_ktx2_bytes(&blocks).expect("a container");
     assert!(meets(PbrMaterial::default().base_color_image(blocks)));
 }
+
+/// A tap past the side of an interface lands where the picture there is from: on its side, or, where the material
+/// says that it repeats, on the part of it that shows.
+///
+/// Red-check: a tap lands on the side of every interface
+/// ```diff
+/// src/scene3d/scene.rs
+/// -        let u = along_u.part_at(f64::from(local_hit.uv[0]));
+/// +        let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
+/// ```
+///
+/// Red-check: the last pixel of an interface in tiles is its first
+/// ```diff
+/// src/scene3d/texture_wrap.rs
+/// -            Self::Repeat if (0.0..=1.0).contains(&at) => at,
+/// +            Self::Repeat if false => at,
+/// ```
+#[test]
+fn a_tap_past_the_side_of_an_interface_lands_on_what_shows_there() {
+    let surface = PbrMaterial::default()
+        .try_live_2d_surface(Arc::new(Canvas::new().finish()), 200, 100, Color::WHITE)
+        .expect("one surface deep");
+    let at = |material: &PbrMaterial, [u, v]: [f32; 2]| {
+        let leaf = leaves(&[(0.0, [u; 2], [v; 2])]);
+        let scene = scene(&leaf, [material.clone()]);
+        let hit = scene.raycast(Point::new(50.0, 30.0), VIEWPORT);
+        let at = hit.and_then(|hit| hit.surface_2d_point);
+        at.map(|at| (at.x, at.y)).expect("a point of the interface")
+    };
+    let mixed = (surface.clone()).wrap(TextureWrap::Repeat, TextureWrap::Mirror);
+    for (material, uv, expected) in [
+        (&surface, [1.25, -0.25], (200.0, 0.0)),
+        (&mixed, [1.25, 1.25], (50.0, 75.0)),
+        (&mixed, [-0.25, -0.25], (150.0, 25.0)),
+        (&mixed, [1.0, 1.0], (200.0, 100.0)),
+        (&mixed, [0.25, 0.75], (50.0, 75.0)),
+    ] {
+        let (x, y) = at(material, uv);
+        assert!(
+            (x - expected.0).abs() < 1e-3 && (y - expected.1).abs() < 1e-3,
+            "{uv:?}: {x}, {y}"
+        );
+    }
+}

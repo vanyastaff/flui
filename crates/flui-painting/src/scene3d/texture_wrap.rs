@@ -14,6 +14,30 @@ pub enum TextureWrap {
 }
 
 impl TextureWrap {
+    /// The part of a texture, from its first side at `0.0` to its last at `1.0`, that shows at the coordinate `at`:
+    /// where a tap there lands on an interface.
+    ///
+    /// ```
+    /// use flui_painting::scene3d::TextureWrap;
+    ///
+    /// assert_eq!(TextureWrap::Repeat.part_at(1.25), 0.25);
+    /// assert_eq!(TextureWrap::Mirror.part_at(1.25), 0.75);
+    /// assert_eq!(TextureWrap::Clamp.part_at(1.25), 1.0);
+    /// ```
+    #[must_use]
+    pub fn part_at(self, at: f64) -> f64 {
+        match self {
+            // A side is the last of its own texture, not the first of the next.
+            Self::Repeat if (0.0..=1.0).contains(&at) => at,
+            Self::Repeat => at.rem_euclid(1.0),
+            Self::Mirror => {
+                let there_and_back = at.rem_euclid(2.0);
+                there_and_back.min(2.0 - there_and_back)
+            }
+            Self::Clamp => at.clamp(0.0, 1.0),
+        }
+    }
+
     /// The texel, of `count` in a row, that stands at `at`, which may be past either end.
     pub(super) fn texel(self, at: f64, count: u32) -> u32 {
         let count = f64::from(count);

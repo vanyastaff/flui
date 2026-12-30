@@ -4,7 +4,7 @@
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, Scene3d, SceneHit};
+use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, Scene3d, SceneHit, TextureWrap};
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -224,9 +224,11 @@ impl RenderScene3dView {
             .iter()
             .rfind(|binding| binding.instance == hit.instance_index && binding.covers_area());
         if let Some(binding) = binding {
+            let material = &scene.instances()[hit.instance_index].material;
+            let [along_u, along_v] = material.wrap.unwrap_or([TextureWrap::Clamp; 2]);
             hit.surface_2d_point = Some(Point::new(
-                f64::from(hit.uv[0].clamp(0.0, 1.0)) * binding.size.width,
-                f64::from(hit.uv[1].clamp(0.0, 1.0)) * binding.size.height,
+                along_u.part_at(f64::from(hit.uv[0])) * binding.size.width,
+                along_v.part_at(f64::from(hit.uv[1])) * binding.size.height,
             ));
         }
         Some(hit)

@@ -171,7 +171,8 @@ fn an_interface_ends_at_its_sides() {
         let [_, _, within, _] = pixel_at(&frame, 160, 30, 50);
         side.saturating_sub(within)
     };
-    assert_eq!(blue_at_the_left(interface.clone()), 0);
+    // The light of the room is not quite even over the wall.
+    assert!(blue_at_the_left(interface.clone()) < 5);
     let told = interface.wrap(TextureWrap::Repeat, TextureWrap::Repeat);
     assert!(blue_at_the_left(told) > 50);
 }

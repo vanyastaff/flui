@@ -927,8 +927,9 @@ impl MeshInstance3d {
         let wnz = it.m[2] * nx + it.m[6] * ny + it.m[10] * nz;
         let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
-        let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
-        let v = f64::from(local_hit.uv[1].clamp(0.0, 1.0));
+        let [along_u, along_v] = self.material.effective_wrap();
+        let u = along_u.part_at(f64::from(local_hit.uv[0]));
+        let v = along_v.part_at(f64::from(local_hit.uv[1]));
         let surface_2d_point = match &self.material.base_color_texture {
             Some(SurfaceContent::Picture { .. }) => {
                 let (w, h) = self.material.surface_size;

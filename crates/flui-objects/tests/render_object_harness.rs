@@ -2357,6 +2357,31 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         );
     }
 
+    {
+        // A child on a surface whose coordinates run past its sides is entered where it shows there.
+        use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial, TextureWrap, Vertex3d};
+        let quad = Mesh3d::quad(2.0, 2.0);
+        let moved = quad.vertices().iter().map(|vertex| {
+            let uv = vertex.uv.map(|at| at + 0.75);
+            Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, uv)
+        });
+        let mesh = Mesh3d::try_new(moved.collect(), quad.indices().to_vec()).expect("a quad");
+        let size = Size::new(200.0, 200.0);
+        let entered = |material: PbrMaterial| {
+            let wall =
+                MeshInstance3d::new(mesh.clone(), material, Matrix4::translation(0.0, 0.0, 1.5));
+            let bindings = [SurfaceBinding::new(1, surface)];
+            let scene = cube_scene().with_instance(wall);
+            let hit = RenderScene3dView::pick(&scene, &bindings, Point::new(100.0, 100.0), size);
+            let at = hit.and_then(|hit| hit.surface_2d_point).expect("the wall");
+            [at.x / surface.width, at.y / surface.height].map(|part| (part * 100.0).round())
+        };
+        let plain = PbrMaterial::default();
+        assert_eq!(entered(plain.clone()), [100.0, 100.0]);
+        let tiled = plain.wrap(TextureWrap::Repeat, TextureWrap::Mirror);
+        assert_eq!(entered(tiled), [25.0, 75.0]);
+    }
+
     // The view draws a child within its own box alone, a view of no area shows none, and semantics
     // hears of each new place.
     {
