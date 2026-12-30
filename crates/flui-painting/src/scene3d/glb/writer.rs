@@ -97,7 +97,7 @@ fn container(mut json: Vec<u8>, binary: &[u8]) -> Vec<u8> {
 impl Scene3d {
     /// Serializes a single [`Mesh3d`] and [`PbrMaterial`] into a standards-compliant
     /// binary glTF 2.0 (`.glb`) byte buffer. The joints and the morph targets of the mesh are not written, its
-    /// colours are.
+    /// colours are. Its second set of texture coordinates is not either, and every map is read at the first.
     #[must_use]
     pub fn encode_single_mesh_glb(
         mesh: &Mesh3d,

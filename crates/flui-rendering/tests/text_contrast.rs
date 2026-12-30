@@ -148,8 +148,8 @@ impl RenderBox for FullOpacity {
         ctx.layout_child(0, constraints)
     }
 
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0))
+    fn paint_effects(&self, _size: Size) -> Option<PaintEffects> {
+        Some(PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0)))
     }
 }
 

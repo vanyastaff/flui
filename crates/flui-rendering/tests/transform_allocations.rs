@@ -698,8 +698,8 @@ impl flui_rendering::traits::RenderBox for Stated {
         Ok(size)
     }
 
-    fn paint_effects(&self, _: Size) -> flui_rendering::traits::PaintEffects {
-        self.0.clone()
+    fn paint_effects(&self, _: Size) -> Option<flui_rendering::traits::PaintEffects> {
+        Some(self.0.clone())
     }
 }
 

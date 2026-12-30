@@ -360,7 +360,7 @@ pub use scroll::{
 };
 pub use scroll::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,
-    InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
+    PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use semantics::{
     BlockSemantics, ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,

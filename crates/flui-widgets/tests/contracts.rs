@@ -782,6 +782,9 @@ fn pointer_and_gesture_recognition() {
             ("interactive_viewer::viewer_rebuild_from_its_update_callback_keeps_the_gesture", crate::interactive_viewer::viewer_rebuild_from_its_update_callback_keeps_the_gesture),
             ("interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back", crate::interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back),
             ("interactive_viewer::viewer_touch_twist_rotates_only_when_rotation_is_enabled", crate::interactive_viewer::viewer_touch_twist_rotates_only_when_rotation_is_enabled),
+            ("interactive_viewer::a_place_written_during_a_gesture_ends_what_it_pulled", crate::interactive_viewer::a_place_written_during_a_gesture_ends_what_it_pulled),
+            ("interactive_viewer::a_place_written_past_the_bounds_stands_when_the_finger_lets_go", crate::interactive_viewer::a_place_written_past_the_bounds_stands_when_the_finger_lets_go),
+            ("interactive_viewer::a_pan_builds_nothing", crate::interactive_viewer::a_pan_builds_nothing),
             ("interactive_viewer::viewer_contact_gives_it_the_keys", crate::interactive_viewer::viewer_contact_gives_it_the_keys),
             ("interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away", crate::interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away),
             ("interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release", crate::interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release),
@@ -1270,6 +1273,10 @@ fn toolbar_pages() {
             (
                 "toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once",
                 crate::toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once,
+            ),
+            (
+                "toolbar_pages::a_plain_button_is_as_large_as_a_finger_needs",
+                crate::toolbar_pages::a_plain_button_is_as_large_as_a_finger_needs,
             ),
         ],
     );
@@ -2170,7 +2177,7 @@ fn layout_and_render_object_wiring() {
             ("single_child_layout::painting_transforms_hand_their_options_to_the_render_object", crate::single_child_layout::painting_transforms_hand_their_options_to_the_render_object),
             ("table::table_mounts_render_table_and_lays_out_a_grid_row_major", crate::table::table_mounts_render_table_and_lays_out_a_grid_row_major),
             ("table::table_defaults_reach_the_render_table", crate::table::table_defaults_reach_the_render_table),
-            ("layout_options::list_body_options_reach_the_render_list_body", crate::layout_options::list_body_options_reach_the_render_list_body),
+            ("layout_options::list_body_options_reach_its_flex", crate::layout_options::list_body_options_reach_its_flex),
             ("layout_options::flow_options_reach_the_render_flow", crate::layout_options::flow_options_reach_the_render_flow),
             ("layout_options::intrinsic_width_steps_reach_the_render_object", crate::layout_options::intrinsic_width_steps_reach_the_render_object),
             ("layout_options::sized_overflow_box_options_reach_the_render_object", crate::layout_options::sized_overflow_box_options_reach_the_render_object),
@@ -2477,6 +2484,7 @@ fn nested_scroll_channel_nested_fling() {
             ("scroll::show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover", crate::scroll::show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover),
             ("scroll::show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers", crate::scroll::show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers),
             ("scroll::show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion", crate::scroll::show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion),
+            ("scroll::a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow", crate::scroll::a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow),
         ],
     );
 }
@@ -2795,6 +2803,14 @@ fn transform_motion() {
             (
                 "transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run",
                 crate::transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run as fn(),
+            ),
+            (
+                "transform_motion::two_viewers_of_one_controller_move_and_rest_together",
+                crate::transform_motion::two_viewers_of_one_controller_move_and_rest_together,
+            ),
+            (
+                "transform_motion::a_viewer_given_another_controller_leaves_the_first_at_rest",
+                crate::transform_motion::a_viewer_given_another_controller_leaves_the_first_at_rest,
             ),
             (
                 "transform_motion::a_source_disposed_mid_run_leaves_no_moving_layer",

@@ -55,7 +55,7 @@ const INLINE_RUNS: usize = 8;
 /// use flui_objects::{RenderColoredBox, RenderWrap};
 /// use flui_rendering::constraints::BoxConstraints;
 /// use flui_rendering::layout::Mounted;
-/// use flui_rendering::testing::{RenderTester, box_node};
+/// use flui_rendering::testing::{Probe, RenderTester, box_node};
 ///
 /// let run = RenderTester::mount(
 ///     box_node(Mounted::new(RenderWrap::new().with_run_spacing(5.0)))

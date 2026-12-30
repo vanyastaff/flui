@@ -903,6 +903,9 @@ impl<S: Sink> Fingerprint<S> {
                 occlusion_texture,
                 occlusion_strength,
                 alpha_mode,
+                wrap,
+                pixelated,
+                second_uvs,
                 unlit,
                 double_sided,
             } = material;
@@ -918,6 +921,9 @@ impl<S: Sink> Fingerprint<S> {
             if let crate::scene3d::AlphaMode::Cutout { cutoff } = alpha_mode {
                 self.f32(*cutoff);
             }
+            wrap.hash(&mut self.0);
+            self.bool(*pixelated);
+            second_uvs.hash(&mut self.0);
             self.bool(*unlit);
             self.bool(*double_sided);
             self.0.write_u32(surface_size.0);

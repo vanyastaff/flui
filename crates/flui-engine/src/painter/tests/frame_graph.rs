@@ -398,7 +398,8 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 })
                 .with_blend_mode(BlendMode::Darken),
         );
-        nested_layers(painter, 56.0);
+        // It lies on the first, so they share no target.
+        nested_layers(painter, 30.0);
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();

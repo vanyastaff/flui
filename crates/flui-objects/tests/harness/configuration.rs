@@ -288,6 +288,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )))
         .child(leaf())
     }),
+    ("RenderAnimatedMatrix", || {
+        box_node(Mounted::new(RenderAnimatedMatrix::new(Rc::new(held(
+            Matrix4::scaling(1.5, 1.5, 1.0),
+        )))))
+        .child(leaf())
+    }),
     ("RenderAnimatedTransform", || {
         box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
             Rc::new(held(1.5)),
@@ -555,12 +561,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
-    ("RenderListBody", || {
-        in_viewport(
-            sliver_node(RenderSliverToBoxAdapter::new())
-                .child(box_node(RenderListBody::new()).child(leaf()).child(leaf())),
-        )
-    }),
     ("RenderFlow", || {
         box_node(RenderFlow::new(Rc::new(super::StepFlowDelegate {
             step: 10.0,
@@ -601,7 +601,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderOverflowBar", || {
         // Three children wider than the small window, so the row overflows into a column there.
-        box_node(RenderOverflowBar::new().with_spacing(4.0))
+        box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())

@@ -401,9 +401,9 @@ impl EditedField {
         owner
             .tree()
             .iter()
-            .find_map(|(_, node)| node.config().text_content()?.run_identities())
-            .unwrap_or_default()
-            .to_vec()
+            .filter_map(|(_, node)| node.config().text_content()?.run_identities())
+            .flatten()
+            .collect()
     }
 
     fn becomes(&mut self, edited: SemanticsLeaf) {
@@ -640,7 +640,6 @@ pub(crate) fn a_field_that_left_gives_its_identities_back() {
         .iter()
         .filter_map(|(_, node)| node.config().text_content()?.run_identities())
         .flatten()
-        .copied()
         .collect();
     assert_eq!(both.len(), 3, "one identity per run of both fields");
 

@@ -88,6 +88,15 @@ impl<T> Node<T> {
         }
     }
 
+    /// Whether another table holds this node too, as far as this one can tell: one that lets go of
+    /// it meanwhile may leave it told as shared, as [`Arc::get_mut`] does.
+    fn is_shared(&self) -> bool {
+        match self {
+            Self::Branch(branch) => Arc::strong_count(branch) > 1,
+            Self::Leaf(leaf) => Arc::strong_count(leaf) > 1,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             Self::Branch(branch) => branch.0.iter().all(Option::is_none),
@@ -220,7 +229,7 @@ fn unshare<'a, N: Clone>(
     cost: &mut TableCost,
     spares: &mut Stock<N>,
 ) -> &'a mut N {
-    if Arc::get_mut(node).is_none() {
+    if Arc::strong_count(node) > 1 {
         cost.copies += 1;
         if let Some(mut spare) = spares.pop() {
             Arc::get_mut(&mut spare)
@@ -449,7 +458,10 @@ fn harvest_node<T>(node: Node<T>, spares: &mut Spares<T>, failed: &mut FirstPani
                 return;
             };
             for child in &mut held.0 {
-                if let Some(child) = child.take() {
+                // Most of a version's nodes are the next one's too.
+                if let Some(child) = child.take()
+                    && !child.is_shared()
+                {
                     harvest_node(child, spares, failed);
                 }
             }

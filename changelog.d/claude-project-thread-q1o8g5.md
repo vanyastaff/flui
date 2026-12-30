@@ -282,6 +282,19 @@
   children. A line past what an `f64` holds stands at `f64::MAX`, where a wrap had none.
 - **`flui-rendering`**: a child that the last layout left out by name no longer makes a hit test of a box
   with `in_runs` try its children one by one.
+- **`flui-objects`**: `RenderOverflowBar` is a configuration, mounted as
+  `Mounted::new(RenderOverflowBar::new())` and changed by `Mounted::update`. It reads no line of a child
+  in its layout, and a layout of up to eight children allocates nothing. A line past what an `f64` holds
+  stands at `f64::MAX`, where a bar had none, and a bar without children takes the width its `alignment`
+  asks for.
+- **`flui-widgets`**: `ListBody` holds a `RenderFlex`, as long as its children and with each stretched
+  across it. A body may stand in any parent: a debug build asked for one without an end along it and with
+  one across it. Without an end across it the children keep their own width. A layout of more than eight
+  children allocates once. One held longer than its
+  children keeps them at the edge it begins at, also where it is reversed; a reversed vertical one has
+  the line of text of its first child, which is the lowest, as a `Column` that goes up does. An
+  `Expanded` in it takes what it needs, as in any flex without an end. A body without children takes no
+  width, where it took all there is.
 
 ### Fixed
 
@@ -342,6 +355,8 @@
   does. It asked a loose child at its whole share, and one without a factor at its widest content.
 - **`flui-objects`**: the room a `Wrap` holds for its overflow indicator stays when only the room across its
   runs changes.
+- **`flui-objects`**: an `OverflowBar` asked how high it is answers for the form its layout takes, also
+  where a child breaks narrower than its content is wide. It chose the form by the widths of the content.
 
 ### Removed
 
@@ -426,3 +441,7 @@
 - **`flui-objects`**: `RenderFlex::new`, which was `row`, and its `update_directions`,
   `update_layout_configuration` and `set_vertical_direction`.
 - **`flui-objects`**: the setters of `RenderWrap`, its `update_configuration` and its `has_visual_overflow`.
+- **`flui-objects`**: `RenderListBody`, in place of which stands `RenderFlex::column()` or `row()` with
+  `MainAxisSize::Min` and `CrossAxisAlignment::Stretch`; its `RightToLeft` is `with_text_direction`, its
+  `BottomToTop` `with_vertical_direction`.
+- **`flui-objects`**: `RenderOverflowBar::update_configuration`.

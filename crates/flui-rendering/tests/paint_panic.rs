@@ -139,12 +139,11 @@ impl RenderBox for Trip {
         true
     }
 
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
+    fn paint_effects(&self, _size: Size) -> Option<PaintEffects> {
         bump(&self.switches.effects);
         assert!(!self.switches.effects_armed.get(), "Trip: effects armed");
-        self.opacity.map_or(PaintEffects::NONE, |opacity| {
-            PaintEffects::NONE.with_opacity(PaintOpacity::new(opacity))
-        })
+        self.opacity
+            .map(|opacity| PaintEffects::NONE.with_opacity(PaintOpacity::new(opacity)))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
