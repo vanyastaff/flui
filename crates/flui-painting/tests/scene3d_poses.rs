@@ -6,7 +6,7 @@ use std::{
 };
 
 use flui_foundation::{geometry::Matrix4, testing::heap::HeapCounts};
-use flui_painting::scene3d::{Model3d, ModelPose3d};
+use flui_painting::scene3d::{Model3d, ModelPart3d, ModelPose3d};
 
 use crate::{
     scene3d_animations::{File, SCALAR, VEC3, VEC4, assert_near, place},
@@ -222,4 +222,128 @@ fn a_mix_allocates_once_for_any_number_of_nodes() {
         );
         assert_eq!(counts.allocations, 1, "{children} nodes");
     }
+}
+
+/// A part of a model goes by another pose with every node it holds, and the rest stays in the first pose: the
+/// nodes before the part, those after it and the shape of a mesh held outside it.
+///
+/// `body` holds `arm`, which holds `hand`, and `leg`.
+///
+/// Red-check: a part is one node
+/// ```diff
+/// src/scene3d/model/part.rs
+/// -        self.root..self.root().end
+/// +        self.root..self.root + 1
+/// ```
+///
+/// Red-check: a part goes on to the end of the model
+/// ```diff
+/// src/scene3d/model/part.rs
+/// -        self.root..self.root().end
+/// +        self.root..self.model.nodes.len()
+/// ```
+#[test]
+fn a_part_of_a_model_goes_by_another_pose() {
+    let nodes = r#"{"name":"body","children":[1,3],"mesh":0},{"name":"arm","children":[2],"mesh":0},
+        {"name":"hand","mesh":0},{"name":"leg","mesh":0}"#;
+    let mut file = File::new(nodes);
+    let times = file.push(1, SCALAR, &[0.0]);
+    let up = file.push(1, VEC3, &[0.0, 4.0, 0.0]);
+    let aside = file.push(1, VEC3, &[1.0, 0.0, 0.0]);
+    let every = |values| (0..4).map(move |node| (of(node, "translation"), values));
+    for (name, values) in [("wave", up), ("walk", aside)] {
+        let targets: Vec<_> = every(values).collect();
+        let channels: Vec<_> = (targets.iter())
+            .map(|(target, values)| (target.as_str(), times, *values, ""))
+            .collect();
+        file.animate(name, &channels);
+    }
+    let model = file.read().expect("the model reads");
+    let (walk, wave) = (pose(&model, "walk"), pose(&model, "wave"));
+    let names: Vec<_> = model.parts().map(|part| part.name()).collect();
+    assert_eq!(names, ["body", "arm", "hand", "leg"].map(Some));
+    let places = |pose: &ModelPose3d| {
+        let scene = pose.scene();
+        [0, 1, 2, 3].map(|at| place(&scene, at))
+    };
+    let mixed = |part: Option<ModelPart3d<'_>>, t| {
+        let part = part.expect("a part of the model");
+        places(&ModelPose3d::lerp_part(&walk, &wave, part, t).expect("one model"))
+    };
+
+    let (body, leg) = ([1.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+    let arm = |arm, hand| [body, arm, hand, leg];
+    assert_eq!(
+        mixed(model.part("arm"), 1.0),
+        arm([1.0, 4.0, 0.0], [1.0, 8.0, 0.0]),
+        "the arm with its hand"
+    );
+    assert_eq!(
+        mixed(model.part("arm"), 0.25),
+        arm([1.75, 1.0, 0.0], [2.5, 2.0, 0.0]),
+        "a quarter of the way"
+    );
+    assert_eq!(
+        mixed(model.part("hand"), 1.0),
+        arm([2.0, 0.0, 0.0], [2.0, 4.0, 0.0]),
+        "the hand alone"
+    );
+    assert!(model.part("foot").is_none());
+    assert!(
+        ModelPose3d::lerp_part(&walk, &wave, model.part("arm").expect("an arm"), f64::NAN)
+            .is_none()
+    );
+}
+
+/// The shape of a mesh goes with the part that holds it.
+///
+/// Red-check: every shape goes with every part
+/// ```diff
+/// src/scene3d/model/pose.rs
+/// -            if nodes.contains(node) {
+/// +            if !nodes.is_empty() || nodes.contains(node) {
+/// ```
+#[test]
+fn a_shape_goes_with_the_part_that_holds_it() {
+    let nodes = r#"{"children":[1,2]},{"name":"still","mesh":0},{"name":"smile","mesh":0}"#;
+    let mut file = two_targets(nodes, "");
+    let times = file.push(1, SCALAR, &[0.0]);
+    let shown = file.push(2, SCALAR, &[1.0, 0.5]);
+    let targets = [of(1, "weights"), of(2, "weights")];
+    file.animate(
+        "both",
+        &targets
+            .each_ref()
+            .map(|target| (target.as_str(), times, shown, "")),
+    );
+    let model = file.read().expect("the model reads");
+    let smile = model.part("smile").expect("a node of the file");
+    let mixed = ModelPose3d::lerp_part(&model.pose(), &pose(&model, "both"), smile, 0.5);
+    let scene = mixed.expect("one model").scene();
+    // The mesh is of two primitives, and the first has the targets.
+    let weights = [0, 2].map(|at| {
+        let weights = scene.instances()[at].weights.as_ref();
+        weights.expect("a mesh with targets").weights().to_vec()
+    });
+    assert_eq!(weights, [vec![0.0, 0.0], vec![0.5, 0.25]]);
+}
+
+/// A part of one model is none of another's pose.
+///
+/// Red-check: a part is taken by its number
+/// ```diff
+/// src/scene3d/model/pose.rs
+/// -        if !Arc::ptr_eq(&a.model, part.model) {
+/// +        if false && !Arc::ptr_eq(&a.model, part.model) {
+/// ```
+#[test]
+fn a_part_of_another_model_does_not_mix() {
+    let read = || posed(File::new(r#"{"name":"arm","mesh":0}"#), &[]);
+    let (model, other) = (read(), read());
+    let part = |of: &Model3d| {
+        let part = of.part("arm").expect("a node of the file");
+        ModelPose3d::lerp_part(&model.pose(), &model.pose(), part, 0.5).is_some()
+    };
+    assert!(part(&model) && part(&model.clone()));
+    assert!(!part(&other));
 }

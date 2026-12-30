@@ -35,7 +35,7 @@ pub use environment_map::EnvironmentMap;
 pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
 pub use light::{MAX_PUNCTUAL_LIGHTS, PointLight3d, PunctualLight3d, SpotLight3d};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
-pub use model::{Animation3d, Model3d, ModelPose3d};
+pub use model::{Animation3d, Model3d, ModelPart3d, ModelPose3d};
 pub use morph::{MorphTarget3d, MorphWeights3d, VertexOffset3d};
 pub use radiance::{EnvironmentMapError, RadianceSh9};
 pub use scene::{

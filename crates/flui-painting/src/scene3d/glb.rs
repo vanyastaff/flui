@@ -134,11 +134,7 @@ fn read(
         nodes: placed.nodes,
         held: placed.held,
         skins,
-        weights: placed
-            .weights
-            .into_iter()
-            .map(|(_, weights)| weights)
-            .collect(),
+        weights: placed.weights,
         lights: placed.lights,
         motions,
     };

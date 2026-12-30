@@ -1,8 +1,8 @@
 //! How a model stands at one moment, before it is a scene (ADR-0601).
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
-use super::{ModelParts, Place, Scene3d, animation::mix};
+use super::{ModelPart3d, ModelParts, Place, Scene3d, animation::mix};
 use crate::scene3d::morph::MorphWeights3d;
 
 /// How a [`Model3d`](super::Model3d) stands: where each of its nodes is in the one that holds it, and how
@@ -50,7 +50,9 @@ impl ModelPose3d {
         Self {
             model: Arc::clone(model),
             places: model.places_at_rest(),
-            weights: model.weights.clone(),
+            weights: (model.weights.iter())
+                .map(|(_, weights)| weights.clone())
+                .collect(),
         }
     }
 
@@ -69,23 +71,53 @@ impl ModelPose3d {
     /// A part of the model one of the two leaves at rest goes to its rest, or from it.
     #[must_use]
     pub fn lerp(a: &Self, b: &Self, t: f64) -> Option<Self> {
+        let every_node = 0..a.places.len();
+        Self::lerp_nodes(a, b, every_node, t)
+    }
+
+    /// The pose of [`lerp`](Self::lerp) in `part`, and that of `a` in the rest of the model. `None` where
+    /// `part` is one of another model, too. At `t = 1` the part goes by `b` alone: an arm waves over a walk.
+    ///
+    /// The nodes of the part stand in the one that holds them, so the arm goes with the walk. What a figure
+    /// does in several parts is several mixes, the later over the earlier:
+    ///
+    /// ```
+    /// use flui_painting::scene3d::{Model3d, ModelPose3d};
+    ///
+    /// /// The figure walks, waves with its whole trunk, and keeps its head as it walks.
+    /// fn waving(figure: &Model3d, walk: &ModelPose3d, wave: &ModelPose3d) -> Option<ModelPose3d> {
+    ///     let trunk = ModelPose3d::lerp_part(walk, wave, figure.part("Spine")?, 1.0)?;
+    ///     ModelPose3d::lerp_part(&trunk, walk, figure.part("Head")?, 1.0)
+    /// }
+    /// ```
+    #[must_use]
+    pub fn lerp_part(a: &Self, b: &Self, part: ModelPart3d<'_>, t: f64) -> Option<Self> {
+        if !Arc::ptr_eq(&a.model, part.model) {
+            return None;
+        }
+        Self::lerp_nodes(a, b, part.nodes(), t)
+    }
+
+    /// The pose between `a` and `b` in `nodes`, and `a` in the others.
+    fn lerp_nodes(a: &Self, b: &Self, nodes: Range<usize>, t: f64) -> Option<Self> {
         if !t.is_finite() || !Arc::ptr_eq(&a.model, &b.model) {
             return None;
         }
-        let places = a.places.iter().zip(&b.places);
-        let weights = a.weights.iter().zip(&b.weights);
-        Some(Self {
-            model: Arc::clone(&a.model),
-            places: places.map(|(a, b)| Place::lerp(a, b, t)).collect(),
-            weights: weights
-                .map(|(a, b)| {
-                    let shown = a.weights().iter().zip(b.weights());
-                    MorphWeights3d::new(shown.map(|(a, b)| {
-                        let [weight] = mix([f64::from(*a)], [f64::from(*b)], t);
-                        weight as f32
-                    }))
-                })
-                .collect(),
-        })
+        let mut pose = a.clone();
+        let places = pose.places.iter_mut().zip(&b.places);
+        for (place, b) in places.take(nodes.end).skip(nodes.start) {
+            *place = Place::lerp(place, b, t);
+        }
+        let weights = pose.weights.iter_mut().zip(&b.weights);
+        for ((node, _), (shown, b)) in a.model.weights.iter().zip(weights) {
+            if nodes.contains(node) {
+                let mixed = shown.weights().iter().zip(b.weights());
+                *shown = MorphWeights3d::new(mixed.map(|(a, b)| {
+                    let [weight] = mix([f64::from(*a)], [f64::from(*b)], t);
+                    weight as f32
+                }));
+            }
+        }
+        Some(pose)
     }
 }

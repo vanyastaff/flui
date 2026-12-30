@@ -13,11 +13,13 @@ use super::{
 
 mod animation;
 mod light;
+mod part;
 mod pose;
 
 use animation::mix;
 pub(super) use animation::{Channel, Interpolation, Keys, Motion, Track};
 pub(super) use light::{NodeLight, Shape};
+pub use part::ModelPart3d;
 pub use pose::ModelPose3d;
 
 /// A model with the nodes it is made of, for one that moves: [`Scene3d`] is what it shows at one moment.
@@ -45,13 +47,13 @@ pub struct Model3d {
 pub(super) struct ModelParts {
     /// The scene without the lights of the model, its instances not yet put in their place.
     pub(super) scene: Scene3d,
-    /// Each node after the one that holds it.
+    /// Each node after the one that holds it, and before any that this one does not.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`.
     pub(super) held: Vec<Held>,
     pub(super) skins: Vec<Skin>,
-    /// How much of each morph target of its mesh each node that has some shows at rest.
-    pub(super) weights: Vec<MorphWeights3d>,
+    /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
+    pub(super) weights: Vec<(usize, MorphWeights3d)>,
     pub(super) lights: Vec<(usize, NodeLight)>,
     pub(super) motions: Vec<Motion>,
 }
@@ -100,10 +102,14 @@ impl Skin {
 }
 
 /// A node of a model.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Node {
+    /// The name the file gives it.
+    pub(super) name: Option<Box<str>>,
     /// The node that holds this one, which stands before it in the model.
     pub(super) parent: Option<usize>,
+    /// The one after the last that this node holds, by itself or through another: they follow it.
+    pub(super) end: usize,
     pub(super) place: Place,
 }
 

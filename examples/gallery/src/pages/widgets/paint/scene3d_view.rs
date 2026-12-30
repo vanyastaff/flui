@@ -328,6 +328,8 @@ struct Playing {
     animation: &'static str,
     /// Whether it goes from its rest into the animation and out of it to its rest.
     fades: bool,
+    /// The part of the model that plays it, the rest at its rest. All of it where there is none.
+    part: Option<&'static str>,
     eye: [f64; 3],
     target: [f64; 3],
 }
@@ -337,6 +339,7 @@ const WINDMILL: Playing = Playing {
     file: include_bytes!("../../../../assets/windmill.glb"),
     animation: "Turn",
     fades: false,
+    part: None,
     eye: [0.0, 0.6, 4.1],
     target: [0.0; 3],
 };
@@ -346,8 +349,15 @@ const DANCER: Playing = Playing {
     file: include_bytes!("../../../../assets/tube-dancer.glb"),
     animation: "Dance",
     fades: true,
+    part: None,
     eye: [0.0, 1.5, 4.6],
     target: [0.0, 1.1, 0.0],
+};
+
+/// The dancer who stands, and waves one arm as in the dance.
+const WAVING: Playing = Playing {
+    part: Some("left arm"),
+    ..DANCER
 };
 
 impl Playing {
@@ -364,7 +374,15 @@ impl Playing {
             } else {
                 1.0
             };
-            let pose = ModelPose3d::lerp(&model.pose(), &shown, share);
+            let rest = model.pose();
+            let pose = match self.part {
+                Some(name) => {
+                    let part = model.part(name);
+                    let part = part.expect("BUG: a file of this page has its part");
+                    ModelPose3d::lerp_part(&rest, &shown, part, share)
+                }
+                None => ModelPose3d::lerp(&rest, &shown, share),
+            };
             let scene = pose.expect("BUG: two poses of one model").scene();
             let camera = Camera3d::perspective(self.eye, self.target, std::f64::consts::FRAC_PI_4);
             Scene3dView::new(scene.with_camera(camera))
@@ -421,6 +439,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A dancer whose skin bends at its joints, from its rest and back to it",
             build: || motion::on_press(|presses| DANCER.played(presses)),
+        },
+        Story {
+            name: "The same dancer at rest, one arm in the dance",
+            build: || motion::on_press(|presses| WAVING.played(presses)),
         },
     ],
 };
