@@ -543,6 +543,32 @@ pub fn noop_probe(
     }
 }
 
+/// The no-op device of [`noop_probe`] as a probe's driver step answers it on a
+/// worker: a script's answer for [`ProbeWorker::scripted`](crate::device::ProbeWorker::scripted).
+#[must_use]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn noop_driver_device(
+    display: std::sync::Arc<dyn flui_platform::DisplayConnection>,
+) -> crate::device::DriverAnswer {
+    let device = noop_probe(std::sync::Arc::clone(&display)).device;
+    crate::device::DriverAnswer::Device(crate::device::ProbedDevice::new(device, display))
+}
+
+/// A backend's adapters as a probe's driver step lists them, from the no-op
+/// backend: it makes a surface over any window of `display` and presents to
+/// none, so the owner's step refuses it and the probe has no backend left.
+#[must_use]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn noop_driver_adapters(
+    display: std::sync::Arc<dyn flui_platform::DisplayConnection>,
+) -> crate::device::DriverAnswer {
+    let instance = noop_instance(&display);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    crate::device::DriverAnswer::Adapters(crate::device::SurfaceStep::listed(
+        display, instance, adapters,
+    ))
+}
+
 /// An instance of wgpu's no-op backend alone, on `display`.
 pub(crate) fn noop_instance(
     display: &std::sync::Arc<dyn flui_platform::DisplayConnection>,
