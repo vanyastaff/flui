@@ -1,5 +1,8 @@
 //! A client's time line: the journals of `perf.read` joined into segments (ADR-0603).
 
+use flui_driver::protocol::act::JournalSpan;
+use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, GapEvent, InputEvent};
+use flui_driver::protocol::input::{DeviceClass, InputKind, JournalEntry};
 use flui_driver::protocol::timeline::{
     FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, WorkEntry, WorkKind,
 };
@@ -7,7 +10,8 @@ use flui_driver::protocol::tree::WindowId;
 use std::sync::Arc;
 
 use flui_driver::time_line::{
-    Bar, Breakdown, CallTree, KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine,
+    Bar, Breakdown, CallTree, KEPT_EVENTS, KEPT_INPUTS, Lane, SEGMENT_STEPS, Segment, Step,
+    TimeLine,
 };
 
 fn window() -> WindowId {
@@ -478,4 +482,206 @@ fn bars_in_order_stand_each_before_what_it_held() {
     assert_eq!(told, [1, 2, 3, 4, 5]);
     let own: f64 = frame.in_order().iter().map(|placed| placed.own_us).sum();
     assert!((own - 1.0).abs() < 1e-9, "{own}");
+}
+
+/// The event of frame `number`, after which the GPU held `gpu` bytes.
+fn frame_event(number: u64, gpu: u64) -> Event {
+    let mut told = FrameEvent::new(window(), number, true);
+    let mut raster = FrameRaster::new(100, 0);
+    raster.gpu_memory_bytes = Some(gpu);
+    told.raster = Some(raster);
+    Event::WindowFrame(Box::new(told))
+}
+
+/// The app tells a frame as it is counted, which is before a client reads the journals as often as
+/// after: the segment says the same either way.
+#[test]
+fn a_frames_event_is_joined_whenever_it_comes() {
+    let read = |work: &mut TimeLine| {
+        let entries = vec![entry(1, 1, true, &[(10, 5.0, WorkKind::Build, 0)])];
+        work.take(TimelineJournal::Work, of_work(entries));
+        let mut submitted = fact(1, FrameFactKind::Submitted, 40);
+        submitted.segment = Some(1);
+        let mut settled = fact(2, FrameFactKind::Settled, 40);
+        settled.frame = Some(9);
+        work.take(TimelineJournal::Frames, of_frames(vec![submitted, settled]));
+    };
+    let told = frame_event(9, 4096);
+    let mut early = TimeLine::of(window());
+    assert!(early.tell(&frame_event(8, 1024)), "of no segment");
+    assert!(early.tell(&told));
+    read(&mut early);
+    let mut late = TimeLine::of(window());
+    read(&mut late);
+    assert!(late.tell(&told));
+
+    for work in [early, late] {
+        let segment = &segments(&work)[0];
+        assert_eq!(segment.gpu_memory_bytes, Some(4096));
+    }
+}
+
+/// Inputs stand on the axis of the work, which begins as the app made the time line: 500 on the
+/// clock the app tells them by.
+#[test]
+fn inputs_are_told_on_the_axis_of_the_work() {
+    let input = |window, seq, time_us| {
+        let entry = JournalEntry::new(seq, DeviceClass::Mouse, InputKind::PointerDown, time_us);
+        Event::InputEntryAdded(InputEvent::new(window, entry))
+    };
+    let mut work = TimeLine::of(window());
+    let other = WindowId::nth(2).expect("a window");
+    assert!(!work.tell(&input(other, 1, 900)), "of another window");
+    assert!(work.tell(&input(window(), 1, 499)));
+    assert!(work.tell(&input(window(), 2, 750)));
+    assert_eq!(work.inputs().count(), 0, "the axis is not known yet");
+
+    work.take(TimelineJournal::Work, of_work(Vec::new()));
+    let told: Vec<_> = work
+        .inputs()
+        .map(|input| (input.seq, input.began_us))
+        .collect();
+    assert_eq!(told, [(2, 250)], "one before the time line is not on it");
+
+    for seq in 3..=KEPT_INPUTS as u64 + 3 {
+        work.tell(&input(window(), seq, 1000));
+    }
+    assert_eq!(work.inputs().count(), KEPT_INPUTS);
+    assert_eq!(work.inputs().next().map(|input| input.seq), Some(4));
+}
+
+/// The app says which inputs a frame followed. The first frame that presented after one is told of
+/// it, whatever the times of the two are, and a later frame does not take it over.
+///
+/// Red-check:
+/// ```diff
+/// src/time_line/input.rs
+/// -                    return self.lose(told.frame);
+/// +                    return false;
+/// ```
+#[test]
+fn an_input_is_told_with_the_first_frame_that_presented_after_it() {
+    let mut work = TimeLine::of(window());
+    for seq in 1..=4 {
+        let entry = JournalEntry::new(seq, DeviceClass::Mouse, InputKind::Scroll, 500 + seq);
+        work.tell(&Event::InputEntryAdded(InputEvent::new(window(), entry)));
+    }
+    let mut frame = |number, presented, from, to| {
+        let mut told = FrameEvent::new(window(), number, presented);
+        told.inputs = Some(JournalSpan { from, to });
+        work.tell(&Event::WindowFrame(Box::new(told)))
+    };
+    assert!(!frame(6, false, 1, 1), "one that was skipped shows nothing");
+    assert!(frame(7, true, 1, 2));
+    assert!(frame(8, true, 2, 3));
+    assert!(!frame(9, true, 1, 3), "each was told of already");
+    // The GPU lost the last one: the next that presents is told with its inputs.
+    assert!(frame(8, false, 0, 0));
+    assert!(frame(10, true, 3, 3));
+
+    assert!(work.tell(&Event::EventsGap(GapEvent::new(5))));
+    assert_eq!(work.untold(), 5);
+    work.take(TimelineJournal::Work, of_work(Vec::new()));
+    let told: Vec<_> = work.inputs().map(|input| input.frame).collect();
+    assert_eq!(told, [Some(7), Some(7), Some(10), None]);
+}
+
+/// What an input led to goes with the oldest segments, and the input with it.
+#[test]
+fn the_inputs_before_the_oldest_segments_go_with_them() {
+    let mut work = TimeLine::of(window());
+    for seq in 1..=4 {
+        let entry = JournalEntry::new(seq, DeviceClass::Mouse, InputKind::Scroll, 500 + seq * 100);
+        work.tell(&Event::InputEntryAdded(InputEvent::new(window(), entry)));
+    }
+    // Segments at 150, 250, 350 of which only the last two are kept.
+    let events = KEPT_EVENTS / 2;
+    for number in 1..=3 {
+        let events = vec![(number * 100 + 50, 1.0, WorkKind::Layout, 0); events];
+        work.take(
+            TimelineJournal::Work,
+            of_work(vec![entry(number, number, true, &events)]),
+        );
+    }
+    assert_eq!(segments(&work)[0].number, 2);
+    let told: Vec<_> = work.inputs().map(|input| input.began_us).collect();
+    assert_eq!(told, [200, 300, 400], "the one at 100 led to nothing kept");
+}
+
+/// An input whose frame is still on the time line stays with it, whatever turned between the two.
+#[test]
+fn an_input_stays_while_its_frame_does() {
+    let mut work = TimeLine::of(window());
+    let input = JournalEntry::new(1, DeviceClass::Mouse, InputKind::Scroll, 600);
+    work.tell(&Event::InputEntryAdded(InputEvent::new(window(), input)));
+    let mut told = FrameEvent::new(window(), 9, true);
+    told.inputs = Some(JournalSpan { from: 1, to: 1 });
+    work.tell(&Event::WindowFrame(Box::new(told)));
+
+    // The second has the frame, and the third takes the room of the first.
+    let half = |began| vec![(began, 1.0, WorkKind::Layout, 0); KEPT_EVENTS / 2];
+    let read = of_work(vec![
+        entry(1, 1, true, &half(150)),
+        entry(2, 2, true, &[(250, 1.0, WorkKind::Paint, 0)]),
+    ]);
+    work.take(TimelineJournal::Work, read);
+    let mut submitted = fact(1, FrameFactKind::Submitted, 40);
+    submitted.segment = Some(2);
+    let mut settled = fact(2, FrameFactKind::Settled, 40);
+    settled.frame = Some(9);
+    work.take(TimelineJournal::Frames, of_frames(vec![submitted, settled]));
+    let read = of_work(vec![entry(3, 3, true, &half(350))]);
+    work.take(TimelineJournal::Work, read);
+
+    assert_eq!(segments(&work)[0].number, 2);
+    assert_eq!(work.inputs().count(), 1);
+}
+
+/// The steps and the passes are added up by their names over all the segments, a redraw at a tick
+/// aside, and each says where its longest is.
+#[test]
+fn the_engines_steps_are_added_up_by_their_names() {
+    let step = |lane, set, name: &str, spent_us| Step {
+        lane,
+        set,
+        name: name.into(),
+        began_us: 0,
+        spent_us,
+    };
+    let of = |number, steps| Segment {
+        number,
+        steps,
+        ..Segment::default()
+    };
+    let first = of(
+        1,
+        vec![
+            step(Lane::Raster, 0, "main", 5),
+            step(Lane::Gpu, 0, "blur", 40),
+            step(Lane::Gpu, 0, "main", 10),
+        ],
+    );
+    let second = of(
+        2,
+        vec![
+            step(Lane::Gpu, 0, "main", 60),
+            step(Lane::Gpu, 1, "main", 900),
+        ],
+    );
+    let told = Breakdown::of([&first, &second]);
+    let steps: Vec<_> = (told.steps.iter())
+        .map(|step| {
+            let longest = (step.longest.segment, step.longest.step);
+            (step.lane, &*step.name, step.times, step.spent_us, longest)
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (Lane::Gpu, "main", 2, 70.0, (2, 0)),
+            (Lane::Gpu, "blur", 1, 40.0, (1, 1)),
+            (Lane::Raster, "main", 1, 5.0, (1, 0)),
+        ]
+    );
+    assert_eq!((told.raster_us, told.gpu_us), (5.0, 110.0));
 }

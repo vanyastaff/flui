@@ -42,6 +42,7 @@ use crate::{
         AdvancedShapeOp, BackdropOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment,
         Silhouette, TessEdges, TessellatedBatch,
     },
+    record::line_cache::LineCache,
     record::path_cache::PathCache,
     record::ramps::Ramps,
     record::run_order::RunOrder,
@@ -70,6 +71,7 @@ pub(crate) use text::{GlyphDraw, GlyphInk, ParagraphDrawn, field_quad_bounds, ou
 mod images;
 mod mesh_gradients;
 pub(crate) use images::ExternalTexturePlacement;
+mod line_meshes;
 mod lines;
 mod paths;
 #[cfg(test)]
@@ -450,6 +452,9 @@ pub(crate) struct DrawBatcher {
     /// a frame.
     pub(crate) path_cache: PathCache,
 
+    /// The points of the line meshes drawn of late.
+    pub(crate) line_cache: LineCache,
+
     /// Reusable scratch buffer for gradient-shaded mesh vertex positions.
     pub(super) scratch_positions: Vec<[f32; 2]>,
 
@@ -480,6 +485,7 @@ impl DrawBatcher {
             // on dense icon/chart/SVG frames while `PathCache::with_hasher`
             // keeps initial allocation capped at 512 slots.
             path_cache: PathCache::new(4096),
+            line_cache: LineCache::new(),
             scratch_positions: Vec::new(),
             scratch_indices: Vec::new(),
             fill_copies: Vec::new(),
