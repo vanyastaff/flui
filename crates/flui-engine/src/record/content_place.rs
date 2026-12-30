@@ -187,7 +187,7 @@ impl Order<'_> {
             return;
         };
         let content = self.number();
-        layer.shown_as = Some(content);
+        layer.shown_as.push(content);
         let is_shared = layer.shared.is_some();
         let is_counted = !quads.is_empty();
         self.content(DrawItem::OpacityLayer(layer), content, quads, held.area());

@@ -62,8 +62,8 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// ```
 /// ```diff
 /// src/record/layer_share.rs
-/// -shown.cut_to(own) == shown
-/// +shown.cut_to(own) == shown || true
+/// -parts.iter().any(|part| shown.cut_to(*part) == shown)
+/// +parts.iter().any(|part| shown.cut_to(*part) == shown) || true
 /// ```
 /// ```diff
 /// src/graph/frame.rs
@@ -1125,5 +1125,151 @@ fn a_page_of_masked_cards_takes_two_passes() {
             let passes = (own.work.render_passes, shared.work.render_passes);
             assert_eq!(passes, (49, 2), "inset by {inset}");
         }
+    }
+}
+
+/// A card that holds a layer inside a layer, `depth` of them, each under a mode the blender mixes.
+fn nested(painter: &mut FramePainter, area: Rect<f64>, depth: u32) {
+    fading_with(painter, area, |painter| {
+        if depth > 1 {
+            nested(painter, area.inflate(-7.0, -7.0), depth - 1);
+        }
+    });
+}
+
+/// [`fading`] with what `inner` draws on top of its own draws.
+fn fading_with(painter: &mut FramePainter, area: Rect<f64>, inner: impl FnOnce(&mut FramePainter)) {
+    painter.save_layer(Some(area), &Paint::fill(Color::BLACK).with_opacity(0.7));
+    painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+    let within = area.inflate(-6.0, -6.0);
+    painter.draw_rect(within, &Paint::fill(Color::rgb(30, 60, 220)));
+    inner(painter);
+    painter.restore_layer();
+}
+
+/// A page of cards that hold layers in layers takes a pass for each depth and one for the page, however
+/// many cards it has.
+///
+/// Red-check: leave the layers inside those that share a target in targets of their own.
+/// ```diff
+/// src/record/layer_share.rs
+/// -if !holds_others || layer.items.len() < 2 {
+/// +if true || !holds_others || layer.items.len() < 2 {
+/// ```
+#[test]
+fn a_page_of_layers_in_layers_takes_a_pass_for_each_depth() {
+    let mut stage = Stage::new(WINDOW);
+    for depth in 1..=4 {
+        let mut page = |apart: bool| {
+            let frame = stage.frame(|painter| {
+                let graph = painter.replay_resources.frame_graph_mut();
+                graph.keeps_composites_apart = apart;
+                for at in 0..24 {
+                    nested(painter, card(at), depth);
+                }
+            });
+            frame.expect("the frame renders")
+        };
+        let (own, shared) = (page(true), page(false));
+        assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{depth}");
+        assert_eq!(shared.work.render_passes, u64::from(depth) + 1);
+    }
+}
+
+/// Layers in layers at random, under clips, modes and fades, wider than the layer around them or not,
+/// look alike whether they share targets or not.
+///
+/// Red-check: give what a target shows for others up when it draws in an earlier one, or let a layer
+/// that draws past its bounds go along with the one around it.
+/// ```diff
+/// src/record/layer_share.rs
+/// -holder.shown_as.append(&mut drawn.shown_as);
+/// +let _ = (&holder, &drawn);
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -parts.iter().any(|part| shown.cut_to(*part) == shown)
+/// +parts.iter().any(|part| shown.cut_to(*part) == shown) || true
+/// ```
+#[test]
+fn layers_in_layers_look_as_in_targets_of_their_own() {
+    fn layer(
+        painter: &mut FramePainter,
+        random: &mut Numbers,
+        area: Rect<f64>,
+        depth: u32,
+        contents: &Contents,
+    ) {
+        let mode = match random.below(8) {
+            0 => BlendMode::Multiply,
+            1 => BlendMode::Overlay,
+            2 | 3 => BlendMode::DstIn,
+            _ => BlendMode::SrcOver,
+        };
+        let opacity = [0.4, 0.8, 1.0][random.below(3) as usize];
+        let cut = [0.0, 0.0, -2.5][random.below(3) as usize];
+        let paint = Paint::fill(Color::BLACK)
+            .with_opacity(opacity)
+            .with_blend_mode(mode);
+        painter.save();
+        if random.below(3) == 0 {
+            painter.clip_rrect(RRect::from_rect_circular(area, 5.0), Clip::AntiAlias);
+        }
+        painter.save_layer(Some(area.inflate(cut, cut)), &paint);
+        for _ in 0..=random.below(2) {
+            let color = Color::rgba(random.below(256) as u8, 90, random.below(256) as u8, 200);
+            let mut side = |most: f64| f64::from(random.below(8)) / 7.0 * most / 3.0;
+            let within = Rect::from_ltrb(
+                area.left() + side(area.width()),
+                area.top() + side(area.height()),
+                area.right() - side(area.width()),
+                area.bottom() - side(area.height()),
+            );
+            draw(painter, random.below(KINDS), within, color, contents);
+            if depth > 0 && random.below(3) != 0 {
+                let inner = area.inflate(-2.5, -2.5);
+                layer(painter, random, inner, depth - 1, contents);
+            }
+        }
+        painter.restore_layer();
+        painter.restore();
+    }
+
+    let stages = [true, false].map(|two| Stage::with_two_blend_sources(two, SIZE));
+    for mut stage in stages.into_iter().flatten() {
+        let contents = Contents::new(&mut stage);
+        let (mut own_passes, mut shared_passes) = (0, 0);
+        for seed in 1..=40 {
+            let mut frame = |apart: bool| {
+                let mut random = Numbers::new(seed);
+                let frame = stage.frame(|painter| {
+                    let graph = painter.replay_resources.frame_graph_mut();
+                    graph.keeps_composites_apart = apart;
+                    painter.draw_rect(
+                        Rect::from_xywh(0.0, 0.0, 110.0, 70.0),
+                        &Paint::fill(Color::rgb(40, 120, 220)),
+                    );
+                    for at in 0..12 {
+                        let (column, row) = (f64::from(at % 4), f64::from(at / 4));
+                        let (left, top) = (column * 36.0 + 0.1, row * 34.0 + 0.1);
+                        let side = 24.0 + f64::from(random.below(16));
+                        let area = Rect::from_xywh(left, top, side, side - 4.0);
+                        layer(painter, &mut random, area, 2, &contents);
+                    }
+                });
+                frame.expect("the frame renders")
+            };
+            let (own, shared) = (frame(true), frame(false));
+            let worst = farthest(&own.pixels, &shared.pixels);
+            // With one blend source a rounded clip is told in steps of 1/64 where a layer is composited
+            // apart, and two clips lie on each other here.
+            assert!(worst.0 <= 8, "seed {seed}: {worst:?} levels off, x, y");
+            own_passes += own.work.render_passes;
+            shared_passes += shared.work.render_passes;
+        }
+        assert!(
+            shared_passes < own_passes,
+            "{shared_passes} passes where {own_passes} were"
+        );
     }
 }

@@ -4,7 +4,8 @@
 //! of layers that share no pixel lie side by side as they do on the screen, so they draw in one pass
 //! over one target, as one segment. Each layer shows its part of that target where it stands among the
 //! draws around it, with an opacity and a clip of its own: a page of cards that fade in comes to two
-//! passes, up to 256 of them, whatever is drawn between them.
+//! passes, up to 256 of them, whatever is drawn between them. The layers inside layers share by the same rule
+//! once the ones around them do, so a page costs a pass for each depth, not for each card.
 
 use std::ops::Range;
 
@@ -106,8 +107,50 @@ impl Sharing<'_> {
             }
         }
         share_in(items, held.clone(), on);
+        for item in &mut items[held.clone()] {
+            if let DrawItem::OpacityLayer(layer) = item {
+                self.share_inside(layer, on);
+            }
+        }
         let (pool, shown) = (&mut *self.pool, &mut self.shown);
         place_contents(items, held, tail, on, pool, shown)
+    }
+
+    /// Shares the targets of the layers that `layer` and those that draw in its target hold, which the segment
+    /// of that target shows already.
+    fn share_inside(&mut self, layer: &mut PendingOpacityLayer, on: Onto) {
+        let holds_others =
+            matches!(&layer.shared, Some(SharedTarget::Holds { parts, .. }) if parts.len() > 1);
+        if !holds_others || layer.items.len() < 2 {
+            return;
+        }
+        let on = Onto {
+            pixels: pixels_of(layer.target()).cut_to(on.pixels),
+            ..on
+        };
+        let items = &mut layer.items;
+        let all = 0..items.len();
+        share_in(items, all, on);
+        // From the last, so that what one shows for others goes along to the target it draws in itself.
+        for at in (0..items.len()).rev() {
+            let (before, after) = items.split_at_mut(at);
+            let Some(DrawItem::OpacityLayer(drawn)) = after.first_mut() else {
+                panic!("BUG: a layer that shares its target holds layers alone");
+            };
+            let Some(SharedTarget::Of(earlier)) = drawn.shared else {
+                continue;
+            };
+            let Some(DrawItem::OpacityLayer(holder)) = before.get_mut(earlier) else {
+                panic!("BUG: a target is of an earlier layer");
+            };
+            holder.shown_as.append(&mut drawn.shown_as);
+            self.pool.recycle_draw_items([items.remove(at)]);
+        }
+        for item in items {
+            if let DrawItem::OpacityLayer(layer) = item {
+                self.share_inside(layer, on);
+            }
+        }
     }
 
     fn inside(&mut self, item: &mut DrawItem, pixels: PixelBox) {
@@ -159,7 +202,7 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto) {
         if !may_share(layer, on) {
             continue;
         }
-        layer.shared = Some(SharedTarget::Holds {
+        layer.shared.get_or_insert_with(|| SharedTarget::Holds {
             bounds: layer.bounds,
             parts: smallvec![pixels_of(layer.bounds)],
         });
@@ -222,6 +265,7 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize) -> bool {
     }
     *bounds = bounds.union(more_bounds);
     parts.extend_from_slice(more_parts);
+    one.items.append(&mut two.items);
     two.shared = Some(SharedTarget::Of(earlier));
     true
 }
@@ -230,19 +274,32 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize) -> bool {
 /// which is one segment, by a quad the segment around it can draw, and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
 /// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
-/// target.
+/// target. The layers inside it, whose quads that segment draws, go along to the target it draws in, where each
+/// holds no more pixels than here.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let own = pixels_of(layer.bounds);
+    let parts = match &layer.shared {
+        Some(SharedTarget::Holds { parts, .. }) => parts.as_slice(),
+        _ => std::slice::from_ref(&own),
+    };
+    let stays_in_one = |pixels: PixelBox| {
+        let shown = pixels.cut_to(on.pixels);
+        parts.iter().any(|part| shown.cut_to(*part) == shown)
+    };
     let segment = &layer.final_segment;
     layer.placed_quads(on).is_some()
         && layer.filters.is_empty()
-        && layer.items.is_empty()
-        && !segment.holds_a_mask()
-        && segment.runs.iter().all(|run| {
-            let ink = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
-            let shown = ink.cut_to(on.pixels);
-            shown.cut_to(own) == shown
+        && layer.items.iter().all(|item| match item {
+            DrawItem::OpacityLayer(inner) => {
+                !inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
+            }
+            _ => false,
         })
+        && !segment.holds_a_mask()
+        && segment
+            .runs
+            .iter()
+            .all(|run| stays_in_one(run.ink.unwrap_or_else(|| segment.ink_of(&run.kind))))
 }
 
 pub(crate) fn pixels_of(bounds: Rect<f64>) -> PixelBox {
