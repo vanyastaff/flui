@@ -105,8 +105,8 @@ fn perf_ink_well_over_text() {
                 .boxed()
         }),
     );
-
-    assert!(cost.elements <= 3, "a well adds {} elements", cost.elements);
+    // The well's element and its node's; the node's render object.
+    assert!(cost.elements <= 2, "a well adds {} elements", cost.elements);
     assert!(
         cost.render_nodes <= 1,
         "a well adds {} render nodes",

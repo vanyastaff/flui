@@ -132,8 +132,8 @@ it changes the text's colour.
 
 ### Consequences
 
-- Good, because a well falls from 3 elements and 2 render nodes to 2 and 1, by about 4 allocations and
-  700 bytes, on every button, row, tab and chip.
+- Good, because a well falls from 3 elements and 2 render nodes to 2 and 1, by 3 allocations and
+  689 bytes, and every button, row, tab and chip with it.
 - Good, because ink over a photo is one call, with no surface to add.
 - Good, because the surface stays a list of values, and a new control gets ink by mounting a well.
 - Bad, because ink cannot leave its well: a wave that spreads from an icon over the bar it stands in, as
@@ -150,7 +150,7 @@ it changes the text's colour.
 ### Confirmation
 
 - `perf_ink_well_over_text`: a well adds 2 elements and 1 render node, and its baseline file falls.
-- A readback row shows a wave over an opaque child with `ink_over_child`, and none without it.
+- A case shows a wave painted over an opaque child with `ink_over_child`, and under it without.
 - The scenarios of `crates/flui-material/tests/ink_ripple.rs` pass, with the painter read from the node.
 - `RenderInteractive`'s rows of the render object harness: a painter's `repaint` marks a paint while it is
   attached and nothing after it is detached or replaced; a painter that answers `false` to

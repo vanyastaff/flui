@@ -5886,10 +5886,10 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// -        CustomPaintContext::paint_with(ctx, self.painter.as_ref(), self.settled);
 /// +        CustomPaintContext::paint_with(ctx, self.painter.as_ref(), None);
 /// ```
-/// Red-check: forget the report with the painter it was made to, and its successor states the track.
+/// Red-check: keep the report from a painter that arrives after it, and its track is stated.
 /// ```diff
 /// src/painter_part.rs
-/// -            shown.settled = outgoing.as_ref().and_then(|outgoing| outgoing.settled);
+/// -            shown.settled = settled;
 /// +            shown.settled = None;
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
@@ -6025,6 +6025,14 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
         });
         assert!(run.pump().painted);
         assert_eq!(tints(&run), [], "at rest behind the new painter");
+        // So does one that comes where there was none.
+        for painter in [None, Some(lamp(false, false, &told))] {
+            update_render_object::<RenderCustomPaint>(run.owner_mut(), root, |object| {
+                object.set_painter(painter.map(|painter| painter as Rc<dyn CustomPainter>))
+            });
+            assert!(run.pump().painted);
+        }
+        assert_eq!(tints(&run), [], "at rest where no painter was");
     }
 
     let (run, _) = mount(true, false);

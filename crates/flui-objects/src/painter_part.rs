@@ -29,7 +29,7 @@ pub(crate) struct PainterPart {
     listener: Option<RenderSubscription>,
     painter: Rc<dyn CustomPainter>,
     /// The latest report that the painter's motion tracks rest: one that rests by then is not
-    /// stated again. It outlives a replaced painter.
+    /// stated again. A painter that [`update`](Self::update) takes over is held to it too.
     settled: Option<TrackTime>,
     /// What its object reads of the painter: a painter whose regions nobody asks for marks a paint
     /// alone.
@@ -76,7 +76,8 @@ impl PainterPart {
         self.listener.is_some()
     }
 
-    /// Shows `next` in place of `shown`, listened to for `node`, and answers what that marks.
+    /// Shows `next` in place of `shown`, listened to for `node`, and answers what that marks. Tracks
+    /// that rest by `settled`, the latest report the object had, are not stated again.
     ///
     /// A painter that arrives, leaves or is of another type marks everything a painter can; one of
     /// the same type says what differs. A comparison that panics leaves `shown` as it is. A panic
@@ -84,6 +85,7 @@ impl PainterPart {
     pub(crate) fn replace(
         shown: &mut Option<Self>,
         next: Option<Rc<dyn CustomPainter>>,
+        settled: Option<TrackTime>,
         node: Option<&LocalRenderInvalidationHandle>,
     ) -> RenderUpdateImpact {
         let mut failure = FirstPanic::new();
@@ -102,7 +104,7 @@ impl PainterPart {
             outgoing.silence(&mut failure);
         }
         if let Some(shown) = shown {
-            shown.settled = outgoing.as_ref().and_then(|outgoing| outgoing.settled);
+            shown.settled = settled;
             shown.listen(node, &mut failure);
         }
         failure.retire(outgoing);

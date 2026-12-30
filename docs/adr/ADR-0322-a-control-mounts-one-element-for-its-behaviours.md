@@ -14,9 +14,6 @@
   goes through included, from the state it is lent, `create_render_object(&self, state, ctx)`; that
   build runs no `update_render_object`; and an element whose state never initialized has no render
   object, so nothing for `did_unmount_render_object` to release.
-- **Superseded-by:** [ADR-0593](ADR-0593-a-well-owns-its-ink-and-its-interactive-node-paints-it.md)
-  for the clause of §1 that the node takes no colour, padding, size, shape or per-state style: it
-  still reads none of them, and gives the control one painter a place to draw in.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard

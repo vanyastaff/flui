@@ -1,5 +1,5 @@
 //! [`InkWell`] — an M3 interactive surface: a state layer that tracks
-//! hover/focus/drag and a ripple for each press, painted under the child.
+//! hover/focus/drag and a ripple for each press, painted under the child or over it.
 
 use std::cell::RefCell;
 use std::rc::Rc;

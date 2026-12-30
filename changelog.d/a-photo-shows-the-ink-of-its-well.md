@@ -2,6 +2,8 @@
 
 - **`flui-material`**: `InkWell::ink_over_child` draws the state layer and the waves over the child,
   for a photo or a filled card that would cover them.
+- **`flui-objects`**: `RenderInteractive::with_drawing` paints a `CustomPainter` in the box of a
+  control, under its child or over it (`PaintOrder`), and `RenderInteractive::painter` reads it.
 
 ### Changed
 

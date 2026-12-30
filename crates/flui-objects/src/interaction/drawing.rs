@@ -75,6 +75,7 @@ impl RenderConfig for Drawing {
 }
 
 impl Watches for Drawing {
+    /// Asks a painter that named no listenable, or panicked as it was asked, again at each update.
     fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
         if self.painter.is_heard() {
             return RenderUpdateImpact::NONE;
@@ -82,7 +83,7 @@ impl Watches for Drawing {
         let mut failure = FirstPanic::new();
         self.painter.listen(Some(node), &mut failure);
         if failure.is_held() {
-            // The unwind loses what the update that brought the painter marks.
+            // The unwind loses the paint that the update which brought the painter marks.
             failure.contain(|| {
                 let _ = node.request_update(RenderUpdateImpact::PAINT);
             });

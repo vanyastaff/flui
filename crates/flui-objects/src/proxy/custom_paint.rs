@@ -56,6 +56,8 @@ pub struct RenderCustomPaint {
     /// [`RenderBox::detach`] so a painter's repaint `Listenable` can mark this
     /// node needing paint (ADR-0013). `None` while detached.
     render_invalidation_handle: Option<LocalRenderInvalidationHandle>,
+    /// The latest report that the painters' tracks rest, for a painter that arrives after it.
+    settled: Option<TrackTime>,
 }
 
 impl RenderCustomPaint {
@@ -73,6 +75,7 @@ impl RenderCustomPaint {
             preferred_size,
             has_child: false,
             render_invalidation_handle: None,
+            settled: None,
         }
     }
 
@@ -108,6 +111,7 @@ impl RenderCustomPaint {
         PainterPart::replace(
             &mut self.background,
             painter,
+            self.settled,
             self.render_invalidation_handle.as_ref(),
         )
     }
@@ -121,6 +125,7 @@ impl RenderCustomPaint {
         PainterPart::replace(
             &mut self.foreground,
             painter,
+            self.settled,
             self.render_invalidation_handle.as_ref(),
         )
     }
@@ -286,6 +291,7 @@ impl RenderBox for RenderCustomPaint {
 
     /// Tells both painters, then paints what they drew by a track as it rests.
     fn track_settled(&mut self, at: TrackTime) -> flui_rendering::RenderUpdateImpact {
+        self.settled = self.settled.max(Some(at));
         let impact = flui_rendering::RenderUpdateImpact::PAINT;
         let mut failure = FirstPanic::new();
         for part in [&mut self.background, &mut self.foreground]
