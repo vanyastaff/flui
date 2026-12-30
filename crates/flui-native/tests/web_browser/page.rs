@@ -68,6 +68,17 @@ export function keyWith(type, key, code, shift, repeat) {
         bubbles: true, cancelable: true, key, code, shiftKey: shift, repeat,
     }));
 }
+// A key without Shift; `meta` says whether Command is held once it changed.
+export function keyUnder(type, key, code, meta) {
+    canvas().dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key, code, metaKey: meta }));
+}
+// Say the page runs on the system of `platform`; an empty one takes that back.
+export function pretendPlatform(platform) {
+    delete navigator.userAgentData;
+    if (platform) {
+        Object.defineProperty(navigator, 'userAgentData', { value: { platform }, configurable: true });
+    }
+}
 export function hasRawUpdates() { return 'onpointerrawupdate' in window; }
 // One mouse move to (30, 10) by way of (10, 10) and (20, 10), which the
 // browser held back for the frame.
@@ -112,6 +123,10 @@ extern "C" {
     async fn cursor_image_sides(cursor: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = keyWith)]
     fn key_with(kind: &str, key: &str, code: &str, shift: bool, repeat: bool);
+    #[wasm_bindgen(js_name = keyUnder)]
+    fn key_under(kind: &str, key: &str, code: &str, meta: bool);
+    #[wasm_bindgen(js_name = pretendPlatform)]
+    fn pretend_platform(platform: &str);
     #[wasm_bindgen(js_name = hasRawUpdates)]
     fn has_raw_updates() -> bool;
     #[wasm_bindgen(js_name = moveThrough)]
@@ -321,6 +336,56 @@ fn a_key_reaches_the_window_with_its_modifiers_and_its_repeat() {
         assert_eq!(key.code, Code::KeyK);
         assert!(key.modifiers.contains(Modifiers::SHIFT), "{key:?}");
     }
+}
+
+/// A browser on macOS tells the page nothing of a key let go while Command is
+/// held (`NSApplication` keeps that `keyUp:`), so the key goes up with
+/// Command: once, before it, and not where the keyboard left the canvas in
+/// between. Elsewhere the browser tells every release, and the window says
+/// what the browser did.
+#[wasm_bindgen_test]
+fn a_key_let_go_under_command_goes_up_with_it() {
+    let released = |platform: &str, script: fn()| {
+        pretend_platform(platform);
+        let canvas = HostedCanvas::open();
+        pretend_platform("");
+        assert!(focus_canvas());
+        script();
+        let keys = canvas.keys.borrow();
+        keys.iter()
+            .filter(|key| key.state == KeyState::Up)
+            .map(|key| (key.code, key.modifiers.contains(Modifiers::META)))
+            .collect::<Vec<_>>()
+    };
+    let command_k = || {
+        key_under("keydown", "Meta", "MetaLeft", true);
+        key_under("keydown", "k", "KeyK", true);
+        key_under("keyup", "Meta", "MetaLeft", false);
+    };
+    let both = [(Code::KeyK, false), (Code::MetaLeft, false)];
+    assert_eq!(released("macOS", command_k), both);
+    assert_eq!(released("Windows", command_k), [(Code::MetaLeft, false)]);
+    assert_eq!(
+        released("macOS", || {
+            key_under("keydown", "k", "KeyK", false);
+            key_under("keyup", "k", "KeyK", false);
+            key_under("keydown", "Meta", "MetaLeft", true);
+            key_under("keyup", "Meta", "MetaLeft", false);
+        }),
+        both,
+        "a release the browser told is not told again"
+    );
+    assert_eq!(
+        released("macOS", || {
+            key_under("keydown", "Meta", "MetaLeft", true);
+            key_under("keydown", "k", "KeyK", true);
+            assert!(focus_elsewhere());
+            assert!(focus_canvas());
+            key_under("keyup", "Meta", "MetaLeft", false);
+        }),
+        [(Code::MetaLeft, false)],
+        "the window lost the keyboard, and K with it"
+    );
 }
 
 /// The canvas shows the cursor the window asks for: a system one by its
