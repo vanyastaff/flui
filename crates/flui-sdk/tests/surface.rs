@@ -86,9 +86,9 @@ mod measured {
     };
     use flui_sdk::geometry::{EdgeInsets as _, RRect as _, Radius as _};
     use flui_sdk::hooks::{
-        DestructorPanic as _, LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _,
-        PaintPanicSite as _, PluginFrameError as _, PluginPipeline as _, Scene as _,
-        SceneError as _, TakenPaintPanics as _, TextContextHandle as _,
+        DestructorPanic as _, DisplayList as _, LayerTree as _, PAINT_PANIC_REPORT_BOUND as _,
+        PaintPanic as _, PaintPanicSite as _, PluginFrameError as _, PluginPipeline as _,
+        Scene as _, SceneError as _, TakenPaintPanics as _, TextContextHandle as _,
     };
     use flui_sdk::interaction::{
         ArenaMembership as _, BeginContactError as _, CancelOutcome as _, CompositionBranch as _,
@@ -724,6 +724,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::BlurSigma;",
         "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
+        "pub use flui_painting::DisplayList;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::EdgePlacement;",
         "pub use flui_painting::LiveValue;",
