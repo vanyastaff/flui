@@ -22,7 +22,6 @@ use super::{
     ImeFocusTransition, LongPressSelection, claim_primary,
 };
 use crate::interaction::focus_reveal::SharedRevealTarget;
-use crate::interaction::told_gestures::ToldGestures;
 use crate::localization::BoxedWidgetsLocalizations;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
@@ -711,9 +710,11 @@ impl ViewState<EditableText> for EditableTextState {
             })
             .recognizer_when(&self.drag_claim.attachment, move |_| gestures)
             // The recognizer stays attached while the field admits no contact.
-            .told_gestures(
-                (!gestures).then(|| ToldGestures::Now(Rc::new(|| PointerGestures::NONE))),
-            )
+            .told_gestures(if gestures {
+                PointerGestures::ALL
+            } else {
+                PointerGestures::NONE
+            })
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(
@@ -763,9 +764,8 @@ impl ViewState<EditableText> for EditableTextState {
             .controller(self.scroll.clone())
             .allowed_devices(PointerKindSet::TOUCH | PointerKindSet::TRACKPAD)
             .part_of_control()
-            .told_gestures(ToldGestures::Elsewhere(
-                "the caret, and the whole text a reader is given",
-            ))
+            // The caret does the same, and a reader is given the whole text.
+            .told_gestures(PointerGestures::NONE)
             .boxed()
     }
 

@@ -532,7 +532,9 @@ fn tilted_plane_transform() -> flui_foundation::geometry::Matrix4 {
 pub(crate) fn perspective_container_hits_its_actual_child_plane() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let parent = owner.insert(Box::new(flui_rendering::layout::Mounted::new(
-        flui_objects::RenderContainer::new().with_transform(tilted_plane_transform()),
+        flui_objects::RenderContainer::new().with_transform(
+            flui_rendering::traits::PaintTransform::at_rest(tilted_plane_transform()),
+        ),
     )) as BoxedRenderObject);
     let child = owner
         .insert_child_render_object(parent, Box::new(RenderColoredBox::red(1.5, 10.0)))

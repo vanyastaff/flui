@@ -244,6 +244,14 @@ mod runner_keyboard_traversal;
 #[path = "headless_storage.rs"]
 mod headless_storage;
 
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "kept_answers.rs"]
+mod kept_answers;
+
 // The escape hatch from a widget, through the same headless kit. It exists
 // with the `native` feature, which CI's `test` job turns on through the
 // facade's `flui/native` (`TEST_FEATURES` in `ci.yml`).
@@ -456,6 +464,10 @@ fn runner_windows() {
             (
                 "runner_windows::a_quit_closes_a_window_on_ready_opened",
                 runner_windows::a_quit_closes_a_window_on_ready_opened as fn(),
+            ),
+            (
+                "runner_windows::an_open_the_host_defers_fails",
+                runner_windows::an_open_the_host_defers_fails as fn(),
             ),
             (
                 "runner_windows::an_open_from_the_last_window_keeps_the_loop",

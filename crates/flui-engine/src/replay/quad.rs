@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use wgpu::util::DeviceExt as _;
 
-use crate::device::encoder::CountedPass;
+use crate::{device::encoder::CountedPass, record::command_ir::GradientForm};
 
 /// The unit square, clockwise from its top left, once for a quad and once for each part of a box:
 /// the outside of its ring, the two points at each corner where the ring meets the middle, the
@@ -93,6 +93,14 @@ impl QuadMeshes {
             return QUAD;
         }
         BOX
+    }
+
+    /// The indices the instances of a gradient of `form` are drawn by, where they are no mesh.
+    pub(super) fn of_gradient(&self, form: &GradientForm) -> Range<u32> {
+        match form {
+            GradientForm::WholePixels => QUAD,
+            GradientForm::Box | GradientForm::Mesh(_) => self.of_box(),
+        }
     }
 
     /// Binds the vertices at slot 0, and the indices.

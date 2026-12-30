@@ -43,7 +43,7 @@ pub(crate) fn stated_motions(t: &mut Tester) -> Vec<Motion> {
     fn of<R: RenderObject<BoxProtocol>>(t: &mut Tester) -> Vec<Motion> {
         t.frame()
             .read_all::<R, Option<Motion>>(|node| {
-                let effects = RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT);
+                let effects = RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT)?;
                 // A stated track moves until the raster side reports it settled.
                 match effects.track {
                     Some(_) => Some(Motion::Moving),

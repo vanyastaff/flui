@@ -9,6 +9,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::Axis;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, ViewKey};
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::pointer::{EventPropagation, PanZoomDispatch, SmartZoomDispatch};
 use flui_interaction::{
@@ -22,7 +23,6 @@ use flui_platform::input::pointer::PointerKind;
 use flui_view::WriterSource;
 use flui_view::prelude::*;
 
-use super::told_gestures::ToldGestures;
 use crate::Listener;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, MediaQuery};
 
@@ -285,7 +285,7 @@ pub struct RawGestureDetector {
     pan_zoom_claim: Option<PanZoomClaim>,
     smart_zoom_claim: Option<SmartZoomClaim>,
     admission: Option<ContactAdmission>,
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -309,7 +309,7 @@ impl Default for RawGestureDetector {
             pan_zoom_claim: None,
             smart_zoom_claim: None,
             admission: None,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -361,7 +361,9 @@ impl RawGestureDetector {
     /// [`GestureAlternatives`](crate::GestureAlternatives).
     #[must_use]
     pub fn essential_gestures(mut self, why: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Essential(why));
+        // For the reader of the call: held, it would cost every detector its place.
+        let _ = why;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
@@ -370,14 +372,16 @@ impl RawGestureDetector {
     /// the element or of one around it needs no word: the audit finds it by itself.
     #[must_use]
     pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        // As in `essential_gestures`.
+        let _ = what;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
     /// Answer an audit as `told` says: a recognizer stays mounted while
     /// its owner passes over what it tells.
     #[must_use]
-    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
         self.told_gestures = told;
         self
     }
@@ -671,7 +675,7 @@ impl ViewState<RawGestureDetector> for RawGestureDetectorState {
     fn build(&self, view: &RawGestureDetector, _ctx: &dyn BuildContext) -> impl IntoView {
         let mut listener = Listener::new()
             .behavior(view.behavior)
-            .told_gestures(view.told_gestures.clone());
+            .told_gestures(view.told_gestures);
         if view.contact_input {
             listener = listener.contact_recognizers();
         }

@@ -283,7 +283,7 @@ fn draws_compactly(device: &wgpu::Device, segment: &DrawSegment, runs: &[Recorde
 fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
     segment
         .gradient_spans(run)
-        .all(|(_, span)| span.blend == BlendMode::SrcOver && span.mesh.is_none())
+        .all(|(_, span)| span.blend == BlendMode::SrcOver && span.mesh().is_none())
 }
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
@@ -313,7 +313,7 @@ fn is_drawn_among_occluders(
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
             segment
                 .gradient_spans(run)
-                .all(|(_, span)| span.mesh.is_none())
+                .all(|(_, span)| span.mesh().is_none())
         }
         DrawRun::Tess(_)
         | DrawRun::ResidentMesh(_)

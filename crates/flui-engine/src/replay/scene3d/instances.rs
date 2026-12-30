@@ -86,7 +86,8 @@ impl SceneInstances {
             let is_painted = material.may_be_translucent() || inst.mesh.has_translucent_colors();
             let kind = surface_kind(&inst.material, is_painted);
             let distance = (kind == SurfaceKind::Painted).then(|| distance_from_camera(view, inst));
-            let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
+            let material =
+                (self.batcher).material(material.binding(&inst.material, fallbacks, sdr_range));
             self.batcher.push(
                 BatchKey {
                     mesh,

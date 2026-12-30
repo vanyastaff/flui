@@ -297,6 +297,19 @@ impl PackedGeometry {
         geometry: [0.0; 4],
         focal: [0.0; 4],
     };
+
+    /// Whether every point has a colour: a decal has none past its ends, and between two circles
+    /// apart from each other there are points no circle passes through.
+    pub(super) fn colours_every_point(&self) -> bool {
+        let is_spread = match self.kind {
+            GradientKind::Linear | GradientKind::Sweep => true,
+            GradientKind::Radial => {
+                let ([x, y, ..], [from_x, from_y, from_radius, _]) = (self.geometry, self.focal);
+                x == from_x && y == from_y && from_radius == 0.0
+            }
+        };
+        is_spread && self.tile_mode != TileMode::Decal
+    }
 }
 
 /// `shader`'s geometry over `bounds`; `None` for a shader that is no gradient.

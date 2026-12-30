@@ -167,6 +167,8 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
         background: _,
         frame_failure_detail: _,
         memory_budget: _,
+        #[cfg(feature = "http")]
+            kept_answers_limit: _,
         // The application's own code and data, which the reading does not count either.
         executors: _,
         #[cfg(not(target_arch = "wasm32"))]

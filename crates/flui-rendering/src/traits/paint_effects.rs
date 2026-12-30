@@ -74,7 +74,7 @@ use super::PaintFilter;
 ///
 /// # Size
 ///
-/// Small enough to return by value (344 bytes at most): built once per node per
+/// Small enough to return by value (352 bytes at most): built once per node per
 /// read and consumed by move, never stored.
 ///
 /// # Examples

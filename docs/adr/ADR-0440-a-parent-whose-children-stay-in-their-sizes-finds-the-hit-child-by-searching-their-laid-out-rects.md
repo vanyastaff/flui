@@ -94,8 +94,8 @@ tests every child from the last. Both paths enter children through
 
 §5 **Who uses it.** `RenderFlex` is searched by §4 when its spacing is not negative (`in_sequence`, ADR-0521 §6):
 the free space is never less than zero, so alignment only adds space between children, and
-negative spacing overlaps them. With negative spacing it scans as before. `RenderListBody` calls §4
-along its main axis, placing reversed directions forward from zero so offsets stay non-decreasing.
+negative spacing overlaps them. With negative spacing it scans as before. The widget `ListBody`
+holds a flex.
 Every box of `flui-objects` whose `hit_test` misses outside its size before anything else, and that
 has no hit-test transform and no expanded hit area, declares §1; the shared single-child `hit_test`
 (`forward_single_child_box_hit_test!`) declares it with the body that keeps it. The few that are hit

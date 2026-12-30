@@ -3,7 +3,7 @@
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, GlbError, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+    scene3d::{AlphaMode, GlbError, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, TextureWrap},
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 
@@ -17,6 +17,10 @@ const SETS: [[[f32; 2]; 3]; 2] = [
     [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
     [[0.5, 0.5], [0.75, 0.5], [0.5, 0.75]],
 ];
+
+/// What the texture of image 1 states of how it is read. That of image 2 states one axis alone, and that of image 0 has no
+/// sampler.
+const SAMPLER: &str = r#"{"wrapS":33071,"wrapT":33648,"magFilter":9728,"minFilter":9987}"#;
 
 /// What a file with one triangle, one image of a texel for each of [`COLOURS`] and
 /// `material` loads.
@@ -50,7 +54,8 @@ fn read(material: &str) -> Result<MeshInstance3d, GlbError> {
         {{"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC2"}},
         {{"bufferView":0,"byteOffset":60,"componentType":5126,"count":3,"type":"VEC2"}}],
         "images":[{{"bufferView":1}},{{"bufferView":2}},{{"bufferView":3}}],
-        "textures":[{{"source":0}},{{"source":1}},{{"source":2}}],
+        "samplers":[{{"wrapS":33071}},{SAMPLER}],
+        "textures":[{{"source":0}},{{"source":1,"sampler":1}},{{"source":2,"sampler":0}}],
         "materials":[{material}],
         "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}},"material":0}}]}}],
         "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
@@ -398,6 +403,67 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
             assert_eq!(vertex.tangent, expected, "{scale}");
         }
     }
+}
+
+/// A material reads its maps as the sampler of its first one says, and as glTF does without one: again and again, and
+/// mixed. A number that means nothing there refuses the file.
+///
+/// Red-check: the axes take the place of one another
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -            wrap: [wrap("wrapS")?, wrap("wrapT")?],
+/// +            wrap: [wrap("wrapT")?, wrap("wrapS")?],
+/// ```
+///
+/// Red-check: the sampler of the last map counts
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -        (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
+/// +        self.sampling = Some(sampling.copied().unwrap_or_default());
+/// ```
+///
+/// Red-check: an axis a file says nothing of overrides what an interface needs
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -            (sampling.wrap).map(|wrap| Some(wrap).filter(|wrap| *wrap != TextureWrap::Repeat));
+/// +            (sampling.wrap).map(Some);
+/// ```
+#[test]
+fn a_file_states_how_its_maps_are_read() {
+    let of = |first: usize, second: usize| {
+        let material = load(&format!(
+            r#"{{"normalTexture":{{"index":{first}}},"occlusionTexture":{{"index":{second}}}}}"#
+        ));
+        (material.wrap, material.pixelated)
+    };
+    let stated = [TextureWrap::Clamp, TextureWrap::Mirror].map(Some);
+    assert_eq!(of(1, 0), (stated, true), "the first map has a sampler");
+    assert_eq!(of(0, 1), ([None; 2], false), "the first map has none");
+    let one = [Some(TextureWrap::Clamp), None];
+    assert_eq!(of(2, 1), (one, false), "the sampler states one axis");
+    let glow = load(
+        r#"{"occlusionTexture":{"index":0},"emissiveTexture":{"index":1},"emissiveFactor":[1,1,1]}"#,
+    );
+    assert_eq!(glow.wrap, stated, "the glow comes before the occlusion");
+
+    for refused in [
+        r#"{"wrapS":1}"#,
+        r#"{"wrapT":33070}"#,
+        r#"{"magFilter":9984}"#,
+    ] {
+        let json =
+            format!(r#"{{"asset":{{"version":"2.0"}},"samplers":[{refused}],"materials":[{{}}]}}"#);
+        let read = Scene3d::from_glb_bytes(&build_glb(&json, &[]));
+        assert_eq!(read.err(), Some(GlbError::MalformedChunk), "{refused}");
+    }
+
+    let dangling = r#"{"asset":{"version":"2.0"},"textures":[{"sampler":0}]}"#;
+    let read = Scene3d::from_glb_bytes(&build_glb(dangling, &[]));
+    assert_eq!(
+        read.err(),
+        Some(GlbError::MalformedChunk),
+        "no such sampler"
+    );
 }
 
 /// A material that names `KHR_materials_unlit` is one no light reaches, also in a file that requires it, and it is

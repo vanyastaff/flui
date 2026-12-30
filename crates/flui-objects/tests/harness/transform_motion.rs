@@ -36,7 +36,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderReads, RenderTester, box_node, update_render_object,
 };
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::{Motion, PaintTransform};
 use flui_rendering::{RenderObject, RenderUpdateImpact};
 
 /// Nodes a composited-layer update repaints in these shapes: the root row,
@@ -84,7 +84,7 @@ fn layer_motions(run: &FrameRun) -> Vec<Motion> {
 fn animated_effect(run: &FrameRun) -> Option<Motion> {
     let reads = run.read_all::<Mounted<RenderAnimatedTransform<Scaling>>, Option<Motion>>(|node| {
         RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
-            .transform
+            .and_then(|effects| effects.transform)
             .map(|transform| transform.motion())
     });
     assert_eq!(reads.len(), 1, "one animated transform in the tree");
@@ -313,14 +313,12 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         RenderTransform::new(matrix).with_motion(motion)
     }
     fn container(matrix: Matrix4, motion: Motion) -> RenderContainer {
-        RenderContainer::new()
-            .with_transform(matrix)
-            .with_transform_motion(motion)
+        RenderContainer::new().with_transform(PaintTransform::new(matrix, motion))
     }
     fn effect<R: RenderObject<BoxProtocol>>(run: &FrameRun) -> Option<Motion> {
         run.read_all::<R, Option<Motion>>(|node| {
             RenderObject::<BoxProtocol>::paint_effects(node, CHILD)
-                .transform
+                .and_then(|effects| effects.transform)
                 .map(|transform| transform.motion())
         })[0]
             .1
@@ -857,7 +855,7 @@ pub(super) fn harness_a_drawn_track_rests_where_its_picture_does() {
     let mut run = button_in(node);
     let stated = || {
         run.read_all::<Mounted<RenderAnimatedTransform<Sliding>>, _>(|node| {
-            RenderObject::<BoxProtocol>::paint_effects(node, Size::new(200.0, 40.0)).track
+            RenderObject::<BoxProtocol>::paint_effects(node, Size::new(200.0, 40.0))?.track
         })
         .remove(0)
         .1

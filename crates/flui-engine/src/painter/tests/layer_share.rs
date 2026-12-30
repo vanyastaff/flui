@@ -1082,3 +1082,48 @@ fn an_even_gradient_keeps_its_colour() {
     }
     assert!(moved.is_empty(), "level, pixels of another: {moved:?}");
 }
+
+/// Cards that a gradient fades out towards an edge, as a list does its ends, share a target and the page's
+/// pass on every device: the mask ends between pixels, so nothing of it is mixed apart.
+///
+/// Red-check: take a gradient without an edge for one that has some.
+///
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -.any(|(_, span)| span.covers_in_part(run) && needs_portable(device, span.blend)),
+/// +.any(|(_, span)| needs_portable(device, span.blend)),
+/// ```
+#[test]
+fn a_page_of_masked_cards_takes_two_passes() {
+    let fade = |area: Rect<f64>| {
+        Shader::simple_linear(
+            Offset::new(area.left(), area.top()),
+            Offset::new(area.right(), area.top()),
+            ColorRamp::from([Color::BLACK, Color::TRANSPARENT]),
+        )
+    };
+    let stages = [true, false].map(|two| Stage::with_two_blend_sources(two, WINDOW));
+    for mut stage in stages.into_iter().flatten() {
+        for inset in [0.0, 0.3] {
+            let mut page = |apart: bool| {
+                let frame = stage.frame(|painter| {
+                    let graph = painter.replay_resources.frame_graph_mut();
+                    graph.keeps_composites_apart = apart;
+                    for at in 0..24 {
+                        let area = card(at).inflate(-inset, -inset);
+                        let mask = fade(area);
+                        assert!(painter.begin_shader_mask(area, &mask).expect("a mask"));
+                        painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+                        painter.draw_rect(area.inflate(-9.0, -9.0), &Paint::fill(Color::WHITE));
+                        (painter.end_shader_mask(area, &mask, BlendMode::DstIn)).expect("masked");
+                    }
+                });
+                frame.expect("the frame renders")
+            };
+            let (own, shared) = (page(true), page(false));
+            assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{inset}");
+            let passes = (own.work.render_passes, shared.work.render_passes);
+            assert_eq!(passes, (49, 2), "inset by {inset}");
+        }
+    }
+}
