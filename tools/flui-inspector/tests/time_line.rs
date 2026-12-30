@@ -346,3 +346,149 @@ fn a_control_says_whether_it_is_on_and_is_turned_by_a_key() {
     t.press_keys(&[" "]);
     t.expect(&live, checked());
 }
+
+/// How many frames the table under the chart says it is of.
+fn told_frames(t: &mut Tester) -> String {
+    let said = t.read(&find::text_containing(" of work")).name;
+    said.unwrap_or_default()
+}
+
+/// The names of the rows of the table under the chart whose text holds `part`.
+fn has_row(t: &mut Tester, part: &str) -> bool {
+    t.try_expect(&find::text_containing(part).all().first(), exists())
+        .is_ok()
+}
+
+/// The tables under the chart are of the frames on it: of the last one while the app is followed,
+/// and of all that is kept once the whole recording is shown.
+#[test]
+fn a_table_tells_the_frames_that_are_on_the_chart() {
+    let (mut app, mut t) = recording();
+    some_frames(&mut app, &mut t);
+    t.tap(&find::id("table-Heaviest"));
+    t.expect(&find::id("table-Heaviest"), checked());
+    let last = told_frames(&mut t);
+    assert!(last.starts_with("Frame "), "{last}");
+    assert!(has_row(&mut t, "Tally"), "the view that counts was built");
+
+    let chart = t.rect(&find::id("work"));
+    t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
+    t.press_keys(&["Home"]);
+    t.pump_for(Duration::from_millis(100));
+    let all = told_frames(&mut t);
+    let count: u32 = all
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .unwrap_or(0);
+    assert!(count >= 8 && all.contains(" segments, frames "), "{all}");
+}
+
+/// A row of a table leads to the longest piece of work it stands for, and from there to its frame.
+#[test]
+fn a_row_of_a_table_chooses_its_longest_bar() {
+    let (mut app, mut t) = recording();
+    some_frames(&mut app, &mut t);
+    app.toil_to(500, Duration::from_millis(40));
+    t.pump_for(Duration::from_millis(600));
+    for count in 501..504 {
+        app.count_to(count);
+        t.pump_for(Duration::from_millis(50));
+    }
+    t.pump_for(Duration::from_millis(600));
+    let chart = t.rect(&find::id("work"));
+    t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
+    t.press_keys(&["Home"]);
+    t.tap(&find::id("table-Heaviest"));
+    t.pump_for(Duration::from_millis(100));
+
+    t.tap(&find::text_containing("Tally 1").all().first());
+    t.pump_for(Duration::from_millis(100));
+    let told = chosen(&mut t);
+    assert!(told.starts_with("build Tally"), "{told}");
+    let spent = told.split(", ").nth(1).unwrap_or_default();
+    let ms: f64 = spent.trim_end_matches(" ms").parse().expect("milliseconds");
+    assert!(ms >= 40.0, "the slow one of a dozen: {told}");
+
+    t.tap(&find::id("Go to its frame"));
+    t.pump_for(Duration::from_millis(100));
+    let frame = told_frames(&mut t);
+    let (_, of) = told.rsplit_once(" frame ").expect("the frame it is of");
+    assert!(
+        frame.starts_with(&format!("Frame {of}: ")),
+        "{told}; {frame}"
+    );
+}
+
+/// What row `at` of the table says: its kind, its name and its numbers.
+fn row(t: &mut Tester, at: usize) -> String {
+    t.read(&find::id(format!("row-{at}")))
+        .name
+        .unwrap_or_default()
+}
+
+/// The events are every piece of work in the order they began, or the longest first.
+#[test]
+fn the_events_are_sorted_by_the_column_a_person_chose() {
+    let (mut app, mut t) = recording();
+    some_frames(&mut app, &mut t);
+    t.tap(&find::id("table-Events"));
+    t.pump_for(Duration::from_millis(100));
+    t.expect(&find::id("by-Began"), checked());
+    let (first, second) = (row(&mut t, 0), row(&mut t, 1));
+    assert!(first.starts_with("phase"), "the whole is over all: {first}");
+
+    t.tap(&find::id("by-Own"));
+    t.pump_for(Duration::from_millis(100));
+    t.expect(&find::id("by-Own"), checked());
+    assert!(t.try_expect(&find::id("by-Began"), checked()).is_err());
+    assert_ne!((row(&mut t, 0), row(&mut t, 1)), (first, second));
+
+    // The column is this table's own, and is as it was left.
+    t.tap(&find::id("table-Heaviest"));
+    t.expect(&find::id("by-Own"), checked());
+    t.tap(&find::id("by-Total"));
+    t.tap(&find::id("table-Events"));
+    t.expect(&find::id("by-Own"), checked());
+}
+
+/// The rows of the tree of calls, from the top.
+fn calls(t: &mut Tester) -> Vec<String> {
+    let rows = t.find_all(&find::text_containing("s").all());
+    let names = rows.into_iter().filter(|row| {
+        row.node
+            .identifier
+            .as_deref()
+            .is_some_and(|id| id.starts_with("row-"))
+    });
+    names.filter_map(|row| row.node.name).collect()
+}
+
+/// The tree of calls stands a pass over what it held, and a pass that a person opened is open when
+/// they come back to it from another table.
+#[test]
+fn an_opened_call_is_open_when_a_person_comes_back() {
+    let (mut app, mut t) = recording();
+    some_frames(&mut app, &mut t);
+    t.tap(&find::id("table-Call tree"));
+    t.pump_for(Duration::from_millis(100));
+    let painted = |calls: &[String]| {
+        let is_node = |call: &&String| call.starts_with("paint Render");
+        calls.iter().filter(is_node).count()
+    };
+    assert_eq!(painted(&calls(&mut t)), 0);
+
+    let pass = t.rect(&find::text_containing("paint paint pass 1"));
+    let marker = LogicalPoint::new(pass.x - 9.0, pass.y + pass.height / 2.0);
+    t.perform(&tap_at(marker));
+    t.pump_for(Duration::from_millis(100));
+    let opened = calls(&mut t);
+    assert!(painted(&opened) > 0, "{opened:?}");
+
+    t.tap(&find::id("table-Events"));
+    t.pump_for(Duration::from_millis(100));
+    t.tap(&find::id("table-Call tree"));
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(painted(&calls(&mut t)), painted(&opened));
+}
