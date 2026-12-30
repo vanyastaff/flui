@@ -32,6 +32,8 @@
 //! `MotionTrack`, `RepeatTrack`, `TransformTrack` and `TrackError` are what one that grows, moves,
 //! turns or fades its drawing names, and `LineTrack`, `LitLine` with its `LineFigure` and `LitPart`s,
 //! `PhaseKeys` and `PhaseLeg` what one that lights parts of a line names (ADR-0606).
+//! `painting::PainterLanguage` is what a render object that lends a painter its text says the
+//! language with (ADR-0574 §2).
 //! `widgets::scene` is what a scene with rules of its own is made of, and `images` loads and decodes
 //! the pictures a package keeps by itself, as `flui-map` does both (ADR-0613 §2, §8).
 //! `custom_recognizer` proves the extension surface with a recognizer written
@@ -181,8 +183,8 @@ mod measured {
     use flui_sdk::painting::{
         ColorTrack as _, CubicBezier as _, CubicBezierTrack as _, CustomPainter as _,
         InkMotion as _, LineFigure as _, LineTrack as _, LitLine as _, LitPart as _,
-        MotionTrack as _, PhaseKeys as _, PhaseLeg as _, RepeatTrack as _, TrackError as _,
-        TrackTime as _, TransformTrack as _,
+        MotionTrack as _, PainterLanguage as _, PhaseKeys as _, PhaseLeg as _, RepeatTrack as _,
+        TrackError as _, TrackTime as _, TransformTrack as _,
     };
     use flui_sdk::platform::capability::{
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
@@ -205,9 +207,10 @@ mod measured {
     use flui_sdk::rendering::objects::{
         CarouselLayout as _, CrossAxisAlignment as _, FloatingHeaderSnapConfiguration as _,
         FocusRingStyle as _, HitShape as _, MainAxisAlignment as _, MainAxisSize as _,
-        StackFit as _, TrackSize as _, WheelDiameterRatio as _, WheelItemExtent as _,
-        WheelMagnification as _, WheelOffAxisFraction as _, WheelOpacity as _,
-        WheelParameterError as _, WheelPerspective as _, WheelShape as _, WheelSqueeze as _,
+        OverflowBarAlignment as _, StackFit as _, TrackSize as _, WheelDiameterRatio as _,
+        WheelItemExtent as _, WheelMagnification as _, WheelOffAxisFraction as _,
+        WheelOpacity as _, WheelParameterError as _, WheelPerspective as _, WheelShape as _,
+        WheelSqueeze as _,
     };
     use flui_sdk::rendering::{
         BoxConstraints as _, BoxProtocol as _, HitTestBehavior as _, RenderError as _,
@@ -737,6 +740,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::HitShape;",
         "pub use flui_objects::MainAxisAlignment;",
         "pub use flui_objects::MainAxisSize;",
+        "pub use flui_objects::OverflowBarAlignment;",
         "pub use flui_objects::StackFit;",
         "pub use flui_objects::TrackSize;",
         "pub use flui_objects::WheelDiameterRatio;",
@@ -880,6 +884,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::delegates::InkMotion;",
         "pub use flui_rendering::delegates::MultiChildLayoutContext;",
         "pub use flui_rendering::delegates::MultiChildLayoutDelegate;",
+        "pub use flui_rendering::delegates::PainterLanguage;",
         "pub use flui_rendering::delegates::SingleChildLayoutDelegate;",
         "pub use flui_rendering::layout;",
         "pub use flui_rendering::parent_data::TableCellVerticalAlignment;",

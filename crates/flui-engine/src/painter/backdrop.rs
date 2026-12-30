@@ -17,6 +17,7 @@ use crate::{
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
+    record::image_source::ImageColoring,
     record::ink::PixelBox,
     record::lens::{self, PaneLens},
 };
@@ -108,6 +109,10 @@ impl FramePainter {
         for step in &steps {
             step.support_radius()?;
         }
+        let coloring = (glass.is_none() && blend == BlendMode::SrcOver)
+            .then(|| ImageColoring::take_matrix_of(&mut steps))
+            .flatten()
+            .map(Box::new);
         let layer_clip_bounds = self.compositor.composite_clip_bounds()?;
         let mut clip = self.captured_group_clip();
         clip.chain = match clip.chain.append_pooled(
@@ -151,6 +156,7 @@ impl FramePainter {
             output_bounds,
             layer_clip_bounds,
             chain: steps,
+            coloring,
             blend: if glass.is_some() {
                 BlendMode::SrcOver
             } else {

@@ -369,12 +369,14 @@ impl PrintedIr {
             depth,
             format_args!(
                 "Backdrop {:?} output={:?} within={:?} scissor={} group={group:?} lens={:?} \
+                 coloring={:?} \
                  clip={:?}",
                 op.blend,
                 op.output_bounds,
                 op.layer_clip_bounds,
                 Scissor(op.scissor),
                 op.lens,
+                op.coloring,
                 op.clip
             ),
         );
