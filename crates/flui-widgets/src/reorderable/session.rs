@@ -380,7 +380,7 @@ impl Shared {
             }
             if row.key_eq(&**key) {
                 let cleared = drag.shifted.take();
-                return (Some((drag.over.or(Some(item)), None)), cleared);
+                return (Some((Some(Gap::slot_of(gap, item)), None)), cleared);
             }
             if drag
                 .shifted

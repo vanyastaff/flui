@@ -6,8 +6,8 @@
 //! that the first drag leaves among them, and which moves the application was asked for. A drop
 //! does what was shown: the row goes where its finger is.
 //!
-//! Not here: a list that scrolls, a grid, a long press that starts a drag, the commands that move
-//! a row without one, what the preview is told.
+//! Not here: a list that scrolls, a grid, a long press that starts a drag, what the
+//! preview is told, two fingers on one row.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,23 +28,27 @@ use proptest::prelude::*;
 const FINGERS: usize = 3;
 /// The finger that is a mouse.
 const MOUSE: usize = 2;
+/// The height of a row, and of a tall one.
 const ROW: f64 = 50.0;
+const TALL: f64 = 100.0;
 const TOP: f64 = 40.0;
 const WIDTH: f64 = 300.0;
 /// More than the rows there can be, so nothing scrolls.
-const HEIGHT: f64 = 340.0;
+const HEIGHT: f64 = 640.0;
 const MOST: usize = 6;
 /// Where the handle of a row is pressed.
 const HANDLE: f64 = 24.0;
 
 /// A move the application was asked for.
-type Move = (usize, usize);
+type Move = (usize, usize, ReorderCause);
 
 #[derive(Clone, StatefulView)]
 struct Page {
     rows: SharedSignal<Vec<u32>>,
     /// Whether the application moves what it is asked to.
     obeys: bool,
+    /// Whether every other row is tall.
+    uneven: bool,
     asked: Rc<RefCell<Vec<Move>>>,
     made: Rc<RefCell<Vec<u32>>>,
 }
@@ -99,6 +103,7 @@ impl ViewState<Rows> for RowsState {
         let rows = Rc::new(self.rows.get(ctx));
         let (keys, model) = (Rc::clone(&rows), self.rows);
         let (obeys, asked) = (view.0.obeys, Rc::clone(&view.0.asked));
+        let uneven = view.0.uneven;
         let made = Rc::clone(&view.0.made);
         ReorderableList::builder(
             rows.len(),
@@ -106,11 +111,10 @@ impl ViewState<Rows> for RowsState {
             move |item| {
                 let name = format!("row {}", rows[item.index()]);
                 let row = Content { name, row: rows[item.index()], made: Rc::clone(&made) };
-                SizedBox::new(200.0, ROW).child(row)
+                SizedBox::new(200.0, height(rows[item.index()], uneven)).child(row)
             },
             move |ctx, change| {
-                assert_eq!(change.cause, ReorderCause::Drag);
-                asked.borrow_mut().push((change.from, change.to));
+                asked.borrow_mut().push((change.from, change.to, change.cause));
                 if obeys {
                     let moved = model.update(ctx, |rows| moved(rows, change.from, change.to));
                     moved.expect("the rows are there while their list is");
@@ -145,6 +149,10 @@ impl ViewState<Content> for ContentState {
     }
 }
 
+fn height(row: u32, uneven: bool) -> f64 {
+    if uneven && row % 2 == 1 { TALL } else { ROW }
+}
+
 fn moved(rows: &mut Vec<u32>, from: usize, to: usize) {
     let row = rows.remove(from);
     rows.insert(to, row);
@@ -163,6 +171,8 @@ enum Step {
     Remove(usize),
     /// The application moves a row itself.
     Move(usize, usize),
+    /// The command that moves the row shown at this place: to the start, up, down, to the end.
+    Command(usize, usize),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -171,8 +181,8 @@ fn step() -> impl Strategy<Value = Step> {
     // Mostly over the rows.
     let point = || {
         prop_oneof![
-            8 => (30_u16..280, 41_u16..340),
-            1 => (30_u16..280, 341_u16..379),
+            8 => (30_u16..280, 41_u16..440),
+            1 => (30_u16..280, 441_u16..679),
             1 => (310_u16..399, 1_u16..399),
         ]
         .prop_map(|(x, y)| (f64::from(x), f64::from(y)))
@@ -186,6 +196,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => place().prop_map(Step::Insert),
         1 => place().prop_map(Step::Remove),
         1 => (place(), place()).prop_map(|(from, to)| Step::Move(from, to)),
+        2 => (place(), 0_usize..4).prop_map(|(at, what)| Step::Command(at, what)),
     ]
 }
 
@@ -194,6 +205,8 @@ fn step() -> impl Strategy<Value = Step> {
 struct Drag {
     finger: usize,
     row: u32,
+    /// The row that last made room for it.
+    shifted: Option<u32>,
     /// Where a drop puts the row; none where the drag is off the rows.
     over: Option<usize>,
 }
@@ -206,6 +219,9 @@ struct Reached {
     leads_next: Goal,
     taken_out: Goal,
     declined: Goal,
+    came_back: Goal,
+    stayed: Goal,
+    command: Goal,
 }
 
 struct Run<'a> {
@@ -215,22 +231,13 @@ struct Run<'a> {
     made: Rc<RefCell<Vec<u32>>>,
     read: usize,
     obeys: bool,
+    uneven: bool,
     rows: Vec<u32>,
     next: u32,
     fingers: [Option<(f64, f64)>; FINGERS],
     /// In the order they started; the rows make room for the first.
     drags: Vec<Drag>,
     reached: &'a Reached,
-}
-
-/// The place in the list that a height of the window is in.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a few rows"
-)]
-fn place_of(y: f64) -> usize {
-    ((y - TOP) / ROW) as usize
 }
 
 fn finger(at: usize) -> HeldPointer {
@@ -247,7 +254,7 @@ fn at((x, y): (f64, f64)) -> LogicalPoint {
 }
 
 impl<'a> Run<'a> {
-    fn open(count: u32, obeys: bool, reached: &'a Reached) -> Self {
+    fn open(count: u32, obeys: bool, uneven: bool, reached: &'a Reached) -> Self {
         let rows: Vec<u32> = (0..count).collect();
         let signal = SharedSignal::new(rows.clone());
         let asked = Rc::<RefCell<Vec<Move>>>::default();
@@ -255,10 +262,11 @@ impl<'a> Run<'a> {
         let page = Page {
             rows: signal.clone(),
             obeys,
+            uneven,
             asked: Rc::clone(&asked),
             made: Rc::clone(&made),
         };
-        let mut tester = Tester::mount_in(page, TestWindow::new(WindowSpec::new(400, 400)));
+        let mut tester = Tester::mount_in(page, TestWindow::new(WindowSpec::new(400, 700)));
         tester.settle();
         Self {
             tester,
@@ -267,6 +275,7 @@ impl<'a> Run<'a> {
             made,
             read: 0,
             obeys,
+            uneven,
             rows,
             next: count,
             fingers: [None; FINGERS],
@@ -292,23 +301,53 @@ impl<'a> Run<'a> {
         rows
     }
 
+    /// The place among `rows` that a height of the window is in, and how far into the row.
+    fn place_of(&self, rows: &[u32], y: f64) -> Option<(usize, f64)> {
+        let mut top = TOP;
+        for (place, &row) in rows.iter().enumerate() {
+            let next = top + height(row, self.uneven);
+            if (top..next).contains(&y) {
+                return Some((place, y - top));
+            }
+            top = next;
+        }
+        None
+    }
+
     /// The drag is over a point.
     fn over(&mut self, drag: usize, (x, y): (f64, f64)) {
         let shown = self.shown();
         let inside = (0.0..WIDTH).contains(&x) && (TOP..TOP + HEIGHT).contains(&y);
-        let place = inside.then(|| place_of(y));
         let lead = drag == 0;
-        let over = place.and_then(|place| match shown.get(place) {
+        let Drag { row, over, shifted, .. } = self.drags[drag];
+        let (over, shifted) = match self.place_of(&shown, y).filter(|_| inside) {
             // The first goes where the finger is; another, to the row the finger is over.
-            Some(_) if lead => Some(place),
-            Some(&row) => Some(self.index(row)),
+            Some((place, _)) if lead && shown[place] == row => (Some(place), None),
+            Some((place, into)) if lead => {
+                let under = shown[place];
+                // Over the row that made room for it, only where its gap would come under the finger.
+                let gap = height(row, self.uneven);
+                let left = height(under, self.uneven) - into;
+                let there = if over.is_some_and(|over| place < over) { into < gap } else { left <= gap };
+                let known = shifted == Some(under);
+                self.reached.came_back.reach_if(known && there);
+                self.reached.stayed.reach_if(known && !there);
+                if known && !there {
+                    (over, shifted)
+                } else {
+                    (Some(place), Some(under))
+                }
+            }
+            Some((place, _)) => (Some(self.index(shown[place])), None),
             // Past the last row the first keeps its place.
-            None if lead => self.drags[drag].over,
-            None => None,
-        });
-        let past = place.is_some_and(|place| place >= shown.len());
-        self.reached.past_last.reach_if(past && over.is_some());
+            None if lead && inside => {
+                self.reached.past_last.reach_if(over.is_some());
+                (over, shifted)
+            }
+            None => (None, None),
+        };
         self.drags[drag].over = over;
+        self.drags[drag].shifted = shifted;
     }
 
     /// The drag is over.
@@ -339,8 +378,8 @@ impl<'a> Run<'a> {
                 if self.fingers[it].is_some() || self.drags.iter().any(|drag| drag.row == row) {
                     return Vec::new();
                 }
-                #[expect(clippy::cast_precision_loss, reason = "a few rows")]
-                let middle = (HANDLE, TOP + ROW * (place as f64 + 0.5));
+                let above = shown[..place].iter().map(|&row| height(row, self.uneven));
+                let middle = (HANDLE, TOP + above.sum::<f64>() + height(row, self.uneven) / 2.0);
                 let past_slop = (middle.0, middle.1 + 20.0);
                 finger(it).press(&mut self.tester, at(middle));
                 finger(it).move_to(&mut self.tester, at(past_slop));
@@ -350,6 +389,7 @@ impl<'a> Run<'a> {
                     finger: it,
                     row,
                     over: None,
+                    shifted: None,
                 });
                 self.over(drag, past_slop);
                 finger(it).move_to(&mut self.tester, at(to));
@@ -381,8 +421,9 @@ impl<'a> Run<'a> {
                 self.reached.second.reach_if(drag > 0 && self.drags[drag].over.is_some());
                 let Drag { row, over, .. } = self.drags[drag];
                 let from = self.index(row);
-                let asked = over.map(|over| over.min(self.rows.len() - 1)).filter(|&to| to != from).map(|to| (from, to));
-                if let Some((from, to)) = asked {
+                let to = over.map(|over| over.min(self.rows.len() - 1));
+                let asked = to.filter(|&to| to != from).map(|to| (from, to, ReorderCause::Drag));
+                if let Some((from, to, _)) = asked {
                     self.reached.dropped.reach();
                     self.reached.declined.reach_if(!self.obeys);
                     if self.obeys {
@@ -434,6 +475,34 @@ impl<'a> Run<'a> {
                 }
                 Vec::new()
             }
+            Step::Command(place, what) => {
+                let shown = self.shown();
+                let Some(&row) = shown.get(place) else {
+                    return Vec::new();
+                };
+                // Nothing shows the gap, so nothing asks it.
+                if self.drags.first().is_some_and(|lead| lead.row == row) {
+                    return Vec::new();
+                }
+                let (from, last) = (self.index(row), self.rows.len() - 1);
+                let (label, to) = [
+                    ("Move to the start", Some(0)),
+                    ("Move up", from.checked_sub(1)),
+                    ("Move down", Some(from + 1).filter(|&to| to <= last)),
+                    ("Move to the end", Some(last)),
+                ][what];
+                let to = to.filter(|&to| to != from);
+                let done = self.tester.try_command(&find::text(format!("row {row}")), label);
+                assert_eq!(done.is_ok(), to.is_some(), "whether a row is offered {label}");
+                let Some(to) = to else {
+                    return Vec::new();
+                };
+                self.reached.command.reach_if(!self.drags.is_empty());
+                if self.obeys {
+                    moved(&mut self.rows, from, to);
+                }
+                vec![(from, to, ReorderCause::Command)]
+            }
         }
     }
 
@@ -450,12 +519,14 @@ impl<'a> Run<'a> {
         let expected: Vec<_> = (self.shown().into_iter())
             .map(|row| (Some(row) != gap).then_some(row))
             .collect();
+        let order = self.shown();
         let mut shown = vec![None; expected.len()];
         for &row in &self.rows {
             let found = find::text(format!("row {row}")).all();
             for found in self.tester.find_all(&found) {
                 let rect = found.node.surface_rect.expect("it is laid out");
-                let place = place_of(f64::from(rect.y) + f64::from(rect.height) / 2.0);
+                let middle = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+                let (place, _) = self.place_of(&order, middle).expect("it is in the list");
                 assert_eq!(shown[place].replace(row), None, "one row to a place at {step:?}");
             }
         }
@@ -474,13 +545,17 @@ fn rows_go_where_the_model_of_them_says() {
         leads_next: goals.must("the rows made room for a second drag once the first ended"),
         taken_out: goals.must("a row was taken out while it was dragged"),
         declined: goals.must("the application moved nothing"),
+        came_back: goals.must("a drag went back to the row that made room for it"),
+        stayed: goals.must("a drag stayed beside the tall row that made room for it"),
+        command: goals.must("a command moved a row beside a drag"),
     };
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         count in 2_u32..6,
         obeys in prop::bool::weighted(0.8),
+        uneven in any::<bool>(),
         steps in vec(step(), 1..20),
     )| {
-        let mut run = Run::open(count, obeys, &reached);
+        let mut run = Run::open(count, obeys, uneven, &reached);
         for step in &steps {
             run.take(step);
         }
