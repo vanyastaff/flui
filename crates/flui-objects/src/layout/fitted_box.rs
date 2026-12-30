@@ -12,7 +12,7 @@ use flui_rendering::protocol::BoxProtocol;
 
 use super::shifted_box::aligned_offset;
 use crate::proxy::clip::behavior_change;
-use crate::shown::{clip_to_box, seen_elsewhere};
+use crate::shown::{clip_to_box, seen_otherwise};
 
 /// A render object that lays its child out without bounds and shows it scaled to the box, by a
 /// [`BoxFit`] and an [`Alignment`].
@@ -26,7 +26,7 @@ pub struct RenderFittedBox {
     // The size of the box depends on it, and whether the child is cropped.
     #[affects(layout)]
     fit: BoxFit,
-    #[affects(by = seen_elsewhere)]
+    #[affects(by = seen_otherwise)]
     alignment: Alignment,
     #[affects(by = behavior_change)]
     clip_behavior: Clip,

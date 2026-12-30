@@ -4,9 +4,9 @@
 //!
 //! # The decoration covers the whole sliver, not the visible slice
 //!
-//! The layout lays the child out under the sliver's own constraints, reports the child's
-//! geometry as its own, and keeps the rectangle the decoration covers: [`MaxPaintRect`] of those
-//! constraints and that geometry. The rectangle starts at minus the scroll offset and runs the
+//! The node keeps the constraints and the geometry of its last layout ([`Through<Kept>`](Through)),
+//! and the rectangle the decoration covers is [`MaxPaintRect`] of the two. The rectangle starts at
+//! minus the scroll offset and runs the
 //! geometry's maximum paint extent, so the decoration scrolls with the content, covers items a
 //! lazy child has not built, and draws its rounded corners, its border and its gradient's ends
 //! at the sliver's real start and end, in every axis direction (flutter/flutter#107498). A child
@@ -14,19 +14,13 @@
 //! header follows the header, overscrolled or reversed (flutter/flutter#179801). A child of
 //! endless content is covered as far as the cache reaches, so the rectangle is finite.
 //!
-//! - **One writer, on every exit.** A layout empties the rectangle before it lays the child out.
-//!   An error the walk hands back from the child returns before the rectangle is written, and
-//!   the node keeps needing layout, so no paint runs until a layout writes it again: the paint
-//!   half of this rule rests on the pipeline, which paints no node that still needs layout
-//!   (`FramePass::run_paint` refuses while layout work is queued), and what the emptied
-//!   rectangle changes until then is the layout line, which reads `decoration_rect=none`. A
+//! - **No layout, no picture.** While the last layout failed the node keeps none, and is neither
+//!   painted, hit nor published; the layout line then reads `decoration_rect=none`. A
 //!   child the walk replaces with its stand-in reports zero geometry in the pass that fails,
 //!   which the pipeline does not paint. A later pass that serves the poisoned child the geometry
-//!   it last committed places the rectangle by that pass's constraints, the only ones the layout
-//!   knows, while the served child paints what its last layout placed, so after a scroll the
-//!   decoration and the content part (`docs/gaps.md`, "A sliver clip or decoration over a served
-//!   sliver child is placed by the serving pass"). A rectangle that is not finite (a cross axis a
-//!   parent hands on unbounded) is not kept: the child is painted without its decoration.
+//!   it last committed keeps the constraints that geometry was laid out under, so the decoration
+//!   stays over the content the child paints. Over a rectangle that is not finite (a cross
+//!   axis a parent hands on unbounded) the child is painted without its decoration.
 //! - **Paint follows the child's visibility.** The geometry is the child's, and the pipeline
 //!   paints no sliver whose geometry is not visible (`pipeline/owner/paint.rs`), so a child
 //!   scrolled out of the viewport, an empty child and no child paint no decoration.
@@ -43,82 +37,40 @@
 //! `DecorationImage` holds a decoded image. The decoration's background is anti-aliased: the
 //! switch `RenderDecoratedBox` keeps for `ColoredBox` has no sliver widget to set it.
 
-use flui_foundation::Single;
 use flui_foundation::geometry::Rect;
 use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions};
-use flui_rendering::{
-    RenderResult, RenderUpdateImpact,
-    constraints::SliverGeometry,
-    context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
-    parent_data::SliverPhysicalParentData,
-    traits::RenderSliver,
-};
+use flui_rendering::layout::{Hooks, Kept, Render, RenderConfig, Shown, Through};
 
 use super::max_paint_rect::MaxPaintRect;
-use super::pass_through;
 use crate::decoration_paint::paint_decoration;
 use crate::decoration_position::DecorationPosition;
 
 /// A sliver that paints a [`BoxDecoration`] over everything its sliver child can paint: see the
 /// module documentation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, RenderConfig)]
 pub struct RenderDecoratedSliver {
+    #[affects(paint)]
     decoration: BoxDecoration,
+    #[affects(paint)]
     position: DecorationPosition,
-    /// The rectangle the decoration covers, in the sliver's paint coordinates. Written by
-    /// `perform_layout` alone; `None` until a layout succeeds and while the rectangle is not
-    /// finite.
-    rect: Option<Rect>,
 }
 
 impl RenderDecoratedSliver {
     /// A sliver that paints `decoration` behind its child.
     #[must_use]
-    pub fn new(decoration: BoxDecoration) -> Self {
+    pub const fn new(decoration: BoxDecoration) -> Self {
         Self {
             decoration,
             position: DecorationPosition::Background,
-            rect: None,
         }
     }
 
     /// Paints the decoration at `position` relative to the child.
     #[must_use]
-    pub fn with_position(mut self, position: DecorationPosition) -> Self {
+    pub const fn with_position(mut self, position: DecorationPosition) -> Self {
         self.position = position;
         self
-    }
-
-    /// Replaces the decoration. The rectangle it covers is the layout's, so a change repaints.
-    pub fn set_decoration(&mut self, decoration: BoxDecoration) -> RenderUpdateImpact {
-        if self.decoration == decoration {
-            return RenderUpdateImpact::NONE;
-        }
-        self.decoration = decoration;
-        RenderUpdateImpact::PAINT
-    }
-
-    /// Sets where the decoration paints relative to the child; a change repaints.
-    pub fn set_position(&mut self, position: DecorationPosition) -> RenderUpdateImpact {
-        if self.position == position {
-            return RenderUpdateImpact::NONE;
-        }
-        self.position = position;
-        RenderUpdateImpact::PAINT
-    }
-
-    /// Paints the decoration over the rectangle the last layout kept, if it kept one.
-    fn paint_decoration(&self, ctx: &mut PaintContext<'_, Single>) {
-        if let Some(rect) = self.rect {
-            paint_decoration(
-                ctx,
-                &self.decoration,
-                None,
-                rect,
-                DecorationPaintOptions::default(),
-            );
-        }
     }
 }
 
@@ -138,44 +90,31 @@ impl Inspect for RenderDecoratedSliver {
     }
 }
 
-impl RenderSliver for RenderDecoratedSliver {
-    type Arity = Single;
-    type ParentData = SliverPhysicalParentData;
+/// The rectangle the decoration covers, in the sliver's paint coordinates; `None` before a layout
+/// and where the rectangle is not finite.
+fn decorated(shown: &Shown<'_, RenderDecoratedSliver>) -> Option<Rect> {
+    let laid = shown.laid()?;
+    Some(MaxPaintRect::of(&laid.constraints, &laid.geometry).rect()).filter(Rect::is_finite)
+}
 
-    fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("decoration_rect", &self.rect);
-    }
+impl Render for RenderDecoratedSliver {
+    type Children = Through<Kept>;
 
-    fn perform_layout(
-        &mut self,
-        ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
-    ) -> RenderResult<SliverGeometry> {
-        self.rect = None;
-        let constraints = *ctx.constraints();
-        let geometry = pass_through::lay_out_child(ctx, constraints)?;
-        let effective = ctx.served_child_constraints(0).unwrap_or(constraints);
-        let rect = MaxPaintRect::of(&effective, &geometry).rect();
-        self.rect = rect.is_finite().then_some(rect);
-        Ok(geometry)
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        match self.position {
-            DecorationPosition::Background => {
-                self.paint_decoration(ctx);
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .paint(|shown, ctx| {
+            let node = shown.node;
+            if node.position == DecorationPosition::Foreground {
                 ctx.paint_child();
             }
-            DecorationPosition::Foreground => {
-                ctx.paint_child();
-                self.paint_decoration(ctx);
+            if let Some(rect) = decorated(shown) {
+                let options = DecorationPaintOptions::default();
+                paint_decoration(ctx, &node.decoration, None, rect, options);
             }
-        }
-    }
-
-    fn hit_test(
-        &self,
-        ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
-    ) -> bool {
-        pass_through::hit_test_child(ctx)
-    }
+            if node.position == DecorationPosition::Background {
+                ctx.paint_child();
+            }
+        })
+        .inspect(|shown, out| {
+            out.field("decoration_rect", &decorated(shown));
+        });
 }

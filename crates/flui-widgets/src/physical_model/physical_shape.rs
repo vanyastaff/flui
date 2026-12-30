@@ -9,19 +9,13 @@ use flui_objects::{ClipSourceToken, RenderPhysicalShape};
 use flui_painting::paint::{Clip, Path};
 use flui_painting::styling::Color;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::clip::{PathClipper, install_path_clipper, release_path_clipper};
 
 /// A physical layer that clips its child to an arbitrary [`Path`] computed
 /// from the child's laid-out size, casts a drop shadow at `elevation`, and
 /// fills the shape with `color`.
-///
-/// Backed by [`RenderPhysicalShape`]
-/// (`crates/flui-objects/src/proxy/physical_model.rs`) — the render object
-/// already implements clip + `Canvas::draw_shadow` + fill; this widget is a
-/// thin configuration wrapper over it. `create_render_object` /
-/// `update_render_object` push every field on every call.
 ///
 /// `clip_behavior` defaults to [`Clip::None`] — physical-model surfaces
 /// don't clip by default, matching [`RenderPhysicalShape`]'s own default.
@@ -63,8 +57,8 @@ impl PhysicalShape {
         self
     }
 
-    /// Sets the elevation. Must be non-negative — the underlying render
-    /// object debug-asserts this.
+    /// Sets the elevation. A negative one, or one that is not finite, casts no
+    /// shadow.
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = elevation;
@@ -106,47 +100,26 @@ impl std::fmt::Debug for PhysicalShape {
     }
 }
 
-impl RenderView for PhysicalShape {
+impl ConfiguredView for PhysicalShape {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPhysicalShape;
+    type Render = RenderPhysicalShape;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+    fn configure(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        shown: Option<&RenderPhysicalShape>,
+    ) -> RenderPhysicalShape {
+        let shown = shown.map(RenderPhysicalShape::path_clip);
+        let path = install_path_clipper(ctx, shown, &self.clipper, &self.clip_source_token);
         RenderPhysicalShape::new(self.color)
-            .with_path_clip(install_path_clipper(
-                ctx,
-                None,
-                &self.clipper,
-                &self.clip_source_token,
-            ))
+            .with_path_clip(path)
             .with_clip_behavior(self.clip_behavior)
             .with_elevation(self.elevation)
             .with_shadow_color(self.shadow_color)
     }
 
-    fn update_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let path = install_path_clipper(
-            ctx,
-            Some(render_object.path_clip()),
-            &self.clipper,
-            &self.clip_source_token,
-        );
-        render_object.set_path_clip(path)
-            | render_object.set_clip_behavior(self.clip_behavior)
-            | render_object.set_elevation(self.elevation)
-            | render_object.set_color(self.color)
-            | render_object.set_shadow_color(self.shadow_color)
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        release_path_clipper(ctx, render_object.path_clip());
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderPhysicalShape) {
+        release_path_clipper(ctx, last.path_clip());
     }
 
     flui_view::single_child_view_children!();
