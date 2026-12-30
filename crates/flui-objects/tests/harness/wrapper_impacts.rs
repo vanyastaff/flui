@@ -323,9 +323,11 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         (
             "RenderSemanticsAnnotations.routed_actions, another handler",
             marks!(
-                routing,
-                clicks(),
-                RoutedActions::new(other_route, [SemanticsAction::Click])
+                |route: &SemanticsActionRoute| {
+                    routing(RoutedActions::new(route.clone(), [SemanticsAction::Click]))
+                },
+                &route,
+                &other_route
             ),
             SEM,
         ),
