@@ -61,8 +61,8 @@ fn shares(pixels: &[u8], y: u32) -> Vec<f32> {
 /// Red-check: a sample is covered only well inside
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
-/// +    let edge = vec4<f32>(0.75) - (across * there.inward.x + down * there.inward.y);
+/// -    let edge = vec4<f32>(0.5) - along;
+/// +    let edge = vec4<f32>(0.75) - along;
 /// ```
 ///
 /// Red-check: a pixel an edge crosses has its depth at every sample
@@ -116,14 +116,36 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
     }
 }
 
-/// Two cut-outs that part a wall along a slanted edge leave nothing of what is behind it in between:
-/// each covers the samples on its side.
+/// An image of `texels` texels a pixel whose alpha grows by `slope` a pixel across and down, and is half
+/// way where `slope[0] * x + slope[1] * y` is 727.5 from the middle of the first pixel.
+fn leaning(slope: [f64; 2], texels: u32, is_other: bool) -> Image {
+    let [width, height] = [FRAME.0, FRAME.1].map(|side| side * texels);
+    let middle = |at: u32| (f64::from(at) + 0.5) / f64::from(texels) - 0.5;
+    let rows = (0..height).flat_map(|y| (0..width).map(move |x| [x, y]));
+    let texels = rows.flat_map(|[x, y]| {
+        let level = slope[0] * middle(x) + slope[1] * middle(y) - 600.0;
+        let level = if is_other { 255.0 - level } else { level };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a level, clamped"
+        )]
+        [0, 0, 0, level.round().clamp(0.0, 255.0) as u8]
+    });
+    Image::from_rgba8(width, height, texels.collect())
+}
+
+/// The lines two surfaces part a wall along, by how much an alpha grows across and down.
+const LEANS: [[f64; 2]; 4] = [[8.0, 3.0], [5.0, 7.0], [2.0, 9.0], [8.0, -3.0]];
+
+/// Two cut-outs that part a wall along a slanted edge leave nothing of what is behind it in between, near
+/// and far: each covers the samples on its side.
 ///
-/// Red-check: an edge covers as many samples wherever it lies
+/// Red-check: both sides of an edge take the same samples first
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
-/// +    let edge = vec4<f32>(0.125, 0.375, 0.625, 0.875);
+/// -    let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
+/// +    let reached = vec4<f32>(there.share) >= threshold;
 /// ```
 #[test]
 fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
@@ -134,26 +156,78 @@ fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
         // Its device picks the samples.
         return;
     }
-    // No texel is at the cutoff, half way between two levels.
-    for slope in [[8, 3], [5, 7], [2, 9]] {
-        let level = |x: u32, y: u32| (slope[0] * x + slope[1] * y).saturating_sub(600).min(255);
-        let level = move |x, y| u8::try_from(level(x, y)).expect("a level is at most 255");
-        let left = cutout(alphas(move |x, y| 255 - level(x, y)), 0.5, [GLOW; 3]);
-        let right = cutout(alphas(level), 0.5, [GLOW; 3]);
-        let mut near = wall(right);
-        near.transform = Matrix4::translation(0.0, 0.0, 0.1);
+    for slope in LEANS {
+        for texels in [1, 2, 3, 4] {
+            let [near, far] = [true, false]
+                .map(|is_other| cutout(leaning(slope, texels, is_other), 0.5, [GLOW; 3]));
+            let mut near = wall(near);
+            near.transform = Matrix4::translation(0.0, 0.0, 0.1);
+            let scene = unlit(front_orthographic())
+                .with_msaa_samples(4)
+                .with_instance(wall(far))
+                .with_instance(near);
+            assert_no_gap(
+                &renderer,
+                scene,
+                &format!("{slope:?}, {texels} texels a pixel"),
+            );
+        }
+    }
+}
+
+/// The edge of a cut-out and that of a solid mesh along the same line part the samples as two meshes do:
+/// each sample is asked for where the device has it.
+///
+/// Red-check: the samples are the other way up
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let way = select(there.inward, -there.inward, is_other);
+/// +    let way = select(there.inward, -there.inward, is_other) * vec2<f32>(1.0, -1.0);
+/// ```
+///
+/// Red-check: the bits of the mask are in another order
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    return u32(dot(samples, vec4<f32>(1.0, 2.0, 4.0, 8.0)));
+/// +    return u32(dot(samples, vec4<f32>(2.0, 1.0, 4.0, 8.0)));
+/// ```
+#[test]
+fn a_cut_out_and_a_solid_edge_leave_no_gap() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    if renderer.adapter_info().backend == wgpu::Backend::Gl {
+        return;
+    }
+    for slope in LEANS {
+        let [across, down] = slope;
+        // Where the alpha is half way in the middle row, in pixels from the left.
+        let start = (727.5 + 0.5 * (across + down) - 50.0 * down) / across;
+        let [right, up] = [across, -down].map(|part| part / across.hypot(down));
+        // Four units wide, its right side on the line.
+        let mut solid = MeshInstance3d::new(
+            Mesh3d::quad(4.0, 8.0),
+            PbrMaterial::from_color(Color::BLACK, 1.0).emissive([GLOW; 3]),
+            Matrix4::IDENTITY,
+        );
+        solid.transform = Matrix4::translation((start / 50.0 - 1.6 - 2.0 * right), -2.0 * up, 0.0)
+            * Matrix4::rotation_z(up.atan2(right));
+        let cut = cutout(leaning(slope, 1, false), 0.5, [GLOW; 3]);
         let scene = unlit(front_orthographic())
             .with_msaa_samples(4)
-            .with_instance(wall(left))
-            .with_instance(near);
-        let pixels = render_160x100(&renderer, scene);
-        for y in 5..95 {
-            let least = shares(&pixels, y)[5..155]
-                .iter()
-                .copied()
-                .fold(1.0, f32::min);
-            assert!(least > 0.98, "{slope:?}, row {y}: {least} of a pixel");
-        }
+            .with_instance(solid)
+            .with_instance(wall(cut));
+        assert_no_gap(&renderer, scene, &format!("{slope:?}"));
+    }
+}
+
+/// Every pixel of `scene` but those by the sides of the view is covered whole by what gives off [`GLOW`].
+fn assert_no_gap(renderer: &crate::headless::HeadlessRenderer, scene: Scene3d, what: &str) {
+    let pixels = render_160x100(renderer, scene);
+    for y in 5..95 {
+        let shares = &shares(&pixels, y)[5..155];
+        let least = shares.iter().copied().fold(1.0, f32::min);
+        assert!(least > 0.98, "{what}, row {y}: {least} of a pixel");
     }
 }
 

@@ -465,7 +465,6 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
         if (i >= scene_u.counts.y) {
             break;
         }
-        // By its members, as `clip_table.wgsl` says of Adreno.
         let to_light = scene_u.punctual[i].position.xyz - in.world_pos;
         let distance_sq = max(dot(to_light, to_light), 1e-8);
         let l_dir = to_light * inverseSqrt(distance_sq);
@@ -587,17 +586,24 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     return CutoutShare(shown, toward / max(change, 1e-6));
 }
 
-// Which of a pixel's four samples a cut-out covers, one for each. An edge covers those on its side,
-// so the samples two surfaces leave each other along one are all of the pixel's. Past the first level
-// all four read alike, and the part of a sample left over is given to that part of the pixels.
+// Which of a pixel's four samples a cut-out covers, one for each: those whose threshold its share
+// reaches. The thresholds of an edge and of the same edge from its other side add up to one, at every
+// level, so what one surface leaves of a pixel its neighbour takes.
 fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> vec4<f32> {
     let there = cutoutShare(in, texel);
-    // Where WebGPU has the four, from the middle of the pixel.
-    let across = vec4<f32>(-0.125, 0.375, -0.375, 0.125);
-    let down = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
-    let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
+    // An edge and its other side ask along one line, and one of them turns the answer round.
+    let is_other = there.inward.x < 0.0 || (there.inward.x == 0.0 && there.inward.y < 0.0);
+    let way = select(there.inward, -there.inward, is_other);
+    // How far along it WebGPU has the four, from the middle of the pixel.
+    let along = vec4<f32>(-0.125, 0.375, -0.375, 0.125) * way.x + vec4<f32>(-0.375, -0.125, 0.125, 0.375) * way.y;
+    // At the first level a sample is there where the alpha at its place is.
+    let edge = vec4<f32>(0.5) - along;
+    // Past it as many are there as the share says, and the part of a sample left over is given to that
+    // part of the pixels.
     let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
-    return select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<f32>(there.share) >= mix(edge, spread, texel.past));
+    let threshold = mix(edge, spread, texel.past);
+    let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
+    return select(vec4<f32>(0.0), vec4<f32>(1.0), reached);
 }
 
 // The depth of a cut-out at the samples it covers, which the shader names: a device that is to turn an
