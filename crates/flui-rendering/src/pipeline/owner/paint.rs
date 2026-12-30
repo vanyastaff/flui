@@ -1063,7 +1063,7 @@ impl PipelineOwner {
         inputs: &PaintInputs<'_>,
     ) -> Walked {
         let PaintSite { origin, cull, .. } = site;
-        composer.meet_child(site.placed_as_before);
+        composer.meet_child(self, site.placed_as_before);
         let mark = composer.mark();
         match self.look(composer, child_id, child_node, site, inputs) {
             Look::Hidden(walked) => return walked,

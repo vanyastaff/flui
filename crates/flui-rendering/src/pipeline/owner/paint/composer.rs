@@ -371,12 +371,17 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.regrown.truncate(build.regrown);
         // Its last run was sealed, which emptied it.
         self.work.open.take_room(&mut build.open);
-        if !build.runs.is_empty() {
-            // Of a boundary a take-back made the pass paint twice, the last paint counts.
-            let runs = std::mem::take(&mut build.runs);
-            self.staged.runs.insert(build.boundary, runs);
-        } else if !self.staged.runs.is_empty() {
-            self.staged.runs.remove(&build.boundary);
+        let runs = std::mem::take(&mut build.runs);
+        // Of a boundary a take-back made the pass paint twice, the last paint counts. An empty list
+        // finds nothing, so its room goes to the next content that files one.
+        let replaced = if runs.is_empty() {
+            self.work.run_lists.give_back(runs.into_room());
+            self.staged.runs.remove(&build.boundary)
+        } else {
+            self.staged.runs.insert(build.boundary, runs)
+        };
+        if let Some(replaced) = replaced {
+            self.work.run_lists.give_back(replaced.into_room());
         }
         build
     }
@@ -637,7 +642,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// Decides at the first child of the innermost content that would have a run whether the runs are
     /// filed: where it is painted where it was. Then a change below some child is what the content is
     /// painted for, and such changes come in rows; a first paint and a scroll place that child anew.
-    pub(super) fn meet_child(&mut self, placed_as_before: bool) {
+    pub(super) fn meet_child(&mut self, owner: &PipelineOwner, placed_as_before: bool) {
         let Some(build) = self
             .work
             .builds
@@ -647,9 +652,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             return;
         };
         match &build.previous {
-            Some(previous) if placed_as_before => build
-                .runs
-                .file_in(self.work.run_lists.take(), previous.content.entries().len()),
+            Some(previous) if placed_as_before => {
+                // The first list has no other to go by: a filed child mostly leaves an entry or more.
+                let expected = owner
+                    .subtree_runs
+                    .get(&build.boundary)
+                    .map_or(previous.content.entries().len(), |runs| runs.len() as usize);
+                build.runs.file_in(self.work.run_lists.take(), expected);
+            }
             _ => build.runs.file_none(),
         }
     }
