@@ -114,13 +114,13 @@ const ROWS: &[(&str, Configure, Configure)] = &[
             c.set_collection(SemanticsCollection::new(
                 SemanticsCollectionKind::List,
                 None,
-            ))
+            ));
         },
         |c, _| {
             c.set_collection(SemanticsCollection::new(
                 SemanticsCollectionKind::Tree,
                 None,
-            ))
+            ));
         },
     ),
     (
@@ -129,13 +129,13 @@ const ROWS: &[(&str, Configure, Configure)] = &[
             c.set_collection(SemanticsCollection::new(
                 SemanticsCollectionKind::List,
                 Some(3),
-            ))
+            ));
         },
         |c, _| {
             c.set_collection(SemanticsCollection::new(
                 SemanticsCollectionKind::List,
                 Some(4),
-            ))
+            ));
         },
     ),
     (
@@ -144,13 +144,13 @@ const ROWS: &[(&str, Configure, Configure)] = &[
             c.set_collection(SemanticsCollection::new(
                 SemanticsCollectionKind::List,
                 None,
-            ))
+            ));
         },
         |c, _| {
             c.set_lazy_collection(SemanticsCollection::new(
                 SemanticsCollectionKind::List,
                 None,
-            ))
+            ));
         },
     ),
     (
