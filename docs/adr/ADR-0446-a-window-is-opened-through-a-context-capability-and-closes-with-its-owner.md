@@ -90,7 +90,8 @@ Chosen option: 2, because it is the only one that holds every driver.
 - **`Windows`** is `Clone` and `!Send`, a weak reference to the loop's window table, as
   `WindowHandle` is to one window. `Windows::open(&self, window: NewWindow, root: impl View) ->
   Result<OpenWindow, OpenError>` admits the open at once: `OpenError::LoopGone` after the loop
-  shut down, `OpenError::Quitting` while the application quits, `OpenError::TooMany` past the
+  shut down (a desktop quit shuts it down before the widgets are disposed), `OpenError::Quitting`
+  while the application quits, `OpenError::TooMany` past the
   table's bound of 64 open windows, so a window whose root opens another does not open without
   end. Each window is isolated (ADR-0266): its own UI runtime, state, `GlobalKey` scope and
   scheduler, and its own renderer slot on the shared `GpuContext` (ADR-0091 §3).

@@ -870,8 +870,13 @@ fn a_storage_job_that_panics_leaves_the_turn_its_quit() {
     run.run_owner_turn();
     assert!(run.is_running(), "the application stays with no window");
 
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let job_ran = Arc::clone(&ran);
     poster
-        .post(|| panic!("a storage job fails"))
+        .post(move || {
+            job_ran.store(true, std::sync::atomic::Ordering::Relaxed);
+            panic!("a storage job fails");
+        })
         .expect("the owner takes the job");
     handle.request_quit().expect("the quit is accepted");
     for _ in 0..3 {
@@ -879,6 +884,10 @@ fn a_storage_job_that_panics_leaves_the_turn_its_quit() {
             run.run_owner_turn();
         }));
     }
+    assert!(
+        ran.load(std::sync::atomic::Ordering::Relaxed),
+        "the job ran"
+    );
     assert!(!run.is_running(), "the application quit");
     drop(run);
 }
