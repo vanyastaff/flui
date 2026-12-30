@@ -1740,8 +1740,9 @@ are none to the sides, where they would turn the page of a pager.
 
 A scroll takes no room, so the page stays where the user put it: a header answers with its expanded
 extent for what is in it, and gives the body under it what it covers of the body. A contact in the
-field brings nothing into view, so no press moves the text from under the finger; room lost meanwhile
-is answered when it lifts. The cursor-area loop looks at the room while an input method serves the
+field brings nothing into view, and neither does the focus a field takes by a press on its box or its
+padding (`FocusCause::Press`), so no press moves the text from under the finger; room lost meanwhile
+is answered when it lifts, unless the field does not show its caret. The cursor-area loop looks at the room while an input method serves the
 field; a field that takes no edit has no loop, so a page that loses room does not follow it.
 
 **Tests:** `tests/editable_text_page.rs`.

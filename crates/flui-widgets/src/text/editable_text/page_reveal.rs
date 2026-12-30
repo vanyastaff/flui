@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Rect, Size};
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_objects::{FieldLines, SubtreeAnchor};
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
@@ -34,6 +34,8 @@ pub(super) struct PageReveal {
     pub(super) contact: Rc<Cell<Option<SelectionDrag>>>,
     /// Know of a long press in the field and of a handle that is dragged.
     pub(super) handles: Rc<FieldHandles>,
+    /// A press is answered that no contact is kept of, a secondary one.
+    pub(super) answers_a_press: Cell<bool>,
     /// The lines the field shows: one comes into view with the whole box of the field.
     pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) pipeline: RefCell<Option<PipelineCell>>,
@@ -45,10 +47,27 @@ pub(super) struct PageReveal {
 }
 
 impl PageReveal {
-    /// The field took the focus. The room it finds is what it may lose from now on.
+    /// The field took the focus. The room it finds is what it may lose from now on. One that was
+    /// pressed is in view where the pointer is.
     pub(super) fn took_the_focus(self: &Rc<Self>) {
         self.room.set(self.field.room_around());
-        self.caret_changed();
+        let cause = self.node.borrow().focus_cause();
+        if cause != Some(FocusCause::Press) {
+            self.caret_changed();
+        }
+    }
+
+    /// Runs `answer` to a press in the field, whose caret goes to where the pointer is.
+    pub(super) fn answer_a_press(&self, answer: impl FnOnce()) {
+        struct Answering<'a>(&'a Cell<bool>);
+        impl Drop for Answering<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        self.answers_a_press.set(true);
+        let _answering = Answering(&self.answers_a_press);
+        answer();
     }
 
     /// The caret or the text changed: bring the caret into view once the next frame is laid out.
@@ -99,7 +118,7 @@ impl PageReveal {
 
     /// Whether a contact is on the text of the field or on a handle of it.
     fn is_held(&self) -> bool {
-        self.contact.get().is_some() || self.handles.are_held()
+        self.contact.get().is_some() || self.answers_a_press.get() || self.handles.are_held()
     }
 
     fn show_caret(&self) {
@@ -124,6 +143,10 @@ impl PageReveal {
         } else {
             caret
         };
+        if line.bottom() <= field.top() || line.top() >= field.bottom() {
+            // The user scrolled the text of the field away from it.
+            return None;
+        }
         // The field shows none of what is past its sides: it would turn the page of a pager.
         let (left, right) = (
             line.left().max(field.left()),

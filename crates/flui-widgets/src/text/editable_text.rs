@@ -987,6 +987,7 @@ impl StatefulView for EditableText {
             inner_anchor: inner_anchor.clone(),
             contact: Rc::clone(&selection_drag),
             handles: Rc::clone(&touch_handles),
+            answers_a_press: Cell::new(false),
             lines: Rc::clone(&lines),
             pipeline: RefCell::new(None),
             post_frame: RefCell::new(None),

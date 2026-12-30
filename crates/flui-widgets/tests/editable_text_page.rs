@@ -9,14 +9,15 @@ use flui_interaction::focus::FocusNode;
 use flui_objects::RenderEditable;
 use flui_platform::{InsetCurve, KeyboardPlacement};
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::scenario::gesture::{Gesture, Wheel, tap_at};
+use flui_protocol::input::PointerButton;
+use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 use flui_widgets::{
-    CollapsingHeader, Column, EditableText, FieldLines, Focus, HeaderExtents, Padding, Row,
-    ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox,
-    TextEditingController, WidgetsApp,
+    CollapsingHeader, Column, DefaultSelectionControls, EditableText, FieldLines, Focus,
+    HeaderExtents, Padding, PlainSelectionMenu, RawTextField, Row, ScrollController, ScrollView,
+    Semantics, SingleChildScrollView, SizedBox, TextEditingController, WidgetsApp,
 };
 
 /// A page 400 px wide and as high as the window less the keyboard: 1000 px, the field, 1000 px.
@@ -315,8 +316,8 @@ fn a_caret_at_the_side_of_a_page_does_not_turn_it() {
 /// What the header takes back from the body is lost.
 /// ```diff
 /// src/scroll/collapsing_header.rs
-/// -            Size::new(0.0, self.0.header.rect().height()),
-/// +            Size::ZERO,
+/// -        room_under(Size::new(0.0, self.0.model.extent()), above.as_ref())
+/// +        room_under(Size::ZERO, above.as_ref())
 /// ```
 #[test]
 fn a_collapsing_header_moves_no_page_against_the_user() {
@@ -379,5 +380,108 @@ fn a_collapsing_header_moves_no_page_against_the_user() {
     wheel(&mut t, -2000.0);
     assert_eq!(list.pixels(), 0.0, "the user is at the top");
     assert_eq!(box_of_body.rect().top(), 200.0, "with the whole header");
+    t.finish();
+}
+
+/// What the user scrolled out of a field of a few lines is not looked for on the page.
+///
+/// Red-check: the page goes to where the caret would be.
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -            // The user scrolled the text of the field away from it.
+/// -            return None;
+/// ```
+#[test]
+fn a_page_does_not_follow_a_caret_the_field_does_not_show() {
+    let text = vec!["line"; 80].join("\n");
+    let mut scene = Scene::new(&text, FieldLines::many(5..=5), false);
+    scene.page.text.set_caret_byte_offset(0);
+    scene.focus();
+    scene.wheel(300.0);
+    let field = scene.page.focus.rect();
+    assert!(field.top() > 200.0 && field.bottom() < 500.0, "{field:?}");
+    let over = LogicalPoint::new(200.0, field.center().y);
+    // Longer than a turn of the wheel stays with the page it moved.
+    scene.t.pump_for(Duration::from_secs(2));
+    let turned = Wheel::at(over).scroll(0.0, 900.0);
+    scene.t.perform(&Gesture::new().wheel(turned).build());
+    scene.settle();
+    assert!(scene.caret().bottom() < 0.0, "the caret went with the text");
+    let before = scene.page.scroll.pixels();
+    scene.raise_keyboard();
+    assert_eq!(scene.page.scroll.pixels(), before);
+    scene.t.finish();
+}
+
+/// `field` in a page, cut by the bottom edge of the window where its text ends.
+fn cut_by_the_edge(field: impl IntoView, focus: &Rc<FocusNode>) -> (Tester, ScrollController) {
+    let scroll = ScrollController::new();
+    let page = SingleChildScrollView::new()
+        .controller(scroll.clone())
+        .child(Column::new((
+            SizedBox::new(400.0, 1000.0),
+            SizedBox::width(400.0).child(Semantics::new().label("City").child(field)),
+            SizedBox::new(400.0, 1000.0),
+        )));
+    let mut t = Tester::mount_in(
+        WidgetsApp::new(DefaultSelectionControls::new(page).menu(PlainSelectionMenu)),
+        TestWindow::new(WindowSpec::new(400, 600)),
+    );
+    let cut = focus.rect().top() - 590.0;
+    scroll.jump_to(cut).expect("no build is running");
+    t.pump();
+    (t, scroll)
+}
+
+/// A press beside the text of a field gives it the focus and leaves the page where it is.
+///
+/// Red-check: the field that takes the focus comes into view.
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -        if cause != Some(FocusCause::Press) {
+/// +        if cause.is_some() {
+/// ```
+#[test]
+fn a_press_beside_the_text_moves_no_page() {
+    let focus = FocusNode::with_debug_label("field");
+    let text = TextEditingController::with_text("Oslo");
+    let field = RawTextField::new(text).focus_node(Rc::clone(&focus));
+    let (mut t, scroll) = cut_by_the_edge(field, &focus);
+    let before = scroll.pixels();
+    t.perform(&tap_at(LogicalPoint::new(200.0, 585.0)));
+    for _ in 0..30 {
+        t.pump_for(Duration::from_millis(16));
+    }
+    assert!(focus.has_primary_focus(), "the padding is the field's");
+    assert_eq!(scroll.pixels(), before);
+    t.finish();
+}
+
+/// A secondary click moves the caret under the pointer, where its menu opens, and no page.
+///
+/// Red-check: the caret comes into view.
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -        self.answers_a_press.set(true);
+/// ```
+#[test]
+fn a_secondary_click_moves_no_page() {
+    let focus = FocusNode::with_debug_label("field");
+    let text = TextEditingController::with_text("Oslo, the capital of Norway");
+    let field = EditableText::new(text.clone(), Rc::clone(&focus));
+    let (mut t, scroll) = cut_by_the_edge(field, &focus);
+    let before = scroll.pixels();
+    let click = Pointer::mouse(LogicalPoint::new(5.0, 595.0))
+        .press(PointerButton::Secondary)
+        .release(PointerButton::Secondary);
+    t.perform(&Gesture::new().pointer(click).build());
+    for _ in 0..30 {
+        t.pump_for(Duration::from_millis(16));
+    }
+    assert!(
+        text.selection().start < 5,
+        "the caret is where the click was"
+    );
+    assert_eq!(scroll.pixels(), before);
     t.finish();
 }

@@ -10,7 +10,7 @@ use std::{
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::events::{PointerButton, PointerEvent, PointerEventExt};
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_interaction::gesture::GestureSettingsProvider;
 use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::SubtreeAnchor;
@@ -240,7 +240,7 @@ impl FieldPointer {
                 ..admitted
             };
             self.drag.set(Some(placed));
-            let _ = self.focus_node.request_focus();
+            let _ = self.focus_node.request_focus_with(FocusCause::Press);
             if self.drag.get() == Some(placed) {
                 let ctrl = self.controller.borrow().clone();
                 if let Some(from) = extended_from {
@@ -299,7 +299,7 @@ impl FieldPointer {
             };
             let mut calls = OwnerCalls::new();
             calls.run(|| {
-                let _ = self.focus_node.request_focus();
+                let _ = self.focus_node.request_focus_with(FocusCause::Press);
             });
             self.paste.paste_primary(&mut calls, at.offset);
             calls.resume();
@@ -685,8 +685,14 @@ impl EditableTextState {
         if gestures && self.touch_handles.menu().look().is_some() {
             let field = (Rc::clone(&self.controller), Rc::clone(&self.focus_node));
             let menu = Rc::clone(self.touch_handles.menu());
-            detector =
-                super::menu::with_secondary_tap(detector, menu, field, self.composition_commit());
+            let page = Rc::clone(&self.page_reveal);
+            detector = super::menu::with_secondary_tap(
+                detector,
+                menu,
+                page,
+                field,
+                self.composition_commit(),
+            );
         }
         detector.child(child).boxed()
     }

@@ -530,10 +530,7 @@ impl RevealTarget for BodyReveal {
     fn room(&self) -> Size<f64> {
         // What the header has now it takes from the body and gives back.
         let above = self.0.parent.borrow().clone();
-        room_under(
-            Size::new(0.0, self.0.header.rect().height()),
-            above.as_ref(),
-        )
+        room_under(Size::new(0.0, self.0.model.extent()), above.as_ref())
     }
 }
 
