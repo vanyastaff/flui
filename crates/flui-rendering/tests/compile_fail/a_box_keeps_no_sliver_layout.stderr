@@ -1,0 +1,28 @@
+error[E0599]: the method `laid` exists for reference `&Shown<'_, Forgetting>`, but its trait bounds were not satisfied
+  --> tests/compile_fail/a_box_keeps_no_sliver_layout.rs:20:76
+   |
+16 | struct Forgetting {}
+   | ----------------- doesn't satisfy `<_ as Render>::Children = Through<Kept>`
+...
+20 |     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.visits(|shown, _| shown.laid().is_some());
+   |                                                                            ^^^^ private field, not a method
+   |
+   = note: the following trait bounds were not satisfied:
+           `<Forgetting as flui_rendering::layout::Render>::Children = Through<flui_rendering::layout::Kept>`
+
+error[E0277]: `Mounted<Keeping>` is not a render object for the `BoxProtocol` protocol
+  --> tests/compile_fail/a_box_keeps_no_sliver_layout.rs:24:49
+   |
+24 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Keeping {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `RenderObject<BoxProtocol>` for `Mounted<Keeping>`
+   |
+   = help: the trait `RenderObject<BoxProtocol>` is not implemented for `Mounted<Keeping>`
+   = note: render objects implement the protocol trait instead: `RenderBox` (box protocol) or `RenderSliver` (sliver protocol), plus `flui_foundation::inspect::Inspect`; `RenderObject<P>` then follows from a blanket impl. A configuration (`#[derive(RenderConfig)]`) becomes one in `flui_rendering::layout::Mounted::new`
+help: the trait `RenderObject<BoxProtocol>` is conditionally implemented for `Mounted<T>`
+  --> src/layout/node.rs
+   |
+   | impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
+   | ^^^^^^^^---------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `Keeping: BoxLayout`
+   = note: required for the cast from `std::boxed::Box<Mounted<Keeping>>` to `std::boxed::Box<(dyn RenderObject<BoxProtocol> + 'static)>`

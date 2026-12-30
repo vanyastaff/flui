@@ -469,10 +469,10 @@ evidence = "The headless window of `flui-testing` plays such a system (`Scripted
 
 [[group.section.row]]
 id = "web-page-inside-the-ui"
-unheld = { web = "the engine's tests run in Chrome in the full lane of `main`" }
+unheld = { windows = "the engine's own rows run over Edge in the nightly Windows lane (`flui-webview`)", web = "the engine's tests run in Chrome in the full lane of `main`" }
 feature = 'Web page inside the UI, held by the application'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "partial", headless = "yes" }
-note = "`WebPage` and `WebView` over an engine of `flui-webview` (ADR-0597): a page keeps to the origins the application asked for, a link the user presses to another one opens in the user's browser, and a page is heard only from an origin the application names. On the Web it is an `iframe`, which nobody asks where it goes, so a page is shown under `WebPageRules::anywhere` alone, its address, title and history are never told, and it is kept while off the screen where the browser has `moveBefore`. The other systems have no engine yet and refuse a page with its reason ([gaps](gaps.md#a-web-page-is-shown-in-a-browser-alone-and-not-yet-on-the-other-systems))."
+status = { windows = "partial", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "partial", headless = "yes" }
+note = "`WebPage` and `WebView` over an engine of `flui-webview` (ADR-0597): a page keeps to the origins the application asked for, a link the user presses to another one opens in the user's browser, and a page is heard only from an origin the application names. On Windows it is Edge's WebView2, whose windows, downloads, printing, dialogs and permissions are off, and which is kept hidden, muted and asleep while off the screen; a touch and a pen reach the page as a mouse. On the Web it is an `iframe`, which nobody asks where it goes, so a page is shown under `WebPageRules::anywhere` alone, its address, title and history are never told, and it is kept while off the screen where the browser has `moveBefore`. The other systems have no engine yet and refuse a page with its reason ([gaps](gaps.md#a-web-page-is-shown-on-windows-and-in-a-browser-and-not-yet-on-the-other-systems))."
 evidence = "The scripted engine runs the rules and the life of a page in `flui-platform` (`web_page`) and the widgets in `flui-widgets` (`web_page`), on every pull request."
 
 [[group.section]]

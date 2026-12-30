@@ -111,7 +111,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`) |
 | A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
-| Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
+| Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `InlineParts` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
 | The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
 
 Flutter gives a span a widget (`WidgetSpan`) and lays its render object out inside the
@@ -687,10 +687,10 @@ change is written, and ADR-0521 §8 moves that family:
   coordinates (ADR-0521 §3). Nothing else records what was shown. A question about the size
   runs the same body, in which `Kid::layout` asks the child and commits nothing.
 - **In the form of `main`** (`RenderBox`, `paragraph.rs:949`, `editable.rs:951`) the objects
-  take `Arity = Variable`, and what the pass decided is a fourth record of the `shown` module
-  (`crates/flui-objects/src/shown.rs:1`), since none of the three it holds fits: `OverflowClip`
-  is one flag for a whole box (`shown.rs:127`), `SliverParts` begins from sliver constraints
-  (`:451`, `:476`), and `ShownClip` is one child under one shape.
+  take `Arity = Variable`, and what the pass decided is a record of its own in the `shown` module
+  (`crates/flui-objects/src/shown.rs:1`), since neither of the other two fits: `OverflowClip`
+  is one flag for a whole box (`shown.rs:127`), and `SliverParts` begins from sliver constraints
+  (`:451`, `:476`).
 
 ```rust
 // crates/flui-objects/src/shown.rs

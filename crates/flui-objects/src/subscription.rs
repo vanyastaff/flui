@@ -13,7 +13,7 @@
 //! animation, a delegate's listenable ([`RenderSubscription`]). A relay on a
 //! [`PaintSource`](flui_painting::PaintSource), whose withdrawal is
 //! `flui_foundation`'s own and always takes the entry, is not gated
-//! (`PaintSubscriptions`).
+//! (`text/live_color.rs`, `proxy/surface_paint.rs`).
 
 use std::{cell::Cell, fmt, rc::Rc};
 

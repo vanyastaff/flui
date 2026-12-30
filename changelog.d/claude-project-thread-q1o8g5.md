@@ -89,11 +89,18 @@
   the boxes whose body read it and no other.
 - **`flui-rendering`**: `layout::Stated`, a value in a field of a configuration with the motion track its
   view states for it, drawn until it settles. `layout::Settles` is what such a track says of itself.
+- **`flui-rendering`**: the kind of children `layout::Through<Kept>` for a sliver whose hooks compute
+  from its last layout, which `Shown::laid` answers as a `layout::SliverLaid`: the constraints and the
+  geometry. Such a sliver may have the hooks `clip` and `clip_in_paint`.
+- **`flui-rendering`**: the hook `clip_child`, the clip of the child of a box whose own paint reaches past
+  it, and the hook `inspect`, what the last layout left for a snapshot.
+- **`flui-rendering`**: `constraints::SliverFrame`, which reads a hit position of a sliver in the
+  coordinates it paints in, and `PaintClip::is_empty`.
 
 ### Changed
 
 - **`flui-objects`**: `RenderPhysicalModel` takes its outline as one value, a `SurfaceOutline` (a
-  rectangle with corner radii, a stadium or an oval), with `with_outline` and `set_outline` in place
+  rectangle with corner radii, a stadium or an oval), with `with_outline` in place
   of a shape and a radius set apart; its inspected field `shape` is `outline`. `PathClipConfiguration`
   and `RectangleClip` are gone.
 - **`flui-material`**: a `Material` draws and clips by its shape as a rounded rectangle and registers
@@ -152,7 +159,7 @@
 - **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
   setter and its `Default` are gone.
 - **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
-  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters. A
+  `with_refresh_sources`, `with_scroll_source` and `with_routed_actions` stand in place of its setters. A
   new refresh source describes the node again. The getters of its four switches are gone.
 - **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
   where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
@@ -166,8 +173,8 @@
   no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
-- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
-  `set_path_clip`, and reads it back by `path_clip`, in place of a target and a source token set apart
+- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip`,
+  and reads it back by `path_clip`, in place of a target and a source token set apart
   (`with_path_clip_target`, `with_path_clip_source_token`, their setters, `path_clip_target` and
   `has_custom_clipper`).
 - **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
@@ -216,6 +223,16 @@
   is shown, as it does while the move is under way.
 - **`flui-rendering`**: a `skip_paint` that panics is a paint of its node that panics: the box is filled and
   the frame goes on. The fill is hit where it lies, without the transform of its node.
+- **`flui-objects`**: `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
+  `RenderPhysicalShape` are configurations: one is mounted by `Mounted::new`, read by
+  `configuration()` and replaced whole by `Mounted::update`. A change of the corners or of the overlap
+  behaviour of a sliver clip repaints, where it laid the sliver out. A clip whose shape holds
+  nothing is not hit on its line.
+- **`flui-objects`**: `PhysicalClipShape` asks for `to_paint_clip` in place of `contains`, `bounds` and
+  `with_clip_scope`, and a `PhysicalClipSource` is `PartialEq`.
+- **`flui-rendering`**: `RenderObject::inspect_layout` is given the size of the node; that of `RenderBox`
+  and of `RenderSliver` is as it was. The bounds `PaintClip::approximate_bounds` gives of a path that is a
+  value are the path's, in place of the whole box.
 
 ### Fixed
 
@@ -270,6 +287,9 @@
 
 ### Removed
 
+- **`flui-objects`**: the setters of `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
+  `RenderPhysicalShape`. The builders of the first are `with_clip_behavior`, `with_overlap_behavior` and
+  `with_border_radius`.
 - **`flui-objects`**: `RenderSliverOpacity`, in place of which `RenderOpacity` serves both trees; the
   setters `set_opacity` and `set_always_include_semantics` of `RenderOpacity`, and its `Clone`.
 - **`flui-objects`**: `RenderSliverIgnorePointer`, in place of which `RenderIgnorePointer` serves both

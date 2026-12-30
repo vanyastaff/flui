@@ -11,6 +11,7 @@ use flui_material::{MaterialApp, ThemeData};
 use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::{EdgeInsets, Radius, Rect};
@@ -89,7 +90,8 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
         .expect("a long press shows the toolbar");
     let card = t
         .frame()
-        .read_all::<RenderPhysicalModel, (Color, f64, SurfaceOutline)>(|surface| {
+        .read_all::<Mounted<RenderPhysicalModel>, (Color, f64, SurfaceOutline)>(|surface| {
+            let surface = surface.configuration();
             (surface.color(), surface.elevation(), surface.outline())
         })
         .into_iter()
@@ -441,7 +443,7 @@ const BACK: &str = "\u{E5C4}";
 fn shown_card(t: &mut Tester, glyph: &str) -> (Rect, f64, f64) {
     let card = t
         .frame()
-        .only::<RenderPhysicalModel>()
+        .only::<Mounted<RenderPhysicalModel>>()
         .expect("the toolbar has one card")
         .rect()
         .expect("the card is laid out");
