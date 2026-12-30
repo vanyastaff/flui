@@ -83,9 +83,9 @@ fn instance(mesh: Mesh3d) -> MeshInstance3d {
 ///
 /// Red-check: a hit is told by the mesh as it was made.
 /// ```diff
-/// src/scene3d/bvh.rs
-/// -    let corners = corners.map(|at| shape.vertex(at));
-/// +    let corners = corners.map(|at| Vertex3d { normal: [0.0, 0.0, 1.0], ..shape.vertex(at) });
+/// src/scene3d/bent_rays.rs
+/// -            skin.bend(at as usize, &changed, pose)
+/// +            Some((skin, pose)).map_or(changed, |_| changed)
 /// ```
 #[test]
 fn a_ray_meets_a_bent_mesh_where_it_is_shown() {
