@@ -51,7 +51,7 @@ impl TryFrom<PointerButton> for TapButton {
 }
 impl TapButton {
     /// Map a supported raw pointer button to its tap family.
-    pub fn from_pointer_button(button: PointerButton) -> Option<Self> {
+    pub(crate) fn from_pointer_button(button: PointerButton) -> Option<Self> {
         Self::try_from(button).ok()
     }
 }

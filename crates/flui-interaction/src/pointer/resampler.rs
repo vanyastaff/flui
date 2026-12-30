@@ -84,6 +84,10 @@ const MAX_BUFFERED_EVENTS: usize = 100;
 /// Minimum time between samples to prevent excessive resampling
 const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(1); // 1ms
 
+/// How far ahead of a frame a [`GestureBinding`](crate::binding::GestureBinding) samples until its
+/// host says how far apart frames are: one frame at 60 Hz.
+pub const DEFAULT_SAMPLE_PERIOD: Duration = Duration::from_micros(16_667);
+
 /// Where a buffered event sits on the sampling clock.
 #[derive(Debug, Clone, Copy)]
 enum Stamp {
