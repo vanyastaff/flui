@@ -119,7 +119,7 @@ bent indices in all, what the largest mesh has, since a small file may place one
   `a_mesh_with_a_skin_follows_its_joints`, `a_joint_past_the_numbers_of_a_shader_draws_nothing`,
   `a_pose_past_the_numbers_of_a_shader_is_not_finite`, `a_child_is_hidden_and_sharp_by_the_pose`,
   `a_file_bends_no_more_than_the_largest_mesh_has`, `joints_of_either_width_are_read`,
-  `a_skin_gltf_does_not_allow_refuses_the_file`.
+  `a_skin_gltf_does_not_allow_refuses_the_file`, `the_matrices_past_the_joints_of_a_skin_are_not_looked_at`.
 - `flui-engine`'s `a_bent_mesh_is_drawn_as_one_made_so`: to the bit, against meshes made of the bent
   vertices, for what is opaque, blended and cut out, with its shadow;
   `the_scenes_of_one_frame_each_draw_their_own_bent_meshes`, `what_a_buffer_does_not_hold_is_left_out` and

@@ -3,27 +3,27 @@
 # counts, not timings.
 
 [dashboard_page_overview_300]
-allocated_bytes = 5553432
-allocations = 36584
-builds_run = 7337
+allocated_bytes = 5469688
+allocations = 36913
+builds_run = 7353
 damage_full = 0
 damage_rects = 1
-elements_mounted = 7151
-elements_rebuilt = 7337
+elements_mounted = 7157
+elements_rebuilt = 7353
 elements_unmounted = 3026
 frames_produced = 5
-hit_test_nodes_visited = 762
+hit_test_nodes_visited = 763
 instructions = 186777104
 layers_produced = 199
 layers_reused = 213
 layout_passes = 1
 layout_roots = 3
-nodes_laid_out = 5885
+nodes_laid_out = 5891
 nodes_measured = 5605
-nodes_painted = 974
+nodes_painted = 1018
 paragraphs_shaped = 834
 reallocations = 1566
-render_objects_created = 5862
+render_objects_created = 5868
 scene_depth_updates = 0
 scene_nodes_visited = 7
 scene_ops = 6

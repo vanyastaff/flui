@@ -229,23 +229,24 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene, damage: DamageRegion, at: 
 }
 
 /// Asserts that the picture drawn tick by tick is the full frame's at `at`, and answers it.
+#[track_caller]
 fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> {
     let (part, full) = (
         ticked.read_rgba().expect("readback"),
         whole.read_rgba().expect("readback"),
     );
-    let unlike = part
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(full.as_chunks::<4>().0)
-        .position(|(part, full)| part != full)
-        .map(|at| {
-            let pixel = |bytes: &[u8]| bytes.as_chunks::<4>().0[at];
-            let (x, y) = (at % SIDE as usize, at / SIDE as usize);
-            (x, y, pixel(&part), pixel(&full))
-        });
-    assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
+    let unlike: Vec<_> = std::iter::zip(part.as_chunks::<4>().0, full.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (part, full))| part != full)
+        .map(|(at, (part, full))| (at % SIDE as usize, at / SIDE as usize, part, full))
+        .collect();
+    assert!(
+        unlike.is_empty(),
+        "at {at} ms, drawn by {:?}: {} pixels unlike the full frame's, of which {:?}",
+        ticked.last_plan(),
+        unlike.len(),
+        &unlike[..12.min(unlike.len())]
+    );
     part
 }
 

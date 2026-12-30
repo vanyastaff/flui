@@ -1,13 +1,13 @@
-//! GPU readbacks of meshes that bend at their joints, against the same meshes made where they are bent
-//! (ADR-0592).
+//! GPU readbacks of meshes whose morph targets and joints move them, against the same meshes made where they are bent
+//! (ADR-0592, ADR-0600).
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
     scene3d::{
-        AlphaMode, Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d,
-        SkinPose3d, VertexJoints,
+        AlphaMode, Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, MorphTarget3d,
+        MorphWeights3d, PbrMaterial, Scene3d, SkinPose3d, VertexJoints, VertexOffset3d,
     },
     styling::Color,
 };
@@ -52,8 +52,8 @@ fn scene(instances: impl IntoIterator<Item = MeshInstance3d>) -> Scene3d {
 /// Red-check: every instance is drawn with the vertices of the mesh
 /// ```diff
 /// src/replay/scene3d/bent.rs
-/// -            bent: instance.bent_vertices().is_some().then(index),
-/// +            bent: instance.bent_vertices().is_none().then(index).filter(|_| false),
+/// -            bent: instance.is_bent().then(index),
+/// +            bent: (!instance.is_bent()).then(index).filter(|_| false),
 /// ```
 ///
 /// Red-check: the instances of a mesh share the vertices of the first
@@ -76,16 +76,27 @@ fn a_bent_mesh_is_drawn_as_one_made_so() {
     };
     let mesh = cube();
     let still = Matrix4::IDENTITY;
-    // Far to the left with its head turned, and to the right with its foot drawn out.
+    // Far to the left with its head turned.
     let away = Matrix4::translation(-1.1, 0.2, 0.0);
     let turned = away * Matrix4::rotation_z(0.6) * Matrix4::rotation_y(0.4);
-    let poses = [
-        Some(SkinPose3d::new([away, turned])),
-        None,
-        Some(SkinPose3d::new([
-            Matrix4::translation(0.9, -0.3, 0.2) * Matrix4::scaling(1.4, 0.5, 1.0),
-            Matrix4::translation(0.9, 0.0, 0.0),
-        ])),
+    // To the right by its target alone, higher and drawn out at the head.
+    let to_the_right = mesh.vertices().iter().zip(0..).map(|(vertex, at)| {
+        let head = if vertex.position[1] > 0.0 { 1.5 } else { 0.5 };
+        let [x, y, z] = vertex.position;
+        VertexOffset3d {
+            vertex: at,
+            position: [1.8 + x * head, 0.2 + y * head, z * head],
+            normal: [0.4, 0.0, 0.0],
+            ..VertexOffset3d::default()
+        }
+    });
+    let to_the_right = MorphTarget3d::new(to_the_right);
+    let mesh = mesh.with_morph_targets(vec![to_the_right]);
+    let mesh = mesh.expect("an offset for each vertex");
+    let shown = [
+        (Some(SkinPose3d::new([away, turned])), None),
+        (None, None),
+        (None, Some(0.5)),
     ];
     for (case, mode, alpha) in [
         ("opaque", AlphaMode::Opaque, 255),
@@ -94,12 +105,11 @@ fn a_bent_mesh_is_drawn_as_one_made_so() {
     ] {
         let material = PbrMaterial::from_color(Color::rgba(220, 120, 40, alpha), 0.6);
         let material = material.alpha_mode(mode);
-        let instances = poses.iter().map(|pose| {
-            let instance = MeshInstance3d::new(mesh.clone(), material.clone(), still);
-            match pose {
-                Some(pose) => instance.posed(pose.clone()),
-                None => instance,
-            }
+        let instances = shown.iter().map(|(pose, weight)| {
+            let mut instance = MeshInstance3d::new(mesh.clone(), material.clone(), still);
+            instance.pose = pose.clone();
+            instance.weights = weight.map(|weight| MorphWeights3d::new([weight]));
+            instance
         });
         let bent = render_160x100(&renderer, scene(instances.clone()));
         let made = render_160x100(&renderer, scene(instances.map(made_bent)));

@@ -13,6 +13,7 @@
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::view::element::SliverPersistentHeaderDelegate;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::StatelessView;
@@ -152,6 +153,13 @@ impl SliverAppBar {
     #[must_use]
     pub fn shadow_color(mut self, color: Color) -> Self {
         self.app_bar = self.app_bar.shadow_color(color);
+        self
+    }
+
+    /// Sets the icons of the status bar over this bar. See [`AppBar::system_overlay_style`].
+    #[must_use]
+    pub fn system_overlay_style(mut self, style: SystemUiOverlayStyle) -> Self {
+        self.app_bar = self.app_bar.system_overlay_style(style);
         self
     }
 

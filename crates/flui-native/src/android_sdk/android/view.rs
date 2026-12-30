@@ -160,13 +160,6 @@ bind_java_type! {
 }
 
 bind_java_type! {
-    pub WindowApi29 => "android.view.Window",
-    methods {
-        fn set_navigation_bar_contrast_enforced(arg0: jboolean),
-    },
-}
-
-bind_java_type! {
     pub WindowApi30 => "android.view.Window",
     type_map = {
         crate::android_sdk::android::view::WindowInsetsControllerApi30 => "android.view.WindowInsetsController",

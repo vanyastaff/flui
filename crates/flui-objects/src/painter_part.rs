@@ -1,4 +1,4 @@
-//! A painter a render object shows, with what the object keeps for it while it is attached.
+//! A painter a render object shows, as a part of its configuration.
 
 use std::rc::Rc;
 
@@ -8,6 +8,7 @@ use flui_rendering::{
     RenderUpdateImpact,
     context::PaintContext,
     delegates::{CustomPaintContext, CustomPainter},
+    layout::{RenderConfig, Sampling, Watches},
     pipeline::LocalRenderInvalidationHandle,
 };
 
@@ -18,18 +19,20 @@ use crate::subscription::RenderSubscription;
 const PAINTER_MARKS: RenderUpdateImpact =
     RenderUpdateImpact::PAINT.union(RenderUpdateImpact::SEMANTICS);
 
-/// A [`CustomPainter`] in a render object, listened to through [`CustomPainter::repaint`] from
-/// [`listen`](Self::listen) to [`silence`](Self::silence).
+/// A [`CustomPainter`] in a render object, listened to through [`CustomPainter::repaint`] while the
+/// object is mounted.
 ///
-/// Every call into the painter is application code. Those that change the part take the caller's
-/// [`FirstPanic`], so an object with two painters finishes both.
+/// Its [`RenderConfig`] is written by hand: a painter has no equality, and says itself whether
+/// another in its place shows something else.
 #[derive(Debug)]
 pub(crate) struct PainterPart {
     // Dropped before the painter whose listenable it listens to.
     listener: Option<RenderSubscription>,
+    /// Whether the painter named its listenable, or that it has none: it is asked once.
+    is_asked: bool,
     painter: Rc<dyn CustomPainter>,
     /// The latest report that the painter's motion tracks rest: one that rests by then is not
-    /// stated again. A painter that [`update`](Self::update) takes over is held to it too.
+    /// stated again. A painter that an update takes over is held to it too.
     settled: Option<TrackTime>,
     /// What its object reads of the painter: a painter whose regions nobody asks for marks a paint
     /// alone.
@@ -41,14 +44,11 @@ impl PainterPart {
     pub(crate) const fn new(painter: Rc<dyn CustomPainter>) -> Self {
         Self {
             listener: None,
+            is_asked: false,
             painter,
             settled: None,
             marks: PAINTER_MARKS,
         }
-    }
-
-    pub(crate) const fn painter(&self) -> &Rc<dyn CustomPainter> {
-        &self.painter
     }
 
     /// The same, in an object that reads the picture alone.
@@ -57,103 +57,18 @@ impl PainterPart {
         self
     }
 
-    /// Takes over the painter of `next`, to be listened to by the next [`listen`](Self::listen),
-    /// and answers what that marks. The replaced painter and its subscription are left in `next`.
-    ///
-    /// A comparison that panics leaves both as they are.
-    pub(crate) fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
-        if Rc::ptr_eq(&self.painter, &next.painter) {
-            return RenderUpdateImpact::NONE;
-        }
-        let impact = self.difference(&next.painter);
-        std::mem::swap(&mut self.painter, &mut next.painter);
-        std::mem::swap(&mut self.listener, &mut next.listener);
-        impact
-    }
-
-    /// Whether the painter is listened to.
-    pub(crate) const fn is_heard(&self) -> bool {
-        self.listener.is_some()
-    }
-
-    /// Shows `next` in place of `shown`, listened to for `node`, and answers what that marks. Tracks
-    /// that rest by `settled`, the latest report the object had, are not stated again.
-    ///
-    /// A painter that arrives, leaves or is of another type marks everything a painter can; one of
-    /// the same type says what differs. A comparison that panics leaves `shown` as it is. A panic
-    /// after that leaves `next` shown and `node` marked.
-    pub(crate) fn replace(
-        shown: &mut Option<Self>,
-        next: Option<Rc<dyn CustomPainter>>,
-        settled: Option<TrackTime>,
-        node: Option<&LocalRenderInvalidationHandle>,
-    ) -> RenderUpdateImpact {
-        let mut failure = FirstPanic::new();
-        let impact = failure.contain(|| match (&*shown, &next) {
-            (None, None) => RenderUpdateImpact::NONE,
-            (Some(shown), Some(next)) => shown.difference(next),
-            (Some(_), None) | (None, Some(_)) => PAINTER_MARKS,
-        });
-        let Some(impact) = impact else {
-            failure.retire(next);
-            failure.resume();
-            return RenderUpdateImpact::NONE;
-        };
-        let mut outgoing = std::mem::replace(shown, next.map(Self::new));
-        if let Some(outgoing) = &mut outgoing {
-            outgoing.silence(&mut failure);
-        }
-        if let Some(shown) = shown {
-            shown.settled = settled;
-            shown.listen(node, &mut failure);
-        }
-        failure.retire(outgoing);
-        if failure.is_held()
-            && let Some(node) = node
-        {
-            failure.contain(|| {
-                let _ = node.request_update(impact);
-            });
-        }
-        failure.resume();
-        impact
-    }
-
-    /// Marks `node` whenever the painter's listenable tells of a change (ADR-0013). Nothing is
-    /// asked of the painter without a node.
-    pub(crate) fn listen(
-        &mut self,
-        node: Option<&LocalRenderInvalidationHandle>,
-        failure: &mut FirstPanic,
-    ) {
-        self.listener =
-            RenderSubscription::subscribe(|| self.painter.repaint(), node, self.marks, failure);
-    }
-
-    /// Ends the subscription, on the listenable it was made on.
-    pub(crate) fn silence(&mut self, failure: &mut FirstPanic) {
-        if let Some(listener) = self.listener.take() {
-            listener.close(failure);
-        }
-    }
-
-    /// Tells the painter that its tracks rest by `at`: what it drew by them is painted next as it
-    /// rests.
-    pub(crate) fn settle(&mut self, at: TrackTime, failure: &mut FirstPanic) {
-        self.settled = self.settled.max(Some(at));
-        failure.contain(|| self.painter.motion_settled(at));
+    pub(crate) const fn painter(&self) -> &Rc<dyn CustomPainter> {
+        &self.painter
     }
 
     pub(crate) fn paint<A: Arity>(&self, ctx: &mut PaintContext<'_, A>) {
         CustomPaintContext::paint_with(ctx, self.painter.as_ref(), self.settled);
     }
 
-    /// What `next` in place of the shown painter marks, painting and semantics apart.
-    fn difference(&self, next: &Rc<dyn CustomPainter>) -> RenderUpdateImpact {
-        if Rc::ptr_eq(&self.painter, next) {
-            return RenderUpdateImpact::NONE;
-        }
-        if !crate::dynamic_type::same_concrete_type(&*self.painter, &**next) {
+    /// What `next` in place of the shown painter marks, painting and semantics apart. One of another
+    /// type marks everything its object reads; one of the same type says what differs.
+    fn difference(&self, next: &dyn CustomPainter) -> RenderUpdateImpact {
+        if !crate::dynamic_type::same_concrete_type(&*self.painter, next) {
             return self.marks;
         }
         let mut impact = RenderUpdateImpact::NONE;
@@ -166,5 +81,137 @@ impl PainterPart {
             impact |= RenderUpdateImpact::SEMANTICS;
         }
         impact
+    }
+}
+
+impl RenderConfig for PainterPart {
+    type Recall = ();
+
+    /// Takes over the painter of `next`. A comparison that panics leaves both as they are.
+    fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
+        if Rc::ptr_eq(&self.painter, &next.painter) {
+            return RenderUpdateImpact::NONE;
+        }
+        let impact = self.difference(next.painter.as_ref());
+        std::mem::swap(&mut self.painter, &mut next.painter);
+        std::mem::swap(&mut self.listener, &mut next.listener);
+        std::mem::swap(&mut self.is_asked, &mut next.is_asked);
+        impact
+    }
+
+    fn visit_watched(&mut self, visit: &mut dyn FnMut(&mut dyn Watches)) {
+        visit(self);
+    }
+}
+
+impl Watches for PainterPart {
+    /// A painter that panics as it is asked for its listenable, or as that is listened to, is asked
+    /// again at the next update.
+    fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
+        if !self.is_asked {
+            let mut failure = FirstPanic::new();
+            self.listener = RenderSubscription::subscribe(
+                || self.painter.repaint(),
+                Some(node),
+                self.marks,
+                &mut failure,
+            );
+            self.is_asked = !failure.is_held();
+            failure.resume();
+        }
+        RenderUpdateImpact::NONE
+    }
+
+    fn silence(&mut self, failure: &mut FirstPanic) {
+        self.is_asked = false;
+        if let Some(listener) = self.listener.take() {
+            listener.close(failure);
+        }
+    }
+
+    /// Tells the painter that its tracks rest by `at`: what it drew by them is painted next as it
+    /// rests.
+    fn settle(&mut self, at: TrackTime, sampling: &mut Sampling) -> RenderUpdateImpact {
+        self.settled = self.settled.max(Some(at));
+        sampling
+            .failure()
+            .contain(|| self.painter.motion_settled(at));
+        RenderUpdateImpact::PAINT
+    }
+}
+
+/// The place of a painter that may be absent.
+///
+/// It remembers the latest report that the tracks of its object rest while it is empty too, so a
+/// painter that arrives after one states no track that rests by then.
+#[derive(Debug)]
+pub(crate) struct PainterPlace {
+    part: Option<PainterPart>,
+    settled: Option<TrackTime>,
+}
+
+impl PainterPlace {
+    pub(crate) fn new(painter: Option<Rc<dyn CustomPainter>>) -> Self {
+        Self {
+            part: painter.map(PainterPart::new),
+            settled: None,
+        }
+    }
+
+    pub(crate) fn painter(&self) -> Option<&Rc<dyn CustomPainter>> {
+        self.part.as_ref().map(PainterPart::painter)
+    }
+
+    pub(crate) fn paint<A: Arity>(&self, ctx: &mut PaintContext<'_, A>) {
+        if let Some(part) = &self.part {
+            part.paint(ctx);
+        }
+    }
+
+    /// Lets go of the painter, whose `Drop` and whose listenable are application code.
+    pub(crate) fn clear(&mut self, failure: &mut FirstPanic) {
+        if let Some(mut part) = self.part.take() {
+            part.silence(failure);
+            failure.retire(part);
+        }
+    }
+}
+
+impl RenderConfig for PainterPlace {
+    type Recall = ();
+
+    fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
+        match (&mut self.part, &mut next.part) {
+            (None, None) => RenderUpdateImpact::NONE,
+            (Some(shown), Some(next)) => shown.update(next),
+            _ => {
+                std::mem::swap(&mut self.part, &mut next.part);
+                if let Some(arrived) = &mut self.part {
+                    arrived.settled = self.settled;
+                }
+                PAINTER_MARKS
+            }
+        }
+    }
+
+    fn visit_watched(&mut self, visit: &mut dyn FnMut(&mut dyn Watches)) {
+        visit(self);
+    }
+}
+
+impl Watches for PainterPlace {
+    fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
+        (self.part.as_mut()).map_or(RenderUpdateImpact::NONE, |part| part.listen(node))
+    }
+
+    fn silence(&mut self, failure: &mut FirstPanic) {
+        if let Some(part) = &mut self.part {
+            part.silence(failure);
+        }
+    }
+
+    fn settle(&mut self, at: TrackTime, sampling: &mut Sampling) -> RenderUpdateImpact {
+        self.settled = self.settled.max(Some(at));
+        (self.part.as_mut()).map_or(RenderUpdateImpact::NONE, |part| part.settle(at, sampling))
     }
 }

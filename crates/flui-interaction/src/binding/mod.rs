@@ -171,9 +171,9 @@ use crate::{
     },
     ids::{EmbeddedSurfaceId, InputSurface, PointerId, SurfaceIdsExhausted},
     pointer::{
-        DownHit, HitPaths, HitTestResult, MouseTracker, PanZoomAdmissionAuthority,
-        PointerMotionKind, PointerRouter, ResolvedRouteToken, SamplingClock, TapRegionRegistry,
-        pointer_capture::ContactCapture,
+        DEFAULT_SAMPLE_PERIOD, DownHit, HitPaths, HitTestResult, MouseTracker,
+        PanZoomAdmissionAuthority, PointerMotionKind, PointerRouter, ResolvedRouteToken,
+        TapRegionRegistry, pointer_capture::ContactCapture,
     },
 };
 
@@ -394,9 +394,9 @@ pub struct GestureBinding {
     /// Mode changes are accepted only while there are no active contacts.
     resampling_enabled: Cell<bool>,
 
-    /// Frame-paced clock that produces `(now, next)` pairs for the
-    /// resamplers. Only consulted when `resampling_enabled` is true.
-    sampling_clock: Cell<SamplingClock>,
+    /// The time between two frames, which a sample looks ahead by. Read
+    /// only while `resampling_enabled` is true.
+    sample_period: Cell<web_time::Duration>,
     clock: Rc<dyn MonotonicClock>,
 
     /// Routes pointer events to registered handlers.
@@ -494,7 +494,7 @@ impl GestureBinding {
             pan_zooms: PanZoomSequences::default(),
             touchpad_swipes: touchpad_swipes::TouchpadSwipes::default(),
             resampling_enabled: Cell::new(false),
-            sampling_clock: Cell::new(SamplingClock::default()),
+            sample_period: Cell::new(DEFAULT_SAMPLE_PERIOD),
             clock: Rc::clone(&clock),
             pointer_router: PointerRouter::new(),
             mouse_tracker: MouseTracker::new(),
@@ -732,7 +732,7 @@ impl GestureBinding {
     ///
     /// Off by default. When on, every pointer that emits a `Move` event
     /// gets its own [`PointerEventResampler`](crate::pointer::PointerEventResampler) (one per `PointerId`),
-    /// paced by the configured [`SamplingClock`]. On
+    /// paced by [`Self::sample_period`]. On
     /// [`Self::flush_pending_moves`], each resampler is sampled once
     /// per frame and the resampled events are dispatched through the
     /// same routing path as direct events.
@@ -766,27 +766,28 @@ impl GestureBinding {
         self.resampling_enabled.get()
     }
 
-    /// Replace the sampling clock used to pace resamplers.
-    ///
-    /// Existing per-pointer resamplers are **not** reset — they pick
-    /// up the new cadence on their next `sample()` call. Caller is
-    /// responsible for ensuring the new clock's period is sensible
-    /// for the input devices currently being tracked.
-    pub fn set_sampling_clock(&self, clock: SamplingClock) {
-        self.sampling_clock.set(clock);
+    /// Sets the time between two frames, which each resampler looks ahead by from its next sample
+    /// on; zero stands for [`DEFAULT_SAMPLE_PERIOD`], since a sample needs a later one to look to.
+    pub fn set_sample_period(&self, period: web_time::Duration) {
+        let period = if period.is_zero() {
+            DEFAULT_SAMPLE_PERIOD
+        } else {
+            period
+        };
+        self.sample_period.set(period);
     }
 
-    /// Returns a copy of the active sampling clock.
+    /// The time between two frames that resampling looks ahead by.
     #[inline]
     #[must_use]
-    pub fn sampling_clock(&self) -> SamplingClock {
-        self.sampling_clock.get()
+    pub fn sample_period(&self) -> web_time::Duration {
+        self.sample_period.get()
     }
 
     /// Number of active per-pointer resamplers.
     #[inline]
     #[must_use]
-    pub fn active_resampler_count(&self) -> usize {
+    pub(crate) fn active_resampler_count(&self) -> usize {
         self.contacts.active_resampler_count()
     }
 
@@ -1057,7 +1058,7 @@ impl GestureBinding {
             .is_resampling_enabled()
             .then(|| {
                 let now = self.clock.now();
-                now.checked_add(self.sampling_clock.get().period())
+                now.checked_add(self.sample_period.get())
                     .map(|next| (now, next))
             })
             .flatten();

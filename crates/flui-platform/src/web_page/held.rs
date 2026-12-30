@@ -956,6 +956,10 @@ impl MountedNativeView for Placed {
         self.core.in_view(self.number, |page| page.focus(from));
     }
 
+    fn unfocus(&mut self) {
+        self.core.in_view(self.number, EnginePage::unfocus);
+    }
+
     fn message(&mut self, message: &NativeViewMessage) -> Option<isize> {
         (self.core.in_view(self.number, |page| page.message(message))).flatten()
     }

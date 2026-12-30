@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-30: every pass begins with its label (§2), so a reader is told of each one and not of the named
+  ones alone
 - **Supersedes:** [ADR-0459](ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md)
   §1 only, in the layout of an entry, in who writes a stamp and in what is discarded;
   [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md) item 8, the approximation on a tiler
@@ -70,9 +72,9 @@ frame's `PassStamps`, lent by the slot's ring, and gives each pass the next pair
 
 ### §2. A pass scope is a name on a pair
 
-A pass that a reader wants told apart begins through `FrameEncoder::begin_named_pass` with its label. `PassScopeSeat`,
+Every pass begins with its label (`FrameEncoder::begin_render_pass`), so a reader tells each one apart. `PassScopeSeat`,
 the painter's seat for it and `TimestampSlots` go. Arming no longer decides what is stamped, only whether a readback
-delivers the named pairs, under ADR-0459's generations.
+delivers the pairs one by one, under ADR-0459's generations.
 
 ### §3. A pass recorded on another thread takes its pair before it is recorded
 
@@ -112,7 +114,7 @@ after is not timed. The resolve and the copy keep their own command buffers in t
 - `a_frame_with_more_passes_than_pairs_has_no_time` and `a_frame_without_a_pass_gives_its_entry_back`.
 - `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`, `frames_that_never_submit_give_their_entries_back` and
   `two_armed_slots_each_read_only_their_own_passes`, on an Apple M1 by hand and at night on a hosted Mac.
-- `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own`.
+- `a_warm_timed_frame_allocates_only_the_pass_times_it_was_asked_for`.
 
 ## Pros and cons of the options
 

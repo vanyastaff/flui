@@ -40,7 +40,7 @@ fn tick_alphas(t: &mut Tester) -> Vec<u8> {
 /// The size of each activity indicator the frame laid out.
 fn indicator_sizes(t: &mut Tester) -> Vec<Option<Size>> {
     t.frame()
-        .render_all::<RenderCustomPaint>()
+        .render_all::<Mounted<RenderCustomPaint>>()
         .into_iter()
         .map(|geometry| geometry.size)
         .collect()

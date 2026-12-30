@@ -143,6 +143,7 @@ where
         routes.adopt(&host);
         let presentation_window =
             super::configured_presentation_window(std::rc::Rc::clone(&host), &config);
+        let uncovered = super::uncovered_color::UncoveredColor::of(&host);
         let window = std::rc::Rc::clone(presentation_window.window());
 
         // 2. The window's measured geometry; its GPU slot is attached once
@@ -268,6 +269,7 @@ where
             AndroidFrameDriver {
                 raster,
                 scene_plugin,
+                uncovered,
             },
         ))?;
         let binding = frame.binding;
@@ -454,6 +456,7 @@ where
 pub(super) struct AndroidFrameDriver {
     raster: RasterSlot,
     scene_plugin: crate::app::hot_reload::ScenePlugin,
+    uncovered: super::uncovered_color::UncoveredColor,
 }
 
 impl AndroidFrameDriver {
@@ -528,6 +531,7 @@ impl AndroidFrameDriver {
         // The plugin drew the frame: the runtime's background work runs in
         // place of the widget frame.
         if let Some(owned) = plugin_frame {
+            self.uncovered.follow(ui_runtime, presentation);
             owned.finish(ui_runtime, &self.raster);
             return;
         }
@@ -551,6 +555,8 @@ impl AndroidFrameDriver {
         // executor rebuilds a lost device on its own deadline, which the wake
         // hook carries; no sleep runs on this thread, which also delivers
         // input and `MainEvent` lifecycle.
-        let _presented = self.raster.pump(ui_runtime, now, display_color);
+        if self.raster.pump(ui_runtime, now, display_color) {
+            self.uncovered.follow(ui_runtime, presentation);
+        }
     }
 }

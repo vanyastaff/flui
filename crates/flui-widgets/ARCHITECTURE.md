@@ -1075,12 +1075,12 @@ put it on something the widget owns — reached through ADR-0086's lane payload.
   `on_long_press` through these handlers, so they run synchronously in the
   drain, like a raw `Semantics` handler.
 
-**A rebuild with a fresh closure costs no semantics update.** The
-configuration compares handlers with `Rc::ptr_eq`
-(`crates/flui-semantics/src/configuration.rs`). The per-node ticket handler is
+**A rebuild with a fresh closure costs no semantics update.** The routed
+actions compare their one handler by identity (`RoutedActions`,
+`crates/flui-objects/src/proxy/semantics.rs`). The per-node ticket handler is
 minted once, at mount, and reused by every update, which replaces only the
 lane's table under the same ticket; so a closure literal in `build` leaves the
-mounted configuration equal and `set_configuration` answers `NONE`, and the
+declared actions equal and the update marks nothing, and the
 action runs the rebuilt closure
 (`rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_the_new_one`).
 
@@ -1809,7 +1809,8 @@ edits of an input method.
 
 On macOS and iOS a field takes the keys every text field of the system takes: Command with
 an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
-Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+Command+Backspace and Command+Delete to the line's start and end, Up and Down to the ends of
+a field of one line,
 and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
 Backspace and Delete goes from word to word over the punctuation between them, to the start of
 one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
@@ -1829,8 +1830,9 @@ these keys first.
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
 **Choice:** `DefaultFocusTraversal`, which `app_root` installs above every
-application root, binds the three chords (Cmd on macOS and iOS, Control
-elsewhere — a pure table resolved in each build from
+application root, binds the chords (Cmd with a letter on macOS and iOS, Control
+with a letter, Ctrl+Insert and Shift+Insert
+elsewhere: a pure table resolved in each build from
 `PlatformConvention::of`). The chord resolves at the
 primary focus like the traversal keys: an `EditableText` answers it on its own
 node, and with no text field focused nothing does, so the chord keeps

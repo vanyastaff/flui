@@ -3,12 +3,11 @@
 
 use std::sync::Arc;
 
-use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{GpuPassTime, sync::CrossThreadMutex};
 use flui_layer::{DamageRegion, Scene};
 
 use super::{
-    AcquireScript, FakeDisplay, PassTime, ScriptedAcquire, fake_display_handle,
-    noop_surface_factory,
+    AcquireScript, FakeDisplay, ScriptedAcquire, fake_display_handle, noop_surface_factory,
 };
 use crate::{
     error::{Error, Result},
@@ -766,11 +765,12 @@ impl<'a> ScriptedWindowSlot<'a> {
     /// # Panics
     /// Panics if `renderer` is currently busy.
     #[must_use]
-    pub fn take_pass_times(&mut self) -> Vec<PassTime> {
+    pub fn take_pass_times(&mut self) -> Vec<GpuPassTime> {
         let slot = self.slot;
         self.renderer
-            .with_testing_context(|context, _| Ok(context.take_pass_times(slot).1))
+            .with_testing_context(|context, _| Ok(context.take_pass_times(slot)))
             .expect("scripted window slot is idle")
+            .map_or_else(Vec::new, |times| times.passes)
     }
 
     /// Reads back the 4-byte-per-pixel bytes of the last presented swapchain

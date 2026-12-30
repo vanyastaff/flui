@@ -245,6 +245,8 @@ windows-collections = "0.3"
 # The matrices `DirectComposition` takes, which `windows` 0.62 names and does
 # not re-export. The version it resolves, so no second copy.
 windows-numerics = "0.3"
+# Edge's WebView2, over the same `windows` line.
+webview2-com = "0.39.1"
 
 # COLLECTIONS - Used by multiple crates
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
@@ -304,6 +306,9 @@ objc2-core-foundation = { version = "0.3.2", default-features = false }
 # accessibility API assistive technology reads (`AXUIElement`), of the same generation.
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false }
+# The pages of flui-webview, of the same generation. Its `WKWebView` and the delegates' methods are
+# there for macOS alone, so the crate declares what it calls of them.
+objc2-web-kit = { version = "0.3.2", default-features = false }
 dispatch2 = "0.3.1"
 block2 = "0.6.2"
 # ANDROID - the NativeActivity glue flui-native and flui-app share.

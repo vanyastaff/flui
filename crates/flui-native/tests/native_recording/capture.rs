@@ -120,10 +120,22 @@ pub fn shape(recording: &NativeRecording) -> Vec<String> {
             | Row::Gap { .. } => {}
         }
     }
-    super::transcript(&device.replay().expect("a registry's recording replays"))
-        .iter()
-        .map(|line| without_times(line))
-        .collect()
+    let mut lines: Vec<String> =
+        super::transcript(&device.replay().expect("a registry's recording replays"))
+            .iter()
+            .map(|line| without_times(line))
+            .collect();
+    // The system says that a device went when it notices, before or after the next one came:
+    // devices that come and go with nothing between them are put in one order.
+    for run in lines.chunk_by_mut(|one, next| is_of_a_device(one) && is_of_a_device(next)) {
+        run.sort_unstable();
+    }
+    lines
+}
+
+/// Whether `line` says that a device came or went.
+fn is_of_a_device(line: &str) -> bool {
+    line.starts_with("device")
 }
 
 /// `line` with every ` t=<nanoseconds>` written ` t=_`.

@@ -1598,11 +1598,12 @@ mod native_windows {
             let callback_replacement = Rc::clone(&replacement);
             let callback_replacement_closes = Arc::clone(&replacement_closes);
             window.handler.react_to_input(move |event| {
-                if matches!(event, flui_platform::PlatformInput::Capabilities(_)) {
+                // The mouse of the desktop may stand over the window that opened under it.
+                let Some(key) = event.as_keyboard() else {
                     return flui_platform::DispatchEventResult::default();
-                }
+                };
                 assert_eq!(
-                    event.as_keyboard().expect("native key event").key,
+                    key.key,
                     flui_platform::input::keyboard::Key::Named(
                         flui_platform::input::keyboard::NamedKey::F4
                     )

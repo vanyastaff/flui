@@ -18,7 +18,6 @@
   (which flipped negative velocities) and never panics.
 - **`PointerEventResampler`** (`flui-interaction`) places events by their own time, interpolates
   at `(sample - last) / (next - last)`, and coalesces moves instead of dropping events when full.
-- **`SamplingClock::tick`** (`flui-interaction`) returns a window for `Manual` clocks too.
 - **`PointerPanZoomEvent::Update`** (`flui-interaction`): `scale` and `rotation` are documented as
   per-tick deltas (as delivered); a non-finite or non-positive scale and a non-finite rotation
   become the identity.

@@ -4,23 +4,23 @@ use std::{sync::Arc, time::Duration};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::super::model::{Channel, Interpolation, Keys, Motion, Node, Place, Track};
+use super::super::model::{Channel, Interpolation, Keys, Motion, Place, Track};
 use super::{
     GlbError,
-    buffers::Buffers,
+    buffers::{Buffers, MAX_VECTORS},
     json::{JsonObject, JsonValue, whole_number},
     nodes::Placed,
 };
 
-/// Vectors and times all the animations of a file may hold together: an hour of a hundred nodes keyed
-/// ten times a second. Many channels may name one accessor, so the bytes of a file do not bound it.
-const MAX_ANIMATION_VECTORS: usize = 4_194_304;
+/// Vectors, weights and times all the animations of a file may hold together: an hour of a hundred nodes
+/// keyed ten times a second. Many channels may name one accessor, so the bytes of a file do not bound it.
+const MAX_ANIMATION_VECTORS: usize = MAX_VECTORS;
 
 /// The animations `root` lists, for the nodes `placed`.
 ///
-/// A channel whose target names no node, or a property that has no place here (the `weights` of a morph
-/// target, one of an extension), moves nothing, and one of a node outside the scene has nothing to move:
-/// their keys count for the duration alone.
+/// A channel whose target names no node, or a property that has no place here (one of an extension, or the
+/// `weights` of a node without morph targets), moves nothing, and one of a node outside the scene has nothing
+/// to move: their keys count for the duration alone.
 pub(super) fn read_animations(
     root: &JsonObject,
     buffers: &Buffers<'_>,
@@ -74,18 +74,28 @@ fn read_motion(
         let Some(node) = *node.ok_or(GlbError::MalformedChunk)? else {
             continue;
         };
-        let is_free = matches!(
-            placed.nodes[node],
-            Node {
-                place: Place::Posed(_),
-                ..
-            }
-        );
-        if !is_free || !moved.insert((node, property)) {
+        if !moved.insert((node, property)) {
             return Err(GlbError::MalformedChunk);
         }
-        let track = read_track(property, sampler, times, source)?;
-        channels.push(Channel { node, track });
+        match property {
+            Property::Weights => {
+                let weights = placed
+                    .weights
+                    .binary_search_by_key(&node, |(node, _)| *node);
+                if let Ok(weights) = weights {
+                    let targets = placed.weights[weights].1.weights().len();
+                    let keys = read_weights(targets, sampler, times, source)?;
+                    channels.push(Channel::Weights { weights, keys });
+                }
+            }
+            Property::Place(part) => {
+                if !matches!(placed.nodes[node].place, Place::Posed(_)) {
+                    return Err(GlbError::MalformedChunk);
+                }
+                let track = read_track(part, sampler, times, source)?;
+                channels.push(Channel::Node { node, track });
+            }
+        }
     }
     let name = animation.get("name").and_then(JsonValue::as_str);
     Ok(Motion {
@@ -109,6 +119,12 @@ fn duration(end: f32) -> Option<Duration> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Property {
+    Place(PlacePart),
+    Weights,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PlacePart {
     Translation,
     Rotation,
     Scale,
@@ -117,9 +133,10 @@ enum Property {
 impl Property {
     fn named(path: &str) -> Option<Self> {
         match path {
-            "translation" => Some(Self::Translation),
-            "rotation" => Some(Self::Rotation),
-            "scale" => Some(Self::Scale),
+            "translation" => Some(Self::Place(PlacePart::Translation)),
+            "rotation" => Some(Self::Place(PlacePart::Rotation)),
+            "scale" => Some(Self::Place(PlacePart::Scale)),
+            "weights" => Some(Self::Weights),
             _ => None,
         }
     }
@@ -130,12 +147,11 @@ fn accessor(sampler: &JsonObject, name: &str) -> Result<usize, GlbError> {
     at.ok_or(GlbError::MalformedChunk)
 }
 
-fn read_track(
-    property: Property,
+/// How `sampler` goes between its keys, and the accessor of their values, taken from what is `left`.
+fn read_sampler(
     sampler: &JsonObject,
-    times: Arc<[f32]>,
     source: &mut KeySource<'_>,
-) -> Result<Track, GlbError> {
+) -> Result<(Interpolation, usize), GlbError> {
     let interpolation = match sampler.get("interpolation").and_then(JsonValue::as_str) {
         None | Some("LINEAR") => Interpolation::Linear,
         Some("STEP") => Interpolation::Step,
@@ -144,15 +160,25 @@ fn read_track(
     };
     let output = accessor(sampler, "output")?;
     source.take(source.buffers.count(output)?)?;
-    Ok(match property {
-        Property::Translation => {
-            Track::Translation(keys(times, source.buffers.floats(output)?, interpolation)?)
+    Ok((interpolation, output))
+}
+
+/// The track of a `part` of a node's place.
+fn read_track(
+    part: PlacePart,
+    sampler: &JsonObject,
+    times: Arc<[f32]>,
+    source: &mut KeySource<'_>,
+) -> Result<Track, GlbError> {
+    let (interpolation, output) = read_sampler(sampler, source)?;
+    let buffers = source.buffers;
+    Ok(match part {
+        PlacePart::Translation => {
+            Track::Translation(keys(times, buffers.floats(output)?, 1, interpolation)?)
         }
-        Property::Scale => {
-            Track::Scale(keys(times, source.buffers.floats(output)?, interpolation)?)
-        }
-        Property::Rotation => {
-            let turns = keys(times, source.buffers.normalized(output)?, interpolation)?;
+        PlacePart::Scale => Track::Scale(keys(times, buffers.floats(output)?, 1, interpolation)?),
+        PlacePart::Rotation => {
+            let turns = keys(times, buffers.normalized(output)?, 1, interpolation)?;
             // Between two keys that point somewhere there is always an arc.
             let points = |turn: [f64; 4]| turn.iter().any(|part| part.abs() > 1e-6);
             if !turns.values().all(points) {
@@ -163,15 +189,28 @@ fn read_track(
     })
 }
 
+/// The keys of the weights of `targets` morph targets.
+fn read_weights(
+    targets: usize,
+    sampler: &JsonObject,
+    times: Arc<[f32]>,
+    source: &mut KeySource<'_>,
+) -> Result<Keys<1>, GlbError> {
+    let (interpolation, output) = read_sampler(sampler, source)?;
+    let weights = source.buffers.normalized(output)?;
+    keys(times, weights, targets, interpolation)
+}
+
 fn keys<const N: usize>(
     times: Arc<[f32]>,
     values: Vec<[f32; N]>,
+    row: usize,
     interpolation: Interpolation,
 ) -> Result<Keys<N>, GlbError> {
     if !values.iter().flatten().all(|part| part.is_finite()) {
         return Err(GlbError::InvalidAccessor);
     }
-    Keys::try_new(times, values, interpolation).ok_or(GlbError::InvalidAccessor)
+    Keys::try_new(times, values, row, interpolation).ok_or(GlbError::InvalidAccessor)
 }
 
 /// The accessors the samplers of a file read, within what its animations may hold.

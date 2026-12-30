@@ -521,6 +521,7 @@ impl UiRuntime {
                 segment: telemetry.segment,
                 submit_at,
                 cut,
+                raster: raster_counters.copied(),
             };
             // A frame that commits the current tree is through: the next dropped frame starts a
             // fresh streak. An older frame's commit leaves the streak and the paced retry a newer
