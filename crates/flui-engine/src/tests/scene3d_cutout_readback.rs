@@ -167,7 +167,7 @@ fn the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one() {
     // The jump lies between two pixels that take their derivative together.
     // An anisotropic sampler takes some of the neighbour, which is a sample of the four at most.
     let image = alphas(|x, _| if x < 81 { 0 } else { 255 });
-    for (cutoff, whole) in [(0.2, 1.0), (0.8, 1.0), (0.4, 0.5)] {
+    for (cutoff, whole) in [(0.2, 1.0), (0.8, 1.0), (0.45, 0.5)] {
         let mut material = cutout(image.clone(), cutoff, [GLOW; 3]);
         material.base_color[3] = whole;
         let scene = unlit(front_orthographic())
