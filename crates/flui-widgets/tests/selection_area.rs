@@ -819,7 +819,7 @@ pub(crate) fn a_line_limit_bounds_what_a_paragraph_reports() {
 /// A text cut by its overflow publishes the runs of all of it, those an ellipsis stands for
 /// among them, and a selection from the first to the last reports the whole text.
 pub(crate) fn a_cut_text_is_read_and_reported_whole() {
-    use flui_painting::typography::TextOverflow;
+    use flui_painting::typography::{TextOverflow, TextWrap};
     use flui_widgets::SizedBox;
 
     const NAME: &str = "Quarterly report for the board.pdf";
@@ -830,7 +830,7 @@ pub(crate) fn a_cut_text_is_read_and_reported_whole() {
         TextOverflow::StartEllipsis,
         TextOverflow::MiddleEllipsis,
     ] {
-        let text = Text::new(NAME).wrap(false).overflow(overflow);
+        let text = Text::new(NAME).wrap(TextWrap::NoWrap).overflow(overflow);
         let (area, seen) = recorded_area(SizedBox::width(200.0).child(text));
         let mut laid = mounted(area);
         let (runs, end) = {
@@ -943,9 +943,9 @@ pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
 /// label (the text holds its runs itself, so no region holds "Hi ").
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -        } else if is_overridden() {
+/// -        } else if is_read_in_parts() {
 /// -            Reading::Regions
-/// +        } else if is_overridden() {
+/// +        } else if is_read_in_parts() {
 /// +            Reading::Label
 /// ```
 /// Red-check: publish no region for a silenced span (its runs have no owner,
@@ -1270,7 +1270,7 @@ fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
 /// no region holds runs).
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -            self.interaction().runs.region_edges()
+/// -            self.interaction().runs.region_edges(self.cuts())
 /// +            Vec::new()
 /// ```
 /// Red-check: leave the runs on the paragraph (a link holds none).

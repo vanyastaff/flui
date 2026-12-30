@@ -13,6 +13,7 @@ use super::clip_stretch::{ClipStretch, clip_stretches};
 use super::run_clip::{reads_a_mask, run_clip};
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, MeshBuffers, OpenPass, ScissorRect,
+    beneath::reads_beneath,
     coverage::run_needs_portable,
     early_z::OrdinaryInputs,
     path_meshes::{PreparedResidentMeshes, PreparedTess},
@@ -26,7 +27,10 @@ use crate::{
         samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::Result,
-    pipelines::{runs::RunPipeline, variants::needs_portable},
+    pipelines::{
+        runs::RunPipeline,
+        variants::{BlendKey, needs_portable},
+    },
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         clip_chain::ClipForm,
@@ -47,6 +51,7 @@ use crate::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
+    shaders::keys::BlendSources,
 };
 
 // Render-pass state is local: barriers start a fresh cache. Pipeline families
@@ -60,7 +65,7 @@ pub(super) struct QuadReplayState {
     /// stops; `None` when unknown.
     secondary: Option<u8>,
     instanced_pipeline: Option<RunPipeline>,
-    gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode, PassDepth)>,
+    gradient_pipeline: Option<(GradientKind, BlendKey, PassDepth)>,
     /// What slot 1 holds: `0..=8` the typed arena of that index, `9` the
     /// external images' instances, `10` the cached images'.
     vertex_slot: Option<usize>,
@@ -124,8 +129,8 @@ pub(super) struct PreparedSegment<'a> {
     /// A pass that leaves the edges of triangles to its rects drops that
     /// field and keeps this one, since a fill's tiles have no such edge.
     pub(super) path_tiles: Option<&'a PreparedResidentMeshes<'a>>,
-    cached_images: Option<&'a super::PreparedCachedImages>,
-    external_images_buffer: Option<&'a wgpu::Buffer>,
+    cached_images: Option<&'a super::PreparedImages>,
+    external_images: Option<&'a super::PreparedImages>,
     pub(super) buffers: &'a [Option<wgpu::Buffer>; 9],
     pub(super) gradient_mesh: Option<&'a MeshBuffers>,
     pub(super) textured_mesh: Option<&'a MeshBuffers>,
@@ -142,20 +147,14 @@ pub(super) struct PreparedSegment<'a> {
 
 impl PreparedSegment<'_> {
     /// Whether `run`, which does not isolate its coverage, draws in a pass it
-    /// may share with other runs: what it draws from was uploaded, and no
-    /// image of it takes a filter pass.
+    /// may share with other runs: what it draws from was uploaded.
     fn draws_in_a_shared_pass(&self, run: &RecordedRun) -> bool {
         match &run.kind {
             DrawRun::Tess(_) => self.tess.is_some(),
             DrawRun::ResidentMesh(_) => self.resident_meshes.is_some(),
             DrawRun::PathTiles(_) => self.path_tiles.is_some(),
-            DrawRun::CachedImage(range) => {
-                self.cached_images.is_some()
-                    && self.segment.cached_images[range.clone()]
-                        .iter()
-                        .all(|draw| draw.filter.is_none())
-            }
-            DrawRun::ExternalImage(_) => self.external_images_buffer.is_some(),
+            DrawRun::CachedImage(_) => self.cached_images.is_some(),
+            DrawRun::ExternalImage(_) | DrawRun::ReadingImage(_) => self.external_images.is_some(),
             _ => true,
         }
     }
@@ -773,27 +772,19 @@ mod gradient_ramp_tests {
 }
 
 /// The run after the last that the ordered pass opened at `start` draws: the
-/// first run from `start` on that is drawn in passes of its own, a cached
-/// image run the pass cannot draw (its images unprepared or filtered), one
+/// first run from `start` on that is drawn in passes of its own, one
 /// that asks for another kind of pass than those before it ([`PassKind`]), or
 /// a run whose `SingleCoverage::Required` draws would push the pass past
 /// `u16::MAX` (`65_535`) depth steps (ADR-0481 §2).
-pub(crate) fn pass_end(
-    device: &wgpu::Device,
-    segment: &DrawSegment,
-    start: usize,
-    cached_images_prepared: bool,
-) -> usize {
+pub(crate) fn pass_end(device: &wgpu::Device, segment: &DrawSegment, start: usize) -> usize {
     let mut steps = 0_usize;
     let mut pass = PassKind::Any;
     for (offset, run) in segment.runs[start..].iter().enumerate() {
-        let is_barrier = super::coverage::run_needs_portable(device, segment, run)
-            || matches!(&run.kind, DrawRun::CachedImage(range)
-                if !cached_images_prepared
-                    || segment.cached_images[range.clone()]
-                        .iter()
-                        .any(|draw| draw.filter.is_some()));
-        if is_barrier {
+        if super::coverage::run_needs_portable(device, segment, run) {
+            return start + offset;
+        }
+        // What it reads is what the pass before it leaves.
+        if offset > 0 && reads_beneath(run) {
             return start + offset;
         }
         let asked = PassKind::of(segment, run);
@@ -919,6 +910,10 @@ fn check_coverage_blends(
             // A fill is recorded as tiles only under a mode their coverage is exact under
             // (`PipelineKey::for_tiles`).
             DrawRun::PathTiles(_) => {}
+            // What lies under its quads is copied from the target.
+            DrawRun::ReadingImage(_) if target.texture.is_none() => {
+                return Err(crate::error::Error::CompositeBackdropUnavailable);
+            }
             DrawRun::ShaderFill(range) => {
                 for fill in &segment.shader_fills[range.clone()] {
                     check(fill.blend, keeps_coverage_apart(fill))?;
@@ -981,30 +976,31 @@ impl GpuReplay {
         }
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
         // Asked before anything of the segment is uploaded.
-        let occluder_depth = self.take_occluder_depth(segment, ctx);
+        // Opaque boxes hide what is painted up to the first run that reads what is under it: that is
+        // most of a page, whose draws the run order brings before such a run where they do not meet it.
+        let first_reading = segment.runs.iter().position(reads_beneath);
+        let hidden = 0..first_reading.unwrap_or(segment.runs.len());
+        let occluder_depth = self.take_occluder_depth(segment, hidden.clone(), ctx);
         let (stop_binding, base_stop) = self.prepare_gradient_stops(segment, ctx)?;
         let glyph_gradient_binding = self.prepare_glyph_gradients(segment, ctx)?;
         // The compact instances of a pass with occluders spare the arenas they are made from.
-        let occluded =
-            occluder_depth.map(|depth| self.prepare_occluder_pass(segment, depth, base_stop, ctx));
-        let buffers = self.upload_arenas(segment, base_stop, occluded.is_some(), ctx);
+        let occluded = occluder_depth.map(|depth| {
+            self.prepare_occluder_pass(segment, hidden.clone(), depth, base_stop, ctx)
+        });
+        let by_occluders = occluded.as_ref().map(|_| &hidden);
+        let buffers = self.upload_arenas(segment, base_stop, by_occluders, ctx);
         let tess = self.prepare_tessellated_geometry(segment, ctx)?;
         let resident_meshes =
             self.prepare_resident_meshes(segment, (stop_binding.as_ref(), base_stop), ctx)?;
         let gradient_mesh = MeshBuffers::of_gradients(segment, ctx);
         let textured_mesh = MeshBuffers::textured(segment, ctx);
-        let external_images_buffer = self.prepare_segment_external_images(segment, ctx)?;
-        let has_inline_cached_images = segment.runs.iter().any(|run| match &run.kind {
-            DrawRun::CachedImage(range) => {
-                !run_needs_portable(ctx.device, segment, run)
-                    && segment.cached_images[range.clone()]
-                        .iter()
-                        .all(|draw| draw.filter.is_none())
-            }
-            _ => false,
+        let external_images = self.prepare_segment_external_images(segment, ctx)?;
+        let draws_images_in_a_pass = segment.runs.iter().any(|run| {
+            matches!(run.kind, DrawRun::CachedImage(_))
+                && !run_needs_portable(ctx.device, segment, run)
         });
-        let cached_images = if has_inline_cached_images {
-            self.prepare_segment_cached_images(segment, ctx)
+        let cached_images = if draws_images_in_a_pass {
+            self.prepare_segment_cached_images(segment, ctx)?
         } else {
             None
         };
@@ -1026,7 +1022,7 @@ impl GpuReplay {
             resident_meshes: resident_meshes.as_ref(),
             path_tiles: resident_meshes.as_ref(),
             cached_images: cached_images.as_ref(),
-            external_images_buffer: external_images_buffer.as_ref(),
+            external_images: external_images.as_ref(),
             buffers: &buffers,
             gradient_mesh: gradient_mesh.as_ref(),
             textured_mesh: textured_mesh.as_ref(),
@@ -1042,25 +1038,29 @@ impl GpuReplay {
             std::mem::take(&mut self.clips.segment_bindings),
         );
         let flushed = match &occluded {
-            Some(pass) => self.bind_root_clip(&mut root, segment, 0, ctx).map(|()| {
-                self.draw_occluder_pass(
-                    segment,
-                    pass,
-                    stop_binding.as_ref(),
-                    Some(OrdinaryInputs {
-                        prepared: &inputs,
-                        bindings: root.per_run_from(0),
-                    }),
-                    ctx,
-                    target,
-                    one_sample_load,
-                );
-            }),
-            None => self.flush_prepared_runs(&inputs, &mut root, ctx, target, initial_load),
+            Some(pass) => self
+                .bind_root_clip(&mut root, segment, 0, ctx)
+                .and_then(|()| {
+                    ctx.clear_waiting_rect(target);
+                    self.draw_occluder_pass(
+                        segment,
+                        pass,
+                        stop_binding.as_ref(),
+                        Some(OrdinaryInputs {
+                            prepared: &inputs,
+                            bindings: root.per_run_from(0),
+                        }),
+                        ctx,
+                        target,
+                        one_sample_load,
+                    );
+                    let load = wgpu::LoadOp::Load;
+                    self.flush_prepared_runs(&inputs, hidden.end, &mut root, ctx, target, load)
+                }),
+            None => self.flush_prepared_runs(&inputs, 0, &mut root, ctx, target, initial_load),
         };
         self.finish_shader_fills(shader_fills);
-        self.made_bindings.clear();
-        self.shown_images.clear();
+        self.external_images.finish_segment();
         let masked = root.masked;
         root.bindings.clear();
         self.clips.segment_bindings = root.bindings;
@@ -1123,12 +1123,13 @@ impl GpuReplay {
 
     /// Uploads each typed arena of `segment` once. Runs address the complete
     /// arena, so alternating pipeline families neither copy nor re-upload
-    /// instances.
+    /// instances. What only the runs `by_occluders` draw is left out where the pass has instances of its
+    /// own for it.
     fn upload_arenas(
         &mut self,
         segment: &DrawSegment,
         base_stop: u32,
-        occluded: bool,
+        by_occluders: Option<&Range<usize>>,
         ctx: &mut ReplayContext<'_>,
     ) -> [Option<wgpu::Buffer>; 9] {
         let [linear_bytes, radial_bytes, sweep_bytes, glyph_bytes] =
@@ -1146,10 +1147,11 @@ impl GpuReplay {
         ];
         std::array::from_fn(|slot| {
             let bytes = arenas[slot];
-            let is_drawn = !occluded
-                || self
-                    .early_z
-                    .draws_from_arena(segment, |run| arena_slot(run) == Some(slot));
+            let is_of = |run: &DrawRun| arena_slot(run) == Some(slot);
+            let is_drawn = by_occluders.is_none_or(|hidden| {
+                self.early_z.draws_from_arena(segment, is_of)
+                    || (segment.runs[hidden.end..].iter()).any(|run| is_of(&run.kind))
+            });
             (is_drawn && !bytes.is_empty()).then(|| {
                 ctx.resources
                     .buffer_pool_mut()
@@ -1164,12 +1166,13 @@ impl GpuReplay {
         })
     }
 
-    /// Draws every run of `inputs.segment` in the order they lie in: those one pass
+    /// Draws the runs of `inputs.segment` from `first` on in the order they lie in: those one pass
     /// can hold in it, and each that reads its target or isolates its coverage
     /// in passes of its own.
     fn flush_prepared_runs(
         &mut self,
         inputs: &PreparedSegment<'_>,
+        first: usize,
         root: &mut RootClips,
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
@@ -1179,8 +1182,10 @@ impl GpuReplay {
         // A destination-reading route must see initialized pixels before it
         // copies its backdrop. Ordinary geometry can own the clear in its
         // first content pass, including the complete pooled attachment.
-        let first_owns_load = segment.runs.first().is_some_and(|run| {
-            !run_needs_portable(ctx.device, segment, run) && inputs.draws_in_a_shared_pass(run)
+        let first_owns_load = segment.runs.get(first).is_some_and(|run| {
+            !run_needs_portable(ctx.device, segment, run)
+                && !reads_beneath(run)
+                && inputs.draws_in_a_shared_pass(run)
         });
         if !first_owns_load
             && !ctx.clear_waiting_rect(target)
@@ -1193,7 +1198,7 @@ impl GpuReplay {
             );
             initial_load = wgpu::LoadOp::Load;
         }
-        let mut cursor = 0;
+        let mut cursor = first;
         while cursor < segment.runs.len() {
             let run = &segment.runs[cursor];
             if run_needs_portable(ctx.device, segment, run) {
@@ -1204,24 +1209,27 @@ impl GpuReplay {
                 continue;
             }
             match &run.kind {
-                DrawRun::CachedImage(range) if !inputs.draws_in_a_shared_pass(run) => {
-                    self.bind_root_clip(root, segment, cursor, ctx)?;
-                    ctx.clear_waiting_rect(target);
-                    self.flush_segment_cached_images(
-                        segment,
-                        range.clone(),
-                        inputs.effective_clip_table,
-                        target,
-                        ctx,
-                    )?;
-                    cursor += 1;
-                }
-                DrawRun::ExternalImage(_) if inputs.external_images_buffer.is_none() => {
+                DrawRun::ExternalImage(_) | DrawRun::ReadingImage(_)
+                    if inputs.external_images.is_none() =>
+                {
                     cursor += 1;
                 }
                 _ => {
-                    let end = pass_end(ctx.device, segment, cursor, inputs.cached_images.is_some());
-                    let load = if cursor == 0 {
+                    let end = pass_end(ctx.device, segment, cursor);
+                    if let DrawRun::ReadingImage(quads) = &run.kind
+                        && let Some(copy) = inputs
+                            .external_images
+                            .and_then(|images| images.beneath.as_ref())
+                    {
+                        ctx.clear_waiting_rect(target);
+                        self.copy_beneath(
+                            &segment.external_images[quads.clone()],
+                            copy,
+                            target,
+                            ctx,
+                        )?;
+                    }
+                    let load = if cursor == first {
                         initial_load
                     } else {
                         wgpu::LoadOp::Load
@@ -1668,7 +1676,7 @@ impl GpuReplay {
             resident_meshes,
             path_tiles,
             cached_images,
-            external_images_buffer,
+            external_images,
             buffers,
             effective_clip_table,
             ..
@@ -1714,13 +1722,31 @@ impl GpuReplay {
                         &mut open.pass,
                         state,
                     );
-                    self.replay_cached_images_in_pass(segment, range.clone(), open);
+                    self.replay_cached_images_in_pass(
+                        segment,
+                        images,
+                        range.clone(),
+                        recorded.form,
+                        open,
+                    );
                 }
             }
-            DrawRun::ExternalImage(range) => {
-                if let Some(instances) = external_images_buffer {
-                    self.bind_images(9, instances, effective_clip_table, &mut open.pass, state);
-                    self.replay_external_images_in_pass(segment, range.clone(), open);
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
+                if let Some(images) = external_images {
+                    self.bind_images(
+                        9,
+                        &images.instance_buffer,
+                        effective_clip_table,
+                        &mut open.pass,
+                        state,
+                    );
+                    self.replay_external_images_in_pass(
+                        segment,
+                        images,
+                        range.clone(),
+                        recorded.form,
+                        open,
+                    );
                 }
             }
             DrawRun::Rect(_)
@@ -1741,7 +1767,7 @@ impl GpuReplay {
                 };
                 self.bind_instances(slot, buffer, &mut open.pass, state);
                 if let Some((kind, _)) = gradient_arena(run) {
-                    self.replay_gradient_run(inputs, kind, run, open, state);
+                    self.replay_gradient_run(inputs, kind, run, recorded.form, open, state);
                 } else {
                     let form = run_clip(open.device, segment, recorded);
                     if form == ClipForm::Slot {
@@ -1912,6 +1938,7 @@ impl GpuReplay {
         inputs: &PreparedSegment<'_>,
         kind: GradientKind,
         draw: &DrawRun,
+        form: ClipForm,
         open: &mut OpenPass<'_, '_>,
         state: &mut QuadReplayState,
     ) {
@@ -1923,6 +1950,7 @@ impl GpuReplay {
             ..
         } = open;
         let mesh = inputs.gradient_mesh;
+        let sources = BlendSources::of(device);
         let (samples, pass_depth) = (pass.samples(), pass.depth_use());
         for (piece, run) in inputs.segment.gradient_spans(draw) {
             // A bounded pass lends its one-sample pass no mesh: the rects
@@ -1931,9 +1959,10 @@ impl GpuReplay {
                 continue;
             }
             let depth = PassDepth::for_draw(pass_depth, run.single_coverage);
-            if state.gradient_pipeline != Some((kind, run.blend, depth)) {
-                pass.set_pipeline(pipelines.gradient(device, kind, run.blend, samples, depth));
-                state.gradient_pipeline = Some((kind, run.blend, depth));
+            let blend = BlendKey::of_draw(run.blend, form, sources);
+            if state.gradient_pipeline != Some((kind, blend, depth)) {
+                pass.set_pipeline(pipelines.gradient(device, kind, blend, samples, depth));
+                state.gradient_pipeline = Some((kind, blend, depth));
                 state.instanced_pipeline = None;
             }
             if state.clip_table_family != Some(3) {

@@ -238,7 +238,7 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
   of a 48-pixel em, which bounds a stroke it could draw to about a twelfth of the font's size.
 - Neutral, because a fill is a word longer than a colour in every style: a `TextStyle` is 80 bytes with it, which
   the compiler holds, since the properties few styles set are behind one shared pointer. The dashboard of 3 000
-  orders keeps 32 000 styles. A painted paragraph stays at the 384 bytes it had.
+  orders keeps 32 000 styles. A painted paragraph is no larger for it.
 
 ### Confirmation
 

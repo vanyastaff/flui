@@ -280,14 +280,14 @@ impl PrimarySelectionBackend for NativePrimary {
     }
 }
 
-/// The host's byte storage for a loop's life, or why the run has none:
+/// The host's byte storage for a loop's life, or why its widgets have none:
 /// [`NotRegistered`](UnsupportedReason::NotRegistered) until a run installs
 /// its storage and when it has no data directory to name,
 /// [`NotOnThisPlatform`](UnsupportedReason::NotOnThisPlatform) when the
 /// platform has no data root.
 #[derive(Clone)]
 pub(crate) struct StorageSlot {
-    storage: Rc<RefCell<Result<InstalledStorage, Unsupported>>>,
+    storage: Rc<RefCell<RunStorage>>,
     /// Whether this run has said why a widget got no storage.
     explained: Rc<Cell<bool>>,
 }
@@ -295,9 +295,7 @@ pub(crate) struct StorageSlot {
 impl Default for StorageSlot {
     fn default() -> Self {
         Self {
-            storage: Rc::new(RefCell::new(Err(Unsupported::of::<StorageCapability>(
-                UnsupportedReason::NotRegistered,
-            )))),
+            storage: Rc::new(RefCell::new(RunStorage::NONE)),
             explained: Rc::new(Cell::new(false)),
         }
     }
@@ -309,39 +307,56 @@ impl Default for StorageSlot {
 /// by its store's address, so a store per acquisition would make every
 /// reopened document a new value, its committed write a new entry, and two
 /// documents of one name two values free to write at once.
-struct InstalledStorage {
-    host: Arc<dyn Storage>,
-    widgets: Arc<dyn Storage>,
+struct RunStorage {
+    /// The host's own, where the engine keeps its pipelines' compiled code. A
+    /// run without a directory of its own may have one that its widgets do not
+    /// reach.
+    host: Option<Arc<dyn Storage>>,
+    widgets: Result<Arc<dyn Storage>, Unsupported>,
+}
+
+impl RunStorage {
+    const NONE: Self = Self {
+        host: None,
+        widgets: Err(Unsupported::of::<StorageCapability>(
+            UnsupportedReason::NotRegistered,
+        )),
+    };
 }
 
 impl StorageSlot {
-    /// Install the run's storage, or the reason it has none.
-    pub(crate) fn install(&self, storage: Result<Arc<dyn Storage>, Unsupported>) {
-        let installed = storage.map(|host| InstalledStorage {
-            widgets: widget_storage(&host),
-            host,
+    /// Install the run's storage, the host's and the widgets'.
+    pub(crate) fn install(&self, host: Arc<dyn Storage>) {
+        self.replace(RunStorage {
+            widgets: Ok(widget_storage(&host)),
+            host: Some(host),
         });
-        let replaced = self.storage.replace(installed);
+    }
+
+    /// Install `host`, if there is any, for the engine alone; `refusal` is what a
+    /// widget that asks for storage hears.
+    pub(crate) fn refuse(&self, refusal: Unsupported, host: Option<Arc<dyn Storage>>) {
+        self.replace(RunStorage {
+            host,
+            widgets: Err(refusal),
+        });
+    }
+
+    fn replace(&self, storage: RunStorage) {
+        let replaced = self.storage.replace(storage);
         self.explained.set(false);
         drop(replaced);
     }
 
-    /// The run's storage, when it has one.
+    /// The host's own storage, when the run has one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn current(&self) -> Option<Arc<dyn Storage>> {
-        self.storage
-            .borrow()
-            .as_ref()
-            .ok()
-            .map(|installed| Arc::clone(&installed.host))
+    pub(crate) fn host(&self) -> Option<Arc<dyn Storage>> {
+        self.storage.borrow().host.clone()
     }
 
     /// The store widgets reach, one for the run, or why the run has none.
     fn widget_storage(&self) -> Result<Arc<dyn Storage>, Unsupported> {
-        match &*self.storage.borrow() {
-            Ok(installed) => Ok(Arc::clone(&installed.widgets)),
-            Err(refusal) => Err(*refusal),
-        }
+        self.storage.borrow().widgets.clone()
     }
 
     /// Release the run's storage at loop exit, leaving none installed.
@@ -353,12 +368,7 @@ impl StorageSlot {
         )
     )]
     pub(crate) fn take(&self) -> Option<Arc<dyn Storage>> {
-        self.storage
-            .replace(Err(Unsupported::of::<StorageCapability>(
-                UnsupportedReason::NotRegistered,
-            )))
-            .ok()
-            .map(|installed| installed.host)
+        self.storage.replace(RunStorage::NONE).host
     }
 }
 
@@ -649,7 +659,7 @@ mod tests {
             "no storage before a run installs one"
         );
         let host: Arc<dyn Storage> = Arc::new(flui_platform::testing::MemoryStorage::new());
-        slot.install(Ok(Arc::clone(&host)));
+        slot.install(Arc::clone(&host));
         let first = slot.widget_storage().expect("the run's store");
         let second = slot.widget_storage().expect("the run's store");
         assert!(
@@ -658,12 +668,12 @@ mod tests {
         );
         #[cfg(not(target_arch = "wasm32"))]
         assert!(
-            slot.current()
+            slot.host()
                 .is_some_and(|current| Arc::ptr_eq(&current, &host)),
             "the host keeps the storage it installed"
         );
 
-        slot.install(Ok(Arc::new(flui_platform::testing::MemoryStorage::new())));
+        slot.install(Arc::new(flui_platform::testing::MemoryStorage::new()));
         let next = slot.widget_storage().expect("the next run's store");
         assert!(!Arc::ptr_eq(&first, &next), "a new run is a new store");
 
@@ -672,5 +682,26 @@ mod tests {
             slot.widget_storage().is_err(),
             "no store once the run releases it"
         );
+    }
+
+    /// A storage kept for the engine alone is the host's and no widget's: each hears the refusal it was
+    /// installed with, and the run before leaves neither.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_storage_for_the_engine_alone_reaches_no_widget() {
+        let slot = StorageSlot::default();
+        slot.install(Arc::new(flui_platform::testing::MemoryStorage::new()));
+        let engines: Arc<dyn Storage> = Arc::new(flui_platform::testing::MemoryStorage::new());
+        let refused = Unsupported::of::<flui_view::persist::StorageCapability>(
+            UnsupportedReason::NotRegistered,
+        );
+        slot.refuse(refused, Some(Arc::clone(&engines)));
+        assert_eq!(slot.widget_storage().err(), Some(refused));
+        assert!(
+            slot.host()
+                .is_some_and(|current| Arc::ptr_eq(&current, &engines))
+        );
+        slot.refuse(refused, None);
+        assert!(slot.host().is_none(), "the run before leaves no storage");
     }
 }

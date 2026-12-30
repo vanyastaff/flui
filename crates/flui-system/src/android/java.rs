@@ -32,6 +32,7 @@ mod keystore;
 mod notify;
 mod saf;
 mod shortcuts;
+mod sounds;
 mod spelling;
 mod starts;
 
@@ -718,6 +719,7 @@ pub(crate) fn providers() -> Providers {
             ))
         }),
         spelling: Provision::provided(spelling::provide),
+        sounds: Provision::provided(sounds::provide),
         autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         taskbar: Provision::Refused(UnsupportedReason::NotOnThisPlatform),

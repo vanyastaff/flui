@@ -74,7 +74,7 @@ impl IosBuilder {
         let mut outputs = Vec::new();
         for target in targets {
             let mut args = cargo_args_for(target);
-            args.extend(selected.cargo_args());
+            args.extend(selected.build_args());
             args.extend(ctx.mode_args(selected.framework()));
             let rustflags = ctx.rustflags(target)?;
             args.extend(rustflags.args);

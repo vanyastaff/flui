@@ -74,6 +74,8 @@ mod attention;
 #[cfg(windows)]
 pub(crate) mod backdrop;
 #[cfg(windows)]
+mod backing;
+#[cfg(windows)]
 mod capture;
 pub(crate) mod chrome;
 #[cfg(windows)]
@@ -92,6 +94,8 @@ mod fullscreen;
 #[cfg(windows)]
 mod geometry;
 #[cfg(windows)]
+mod ground;
+#[cfg(windows)]
 mod holds;
 #[cfg(windows)]
 pub(crate) mod icon;
@@ -100,6 +104,8 @@ mod layers;
 pub(crate) mod limits;
 #[cfg(windows)]
 mod live_resize;
+#[cfg(windows)]
+mod native_views;
 #[cfg(any(windows, test))]
 pub(crate) mod occlusion;
 #[cfg(windows)]

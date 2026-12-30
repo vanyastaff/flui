@@ -52,6 +52,7 @@ mod image;
 mod interaction;
 mod layout;
 mod paint_subscriptions;
+mod painter_part;
 mod proxy;
 mod scene3d;
 mod shimmer;
@@ -70,15 +71,17 @@ pub use layout::{
     RenderFirstThatFits, RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
     RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
     RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
-    RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,
-    RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages, RenderTransform,
-    RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput, SliverConstraintsCell,
-    SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit, ToolbarPagesReport, WrapSplit,
+    RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderSpace3d,
+    RenderStack, RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages,
+    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput,
+    SliverConstraintsCell, SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit,
+    ToolbarPagesReport, WrapSplit,
 };
 pub use layout::{
-    ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData, MAX_GRID_TRACKS,
-    MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec,
-    StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
+    BackFace, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
+    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
+    Placement3d, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection,
+    WrapAlignment, WrapCrossAlignment,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---
@@ -87,7 +90,7 @@ pub use decoration_position::DecorationPosition;
 // --- flat re-exports (proxy) ---
 pub use proxy::{
     AnimatedClipShape, ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, InsetClip, LinkClaim,
-    LinkClaims, OvalClip, PathClip, RRectClip, RSuperellipseClip, RectClip,
+    LinkClaims, Movement, OvalClip, PathClip, RRectClip, RSuperellipseClip, RectClip,
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClip, RenderAnimatedClipRRect,
     RenderAnimatedClipRSuperellipse, RenderAnimatedDecoratedBox, RenderAnimatedMeshGradient,
     RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
@@ -95,10 +98,10 @@ pub use proxy::{
     RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderColoredBox,
     RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
     RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderMeshGradient,
-    RenderOpacity, RenderOverPopups, RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape,
-    RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
-    RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility, ScrollItems,
-    ScrolledItem, TransformMotion, ValueTrack,
+    RenderNativeView, RenderOpacity, RenderOverPopups, RenderPaintAnchor, RenderPhysicalModel,
+    RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
+    RenderShaderMask, RenderShimmerMask, RenderSkeleton, RenderSubtreeAnchor, RenderVisibility,
+    Scaling, ScrollItems, ScrolledItem, Shifting, Sliding, Turning,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
@@ -120,7 +123,7 @@ pub use interaction::{
 // --- flat re-exports (text) ---
 pub use text::{
     AnchoredText, FieldLines, LineMove, LineStep, RenderEditable, RenderIcon, RenderParagraph,
-    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    ShownLinksListener, TextCutListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 
 // --- flat re-exports (image) ---

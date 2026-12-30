@@ -882,8 +882,8 @@ or a failing wake, when no later animation sample can retry.
 
 **`RenderTransform`.** A transform change is also served as a layer update.
 The transitions (`SlideTransition`, `ScaleTransition`, `RotationTransition`)
-build `RenderAnimatedTransform`, not a `RenderTransform`: it takes the same layer-update path from its tick
-listener, gives a pure translation a layer too, and states its source's motion with each sample
+build `RenderAnimatedTransform`, not a `RenderTransform`: it takes the same layer-update path from the
+reading of its animation, and states the animation's motion with each
 (`flui-objects`; see that crate's `## Mapping decisions`).
 
 FLUI reports `COMPOSITED_LAYER_UPDATE` for a matrix change that stays within the
@@ -1038,8 +1038,8 @@ display list, the same contract `PaintEffects` gives FLUI.
 its horizontal axis, so the box takes part in baseline alignment exactly as
 its unrotated self would — the child's baseline is forwarded unchanged and the
 glyphs flip in place at turn 2. That is the model every draw-time rotation
-uses: `RenderTransform` here (a proxy, via
-`forward_single_child_box_queries!`), Compose's `Modifier.rotate`, SwiftUI's
+uses: `RenderTransform` here (a proxy, with
+`Children = Through`), Compose's `Modifier.rotate`, SwiftUI's
 `.rotationEffect`. An odd turn rotates the baseline axis into the vertical, so
 there is no horizontal baseline to offer and the box is treated like any child
 without one. A baseline-aligned `Row` therefore places an even-turn box where
@@ -1678,6 +1678,21 @@ the glyphs. The walk keeps its own stack.
 
 **Test.** `text_contrast.rs` in `tests/`.
 
+### Where an element stands is measured on what is drawn, and taken apart by who placed it
+
+**Rule.** `PipelineOwner::standing` (ADR-0582) takes its boxes from the last frame's commands, each
+given to the render object that recorded it (`audit::backdrop::drawn_by_each`, the walk of the
+contrast audit), and its causes from the laid-out boxes as the window shows them
+(`presented_nodes`). A distance between two centres is the sum, over the steps up the tree, of a
+child's centre from its parent's, so the terms add up whatever paints or transforms in between and a
+render object an application writes needs no code for it.
+`PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
+only against a box the control draws or fills: a laid-out box nobody sees, such as
+the room for a finger around a tab, has no middle to be off.
+
+**Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
+
 ### Multi-source design references in this crate
 
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
@@ -2269,9 +2284,9 @@ restoration.
 At the node hook the walk inverts `hit_test_transform` once: the inverse goes
 onto the result (`HitTestResult::with_inverse_transform`) and maps the
 position, so the node's `hit_test` receives its position in the transformed
-space. `RenderTransform`, `RenderAnimatedTransform` and a configuration shown through a matrix (the
-hook `transform`, as `RenderContainer` has) hit-test that position directly and invert nothing;
-an animated transform reads its sample once per visit, in `hit_test_transform`.
+space. A configuration shown through a matrix (the
+hook `transform`: `RenderTransform`, `RenderAnimatedTransform`, `RenderContainer`) hit-tests that position directly and inverts nothing;
+an animated transform reads its value once per visit, in `hit_test_transform`.
 
 The default `RenderBox::hit_test` follows the arity: a leaf is hit inside its
 own size, and anything that can have children is hit only through one, tested

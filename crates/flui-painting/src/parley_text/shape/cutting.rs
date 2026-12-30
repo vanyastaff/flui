@@ -16,7 +16,8 @@ use smallvec::SmallVec;
 use super::line_boxes::{LineBox, LineBoxes};
 use super::{Hyphenated, ParagraphSpec, Unpainted, break_above, trim_hard_breaks};
 use crate::parley_text::cut::{Unit, fit, hard_lines, units_of};
-use crate::parley_text::line_ends::{LineEnds, Lines, hangs, lines_reach};
+use crate::parley_text::indent::{After, Indent, box_for};
+use crate::parley_text::line_ends::{LineEnds, Lines, Rest, hangs, lines_reach};
 use crate::parley_text::shape_cache::Shaping;
 use crate::parley_text::stable_widths::{all_fit, steps_back_by};
 use crate::typography::TextOverflow;
@@ -32,6 +33,8 @@ pub(in crate::parley_text) struct Cutting {
     /// The greatest height of the box, where the paragraph [reads one](Self::reads_height).
     max_height: Option<f32>,
     reads_height: bool,
+    /// How far the lines stand in.
+    indent: Indent,
     /// `…` in the paragraph's own style.
     pub(super) ellipsis: Arc<Shaping>,
     pub(super) ellipsis_width: f32,
@@ -47,11 +50,20 @@ pub(in crate::parley_text) struct Cutting {
     pub(super) back: f32,
 }
 
+/// The box of a line, and how far in it the line stands.
+#[derive(Clone, Copy)]
+struct Room {
+    width: f32,
+    indent: f32,
+}
+
 /// A kept line that runs to its hard break, as its box shows it.
 #[derive(Clone, Debug)]
 pub(in crate::parley_text) struct CutLine {
     /// What an ellipsis stands for; `None` where the line is shown whole.
     pub(super) hidden: Option<Hidden>,
+    /// How far it stands in from its side.
+    pub(super) indent: f32,
     /// How wide what is shown is, the ellipsis included.
     pub(super) shown: f32,
     /// How far the white space that ends the line hangs past it.
@@ -72,6 +84,16 @@ pub(super) struct Hidden {
     pub(super) carriage_return: Option<usize>,
 }
 
+/// What the lines a box keeps say of the lines of a box of another height.
+#[derive(Clone, Copy)]
+pub(super) struct LinesInABox {
+    /// They do not show all of the text.
+    pub(super) truncated: bool,
+    /// They are of about one length where they all fit, and may then be lower than the ones that
+    /// tell whether they do.
+    pub(super) balanced: bool,
+}
+
 impl Cutting {
     /// What cuts `paragraph`, shaped as `shaped` with no line wrapped, beside `ellipsis`, which
     /// is `ellipsis_width` wide.
@@ -87,6 +109,7 @@ impl Cutting {
             overflow: paragraph.overflow,
             max_height: None,
             reads_height: paragraph.reads_height(),
+            indent: shaped.indent(),
             ellipsis,
             ellipsis_width,
             units: hard.then(|| {
@@ -121,21 +144,23 @@ impl Cutting {
     }
 
     /// Takes the greatest height of the next box. Whether it keeps the lines the one before did:
-    /// `height` tall together, and `truncated` where they do not show all of the text.
+    /// `height` tall together, and of which `lines` tells the rest.
     pub(super) fn move_to_height(
         &mut self,
         max_height: Option<f32>,
         layout: &Layout<Unpainted>,
         max_lines: Option<NonZeroUsize>,
         height: f32,
-        truncated: bool,
+        lines: LinesInABox,
     ) -> bool {
         let before = self.line_limit(layout, max_lines);
         if !self.set_height(max_height) {
             return true;
         }
-        if truncated {
-            self.boxes.is_none() && self.line_limit(layout, max_lines) == before
+        if self.boxes.is_some() && (lines.truncated || lines.balanced) {
+            false
+        } else if lines.truncated {
+            self.line_limit(layout, max_lines) == before
         } else {
             self.max_height
                 .is_none_or(|most| f64::from(height) <= f64::from(most) + PAST_THE_BOX)
@@ -173,7 +198,16 @@ impl Cutting {
                 at += line.len();
                 let end = units.get(at).map_or(text.len(), Unit::start);
                 let below = lines.kept + 1 == limit && goes_on(text, end);
-                self.keep(line, text, end, width, below, &mut lines);
+                let before = if lines.kept == 0 {
+                    After::Nothing
+                } else {
+                    After::HardBreak
+                };
+                let room = Room {
+                    width,
+                    indent: self.indent.of_line(before),
+                };
+                self.keep(line, text, end, room, below, &mut lines);
             }
             lines.total += usize::from(hard.next().is_some());
             let Some(fewer) = self.fewer(layout, lines.kept) else {
@@ -219,7 +253,11 @@ impl Cutting {
                 units.clear();
                 units_of(&line, of.text, &mut units);
                 let below = above + 1 < layout.len() && goes_on(of.text, end);
-                self.keep(&units, of.text, end, width, below, &mut lines);
+                let room = Room {
+                    width,
+                    indent: line.metrics().indent,
+                };
+                self.keep(&units, of.text, end, room, below, &mut lines);
             }
             lines.total = layout.len();
             lines.fits = width;
@@ -254,10 +292,17 @@ impl Cutting {
         // No cluster of such a text does.
         self.back = 0.0;
         self.lines.clear();
-        if let Some(rest) = rest {
-            let line = hard_lines(rest).next().unwrap_or(&[]);
-            let end = rest.get(line.len()).map_or(text.len(), Unit::start);
-            self.keep(line, text, end, width, goes_on(text, end), &mut lines);
+        if let Some(Rest { units, indent }) = rest {
+            let line = hard_lines(units).next().unwrap_or(&[]);
+            let end = units.get(line.len()).map_or(text.len(), Unit::start);
+            self.keep(
+                line,
+                text,
+                end,
+                Room { width, indent },
+                goes_on(text, end),
+                &mut lines,
+            );
             lines.total += usize::from(line.last().is_some_and(Unit::is_break));
         }
         Some(lines)
@@ -270,11 +315,13 @@ impl Cutting {
         line: &[Unit],
         text: &str,
         end: usize,
-        width: f32,
+        room: Room,
         below: bool,
         lines: &mut Lines,
     ) {
-        let fitted = fit(line, width, self.ellipsis_width, self.overflow, below);
+        let Room { width, indent } = room;
+        let room = (width - indent).max(0.0);
+        let fitted = fit(line, room, self.ellipsis_width, self.overflow, below);
         // Of the line without its hard break.
         let length = line.len() - usize::from(line.last().is_some_and(Unit::is_break));
         let byte = |unit: usize| line.get(unit).map_or(end, Unit::start);
@@ -300,13 +347,14 @@ impl Cutting {
         });
         lines.kept += 1;
         lines.total += 1;
-        lines.reach = lines.reach.max(fitted.shown);
+        lines.reach = lines.reach.max(box_for(fitted.shown, indent));
         lines.hang = lines.hang.max(fitted.hang);
         lines.text_end = if below { text.len() } else { end };
-        lines.fits = lines.fits.max(fitted.least);
-        lines.longer = lines.longer.min(fitted.more);
+        lines.fits = lines.fits.max(box_for(fitted.least, indent));
+        lines.longer = lines.longer.min(box_for(fitted.more, indent));
         self.lines.push(CutLine {
             hidden,
+            indent,
             shown: fitted.shown,
             hang: fitted.hang,
             line_box,

@@ -6,6 +6,7 @@
 //! pop.
 
 use flui_layer::{ImageFilterLayer, Layer, OffsetLayer};
+use flui_painting::paint::BlendMode;
 
 use super::LayerDispatcher;
 use crate::record::filter_chain::DrawnKernels;
@@ -85,9 +86,11 @@ impl LayerDispatcher<'_> {
             // resolved transform, an image filter's group
             // ([`Self::enter_image_filter`]), a backdrop filter's ordered
             // operation, a shader mask's group and terminal draw, and a mesh
-            // surface's diverted subtree. A popup's subtree it skips.
+            // surface's diverted subtree. A popup's subtree it skips, and that of a moving
+            // decoration, which it draws itself.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::DecorationMotion(_)
             | Layer::Follower(_)
             | Layer::ImageFilter(_)
             | Layer::BackdropFilter(_)
@@ -95,6 +98,44 @@ impl LayerDispatcher<'_> {
             | Layer::MeshSurface(_)
             | Layer::Popup(_)
             | Layer::OverPopups(_) => {}
+        }
+    }
+
+    /// Whether `layer` draws what is under it aside and composites that over what is there, at
+    /// this frame's tick.
+    pub(crate) fn draws_aside(&self, layer: &Layer) -> bool {
+        match layer {
+            Layer::Opacity(layer) => {
+                let composite = layer.composite_at(self.track_time());
+                composite.blend() == BlendMode::SrcOver && !composite.is_identity()
+            }
+            Layer::ClipRect(layer) => {
+                layer.is_clipping() && Self::opens_offscreen(layer.clip_behavior())
+            }
+            Layer::ClipRRect(layer) => {
+                layer.is_clipping() && Self::opens_offscreen(layer.clip_behavior())
+            }
+            Layer::ClipPath(layer) => {
+                layer.is_clipping() && Self::opens_offscreen(layer.clip_behavior())
+            }
+            Layer::ClipSuperellipse(layer) => {
+                layer.is_clipping() && Self::opens_offscreen(layer.clip_behavior())
+            }
+            Layer::Offset(_)
+            | Layer::Transform(_)
+            | Layer::ColorFilter(_)
+            | Layer::Leader(_)
+            | Layer::MeshMotion(_)
+            | Layer::Picture(_)
+            | Layer::AnnotatedRegion(_)
+            | Layer::DecorationMotion(_)
+            | Layer::Follower(_)
+            | Layer::ImageFilter(_)
+            | Layer::BackdropFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => false,
         }
     }
 
@@ -177,6 +218,7 @@ impl LayerDispatcher<'_> {
             // the others itself.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::DecorationMotion(_)
             | Layer::Follower(_)
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)

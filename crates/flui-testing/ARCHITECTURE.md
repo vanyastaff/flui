@@ -318,7 +318,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   that computes the seam writes (`flui_view::testing::seam::build`,
   `flui_rendering::testing::seam::{configuration, layout, paint, semantics}`, the last only
   while the window's semantics are on, and the scene from the
-  sink's `SceneVersion`), all through one writer, `flui_foundation::testing::seam::Record`. A
+  sink's `SceneVersion`), all through one writer, `flui_foundation::testing::seam::Record`, and, at
+  a window mounted with a renderer (`TestWindow::drawn_by`), what a renderer opened for it records to draw
+  the scene and a fingerprint of each row of the image
+  it keeps. A
   record says what the frame is, never how it was reached: no id, address or dirty flag,
   a node named by its line, an identity the process minted by the order it
   was met in (`captures_of_two_mounts_of_one_view_are_equal`,
@@ -334,7 +337,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   a command may move, so two captures are compared when one build took both. Off `wasm32` a
   capture is a directory (`src/frame/capture/files.rs`): `header.txt` (the window's size,
   scale and platform convention, whether the application was settled, the journal step the
-  capture followed and the frame's number) and one `<seam>.txt` a
+  capture followed, the frame's number and what the window's renderer answered) and one `<seam>.txt` a
   held seam, which `FrameCapture::write` writes over the capture the directory held (its
   header and the seam files that header lists), refusing a directory with anything else in
   it, and `FrameCapture::try_read` reads back, refusing an entry the header does not list and
@@ -365,7 +368,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   hot reload sends (`UiCommandSender::request_reassemble`), settles, captures again and
   compares the two: a seam they part at is `TestError::Stale`, and the window then holds the
   frame computed whole (`a_planted_stale_result_is_named_at_its_seam`). It ends any
-  `Settled` the test held. A window that would present no frame (hidden) is refused before
+  `Settled` the test held. At a window mounted with a renderer the second capture's image is the
+  scene drawn whole by a renderer opened for it, so an image kept past its scene parts at `Pixels`
+  (`src/host/window_renderer.rs`, `an_image_kept_past_its_scene_is_named_at_the_pixels`), and a
+  renderer that gives no image is `TestError::NotDrawn`. A window that would present no frame (hidden) is refused before
   the reassemble is sent, so a refusal leaves the tree as it was
   (`recompute_of_a_hidden_window_is_refused`). The frame the reassemble computes is presented
   in the turn that applies it, and a scenario's window keeps its size and scale, so a

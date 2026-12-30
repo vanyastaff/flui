@@ -11,21 +11,30 @@ use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec, filter_chai
 use crate::{
     device::RenderTarget,
     error::Result,
+    filters::blur::{BlurEncoder, apply_blurs},
     graph::PassTarget,
     record::blur_plan::MAX_PASSES,
-    record::command_ir::{ChainStep, FilterOp, ImageFilterPass},
+    record::blur_sheet::{BlurInput, SharedBlur, SharesPasses},
+    record::command_ir::{ChainStep, DrawItem, FilterFrame, FilterOp, ImageFilterPass},
     resources::GpuResources,
 };
 
 impl GpuReplay {
-    /// Replays `op` onto `target`, an attachment of `ctx.viewport_size`: its
-    /// content into the input, its chain, and the composite of the result.
+    /// Replays the filter `op`, the first of `items`, onto `target`, an attachment of
+    /// `ctx.viewport_size`: its content into the input, its chain, and the composite of the result. One that
+    /// shares its passes draws those of all, or none where an earlier filter did.
     pub(crate) fn replay_filter(
         &mut self,
         op: &FilterOp,
+        items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
+        match op.shares_passes() {
+            SharesPasses::No => {}
+            SharesPasses::First => return self.replay_blurs(op, items, ctx),
+            SharesPasses::DrawnBefore => return Ok(()),
+        }
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
         // for such a filter.
@@ -33,7 +42,11 @@ impl GpuReplay {
         admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
         let frame_graph = ctx.replay_resources.frame_graph();
         let input = frame_graph.target(frame_graph.filter(op.stage).0);
-        self.render_filter_input(op, &input, ctx)?;
+        let frame = FilterFrame {
+            origin: op.fb_origin,
+            dim: op.fb_dim,
+        };
+        self.render_filter_input(op, frame, &input, ctx)?;
         let Some(output) = self.apply_image_filter_passes(op, &steps, input, ctx) else {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
@@ -66,6 +79,7 @@ impl GpuReplay {
                 clip: op.composite_clip.as_ref(),
                 scissor: None,
                 foreground_is_coverage: false,
+                never_clamps: false,
             },
             ctx,
             target,
@@ -82,18 +96,72 @@ impl GpuReplay {
         Ok(())
     }
 
-    /// Replay the filter's content in its bounded root-space working domain
+    /// Draws the passes of the blurs that share those of `op`, the first of `items`: what they blur, then
+    /// every pass of the blurs, all in it at once.
+    fn replay_blurs(
+        &mut self,
+        op: &FilterOp,
+        items: &[DrawItem],
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<()> {
+        let Some(SharedBlur { sheet, members, .. }) = op.shared else {
+            panic!("BUG: a filter that shares passes says with which");
+        };
+        let blurs = || {
+            (items.iter())
+                .filter_map(move |item| match item {
+                    DrawItem::Filter(op) if op.shared.as_ref()?.sheet == sheet => Some(&**op),
+                    _ => None,
+                })
+                .take(members as usize)
+        };
+        for op in blurs() {
+            let steps = op.steps().map_err(crate::error::Error::from)?;
+            admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
+        }
+        let holders = blurs().filter_map(|op| match &op.shared.as_ref()?.input {
+            BlurInput::Holds { frame, .. } => Some((op, *frame)),
+            BlurInput::Of(_) => None,
+        });
+        for (at, (holder, frame)) in holders.enumerate() {
+            let graph = ctx.replay_resources.frame_graph();
+            let input = graph.target(graph.blurs(op.stage).inputs[at]);
+            self.render_filter_input(holder, frame, &input, ctx)?;
+        }
+        let ReplayContext {
+            pipelines,
+            resources,
+            replay_resources,
+            device,
+            encoder,
+            ..
+        } = ctx.reborrow();
+        apply_blurs(
+            replay_resources.frame_graph(),
+            op.stage,
+            BlurEncoder {
+                pipeline: pipelines.filters(device).blur(),
+                uniform_pool: resources.uniform_pool_mut(),
+                device,
+                encoder,
+            },
+        );
+        Ok(())
+    }
+
+    /// Replay the content `op` draws, in its bounded root-space working domain `frame`,
     /// into `input`. Each target binding is immutable, so nested effects can
     /// change the attachment without changing bindings already captured by
     /// encoded work. Restores CPU state on refusal.
     fn render_filter_input(
         &mut self,
         op: &FilterOp,
+        frame: FilterFrame,
         input: &PassTarget,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         self.filter_attachment_depth += 1;
-        let result = self.over_attachment(op.fb_origin, op.fb_dim, ctx, |replay, ctx| {
+        let result = self.over_attachment(frame.origin, frame.dim, ctx, |replay, ctx| {
             replay.render_items_to_offscreen(
                 &op.items,
                 &op.input,

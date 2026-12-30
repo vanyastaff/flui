@@ -11,6 +11,7 @@ use crate::{
     paint::{Image, Path, VertexBlendMode},
     styling::Color,
 };
+use flui_foundation::NativeViewId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
 use super::Canvas;
@@ -245,6 +246,12 @@ impl Canvas {
                 placement,
             },
         );
+    }
+
+    /// Leaves a hole over `dst` where the system's view `view` shows through
+    /// ([`DrawOp::NativeView`], ADR-0577). What is drawn afterwards lies over the view.
+    pub fn draw_native_view(&mut self, view: NativeViewId, dst: Rect<f64>) {
+        self.record(DrawOp::NativeView { view, dst });
     }
 
     /// Draws the shadow of a path lifted by `elevation`: its silhouette blurred by a

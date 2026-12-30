@@ -7,7 +7,7 @@ error[E0433]: cannot find `services` in `flui`
 note: found an item that was configured out
  --> src/lib.rs
   |
-  | #[cfg(feature = "system")]
-  |       ------------------ the item is gated behind the `system` feature
+  | #[cfg(any(feature = "system", feature = "web-page"))]
+  |          ------------------------------------------ the item is gated here
   | pub mod services {
   |         ^^^^^^^^

@@ -174,15 +174,15 @@ trait depends on `flui-platform` instead.
   unavailable on this device, so admission refuses with `NotOnThisDevice`,
   and `Win32Window::set_backdrop` answers the same; every write of the
   attribute takes the gate's proof. A refusal of the desktop window manager
-  is `ApplyError::Platform`. A Win32 window opens on Mica through the same
-  gate. The snapshot's `backdrop` says whether a material is drawn behind
+  is `ApplyError::Platform`. A window that opens on a material
+  (`WindowOptions::material`) takes it through the same gate. The snapshot's `backdrop` says whether a material is drawn behind
   the content, whatever drew it (ADR-0469 §1): Win32 reads
   `DWMWA_SYSTEMBACKDROP_TYPE` back and AppKit reads which view holds FLUI's
-  (`draws_backdrop` in each `backdrop.rs`), the Mica a window opens on, an
+  (`draws_backdrop` in each `backdrop.rs`), the material a window opens on, an
   applied `SetMaterial` and the extensions' `set_backdrop` included, and each
   path that writes a backdrop publishes the snapshot after its write; the
   hosts that draw none report `false`, and headless reports the material
-  its policy opened with or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
+  it opened on or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
   material behind FLUI's view, on the main thread every AppKit window is
   made on. Where the OS draws a material and the host does not yet (UIKit,
   Android from API 31 with cross-window blur on), the capability is
@@ -348,9 +348,9 @@ trait depends on `flui-platform` instead.
     session's lock and a key the application let through), which the hook
     that handles each announces in hook order where it is complete. The
     input's state of a window (its message clock, pointer registry, touchpad
-    viewport, hover, modifiers, dead keys and a pending surrogate) is its
+    viewport, hover, dead keys and a pending surrogate) is its
     own; what the window, drag and drop and haptics read of it the owner
-    names (`WindowInputs`: the hover, the modifiers, the kind of a press, a
+    names (`WindowInputs`: the hover, the kind of a press, a
     pen in range), read-only, through the class on their thread
     (`owner::windows::window_inputs`). The text services' state of a window
     is theirs too; the window hands out its text-store host through the
@@ -3031,7 +3031,16 @@ NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
 answers, and with neither motion is unobserved, as every setting without a value
 is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
 is the portal specification's "unset", which clears an accepted accent. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). The double-click
+interval is GNOME's `org.gnome.desktop.peripherals.mouse/double-click` or
+Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
+portal gives as text and signals no change of, so a running application may keep the old one until
+it starts again. That portal lists only what the user changed: a key missing from the group is back
+at its default, while an answer without the group keeps it. An interval of over five seconds is refused, and the title bars of both hosts take the same
+interval as content does, 400 ms where none is named. On X11 the interval the settings manager of
+the screen names (XSETTINGS `Net/DoubleClickTime`, `preferences::linux::xsettings`) holds over the
+portal's: Xfce, MATE and Cinnamon keep theirs outside what a portal reads, and one may still
+answer with GNOME's default there. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`
@@ -3986,19 +3995,22 @@ as the chain is full.
 
 ### A Win32 window composes its swap chains from a thread of its own
 
-**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what asks for a
-layer or shows one talks to that thread.
+**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what shows a
+layer or moves a native view talks to that thread.
 
 **Context:** a DX12 window goes from one swap chain to the next through layers
 ([ADR-0500](../../docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)). The raster
 slot holds them and may run on any thread, while the tree's COM interfaces are not `Send` and ADR-0323
 §3 lets the list of `unsafe impl Send` only shrink.
 
-**Choice:** `window::windows::layers::WindowLayers`, the host's `SurfaceLayers`, is a channel to a
-thread `flui-window-layers` that owns the tree. A layer is a surface handle, which any thread makes and
-which goes to that thread to be shown; `show` returns once the commit is made. A window has one tree at
-a time, since DirectComposition takes one target for a window, and dropping the layers joins the thread,
-so the next tree finds the window free.
+**Choice:** `window::windows::layers::Composition`, one for a window and one for a popup, is a channel to
+a thread `flui-window-layers` that owns the tree and ends with it. `WindowLayers`, the host's
+`SurfaceLayers`, is the renderer's hold on it. A layer is a surface handle, which any thread makes and
+which goes to that thread to be shown; `show` returns once the commit is made. The visuals of the native
+views ([ADR-0577](../../docs/adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md)
+§4) are under the layer in the same tree, and `show` places them in the same commit. A window has one
+tree at a time, since DirectComposition takes one target for a window: dropping the layers takes the
+tree out of the window before it returns, so the next one finds the window free.
 
 **Rejected:** the tree on the window's own thread, which a raster thread would wait for inside a modal
 size loop; and an `unsafe impl Send` over interfaces Microsoft calls thread-safe.
@@ -4859,7 +4871,8 @@ canonical getModifierState observations, including AltGraph and toggle states,
 alongside the four convenience booleans. Supported legacy Hyper/Super modifiers
 normalize to Meta. No source inference from Ctrl+Alt, AltRight or a named-key
 sequence is made; raw facts remain distinct from widget command interpretation
-(ADR-0201). Native observation completeness is not implied by the owned DTO.
+(ADR-0201). What each native host observes is the keyboard row of
+`platform-parity.toml`.
 
 The browser page's `observed-modifiers`, `modifier-getter-reentry` and
 `modifier-getter-retirement` controls tested registered DOM delivery through public
@@ -5167,7 +5180,7 @@ manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
 window the platform selects the union of what each feature asked, kept in one
-owner-local table the windows, the drag and the loop share
+owner-local table the windows, the drag, the screen's settings and the loop share
 (`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is
@@ -5515,6 +5528,16 @@ with the host's own loop and window, XTest holding and moving the pointer:
 `an_xtest_drag_from_the_window_drops_on_another_client`, which also checks
 that the window's press ends cancelled and its next click arrives whole, and
 `an_xtest_escape_cancels_a_drag_after_the_focus_moved`.
+
+### The desktop's bell is rung on the host's own connection
+
+`OwnerPlatform::bell` is a `flui_platform::capability::Bell` over the connection of the loop, and
+the composition root hands it to the capability crates (ADR-0154 §9). X11 sends the core `Bell`
+request at the volume the user set; a sound server or a window manager hears it as XKB's bell event.
+Wayland rings `xdg_system_bell_v1` for no surface in particular, and answers `None` where the
+compositor has no such global. Both send the ring at once, since a turn that ends the loop does not
+wait again. A bell holds no connection alive, so one kept past the loop rings
+nothing (`the_desktops_bell_is_the_servers`, `the_desktops_bell_is_the_compositors`).
 
 ### A popup of an X11 window is an override-redirect window the owner's turn brings to the server
 

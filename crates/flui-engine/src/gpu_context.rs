@@ -91,7 +91,7 @@ use offscreen::OffscreenSlot;
 use probe::DeviceProbe;
 use rebuild::install_device_diagnostics;
 use slots::{ContextSlot, RebuildRefusals, SlotRecord, SlotTable};
-use standing::StandingSlot;
+use standing::{StandingSlot, StandingUse};
 
 /// The one GPU context of an application (ADR-0305 §1).
 ///
@@ -114,6 +114,9 @@ pub struct GpuContext {
     // pointer rather than the full batch/cache state; `None` while checked out
     // or torn down during a device rebuild.
     painter: Option<Box<FramePainter>>,
+    /// What the next draw records, printed ([`Self::print_next_draw`]).
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    printed: Option<crate::record::command_ir::printed::PrintedIr>,
     /// Builds pipelines ahead of the frames: made by the first order, and let
     /// go with the device.
     warmup: Option<PipelineWarmup>,
@@ -339,6 +342,8 @@ impl GpuContext {
             requested: None,
             refusals: RebuildRefusals::default(),
             painter: None,
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            printed: None,
             warmup: None,
             warms_pipelines: true,
             capture_format: None,
@@ -426,13 +431,62 @@ impl GpuContext {
         slot: SlotId,
         size: (u32, u32),
         format: wgpu::TextureFormat,
+        used_as: StandingUse,
     ) -> Result<()> {
         let _engine = self.domain.enter();
         let size = extent_within(self.max_texture_dimension(), size)?;
-        let standing = StandingSlot::new(encoded_format(format)?, size);
+        let standing = StandingSlot::new(encoded_format(format)?, size, used_as);
         self.insert(slot, ContextSlot::Standing(Box::new(standing)))?;
         self.warm_slot(slot);
         Ok(())
+    }
+
+    /// Attach under `slot` the image of a test's window, of `size` device pixels in RGBA8: a
+    /// standing image for [`StandingUse::TestWindow`].
+    ///
+    /// # Errors
+    /// [`Error::InvalidTargetSize`] for a zero or over-limit side;
+    /// [`Error::InvalidRenderTarget`] for an id whose index holds a slot.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn attach_window_image(&mut self, slot: SlotId, size: (u32, u32)) -> Result<()> {
+        self.attach_standing(
+            slot,
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            StandingUse::TestWindow,
+        )?;
+        self.refresh_slot_memory();
+        Ok(())
+    }
+
+    /// Has the next draw print the Command IR it records where `prints` asks, and drops what a draw
+    /// that unwound left asked.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn print_next_draw(&mut self, prints: bool) {
+        self.printed = prints.then(crate::record::command_ir::printed::PrintedIr::default);
+    }
+
+    /// The text of the draw [`Self::print_next_draw`] asked for; `None` for one that unwound.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn take_printed(&mut self) -> Option<String> {
+        self.printed
+            .take()
+            .map(super::record::command_ir::printed::PrintedIr::into_text)
+    }
+
+    /// The pixels of the image [`Self::attach_window_image`] attached under `slot`, tightly
+    /// packed RGBA8, top row first; `None` before a frame is drawn into it.
+    ///
+    /// # Errors
+    /// As [`Self::read_slot`].
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn read_window_image(&self, slot: SlotId) -> Result<Option<Vec<u8>>> {
+        let _engine = self.domain.enter();
+        let Some(image) = self.standing_image(slot).map(wgpu::TextureView::texture) else {
+            return Ok(None);
+        };
+        let (width, height) = (image.width(), image.height());
+        crate::device::readback::readback_rgba(&self.domain, image, width, height).map(Some)
     }
 
     /// The image of a [standing slot](SlotTarget::Standing), for the
@@ -1078,7 +1132,7 @@ impl RasterBackend for GpuContext {
                 if !config.debug_overlays.is_empty() {
                     return Err(shows_no_overlay());
                 }
-                self.attach_standing(slot, device_extent(size)?, format)?;
+                self.attach_standing(slot, device_extent(size)?, format, StandingUse::Lent)?;
                 if let Some(record) = self.slots.get_mut(slot) {
                     record.target.set_shown(config.visibility.is_shown());
                 }

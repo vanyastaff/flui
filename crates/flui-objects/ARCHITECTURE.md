@@ -165,6 +165,12 @@ One answer (`RenderParagraph::reading`) says whether the paragraph is read as no
 regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
 regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
 
+**Several languages.** Where part of a text is in another language than the rest, a paragraph read as a
+label gives that label in parts too (`SemanticsRegions::label_parts`), and the assembly reads the parts
+where the paragraph has a node and the label where another node takes its words (ADR-0590 §2). One
+read by regions, for its links or its children, or because it is selectable, is cut at each change of
+language as well. `SpanRuns` holds the language of each run and `Cuts` says where it is cut.
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any
@@ -802,39 +808,36 @@ crate's tests for a type that keeps a record without running the shared row.
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
 while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
 (`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
-and a plain move, which `RenderObject::own_move` reports to the paint walk: `RenderTransform` and
-the hook `transform` of `RenderContainer` (ADR-0521 §6) answer through it, and
-`RenderAnimatedTransform` keeps a layer for a translation at rest too. A child shown by a `present`
+and a plain move, which `RenderObject::own_move` reports to the paint walk: the hook `transform` of
+`RenderTransform` and `RenderContainer` (ADR-0521 §6) answers through it, and
+`RenderAnimatedTransform` keeps a layer for a translation at rest too (`Pose::keeps_layer`), since a drag that sets
+the value of its animation states no run. A child shown by a `present`
 hook is at rest and follows the same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
-A setter
+An update
 of the matrix or of the motion compares the answer before and after: a layer on
 both sides is a composited-layer update, a crossing marks paint, and no layer on
 either side marks nothing. The engine reads the matrix alone until the grid
 change; the motion moves no pixel yet.
 
-**Track:** `RenderTransform::set_track` states a movement the raster side animates
-(ADR-0439 §2). A tracked transform owns a layer, `TransformLayer::tracked` over its matrix,
-stated `Moving`; a change of track on a layer that stays is a composited-layer update, and a
-track that brings or removes the layer marks paint. `hit_test_transform(size, at)` answers the track's
-matrix at the query's time over its own, and `apply_paint_transform` the one at rest.
-`harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits the node within half a pixel
+**Where a track is hit:** a node drawn by a track (ADR-0439 §2) is hit where its layer draws it at the
+query's time, and has the coordinates of the track at rest (`Pose`).
+`harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits one within half a pixel
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
 
-**Choice:** `RenderAnimatedTransform` reads its source's value and
-`is_animating()` as one sample under one generation ticket, and reports every
-finite, invertible, non-identity matrix, pure translations included, through
-`paint_effects().transform` with that motion. A tick that stays in that class
-is a composited-layer update, and so is a change of the motion alone. At rest on
-the identity there is no layer; crossing identity, layered and degenerate (a
-scale of 0, or a matrix that overflows) marks paint. A reading that is not
-finite keeps the published matrix and takes the new motion. A disposed source
-calls no listener (ADR-0177), so the node keeps its last sample until `attach`
-reads the pair again. Paint, hit-testing and coordinate mapping read one cached
-sample, never the animation. Measured with the `slide_transition_tick` perf
+**Choice:** `RenderAnimatedTransform` holds its source's value and `is_animating()` as one reading, taken
+before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,
+and so is a change of the motion alone. What a change marks is told from the
+value over a box of one by one: where the size of the node decides otherwise, as for a slide of a node
+without a width or a product that overflows, the update finds no layer to patch and paints, at each such tick
+(`harness_an_animated_transform_that_loses_its_layer_is_repainted`). A reading that is not
+finite keeps the shown value and takes the new motion. A disposed source
+calls no listener (ADR-0177), so the node keeps its last reading until it is mounted again.
+Paint, hit-testing and coordinate mapping read that one
+reading, never the animation. Measured with the `slide_transition_tick` perf
 scenario (`crates/flui-widgets/tests/perf.rs`, a slide over a 30-row panel
 under a repaint boundary): one tick rebuilt 64 elements and painted 66 nodes
 through the previous rebuild-per-tick `SlideTransition`, and rebuilds 0 and
@@ -844,18 +847,18 @@ paints 3 here.
 `harness_animated_transform_states_its_motion` and
 `harness_a_moving_translation_owns_a_layer`.
 
-**Track:** `RenderAnimatedTransform::set_track` states the whole motion of the value as a
-`ValueTrack` in that value's units (ADR-0439 §2): fractions of the node's size for a slide, its
-`dx` mirrored under right-to-left, logical pixels for a translation, a factor or turns about the
-centre for the other two. The node keeps the stated track and draws a matrix of it at the size and
-pixel ratio of its last layout, at rest once no corner is half a device pixel from where it stops
-(`MotionTrack::try_scaled`). The drawn track takes the place of the sample, whose animation the
-widget holds at the track's rest: the node owns a layer stated `Moving` whatever the sample's class,
-so a scale that rests at nothing is drawn on its way there; `hit_test_transform(size, at)` answers
-the drawn track at the query's time, and `apply_paint_transform` the one at rest. `track_settled`
-drops the drawn copy once the track rests at the reported time on the sample itself (a track that
-rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
-the widget stating the same track again changes nothing.
+**Track:** `RenderAnimatedTransform::with_track` states the whole motion of the value in that value's
+units (ADR-0439 §2): fractions of the node's size for a slide, its `dx` mirrored under right-to-left,
+logical pixels for a translation, a factor or turns about the centre for the other two. The kind of
+movement (`Sliding`, `Shifting`, `Scaling`, `Turning`) names the shape of its track, so a pair for a
+scale does not compile. The node works the track of its matrices out over its size once
+(`Fitted`), at rest once no corner is an eighth of a logical pixel from where it stops
+(`MotionTrack::try_scaled`). The track takes the place of the value, whose animation the
+widget holds at the track's rest: the node owns a layer stated `Moving` whatever the value is,
+so a scale that rests at nothing is drawn on its way there; a track that is not finite over the size
+leaves the value to draw. `Tracked` leaves the track out once what is drawn of it rests at the reported time on the
+value itself (one that rests away from it stays drawn, or dropping it would move the child), and the
+widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
 `RenderAnimatedOpacity::with_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
@@ -866,21 +869,14 @@ of the motion, so the enclosing boundary is painted once as a motion starts and 
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
 `RenderAnimatedBackdropBlur` reads its strength alike and records a backdrop scope in its paint, so it is stated and settled by a
-paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
+paint of the boundary, and with no lens reads no backdrop at zero (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 `RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
 and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
-The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
-`Cell` records, without atomic buffers or reader/writer spin loops. A ticket
-precedes each user read; an outgoing reading or delivery cannot overwrite a
-newer record after reentry. Published and delivered records remain separate,
-so a failed invalidation retries even after the value returns to its last
-delivered value. Exhaustion preserves the last sample permanently. The
-private recovery cases `failed_mark_retries`,
-`newer_generation_wins_in_either_commit_order` and
-`restoring_a_delivered_value_while_a_newer_one_is_in_flight_still_marks` pin
-these obligations. A hit visit reads the sample once, in `hit_test_transform`:
-the walk maps both the position and the entries through that one matrix.
+A tick marks the node and reads nothing: the frame reads the animation once, before its layout, and a mark whose wake
+fails is not lost, also where the value returns to the one shown (`a_tick_whose_wake_failed_is_not_lost` in
+`flui-rendering`'s `tracked_values`). A hit visit reads the pose once, in `hit_test_transform`: the walk maps both the
+position and the entries through that one matrix.
 
 The facade's `a_slide_tick_moves_pixels_without_rebuilding` also drives a
 mounted `SlideTransition` through identity-to-layer and retained-layer ticks.
@@ -1838,7 +1834,7 @@ Flutter's `RenderProxyBox` is a base class that sizes itself to its child and fo
 query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
 over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
 passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderAnimatedTransform`, `RenderPhysicalModel` and others of `src/proxy/`, whose
+(`RenderPhysicalModel`, `RenderPhysicalShape` and others of `src/proxy/`, whose
 leaves and sliver anchor are not proxies) and passes them through
 `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of

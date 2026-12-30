@@ -306,7 +306,9 @@ crates need it:
    notification response). Registering `objc2` protocol objects is rejected: it leaks types and
    versions into every capability crate.
 4. **Win32**: nothing until a capability has a consumer for a message hook.
-5. **Linux**: nothing; portals take the raw window handle (`parent_window` as `x11:<XID>` or
+5. **Linux**: `bell()`, the bell of the window server (the X11 bell, `xdg_system_bell_v1` of Wayland),
+   whose connection is the host's; a value the provider rings, `None` where there is none. Portals
+   need nothing: they take the raw window handle (`parent_window` as `x11:<XID>` or
    `wayland:<HANDLE>`, [flatpak/xdg-desktop-portal@49075617ff doc/window-identifiers.rst:11-21](https://github.com/flatpak/xdg-desktop-portal/blob/49075617ff/doc/window-identifiers.rst#L11-L21);
    [bilelmoussaoui/ashpd@c9b9ddcf4a client/src/window_identifier/mod.rs:87](https://github.com/bilelmoussaoui/ashpd/blob/c9b9ddcf4a/client/src/window_identifier/mod.rs#L87) builds it from
    `raw-window-handle`).

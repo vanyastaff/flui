@@ -528,6 +528,7 @@ async fn web_window_reports_what_a_page_can_do() {
     expected.keeps_screen_on = not_here;
     expected.turns_screen = not_here;
     expected.locks_orientation = not_here;
+    expected.native_views = flui_platform::WindowCapability::Native;
     let expected = expected.into_capabilities();
     assert_eq!(window.state().capabilities, expected);
     assert_eq!(

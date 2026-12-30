@@ -117,6 +117,32 @@ impl MacInputState {
         })
     }
 
+    /// What the move `event` says to the page `read_in` describes as the mouse goes to a native
+    /// view: it left, a pen that hovers too.
+    pub(super) fn convert_as_left(
+        &mut self,
+        event: &NSEvent,
+        read_in: ReadIn,
+    ) -> Vec<PlatformInput> {
+        let time = ReadingTime::coarse(NativeTime::UptimeSeconds(event.timestamp()));
+        let is_pen = event.subtype() == NSEventSubtype::TabletPoint;
+        let (contact, kind) = if is_pen {
+            let tool = self.tablet.active_tool().unwrap_or(PenTool::Tip);
+            (PEN, PointerKind::Pen { tool })
+        } else {
+            (MOUSE, PointerKind::Mouse)
+        };
+        let (x, y) = read_in.point_of(event);
+        let reading = NativeReading::new(contact, kind, ReadingAction::Leave, time)
+            .with_primary(true)
+            .with_modifiers(extract_modifiers(event))
+            .on(read_in.surface)
+            .at_logical(x, y);
+        decode(&mut self.contacts, &reading)
+            .unwrap_or_else(DecodeError::into_inputs)
+            .into_vec()
+    }
+
     /// What `event`, delivered to the view `read_in` describes,
     /// carries; while its window holds the pointer `locked`, a mouse
     /// move or drag carries the mouse's motion instead.
@@ -644,28 +670,9 @@ fn extract_key(event: &NSEvent, code: Code) -> Key {
     Key::character(typed)
 }
 
-/// Extract modifiers from NSEvent
-///
-/// # Safety
-///
-/// `ns_event` must be a valid, live `NSEvent*`.
+/// The modifiers `event` states.
 fn extract_modifiers(event: &NSEvent) -> Modifiers {
-    let flags = event.modifierFlags();
-
-    let mut modifiers = Modifiers::NONE;
-    if flags.contains(NSEventModifierFlags::Shift) {
-        modifiers |= Modifiers::SHIFT;
-    }
-    if flags.contains(NSEventModifierFlags::Control) {
-        modifiers |= Modifiers::CONTROL;
-    }
-    if flags.contains(NSEventModifierFlags::Option) {
-        modifiers |= Modifiers::ALT;
-    }
-    if flags.contains(NSEventModifierFlags::Command) {
-        modifiers |= Modifiers::META; // Command = Meta
-    }
-    modifiers
+    crate::input::apple::keys::modifiers_of_flags(event.modifierFlags().0)
 }
 
 #[cfg(test)]

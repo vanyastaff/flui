@@ -8,10 +8,10 @@
   what the window honours last changed, and the publication a host stamps on a window's first
   snapshot. `WindowState::successor` keeps both while the capabilities stay the same.
 - `AdmissionError { Unsupported, InvalidGeometry }`,
-  `ApplyError { Closed, Superseded { command }, Platform(PlatformFailure) }`,
+  `ApplyError { Closed, Superseded, Platform(PlatformFailure) }`,
   `PlatformFailure { OutOfRange, Failed { message } }` and `SubmitError { Admission, Closed }`.
   `ApplyError::Superseded` says the command was admitted against capabilities the window does not
-  have now, and gives the command back to admit again.
+  have now, and is to be admitted again.
 - `WindowCommand::admit_and_apply` and `CommandRefusal`: admit against a window's snapshot and
   apply at once, admitting once more when superseded.
 - `HeadlessHostWindow::simulate_capabilities`: the headless window system revises what a window honours.

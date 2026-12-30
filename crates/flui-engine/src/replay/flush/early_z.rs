@@ -19,6 +19,8 @@
 //! other where enough is hidden
 //! ([`hides_enough`]).
 
+use std::ops::Range;
+
 use flui_painting::paint::BlendMode;
 
 use super::{
@@ -47,7 +49,6 @@ use crate::{
         glyph_atlas::GlyphBindings,
         uniform_pool::{DynamicUniformBinding, RingBlock},
     },
-    shaders::keys::PipelineKey,
 };
 
 mod layout;
@@ -261,6 +262,23 @@ fn has_compact_draws(segment: &DrawSegment, run: &DrawRun, clip: ClipForm) -> bo
     }
 }
 
+/// Whether the pass draws `runs` of `segment` by its own instances alone, and they are enough of them: a
+/// few boxes, or a box and another run.
+fn draws_compactly(device: &wgpu::Device, segment: &DrawSegment, runs: &[RecordedRun]) -> bool {
+    let boxes = |recorded: &RecordedRun| match &recorded.kind {
+        DrawRun::Rect(range) => range.clone(),
+        _ => 0..0,
+    };
+    let count: usize = runs.iter().map(|run| boxes(run).len()).sum();
+    count > 0
+        && (count >= 4 || runs.len() >= 2)
+        && runs.iter().all(|run| {
+            has_compact_draws(segment, &run.kind, run_clip(device, segment, run))
+                // A run of boxes may hold some that go by the ordered pass's pipelines.
+                && segment.rect_batch.instances[boxes(run)].iter().all(is_compact_rect)
+        })
+}
+
 /// Whether each gradient of `run` is laid over what is beneath it and fills a box, not a mesh.
 fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
     segment
@@ -269,8 +287,9 @@ fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
 }
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
-/// pipelines, of which there are those for a draw over what is beneath it (`SrcOver`) that needs
-/// neither four samples nor its coverage apart.
+/// pipelines, of which there is one for every draw that needs neither four samples nor its
+/// coverage apart and fills no shape through a shader of its own. Its blend mode does not matter: a pixel a later opaque box covers ends in the
+/// colour of that box, whatever was mixed there before.
 fn is_drawn_among_occluders(
     device: &wgpu::Device,
     segment: &DrawSegment,
@@ -288,17 +307,18 @@ fn is_drawn_among_occluders(
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_)
-        | DrawRun::ExternalImage(_) => true,
+        | DrawRun::ExternalImage(_)
+        | DrawRun::PathTiles(_)
+        | DrawRun::CachedImage(_) => true,
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
-            draws_plain_boxes(segment, run)
+            segment
+                .gradient_spans(run)
+                .all(|(_, span)| span.mesh.is_none())
         }
-        DrawRun::PathTiles(range) => segment.resident_mesh_batches[range.clone()]
-            .iter()
-            .all(|batch| batch.pipeline_key == PipelineKey::alpha_blend()),
-        DrawRun::CachedImage(range) => segment.cached_images[range.clone()]
-            .iter()
-            .all(|draw| draw.filter.is_none() && draw.mode == BlendMode::SrcOver),
-        DrawRun::Tess(_) | DrawRun::ResidentMesh(_) | DrawRun::ShaderFill(_) => false,
+        DrawRun::Tess(_)
+        | DrawRun::ResidentMesh(_)
+        | DrawRun::ReadingImage(_)
+        | DrawRun::ShaderFill(_) => false,
     }
 }
 
@@ -349,11 +369,12 @@ const LEAST_HIDDEN_SHARE: f32 = 32.0;
 /// the change between the two kinds of draws costs.
 const LEAST_HIDDEN_AREA: f32 = 4096.0;
 
-/// Whether the opaque boxes of `segment` after its first, whose areas are added up as if none met
+/// Whether the opaque boxes of `runs` of `segment` after the first, whose areas are added up as if none met
 /// another and each lay on something, cover enough of `size` for a depth to pay
 /// ([`LEAST_HIDDEN_SHARE`]).
 fn hides_enough(
     segment: &DrawSegment,
+    runs: &[RecordedRun],
     clip_of: impl Fn(&RecordedRun) -> ClipForm,
     size: (u32, u32),
     origin: AttachmentOrigin,
@@ -361,7 +382,7 @@ fn hides_enough(
     let share = size.0 as f32 * size.1 as f32 / LEAST_HIDDEN_SHARE;
     let mut left = share.max(LEAST_HIDDEN_AREA);
     let mut is_first = true;
-    for recorded in &segment.runs {
+    for recorded in runs {
         let DrawRun::Rect(range) = &recorded.kind else {
             is_first = false;
             continue;
@@ -432,23 +453,7 @@ impl GpuReplay {
         target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
-        let has_compact = |recorded: &RecordedRun| {
-            let clip = run_clip(ctx.device, segment, recorded);
-            has_compact_draws(segment, &recorded.kind, clip)
-        };
-        // A run of rectangles may hold some that go by the ordered pass's pipelines.
-        let is_compact = |recorded: &RecordedRun| match &recorded.kind {
-            DrawRun::Rect(range) => segment.rect_batch.instances[range.clone()]
-                .iter()
-                .all(is_compact_rect),
-            _ => true,
-        };
-        if !self.early_z.takes_segments()
-            || segment.rect_batch.is_empty()
-            || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
-            || !segment.runs.iter().all(has_compact)
-            || !segment.runs.iter().all(is_compact)
-        {
+        if !self.early_z.takes_segments() || !draws_compactly(ctx.device, segment, &segment.runs) {
             return Ok(false);
         }
         self.prepare_viewport_binding(ctx.device, ctx.pipelines, ctx.resources)?;
@@ -462,7 +467,8 @@ impl GpuReplay {
         } else {
             self.prepare_gradient_stops(segment, ctx)?
         };
-        let pass = self.prepare_occluder_pass(segment, depth, base_stop, ctx);
+        let runs = 0..segment.runs.len();
+        let pass = self.prepare_occluder_pass(segment, runs, depth, base_stop, ctx);
         self.draw_occluder_pass(
             segment,
             &pass,
@@ -475,29 +481,32 @@ impl GpuReplay {
         Ok(true)
     }
 
-    /// The depth for a pass that draws `segment` by compact instances and ordinary draws, where
-    /// it can and its occluders hide enough; `None` leaves it to the ordered pass.
+    /// The depth for a pass that draws `runs` of `segment` by compact instances and ordinary draws, where
+    /// it can and they all are compact or its occluders hide enough; `None` leaves it to the ordered pass.
     pub(super) fn take_occluder_depth(
         &self,
         segment: &DrawSegment,
+        runs: Range<usize>,
         ctx: &mut ReplayContext<'_>,
     ) -> Option<wgpu::TextureView> {
         let device = ctx.device;
         let clip_of = |run: &RecordedRun| run_clip(device, segment, run);
+        let runs = &segment.runs[runs];
         let is_drawn = self.early_z.takes_segments()
-            && segment
-                .runs
-                .iter()
-                .all(|run| is_drawn_among_occluders(device, segment, run));
-        (is_drawn && hides_enough(segment, clip_of, ctx.viewport_size, self.attachment_origin))
-            .then(|| take_depth(ctx))
-            .flatten()
+            && (runs.iter()).all(|run| is_drawn_among_occluders(device, segment, run));
+        let (size, origin) = (ctx.viewport_size, self.attachment_origin);
+        let is_drawn = is_drawn
+            && (draws_compactly(device, segment, runs)
+                || hides_enough(segment, runs, clip_of, size, origin));
+        is_drawn.then(|| take_depth(ctx)).flatten()
     }
 
-    /// Lays out the pass that draws `segment` against `depth` and uploads its own instances.
+    /// Lays out the pass that draws `runs` of `segment`, the first ones, against `depth` and uploads its own
+    /// instances.
     pub(super) fn prepare_occluder_pass(
         &mut self,
         segment: &DrawSegment,
+        runs: Range<usize>,
         depth: wgpu::TextureView,
         base_stop: u32,
         ctx: &mut ReplayContext<'_>,
@@ -509,7 +518,8 @@ impl GpuReplay {
             origin: self.attachment_origin,
         };
         let clip_of = |run: &RecordedRun| run_clip(ctx.device, segment, run);
-        self.early_z.lay_out(segment, clip_of, place, base_stop);
+        self.early_z
+            .lay_out(segment, runs, clip_of, place, base_stop);
         #[cfg(all(test, feature = "testing"))]
         {
             self.early_z.passes += 1;

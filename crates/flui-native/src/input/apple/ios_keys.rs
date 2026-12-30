@@ -10,7 +10,7 @@ use flui_platform::input::keyboard::{
     Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 
-use crate::input::apple::keys::{named_key, typed_text};
+use crate::input::apple::keys::{modifiers_of_flags, named_key, typed_text};
 use crate::input::physical_keys::code_of_hid_usage;
 
 /// Which `UIResponder` press callback delivered a hardware key press.
@@ -22,33 +22,6 @@ pub(crate) enum PressPhase {
     Ended,
     /// `pressesCancelled:withEvent:`.
     Cancelled,
-}
-
-/// `UIKeyModifierFlags` raw bit values (`UICommand.h`).
-pub(crate) mod flags {
-    pub const SHIFT: isize = 1 << 17;
-    pub const CONTROL: isize = 1 << 18;
-    pub const ALTERNATE: isize = 1 << 19;
-    pub const COMMAND: isize = 1 << 20;
-}
-
-/// Decode `UIKeyModifierFlags` bitmask into W3C [`Modifiers`].
-#[must_use]
-pub(crate) const fn modifier_flags_to_modifiers(bits: isize) -> Modifiers {
-    let mut modifiers = Modifiers::NONE;
-    if (bits & flags::SHIFT) != 0 {
-        modifiers = modifiers.union(Modifiers::SHIFT);
-    }
-    if (bits & flags::CONTROL) != 0 {
-        modifiers = modifiers.union(Modifiers::CONTROL);
-    }
-    if (bits & flags::ALTERNATE) != 0 {
-        modifiers = modifiers.union(Modifiers::ALT);
-    }
-    if (bits & flags::COMMAND) != 0 {
-        modifiers = modifiers.union(Modifiers::META);
-    }
-    modifiers
 }
 
 /// The logical [`Key`] of the key at `code`, from a `UIKey`'s character strings.
@@ -77,12 +50,12 @@ pub(crate) fn translate_press(
     usage: isize,
     characters: &str,
     ignoring_modifiers: &str,
-    modifier_bits: isize,
+    modifier_flags: usize,
     time: EventTime,
     pressed_as: &mut crate::input::keys::PressedAs<isize>,
 ) -> KeyEvent {
     let code = code_of_hid_usage(usage);
-    let modifiers = modifier_flags_to_modifiers(modifier_bits);
+    let modifiers = modifiers_of_flags(modifier_flags);
     let key = extract_key(
         code,
         characters,
@@ -105,23 +78,16 @@ mod tests {
 
     use super::*;
 
+    /// `UIKeyModifierControl` and `UIKeyModifierCommand` (`UICommand.h`).
+    const CONTROL: usize = 1 << 18;
+    const COMMAND: usize = 1 << 20;
+
     /// USB HID usages of the keyboard page.
     mod usage {
         pub(super) const C: isize = 0x06;
         pub(super) const UP_ARROW: isize = 0x52;
         pub(super) const LANG1: isize = 0x90;
         pub(super) const RIGHT_COMMAND: isize = 0xE7;
-    }
-
-    #[test]
-    fn ui_key_modifier_flags_decode_all_four_modifiers() {
-        assert_eq!(modifier_flags_to_modifiers(0), Modifiers::NONE);
-        assert_eq!(
-            modifier_flags_to_modifiers(
-                flags::SHIFT | flags::CONTROL | flags::ALTERNATE | flags::COMMAND
-            ),
-            Modifiers::SHIFT | Modifiers::CONTROL | Modifiers::ALT | Modifiers::META
-        );
     }
 
     #[test]
@@ -135,7 +101,7 @@ mod tests {
             usage::C,
             "\u{3}",
             "c",
-            flags::CONTROL,
+            CONTROL,
             t,
             &mut pressed_as,
         );
@@ -150,7 +116,7 @@ mod tests {
             usage::C,
             "\u{3}",
             "c",
-            flags::CONTROL,
+            CONTROL,
             t,
             &mut pressed_as,
         );
@@ -163,7 +129,7 @@ mod tests {
             usage::RIGHT_COMMAND,
             "",
             "",
-            flags::COMMAND,
+            COMMAND,
             t,
             &mut pressed_as,
         );

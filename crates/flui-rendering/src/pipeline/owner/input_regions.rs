@@ -18,6 +18,7 @@ use crate::input_regions::{
 use crate::storage::RenderNode;
 
 use super::PipelineOwner;
+use super::native_view_parts::ViewsPlace;
 use super::subtree_arena::ensure_stack;
 
 const TARGET: &str = "flui_rendering::input_regions";
@@ -217,7 +218,17 @@ impl PipelineOwner {
             }
             match map_rect(&transform, rect) {
                 Ok(mapped) => {
-                    if let Some(kept) = clip.intersect(&mapped).filter(|kept| !kept.is_empty()) {
+                    let kept = clip.intersect(&mapped).filter(|kept| !kept.is_empty());
+                    let Some(kept) = kept else { continue };
+                    if matches!(kind, InputRegionKind::NativeView(_)) {
+                        let place = ViewsPlace {
+                            node: id,
+                            path: walk.path.clone(),
+                            rect: kept,
+                        };
+                        let parts = self.native_view_parts(&place).into_iter();
+                        (walk.regions).extend(parts.map(|part| InputRegion::new(kind, part)));
+                    } else {
                         walk.regions.push(InputRegion::new(kind, kept));
                     }
                 }

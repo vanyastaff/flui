@@ -2,7 +2,7 @@
 //! [`Localizations`], and the [`WidgetsLocalizations`] resource contract.
 //!
 //! See `localizations`'s module docs for the sync-only-v1 limits (no async
-//! delegate loading, no `Semantics` wrapper).
+//! delegate loading).
 
 mod directionality;
 mod global_widgets_localizations;

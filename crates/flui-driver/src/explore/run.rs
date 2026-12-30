@@ -27,7 +27,7 @@ const TRAIL_ENTRIES: u32 = 1000;
 
 /// How often what a step came to is read again where the app was busy, or a window came or went
 /// meanwhile.
-const READS: u32 = 5;
+pub(super) const READS: u32 = 5;
 
 /// A place of the application's code a step can reach: a handler, a write to a signal, a view built
 /// again, a mark.
@@ -37,6 +37,8 @@ pub(super) struct Place(pub(super) String);
 /// The app running, as the last step left it.
 pub(super) struct Run<'r, 'a> {
     driver: Driver,
+    /// How many windows the app had open when it was last read.
+    windows: usize,
     /// The window steps are taken in: the one opened last.
     window: WindowId,
     pub(super) tree: Tree,
@@ -116,6 +118,7 @@ impl<'r, 'a> Run<'r, 'a> {
         let held = conditions.held.iter();
         let mut run = Self {
             driver,
+            windows: 1,
             window: WindowId::nth(1).ok_or_else(|| Error::not_found("the app has no window"))?,
             tree: Tree::new(flui_protocol::tree::Preorder::new(), false),
             logged: BTreeMap::new(),
@@ -153,6 +156,11 @@ impl<'r, 'a> Run<'r, 'a> {
 
     pub(super) const fn window(&self) -> WindowId {
         self.window
+    }
+
+    /// How many windows the app had open when it was last read.
+    pub(super) const fn windows(&self) -> usize {
+        self.windows
     }
 
     pub(super) const fn driver(&mut self) -> &mut Driver {
@@ -442,6 +450,7 @@ impl<'r, 'a> Run<'r, 'a> {
             return Ok(None);
         };
         self.window = top;
+        self.windows = windows.len();
         Ok(Some(windows))
     }
 

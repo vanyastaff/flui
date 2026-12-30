@@ -12,6 +12,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::{RenderId, Variable};
 use flui_objects::RenderTransform;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -90,8 +91,8 @@ pub(crate) fn relabel(run: &mut FrameRun, name: &'static str, label: &'static st
 
 pub(crate) fn move_to(run: &mut FrameRun, name: &'static str, transform: Matrix4) {
     let id = run.id(name);
-    update_render_object::<RenderTransform>(run.owner_mut(), id, |node| {
-        node.set_transform(transform)
+    update_render_object::<Mounted<RenderTransform>>(run.owner_mut(), id, |node| {
+        node.update(&mut RenderTransform::new(transform))
     });
 }
 
@@ -419,7 +420,7 @@ fn a_subtree_that_only_moved_is_kept_and_one_that_turned_is_not() {
         ),
     ] {
         let mut run = page([
-            box_node(RenderTransform::new(from))
+            box_node(Mounted::new(RenderTransform::new(from)))
                 .label("mover")
                 .child(group("card", ["a", "b"])),
             leaf("beside"),
@@ -434,13 +435,15 @@ fn a_subtree_that_only_moved_is_kept_and_one_that_turned_is_not() {
 
 #[test]
 fn what_an_only_child_moves_is_kept_whole_from_its_second_move_on() {
-    let mut run = page([box_node(RenderTransform::new(Matrix4::IDENTITY))
-        .label("wrapper")
-        .child(
-            box_node(RenderTransform::new(Matrix4::IDENTITY))
-                .label("mover")
-                .child(group("card", ["a", "b"])),
-        )]);
+    let mut run = page([
+        box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
+            .label("wrapper")
+            .child(
+                box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
+                    .label("mover")
+                    .child(group("card", ["a", "b"])),
+            ),
+    ]);
     // The root, the wrapper, the mover and the card, which only a mark beside it has recorded.
     for (x, expected) in [(10.0, (4, 2)), (20.0, (3, 1)), (30.0, (3, 1))] {
         move_to(&mut run, "mover", Matrix4::translation(x, 0.0, 0.0));
@@ -459,13 +462,15 @@ fn what_an_only_child_moves_is_kept_whole_only_while_it_forms_few_nodes() {
             box_node(SemanticsContainer::default()).label("column"),
             TreeNode::child,
         );
-        let mut run = page([box_node(RenderTransform::new(Matrix4::IDENTITY))
-            .label("wrapper")
-            .child(
-                box_node(RenderTransform::new(Matrix4::IDENTITY))
-                    .label("mover")
-                    .child(column),
-            )]);
+        let mut run = page([
+            box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
+                .label("wrapper")
+                .child(
+                    box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
+                        .label("mover")
+                        .child(column),
+                ),
+        ]);
         for x in [10.0, 20.0, 30.0] {
             move_to(&mut run, "mover", Matrix4::translation(x, 0.0, 0.0));
             run.pump();
@@ -486,13 +491,13 @@ fn clipped_rows(clip: fn(&mut SemanticsContainer), left: f64) -> FrameRun {
     let mut column = SemanticsContainer::default().with_child_offset(left, 0.0);
     column.spacing = 20.0;
     page([
-        box_node(RenderTransform::new(Matrix4::IDENTITY))
+        box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
             .label("page")
             .child(
                 box_node(holder)
                     .label("holder")
                     .child(
-                        box_node(RenderTransform::new(Matrix4::IDENTITY))
+                        box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
                             .label("content")
                             .child(
                                 ROWS.into_iter()
@@ -975,13 +980,13 @@ fn two_scrollers() -> FrameRun {
             spacing: 20.0,
             ..SemanticsContainer::default()
         };
-        box_node(RenderTransform::new(Matrix4::IDENTITY))
+        box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
             .label(page)
             .child(
                 box_node(holder)
                     .label(scroller)
                     .child(
-                        box_node(RenderTransform::new(Matrix4::IDENTITY))
+                        box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
                             .label(content)
                             .child(box_node(column).child(leaf(a)).child(leaf(b))),
                     )
@@ -1549,7 +1554,7 @@ fn while_the_host_fails_to_wake(run: &mut FrameRun, edit: impl FnOnce(&mut Frame
 #[test]
 fn an_update_whose_wake_failed_is_described_by_the_next_pass() {
     let mut run = page([
-        box_node(RenderTransform::new(Matrix4::IDENTITY))
+        box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY)))
             .label("moved")
             .child(leaf("a")),
         leaf("b"),

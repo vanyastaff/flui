@@ -135,6 +135,15 @@ impl ImageRangeBinding {
         ]
     }
 
+    /// This range with `map` in the place of the gain map, for a shader that reads another texture there
+    /// (`texture_reading.wgsl`).
+    pub(crate) fn with_map(&self, map: &wgpu::TextureView) -> Self {
+        Self {
+            map: map.clone(),
+            params: self.params.clone(),
+        }
+    }
+
     /// The binding of an SDR image, or of a texture that is not an image: the
     /// shader returns the texel and never reads the one-texel map.
     pub(crate) fn sdr(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -344,6 +353,7 @@ fn upload_map(
         image: [width, height],
         levels: mip_count,
         straight: false,
+        cutoff: None,
     });
     (
         texture.create_view(&wgpu::TextureViewDescriptor::default()),

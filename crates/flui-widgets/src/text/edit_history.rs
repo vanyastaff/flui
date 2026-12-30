@@ -1,9 +1,10 @@
 //! What a field's undo and redo put back.
 //!
 //! The history follows the committed value. The controller tells it of a write at the two places a
-//! write is stored, so a key, a paste, an input method and assistive technology are undone alike
-//! and none of them records anything itself. While an input method composes, nothing is told: what
-//! the composition leaves when it ends is one step.
+//! write is stored, with how much was put in place of how much, which every write of the text records
+//! in `ControllerInner::since`: a key, a paste, an input method and assistive technology are undone
+//! alike. While an input method composes, nothing is told: what the composition leaves when it ends is
+//! one step.
 //!
 //! A step holds the placeholders of the text it took out and put in, with their ids and their
 //! contents, so an undo brings back the placeholder that was removed and not one like it.
@@ -21,6 +22,14 @@ const MOST_STEPS: usize = 1000;
 /// How many bytes the values of the steps keep ([`EditingText::bytes`]), the newest step aside: a
 /// step that took out a long text can still be undone.
 const MOST_BYTES: usize = 1 << 20;
+
+/// How long a stretch the writes of an edit put in place of how long a stretch, in bytes. Most of
+/// the two may be alike: a keyboard that corrects "cal" writes "call" over all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Replacement {
+    pub(super) removed: usize,
+    pub(super) inserted: usize,
+}
 
 /// One change of the value: `inserted` stands where `removed` stood.
 struct Step {
@@ -75,18 +84,20 @@ impl EditHistory {
         self.selection = selection;
     }
 
-    /// The committed value is `text` now, with `after` selected.
+    /// The committed value is `text` now, with `after` selected. `replacement` is what the writes
+    /// between the value the history knows and this one put in place of what, all together.
     pub(super) fn committed(
         &mut self,
         text: &EditingSnapshot,
         after: Selection,
+        replacement: Replacement,
         orphans: &mut Orphans,
     ) {
         let before = std::mem::replace(&mut self.selection, after);
         if self.text == *text {
             return;
         }
-        let step = Step::between(&self.text, text, before, after);
+        let step = Step::between(&self.text, text, before, after, replacement);
         orphans.let_go(std::mem::replace(&mut self.text, text.clone()));
         for step in self.redo.drain(..) {
             step.let_go(orphans);
@@ -154,6 +165,7 @@ impl Step {
         new_value: &EditingText,
         before: Selection,
         after: Selection,
+        replacement: Replacement,
     ) -> Self {
         let (old, new) = (old_value.as_str(), new_value.as_str());
         let selected = before.range().start.min(after.range().start);
@@ -171,6 +183,13 @@ impl Step {
         }
         let removed = old_value.part(at..old.len() - tail);
         let inserted = new_value.part(at..new.len() - tail);
+        // A letter is typed, and a character deleted, by a write of it alone: one that put a word in
+        // place of a word is a replacement, however little of the text it changed.
+        let alone = replacement
+            == Replacement {
+                removed: removed.as_str().len(),
+                inserted: inserted.as_str().len(),
+            };
         let typed =
             removed.as_str().is_empty() && is_one_character(&inserted) && inserted.as_str() != "\n";
         let deleted = inserted.as_str().is_empty() && is_one_character(&removed);
@@ -180,7 +199,7 @@ impl Step {
             inserted,
             before,
             after,
-            grows: typed || deleted,
+            grows: alone && (typed || deleted),
         }
     }
 
@@ -265,7 +284,12 @@ mod tests {
         for at in [0, text.as_str().len() / 2, text.as_str().len()] {
             text.replace(at..at, "pasted", orphans);
             history.selected(Selection::collapsed(0));
-            history.committed(&text, Selection::collapsed(at + "pasted".len()), orphans);
+            let after = Selection::collapsed(at + "pasted".len());
+            let write = Replacement {
+                removed: 0,
+                inserted: "pasted".len(),
+            };
+            history.committed(&text, after, write, orphans);
         }
         assert_eq!(history.bytes, 3 * "pasted".len());
         while history.undo(orphans).is_some() {}

@@ -30,6 +30,8 @@ pub(crate) struct CargoTarget {
     crate_type: CrateType,
     version: String,
     framework: FrameworkDependency,
+    /// The features the target is not built without (`required-features`).
+    required_features: Vec<String>,
 }
 
 impl CargoTarget {
@@ -46,6 +48,7 @@ impl CargoTarget {
             name: self.package_name.clone(),
             version: self.version.clone(),
             links_dev_dependencies: self.kind == TargetKind::Example,
+            required_features: self.required_features.clone(),
         }
     }
 
@@ -63,6 +66,27 @@ impl CargoTarget {
     /// The package id of the workspace member the build compiles.
     pub(crate) fn package_id(&self) -> &PackageId {
         &self.package
+    }
+
+    /// The features the target is not built without (`required-features`). Cargo refuses the
+    /// target while one is off, so whoever builds it by name turns them on and reads the build
+    /// with them.
+    pub(crate) fn required_features(&self) -> &[String] {
+        &self.required_features
+    }
+
+    /// The `cargo` arguments that turn on [`Self::required_features`].
+    pub(crate) fn required_feature_args(&self) -> impl Iterator<Item = String> + '_ {
+        (self.required_features.iter())
+            .flat_map(|feature| ["--features".to_owned(), feature.clone()])
+    }
+
+    /// The arguments that select this target in a `cargo` command that builds it, with the features
+    /// it is not built without.
+    pub(crate) fn build_args(&self) -> Vec<String> {
+        let mut args = self.cargo_args();
+        args.extend(self.required_feature_args());
+        args
     }
 
     /// The arguments that select this target in a `cargo` command. The
@@ -345,6 +369,7 @@ async fn select_target_for(
                     kind == TargetKind::Example,
                 ),
                 name: target.name.clone(),
+                required_features: target.required_features.clone(),
                 kind: kind.clone(),
                 crate_type: if staticlib {
                     CrateType::StaticLib

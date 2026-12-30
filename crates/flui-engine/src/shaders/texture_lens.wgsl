@@ -42,39 +42,55 @@ fn onScreen(shape: ClipShape, gradient: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(dot(gradient, shape.axes.xy), dot(gradient, shape.axes.zw));
 }
 
+// The corner of a pane a point belongs to.
+struct PaneCorner {
+    // How far the point lies inside the two sides of it.
+    within: vec2<f32>,
+    radii: vec2<f32>,
+    // Whether it is the last one along each axis.
+    after: vec2<bool>,
+}
+
 // No corner of a pane is longer than half of a side (`record::lens`), so the corner a point belongs to is
 // that of the sides it is nearer to.
-fn rimAt(shape: ClipShape, bevel: f32, position: vec2<f32>) -> Rim {
+fn cornerOf(shape: ClipShape, position: vec2<f32>) -> PaneCorner {
     let at = shape.axes.xy * position.x + shape.axes.zw * position.y;
     let within_first = at - shape.first;
     let within_last = shape.last - at;
-    let superellipse = (shape.kind & CLIP_SUPERELLIPSE) != 0u;
-    let half_size = 0.5 * (shape.last - shape.first);
     let after = within_last < within_first;
-    let within = min(within_first, within_last);
     let across_x = select(shape.radii_x.xw, shape.radii_x.yz, after.x);
     let across_y = select(shape.radii_y.xw, shape.radii_y.yz, after.x);
     let radii = select(vec2<f32>(across_x.x, across_y.x), vec2<f32>(across_x.y, across_y.y), after.y);
+    return PaneCorner(min(within_first, within_last), radii, after);
+}
 
-    var rim: Rim;
-    rim.inside = min(within.x, within.y);
-    let past = radii - within;
-    if (radii.x > 0.0 && all(past > vec2<f32>(0.0))) {
-        let corner = cornerNorm(past, radii, superellipse);
+fn insideOf(shape: ClipShape, corner: PaneCorner) -> f32 {
+    let within = corner.within;
+    let past = corner.radii - within;
+    let along_sides = min(within.x, within.y);
+    // Either radius may be below what a number of the shader holds.
+    if (all(corner.radii > vec2<f32>(0.0)) && all(past > vec2<f32>(0.0))) {
+        let superellipse = (shape.kind & CLIP_SUPERELLIPSE) != 0u;
+        let norm = cornerNorm(past, corner.radii, superellipse);
         // By the slope at the point itself, which on a corner longer than wide would tell more than a
         // side leaves, and break off where the corner ends.
-        let estimate = (1.0 - corner.x) / max(length(onScreen(shape, corner.yz)), 1e-20);
-        rim.inside = min(estimate, rim.inside);
+        let estimate = (1.0 - norm.x) / max(length(onScreen(shape, norm.yz)), 1e-20);
+        return min(estimate, along_sides);
     }
-    // The normals of the shape itself break along the lines from its corners that no side is nearer
-    // to. Those of a shape whose corners are as round as the bevel is wide do not, and the two agree
-    // along the sides.
-    let wide = min(max(radii, vec2<f32>(bevel)), half_size);
-    let turned = max(wide - within, vec2<f32>(0.0));
+    return along_sides;
+}
+
+// The way out of the pane from a point of a rim `rim_width` wide. The normals of the shape itself break
+// along the lines from its corners that no side is nearer to. Those of a shape whose corners are as
+// round as the rim is wide do not, and the two agree along the sides.
+fn outwardOf(shape: ClipShape, corner: PaneCorner, rim_width: f32) -> vec2<f32> {
+    let superellipse = (shape.kind & CLIP_SUPERELLIPSE) != 0u;
+    let half_size = 0.5 * (shape.last - shape.first);
+    let wide = min(max(corner.radii, vec2<f32>(rim_width)), half_size);
+    let turned = max(wide - corner.within, vec2<f32>(0.0));
     let slope = cornerNorm(turned, wide, superellipse).yz;
-    let outward = onScreen(shape, select(-slope, slope, after));
-    rim.outward = outward / max(length(outward), 1e-20);
-    return rim;
+    let outward = onScreen(shape, select(-slope, slope, corner.after));
+    return outward / max(length(outward), 1e-20);
 }
 
 // How much further inside a point reads that lies `inside` the edge: the bevel is a quarter of a
@@ -140,8 +156,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let down = dpdy(in.uv);
     let lens = lensOf(in);
     let shape = clip_table.entries[min(u32(in.tint.w), CLIP_ENTRIES - 1u)];
-    let rim = rimAt(shape, lens.bevel, in.world_pos);
+    let corner = cornerOf(shape, in.world_pos);
+    let rim = Rim(insideOf(shape, corner), outwardOf(shape, corner, lens.bevel));
     let color = bentBackdrop(in, lens, rim, across, down);
-    let light = rimLight(lens, rim);
+    // The light may lie over a wider rim than the bevel, whose bend it leaves as it is.
+    let lit_width = max(lens.bevel, lens.light_width);
+    let light = rimLight(lens, Rim(rim.inside, outwardOf(shape, corner, lit_width)));
     return (color * (1.0 - light) + vec4<f32>(light)) * imageCoverage(in, in.position.xy);
 }

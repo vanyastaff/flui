@@ -10,6 +10,9 @@
 //!
 //! Run with: cargo run --example native_window --features native,images
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use flui::app::{AppConfig, decode_window_icon};
 use flui::native::{NativeWindow, NativeWindowCapability};
 use flui::platform::Unsupported;
@@ -24,6 +27,8 @@ struct NativeWindowState {
     window: Result<NativeWindow, Unsupported>,
     /// What the last command answered.
     status: Signal<String>,
+    /// How many times the button that goes through several values was pressed.
+    turns: Rc<Cell<usize>>,
 }
 
 impl StatefulView for NativeWindowView {
@@ -33,6 +38,7 @@ impl StatefulView for NativeWindowView {
         NativeWindowState {
             window: ctx.capability::<NativeWindowCapability>(),
             status: ctx.signal(String::from("Press a button.")),
+            turns: Rc::default(),
         }
     }
 }
@@ -41,7 +47,7 @@ impl ViewState<NativeWindowView> for NativeWindowState {
     fn build(&self, _view: &NativeWindowView, ctx: &dyn BuildContext) -> impl IntoView {
         let status = self.status;
         let controls: BoxedView = match &self.window {
-            Ok(window) => system::controls(window, status),
+            Ok(window) => system::controls(window, status, &self.turns),
             Err(why) => Text::new(format!("This view has no window: {why}")).boxed(),
         };
         SafeArea::new(
@@ -89,33 +95,38 @@ mod system {
         }
     }
 
-    pub(super) fn controls(window: &NativeWindow, status: Signal<String>) -> BoxedView {
+    pub(super) fn controls(
+        window: &NativeWindow,
+        status: Signal<String>,
+        turns: &Rc<Cell<usize>>,
+    ) -> BoxedView {
         let colours = [
             Some(Color::rgb(0x1F, 0x4E, 0x79)),
             Some(Color::rgb(0x7A, 0x1F, 0x3D)),
             None,
         ];
-        let next_colour = Rc::new(Cell::new(0_usize));
-        let mica = Rc::new(Cell::new(true));
+        let turns = Rc::clone(turns);
         Column::new((
             super::command_button("Title bar colour", window, status, move |host| {
-                let index = next_colour.get();
-                next_colour.set((index + 1) % colours.len());
+                let turn = turns.replace(turns.get() + 1);
+                let colour = colours[turn % colours.len()];
                 host.win32().map_or_else(
                     || String::from("Not a Win32 window."),
-                    |win32| answered(win32.set_title_bar_color(colours[index])),
+                    |win32| answered(win32.set_title_bar_color(colour)),
                 )
             }),
             SizedBox::height(8.0),
-            super::command_button("Mica or none", window, status, move |host| {
-                let backdrop = if mica.replace(!mica.get()) {
-                    WindowsBackdrop::None
-                } else {
-                    WindowsBackdrop::Mica
-                };
+            super::command_button("Mica or as other windows", window, status, move |host| {
                 host.win32().map_or_else(
                     || String::from("Not a Win32 window."),
-                    |win32| answered(win32.set_backdrop(backdrop).map(|()| backdrop)),
+                    |win32| {
+                        let backdrop = match win32.backdrop() {
+                            Ok(WindowsBackdrop::Mica) => WindowsBackdrop::Auto,
+                            Ok(_) => WindowsBackdrop::Mica,
+                            Err(why) => return answered(Err::<(), _>(why)),
+                        };
+                        answered(win32.set_backdrop(backdrop).map(|()| backdrop))
+                    },
                 )
             }),
         ))
@@ -142,15 +153,19 @@ mod system {
         }
     }
 
-    pub(super) fn controls(window: &NativeWindow, status: Signal<String>) -> BoxedView {
-        let floating = Rc::new(Cell::new(false));
+    pub(super) fn controls(
+        window: &NativeWindow,
+        status: Signal<String>,
+        turns: &Rc<Cell<usize>>,
+    ) -> BoxedView {
+        let turns = Rc::clone(turns);
         let translucent = MacOSWindowAlpha::try_new(0.8).expect("0.8 is an alpha");
         Column::new((
             super::command_button("Float above other windows", window, status, move |host| {
-                let level = if floating.replace(!floating.get()) {
-                    MacOSWindowLevel::Normal
-                } else {
+                let level = if turns.replace(turns.get() + 1).is_multiple_of(2) {
                     MacOSWindowLevel::Floating
+                } else {
+                    MacOSWindowLevel::Normal
                 };
                 host.appkit().map_or_else(
                     || String::from("Not an AppKit window."),
@@ -178,10 +193,17 @@ mod system {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use flui::native::NativeWindow;
     use flui::prelude::*;
 
-    pub(super) fn controls(_window: &NativeWindow, _status: Signal<String>) -> BoxedView {
+    pub(super) fn controls(
+        _window: &NativeWindow,
+        _status: Signal<String>,
+        _turns: &Rc<Cell<usize>>,
+    ) -> BoxedView {
         Text::new("flui::native has no view of this system's windows.").boxed()
     }
 }

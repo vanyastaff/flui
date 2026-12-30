@@ -9,25 +9,21 @@
 //! These are inherent `impl GpuReplay` methods on a descendant module of
 //! `replay`, so they retain access to `GpuReplay`'s private fields.
 
-use std::sync::Arc;
-
 use super::{GpuReplay, ReplayContext, quad};
 use crate::{
     device::{domain::PreparedCost, encoder::CountedPass},
     filters::program::ProgramTexturesKey,
-    graph::TextureHandle,
     pipelines::effects::GradientKind,
     pipelines::samplers::Tiling,
     pipelines::textures::{TextureCompositeKey, texture_bind_group},
     pipelines::variants::BlendKey,
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::{
-        CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, ScissorRect,
-        ShownBackdrop,
-    },
-    record::texel_map::TexelMap,
+    record::clip_chain::ClipForm,
+    record::command_ir::{CachedImageDraw, DrawRun, DrawSegment, ScissorRect},
+    record::image_source::ImageSourceFilter,
     replay::pipeline_set::PipelineSet,
     resources::texture_cache::{TexelRoute, TextureKey},
+    resources::texture_pool::PooledTexture,
     resources::{
         GpuResources,
         generation::{Generation, PageGeneration},
@@ -37,38 +33,6 @@ use crate::{
     shaders::keys::BlendSources,
 };
 use flui_painting::paint::BlendMode;
-
-/// The texture of the frame graph an image of the segment being flushed shows.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ShownImage {
-    texture: TextureHandle,
-    /// The root pixels it holds.
-    holds: TexelMap,
-    /// Whether a pane of glass bends what it shows, which reads between the texels.
-    is_bent: bool,
-}
-
-/// A texture, and whether it is read between its texels: tiles of either kind may lie in one, and a
-/// pane that bends its backdrop beside one that does not.
-pub(super) type MadeKey = (TextureHandle, bool);
-
-impl ShownImage {
-    fn key(&self) -> MadeKey {
-        // A blur that ends a chain leaves its last doubling to this read, and the tile of a wide
-        // shadow is coarser than the pixels.
-        (self.texture, self.is_bent || self.holds.is_reduced())
-    }
-}
-
-/// The pipeline a quad that shows a texture made outside its segment is drawn by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QuadShader {
-    Texels(TexelRoute),
-    /// The two planes of a Y'CbCr image.
-    Yuv,
-    /// A pane of glass over its backdrop.
-    Lens,
-}
 
 /// An open pass, and what the runs drawn in it read beside it.
 struct OpenPass<'e, 'g> {
@@ -262,8 +226,46 @@ impl ImageBindGroupCache {
     }
 }
 
-pub(super) struct PreparedCachedImages {
+/// The images of a segment, drawn from a texture of the cache or from one made outside it, as its pass
+/// binds them.
+pub(super) struct PreparedImages {
     pub(super) instance_buffer: wgpu::Buffer,
+    filters: ImageFilters,
+    /// What the quads that read what is under them are mixed with.
+    beneath: Option<PooledTexture>,
+}
+
+/// The colour filters of a segment's images, each with the first image it is of: the filtered images
+/// from there to the next entry share it.
+#[derive(Default)]
+struct ImageFilters(Vec<(usize, DynamicUniformBinding)>);
+
+impl ImageFilters {
+    /// Uploads `filters`, those of the images in their order.
+    fn upload(
+        filters: impl Iterator<Item = Option<ImageSourceFilter>>,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        resources: &mut GpuResources,
+    ) -> crate::error::Result<Self> {
+        let mut uploaded = Vec::new();
+        let mut last = None;
+        for (index, filter) in filters.enumerate() {
+            if let Some(filter) = filter
+                && last != Some(filter)
+            {
+                uploaded.push((index, filter.upload(device, layout, resources)?));
+                last = Some(filter);
+            }
+        }
+        Ok(Self(uploaded))
+    }
+
+    /// The filter of image `index`, which has one.
+    fn of(&self, index: usize) -> Option<&DynamicUniformBinding> {
+        let after = self.0.partition_point(|(first, _)| *first <= index);
+        self.0[..after].last().map(|(_, binding)| binding)
+    }
 }
 
 /// A mesh arena of a segment, uploaded once per flush. A run of gradients
@@ -389,7 +391,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         ctx: &mut ReplayContext<'_>,
-    ) -> Option<PreparedCachedImages> {
+    ) -> crate::error::Result<Option<PreparedImages>> {
         let ReplayContext {
             device,
             pipelines,
@@ -398,10 +400,16 @@ impl GpuReplay {
             ..
         } = ctx.reborrow();
         if segment.cached_images.is_empty() {
-            return None;
+            return Ok(None);
         }
         self.texture_batch.clear();
 
+        let filters = ImageFilters::upload(
+            segment.cached_images.iter().map(|draw| draw.filter),
+            device,
+            &pipelines.image_filter_layout,
+            resources,
+        )?;
         let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
             // A draw recorded against another placement of its image binds
@@ -427,7 +435,7 @@ impl GpuReplay {
         let instance_bytes = self.texture_batch.as_bytes();
         if instance_bytes.is_empty() {
             self.texture_batch.clear();
-            return None;
+            return Ok(None);
         }
         let instance_buffer = resources
             .buffer_pool_mut()
@@ -440,13 +448,19 @@ impl GpuReplay {
             .clone();
         self.texture_batch.clear();
 
-        Some(PreparedCachedImages { instance_buffer })
+        Ok(Some(PreparedImages {
+            instance_buffer,
+            filters,
+            beneath: None,
+        }))
     }
 
     fn replay_cached_images_in_pass(
         &self,
         segment: &DrawSegment,
+        prepared: &PreparedImages,
         range: std::ops::Range<usize>,
+        form: ClipForm,
         open: &mut OpenPass<'_, '_>,
     ) {
         let OpenPass {
@@ -464,10 +478,11 @@ impl GpuReplay {
 
         let (vp_w, vp_h) = *size;
         let sources = BlendSources::of(device);
-        let blend_of = |draw: &CachedImageDraw| BlendKey::of_mode(draw.mode, sources);
+        let blend_of = |draw: &CachedImageDraw| BlendKey::of_draw(draw.mode, form, sources);
         let mut active_composite: Option<TextureCompositeKey> = None;
         let mut bound_texture = BoundTexture::None;
         let mut active_scissor: Option<TexelRect> = None;
+        let mut active_filter = None;
 
         let mut idx = range.start;
         while idx < range.end {
@@ -494,7 +509,7 @@ impl GpuReplay {
                     && next.scissor == first.scissor
                     && blend_of(next) == blend_of(first)
                     && next.route == first.route
-                    && next.filter.is_none()
+                    && next.filter == first.filter
                 {
                     end += 1;
                 } else {
@@ -507,12 +522,20 @@ impl GpuReplay {
                 let composite = TextureCompositeKey {
                     blend: blend_of(first),
                     route: first.route,
+                    filtered: first.filter.is_some(),
                     samples: render_pass.samples(),
                     depth_use: render_pass.depth_use(),
                 };
                 if active_composite != Some(composite) {
                     render_pass.set_pipeline(pipelines.texture_composite(device, composite));
                     active_composite = Some(composite);
+                }
+                if first.filter.is_some()
+                    && active_filter != first.filter
+                    && let Some(binding) = prepared.filters.of(idx)
+                {
+                    binding.bind(3, render_pass);
+                    active_filter = first.filter;
                 }
                 match *first_binding {
                     CachedImageBinding::Atlas(page) => {
@@ -541,457 +564,9 @@ impl GpuReplay {
         }
     }
 
-    /// Flush filtered texture-cache image draws recorded in the segment.
-    pub(super) fn flush_segment_cached_images(
-        &mut self,
-        segment: &DrawSegment,
-        range: std::ops::Range<usize>,
-        clip_table_binding: &DynamicUniformBinding,
-        target: crate::device::RenderTarget<'_>,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<()> {
-        let pending_images = &segment.cached_images[range];
-
-        if pending_images.is_empty() {
-            return Ok(());
-        }
-
-        let mut active_texture_id: Option<TextureKey> = None;
-        let mut active_texture: Option<(wgpu::TextureView, Option<ImageRangeBinding>)> = None;
-        let mut active_route = TexelRoute::Sampled;
-        let mut active_scissor: ScissorRect = None;
-        let mut active_mode = BlendMode::SrcOver;
-        let mut active_filter = None;
-
-        for draw in pending_images {
-            let CachedImageDraw {
-                key: texture_id,
-                generation,
-                route,
-                instance,
-                scissor,
-                mode,
-                filter,
-            } = draw;
-            if active_texture_id.as_ref() != Some(texture_id)
-                || active_scissor != *scissor
-                || active_mode != *mode
-                || active_filter != *filter
-            {
-                if let Some((texture_view, range)) = active_texture.as_ref() {
-                    self.flush_cached_texture_batch(
-                        TextureBatchDraw {
-                            mode: active_mode,
-                            route: active_route,
-                            target,
-                            texture_view,
-                            range: range.as_ref(),
-                            sampling: wgpu::FilterMode::Linear,
-                            scissor: active_scissor,
-                            bends: false,
-                        },
-                        active_filter,
-                        clip_table_binding,
-                        ctx,
-                    )?;
-                }
-                active_texture_id = Some(texture_id.clone());
-                active_route = *route;
-                active_texture = ctx
-                    .resources
-                    .texture_cache_mut()
-                    .get_at(texture_id, *generation)
-                    .and_then(|cached| {
-                        let view = cached.tile_view(texture_id.tile())?.clone();
-                        Some((view, cached.range.clone()))
-                    });
-            }
-
-            active_scissor = *scissor;
-            active_mode = *mode;
-            active_filter = *filter;
-            if let Some((texture_view, range)) = active_texture.as_ref()
-                && self.texture_batch.add(*instance)
-            {
-                self.flush_cached_texture_batch(
-                    TextureBatchDraw {
-                        mode: active_mode,
-                        route: active_route,
-                        target,
-                        texture_view,
-                        range: range.as_ref(),
-                        sampling: wgpu::FilterMode::Linear,
-                        scissor: active_scissor,
-                        bends: false,
-                    },
-                    active_filter,
-                    clip_table_binding,
-                    ctx,
-                )?;
-            }
-        }
-
-        if let Some((texture_view, range)) = active_texture.as_ref() {
-            self.flush_cached_texture_batch(
-                TextureBatchDraw {
-                    mode: active_mode,
-                    route: active_route,
-                    target,
-                    texture_view,
-                    range: range.as_ref(),
-                    sampling: wgpu::FilterMode::Linear,
-                    scissor: active_scissor,
-                    bends: false,
-                },
-                active_filter,
-                clip_table_binding,
-                ctx,
-            )?;
-        }
-        Ok(())
-    }
-
-    // =========================================================================
-    // External (registered) textures
-    // =========================================================================
-
-    /// Enrolls external texture leases for `segment` and uploads one shared
-    /// instance buffer so runs can replay inside `"Ordered Geometry Runs"`.
-    pub(super) fn prepare_segment_external_images(
-        &mut self,
-        segment: &DrawSegment,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<Option<wgpu::Buffer>> {
-        let ReplayContext {
-            device,
-            pipelines,
-            resources,
-            encoder,
-            replay_resources,
-            ..
-        } = ctx.reborrow();
-        let draws = &segment.external_images;
-        if draws.is_empty() {
-            return Ok(None);
-        }
-
-        self.external_bindings
-            .retain(|_, captured| captured.allocation.is_alive());
-
-        // Pass 1: enroll every external image in the current submission epoch
-        // before mutating `self.texture_batch`, so any early `?` error never
-        // leaves stale instances in the shared batch.
-        self.made_bindings.clear();
-        self.shown_images.clear();
-        for image in draws {
-            let graph = replay_resources.frame_graph();
-            let is_bent =
-                matches!(&image.texture, ExternalSource::Backdrop(shown) if shown.reads.is_some());
-            let shown = graph.shown(&image.texture).map(|(step, holds)| {
-                let texture = step.texture();
-                (
-                    step,
-                    ShownImage {
-                        texture,
-                        holds,
-                        is_bent,
-                    },
-                )
-            });
-            self.shown_images.push(shown.map(|(_, image)| image));
-            let ExternalSource::Application(lease, sampling) = &image.texture else {
-                if let Some((step, shown_image)) = shown
-                    && let Err(place) = self.place_of_binding(shown_image)
-                {
-                    let (_, between_texels) = shown_image.key();
-                    let sampler = if between_texels {
-                        &self.linear_sampler
-                    } else {
-                        &self.nearest_sampler
-                    };
-                    resources.reserve_prepared(PreparedCost::objects(1))?;
-                    encoder.count_bind_group_creations(1);
-                    let binding = texture_bind_group(
-                        device,
-                        &pipelines.texture_bind_group_layout,
-                        "Beneath Segment Binding",
-                        (sampler, &graph.target(step).view),
-                        resources.texture_cache().sdr_range(),
-                    );
-                    (self.made_bindings).insert(place, (shown_image.key(), binding));
-                }
-                continue;
-            };
-            let epoch = resources.prepared_epoch();
-            let key = (lease.allocation_key(), *sampling);
-            let needs_insert = !self
-                .external_bindings
-                .get(&key)
-                .is_some_and(|captured| captured.allocation.matches(lease));
-            if needs_insert {
-                resources.retain_external_lease(lease.clone())?;
-                let charge = resources.reserve_external_binding(PreparedCost::objects(1))?;
-                self.external_bindings.try_reserve(1).map_err(|source| {
-                    crate::error::Error::PreparedResourceAllocation {
-                        resource: "external binding cache",
-                        source,
-                    }
-                })?;
-                let sampler = match sampling {
-                    crate::resources::external_textures::ExternalSampling::Nearest => {
-                        &self.nearest_sampler
-                    }
-                    crate::resources::external_textures::ExternalSampling::Linear => {
-                        &self.external_linear_sampler
-                    }
-                };
-                encoder.count_bind_group_creations(1);
-                let binding = match lease.chroma() {
-                    None => texture_bind_group(
-                        device,
-                        &pipelines.texture_bind_group_layout,
-                        "Captured External Texture Binding",
-                        (sampler, lease.view()),
-                        resources.texture_cache().sdr_range(),
-                    ),
-                    Some((chroma, yuv_key)) => {
-                        // Filled where it is created and kept for the
-                        // replay's life: a frame of video writes no
-                        // conversion to the queue.
-                        let conversion = self.yuv_conversions.entry(yuv_key).or_insert_with(|| {
-                            crate::pipelines::external_yuv::conversion_buffer(device, yuv_key)
-                        });
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Captured External YUV Binding"),
-                            layout: &pipelines.yuv_planes_bind_group_layout,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: wgpu::BindingResource::Sampler(sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::TextureView(lease.view()),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 2,
-                                    resource: wgpu::BindingResource::TextureView(chroma),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 3,
-                                    resource: conversion.as_entire_binding(),
-                                },
-                            ],
-                        })
-                    }
-                };
-                self.external_bindings.insert(
-                    key,
-                    super::CapturedExternalBinding {
-                        allocation: lease.downgrade(),
-                        binding,
-                        charge: Some(charge),
-                        last_enrolled_epoch: epoch,
-                    },
-                );
-            } else {
-                let captured = self
-                    .external_bindings
-                    .get_mut(&key)
-                    .expect("BUG: external binding was matched");
-                if let Some(ref charge) = captured.charge {
-                    if epoch.is_none() || captured.last_enrolled_epoch != epoch {
-                        let charge = Arc::clone(charge);
-                        resources.retain_external_lease(lease.clone())?;
-                        resources.retain_external_binding_charge(&charge)?;
-                        captured.last_enrolled_epoch = epoch;
-                    }
-                } else {
-                    resources.retain_external_lease(lease.clone())?;
-                    let charge = resources.reserve_external_binding(PreparedCost::objects(1))?;
-                    captured.charge = Some(charge);
-                    captured.last_enrolled_epoch = epoch;
-                }
-            }
-        }
-
-        // Pass 2: all enrollments succeeded; pack instances into one vertex buffer.
-        self.texture_batch.clear();
-        for (image, shown) in draws.iter().zip(&self.shown_images) {
-            let mut instance = image.instance;
-            if let ExternalSource::Backdrop(ShownBackdrop { output, .. })
-            | ExternalSource::Content(_, output) = &image.texture
-                && let Some(shown) = shown
-            {
-                instance.src_uv = shown.holds.uv(*output);
-                if let ExternalSource::Backdrop(ShownBackdrop {
-                    reads: Some(reads), ..
-                }) = &image.texture
-                {
-                    instance.near = shown.holds.middles_of(*reads);
-                }
-            }
-            let _ = self.texture_batch.add(instance);
-        }
-
-        let instance_bytes = self.texture_batch.as_bytes();
-        if instance_bytes.is_empty() {
-            self.texture_batch.clear();
-            return Ok(None);
-        }
-        let instance_buffer = resources
-            .buffer_pool_mut()
-            .acquire_vertex_buffer_with_belt(
-                device,
-                encoder.untallied(),
-                "External Texture Instance Buffer",
-                instance_bytes,
-            )
-            .clone();
-        self.texture_batch.clear();
-        Ok(Some(instance_buffer))
-    }
-
-    /// Where the binding of `shown` stands, or is to, among those of the segment, which are in order.
-    fn place_of_binding(&self, shown: ShownImage) -> Result<usize, usize> {
-        self.made_bindings
-            .binary_search_by_key(&shown.key(), |(made, _)| *made)
-    }
-
-    fn replay_external_images_in_pass(
-        &self,
-        segment: &DrawSegment,
-        range: std::ops::Range<usize>,
-        open: &mut OpenPass<'_, '_>,
-    ) {
-        let OpenPass {
-            pass: render_pass,
-            size,
-            device,
-            pipelines,
-            ..
-        } = open;
-        // How the texels of the image at a place are read, and through what; `None` for one that shows
-        // nothing.
-        let read_through = |at: usize| match &segment.external_images[at].texture {
-            ExternalSource::Application(lease, sampling) => {
-                let key = (lease.allocation_key(), *sampling);
-                let captured = self.external_bindings.get(&key);
-                let captured = captured.expect("BUG: external binding was inserted");
-                let shader = match lease.chroma() {
-                    None => QuadShader::Texels(lease.descriptor().alpha.route()),
-                    Some(_) => QuadShader::Yuv,
-                };
-                Some((shader, &captured.binding))
-            }
-            ExternalSource::Backdrop(_) | ExternalSource::Content(..) => {
-                let shown = self.shown_images[at]?;
-                let place = self.place_of_binding(shown).ok()?;
-                let shader = if shown.is_bent {
-                    QuadShader::Lens
-                } else {
-                    QuadShader::Texels(TexelRoute::Sampled)
-                };
-                Some((shader, &self.made_bindings[place].1))
-            }
-        };
-        let (vp_w, vp_h) = *size;
-        let mut active_shader = None;
-        let mut active_binding: Option<&wgpu::BindGroup> = None;
-        let mut active_scissor: Option<TexelRect> = None;
-
-        let mut idx = range.start;
-        while idx < range.end {
-            let ExternalImage { scissor, .. } = &segment.external_images[idx];
-            let read = read_through(idx);
-
-            let mut end = idx + 1;
-            while end < range.end {
-                let next = &segment.external_images[end];
-                if read_through(end) == read && next.scissor == *scissor {
-                    end += 1;
-                } else {
-                    break;
-                }
-            }
-
-            let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
-            if let (Some(rect), Some((shader, binding))) = (clamped, read) {
-                if active_shader != Some(shader) {
-                    let (samples, depth_use) = (render_pass.samples(), render_pass.depth_use());
-                    render_pass.set_pipeline(match shader {
-                        QuadShader::Texels(route) => pipelines.texture_composite(
-                            device,
-                            TextureCompositeKey {
-                                blend: BlendKey::Fixed(BlendMode::SrcOver),
-                                route,
-                                samples,
-                                depth_use,
-                            },
-                        ),
-                        QuadShader::Yuv => pipelines.external_yuv(device, samples, depth_use),
-                        QuadShader::Lens => pipelines.lens(device, samples, depth_use),
-                    });
-                    active_shader = Some(shader);
-                }
-                if active_binding != Some(binding) {
-                    render_pass.set_bind_group(1, binding, &[]);
-                    active_binding = Some(binding);
-                }
-                if active_scissor != Some(rect) {
-                    render_pass.set_scissor(rect);
-                    active_scissor = Some(rect);
-                }
-                render_pass.draw_indexed(quad::QUAD, 0, idx as u32..end as u32);
-            }
-            idx = end;
-        }
-    }
-
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
         &mut self,
         draw: TextureBatchDraw<'_>,
-        clip_table_binding: Option<&DynamicUniformBinding>,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<()> {
-        self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx)
-    }
-
-    fn flush_cached_texture_batch(
-        &mut self,
-        draw: TextureBatchDraw<'_>,
-        filter: Option<crate::record::image_source::ImageSourceFilter>,
-        clip_table_binding: &DynamicUniformBinding,
-        ctx: &mut ReplayContext<'_>,
-    ) -> crate::error::Result<()> {
-        let binding = match filter
-            .map(|filter| {
-                filter.prepare_bind_group(
-                    ctx.device,
-                    &ctx.pipelines.image_filter_layout,
-                    ctx.resources,
-                )
-            })
-            .transpose()
-        {
-            Ok(binding) => binding,
-            Err(error) => {
-                self.texture_batch.clear();
-                return Err(error);
-            }
-        };
-        self.flush_texture_batch_with_filter_binding(
-            draw,
-            binding.as_ref(),
-            Some(clip_table_binding),
-            ctx,
-        )
-    }
-
-    fn flush_texture_batch_with_filter_binding(
-        &mut self,
-        draw: TextureBatchDraw<'_>,
-        filter_binding: Option<&wgpu::BindGroup>,
         clip_table_binding: Option<&DynamicUniformBinding>,
         ctx: &mut ReplayContext<'_>,
     ) -> crate::error::Result<()> {
@@ -1032,6 +607,7 @@ impl GpuReplay {
         let composite = TextureCompositeKey {
             blend,
             route,
+            filtered: false,
             samples: crate::device::samples::Samples::One,
             depth_use: crate::device::samples::DepthUse::Absent,
         };
@@ -1060,8 +636,6 @@ impl GpuReplay {
             .clone();
         let pipeline = if bends {
             pipelines.lens(device, composite.samples, composite.depth_use)
-        } else if filter_binding.is_some() {
-            pipelines.filtered_texture_composite(device, blend, route)
         } else {
             pipelines.texture_composite(device, composite)
         };
@@ -1078,9 +652,6 @@ impl GpuReplay {
         match clip_table_binding {
             Some(binding) => binding.bind(2, &mut render_pass),
             None => render_pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]),
-        }
-        if let Some(binding) = filter_binding {
-            render_pass.set_bind_group(3, binding, &[]);
         }
         self.quads.bind(&mut render_pass);
         render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
@@ -1100,9 +671,11 @@ impl GpuReplay {
 }
 
 mod batch_clips;
+mod beneath;
 mod clip_stretch;
 mod coverage;
 pub(super) mod early_z;
+pub(super) mod external_images;
 pub(crate) mod ordered;
 mod path_meshes;
 mod run_clip;

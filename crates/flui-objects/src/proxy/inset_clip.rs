@@ -44,11 +44,9 @@ impl Sampled for InsetClip {
 }
 
 impl Track<InsetClip> for ClipMotion {
-    fn settled(&self, at: TrackTime) -> Option<InsetClip> {
-        (self.settles_at() <= at).then(|| {
-            let (insets, radii) = self.at(TrackTime::REST);
-            InsetClip { insets, radii }
-        })
+    fn has_settled_at(&self, value: &InsetClip, at: TrackTime) -> bool {
+        let (insets, radii) = self.at(TrackTime::REST);
+        self.settles_at() <= at && *value == InsetClip { insets, radii }
     }
 }
 

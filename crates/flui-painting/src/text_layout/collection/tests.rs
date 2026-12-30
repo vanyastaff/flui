@@ -60,9 +60,10 @@ mod unbound_generics {
                 language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: crate::typography::TextWrap::Wrap,
                 overflow: crate::typography::TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -346,9 +347,10 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
             language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            wrap: true,
+            wrap: crate::typography::TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: crate::typography::Hyphens::Manual,
+            indent: crate::typography::TextIndent::None,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -667,9 +669,10 @@ fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
                 language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: crate::typography::TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -759,9 +762,10 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
                 language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: crate::typography::TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes");
@@ -1077,9 +1081,10 @@ mod family_resolution {
                 language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: crate::typography::TextWrap::Wrap,
                 overflow: crate::typography::TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")

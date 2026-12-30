@@ -3,6 +3,7 @@ paths:
   - "crates/flui-native/**"
   - "crates/flui-platform/**"
   - "crates/flui-system/**"
+  - "crates/flui-webview/**"
   - "crates/flui-app/**"
   - "crates/flui-runtime/**"
 ---

@@ -22,7 +22,7 @@ use crate::record::ctm::Ctm;
 
 mod fit;
 
-pub(crate) use fit::{Fitted, NotSnapped};
+pub(crate) use fit::{Fitted, NotSnapped, device_edges};
 
 /// GPU draw state and complete snapshots for nested save/restore scopes.
 ///

@@ -105,6 +105,13 @@ impl SliverAppBar {
         self
     }
 
+    /// See [`AppBar::title_spacing`].
+    #[must_use]
+    pub fn title_spacing(mut self, spacing: f64) -> Self {
+        self.app_bar = self.app_bar.title_spacing(spacing);
+        self
+    }
+
     /// Sets the title. See [`AppBar::title`].
     #[must_use]
     pub fn title(mut self, title: impl IntoView) -> Self {
@@ -138,6 +145,13 @@ impl SliverAppBar {
     #[must_use]
     pub fn foreground_color(mut self, color: Color) -> Self {
         self.app_bar = self.app_bar.foreground_color(color);
+        self
+    }
+
+    /// Sets the shadow color. See [`AppBar::shadow_color`].
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.app_bar = self.app_bar.shadow_color(color);
         self
     }
 

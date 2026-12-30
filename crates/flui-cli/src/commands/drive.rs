@@ -5,7 +5,7 @@
 //! table is a command, `flui drive <group> <member>`, whose flags come from the schema of the
 //! method's parameters ([`flag`]), and `flui drive call <method> --params <json>` takes any
 //! method whole. A call of the app goes through `flui_driver`, which composes the gestures an
-//! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`) goes to the
+//! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`, `app.check`) goes to the
 //! run's own endpoint.
 //!
 //! What a call leaves in a window (a clock's rate, a recording, a contact down) is held by the
@@ -26,7 +26,7 @@ mod explore;
 mod flag;
 mod notation;
 mod row;
-pub(super) mod trace;
+pub(in crate::commands) mod trace;
 
 pub(crate) use command::DriveArgs;
 
@@ -38,6 +38,7 @@ use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds,
+    WindowLayoutShifts,
 };
 use flui_protocol::session::{ClientRole, Qualified, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
@@ -253,6 +254,12 @@ fn admit(row: &Row, params: Value, is_held: bool) -> CliResult<Arguments> {
         SessionAttach::NAME => {
             return no_command(
                 "each command attaches to the app its session file names (`--session`)",
+            );
+        }
+        WindowLayoutShifts::NAME => {
+            return no_command(
+                "it compares with a layout an earlier call kept, and a command keeps none: `flui mcp` does, \
+                 and a test holds one to a file with `expect_layout`",
             );
         }
         SessionHolds::NAME if !is_held => {

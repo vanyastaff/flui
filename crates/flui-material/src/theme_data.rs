@@ -135,10 +135,11 @@ pub struct IconButtonThemeData {
 /// Narrowed to the fields FLUI's `AppBar` actually consumes:
 /// [`background_color`](Self::background_color),
 /// [`foreground_color`](Self::foreground_color),
-/// [`elevation`](Self::elevation), [`title_text_style`](Self::title_text_style).
+/// [`elevation`](Self::elevation),
+/// [`shadow_color`](Self::shadow_color), [`title_text_style`](Self::title_text_style).
 /// Named deferrals (no consumer in FLUI's `AppBar` yet, so a field here would
-/// have nothing to reach): `scrolled_under_elevation`, `shadow_color`,
-/// `surface_tint_color`, `shape`, `icon_theme`/`actions_icon_theme`,
+/// have nothing to reach): `scrolled_under_elevation`,
+/// `shape`, `icon_theme`/`actions_icon_theme`,
 /// `center_title`, `title_spacing`, `leading_width`, `toolbar_height`,
 /// `toolbar_text_style`, `system_overlay_style`, `actions_padding`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -151,6 +152,8 @@ pub struct AppBarThemeData {
     pub foreground_color: Option<Color>,
     /// Overrides [`AppBar`](crate::AppBar)'s default elevation (`0.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`AppBar`](crate::AppBar)'s default shadow color (transparent).
+    pub shadow_color: Option<Color>,
     /// Overrides the title's text style verbatim — the cascade is
     /// `widget.titleTextStyle ?? appBarTheme.titleTextStyle ??
     /// defaults.titleTextStyle?.copyWith(color: foregroundColor)`: unlike
@@ -164,8 +167,9 @@ pub struct AppBarThemeData {
 ///
 /// Narrowed to the fields FLUI's `Card` actually consumes:
 /// [`color`](Self::color), [`elevation`](Self::elevation),
+/// [`shadow_color`](Self::shadow_color),
 /// [`shape`](Self::shape), [`margin`](Self::margin). Named deferrals (no
-/// consumer in FLUI's `Card` yet): `shadow_color`, `surface_tint_color`,
+/// consumer in FLUI's `Card` yet):
 /// `clip_behavior`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardThemeData {
@@ -174,6 +178,8 @@ pub struct CardThemeData {
     pub color: Option<Color>,
     /// Overrides [`Card`](crate::Card)'s default elevation (`1.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`Card`](crate::Card)'s default shadow color (`ColorScheme.shadow`).
+    pub shadow_color: Option<Color>,
     /// Overrides [`Card`](crate::Card)'s default shape (a 12dp rounded
     /// rectangle).
     pub shape: Option<MaterialShape>,
@@ -204,11 +210,12 @@ pub struct CarouselViewThemeData {
 ///
 /// Narrowed to the fields FLUI's `Dialog`/`AlertDialog`
 /// actually consume: [`background_color`](Self::background_color) (`Dialog`),
-/// [`elevation`](Self::elevation) (`Dialog`), [`shape`](Self::shape)
+/// [`elevation`](Self::elevation) and [`shadow_color`](Self::shadow_color) (`Dialog`),
+/// [`shape`](Self::shape)
 /// (`Dialog`), [`title_text_style`](Self::title_text_style) (`AlertDialog`'s
 /// title), [`content_text_style`](Self::content_text_style) (`AlertDialog`'s
-/// content). Named deferrals (no consumer yet): `shadow_color`,
-/// `surface_tint_color`, `alignment`, `icon_color`, `actions_padding`,
+/// content). Named deferrals (no consumer yet):
+/// `alignment`, `icon_color`, `actions_padding`,
 /// `barrier_color`, `inset_padding`, `clip_behavior`, `constraints` (
 /// Flutter's own `Dialog.build` reads `constraints ?? dialogTheme.constraints
 /// ?? const BoxConstraints(minWidth: 280.0)` — FLUI's `Dialog` has a widget
@@ -221,6 +228,8 @@ pub struct DialogThemeData {
     pub background_color: Option<Color>,
     /// Overrides [`Dialog`](crate::Dialog)'s default elevation (`6.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`Dialog`](crate::Dialog)'s default shadow color (transparent).
+    pub shadow_color: Option<Color>,
     /// Overrides [`Dialog`](crate::Dialog)'s default shape (a 28dp rounded
     /// rectangle).
     pub shape: Option<MaterialShape>,
@@ -460,9 +469,7 @@ pub struct CheckboxThemeData {
 /// Named deferrals (no consumer in FLUI's `Chip`/`FilterChip` yet): `color`/
 /// `background_color`/`disabled_color`/`selected_color`/
 /// `secondary_selected_color` (the container fill — see `chip.rs`'s module
-/// docs), `shadow_color`/`surface_tint_color`/`selected_shadow_color`
-/// (`Material` has no such parameters yet, the same gap every other
-/// `Material`-backed M3 component in this crate already has),
+/// docs), `shadow_color`/`selected_shadow_color` (a chip is flat, so it casts none),
 /// `show_checkmark` (this crate always shows one when selected), `brightness`,
 /// `elevation`/`press_elevation` (this crate is flat-only, elevation fixed `0.0`),
 /// `avatar_box_constraints`/`delete_icon_box_constraints`. `labelStyle`
@@ -559,13 +566,12 @@ pub struct SwitchThemeData {
 /// it does not blank the whole slot.
 ///
 /// Narrowed to the fields FLUI's `NavigationBar` actually consumes: [`height`](Self::height), [`background_color`](Self::background_color),
-/// [`elevation`](Self::elevation), [`indicator_color`](Self::indicator_color),
+/// [`elevation`](Self::elevation),
+/// [`shadow_color`](Self::shadow_color), [`indicator_color`](Self::indicator_color),
 /// [`icon_color`](Self::icon_color), [`label_text_style`](Self::label_text_style),
 /// [`overlay_color`](Self::overlay_color). Named deferrals (no consumer in
 /// FLUI's `NavigationBar` yet — see [`NavigationBar`](crate::NavigationBar)'s docs for the full
-/// named-divergence list): `shadow_color`/`surface_tint_color` (`Material` has
-/// no such parameters yet — the same gap every other `Material`-backed M3
-/// component in this crate already has), `indicator_shape` (fixed at the M3
+/// named-divergence list): `indicator_shape` (fixed at the M3
 /// `StadiumBorder` default), `label_padding` (fixed at the M3 `EdgeInsets.only(top:
 /// 4)` default), `label_behavior` (this crate always behaves as `alwaysShow` — see the
 /// [`NavigationBar`](crate::NavigationBar)'s "Label behavior" section for why the other two variants are
@@ -587,6 +593,8 @@ pub struct NavigationBarThemeData {
     /// Overrides [`NavigationBar`](crate::NavigationBar)'s default elevation
     /// (`3.0`).
     pub elevation: Option<f64>,
+    /// Overrides [`NavigationBar`](crate::NavigationBar)'s default shadow color (transparent).
+    pub shadow_color: Option<Color>,
     /// Overrides [`NavigationBar`](crate::NavigationBar)'s default selection
     /// indicator color (`ColorScheme.secondaryContainer`).
     pub indicator_color: Option<Color>,

@@ -1,10 +1,11 @@
 use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
-    BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextOverflow,
-    TextSpan, TextStyle,
+    BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextIndent,
+    TextOverflow, TextSpan, TextStyle, TextWrap,
 };
 use flui::prelude::*;
+use flui::widgets::TextCut;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
@@ -92,6 +93,47 @@ impl ViewState<Linked> for Opened {
     }
 }
 
+/// A text of two lines at most, with a link that shows the rest while there is one, and the two
+/// lines again after it.
+#[derive(Clone, StatefulView)]
+struct ReadMore {
+    text: &'static str,
+}
+
+struct ReadMoreState {
+    cut: TextCut,
+    is_open: Signal<bool>,
+}
+
+impl StatefulView for ReadMore {
+    type State = ReadMoreState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ReadMoreState {
+            cut: TextCut::new(ctx),
+            is_open: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<ReadMore> for ReadMoreState {
+    fn build(&self, view: &ReadMore, ctx: &dyn BuildContext) -> impl IntoView {
+        let (switch, is_open) = (self.is_open, self.is_open.get(ctx));
+        let text = Text::new(view.text)
+            .max_lines(if is_open { 0 } else { 2 })
+            .overflow(TextOverflow::Ellipsis)
+            .report_cut(&self.cut);
+        let mut column = vec![text.boxed()];
+        if is_open || self.cut.is_cut(ctx) {
+            let label = if is_open { "Show less" } else { "Show more" };
+            let link = TextSpan::new(label).with_link("app://more");
+            let link = Text::rich(link).on_link(move |ctx, _link| switch.set(ctx, !is_open));
+            column.push(link.boxed());
+        }
+        Column::new(column).cross_axis_alignment(CrossAxisAlignment::Start)
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "text",
     title: "Text",
@@ -150,8 +192,49 @@ pub(super) const PAGE: Page = Page {
             name: "A line with no room, under each overflow",
             build: || {
                 stage::cases(240.0, &OVERFLOWS, |overflow| {
-                    Text::new(PARAGRAPH).wrap(false).overflow(overflow).boxed()
+                    Text::new(PARAGRAPH)
+                        .wrap(TextWrap::NoWrap)
+                        .overflow(overflow)
+                        .boxed()
                 })
+            },
+        },
+        Story {
+            name: "A heading, wrapped and balanced",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextWrap::Wrap", TextWrap::Wrap),
+                        ("TextWrap::Balance", TextWrap::Balance),
+                    ],
+                    |wrap| {
+                        Text::new("Every line is about as long as the others are")
+                            .wrap(wrap)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Paragraphs whose lines stand in",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextIndent::FirstLine(2.0)", TextIndent::FirstLine(2.0)),
+                        (
+                            "TextIndent::EachParagraph(2.0)",
+                            TextIndent::EachParagraph(2.0),
+                        ),
+                        ("TextIndent::Hanging(2.0)", TextIndent::Hanging(2.0)),
+                    ],
+                    |indent| {
+                        Text::new(format!("{PARAGRAPH}\n{PARAGRAPH}"))
+                            .indent(indent)
+                            .boxed()
+                    },
+                )
             },
         },
         Story {
@@ -212,6 +295,16 @@ pub(super) const PAGE: Page = Page {
                     TextSpan::new("O, "),
                     shifted("raised", BaselineShift::Em(0.25)),
                 ])))
+            },
+        },
+        Story {
+            name: "A link that shows the rest, only under the text that is cut",
+            build: || {
+                stage::cases(
+                    160.0,
+                    &[("Cut", PARAGRAPH), ("Whole", "Two words")],
+                    |text| ReadMore { text }.boxed(),
+                )
             },
         },
         Story {

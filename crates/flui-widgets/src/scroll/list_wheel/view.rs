@@ -50,6 +50,9 @@ type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 /// extent (a larger text scale), items that arrive after it was mounted. With
 /// [`find_index_by_key`](Self::find_index_by_key) it follows the item through a new order too.
 ///
+/// It is one stop of Tab, with a focus ring: the arrows turn it by an item, Home and End go to its
+/// ends.
+///
 /// It fills what it is given, so it needs a bounded extent along its axis and across it.
 ///
 /// A state keeps the controller, and its `build` clones it:
@@ -230,7 +233,7 @@ impl ListWheelScrollView {
         self
     }
 
-    /// What assistive technology reads for the wheel.
+    /// What assistive technology calls the wheel, on the node that has its value and its focus.
     #[must_use]
     pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
         self.semantic_label = Some(label.into());
@@ -551,7 +554,9 @@ impl ViewState<ListWheelScrollView> for ListWheelScrollViewState {
         .reverse(view.reverse)
         .autofocus(view.autofocus)
         .axis_direction(axis_direction);
-        scrollable.scroll_config_mut().items = Some(Rc::new(RunItems(Rc::clone(&self.wheel.run))));
+        let config = scrollable.scroll_config_mut();
+        config.items = Some(Rc::new(RunItems(Rc::clone(&self.wheel.run))));
+        config.is_tab_stop = true;
         if let Some(physics) = &view.physics {
             scrollable = scrollable.physics(Rc::clone(physics));
         }

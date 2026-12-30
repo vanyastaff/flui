@@ -15,7 +15,7 @@
   next is due, `RasterSender::take_track_settled` the frame and the tick the scene came to rest at, and
   `take_tracks_cut` that the ticks ended before that, after which the owner owes a frame.
 - **Hit testing**: `flui_rendering::pipeline::HitQuery` names the time a hit test reads tracks
-  at; `RenderTransform::set_track` states a translation track, and the node is hit where the
+  at; the hook `transform` of a configuration states a track in its `Pose`, and the node is hit where the
   track has it at that time.
 
 ### Changed

@@ -6,7 +6,10 @@ use crate::tests::support::shaped_paragraph;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
 use flui_painting::{
     BlurSigma, BoxShadowSide, FontCollection, ShapedParagraph,
-    paint::{BlendMode, Clip, FilterQuality, Image, Paint, Path, Shader, TextureId, TileMode},
+    paint::{
+        BlendMode, Clip, ColorFilter, ColorMatrix, FilterQuality, Image, Paint, Path, Shader,
+        TextureId, TileMode,
+    },
     styling::{Color, ColorRamp, LinearGradient},
     typography::{TextSpan, TextStyle},
 };
@@ -89,7 +92,9 @@ fn kinds() -> Vec<(&'static str, Draw)> {
     leaf.quadratic_bezier_to(Point::new(30.0, -14.0), Point::new(58.0, 20.0));
     leaf.quadratic_bezier_to(Point::new(30.0, 54.0), Point::new(2.0, 20.0));
     leaf.close();
-    let (shaded_leaf, masking_leaf) = (leaf.clone(), leaf.clone());
+    let (shaded_leaf, masking_leaf, glowing_leaf) = (leaf.clone(), leaf.clone(), leaf.clone());
+    let (glowing, filtered) = (opaque.clone(), translucent.clone());
+    let glow = linear.clone();
     vec![
         (
             "a linear gradient",
@@ -167,6 +172,31 @@ fn kinds() -> Vec<(&'static str, Draw)> {
         (
             "a translucent image",
             Box::new(move |painter| painter.draw_image(&translucent, area, BlendMode::SrcOver)),
+        ),
+        (
+            "an image under a blend mode",
+            Box::new(move |painter| painter.draw_image(&glowing, area, BlendMode::Screen)),
+        ),
+        (
+            "an image through a matrix",
+            Box::new(move |painter| {
+                let filter = ColorFilter::Matrix(ColorMatrix::grayscale());
+                painter.draw_image_filtered(&filtered, area, filter, BlendMode::SrcOver);
+            }),
+        ),
+        (
+            "a gradient under a blend mode",
+            Box::new(move |painter| {
+                let paint = Paint::default().with_shader(glow.clone());
+                painter.draw_rect(area, &paint.with_blend_mode(BlendMode::Screen));
+            }),
+        ),
+        (
+            "a path under a blend mode",
+            Box::new(move |painter| {
+                let paint = fill(20, 90, 200).with_blend_mode(BlendMode::Screen);
+                painter.draw_path(&glowing_leaf, &paint);
+            }),
         ),
         (
             "turned text",

@@ -102,8 +102,8 @@
 | RC26 | ADR: a sliver states a per-child paint transform, the list wheel is a sliver, and a notch is the snap policy's step | R15, R25 | `docs/adr`, `docs/gaps.md` | RC23 | with RC31 | done: ADR-0544 accepted 2026-12-28 |
 | RC27 | `WheelGeometry`, `RenderSliverWheel`; the record's opacity | R15 | `flui-objects`, `flui-view` | RC31, RC43 | | done |
 | RC28 | `ListWheelScrollView`, `WheelSnap`, `SnapPolicy::step` and the packet table in the scrollable, the looping wheel | R15 | `flui-widgets`, `flui-objects`, `flui-rendering`, `flui-native` | RC27 | | done; the runs under "Owed on devices" are left, Android's as a note of `platform-parity.toml` |
-| RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
-| RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
+| RC29 | ADR: a native view lies under the surface and shows through a hole | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | done: ADR-0577 accepted |
+| RC30 | Native views, host by host | R17 | `flui-platform`, `flui-native`, `flui-engine`, `flui-widgets` | RC29 | yes | in progress: the contract, the headless window and the Web are built; macOS and iOS, then Windows, are left |
 | RC31 | The sliver per-child transform seam: `place_child_under`, one step from parent to child for every reader, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | done |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, regions told and no action stopped, the hand resolve-and-invoke form removed from the tests | R12 | `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | done |
 | RC33 | `PopupPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
@@ -144,7 +144,7 @@ ADR for a pipeline crate, accepted before that code task starts ("Execution rule
    two meet in `sliver_adaptor.rs`, `band_parts.rs`, `sliver_list.rs`,
    `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs` and `sliver_grid.rs`, and
    each of these has one writer at a time.
-3. **RC29 waits for the owner.**
+3. **RC30 goes host by host,** in the order its row in "Status" gives.
 
 Files edited by tasks that do not depend on each other are rebased, not owned twice:
 `crates/flui-widgets/src/navigator/page_route.rs` (the popup's group in
@@ -484,20 +484,18 @@ joining the field's group in RC15). Whoever lands second rebases.
 
 ### RC29. ADR: native views
 
-- **What:** the ADR of W17, after the owner decides that native views enter the contract and
-  for which hosts. It answers each row of R17's table and R17's two rules: a view without a
-  placement in a frame is hidden with that frame, and a host that cannot embed a view
-  answers with a typed refusal, the headless host included. Written when the owner has
-  decided and RC30's first task may start.
-- **Owns:** one new file in `docs/adr/`; the gap entry "No native views inside the UI" is
-  rewritten to point at it, with a bullet per unbuilt section on acceptance.
-  **Depends:** owner decision **Size:** L
+- **What:** [ADR-0577](../../../adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md),
+  whose §8 answers each row of R17's table. The gap entry
+  [native views](../../../gaps.md#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android) holds what is not built.
 
-### RC30. Native views — gated
+### RC30. Native views
 
-- **What:** not broken down. When RC29 is accepted this row is replaced by its tasks, the
-  texture-backed path first; runs owed on devices become rows of
+- **What:** the hosts of ADR-0577 §4: macOS and iOS (a container under the Metal layer), then Windows
+  (a visual under the swap chain's, and the pointer forwarded to it). Runs owed on devices become rows of
   `crates/flui-native/platform-parity.toml`.
+- **Traps:** a view that is unmounted while frames wait in a raster thread's inbox: `NativeViewPlaces::is_needed`
+  knows the frame on the screen and the one under way and not one that is queued, whose hole would show nothing →
+  the test Windows' part adds over the threaded executor, with a queued frame that places the view.
 - **Depends:** RC29
 
 ## Tier B, beyond Flutter

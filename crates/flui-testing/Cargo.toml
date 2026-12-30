@@ -44,7 +44,7 @@ dhat = ["dep:dhat", "dep:backtrace", "flui-foundation/dhat"]
 # `Settled::screenshot`), drawn through the `flui_layer::testing::Rasterize` seam that
 # flui-engine's `testing` feature implements and the facade's `golden` feature joins
 # (ADR-0400 §6). The store, the metric and the run's policy are flui-painting's `pixels`.
-golden = ["flui-layer/testing", "flui-painting/pixels"]
+golden = ["flui-painting/pixels"]
 
 [dependencies]
 # The virtual clock (`ManualClock`) + clock-bound gesture arena (deadline
@@ -79,7 +79,7 @@ flui-view = { workspace = true, features = ["testing"] }
 # widget harness (`widgets`) reads.
 flui-rendering = { workspace = true, features = ["testing"] }
 # `flui_layer` types the compositor sink and the readback harness name.
-flui-layer = { workspace = true }
+flui-layer = { workspace = true, features = ["testing"] }
 # The widget harness (`widgets`): the catalog widgets it wraps a root in
 # (`Align`, `ConstrainedBox`, `UnconstrainedBox`), `app_root`, which `HeadlessHost`
 # wraps every root it attaches in as a `flui-app` runner does, and the

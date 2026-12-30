@@ -5,7 +5,7 @@ use crate::build::error::{BuildError, BuildResult};
 use crate::build::ios_sdk::IosSdk;
 use crate::build::staging::{CancelToken, Publication, tree_bytes};
 use crate::build::{BuildArtifacts, BuilderContext, FinalArtifacts, Platform};
-use crate::declarations::{Build, Declarations, Selection};
+use crate::declarations::{Build, Declarations};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
@@ -301,7 +301,7 @@ pub(crate) async fn package_application(
         // What the bundle's manifests state, from the crates the executable
         // links: those of the member the build compiled.
         let declarations = Declarations::collect(
-            Build::at(&app_dir).selecting(Selection::of_built(built.as_ref())),
+            Build::at(&app_dir).of_built(built.as_ref()),
             &[triple.as_str()],
         )?;
         crate::build::apple_opening::warn_about_types_only_a_linked_crate_declares(&declarations);
@@ -695,6 +695,7 @@ mod tests {
             name: "notes".to_owned(),
             version: version.to_owned(),
             links_dev_dependencies: false,
+            required_features: Vec::new(),
         };
         bundle
             .package_numbers(Some(&package), crate::build::Profile::Release)

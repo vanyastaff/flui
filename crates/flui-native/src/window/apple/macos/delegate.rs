@@ -504,6 +504,7 @@ impl MacOSWindow {
         // A closed window holds no pointer: the mouse is attached again
         // before anyone hears of the close.
         failure.contain(|| self.let_pointer_go());
+        self.close_native_views(&mut failure);
         self.take_popups(&mut failure);
 
         // The loop holds the window strongly: until the window leaves, its

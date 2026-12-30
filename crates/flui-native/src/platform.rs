@@ -509,6 +509,10 @@ pub trait Platform: sealed::Sealed + 'static {
     /// Show `menu` on the application's Dock tile
     /// ([`OwnerPlatform::keep_dock_menu`](crate::OwnerPlatform::keep_dock_menu)).
     fn keep_dock_menu(&self, menu: flui_platform::capability::DockMenu);
+
+    /// The desktop's bell
+    /// ([`OwnerPlatform::bell`](crate::OwnerPlatform::bell)).
+    fn bell(&self) -> Option<flui_platform::capability::Bell>;
 }
 
 // A platform stays on the thread that made it: another thread reaches it through its
@@ -745,5 +749,9 @@ impl<H: Host> Platform for HostPlatform<H> {
 
     fn keep_dock_menu(&self, menu: flui_platform::capability::DockMenu) {
         self.owner.keep_dock_menu(menu);
+    }
+
+    fn bell(&self) -> Option<flui_platform::capability::Bell> {
+        self.owner.bell()
     }
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Axis, AxisDirection};
-use flui_foundation::{FocusNodeId, TextDirection};
+use flui_foundation::{FocusNodeId, NativeViewId, TextDirection};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -23,6 +23,8 @@ use crate::{
     role::{LiveSetting, SemanticsRole},
     states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled},
 };
+
+mod language;
 
 // ============================================================================
 // SemanticsConfiguration
@@ -908,19 +910,6 @@ impl SemanticsConfiguration {
         self.attributes.rare().keyboard_shortcut.as_deref()
     }
 
-    /// Sets the language of this node's text as a BCP 47 tag (`"en-US"`),
-    /// which a screen reader speaks it in.
-    pub fn set_language(&mut self, language: impl AsRef<str>) {
-        self.attributes.rare_mut().language = Some(SmolStr::new(language));
-        self.mark_annotated();
-    }
-
-    /// Returns the language tag.
-    #[inline]
-    pub fn language(&self) -> Option<&str> {
-        self.attributes.rare().language.as_deref()
-    }
-
     /// Sets the address a link leads to, or an image was loaded from.
     pub fn set_url(&mut self, url: impl AsRef<str>) {
         self.attributes.rare_mut().url = Some(SmolStr::new(url));
@@ -931,6 +920,21 @@ impl SemanticsConfiguration {
     #[inline]
     pub fn url(&self) -> Option<&str> {
         self.attributes.rare().url.as_deref()
+    }
+
+    /// Says that this node is where the system's own view `view` stands (ADR-0577 §7): the host
+    /// puts what the view tells the screen reader in its place. The node keeps to itself, says
+    /// nothing of its own, and is lost in a forced merge.
+    pub fn set_native_view(&mut self, view: NativeViewId) {
+        self.attributes.rare_mut().native_view = Some(view);
+        self.is_semantics_boundary = true;
+        self.mark_annotated();
+    }
+
+    /// The view of the system that stands here.
+    #[inline]
+    pub fn native_view(&self) -> Option<NativeViewId> {
+        self.attributes.rare().native_view
     }
 
     /// Sets the words a screen reader says for this node's role in place of
@@ -1342,6 +1346,16 @@ impl SemanticsConfiguration {
         self.index_origin = None;
     }
 
+    /// Moves this node's place among the members of its set to `to`: what a member whose label is
+    /// read in parts beneath it does, as a reader passes it over and stops at the first part.
+    pub fn move_position_in_set(&mut self, to: &mut Self) {
+        if let Some(index) = self.position_in_set() {
+            to.set_position_in_set(index);
+            to.index_origin = self.index_origin;
+            self.clear_position_in_set();
+        }
+    }
+
     /// Forgets where this cell or header sits in its table, for the same
     /// reason as [`Self::clear_position_in_set`].
     pub fn clear_cell_position(&mut self) {
@@ -1654,6 +1668,9 @@ impl SemanticsConfiguration {
     /// require separate nodes (ADR-0206, decision 4). A state declared
     /// `false` counts: a node's shape does not depend on its current values.
     ///
+    /// So do words in another language than the one this configuration is there to state, unless
+    /// they name a control (ADR-0590 §1).
+    ///
     /// `names_a_control` is [`names_a_control`](Self::names_a_control) of
     /// this configuration, and it changes the role row (ADR-0332): what is
     /// absorbed here ends in a control's node, so a descendant whose role
@@ -1664,6 +1681,7 @@ impl SemanticsConfiguration {
     pub fn can_absorb(&self, descendant: &SemanticsConfiguration, names_a_control: bool) -> bool {
         !self.keeps_apart(descendant)
             && self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
+            && (names_a_control || !self.speaks_over(descendant))
     }
 
     /// Returns whether this configuration and `sibling`, both absorbed by
@@ -1693,6 +1711,7 @@ impl SemanticsConfiguration {
     /// - **Two identifiers.** A node publishes one, so a control named
     ///   otherwise than the node keeps its own node and the id its author
     ///   gave it.
+    /// - **A view of the system.** What it says is put in its node's place.
     /// - **A disabled control joining actions.** `joining` says it is disabled
     ///   and this configuration offers a user action: folded, the node would
     ///   read as disabled and refuse that action (`SemanticsOwner` refuses
@@ -1708,7 +1727,7 @@ impl SemanticsConfiguration {
             (self.identifier(), joining.identifier()),
             (Some(mine), Some(theirs)) if mine != theirs
         );
-        names_another || joining.disables_actions_of(self)
+        names_another || joining.native_view().is_some() || joining.disables_actions_of(self)
     }
 
     /// Whether this configuration says it is disabled while `other` offers a
@@ -1783,7 +1802,10 @@ impl SemanticsConfiguration {
             fallback_label: _,
             keyboard_shortcut: _,
             language: _,
+            words_language: _,
             url: _,
+            // Kept apart by `keeps_apart`.
+            native_view: _,
             role_description: _,
             custom_actions: _,
             // One group, read by `declares_scroll_group`.
@@ -1878,6 +1900,8 @@ impl SemanticsConfiguration {
     /// node's own, and its identifier wins. The caller has asked
     /// whether `enclosing` [`can_absorb`](Self::can_absorb) this one first.
     pub fn absorb_enclosing(&mut self, enclosing: &SemanticsConfiguration) {
+        let own_language = self.own_language();
+        let said_words = self.says_words();
         let label = self.attributes.label.take();
         let hint = self.attributes.hint.take();
         let identifier = self.attributes.identifier.take();
@@ -1893,6 +1917,7 @@ impl SemanticsConfiguration {
         };
         append(&mut self.attributes.label, label);
         append(&mut self.attributes.hint, hint);
+        self.absorb_enclosing_language(own_language, said_words, enclosing);
         if self.attributes.identifier.is_none() {
             self.attributes.identifier = identifier;
         }
@@ -1982,6 +2007,9 @@ impl SemanticsConfiguration {
         self.assistive_focus_handlers
             .extend(other.assistive_focus_handlers.iter().map(Rc::clone));
 
+        // Before the words are: whose they are decides.
+        self.absorb_language(other);
+
         // Exhaustive: a new attribute does not compile until it decides here.
         let SemanticsAttributes {
             states,
@@ -2061,8 +2089,13 @@ impl SemanticsConfiguration {
                 placeholder,
                 fallback_label,
                 keyboard_shortcut,
-                language,
+                // Taken above, by the words each of the two says.
+                language: _,
+                words_language: _,
                 url,
+                // A forced merge has one node for all its parts, which has words of its own, and
+                // no node with words is a view's.
+                native_view: _,
                 role_description,
                 // Appended above, with their handlers.
                 custom_actions: _,
@@ -2103,7 +2136,6 @@ impl SemanticsConfiguration {
             keep(&mut mine.placeholder, placeholder.as_ref());
             keep(&mut mine.fallback_label, fallback_label.as_ref());
             keep(&mut mine.keyboard_shortcut, keyboard_shortcut.as_ref());
-            keep(&mut mine.language, language.as_ref());
             keep(&mut mine.url, url.as_ref());
             keep(&mut mine.role_description, role_description.as_ref());
             keep(&mut mine.document_selection, document_selection.as_ref());

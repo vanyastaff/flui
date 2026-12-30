@@ -131,33 +131,8 @@ pub(crate) mod adapter {
     //! are converted here into the owned FLUI contract; pointer input never passes
     //! through upstream event values.
 
-    use flui_platform::input::keyboard::{Code, Modifiers, NamedKey};
+    use flui_platform::input::keyboard::{Code, NamedKey};
     use keyboard_types as upstream;
-
-    pub(crate) fn modifiers(value: upstream::Modifiers) -> Modifiers {
-        use upstream::Modifiers as Up;
-        #[expect(deprecated, reason = "legacy modifier spellings normalize to Meta")]
-        let pairs = [
-            (Up::ALT, Modifiers::ALT),
-            (Up::ALT_GRAPH, Modifiers::ALT_GRAPH),
-            (Up::CAPS_LOCK, Modifiers::CAPS_LOCK),
-            (Up::CONTROL, Modifiers::CONTROL),
-            (Up::FN, Modifiers::FN),
-            (Up::FN_LOCK, Modifiers::FN_LOCK),
-            (Up::META, Modifiers::META),
-            (Up::NUM_LOCK, Modifiers::NUM_LOCK),
-            (Up::SCROLL_LOCK, Modifiers::SCROLL_LOCK),
-            (Up::SHIFT, Modifiers::SHIFT),
-            (Up::SYMBOL, Modifiers::SYMBOL),
-            (Up::SYMBOL_LOCK, Modifiers::SYMBOL_LOCK),
-            (Up::HYPER, Modifiers::META),
-            (Up::SUPER, Modifiers::META),
-        ];
-        pairs
-            .into_iter()
-            .filter(|(from, _)| value.contains(*from))
-            .fold(Modifiers::NONE, |set, (_, to)| set | to)
-    }
 
     pub(crate) fn named_key(value: upstream::NamedKey) -> NamedKey {
         match value.to_string().as_str() {
@@ -195,10 +170,6 @@ pub(crate) mod adapter {
         fn legacy_meta_names_are_meta() {
             assert_eq!(named_key(upstream::NamedKey::Hyper), NamedKey::Meta);
             assert_eq!(named_key(upstream::NamedKey::Super), NamedKey::Meta);
-            assert_eq!(
-                modifiers(upstream::Modifiers::SUPER | upstream::Modifiers::CONTROL),
-                Modifiers::META | Modifiers::CONTROL
-            );
         }
 
         #[test]

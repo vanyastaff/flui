@@ -39,6 +39,8 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-29 (§6: `app.memory`, what the application holds on its heap)
+- **Revised:** 2026-12-29 (§1: the group `layout` of [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Revised:** 2026-12-28 (§1, §5: the group `dialog`, `window.dialog` and two events of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4: a tree is one list whose nodes say their depth, where its nodes held
   their children, and an entry of `app.trail` is named by a handle; §6: where the preference mapping
@@ -157,7 +159,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 |-------|------|----|-------|
 | `session` | subject | the client's connection to one target | `attach`, `capabilities`, `close` |
 | `app` | subject | the application: its process, its build, its launch configuration | `launch`, `process`, `reload`, `build`, `config` |
-| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log`, `dialog` |
+| `window` | subject | one window | `list`, `placement`, `environment`, `snapshot`, `screenshot`, `rendered_screenshot`, `announcements`, `log`, `dialog`, `layout_shifts` |
 | `element` | subject | one element, named by a target | `locate`, `actionability`, the gestures, `type_text`, `press_keys`, `perform_action` |
 | `input` | instrument | the input a client plays, what of it is held, and the journal of what a window was delivered | `inject`, `perform_actions`, `release_actions`, `journal` |
 | `events` | instrument | the connection's event streams | `subscribe`, `unsubscribe` |
@@ -168,6 +170,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
 | `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; the spec's `text_scale` and `alternatives`, which act |
+| `layout` | examination (`LayoutReading`) | where an element stands and by whose doing ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | `explain` |
 | `wait` | examination (`WaitOutcome`) | a request held until a condition answers | `until`, `settled`, `frames` |
 
 Names reserved for groups that have no row yet. Each joins `GROUPS`, with its kind, in the
@@ -178,7 +181,7 @@ record that lands its first row:
 | `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
 | `emulation` | overrides of what the platform reports, `emulation.set_preferences` first |
 | `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
-| `layout`, `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
+| `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
 
@@ -716,6 +719,17 @@ impl Service {
   `memory_budget`, `executors`, `services`, `memory_reclaimers` and `fragment_programs`. A value
   the wire has no name for (a window mode added to the platform before the protocol) leaves the
   application with no reading, never one that names another value.
+- **`app.memory`** answers the bytes the application's Rust code holds on the heap, or why nobody
+  counts them: a reading that is not there is a value, not a refusal, since it depends on the build and
+  not on the host. The count is of a global allocator, `flui_foundation::heap::Counted`, which the
+  facade installs with its feature `heap-count` and `flui check` builds with. The system's count of the
+  process (`mallinfo2`) was built first and rejected: it holds the graphics driver's buffers, and in an
+  application that leaked nothing it grew by about 190 KB a round for 16 rounds of a dialog opened and
+  closed, half of what stayed being 64 KB blocks of lavapipe. The size of the process moves by
+  megabytes on top. An allocator installed in every development build would take the one place a binary
+  has for it from an application that brings its own, and a `--cfg` in `RUSTFLAGS` would rebuild every
+  dependency. The count is process-wide state, as the one allocator of a binary is, and is granted here.
+  A dynamic library that links a FLUI of its own has a count of its own.
 - **`installed` names the application's own hooks**, those its configuration holds. The reading is
   taken before the runner adds the driver agent, so `dev_agent` in it is a tool of the application's
   own beside the agent that answers, which every answer proves is there. After a development restart
@@ -800,7 +814,7 @@ shipped server have it until the record named in "Context" decides it.
 ### Confirmation
 
 Two changes built this record: the names, events and conventions with protocol 0.43, and
-`window.environment`, `app.build` and `app.config` with 0.67.
+`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95 and `app.check` with 0.97.
 `docs/gaps.md` has a bullet for the `Tester` verb table of §3, one for §5 and one for the version of the
 application in §6.
 
@@ -826,6 +840,7 @@ application in §6.
 | An event of §5's table that is emitted reaches a subscription under its new name, and the one nothing emits is refused | `flui-runtime`'s `each_emitted_event_arrives_under_its_name`; `a_filter_that_can_select_nothing_is_refused` |
 | Every service answers `app.build` bounded and with FLUI's version, after a `describe` as after `new`; one handed no reading refuses `app.config` and does not list it | `flui-runtime`'s `a_description_is_bounded_and_versioned_however_it_was_stored`, `a_service_refuses_a_configuration_it_was_not_given`; `flui-testing`'s `the_headless_service_claims_no_configuration` |
 | `app.config` states every field of `AppConfig` or leaves it out by name, sends no path, and a hook as its name alone | the compiler, over the reading's builder in `flui-app` (no `..`); the types `StorageDir` and `InstalledHook`; `flui-app`'s `a_configured_storage_directory_is_answered_as_custom`, `a_configuration_names_the_hooks_it_installed_and_no_other` |
+| A block counts while it is held, on whichever thread; a way that leaves memory behind is told from a cache that fills | `flui-foundation`'s `a_block_counts_while_it_is_held`; `flui-driver`'s `what_an_application_counts_of_itself_is_told_by_the_end` |
 | A new string field is redacted in a trace or named as kept | `flui-driver`'s `every_text_field_of_the_wire_is_redacted_or_named_as_kept` |
 | A trace recorded under the old names is not replayed | `flui-driver`'s `a_trace_of_another_protocol_is_refused_before_any_command`, which exists: replay refuses a trace of any other protocol than the app's |
 | A read links nothing into a release binary | the `size` job, and the reader of a change to `ui_runtime` (ADR-0402) |

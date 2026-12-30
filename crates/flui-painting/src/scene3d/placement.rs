@@ -1,11 +1,13 @@
 //! Where an instance of a scene stands in its view: whether the view shows it, and where the flat
 //! surface on its mesh lands.
 
+use std::borrow::Cow;
+
 use flui_foundation::geometry::{Matrix4, Rect, Size};
 
 use super::{
     bvh::SceneHit,
-    mesh::Mesh3d,
+    mesh::Vertex3d,
     scene::{MeshInstance3d, Scene3d},
     shown::ShownPart,
 };
@@ -62,16 +64,16 @@ impl Scene3d {
         size: Size,
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
-        let mesh = &self.instances().get(instance)?.mesh;
+        let shown = Shown::of(self.instances().get(instance)?);
         let to_viewport = self.to_viewport(instance, size, viewport)?;
-        let on_plane = (0..mesh.indices().len() / 3)
-            .find_map(|triangle| plane_of(mesh, triangle, size))
-            .filter(|plane| holds_all(plane, mesh, size))
+        let on_plane = (0..shown.triangles.len())
+            .find_map(|triangle| shown.plane_of(triangle, size))
+            .filter(|plane| shown.is_all_on(plane, size))
             .map(|plane| to_viewport * plane)
             .filter(|placed| is_before_the_camera(placed, size));
         finite(match on_plane {
             Some(placed) => placed.flattened(),
-            None => onto_box(size, box_of(mesh, &to_viewport, viewport)),
+            None => onto_box(size, box_of(shown.bounds, &to_viewport, viewport)),
         })
     }
 
@@ -89,8 +91,8 @@ impl Scene3d {
         viewport: Rect<f64>,
     ) -> Option<Matrix4> {
         let to_viewport = self.to_viewport(hit.instance_index, size, viewport)?;
-        let mesh = &self.instances()[hit.instance_index].mesh;
-        let plane = plane_of(mesh, hit.triangle_index as usize, size)?;
+        let shown = Shown::of(&self.instances()[hit.instance_index]);
+        let plane = shown.plane_of(hit.triangle_index as usize, size)?;
         finite((to_viewport * plane).flattened())
     }
 
@@ -152,7 +154,7 @@ impl MeshInstance3d {
         if indices.len() > 3 * MOST_TRIANGLES {
             return true;
         }
-        let vertices = self.mesh.vertices();
+        let vertices = self.vertices();
         let to_clip = *camera * self.transform;
         let culls = self.material.culls_backs();
         // The sides of the view that every corner so far stands beyond.
@@ -190,9 +192,9 @@ impl MeshInstance3d {
     /// A triangle is taken by the box around its texture coordinates, so one of a curved mesh counts
     /// a little more of its own plane than it covers. Coordinates past the surface show it again.
     fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
-        let vertices = self.mesh.vertices();
         let culls = self.material.culls_backs();
-        let triangles = self.mesh.indices().as_chunks::<3>().0;
+        let shown = Shown::of(self);
+        let triangles = shown.triangles;
         let mut most = [0.0_f64; 2];
         // All of them, or one of each of so many equal runs, at another place in each: no row of a
         // dense mesh is missed whole.
@@ -200,13 +202,13 @@ impl MeshInstance3d {
         let (run, over) = (triangles.len() / samples, triangles.len() % samples);
         for sample in 0..samples.min(triangles.len()) {
             let index = sample * run + sample * over / samples + sample * 31 % run;
-            let corners = triangles[index].map(|vertex| &vertices[vertex as usize]);
+            let corners = triangles[index].map(|vertex| &shown.vertices[vertex as usize]);
             let is_culled = culls
                 && is_behind(corners.map(|vertex| {
                     let [x, y, z] = vertex.position.map(f64::from);
                     transform(to_clip, [x, y, z, 1.0])
                 }));
-            let Some(plane) = plane_of(&self.mesh, index, size).filter(|_| !is_culled) else {
+            let Some(plane) = shown.plane_of(index, size).filter(|_| !is_culled) else {
                 continue;
             };
             let [us, vs] = [0, 1].map(|axis| corners.map(|vertex| f64::from(vertex.uv[axis])));
@@ -248,48 +250,65 @@ fn from_clip(viewport: Rect<f64>) -> Matrix4 {
     ) * Matrix4::scaling(half_width, -half_height, 1.0)
 }
 
-/// The map from a surface of `size` to the plane of a triangle of `mesh`, the one at `triangle`,
-/// by its texture coordinates. `None` where they do not span the surface.
-fn plane_of(mesh: &Mesh3d, triangle: usize, size: Size) -> Option<Matrix4> {
-    let (triangles, _) = mesh.indices().as_chunks::<3>();
-    let [a, b, c] = triangles
-        .get(triangle)?
-        .map(|index| &mesh.vertices()[index as usize])
-        .map(|vertex| (vertex.uv.map(f64::from), vertex.position.map(f64::from)));
-    let [bu, bv] = [b.0[0] - a.0[0], b.0[1] - a.0[1]];
-    let [cu, cv] = [c.0[0] - a.0[0], c.0[1] - a.0[1]];
-    let area = bu * cv - bv * cu;
-    if area == 0.0 {
-        return None;
-    }
-    let (ab, ac) = (sub(b.1, a.1), sub(c.1, a.1));
-    // What a step of one in `u` and in `v` moves the position by.
-    let along_u = [0, 1, 2].map(|axis| (ab[axis] * cv - ac[axis] * bv) / area);
-    let along_v = [0, 1, 2].map(|axis| (ac[axis] * bu - ab[axis] * cu) / area);
-    let mut plane = Matrix4::IDENTITY;
-    for axis in 0..3 {
-        plane.m[axis] = along_u[axis] / size.width;
-        plane.m[4 + axis] = along_v[axis] / size.height;
-        plane.m[12 + axis] = a.1[axis] - along_u[axis] * a.0[0] - along_v[axis] * a.0[1];
-    }
-    Some(plane)
+/// The mesh of an instance as it is shown, before the transform of the instance.
+struct Shown<'a> {
+    vertices: Cow<'a, [Vertex3d]>,
+    triangles: &'a [[u32; 3]],
+    bounds: ([f32; 3], [f32; 3]),
 }
 
-/// Whether `plane`, a map of a surface of `size`, takes the texture coordinates of each vertex of
-/// `mesh` to its position.
-fn holds_all(plane: &Matrix4, mesh: &Mesh3d, size: Size) -> bool {
-    let (low, high) = mesh.bounds();
-    let side = [0, 1, 2]
-        .map(|axis| f64::from(high[axis]) - f64::from(low[axis]))
-        .into_iter()
-        .fold(0.0, f64::max);
-    mesh.vertices().iter().all(|vertex| {
-        let [u, v] = vertex.uv.map(f64::from);
-        let held = transform(plane, [u * size.width, v * size.height, 0.0, 1.0]);
-        let held = [held[0], held[1], held[2]];
-        let off = sub(held, vertex.position.map(f64::from));
-        dot(off, off).sqrt() <= FLATNESS * side
-    })
+impl<'a> Shown<'a> {
+    fn of(instance: &'a MeshInstance3d) -> Self {
+        Self {
+            vertices: instance.vertices(),
+            triangles: instance.mesh.indices().as_chunks::<3>().0,
+            bounds: instance.bounds(),
+        }
+    }
+
+    /// The map from a surface of `size` to the plane of the triangle at `triangle`, by its texture
+    /// coordinates. `None` where they do not span the surface.
+    fn plane_of(&self, triangle: usize, size: Size) -> Option<Matrix4> {
+        let [a, b, c] = self
+            .triangles
+            .get(triangle)?
+            .map(|index| &self.vertices[index as usize])
+            .map(|vertex| (vertex.uv.map(f64::from), vertex.position.map(f64::from)));
+        let [bu, bv] = [b.0[0] - a.0[0], b.0[1] - a.0[1]];
+        let [cu, cv] = [c.0[0] - a.0[0], c.0[1] - a.0[1]];
+        let area = bu * cv - bv * cu;
+        if area == 0.0 {
+            return None;
+        }
+        let (ab, ac) = (sub(b.1, a.1), sub(c.1, a.1));
+        // What a step of one in `u` and in `v` moves the position by.
+        let along_u = [0, 1, 2].map(|axis| (ab[axis] * cv - ac[axis] * bv) / area);
+        let along_v = [0, 1, 2].map(|axis| (ac[axis] * bu - ab[axis] * cu) / area);
+        let mut plane = Matrix4::IDENTITY;
+        for axis in 0..3 {
+            plane.m[axis] = along_u[axis] / size.width;
+            plane.m[4 + axis] = along_v[axis] / size.height;
+            plane.m[12 + axis] = a.1[axis] - along_u[axis] * a.0[0] - along_v[axis] * a.0[1];
+        }
+        Some(plane)
+    }
+
+    /// Whether `plane`, a map of a surface of `size`, takes the texture coordinates of each vertex to
+    /// its position.
+    fn is_all_on(&self, plane: &Matrix4, size: Size) -> bool {
+        let (low, high) = self.bounds;
+        let side = [0, 1, 2]
+            .map(|axis| f64::from(high[axis]) - f64::from(low[axis]))
+            .into_iter()
+            .fold(0.0, f64::max);
+        self.vertices.iter().all(|vertex| {
+            let [u, v] = vertex.uv.map(f64::from);
+            let held = transform(plane, [u * size.width, v * size.height, 0.0, 1.0]);
+            let held = [held[0], held[1], held[2]];
+            let off = sub(held, vertex.position.map(f64::from));
+            dot(off, off).sqrt() <= FLATNESS * side
+        })
+    }
 }
 
 /// Whether `placed` takes no corner of a surface of `size`, and so no point of it, behind the camera.
@@ -299,10 +318,13 @@ fn is_before_the_camera(placed: &Matrix4, size: Size) -> bool {
         .all(|(u, v)| transform(placed, [u * size.width, v * size.height, 0.0, 1.0])[3] > 0.0)
 }
 
-/// The box in the view around the corners of the bounds of `mesh`, no larger than `viewport`; all of
+/// The box in the view around the corners of the box `(low, high)`, no larger than `viewport`; all of
 /// `viewport` where a corner is behind the camera.
-fn box_of(mesh: &Mesh3d, to_viewport: &Matrix4, viewport: Rect<f64>) -> Rect<f64> {
-    let (low, high) = mesh.bounds();
+fn box_of(
+    (low, high): ([f32; 3], [f32; 3]),
+    to_viewport: &Matrix4,
+    viewport: Rect<f64>,
+) -> Rect<f64> {
     let mut around: Option<Rect<f64>> = None;
     for corner in 0..8_usize {
         let [x, y, z] = [0, 1, 2].map(|axis| {
@@ -364,9 +386,9 @@ mod tests {
 
     use flui_foundation::geometry::Point;
 
-    use super::*;
+    use super::{super::mesh::Mesh3d, *};
     use crate::{
-        scene3d::{Camera3d, LayerSurface, MeshSurfaceId, PbrMaterial},
+        scene3d::{AlphaMode, Camera3d, LayerSurface, MeshSurfaceId, PbrMaterial},
         styling::Color,
     };
 
@@ -411,7 +433,7 @@ mod tests {
             (plain(), Matrix4::rotation_y(1.0), true),
             (plain(), away, false),
             (plain().double_sided(true), away, true),
-            (plain().alpha_blend(true), away, true),
+            (plain().alpha_mode(AlphaMode::Blend), away, true),
             // A mirror turns the winding, so the face that is drawn is the other one.
             (plain(), away * Matrix4::scaling(-1.0, 1.0, 1.0), true),
             (plain(), Matrix4::scaling(-1.0, 1.0, 1.0), false),
@@ -525,7 +547,7 @@ mod tests {
     /// Red-check: take the first triangle in place of the one hit.
     /// ```diff
     /// src/scene3d/placement.rs
-    /// -        let plane = plane_of(mesh, hit.triangle_index as usize, size)?;
+    /// -        let plane = shown.plane_of(hit.triangle_index as usize, size)?;
     /// +        let plane = plane_of(mesh, 0, size)?;
     /// ```
     #[test]
@@ -612,7 +634,7 @@ mod tests {
     /// Red-check: take the first triangle alone in `surface_transform`.
     /// ```diff
     /// src/scene3d/placement.rs
-    /// -        let on_plane = (0..mesh.indices().len() / 3)
+    /// -        let on_plane = (0..shown.triangles.len())
     /// +        let on_plane = (0..1)
     /// ```
     #[test]
@@ -767,7 +789,7 @@ mod tests {
         };
         let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
         assert!(!hit(plain()));
-        assert!(hit(plain().alpha_blend(true)));
+        assert!(hit(plain().alpha_mode(AlphaMode::Blend)));
         assert!(hit(PbrMaterial::from_color(
             Color::rgba(255, 255, 255, 128),
             0.5

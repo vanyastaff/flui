@@ -493,6 +493,10 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             line: format!("DrawTexture dst={}", fmt_rect(cmd.payload(*placement).dst)),
         },
 
+        DrawOp::NativeView { dst, .. } => DrawCommandSummary {
+            line: format!("DrawNativeView dst={}", fmt_rect(*dst)),
+        },
+
         DrawOp::Spatial { dst, .. } => DrawCommandSummary {
             line: format!("DrawSpatial dst={}", fmt_rect(*dst)),
         },
@@ -737,6 +741,10 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
         Layer::MeshMotion(_) => {
             out.push_str(&indent);
             out.push_str("MeshMotion\n");
+        }
+        Layer::DecorationMotion(_) => {
+            out.push_str(&indent);
+            out.push_str("DecorationMotion\n");
         }
         Layer::OverPopups(_) => {
             out.push_str(&indent);

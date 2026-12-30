@@ -1412,8 +1412,12 @@ impl FrameSink for RetainedScreen {
         _epoch: flui_foundation::FrameEpoch,
         publication: flui_layer::ScenePublication,
     ) -> SubmitVerdict {
-        self.drawn
-            .push(self.base.damage_for(&publication, Self::SURFACE));
+        self.drawn.push(self.base.damage_for(
+            &publication,
+            Self::SURFACE,
+            [],
+            &mut flui_layer::RedrawScratch::default(),
+        ));
         self.scenes.push(publication.scene.id());
         let verdict = self
             .verdicts

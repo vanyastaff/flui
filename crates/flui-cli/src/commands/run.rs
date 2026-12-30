@@ -25,6 +25,7 @@ use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
 use crate::agent::app_process::{AppProcesses, ProcessRecord};
 use crate::agent::claim::Claim;
+use crate::agent::explorer::Searches;
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -56,6 +57,7 @@ pub(super) mod built_app;
 mod dev_dylib;
 mod exploring;
 pub(crate) use dev_dylib::image_compile;
+pub(super) use exploring::{brief, failure_told, not_built, not_explored};
 mod app_output;
 mod image_session;
 mod kept_code;
@@ -336,24 +338,27 @@ fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
 
 /// The run endpoint where `flui mcp` asks this run for reloads (`app.reload`, ADR-0401) and, when
 /// the run `watches_process` (an app on this desktop), for the app's process (`app.process`) and for
-/// an exploration of it (`app.explore`), named as `run` in `session`'s file; none, with a warning, when
+/// an exploration or a check of it (`app.explore`, `app.check`), named as `run` in `session`'s file; none, with a warning, when
 /// it cannot start: the run goes on without it.
 fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Option<RunEndpoint>> {
     let processes = watches_process.then(AppProcesses::default);
-    let explores = watches_process.then(exploring::explorer);
+    let searches = watches_process.then(|| Searches {
+        explores: exploring::explorer(),
+        checks: super::check::checker(),
+    });
     let token = session.credentials().token.clone();
-    let endpoint = match RunEndpoint::start(token, processes.clone(), explores) {
+    let endpoint = match RunEndpoint::start(token, processes.clone(), searches) {
         Ok(endpoint) => endpoint,
         Err(why) => {
             ui::warning(format!(
-                "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
+                "an agent cannot ask this run for reloads, the app's process, explorations or checks: {why}"
             ))?;
             return Ok(None);
         }
     };
     if let Err(why) = session.name_run(endpoint.address(), processes) {
         ui::warning(format!(
-            "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
+            "an agent cannot ask this run for reloads, the app's process, explorations or checks: {why}"
         ))?;
         return Ok(None);
     }
@@ -524,9 +529,11 @@ pub(super) struct DesktopBuild {
     /// The name of the target `selection` names, which names the executable the build reports
     /// for it.
     binary: String,
-    /// The features the run's mode turns on beyond the package's defaults
+    /// The features the build turns on beyond the package's defaults: those the target is not
+    /// built without (`required-features`), then those of the run's mode
     /// ([`FrameworkDependency::mode_features`](crate::build::framework::FrameworkDependency::mode_features)):
-    /// the agent's driver, or a release run's ceiling.
+    /// the agent's driver, or a release run's ceiling. The one-instance check and the reload
+    /// library read the build by them.
     features: Vec<String>,
 }
 
@@ -547,8 +554,15 @@ fn desktop_build(
         selection: selected.cargo_args(),
         binary: selected.name().to_owned(),
         features: selected
-            .framework()
-            .mode_features(mode, agent.and_then(Session::driver_feature)),
+            .required_features()
+            .iter()
+            .cloned()
+            .chain(
+                selected
+                    .framework()
+                    .mode_features(mode, agent.and_then(Session::driver_feature)),
+            )
+            .collect(),
     }
 }
 
@@ -600,7 +614,7 @@ fn require_one_instance(
 ) -> CliResult<()> {
     crate::declarations::Declarations::collect(
         crate::declarations::Build::at(root)
-            .selecting(crate::declarations::Selection::of_built(Some(package)))
+            .of_built(Some(package))
             .features(features),
         &[host],
     )?
@@ -3352,6 +3366,43 @@ mod tests {
                 device_selection_prefers_exact_id_then_name_then_unique_prefix,
             ),
         ]);
+    }
+
+    /// A binary that names `required-features` is built with them on, and cargo takes the command:
+    /// with the target alone it refuses ("requires the features").
+    #[test]
+    fn a_run_turns_on_the_features_its_target_requires() {
+        let project = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir_all(project.path().join("src")).expect("the directories");
+        std::fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             [workspace]\n[features]\nmaps = []\nsync = []\n\
+             [[bin]]\nname = \"app\"\npath = \"src/main.rs\"\n\
+             required-features = [\"maps\", \"sync\"]\n",
+        )
+        .expect("the manifest");
+        std::fs::write(
+            project.path().join("src/main.rs"),
+            "#[cfg(all(feature = \"maps\", feature = \"sync\"))]\nfn main() {}\n",
+        )
+        .expect("the binary");
+        let selected = super::run_selection(project.path()).expect("the binary cargo runs");
+        let build = super::desktop_build(&selected, false, None);
+        assert_eq!(build.features, ["maps", "sync"]);
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut check = std::process::Command::new(cargo);
+        check
+            .current_dir(project.path())
+            .env("CARGO_NET_OFFLINE", "true")
+            .arg("check");
+        super::with_build(&mut check, &build);
+        let output = check.output().expect("cargo check");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// A desktop run builds the binary plain `cargo run` would choose, and

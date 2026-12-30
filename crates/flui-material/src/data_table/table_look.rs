@@ -16,9 +16,9 @@ use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    BoxedWidgetsLocalizations, Center, Container, DefaultTextStyle, DefaultWidgetsLocalizations,
-    Directionality, MergeSemantics, Padding, Semantics, TableCell, TableRow, WidgetState,
-    WidgetStateProperty, WidgetStates, WidgetsLocalizations,
+    BoxedWidgetsLocalizations, Center, Container, DefaultTextLimits, DefaultTextStyle,
+    DefaultWidgetsLocalizations, Directionality, MergeSemantics, Padding, Semantics, TableCell,
+    TableRow, WidgetState, WidgetStateProperty, WidgetStates, WidgetsLocalizations,
 };
 
 use super::{CellTapCallback, DataCell, DataColumn, DataRow, RowColorProperty, RowSelectCallback};
@@ -97,6 +97,13 @@ impl TableLook {
                 .then(|| BoxedWidgetsLocalizations::maybe_of(ctx))
                 .flatten(),
         }
+    }
+
+    /// `rows` with what a data cell does with a text it has no room for: one line where a row has one
+    /// height, the lines it has room for elsewhere, and an ellipsis for the rest.
+    pub(super) fn limited(&self, rows: impl IntoView) -> DefaultTextLimits {
+        let is_one_line = self.style.data_row_min_height == self.style.data_row_max_height;
+        DefaultTextLimits::new(u32::from(is_one_line), TextOverflow::Ellipsis, rows)
     }
 
     /// The width of each column, the one of the checkboxes included.
@@ -202,11 +209,13 @@ impl TableLook {
     /// omitted: see [`DataTable`](crate::DataTable)'s docs).
     fn heading_cell(&self, column: &DataColumn, padding: EdgeInsets) -> BoxedView {
         let style = &self.style;
-        let mut text =
-            DefaultTextStyle::new(style.heading_text_style.clone(), column.label.clone());
-        if self.is_lazy {
-            text = text.overflow(TextOverflow::Ellipsis);
-        }
+        let text: BoxedView =
+            DefaultTextStyle::new(style.heading_text_style.clone(), column.label.clone()).boxed();
+        let text = if self.is_lazy {
+            DefaultTextLimits::new(0, TextOverflow::Ellipsis, text).boxed()
+        } else {
+            text
+        };
         let cell = Container::new()
             .padding(padding)
             .height(style.heading_row_height)
@@ -238,13 +247,7 @@ impl TableLook {
             style.data_row_min_height,
             style.data_row_max_height,
         );
-        let mut text = DefaultTextStyle::new(style.data_text_style.clone(), cell.child.clone());
-        if self.is_lazy {
-            text = text.overflow(TextOverflow::Ellipsis);
-            if style.data_row_min_height == style.data_row_max_height {
-                text = text.max_lines(1);
-            }
-        }
+        let text = DefaultTextStyle::new(style.data_text_style.clone(), cell.child.clone()).boxed();
         let content = Container::new()
             .padding(padding)
             .constraints(heights)

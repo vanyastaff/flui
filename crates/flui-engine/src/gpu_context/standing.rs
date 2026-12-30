@@ -20,22 +20,45 @@ use crate::{
     resources::memory::MemoryLedger,
 };
 
+/// Who looks at a standing image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StandingUse {
+    /// The application, which lays it over what it draws itself: clear where the scene draws
+    /// nothing, whatever its background.
+    Lent,
+    /// A test, as the image of a window: over the scene's background, and its fills always drawn
+    /// as tiles. The route a window's fills take is chosen as a frame is drawn whole and followed
+    /// by the partial ones after it (ADR-0515 §2), so an image kept and one drawn whole might have
+    /// other edges with nothing stale between them. A path drawn from triangles all the same
+    /// (one that shares its edges, or that the tiles refuse) keeps the mesh of its first scale over
+    /// a sixteenth of an octave, and its edges may part by that.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    TestWindow,
+}
+
 /// A standing slot: what its image is, the image and what its frames owe.
 pub(crate) struct StandingSlot {
     format: wgpu::TextureFormat,
     size: (u32, u32),
+    used_as: StandingUse,
     pub(crate) shown: bool,
     frame: FrameProtocol,
 }
 
 impl StandingSlot {
-    /// A shown slot of `size` in `format`, whose image its first frame makes.
-    pub(crate) fn new(format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+    /// A shown slot of `size` in `format` for `used_as`, whose image its first frame makes.
+    pub(crate) fn new(format: wgpu::TextureFormat, size: (u32, u32), used_as: StandingUse) -> Self {
         Self {
             format,
             size,
+            used_as,
             shown: true,
-            frame: FrameProtocol::shown_itself(),
+            frame: match used_as {
+                StandingUse::Lent => FrameProtocol::shown_itself(),
+                #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+                StandingUse::TestWindow => FrameProtocol::shown_itself()
+                    .with_fills(crate::record::batches::FillRoute::Tiles),
+            },
         }
     }
 
@@ -119,9 +142,8 @@ impl StandingSlot {
     }
 
     /// Draws what `scene` changed of the image since the last frame, owing at
-    /// least `damage`, with `painter`, which is sized to the slot. What the scene
-    /// leaves undrawn is clear, whatever its background: the image is laid over
-    /// what the application draws.
+    /// least `damage`, with `painter`, which is sized to the slot. Where the scene
+    /// draws nothing, the image is what the slot's [`StandingUse`] says.
     ///
     /// # Errors
     /// The frame's content and submission errors; [`Error::Gpu`] when the
@@ -153,7 +175,11 @@ impl StandingSlot {
             offscreen,
             output: crate::surface::color::OutputEncoding::for_offscreen_format(self.format),
             scene,
-            clear: ClearColor::NOTHING,
+            clear: match self.used_as {
+                StandingUse::Lent => ClearColor::NOTHING,
+                #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+                StandingUse::TestWindow => ClearColor::offscreen(scene.background()),
+            },
         };
         let (_, owed) = self.frame.run(
             plan,

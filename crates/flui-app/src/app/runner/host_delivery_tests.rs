@@ -484,7 +484,10 @@ fn multi_window_reload_wake_reassembles_every_open_window_and_survives_closing_a
             .config(
                 AppConfig::new()
                     .exit_policy(ExitPolicy::ExplicitQuit)
-                    .dev_reload(reload.clone()),
+                    .dev_reload({
+                        let hook = reload.clone();
+                        move || hook.clone()
+                    }),
             )
             .on_ready(|_, windows| {
                 windows

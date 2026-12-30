@@ -40,6 +40,16 @@ fn being_kept_out_of_captures_is_kept() {
     assert!(!options(&AppConfig::new()).excluded_from_capture);
 }
 
+/// An application on a material opens its windows on it; every other opens
+/// opaque ones.
+fn the_material_its_windows_open_on_is_kept() {
+    use flui_platform::WindowMaterial;
+
+    let clear = AppConfig::new().window_material(WindowMaterial::System);
+    assert_eq!(options(&clear).material, WindowMaterial::System);
+    assert_eq!(options(&AppConfig::new()).material, WindowMaterial::Opaque);
+}
+
 /// A GIF of one red pixel at the top left of `width` by `height` transparent
 /// ones.
 #[cfg(feature = "images")]
@@ -297,6 +307,10 @@ fn config_to_options_keeps_every_field() {
             (
                 "being_kept_out_of_captures_is_kept",
                 being_kept_out_of_captures_is_kept as fn(),
+            ),
+            (
+                "the_material_its_windows_open_on_is_kept",
+                the_material_its_windows_open_on_is_kept as fn(),
             ),
             ("the_size_is_kept", the_size_is_kept as fn()),
             ("the_limits_are_kept", the_limits_are_kept as fn()),

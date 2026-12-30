@@ -26,13 +26,16 @@ use smallvec::SmallVec;
 use self::chain::landed;
 pub(crate) use self::chain::map_out_spread;
 pub(crate) use self::chain::{Chain, ContentLanding, Steps};
+pub use self::links::{ClipEdges, GridStep};
 pub(crate) use self::links::{Link, Links};
 pub(crate) use self::reach::Reach;
 pub(crate) use self::scope::Scope;
 pub(crate) use self::to_surface::ToSurface;
 
+pub(crate) use self::followers::PaintOrder;
 use self::followers::{Unattached, Unresolved, product};
 use self::links::{Map, Moment, layer_links, standing};
+use super::bounds::SlotRuns;
 use super::content::{Entry, EntryIndex};
 use super::holders::Feature;
 use super::id::NodeKey;
@@ -301,7 +304,16 @@ impl<'v> Geometry<'v> {
                 }
             },
         };
-        self.fold(key, structural, first_effect, whole, floor, filters, outer)
+        self.fold(
+            key,
+            structural,
+            first_effect,
+            whole,
+            floor,
+            filters,
+            outer,
+            None,
+        )
     }
 
     /// What the effect `entry` of `key` holds, in the space under its own
@@ -332,6 +344,7 @@ impl<'v> Geometry<'v> {
             // One inside serves both versions, whose chains differ, so it is
             // folded as a bound is stored, for a chain not known.
             ToSurface::STORED,
+            None,
         )
     }
 
@@ -357,9 +370,10 @@ impl<'v> Geometry<'v> {
     /// it: one pass keeps the effects open around the entry it reads, and a
     /// scope of any length costs the room of its nesting. An effect whose content
     /// alone says what it draws is taken whole, where that holds.
+    /// So is a run of slots, where `runs` holds those of `structural`, a whole content.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the fold's slice, its floor and its outer map come from two callers that \
+        reason = "the fold's slice, its floor, its outer map and its runs come from callers that \
                   each fix them differently"
     )]
     fn fold(
@@ -371,6 +385,7 @@ impl<'v> Geometry<'v> {
         floor: usize,
         mut filters: Option<&mut FilterInputs>,
         outer: ToSurface,
+        runs: Option<&SlotRuns>,
     ) -> Scope {
         let content = self.record(key).content();
         let entries = content.entries();
@@ -461,6 +476,13 @@ impl<'v> Geometry<'v> {
                     next_effect += 1;
                 }
                 Entry::Slot { node, .. } => {
+                    let run = runs.and_then(|runs| runs.at(at - 1));
+                    if let Some((covered, drawn)) = run {
+                        let into = open.last_mut().map_or(&mut whole, |open| &mut open.inside);
+                        *into = into.join(drawn);
+                        at += covered - 1;
+                        continue;
+                    }
                     let child = nodes
                         .get(node.key().table_key())
                         .filter(|record| record.is(node.key()))
@@ -500,6 +522,22 @@ impl<'v> Geometry<'v> {
     /// children's stored bounds, and its filters' device kernel.
     pub(crate) fn subtree_scope(self, key: NodeKey) -> Scope {
         self.scope(key, None, None, ToSurface::STORED)
+    }
+
+    /// [`Self::subtree_scope`] of `key`, whose slots are read as `runs`, those of this version,
+    /// where one of them starts.
+    pub(crate) fn subtree_scope_over(self, key: NodeKey, runs: &SlotRuns) -> Scope {
+        let content = self.record(key).content();
+        self.fold(
+            key,
+            content.structural(),
+            0,
+            content.top_chunks(),
+            0,
+            None,
+            ToSurface::STORED,
+            Some(runs),
+        )
     }
 
     /// How many effects and slots [`Self::subtree_scope`] of `key` reads at most:

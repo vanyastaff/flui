@@ -77,7 +77,7 @@ impl WebBuilder {
         let dir = &ctx.workspace_root;
         let target = cargo::select_target(dir, &ctx.target).await?;
         let mut args = vec!["build".to_string(), "--target".into(), WASM_TARGET.into()];
-        args.extend(target.cargo_args());
+        args.extend(target.build_args());
         args.extend(ctx.mode_args(target.framework()));
         let package = target.built_package();
         crate::ui::debug(format!(

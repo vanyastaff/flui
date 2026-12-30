@@ -6,12 +6,14 @@ use flui_foundation::panic::FirstPanic;
 use smallvec::SmallVec;
 
 use super::handle::RouterError;
+use super::placement::Inside;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
 use super::run::Shown;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::maybe_pop::{PopAnswer, PopRequest};
 use crate::navigator::page_stack::PageStack;
+use crate::navigator::pop_scope::PopEntryRegistry;
 use crate::navigator::route::AnyResult;
 use crate::navigator::{NavigatorHandle, ResultType, RouteId};
 
@@ -88,6 +90,57 @@ impl<R: Routable> RouterShared<R> {
             .take_while(|held| **held != run)
             .chain(std::iter::once(&run))
             .filter_map(|&run| self.outlet_of(run))
+            .collect()
+    }
+
+    /// The pages inside `route`, innermost first, that a dismissal of it takes
+    /// off: those the `Outlet`s of a shell show for its last entry, or for every
+    /// entry an edit took off before it leaves.
+    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        if self.ends_of(route).is_none() {
+            let left = self.left_inside.borrow();
+            let inside = left.iter().find(|(shell, _)| *shell == route);
+            let inside = inside.map_or(&[][..], |(_, inside)| inside);
+            return inside.iter().filter_map(Inside::page).collect();
+        }
+        self.outlets_inside(route)
+            .into_iter()
+            .filter_map(|inner| {
+                let page = inner.current().filter(|page| self.owns(*page))?;
+                Some((inner, page))
+            })
+            .collect()
+    }
+
+    /// The popups that belong to the page `route`, bottom to top, with the outer navigator, which
+    /// holds them: those over the page itself, and over the shell of a run whose last entry it
+    /// shows (ADR-0443 §2).
+    fn popups_of(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        let outer = self.navigator().ok();
+        let page = self.places_of(route).and_then(|places| {
+            let stack = self.stack.borrow();
+            let shown = stack.get(*places.end())?.page_at(0);
+            let above = stack.get(places.end() + 1);
+            let last = above.is_none_or(|above| above.page_at(0) != shown);
+            let pages = self.pages.borrow();
+            let page = pages.iter().find(|(_, held)| last && **held == shown);
+            page.map(|(&page, _)| page)
+        });
+        let Some((outer, page)) = outer.zip(page) else {
+            return Vec::new();
+        };
+        let popups = self.popups_over(&outer, page).into_iter();
+        popups.map(|popup| (outer.clone(), popup)).collect()
+    }
+
+    /// The popups on `navigator` over its page `route` and under the next one, bottom to top.
+    pub(super) fn popups_over(&self, navigator: &NavigatorHandle, route: RouteId) -> Vec<RouteId> {
+        let pages = self.pages.borrow();
+        let routes = navigator.present_route_ids().into_iter();
+        routes
+            .skip_while(|id| *id != route)
+            .skip(1)
+            .take_while(|id| !pages.contains_key(id))
             .collect()
     }
 
@@ -347,10 +400,15 @@ impl<R: Routable> PageStack for RouterShared<R> {
         let _suppress = self.suppress_nav_blockers();
         let _told = self.announce_on_exit();
         let inside = self.pages_inside(target_route);
+        let over = self.popups_of(target_route);
         let removed = first
             .contain(|| target_nav.take_off(target_route, result.take()))
             .unwrap_or_default();
         if removed || !self.owns(target_route) {
+            // They go with their page (ADR-0330 §2), the top one first.
+            for (outer, popup) in over.into_iter().rev() {
+                first.contain(|| outer.take_off(popup, None));
+            }
             for (inner, page) in inside {
                 first.contain(|| {
                     let _ = inner.take_off(page, None);
@@ -364,23 +422,16 @@ impl<R: Routable> PageStack for RouterShared<R> {
         Ok(removed)
     }
 
-    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+    fn scopes_inside(&self, route: RouteId) -> Vec<PopEntryRegistry> {
         if self.ends_of(route).is_none() {
-            // An edit took every entry of the shell off before it leaves.
             let left = self.left_inside.borrow();
             let inside = left.iter().find(|(shell, _)| *shell == route);
-            let pages = inside.map_or(&[][..], |(_, pages)| pages);
-            return pages
-                .iter()
-                .filter_map(|(inner, page)| Some((inner.upgrade()?, *page)))
-                .collect();
+            let inside = inside.map_or(&[][..], |(_, inside)| inside);
+            return inside.iter().filter_map(Inside::scopes).collect();
         }
-        self.outlets_inside(route)
-            .into_iter()
-            .filter_map(|inner| {
-                let page = inner.current().filter(|page| self.owns(*page))?;
-                Some((inner, page))
-            })
+        let pages = self.pages_inside(route).into_iter();
+        pages
+            .filter_map(|(inner, page)| inner.route_scopes(page))
             .collect()
     }
 

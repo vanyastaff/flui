@@ -522,7 +522,7 @@ mod input {
     };
     use crate::owner::panic_boundary::contain_owner_callback;
     use crate::owner::web::event::{client_position, pointer_position};
-    use crate::owner::web::listener::{CanvasListener, viewport_listeners};
+    use crate::owner::web::listener::{CanvasListener, HeardOnCanvas, viewport_listeners};
     use crate::owner::web::{
         Accepting, CanvasEditor, CanvasKeys, CanvasRef, EDITOR_FONT_SIZE, FocusedField,
     };
@@ -878,7 +878,7 @@ mod input {
                     this.field_changed();
                 }
             })));
-            match input.gesture_listeners() {
+            match input.gesture_listeners(&window.heard) {
                 Ok(listeners) => *input.gesture.borrow_mut() = listeners,
                 Err(error) => {
                     tracing::warn!(?error, "a tap on the canvas will open no keyboard");
@@ -908,22 +908,19 @@ mod input {
         /// contact goes down, and what its lift does ([`Self::tapped`]).
         /// Registered after the canvas's input, so the application has seen
         /// the lift, and maybe moved its focus, when they run.
-        fn gesture_listeners(&self) -> Result<Vec<CanvasListener>, JsValue> {
+        fn gesture_listeners(&self, heard: &HeardOnCanvas) -> Result<Vec<CanvasListener>, JsValue> {
             let listen = |kind: &'static str, body: Box<dyn Fn(&web_sys::PointerEvent)>| {
-                CanvasListener::install(
-                    self.canvas.as_ref(),
-                    kind,
-                    &self.accepting,
-                    move |event: web_sys::Event| {
-                        if let Some(pointer) = event.dyn_ref::<web_sys::PointerEvent>()
-                            && pointer.pointer_type() != "mouse"
-                            && pointer.is_primary()
-                        {
-                            body(pointer);
-                        }
-                    },
-                )
-                .map_err(|error| JsValue::from_str(&error.to_string()))
+                let body = move |event: web_sys::Event| {
+                    if let Some(pointer) = event.dyn_ref::<web_sys::PointerEvent>()
+                        && pointer.pointer_type() != "mouse"
+                        && pointer.is_primary()
+                    {
+                        body(pointer);
+                    }
+                };
+                heard
+                    .install(&self.canvas, kind, &self.accepting, Rc::new(body))
+                    .map_err(|error| JsValue::from_str(&error.to_string()))
             };
             let down = {
                 let this = self.this.clone();

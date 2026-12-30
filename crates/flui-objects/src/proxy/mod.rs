@@ -23,6 +23,7 @@ mod leader;
 mod link_claims;
 mod mask;
 mod mesh_gradient;
+mod native_view;
 mod opacity;
 mod over_popups;
 mod paint_anchor;
@@ -44,7 +45,9 @@ pub use animated_clip::{
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
 pub use animated_mesh_gradient::RenderAnimatedMeshGradient;
 pub use animated_opacity::*;
-pub use animated_transform::{RenderAnimatedTransform, TransformMotion, ValueTrack};
+pub use animated_transform::{
+    Movement, RenderAnimatedTransform, Scaling, Shifting, Sliding, Turning,
+};
 pub use annotated_region::RenderAnnotatedRegion;
 pub use backdrop_filter::*;
 pub use blend_group::RenderBlendGroup;
@@ -62,6 +65,7 @@ pub use leader::*;
 pub use link_claims::{LinkClaim, LinkClaims};
 pub use mask::RenderMask;
 pub use mesh_gradient::RenderMeshGradient;
+pub use native_view::RenderNativeView;
 pub use opacity::*;
 pub use over_popups::RenderOverPopups;
 pub use paint_anchor::RenderPaintAnchor;

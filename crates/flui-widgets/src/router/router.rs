@@ -967,7 +967,7 @@ pub(super) struct RouterShared<R: Routable> {
     /// The runs the stack and the parked entries hold, each with the `Outlet`
     /// registered for it.
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
-    /// The pages inside each shell an edit took every entry from, until an
+    /// What is inside each shell an edit took every entry from, until an
     /// edit after the shell has left: their scopes hear it with those of the
     /// shell. Weak, as an `Outlet` owns its navigator.
     pub(super) left_inside: RefCell<Vec<(RouteId, PagesInside)>>,

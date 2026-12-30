@@ -79,8 +79,8 @@ this one path (ADR-0151 §9).
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
   `file` (`read_bounded`, the one reader of local files for content), `http`, `launch`, `menu`,
   `popup` (where a popup goes beside its anchor, where a window says it may go and what the
-  window is asked of it, ADR-0536 §1–§3, defined in the `window` area) and
-  `sandbox`. The UTF-16 offset types live in
+  window is asked of it, ADR-0536 §1–§3, defined in the `window` area),
+  `sandbox` and `sound`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
   `text`, `transfer`, `haptics`, `display` and `preferences`, `input` names
@@ -225,8 +225,8 @@ this one path (ADR-0151 §9).
   `into_parts` is the one way out, to parts that turn back only into
   capabilities of no publication, as `unavailable` and the constants are. A
   window opens the token with `AdmittedCommand::against` its own published
-  capabilities, which answers `ApplyError::Superseded`, giving the command
-  back to be admitted again, unless they are the token's very publication;
+  capabilities, which answers `ApplyError::Superseded`, for the command to be
+  admitted again, unless they are the token's very publication;
   one publication is one set of capabilities, so nothing is checked twice.
   A window carries out only what its own published capabilities honour
   (`an_edit_of_published_capabilities_is_refused_at_admission`,
@@ -235,8 +235,9 @@ this one path (ADR-0151 §9).
   double publishes its capabilities once and opens against those. Equality of
   `WindowCapabilities` compares what is honoured, not publication or
   revision. `ApplyError` is the world's (`Closed`,
-  `Superseded { command }`, `Platform(PlatformFailure)`, where
-  `PlatformFailure` tells `OutOfRange` from `Failed { message }`);
+  `Superseded`, `Platform(PlatformFailure)`, where `PlatformFailure` tells
+  `OutOfRange` from `Failed { message }`) and crosses threads, so it does not
+  hold the command, whose native view source may not;
   `WindowControl::submit` answers `SubmitError` (`Admission`, `Closed`).
   `WindowCommand::admit_and_apply` is the one path that applies at once
   (admit against the snapshot, apply, admit once more on `Superseded`), and
@@ -531,7 +532,9 @@ and resumes it once the state is whole (ADR-0287).
 
 What only the host owns reaches a provider through its `ProviderContext`
 (ADR-0152 §2, item 6; ADR-0154 §9), which grows by methods: `owner()`,
-`window()`, and `activity()`, the running Android Activity, read from the
+`window()`, `bell()`, the bell of a Linux desktop's window server (a `Bell` the
+host installs, `None` where there is none to ring), and `activity()`, the running
+Android Activity, read from the
 `HostBridge` the composition root fills for each run's host and `None`
 elsewhere. The Activity is scoped by the `CapabilityId` the registrar minted
 for the provider's registration, which only its `RegisteredProvider` puts in

@@ -14,8 +14,6 @@
 - **`flui-platform`**: `WindowState::backdrop` and `WindowState::with_backdrop` report whether the
   window system draws a material behind the content; every host sets it, Windows and macOS on
   each path that draws one.
-- **`flui-native`**: `HeadlessWindowPolicy::opening_material` (and its field), the material a
-  headless window opens with.
 - **`flui-layer`**: a scene version carries its `SceneBackground` (`Opaque` or
   `Transparent { fallback }`, `for_window`, `opaque_color`, `is_transparent`), set by
   `SceneWriter::set_background` and read by `SceneVersion::background`; a change of it damages
