@@ -11,6 +11,10 @@
 use std::num::NonZeroU64;
 use std::panic::Location;
 
+use flui_protocol::client::SETTLE_LIMIT;
+use flui_protocol::report::{Check, Outcome, UnpassedCheck};
+use flui_protocol::wait::WaitEnd;
+
 use super::{CapturedImage, CapturedRenderer, Divergences, FrameCapture, Seam};
 use crate::scenario::{Headless, StepCapture, Target, TestError, Tester};
 
@@ -93,13 +97,7 @@ where
         // A window that would present nothing is refused before the reassemble is sent: one
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
-        let reassembled = self.connection_of_step().host_mut().is_ok_and(|host| {
-            host.primary_presents()
-                && host.try_ui_runtime().is_some_and(|ui_runtime| {
-                    ui_runtime.command_sender().request_reassemble().is_ok()
-                })
-        });
-        if !reassembled {
+        if !self.connection_of_step().send_reassemble() {
             return Err(Refused::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
@@ -182,6 +180,63 @@ where
         TestError::NotRecomputed {
             diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
         }
+    }
+}
+
+/// The variable that has the end of every headless test hold its tree to its recomputation.
+const AT_THE_END: &str = "FLUI_TEST_RECOMPUTE";
+
+impl<S> Headless<S> {
+    /// Send the reassemble a hot reload sends. `false`, with nothing sent, where the window would
+    /// present no frame for it or its command inbox is full.
+    fn send_reassemble(&mut self) -> bool {
+        self.host_mut().is_ok_and(|host| {
+            host.primary_presents()
+                && host.try_ui_runtime().is_some_and(|ui_runtime| {
+                    ui_runtime.command_sender().request_reassemble().is_ok()
+                })
+        })
+    }
+
+    /// The `recompute` check of a test's end, made with `FLUI_TEST_RECOMPUTE` set to anything but
+    /// an empty value: the settled frame is the frame a reassemble computes whole.
+    ///
+    /// A window that still has work, presents no frame, or whose renderer gives no image has
+    /// nothing to compare, and the checks of the end that read it say so.
+    pub(crate) fn stale_at_the_end(&mut self) -> Option<UnpassedCheck> {
+        if !std::env::var_os(AT_THE_END).is_some_and(|asked| !asked.is_empty())
+            || !self.host()?.unsettled().is_empty()
+        {
+            return None;
+        }
+        let drawn = |capture: &FrameCapture| {
+            !matches!(capture.taken_on().renderer, CapturedRenderer::Refused(_))
+        };
+        let settled = self.capture(0, CapturedImage::Kept);
+        if !drawn(&settled) || !self.send_reassemble() {
+            return None;
+        }
+        let waited = self.settle_on_host(SETTLE_LIMIT).ok()?;
+        let reason = if waited.end == WaitEnd::Satisfied {
+            let recomputed = self.capture(0, CapturedImage::FromNothing);
+            if !drawn(&recomputed) {
+                return None;
+            }
+            let parted = settled
+                .divergence(&recomputed)
+                .expect("BUG: a scenario's window keeps the size and scale it was built to");
+            if parted.blamed.is_empty() {
+                return None;
+            }
+            let lines = parted.blamed.iter().map(|parted| format!("\n{parted}"));
+            format!(
+                "the frame computed whole parts from the settled frame{}",
+                lines.collect::<String>()
+            )
+        } else {
+            format!("the application did not settle within {SETTLE_LIMIT:?} of its reassemble")
+        };
+        UnpassedCheck::try_from_check(Check::new("recompute", Outcome::Failed { reason }))
     }
 }
 
