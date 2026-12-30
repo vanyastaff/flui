@@ -3277,6 +3277,9 @@ mod cases {
         }
 
         let mut fixture = X11Fixture::open("attention asked in one turn");
+        let watcher = watch_root();
+        let state = atom(&watcher, "_NET_WM_STATE");
+        let mark = atom(&watcher, "_NET_WM_STATE_DEMANDS_ATTENTION");
         for command in [
             Hide,
             WindowCommand::RequestAttention(Some(flui_platform::Attention::UntilSeen)),
@@ -3286,11 +3289,13 @@ mod cases {
             fixture.window.admit_and_apply(command).expect("applied");
         }
         fixture.settle();
-        let state = atom_names(&fixture.server, fixture.xid, "_NET_WM_STATE");
-        assert!(
-            !state.contains(&"_NET_WM_STATE_DEMANDS_ATTENTION".to_owned()),
-            "{state:?}"
-        );
+        // The window manager takes the mark off a window that has the focus,
+        // so what counts is the last it was asked.
+        let last = asked_of_the_manager(&watcher, state)
+            .map(|message| message.data.as_data32())
+            .filter(|data| data[1] == mark)
+            .last();
+        assert_eq!(last.map(|data| data[0]), Some(0), "the mark is taken back");
     }
 
     /// The least and the greatest content size `WM_NORMAL_HINTS` holds the
