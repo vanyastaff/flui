@@ -342,6 +342,38 @@ pub(crate) struct AbandonedRecording {
     pub(crate) paint_panics_too: bool,
 }
 
+// ============================================================================
+// SpareRuns
+// ============================================================================
+
+/// How many emptied runs [`SpareRuns`] keeps.
+const SPARE_RUNS: usize = 4;
+
+/// The emptied buffers of the runs the scene has taken in, for the next ones to be recorded into.
+///
+/// More than one is on its way at once: a node that draws after its children has recorded that run
+/// before the first of them paints, and each of them records its own meanwhile. Every buffer of a
+/// place (transforms, commands, payloads) has at least the room of the same one of the next place, so
+/// the first place is the one to record into, and what falls past the last is the least.
+#[derive(Debug, Default)]
+struct SpareRuns([DisplayList; SPARE_RUNS]);
+
+impl SpareRuns {
+    /// Keeps the room of `emptied`, whose commands the scene holds.
+    fn keep(&mut self, mut emptied: DisplayList) {
+        for place in &mut self.0 {
+            place.take_room(&mut emptied);
+        }
+    }
+
+    /// The buffer with the most room, one with none where nothing is kept.
+    fn take(&mut self) -> DisplayList {
+        let most = std::mem::take(&mut self.0[0]);
+        self.0.rotate_left(1);
+        most
+    }
+}
+
 /// Accumulates fragment ops for one render object's `paint` call.
 ///
 /// Constructed by the pipeline per node (origin = the node's position
@@ -360,6 +392,8 @@ pub struct FragmentRecorder {
     /// paints it interned, so a pass that hands one canvas from node to node
     /// allocates each paint it repeats once.
     canvas: RecordingCanvas,
+    /// What `canvas` is given room from when it starts a run: between runs it has none of its own.
+    spare: SpareRuns,
     /// Whether `canvas` holds an open run, translated to `origin`.
     open: bool,
     origin: Offset,
@@ -392,6 +426,7 @@ impl FragmentRecorder {
             ops: Vec::new(),
             start: 0,
             canvas: RecordingCanvas::new(),
+            spare: SpareRuns::default(),
             open: false,
             origin,
             anchor: None,
@@ -455,10 +490,10 @@ impl FragmentRecorder {
         self.start
     }
 
-    /// Gives the canvas `buffer`'s room for the next run it records
-    /// ([`RecordingCanvas::record_into`]): a run the scene has taken in.
+    /// Keeps the room of `buffer`, a run the scene has taken in, for the next runs
+    /// ([`RecordingCanvas::record_into`]).
     pub(crate) fn record_into(&mut self, buffer: DisplayList) {
-        self.canvas.record_into(buffer);
+        self.spare.keep(buffer);
     }
 
     /// Gives up the recording [`Self::begin`] started, after the node's
@@ -530,7 +565,10 @@ impl FragmentRecorder {
                 self.measuring.start_at(self.origin)
             }
             (true, false) => self.measuring.canvas(),
-            (false, true) => self.canvas.start_at(self.origin),
+            (false, true) => {
+                self.canvas.record_into(self.spare.take());
+                self.canvas.start_at(self.origin)
+            }
             (false, false) => self.canvas.canvas(),
         }
     }
@@ -573,7 +611,9 @@ impl FragmentRecorder {
         } else {
             let recorded = self.canvas.take();
             self.open = false;
-            if !recorded.list.is_empty() {
+            if recorded.list.is_empty() {
+                self.spare.keep(recorded.list);
+            } else {
                 self.ops.push(FragmentOp::Run(recorded.list));
             }
             (recorded.moves_with_start, recorded.drawn_blind)
