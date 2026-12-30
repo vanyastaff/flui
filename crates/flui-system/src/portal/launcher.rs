@@ -17,6 +17,7 @@ use zbus::Variant;
 
 use super::request::{self, Method, Response};
 use super::{Interface, Portal, PortalError, with_parent};
+use crate::program::begins_as_a_program;
 
 /// `OpenURI` at the version each method needs: `OpenFile` came with 2,
 /// `OpenDirectory` with 3.
@@ -233,25 +234,6 @@ fn judge_opened(file: &File) -> Result<(), LaunchError> {
         return Err(LaunchError::NotADocument);
     }
     Ok(())
-}
-
-/// Whether the contents of `file` begin as something Linux runs: an ELF binary
-/// or a script that names its interpreter.
-fn begins_as_a_program(file: &File) -> io::Result<bool> {
-    use std::os::unix::fs::FileExt as _;
-
-    let mut head = [0_u8; 4];
-    let mut filled = 0;
-    while filled < head.len() {
-        match file.read_at(&mut head[filled..], filled as u64) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let head = &head[..filled];
-    Ok(head == b"\x7fELF" || head.starts_with(b"#!"))
 }
 
 type Options = Vardict<&'static str, Variant<'static>>;

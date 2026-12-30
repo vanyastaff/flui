@@ -402,14 +402,17 @@ impl Mirror {
     ///
     /// A screen reader clicks the element its cursor is on, which may be the
     /// text inside a card that is pressed as a whole: the event goes up to the
-    /// nearest node that answers it, as it does on a page. The focus is the
-    /// element's own.
+    /// nearest node that is pressed or has a menu, as it does on a page. The
+    /// focus is the element's own, and so is opening and closing: a click on an
+    /// item of an open branch does not close the branch.
     pub(crate) fn asked(&self, kind: &str, id: NodeId) -> Option<(NodeId, Action)> {
         let mut at = Some(id);
-        while let Some(id) = at {
-            let entry = self.nodes.get(&id)?;
-            if let Some(action) = aria::event_action(kind, &entry.node) {
-                return Some((id, action));
+        while let Some(over) = at {
+            let entry = self.nodes.get(&over)?;
+            if let Some(action) = aria::event_action(kind, &entry.node)
+                && (over == id || matches!(action, Action::Click | Action::ShowContextMenu))
+            {
+                return Some((over, action));
             }
             if kind == "focusin" || aria::keeps_events(&entry.node) {
                 return None;
@@ -1158,13 +1161,22 @@ mod tests {
         const CARD: NodeId = NodeId(4);
         const OFF: NodeId = NodeId(5);
         const FIELD: NodeId = NodeId(6);
+        const SLIDER: NodeId = NodeId(7);
+        const BRANCH: NodeId = NodeId(8);
+        const LEAF: NodeId = NodeId(9);
         let mut card = Node::new(Role::GenericContainer);
-        card.set_children(vec![COUNT, BUTTON, OFF, FIELD]);
+        card.set_children(vec![COUNT, BUTTON, OFF, FIELD, SLIDER, BRANCH]);
         for action in [Action::Click, Action::ShowContextMenu, Action::Focus] {
             card.add_action(action);
         }
         let mut off = Node::new(Role::Button);
         off.set_disabled();
+        let mut slider = Node::new(Role::Slider);
+        slider.add_action(Action::SetValue);
+        let mut branch = Node::new(Role::TreeItem);
+        branch.set_children(vec![LEAF]);
+        branch.set_expanded(true);
+        branch.add_action(Action::Collapse);
         let mut mirror = Mirror::new(ElementIds::new("t"));
         let nodes = vec![
             (ROOT, root(&[CARD])),
@@ -1173,6 +1185,9 @@ mod tests {
             (BUTTON, button()),
             (OFF, off),
             (FIELD, Node::new(Role::TextInput)),
+            (SLIDER, slider),
+            (BRANCH, branch),
+            (LEAF, Node::new(Role::TreeItem)),
         ];
         mirror.apply(full(nodes, ROOT)).expect("a whole tree");
 
@@ -1181,6 +1196,13 @@ mod tests {
         assert_eq!(click(BUTTON), Some((BUTTON, Action::Click)));
         assert_eq!(click(OFF), None, "a disabled control answers for itself");
         assert_eq!(click(FIELD), None, "a click in a field places the caret");
+        assert_eq!(click(SLIDER), None, "a click on a slider moves it");
+        assert_eq!(click(BRANCH), Some((BRANCH, Action::Collapse)));
+        assert_eq!(
+            click(LEAF),
+            Some((CARD, Action::Click)),
+            "the branch stays open"
+        );
         assert_eq!(click(ROOT), None);
         assert_eq!(
             mirror.asked("contextmenu", BUTTON),

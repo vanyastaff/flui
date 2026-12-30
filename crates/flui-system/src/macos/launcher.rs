@@ -10,7 +10,8 @@
 //! or a socket is refused unopened), without blocking, and judges what the
 //! descriptor holds (ADR-0360 §2): its final path (`F_GETPATH`, which names
 //! the file every link the open followed led to) must pass the floor
-//! (`runs_when_opened`), must not be a program (a file with an execute bit whose
+//! (`runs_when_opened`), must not be a program (a file with an execute bit that
+//! begins as one, `begins_as_a_program`, or whose
 //! name gives it no document's type, `types_as_a_document`), and must not be an
 //! application bundle, as Launch Services' `NSURLIsApplicationKey` says;
 //! the URL is resolved to a file reference URL while `verify_opened_at_path`
@@ -33,6 +34,7 @@ use crate::apple::{ErrorCode, errno, failure};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OpenedKind {
     /// A regular file; `executable` when any of its execute bits is set and it
+    /// begins as a program (`program::begins_as_a_program`) or
     /// does not type as a document ([`types_as_a_document`]), which makes
     /// Launch Services run it in Terminal.
     Regular { executable: bool },
@@ -265,6 +267,7 @@ mod appkit {
     use crate::apple::ErrorCode;
     use crate::apple::{PATH_MAX, error_code, file_url};
     use crate::off_owner::OffOwner;
+    use crate::program::begins_as_a_program;
 
     /// What a request answers when the runtime has no place for it, or when
     /// Launch Services declined a handler it has.
@@ -335,6 +338,12 @@ mod appkit {
         types_as_a_document(identifier.as_deref())
     }
 
+    /// Whether `file` begins as a program: a shell script has a document's type, and the
+    /// application it opens in may be Terminal, which runs it.
+    fn is_a_program(file: &std::fs::File) -> Result<bool, LaunchError> {
+        begins_as_a_program(file).map_err(|error| path_error(crate::apple::io_code(&error)))
+    }
+
     /// Whether Launch Services calls the folder at `url` an application.
     fn is_application(url: &NSURL) -> bool {
         // SAFETY: Foundation's resource key constants live for the process.
@@ -377,7 +386,7 @@ mod appkit {
         }
         let kind = match opened {
             OpenedType::Regular { executable } => OpenedKind::Regular {
-                executable: executable && !is_typed_document(&url),
+                executable: executable && (!is_typed_document(&url) || is_a_program(&file)?),
             },
             OpenedType::Folder => OpenedKind::Folder {
                 application: is_application(&url),

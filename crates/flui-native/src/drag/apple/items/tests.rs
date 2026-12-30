@@ -199,6 +199,15 @@ fn bytes_that_are_not_what_they_were_offered_as_are_refused() {
         ),
         Ok(TransferPayload::Text("words".to_owned())),
     );
+    // Another application marks its markup, which says nothing of text already decoded.
+    assert_told(
+        payload(
+            &TransferFormat::Html,
+            &one(b"<meta charset='utf-8'><b>x</b>"),
+            TransferLimits::default(),
+        ),
+        Ok(TransferPayload::Html("<b>x</b>".to_owned())),
+    );
 }
 
 #[test]

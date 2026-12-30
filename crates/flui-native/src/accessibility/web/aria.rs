@@ -303,7 +303,7 @@ pub(crate) fn describe(
     }
     states(node, role, &mut attributes);
     table(node, &mut attributes);
-    relations(node, ids, &mut attributes);
+    relations((id, node), ids, &mut attributes);
     let slider = movable_slider(node);
     let tag = if slider.is_some() {
         Tag::Range
@@ -469,16 +469,19 @@ pub(crate) fn slider_request(node: &Node, value: f64) -> Option<(Action, Option<
 /// range alone (`range`), and a text's value is the text it holds
 /// ([`shown_value`]). A dropdown called "Size" that holds "Large" is
 /// "Size Large".
+///
+/// `None` where the label is another node's or what the children say. A value
+/// stands alone only where it hides no children's words.
 fn name(node: &Node) -> Option<String> {
     let value = node
         .value()
-        .filter(|_| !is_range(node.role()) && !takes_text(node));
+        .filter(|value| !value.is_empty() && !is_range(node.role()) && !takes_text(node));
     match (node.label(), value) {
-        (Some(label), Some(value)) if !value.is_empty() && value != label => {
-            Some(format!("{label} {value}"))
-        }
+        (Some(label), Some(value)) if value != label => Some(format!("{label} {value}")),
         (Some(label), _) => Some(label.to_owned()),
-        (None, value) => value.map(str::to_owned),
+        (None, value) => value
+            .filter(|_| !names_from_content(node.role()) || node.children().is_empty())
+            .map(str::to_owned),
     }
 }
 
@@ -515,16 +518,24 @@ fn table(node: &Node, attributes: &mut Vec<(&'static str, String)>) {
 }
 
 /// The node's relations, as IDREF lists of the targets' elements.
-fn relations(node: &Node, ids: &ElementIds, attributes: &mut Vec<(&'static str, String)>) {
+fn relations(
+    (id, node): (NodeId, &Node),
+    ids: &ElementIds,
+    attributes: &mut Vec<(&'static str, String)>,
+) {
     // A node named directly is named by that, as AccessKit's own name reads
     // it: `aria-labelledby` would win over `aria-label` in the browser.
-    let labelled_by = if node.label().is_none() {
-        node.labelled_by()
+    let mut labelled_by = if node.label().is_none() {
+        node.labelled_by().to_vec()
     } else {
-        &[]
+        Vec::new()
     };
+    // The element names itself last, which says its value after the label.
+    if !labelled_by.is_empty() && name(node).is_some() {
+        labelled_by.push(id);
+    }
     for (name, targets) in [
-        ("aria-labelledby", labelled_by),
+        ("aria-labelledby", labelled_by.as_slice()),
         ("aria-describedby", node.described_by()),
         ("aria-controls", node.controls()),
         ("aria-details", node.details()),
@@ -568,11 +579,15 @@ pub(crate) fn takes_text(node: &Node) -> bool {
     )
 }
 
-/// Whether an event on `node`'s element is its own even when it asks for nothing: a
-/// disabled control answers a click with nothing, and a click in a field
-/// places the caret.
+/// Whether an event on `node`'s element is its own even when it asks for
+/// nothing: a disabled control answers a click with nothing, one in a field
+/// places the caret, and one on a slider moves it.
 pub(crate) fn keeps_events(node: &Node) -> bool {
-    node.is_disabled() || takes_text(node)
+    node.is_disabled()
+        || takes_text(node)
+        || [Action::SetValue, Action::Increment, Action::Decrement]
+            .into_iter()
+            .any(|action| node.supports_action(action))
 }
 
 /// The action a DOM event of `kind` on `node`'s element asks for: `click`,
@@ -1605,6 +1620,20 @@ mod tests {
         let meter = of(Role::Meter, dropdown);
         assert_eq!(attribute(&meter, "aria-label"), Some("Size"));
         assert_eq!(attribute(&meter, "aria-valuetext"), Some("Large"));
+
+        // A label of another node comes first, and the value after it.
+        let labelled = of(Role::ComboBox, |node| {
+            node.set_labelled_by(vec![NodeId(3)]);
+            node.set_value("Large");
+        });
+        assert_eq!(attribute(&labelled, "aria-labelledby"), Some("t-3 t-7"));
+        assert_eq!(attribute(&labelled, "aria-label"), Some("Large"));
+        // A value alone does not hide what the children say.
+        let inbox = of(Role::Button, |node| {
+            node.set_children(vec![NodeId(3)]);
+            node.set_value("3 new");
+        });
+        assert_eq!(attribute(&inbox, "aria-label"), None);
 
         type Case = (&'static str, Role, fn(&mut Node), &'static str);
         let cases: [Case; 17] = [

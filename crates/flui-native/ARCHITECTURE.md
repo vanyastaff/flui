@@ -2690,8 +2690,9 @@ and writes only what changed between two specs.
   element, so no element keeps a listener. An event that finds the mirror
   borrowed is the host's own and is dropped, and a `Focus` on the node the
   tree already focuses is not echoed. A `click` or a `contextmenu` on an
-  element whose node answers neither goes up to the nearest node that does,
-  and stops at a disabled control and at a field.
+  element whose node answers neither goes up to the nearest node that is
+  pressed or has a menu, and stops at a disabled control, a field and a
+  slider.
 - **Where the browser must act, the element is the native one.** A link with
   an address is an `<a href>`, so a screen reader reads and offers the
   address; a `click` on it never navigates, it is the node's action. A slider

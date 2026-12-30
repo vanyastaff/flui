@@ -230,6 +230,9 @@ impl DragSession {
         Some(match drag.serve(*index, everything).ok()? {
             TransferPayload::Html(markup) => NSData::with_bytes(&marked(markup.as_bytes())),
             TransferPayload::Text(text) => NSData::with_bytes(text.as_bytes()),
+            TransferPayload::Custom { mime, bytes } if mime.essence() == "text/html" => {
+                NSData::with_bytes(&marked(&bytes))
+            }
             TransferPayload::Custom { bytes, .. } => NSData::with_bytes(&bytes),
         })
     }

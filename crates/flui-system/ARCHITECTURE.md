@@ -461,7 +461,8 @@ place nor become the controlling terminal), and what the descriptor holds is exa
 resolved to a file reference URL (`fileReferenceURL`, refusing `NotADocument` if none can be made),
 and `verify_opened_at_path` confirms that the leaf, its ancestor directories and the open
 descriptor's kind and link count are unchanged before judging: the name floor (`runs_when_opened`),
-an execute bit on a file whose type is no document's (the bit alone is on every file of an exFAT or FAT
+an execute bit on a file whose type is no document's or that begins as a script, which Terminal may be
+the application of (the bit alone is on every file of an exFAT or FAT
 volume), and a folder Launch Services calls an application
 (`NSURLIsApplicationKey`) are `NotADocument`; only then is the file reference URL handed to
 `openURL:`, while the file is still open. Reveal is

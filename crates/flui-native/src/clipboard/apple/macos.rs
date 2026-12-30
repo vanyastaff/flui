@@ -34,7 +34,8 @@ use crate::host::{
 use crate::owner::apple::MacOSLoop;
 
 use super::markup::{HTML, marked, unmarked, unmarked_text};
-use super::uti::{item_type_of, one_uri, uti_for_format, uti_for_mime};
+use super::one_url;
+use super::uti::{item_type_of, uti_for_format, uti_for_mime};
 use crate::clipboard::lane::thread::QueuedClipboard;
 
 /// macOS `NSPasteboard`-backed clipboard driven on the process's
@@ -176,12 +177,13 @@ impl ServedClipboard for MacOSPasteboard {
                     }
                     TransferPayload::Custom { mime, bytes } => {
                         let name = uti_for_mime(mime);
-                        let data = match one_uri(mime, bytes) {
+                        let one = one_url(mime, bytes);
+                        let data = match one {
                             _ if name == HTML => NSData::with_bytes(&marked(bytes)),
                             Some((_, uri)) => NSData::with_bytes(uri.as_bytes()),
                             None => NSData::with_bytes(bytes),
                         };
-                        let name = one_uri(mime, bytes).map_or(name, |(name, _)| name);
+                        let name = one.map_or(name, |(name, _)| name);
                         let uti = NSPasteboardType::from_str(name);
                         (pasteboard.setData_forType(Some(&data), &uti), uti)
                     }

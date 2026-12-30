@@ -35,7 +35,8 @@ use crate::host::{
 use crate::owner::apple::IOSLoop;
 
 use super::markup::{HTML, marked, unmarked, unmarked_text};
-use super::uti::{one_uri, uti_for_format, uti_for_mime};
+use super::one_url;
+use super::uti::{uti_for_format, uti_for_mime};
 use crate::clipboard::lane::thread::QueuedClipboard;
 
 /// iOS clipboard backed by `UIPasteboard.generalPasteboard` on the process's
@@ -181,7 +182,7 @@ impl ServedClipboard for IOSPasteboard {
                     }
                     TransferPayload::Custom { mime, bytes } => {
                         let name = uti_for_mime(&mime);
-                        let one = one_uri(&mime, &bytes);
+                        let one = one_url(&mime, &bytes);
                         let data = match one {
                             _ if name == HTML => NSData::with_bytes(&marked(&bytes)),
                             Some((_, uri)) => NSData::with_bytes(uri.as_bytes()),

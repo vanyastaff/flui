@@ -173,7 +173,7 @@ fn a_path_is_written_as_its_file_uri() {
 /// host where the host has no shares, no absolute path) stays a URI.
 #[test]
 fn a_served_file_uri_reads_as_its_path() {
-    let rows: [(&str, PathStyle, TransferUri); 14] = [
+    let rows: [(&str, PathStyle, TransferUri); 16] = [
         (
             "file:///C:/Users/a%20b/x%231.txt",
             WINDOWS,
@@ -203,6 +203,9 @@ fn a_served_file_uri_reads_as_its_path() {
             uri("file:///tmp/not-utf8%FF"),
         ),
         ("file:relative", POSIX, uri("file:relative")),
+        // What follows a NUL would be a second file.
+        ("file:///C:/a%00C:/b", WINDOWS, uri("file:///C:/a%00C:/b")),
+        ("file://h%00/a", WINDOWS, uri("file://h%00/a")),
         (
             "https://flui.dev/?q=1",
             WINDOWS,
