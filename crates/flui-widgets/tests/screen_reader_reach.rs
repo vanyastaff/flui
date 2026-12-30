@@ -448,7 +448,7 @@ fn a_reader_reaches_what_lies_past_the_edge_where_nothing_beside_it_is_in_view()
     let line = |label: &str| {
         Semantics::new()
             .container(true)
-            .label(label.to_owned())
+            .label(label)
             .child(SizedBox::new(VIEWPORT, 20.0))
             .boxed()
     };
