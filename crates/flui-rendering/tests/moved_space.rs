@@ -498,7 +498,7 @@ fn a_boundary_inside_a_row_knows_the_space_it_stands_in_after_a_scroll() {
 /// ```diff
 /// src/pipeline/owner/paint/measure.rs
 /// -                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
-/// +                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, Some(Offset::ZERO)),
+/// +                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, Some(Default::default())),
 /// ```
 #[test]
 fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
