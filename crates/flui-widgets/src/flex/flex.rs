@@ -88,10 +88,10 @@ macro_rules! flex_style_builders {
 /// its *main* axis (`Start`/`End` and child order flip under `Rtl`); a
 /// vertical flex (`Column`) consults it for its *cross* axis instead — its
 /// main axis is governed by [`Self::vertical_direction`].
-/// Defaults to [`TextDirection::Ltr`] with no ancestor, matching every other
+/// Defaults to [`TextDirection::Ltr`](flui_foundation::TextDirection::Ltr) with no ancestor, matching every other
 /// FLUI widget that consults `Directionality`. The read goes through
 /// [`RenderObjectContext::depend_on`](flui_view::RenderObjectContext::depend_on),
-/// so the render object re-pushes its configuration when the direction changes.
+/// so the render object is configured again when the direction changes.
 #[derive(Clone)]
 pub struct Flex<C = Vec<BoxedView>> {
     render: RenderFlex,
