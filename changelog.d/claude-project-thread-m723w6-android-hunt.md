@@ -9,4 +9,4 @@
 - **Android**: the numeric pad's Enter and a remote's OK button are `NamedKey::Enter`, and Print Screen,
   Pause, Help, Clear, Cut, Copy, Paste and the bookmark key are named, so an application's shortcut on one
   fires.
-- **Android**: the soft keyboard opens on capitals where the field's `TextCapitalization` asks for them.
+- **Android**: the soft keyboard opens on capitals where the field's `Capitalization` asks for them.
