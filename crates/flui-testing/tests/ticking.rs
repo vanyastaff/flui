@@ -1,14 +1,16 @@
 //! A widget the tree animates without end, for the tests of what a running ticker holds. The kit's
 //! repeating indicators are moved by the raster side, which leaves a window at rest.
 
+use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{AnimationController, DrivenController, RepeatMode};
+use flui_animation::{Animation, AnimationController, DrivenController, RepeatMode};
+use flui_painting::styling::Color;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_widgets::SizedBox;
+use flui_widgets::{ColoredBox, FadeTransition, SizedBox};
 
-/// Repeats an animation of its own from its mount on.
+/// A box that fades in again and again from its mount on.
 #[derive(Debug, Clone, StatefulView)]
 pub(crate) struct Ticking;
 
@@ -31,7 +33,9 @@ impl ViewState<Ticking> for TickingState {
     }
 
     fn build(&self, _view: &Ticking, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::new(20.0, 20.0)
+        let opacity: Rc<dyn Animation<f64>> = Rc::new(self.0.controller().clone());
+        FadeTransition::new(opacity)
+            .child(ColoredBox::new(Color::RED).child(SizedBox::new(20.0, 20.0)))
     }
 
     fn dispose(&mut self) {
