@@ -833,9 +833,10 @@ impl SelectionModel {
 
     /// Follows the order of the texts while the selection runs over several of them: texts that
     /// change places tell nobody, so after a frame that laid something out and left them in
-    /// another order each is given the part it covers now. The ends stay in their texts. A frame
-    /// that lays nothing out costs one comparison, and the
-    /// watch asks for no frame of its own.
+    /// another order each is given the part it covers now. The ends stay in their texts.
+    ///
+    /// A frame that lays nothing out costs one comparison, and one that does a pass over the texts
+    /// of the area. Texts that a transform alone puts in another order wait for the next layout.
     fn follow_order(self: &Rc<Self>) {
         let selection = self.selection.borrow().clone();
         let spans_several = selection.is_some_and(|it| it.anchor().text() != it.focus().text())
@@ -873,8 +874,8 @@ impl SelectionModel {
     fn is_in_order(&self) -> bool {
         let given = self.parts_order.borrow();
         let mut given = given.iter();
-        let mut follows = |text: &Ordered| given.any(|it| *it == text.entry.anchor);
-        self.ordered().iter().all(|text| follows(text))
+        let follows = |text: &Ordered| given.any(|it| *it == text.entry.anchor);
+        self.ordered().iter().all(follows)
     }
 
     /// How many layouts the area's render tree has run; `None` while it is not to be read.
