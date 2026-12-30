@@ -691,6 +691,7 @@ mod virtual_keys {
     ///
     /// Red-check:
     /// ```diff
+    /// src/input/windows/keys.rs
     /// -        c @ vk::F1..=vk::F24 => K::Named(FUNCTIONS[usize::from(c - vk::F1)]),
     /// +        c @ vk::F1..=0x7B => K::Named(FUNCTIONS[usize::from(c - vk::F1)]),
     /// ```
