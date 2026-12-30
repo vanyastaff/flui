@@ -43,7 +43,7 @@ it a file that requires the extension is refused by its name, `GlbError::UnreadE
 
 A file that does not require the extension has the same mesh unpacked, and that copy is read, with the feature as
 without it. The extension allows a reader that (`README.md`, "Conformance"). So turning the feature on, which any crate
-of a program may do, refuses no file that read before, and no copy is decoded twice. A stream is read all the same
+of a program may do, refuses no file that read before, and nothing is decoded that is there unpacked. A stream is read all the same
 where such a file has no copy.
 
 A primitive is unpacked before it is read. Each of its packed attributes, and its indices, become an accessor of

@@ -204,6 +204,12 @@ fn a_packed_primitive_has_its_own_attributes_and_those_beside_it() {
 /// -        let attribute = mesh.attribute_by_unique_id(id);
 /// +        let attribute = Some(mesh.attribute(id.min(1).cast_signed()));
 /// ```
+/// Red-check: a number the file gives to nothing means what another primitive unpacked
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -            buffers.keep(held);
+/// +            let _ = held;
+/// ```
 #[test]
 fn a_packed_primitive_that_does_not_read_refuses_the_file() {
     let accessors = [floats("VEC3", 24), floats("SCALAR", 36)].join(",");
@@ -218,6 +224,13 @@ fn a_packed_primitive_that_does_not_read_refuses_the_file() {
     assert_eq!(read(&[], position), refused, "no stream");
     assert_eq!(read(BOX, r#"{"POSITION":2}"#), refused, "no such attribute");
     assert_eq!(read(BOX, r#"{"POSITION":-1}"#), refused, "no number");
+    let after = format!(r#"{primitive},{{"attributes":{{"POSITION":2}},"indices":3}}"#);
+    let file = file(BOX, position, &after, &accessors, &[0], true);
+    assert_eq!(
+        mesh_of(&file).err(),
+        refused,
+        "accessors that are not there"
+    );
 }
 
 /// The three corners of a triangle and the numbers of them, unpacked.
