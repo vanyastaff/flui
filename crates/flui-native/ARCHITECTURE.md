@@ -5212,6 +5212,10 @@ the window manager took that place as the one to return to
 numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
 
+A change of the desktop's scale (`Xft.dpi`) changes no X11 window by itself: the window asks for the
+logical content size it had, at the new scale, once it is in normal mode
+(`a_window_keeps_its_logical_size_as_the_scale_changes`).
+
 The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
 256 pixels beside the sizes the application drew (`hints::net_wm_icon`), since a window manager
 takes the nearest and scales it. `SetIcon(None)` removes the property, and the window manager

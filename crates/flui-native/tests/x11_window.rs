@@ -145,6 +145,10 @@ mod cases {
             "a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be",
             a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be,
         ),
+        (
+            "a_window_keeps_its_logical_size_as_the_scale_changes",
+            a_window_keeps_its_logical_size_as_the_scale_changes,
+        ),
         ("the_x11_window_conforms", the_x11_window_conforms),
         (
             "a_window_names_itself_to_a_portal_by_its_xid",
@@ -3341,6 +3345,106 @@ mod cases {
             .filter(|data| data[1] == mark)
             .last();
         assert_eq!(last.map(|data| data[0]), Some(0), "the mark is taken back");
+    }
+
+    /// A window keeps its logical size when the desktop's scale changes while
+    /// it is open, one the user cannot resize too; a maximized one covers the
+    /// work area still and returns to it.
+    fn a_window_keeps_its_logical_size_as_the_scale_changes() {
+        use WindowCommand::{SetMode, SetResizable};
+        use x11rb::protocol::xproto::PropMode;
+        use x11rb::wrapper::ConnectionExt as _;
+        /// The desktop's resources as they were, though the case panics.
+        struct Resources(RustConnection, u32);
+        impl Resources {
+            fn dpi(&self, dpi: u32) {
+                let text = format!("Xft.dpi:\t{dpi}\n");
+                let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+                let property = (self.0).change_property8(
+                    PropMode::REPLACE,
+                    self.1,
+                    name,
+                    kind,
+                    text.as_bytes(),
+                );
+                property.expect("request").check().expect("the resources");
+            }
+        }
+        impl Drop for Resources {
+            fn drop(&mut self) {
+                let _ = self
+                    .0
+                    .delete_property(self.1, AtomEnum::RESOURCE_MANAGER.into());
+                let _ = self.0.flush();
+            }
+        }
+        let table: [&[WindowCommand]; 3] = [
+            &[],
+            &[SetResizable(false)],
+            &[SetMode(WindowMode::Maximized)],
+        ];
+        for commands in table {
+            let (server, screen) = RustConnection::connect(None).expect("the X server answers");
+            let root = server.setup().roots[screen].root;
+            let resources = Resources(server, root);
+            resources.dpi(96);
+            let states: Rc<RefCell<Vec<flui_platform::WindowState>>> = Rc::default();
+            let read = Rc::clone(&states);
+            // The displays are watched while the loop runs, so the case is
+            // steps of the frames another thread asks for.
+            let app = with_log(move |_, owner| {
+                let handler = RecordingWindowHandler::new();
+                let size = flui_platform::WindowExtent::try_new(Size::new(320.0, 240.0));
+                let options = WindowOptions::default().size(size.expect("an extent"));
+                let window = owner
+                    .open_window(options, Rc::clone(&handler) as _)?
+                    .try_ready()?;
+                let (proxy, requester) = (owner.proxy(), window.redraw_requester());
+                std::thread::spawn(move || {
+                    for _ in 0..100 {
+                        std::thread::sleep(Duration::from_millis(50));
+                        requester.request_redraw();
+                    }
+                    let _ = proxy.request_quit();
+                });
+                let proxy = owner.proxy();
+                let frames = Cell::new(0);
+                handler.react_to_frame(move |_| {
+                    let apply = |command| window.admit_and_apply(command).expect("applied");
+                    match frames.replace(frames.get() + 1) {
+                        6 => {
+                            read.borrow_mut().push(window.state());
+                            commands.iter().cloned().for_each(apply);
+                        }
+                        12 => resources.dpi(144),
+                        20 if window.state().mode == WindowMode::Maximized => {
+                            apply(SetMode(WindowMode::Normal));
+                        }
+                        28 => {
+                            read.borrow_mut().push(window.state());
+                            let _ = proxy.request_quit();
+                        }
+                        _ => {}
+                    }
+                });
+                Ok(())
+            });
+            let platform = Box::new(X11Platform::try_new().expect("the X11 platform"));
+            platform.run(app).expect("the loop runs");
+            let states = states.borrow();
+            let [opened, state] = states.as_slice() else {
+                panic!("the case took {} of its steps: {commands:?}", states.len());
+            };
+            let physical = |state: &flui_platform::WindowState| {
+                let metrics = state.metrics.expect("metrics");
+                let size = metrics.physical();
+                (metrics.scale().get(), size.width, size.height)
+            };
+            assert_eq!(physical(opened), (1.0, 320, 240), "{commands:?}");
+            assert_eq!(state.mode, WindowMode::Normal, "{commands:?}");
+            assert_eq!(physical(state), (1.5, 480, 360), "{commands:?}");
+            assert_eq!(state.content_size, opened.content_size, "{commands:?}");
+        }
     }
 
     /// The least and the greatest content size `WM_NORMAL_HINTS` holds the

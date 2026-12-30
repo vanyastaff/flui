@@ -106,6 +106,24 @@ impl X11Window {
         }
     }
 
+    /// The window's scale changed: it takes the logical content size it had
+    /// at the new scale, as a window does on the other hosts. One that covers
+    /// the screen takes it once it is back in normal mode.
+    pub(super) fn keep_the_size_through_a_rescale(&self) {
+        let kept = self.record.borrow().kept_through_rescale;
+        let Some(size) = kept.filter(|_| self.settled_in_normal_mode()) else {
+            return;
+        };
+        self.record.borrow_mut().kept_through_rescale = None;
+        let resized = self.resize(size.get());
+        if let Err(error) = resized {
+            tracing::debug!(%error, "an X11 window does not keep its size at a new scale");
+        }
+        if let Err(error) = self.xcb().flush() {
+            tracing::debug!(%error, "cannot resize an X11 window for its new scale");
+        }
+    }
+
     /// Write `WM_NORMAL_HINTS` from the limits, the resize steps and the
     /// proportion the window keeps, and the place it opens at, `position`,
     /// in device pixels at the window's scale.
