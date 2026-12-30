@@ -6,13 +6,6 @@ use flui_painting::scene3d::{
 
 /// A mesh with a second set is another mesh than without, or with another one, and keeps it as it takes on more.
 ///
-/// Red-check: the second set is left out of what tells two meshes apart
-/// ```diff
-/// src/scene3d/mesh.rs
-/// -                && self.second_uvs() == other.second_uvs())
-/// +                && self.second_uvs().is_some() == other.second_uvs().is_some())
-/// ```
-///
 /// Red-check: the second set is left out of the hash of a mesh
 /// ```diff
 /// src/scene3d/mesh.rs
