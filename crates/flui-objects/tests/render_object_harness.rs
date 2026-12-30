@@ -21421,6 +21421,8 @@ fn family_layout_geometry() {
             ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
             ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
             ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
+            ("custom_multi_child_layout_keeps_its_ids_between_layouts", layout_geometry::harness_custom_multi_child_layout_keeps_its_ids_between_layouts),
+            ("custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id", layout_geometry::harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id),
         ],
     );
 }

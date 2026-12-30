@@ -27,6 +27,7 @@ use objc2_foundation::NSProcessInfo;
 
 use crate::input::apple::resting::FingerPhase;
 use crate::input::apple::tablet::{PointingDeviceKind, ProximityChange, TabletState};
+use crate::input::control_click::ControlClick;
 use crate::input::primary_mouse_info;
 use crate::owner::apple::key_route::Chord;
 
@@ -75,6 +76,7 @@ pub(super) struct MacInputState {
     resting: crate::input::apple::resting::RestingFingers,
     force: crate::input::apple::force::ForceClick,
     tablet: TabletState,
+    control_click: ControlClick,
     /// Keys held down whose key code names no code, with the key each
     /// was pressed as.
     pressed_as: crate::input::keys::PressedAs<u16>,
@@ -95,6 +97,7 @@ impl Default for MacInputState {
             resting: crate::input::apple::resting::RestingFingers::default(),
             force: crate::input::apple::force::ForceClick::default(),
             tablet: TabletState::default(),
+            control_click: ControlClick::default(),
             pressed_as: crate::input::keys::PressedAs::default(),
         }
     }
@@ -403,6 +406,7 @@ impl MacInputState {
         } else {
             return Vec::new();
         };
+        let reading = self.control_click.read(reading, locked);
         decode(&mut self.contacts, &reading)
             .unwrap_or_else(DecodeError::into_inputs)
             .into_vec()
@@ -449,6 +453,7 @@ impl MacInputState {
     pub(super) fn cancel_surface(&mut self, surface: NativeSurface) -> Vec<PlatformInput> {
         let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
         self.scrolling.cancel_surface(surface);
+        self.control_click.forget(surface);
         (self.contacts).cancel_surface(surface, time, NativeCancel::CaptureLost)
     }
 

@@ -400,7 +400,7 @@ impl FocusManager {
             {
                 return;
             }
-            // Of a chord the system took (Alt+PrintScreen on Windows) only the
+            // Of a chord the system or another program took, only the
             // other key's release comes.
             KeyState::Up if self.is_tap(event) => return,
             // A repeat of another key: held since before, in another window perhaps.
