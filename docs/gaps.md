@@ -1383,6 +1383,9 @@ The entry closes when each line is built, measured, or stated as the rule in an 
 The limits of `flui-engine`, each stated where the code holds it:
 
 - a clip mask is reused by a later draw only where its contours are the same in the pixels of the mask (ADR-0499 §6): a clip that moved by a part of a pixel, or of which the damage takes another part, is cut and drawn again. Each takes a texture of its own, and no atlas packs them. The memory ledger counts it as pinned while the frame that draws it is open and as a cache after, and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
+- no presentation asks for the time line of its frames (ADR-0459 §5): the engine hands it over through
+  `RasterSender::drain_timings`, and `FrameSink` carries neither the request nor the answer, so the inspector's time line
+  still shows build, layout and paint alone. The profiler inside `flui inspect` is its first reader;
 - the masks of a frame share 2^26 units of work and hold at most 2^22 edges at once
   ([ADR-0499](adr/ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §4): a frame
   that needs more, some 9300 small circles in one path clip, is refused whole, and one just under

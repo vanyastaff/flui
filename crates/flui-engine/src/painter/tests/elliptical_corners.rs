@@ -525,18 +525,21 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
         for clip in [Clip::AntiAlias, Clip::HardEdge] {
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             {
-                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
+                let _clear = encoder.begin_render_pass(
+                    "Test Pass",
+                    &wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    },
+                );
             }
             painter.begin_frame().expect("frame begins");
             let passes_before = painter.replay.early_z_passes();

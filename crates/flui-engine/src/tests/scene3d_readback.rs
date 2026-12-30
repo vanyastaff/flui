@@ -153,7 +153,7 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     }
     for time in &times {
         assert_ne!(time.label, "");
-        assert!(time.gpu > std::time::Duration::ZERO);
+        assert!(time.spent() > std::time::Duration::ZERO);
     }
 }
 

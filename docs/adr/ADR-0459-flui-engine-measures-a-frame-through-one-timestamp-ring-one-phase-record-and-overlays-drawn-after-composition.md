@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-30: an owner may ask for the time line of a slot's frames (§5), so the phase clock keeps when a
+  step ran and the times of single passes are read in every build, not by the testing kit and Tracy alone
 - **Supersedes:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
   items 2 to 7 and 9 (its mechanism)
 - **Superseded-by:** [ADR-0516](ADR-0516-a-frames-gpu-time-is-the-span-of-its-own-passes.md) for §1's layout, stamps and discard only: a frame's
@@ -84,7 +86,7 @@ back before the frame's submission, so pass scopes of slot A never land in slot 
 - **Discard.** A pair with `end <= begin`, or with either stamp 0, publishes nothing. On a host
   whose timestamps are quantized (browser WebGPU), a frame shorter than the quantum reads
   `end == begin` and is absent from the record, so the published times there lean long.
-- **Readers of pass scopes:** §3 and the `testing` kit's `arm_pass_scopes` and
+- **Readers of pass scopes:** §3, §5 and the `testing` kit's `arm_pass_scopes` and
   `take_pass_times` over a `HeadlessRenderer`, through which the engine's tests reach the armed
   path. `PassTiming`, `HeadlessRenderer::set_pass_profiling` and `take_pass_timings` left the
   public API. The arm is checked as each frame claims its entry, so a frame encoded before an
@@ -97,7 +99,7 @@ back before the frame's submission, so pass scopes of slot A never land in slot 
 `present`. A `PhaseTime` is microseconds or `NotRun`, so a path that has no such step says so
 instead of reporting 0.
 
-`GpuContext::draw_slot` creates a `PhaseClock` (`frame/phases.rs`, `web_time::Instant`) for
+`GpuContext::draw_slot` creates a `PhaseClock` (`device/phases.rs`, a list of `StepSpan`) for
 each draw it makes, managed, lent or a capture, and writes it into the counters it delivers
 (`RasterCounters::phases`) once the draw returns; the executor's `raster_cpu_us` brackets the
 same call. The frame's code adds each step to it: the plan (the backdrop included), the content
@@ -132,7 +134,7 @@ under `cfg(all(feature = "tracy", not(target_arch = "wasm32")))` (`device/tracy.
 - GPU contexts exist only on Vulkan, Direct3D 12 and native OpenGL: Metal timestamps are the ones
   wgpu 9414 and 11237 report wrong, `wgpu-profiler` issue 107 hangs Tracy's calibration there, and
   `tracy-client` 0.19.1 has no Metal or WebGPU context type;
-- a context is calibrated from the first timed frame's begin stamp against the CPU instant of
+- a context is calibrated from the first timed frame's begin stamp against the last CPU instant before
   that frame's submission, without a blocking wait, and recalibrated the same way when a slot
   draws after more than 100 ms without a frame, since GPU clocks reset in low-power states
   (`GpuContext::sync_gpu_time`); the error is the idle queue's submit-to-start latency;
@@ -175,6 +177,26 @@ The statistics readout and the build banner stay scene nodes: they are applicati
 text the runtime shapes, and their cost is part of the frame by design. The three overlays here
 describe the frame itself, so they stay out of it.
 
+### §5. The time line of a slot's frames, on request
+
+The records above say how long. A profiler also draws when, so an owner may ask a slot for the time line of its frames
+(`SlotChange::TimeLine`, `RasterBackend::time_frames`) and drain it (`RasterSender::drain_timings`) as `FrameTiming`:
+
+- **`RasterSteps`**, with the settlement of a frame that was presented or owed nothing: the spans of the phase clock. A step has as many
+  spans as times it ran: the present is the acquire before the recording and the present after the submission, and the
+  replay is what the recording and the lowering leave of the content step. One begin beside each `PhaseTime` was
+  rejected, since the acquire's begin with the sum of both would cover every step between them.
+- **`GpuPassTimes`**, a frame or two later and only on a device that times: each pass's label, begin and end from the
+  begin of the frame's earliest pass, and the last instant before the submission, which no pass can have begun before.
+  The two clocks are not compared. A pass without a time (§1's discard) is absent, and `is_complete` says so. The debug
+  overlays' pass and the passes of a second encoding, after a suboptimal present, are not stamped at all.
+
+Both name the frame by its epoch, which is how a reader matches them; a frame drawn again at a tick of its tracks gives
+a second set under the same one. The owner's inbox holds sixteen undrained and drops the oldest. What a slot keeps for
+its owner lives in `SlotRecord::time_line`, which is `None` until the owner asks: such a slot writes the same stamps as
+before and keeps no label, no span past the draw and no list, which `a_slot_that_asks_gets_the_time_line_of_its_frames`
+and `a_warm_timed_frame_allocates_only_the_pass_times_it_was_asked_for` hold.
+
 ### Consequences
 
 - Good, because one ring, one submission and one readback serve every GPU time, and a frame the
@@ -202,9 +224,11 @@ describe the frame itself, so they stay out of it.
   `a_readback_of_an_earlier_arm_delivers_no_pass_scopes`;
   `two_armed_slots_each_read_only_their_own_passes`;
   `a_renderer_armed_before_its_first_frame_times_that_frame`.
-- **Allocation.** `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own`
-  (`tests/warm_frame_allocations.rs`) holds 0 allocations of the ring's own per frame read back,
-  disarmed and with a full entry of pass scopes armed; the encoding and the mapping are wgpu's, which ADR-0388
+- **Time line.** `a_slot_that_asks_gets_the_time_line_of_its_frames` holds who gets one, its order and its bound;
+  `a_content_step_splits_into_record_lower_and_replay` that no span lies over another.
+- **Allocation.** `a_warm_timed_frame_allocates_only_the_pass_times_it_was_asked_for`
+  (`tests/warm_frame_allocations.rs`) holds 0 allocations of the ring's own per frame read back
+  disarmed, and 1 armed, the list handed over; the encoding and the mapping are wgpu's, which ADR-0388
   item 7 counted as a constant per frame. `a_device_without_timestamp_queries_builds_no_ring`
   holds that such a device creates no query set.
 - **Phases.** `a_window_frame_reports_the_phases_it_ran` holds that a window frame sets every
