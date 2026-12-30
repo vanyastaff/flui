@@ -815,5 +815,70 @@ fn the_last_windows_placement_is_stored_while_no_window_is_open() {
         turns_until(&|| inner.contents(&NAME) != opened_at),
         "where the user left it is stored"
     );
+    let stored = inner
+        .contents(&NAME)
+        .and_then(|bytes| WindowPlacement::from_bytes(&bytes).ok())
+        .and_then(|placement| placement.offset);
+    assert_eq!(
+        stored,
+        PlacementOffset::try_new(Point::new(321.0, 123.0)).ok(),
+        "at the place the user left it"
+    );
     run.join().expect("the run ends");
+}
+
+/// A storage provider's job that panics at an owner turn costs the turn none
+/// of its work: a quit accepted before it is carried out in the same turn.
+///
+/// Fails if the job's panic is held with those of the turn's own steps, which
+/// a held failure stops: the quit then waits for a wake nobody owes it.
+#[test]
+fn a_storage_job_that_panics_leaves_the_turn_its_quit() {
+    type Handles = (
+        Option<flui_platform::capability::OwnerPoster>,
+        Option<crate::AppHandle>,
+    );
+    let kept: Rc<std::cell::RefCell<Handles>> = Rc::default();
+    let provided = Rc::clone(&kept);
+    let ready = Rc::clone(&kept);
+    let application = Application::new()
+        .config(
+            AppConfig::new()
+                .restore_placement(NAME)
+                .exit_policy(crate::ExitPolicy::ExplicitQuit),
+        )
+        .on_ready(move |handle, _| ready.borrow_mut().1 = Some(handle.clone()))
+        .capability::<StorageCapability>(move |ctx: &ProviderContext<'_>| {
+            provided.borrow_mut().0 = Some(ctx.owner().clone());
+            Ok(StorageHandle::new(
+                Arc::new(MemoryStorage::new()) as Arc<dyn Storage>
+            ))
+        });
+    let (run, _clock) = start_on_manual_clock(application);
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    let (poster, handle) = kept.take();
+    let (poster, handle) = (
+        poster.expect("the provider was asked"),
+        handle.expect("the application is ready"),
+    );
+    // No window is left, so only the owner's wake runs the job.
+    let window = run.open_windows().remove(0);
+    assert!(window.simulate_close(), "the user closes the window");
+    drop(window);
+    run.run_owner_turn();
+    assert!(run.is_running(), "the application stays with no window");
+
+    poster
+        .post(|| panic!("a storage job fails"))
+        .expect("the owner takes the job");
+    handle.request_quit().expect("the quit is accepted");
+    for _ in 0..3 {
+        let _panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.run_owner_turn();
+        }));
+    }
+    assert!(!run.is_running(), "the application quit");
+    drop(run);
 }

@@ -985,10 +985,13 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                     });
                     #[cfg(not(target_arch = "wasm32"))]
                     if current() {
-                        // A turn of a UI runtime ticks the placements too
-                        // (`HostState::after_turn`); a loop with no window open
-                        // has only this one.
-                        first.contain(super::placement::tick);
+                        // A turn of a UI runtime ticks the placements once it
+                        // returns (`HostState::after_turn`); a loop with no window
+                        // open has only this tick. A storage job runs inside no
+                        // runtime, and its panic is held apart like a command's.
+                        if !host.logical().is_executing().unwrap_or(true) {
+                            commands.contain(super::placement::tick);
+                        }
                         let recovery = if first.is_held() {
                             flui_runtime::owner::RecoveryState::PreservingFailure
                         } else {

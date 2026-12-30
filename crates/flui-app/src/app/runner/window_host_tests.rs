@@ -569,9 +569,9 @@ fn an_open_whose_start_panics_fails_with_the_panic() {
 }
 
 /// The wake the runner posts for a queued installation may be refused: the
-/// drain that started the open installs its window in the same turn.
+/// open does not fail, and the next owner turn installs its window.
 #[test]
-fn an_open_installs_in_the_turn_that_starts_it_when_its_wake_is_refused() {
+fn an_open_whose_installations_wake_is_refused_installs_at_the_next_turn() {
     let capability: Rc<RefCell<Option<Windows>>> = Rc::default();
     let ready = Rc::clone(&capability);
     let platform = flui_native::testing::HeadlessPlatform::new();
@@ -588,22 +588,51 @@ fn an_open_installs_in_the_turn_that_starts_it_when_its_wake_is_refused() {
         .borrow_mut()
         .take()
         .expect("the desktop runner hands on_ready the capability");
+    // Refused as well, so that no turn is posted already and the wake after
+    // the installation is queued reaches the host.
+    owner_turns.fail_next_wake();
     let opened = windows
         .open(NewWindow::new(), SizedBox::new(10.0, 10.0))
         .expect("the runner admits the open");
     let before = run.open_windows().len();
     owner_turns.fail_next_wake();
+    super::window_host::serve_opens();
+    assert!(
+        matches!(opened.state(), OpenState::Opening),
+        "the open goes on"
+    );
+    assert_eq!(waited_for(), 1, "its window waits to be installed");
     run.run_owner_turn();
     assert_eq!(
         run.open_windows().len(),
         before + 1,
-        "the turn opened the window"
+        "the runner opened the window"
     );
     assert_eq!(waited_for(), 0, "and installed it");
     turns_until_answered(&run, &opened);
     assert!(opened.state().is_open());
     drop::<OpenWindow>(opened);
     drop(run);
+}
+
+thread_local! {
+    /// The capability [`OpensAgain`] opens through.
+    static OPENS_AGAIN: RefCell<Option<Windows>> = const { RefCell::new(None) };
+    /// What each of its opens was answered.
+    static ANSWERED: RefCell<Vec<Option<OpenError>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A waker that opens a window as it is woken.
+struct OpensAgain;
+
+impl std::task::Wake for OpensAgain {
+    fn wake(self: std::sync::Arc<Self>) {
+        let windows = OPENS_AGAIN.with(|slot| slot.borrow().clone());
+        if let Some(windows) = windows {
+            let answer = windows.open(NewWindow::new(), SizedBox::new(10.0, 10.0));
+            ANSWERED.with(|slot| slot.borrow_mut().push(answer.err()));
+        }
+    }
 }
 
 /// How far an open came before the application ends.
@@ -625,8 +654,8 @@ enum Ended {
 }
 
 /// A quit, however far an open came, and a development restart that finds its
-/// window installed but before its first frame, fail the open as `Quitting` and
-/// close the window.
+/// window installed but before its first frame, fail the open as `Quitting`. An
+/// open asked for as that one fails is refused with the same.
 ///
 /// Fails if the quit lets the window table go before its opens are cancelled:
 /// they read `LoopGone`. Fails if either forgets the windows that wait for
@@ -694,10 +723,21 @@ fn an_open_not_finished_fails_as_the_application_ends() {
         }
         match ended {
             Ended::Quit => {
+                OPENS_AGAIN.with(|slot| slot.replace(Some(windows.clone())));
+                let mut changed = std::pin::pin!(opened.changed());
+                let waker = std::task::Waker::from(std::sync::Arc::new(OpensAgain));
+                let mut context = std::task::Context::from_waker(&waker);
+                assert!(changed.as_mut().poll(&mut context).is_pending());
                 super::host::with_owner_platform(flui_native::OwnerPlatform::quit);
                 run.run_owner_turn();
                 assert!(!run.is_running(), "the application quit");
                 run.join().expect("the run ends");
+                drop(OPENS_AGAIN.take());
+                let answered = ANSWERED.take();
+                assert!(
+                    matches!(answered.as_slice(), [Some(OpenError::Quitting)]),
+                    "an open asked for as the first fails: {answered:?}"
+                );
             }
             Ended::Restart => {
                 hook.load(version(2));

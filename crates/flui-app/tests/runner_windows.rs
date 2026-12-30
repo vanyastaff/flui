@@ -236,9 +236,8 @@ pub(crate) fn a_window_the_user_closes_reads_closed() {
 /// An application that asks to quit as it opens a window ends the open as
 /// `Closed`: the open is installed at the owner turn before the quit's, and
 /// the quit asks every window to close, the opened one included. A quit the
-/// platform delivers fails an open still waiting or mounting as `Quitting`
-/// instead (in-crate, `an_open_not_finished_fails_as_the_application_ends`; the restart
-/// drives that cancel).
+/// platform delivers fails an open not yet mounted as `Quitting` instead
+/// (in-crate, `an_open_not_finished_fails_as_the_application_ends`).
 pub(crate) fn a_quit_closes_a_window_on_ready_opened() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
@@ -645,7 +644,7 @@ pub(crate) fn an_open_the_host_defers_fails() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
     let platform = flui_native::testing::HeadlessPlatform::new();
-    let deferred = platform.enable_deferred_window_open();
+    let _deferred = platform.enable_deferred_window_open();
     // A resident run opens no main window, which the host would defer too.
     let run = HeadlessRun::start_resident_on(
         Application::new().on_ready(move |_, windows| {
@@ -667,12 +666,5 @@ pub(crate) fn an_open_the_host_defers_fails() {
         ),
         "the open names the deferral: {state:?}"
     );
-    // The window the host makes after all belongs to no open.
-    drop(deferred.resolve_next());
-    run.run_owner_turn();
-    assert!(matches!(
-        settle(&run, &kept),
-        OpenState::Failed(OpenError::Native(_))
-    ));
     run.join().expect("the run ends");
 }

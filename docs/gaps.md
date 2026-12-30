@@ -269,6 +269,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A later launch of a single-instance application hands its links to the running instance, which answers it as taken once the application holds the launch, before the runner admits each link ([ADR-0339](adr/ADR-0339-an-opened-url-has-one-destination-decided-at-the-runner.md) §6). A link the runner then refuses (one the application does not declare, one for a window that closed) is only logged: the later process has exited believing its link was opened, and the user sees nothing.
 - Telling it needs the hand-back to wait for the runner's answer and carry a refusal: a new answer in the Windows pipe frame and the Linux `org.freedesktop.Application` reply, and an `AppHandler::opened` that returns what became of each URL to the host. Until the hand-back carries it, a refusal reaches no host.
 
+### Some exits of a window's opening have no test
+
+> **Environments:** Headless, desktop · **Who it hurts:** Nobody at run time; a test of these exits · **Parity:** [Windows](platform-parity.md#windows)
+
+- An installation's end returns the opened URL lent to its window ([ADR-0339](adr/ADR-0339-an-opened-url-has-one-destination-decided-at-the-runner.md) §5). Not tested: a panic that escapes the window's UI runtime while `finish_install` opens the URL (`navigation_panicked`), since the runtime contains every panic of application code on that path; a logical publication refused in `commit_install`, which takes an owner that is busy or gone at that call.
+- An open through `Windows` ([ADR-0446](adr/ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md)). Not tested: the headless host's window that closes before its first pump is answered (`answer_mounted`), which no order of pumps reaches. Read, not tested: on wasm32, Android and iOS `loop_windows` is `None` by its build.
+
 ### System preferences missing or never run
 
 > **Environments:** all · **Who it hurts:** Users who rely on accessibility settings or another locale · **Parity:** [System preferences](platform-parity.md#system-preferences)

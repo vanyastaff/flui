@@ -298,7 +298,9 @@ impl WindowHost for RunnerWindowHost {
         // A refusal keeps no record in the table, and `root` drops on return.
         let (table, loop_identity, reservations) = APP_RUNTIME.with(|slot| {
             let runtime = slot.try_borrow().map_err(|_| OpenError::LoopGone)?;
-            let desktop = runtime.desktop_loop.as_ref().ok_or(OpenError::LoopGone)?;
+            // The capability still reaches this table while the loop that held
+            // it lets it go, which a quit does: its opens fail as this one.
+            let desktop = runtime.desktop_loop.as_ref().ok_or(OpenError::Quitting)?;
             if runtime.quit_notification != crate::app::runtime::QuitNotification::Active {
                 return Err(OpenError::Quitting);
             }
