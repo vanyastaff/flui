@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_painting::scene3d::{
-    Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, Model3d, PbrMaterial, Scene3d,
-    SkinPose3d, Vertex3d, VertexJoints,
+    Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MeshJoints, Model3d, PbrMaterial,
+    Scene3d, SkinPose3d, Vertex3d, VertexJoints,
 };
 
 use crate::scene3d_contract::build_glb;
@@ -31,7 +31,9 @@ fn strip() -> Mesh3d {
     };
     let joints = [VertexJoints::whole(0), both, VertexJoints::whole(1)];
     Mesh3d::try_new(vertices.concat(), vec![0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4])
-        .and_then(|mesh| mesh.with_joints(joints.map(|joint| [joint; 2]).concat()))
+        .and_then(|mesh| {
+            mesh.with_joints(joints.into_iter().flat_map(|joint| [joint; 2]).collect())
+        })
         .expect("a strip of two squares")
 }
 
@@ -59,9 +61,9 @@ fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
 ///
 /// Red-check: the weights are taken as they are stated
 /// ```diff
-/// src/scene3d/skin.rs
-/// -                weights: self.weights.map(|weight| (f64::from(weight) / sum) as f32),
-/// +                weights: self.weights.map(|weight| (f64::from(weight) / sum.min(1.0)) as f32),
+/// src/scene3d/mesh_joints.rs
+/// -                let share = (f64::from(self.weights[at]) / sum) as f32;
+/// +                let share = (f64::from(self.weights[at]) / sum.min(1.0)) as f32;
 /// ```
 ///
 /// Red-check: a joint of no number is taken as it is
@@ -196,7 +198,7 @@ fn the_box_of_a_posed_mesh_holds_all_of_it() {
 #[test]
 fn joints_that_do_not_fit_a_mesh_are_refused() {
     let quad = || Mesh3d::quad(1.0, 1.0);
-    let short = quad().with_joints(vec![VertexJoints::whole(0); 3]);
+    let short = quad().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 3).collect());
     assert!(matches!(
         short,
         Err(MeshError::JointCount {
@@ -209,18 +211,25 @@ fn joints_that_do_not_fit_a_mesh_are_refused() {
             weights: [1.0, weight, 0.0, 0.0],
             ..VertexJoints::default()
         };
-        let refused = quad().with_joints(vec![joints; 4]);
+        let refused = quad().with_joints(std::iter::repeat_n(joints, 4).collect());
         assert!(matches!(refused, Err(MeshError::InvalidWeight)), "{weight}");
     }
     let of_no_weight = VertexJoints {
         joints: [2, 1, 0, 0],
         weights: [0.0; 4],
     };
-    let mesh = quad().with_joints(vec![of_no_weight; 4]).expect("a mesh");
-    assert_eq!(mesh.joints(), Some(&[VertexJoints::whole(2); 4][..]));
+    let mesh = quad()
+        .with_joints(std::iter::repeat_n(of_no_weight, 4).collect())
+        .expect("a mesh");
+    assert_eq!(
+        mesh.joints(),
+        Some(&std::iter::repeat_n([(2, 1.0)], 4).collect::<MeshJoints>())
+    );
     // Joints given again take the place of those there are.
-    let again = quad().with_joints(vec![VertexJoints::whole(5); 4]);
-    let again = again.and_then(|mesh| mesh.with_joints(vec![VertexJoints::whole(2); 4]));
+    let again = quad().with_joints(std::iter::repeat_n(VertexJoints::whole(5), 4).collect());
+    let again = again.and_then(|mesh| {
+        mesh.with_joints(std::iter::repeat_n(VertexJoints::whole(2), 4).collect())
+    });
     assert_eq!(again, Ok(mesh));
 }
 
@@ -323,7 +332,7 @@ fn a_pose_is_a_part_of_what_a_scene_shows() {
 
     let following = |joint| {
         let mesh = Mesh3d::quad(1.0, 1.0);
-        mesh.with_joints(vec![VertexJoints::whole(joint); 4])
+        mesh.with_joints(std::iter::repeat_n(VertexJoints::whole(joint), 4).collect())
             .expect("a joint for each vertex")
     };
     assert_eq!(following(1), following(1));
@@ -442,17 +451,21 @@ impl File {
             .flat_map(|vertex| vertex.position)
             .collect();
         let followed = strip.joints().expect("a strip with joints");
-        let width = if self.joints == WIDE_JOINTS { 2 } else { 1 };
-        let joints: Vec<u8> = (followed.iter())
-            .flat_map(|vertex| vertex.joints)
-            .flat_map(|joint| joint.to_le_bytes().into_iter().take(width))
-            .collect();
-        let weights: Vec<u8> = (followed.iter())
-            .flat_map(|vertex| {
-                vertex
-                    .weights
-                    .map(|weight| (weight * 65_535.0).round() as u16)
+        // The four of a row in the file.
+        let rows: Vec<(u16, f32)> = (0..followed.vertex_count())
+            .flat_map(|at| {
+                followed
+                    .vertex(at)
+                    .chain(std::iter::repeat((0, 0.0)))
+                    .take(4)
             })
+            .collect();
+        let width = if self.joints == WIDE_JOINTS { 2 } else { 1 };
+        let joints: Vec<u8> = (rows.iter())
+            .flat_map(|(joint, _)| joint.to_le_bytes().into_iter().take(width))
+            .collect();
+        let weights: Vec<u8> = (rows.iter())
+            .map(|(_, weight)| (weight * 65_535.0).round() as u16)
             .flat_map(u16::to_le_bytes)
             .collect();
         let binds: Vec<f32> = [Matrix4::IDENTITY, Matrix4::translation(0.0, -1.0, 0.0)]
@@ -718,9 +731,120 @@ fn joints_of_either_width_are_read() {
         let model = file.read().expect("a file with a skin");
         let scene = model.scene();
         let mesh = &scene.instances()[0].mesh;
-        mesh.joints().expect("they are read").to_vec()
+        mesh.joints().expect("they are read").clone()
     };
     assert_eq!(joints(wide), joints(File::default()));
+}
+
+/// A triangle whose corners follow the joints 0 to 3 by `first`, and 4 to 7 by `second`, of a skin whose joint
+/// `n` stands `n` up. `sets` are the attributes that name their rows.
+fn file_of_eight_joints(sets: &str, first: [u8; 4], second: [u8; 4]) -> Result<f32, GlbError> {
+    let corners = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let corners = corners.iter().flat_map(|part| part.to_le_bytes());
+    let rows = [[0, 1, 2, 3], [4, 5, 6, 7], first, second];
+    let binary: Vec<u8> = corners
+        .chain(rows.into_iter().flat_map(|row| [row; 3].concat()))
+        .collect();
+    let row = |at: usize, normalized: bool| {
+        format!(
+            r#"{{"bufferView":0,"byteOffset":{},"componentType":5121,"normalized":{normalized},"count":3,
+            "type":"VEC4"}}"#,
+            36 + 12 * at
+        )
+    };
+    let nodes = (0..8).map(|joint| format!(r#"{{"translation":[0,0,{joint}]}}"#));
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,1,2,3,4,5,6,7,8]}}],
+        "nodes":[{},{{"mesh":0,"skin":0}}],"skins":[{{"joints":[0,1,2,3,4,5,6,7]}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,{sets}}}}}]}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{},{},{},{}],
+        "bufferViews":[{{"buffer":0,"byteLength":84}}],"buffers":[{{"byteLength":84}}]}}"#,
+        nodes.collect::<Vec<_>>().join(","),
+        row(0, false),
+        row(1, false),
+        row(2, true),
+        row(3, true),
+    );
+    let scene = Scene3d::from_glb_bytes(&build_glb(&json, &binary))?;
+    Ok(vertices(&scene.instances()[0])[0].position[2])
+}
+
+/// A vertex follows the joints of every pair of rows its file states, each by its share of all of them.
+///
+/// Red-check: the first four alone
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -        sets.push(set);
+/// +        sets.push(set);
+/// +        break;
+/// ```
+///
+/// Red-check: joints without weights are passed over
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -            (None, None) => break,
+/// -            _ => return Err(GlbError::InvalidAccessor),
+/// +            _ => break,
+/// ```
+#[test]
+fn a_vertex_follows_every_joint_its_file_states() {
+    let both = r#""JOINTS_0":1,"JOINTS_1":2,"WEIGHTS_0":3,"WEIGHTS_1":4"#;
+    // The sixth and the seventh joint take it to 5 and 6, and the shares of all eight add up to one.
+    assert_eq!(
+        file_of_eight_joints(both, [0; 4], [0, 100, 100, 0]),
+        Ok(5.5)
+    );
+    let all = file_of_eight_joints(both, [25; 4], [25; 4]).expect("the file reads");
+    assert!((all - 3.5).abs() < 1e-5, "{all}");
+    // No share in the second row, and no second row.
+    assert_eq!(file_of_eight_joints(both, [0, 0, 9, 0], [0; 4]), Ok(2.0));
+    let first = r#""JOINTS_0":1,"WEIGHTS_0":3"#;
+    assert_eq!(file_of_eight_joints(first, [0, 0, 9, 0], [9; 4]), Ok(2.0));
+
+    for halved in [
+        r#""JOINTS_0":1,"JOINTS_1":2,"WEIGHTS_0":3"#,
+        r#""JOINTS_0":1,"WEIGHTS_0":3,"WEIGHTS_1":4"#,
+        r#""JOINTS_0":1"#,
+    ] {
+        assert_eq!(
+            file_of_eight_joints(halved, [9; 4], [9; 4]),
+            Err(GlbError::InvalidAccessor),
+            "{halved}"
+        );
+    }
+}
+
+/// A small file may name one accessor for many rows, so the rows of its primitives are counted together.
+///
+/// Red-check: the rows are not counted
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -        allowance.take_joint_rows(buffers.count(joints)?)?;
+/// ```
+#[test]
+fn a_file_names_no_more_joints_than_eight_for_each_vertex_it_may_have() {
+    let read = |vertices: usize, sets: usize| {
+        let mut binary = vec![0; 12 * vertices];
+        for (at, part) in [(3, 1.0_f32), (7, 1.0)] {
+            binary[4 * at..4 * at + 4].copy_from_slice(&part.to_le_bytes());
+        }
+        let sets = (0..sets).map(|set| format!(r#""JOINTS_{set}":1,"WEIGHTS_{set}":2"#));
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+            "nodes":[{{"mesh":0,"skin":0}}],"skins":[{{"joints":[0]}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,{}}}}}]}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":{vertices},"type":"VEC3"}},
+                {{"componentType":5121,"count":{vertices},"type":"VEC4"}},
+                {{"componentType":5121,"normalized":true,"count":{vertices},"type":"VEC4"}}],
+            "bufferViews":[{{"buffer":0,"byteLength":{length}}}],"buffers":[{{"byteLength":{length}}}]}}"#,
+            sets.collect::<Vec<_>>().join(","),
+            length = binary.len(),
+        );
+        Scene3d::from_glb_bytes(&build_glb(&json, &binary)).err()
+    };
+    // 2 097 152 rows.
+    assert_eq!(read(196_608, 10), None);
+    assert_eq!(read(196_608, 11), Some(GlbError::InvalidAccessor));
 }
 
 /// An accessor of floats where joints are wanted.
