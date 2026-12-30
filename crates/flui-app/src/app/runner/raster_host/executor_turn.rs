@@ -450,7 +450,13 @@ impl Placed {
     /// at once, or once the pause after the last answer is over (ADR-0602 §1).
     pub(super) fn user_acted(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.device_return.act();
+        {
+            // A give-up no frame has seen yet starts its waits here.
+            let health = self.sender.device().health;
+            self.device_return
+                .observe(health, crate::app::runner::run_now());
+            self.device_return.act();
+        }
         #[cfg(target_arch = "wasm32")]
         debug_assert!(!self.is_given_up(), "BUG: the web gives no device up here");
     }

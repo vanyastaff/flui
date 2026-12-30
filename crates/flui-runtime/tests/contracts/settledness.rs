@@ -786,14 +786,12 @@ fn an_agent_frame_drives_a_frame_only_of_a_window_that_can_be_seen() {
 }
 
 /// A presentation whose device rebuild was given up is named for no frame: a redraw asked of it
-/// waits for a new rebuild. Pointer motion it receives is still the next frame's, named for its
-/// window: every frame flushes every presentation's motion, whatever its device.
+/// waits for the device to return, and pointer motion over its frozen picture is dropped.
 ///
 /// Fails against a list that names each presentation with work for a frame (the redraw is
-/// listed as the next frame's, which no frame draws), or that counts motion only where the
-/// presentation's frame work is served (the motion is not listed).
+/// listed as the next frame's, which no frame draws), or against motion that is held.
 #[test]
-fn a_presentation_whose_device_was_given_up_is_named_for_no_frame_but_its_motion() {
+fn a_presentation_whose_device_was_given_up_is_named_for_no_frame() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_move_event};
     use flui_interaction::ids::InputSurface;
@@ -818,20 +816,7 @@ fn a_presentation_whose_device_was_given_up_is_named_for_no_frame_but_its_motion
         ),
     );
     let named = listed(&runtime, &clock);
-    assert!(
-        named.contains(&(
-            UnsettledReason::PendingWork,
-            ClearedBy::NextFrame,
-            Some(window.id())
-        )),
-        "the motion, of its window: {named:?}"
-    );
-    assert!(
-        !named
-            .iter()
-            .any(|(reason, _, _)| *reason == UnsettledReason::NeedsRedraw),
-        "the redraw the motion asked for waits for a rebuild: {named:?}"
-    );
+    assert!(named.is_empty(), "the motion is dropped: {named:?}");
 }
 
 /// The payload an agent's waker panics with.

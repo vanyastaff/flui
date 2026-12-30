@@ -86,19 +86,27 @@ It is made when the executor gives the device up:
 ```rust
 // flui-app, app::runner::raster_host::device_return (private)
 struct DeviceReturn {
-    /// Timed tries used since the first give-up.
-    used: u32,
+    /// The waits and the try of the give-up, while the device is given up.
+    given_up: Option<GivenUp>,
+    /// Timed tries used since the device last rendered for five minutes.
+    used: usize,
+    /// Since when the device renders.
+    healthy_since: Option<Instant>,
+    /// Workers whose deadline passed and that have not ended, at most three.
+    hanging: Vec<WorkerRun>,
+    /// The devices sent to the executor.
+    sent: u64,
+}
+
+struct GivenUp {
     /// The next try by the clock; `None` once the timed tries are spent.
     next: Option<Instant>,
     /// Before this instant an act waits.
     acts_from: Instant,
-    /// The try under way.
-    probe: Option<ProbeUnderWay>,
-    /// Workers whose deadline passed and that have not ended, at most three.
-    unanswered: Vec<ProbeTicket>,
-    /// Since when the device renders again. A loss clears it, a rebuild sets it anew, and the
-    /// record ends five minutes after it.
-    healthy_since: Option<Instant>,
+    /// The user acted since the last try began.
+    act: bool,
+    /// Waiting, asking the driver, choosing an adapter, or a device sent.
+    attempt: Attempt,
 }
 ```
 
@@ -163,11 +171,11 @@ the answer.
 | Event | What follows |
 |---|---|
 | no attempt gave a device, a worker panicked, the system refused the thread, the executor refused the send, the adoption panicked | the try failed: the next delay, and two seconds before an act |
-| a step passes its deadline | the try failed; its worker goes to `unanswered` |
-| a worker in `unanswered` ends | its answer is dropped on that worker; a driver that answers again is worth asking, so the next timed try is brought forward to `acts_from` and is spent; with none left nothing follows |
+| a step passes its deadline | the try failed; its worker goes to `hanging` |
+| a worker in `hanging` ends | its answer is dropped on that worker; a driver that answers again is worth asking, so the next timed try is brought forward to `acts_from` and is spent; with none left nothing follows |
 | no window has a surface to give when the owner's step comes | the try waits for one, and is not failed |
 | a try falls due with three workers unanswered | the try failed, with no thread started |
-| an answer comes when the device is no longer given up, or its ticket is not the current one | it is dropped |
+| an answer comes when the device is no longer given up, or to a try no longer waited for | it is dropped |
 | the windows are hidden during a try | the answer waits, and is taken when one is seen |
 | the executor dies, or the host retires | the record goes; no worker is joined |
 
@@ -176,10 +184,10 @@ the answer.
 - The window keeps its last picture, and its frames stay held as ADR-0267 §3 has it.
 - **Pointer input is not replayed.** When the device is given up, each contact under way ends with a
   cancel, and what was held for a commit is dropped, scrolls and hovers included. A drag from another
-  application is over nothing until the return, and a drop then fails.
-  Pointer input that comes afterwards is dropped too: a press is an act of §1 and nothing
-  else, and its contact stays dropped to its end, even past the return. The user aims at an old picture,
-  and ten taps on a dead screen are not ten orders.
+  application is over nothing until the return, and a drop then fails. Pointer input that comes
+  afterwards is dropped too: a press is an act of §1 and nothing else, and its contact stays dropped to
+  its end, even past the return. The user aims at an old picture, and ten taps on a dead screen are not
+  ten orders.
   Keys and actions from assistive technology are delivered: they follow the focus and the
   accessibility tree, not the picture.
 - The host adds no notice and no announcement: what to say about a failing screen, and in which

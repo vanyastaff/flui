@@ -215,7 +215,9 @@ fn the_clock_tries_seven_times_on_a_growing_delay() {
     for (tried, wait) in WAITS.into_iter().enumerate() {
         let wait = Duration::from_secs(wait);
         assert_eq!(window.wait(), Some(wait), "after {tried} tries");
-        window.clock.advance(wait - Duration::from_millis(1));
+        window
+            .clock
+            .advance(wait.saturating_sub(Duration::from_millis(1)));
         assert!(!window.is_due(), "a wait makes no wake draw a frame");
         window.wake();
         assert_eq!(window.slots.probes(), tried, "nothing is tried early");
@@ -444,16 +446,17 @@ fn a_driver_always_late_spends_the_tries() {
 #[test]
 fn at_most_three_workers_hang() {
     let mut window = Window::without_a_device();
-    let mut hangs = Vec::new();
-    for _ in 0..3 {
-        hangs.push(window.slots.hold_next_probe());
+    let hangs = [(); 3].map(|()| {
+        let hang = window.slots.hold_next_probe();
         window.wake_at_the_deadline();
         window.wake_at_the_deadline();
-    }
+        hang
+    });
     assert_eq!(window.slots.probes(), 3);
     window.wake_at_the_deadline();
     assert_eq!(window.slots.probes(), 3, "no fourth thread");
     assert_eq!(window.wait(), Some(Duration::from_secs(WAITS[4])));
+    drop(hangs);
 }
 
 /// Adapters wait for a window that gives a surface, and that wait is no failure.

@@ -1465,8 +1465,8 @@ fn fill_the_lifecycle_queue(host: &mut RasterHost) {
 
 /// What the owner changes and the full lifecycle queue refuses is sent
 /// again once a turn has made room, since nothing asks for it again: a
-/// release before the native window goes, and a device retry when the
-/// window comes back.
+/// release before the native window goes, and the device a try brought for a
+/// given-up one.
 ///
 /// Red-check: send each once (`send_with_room` answering the first
 /// refusal) and the slot keeps its surface, and the given-up device is not
@@ -1481,23 +1481,24 @@ fn what_the_full_queue_refused_is_sent_again() {
     assert!(!host.set_surface(address(), false));
     assert_eq!(hold(&host), SurfaceState::Released);
 
-    // A device retry when the window comes back.
+    // The device a try brought.
     let (mut host, slots) = self::host();
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
     slots.disallow_device_requests();
     slots.lose_device();
     host.service(address());
-    let _ = host.set_surface(address(), false);
-    let _ = host
-        .placed
-        .as_ref()
-        .expect("placed")
-        .sender
-        .take_device_failure();
     slots.allow_device_requests();
+    host.user_acted();
+    let now = web_time::Instant::now();
+    host.before_frame(address(), now, SurfaceWants::default(), false);
+    let answered_by = std::time::Instant::now() + THREAD_WAIT;
+    while host.frame_deadline(address(), now).is_none() {
+        assert!(std::time::Instant::now() < answered_by, "no answer came");
+        std::thread::yield_now();
+    }
     fill_the_lifecycle_queue(&mut host);
-    let _ = host.set_surface(address(), true);
+    host.before_frame(address(), now, SurfaceWants::default(), false);
     assert_eq!(
         host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy,
