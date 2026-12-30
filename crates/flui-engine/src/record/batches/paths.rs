@@ -11,10 +11,7 @@ use flui_painting::{paint::Path, paint::Shader, styling::Color};
 
 use super::{
     super::{
-        command_ir::{
-            AdvancedShapeOp, DrawItem, DrawSegment, PathFill, PathGeometry, ResidentMeshBatch,
-            ResidentMeshDraw, TilePlacement,
-        },
+        command_ir::{DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, ResidentMeshDraw},
         path_cache::{SolidPathHit, TileHit},
         path_tiles::{MAX_HALF_BOX, TileScale},
         state_stack::GpuStateStack,
@@ -47,28 +44,6 @@ impl<'a> TileInk<'a> {
             ) => (paint.blend_mode == BlendMode::SrcOver).then_some(Self::Gradient(shader)),
             _ => (!DrawBatcher::shades_with_gradient_pipeline(paint))
                 .then_some(Self::Color(paint.color)),
-        }
-    }
-}
-
-/// Where the tiles of a path are drawn.
-#[derive(Clone, Copy)]
-enum TilesOnto {
-    /// In the pass of its neighbours, with this key, which blends whatever the paint's alpha,
-    /// since the coverage is in the colour.
-    Segment(PipelineKey),
-    /// Onto nothing, before that is mixed with a copy of what is under it by this mode, which the
-    /// device does not draw in place.
-    Scratch(BlendMode),
-}
-
-impl TilesOnto {
-    /// `None` for a mode the device draws in place by states that need the coverage apart.
-    fn of(paint: &Paint, target: &RecordTarget<'_>) -> Option<Self> {
-        let mode = paint.blend_mode;
-        match PipelineKey::for_tiles(mode, target.blends) {
-            Some(key) => Some(Self::Segment(key)),
-            None => (!target.blends.draws_in_place(mode)).then_some(Self::Scratch(mode)),
         }
     }
 }
@@ -249,11 +224,11 @@ impl DrawBatcher {
             return false;
         }
         // A colour or a gradient is an instance of the tiles, under a blend mode its coverage
-        // folds into (ADR-0512), and a colour under a mode that is mixed with a copy of what is
-        // under it too, since the copy is mixed with the shape as `SrcOver` drew it.
+        // folds into (ADR-0512 §4). A mode the device does not draw in place never reaches here
+        // (`FramePainter::mix_apart`).
         if let Some(ink) = TileInk::of(paint)
-            && let Some(onto) = TilesOnto::of(paint, target)
-            && self.draw_as_tiles(target, state, path, paint, ink, onto)
+            && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
+            && self.draw_as_tiles(target, state, path, paint, ink, key)
         {
             return true;
         }
@@ -280,15 +255,7 @@ impl DrawBatcher {
         let pipeline_key = PipelineKey::from_paint(paint);
         let single_coverage = Self::classify_tessellated_coverage(paint, state, target.blends);
 
-        // A mode the device does not draw in place diverts to `DrawItem::AdvancedShape` and
-        // stays baked (ADR-0466).
-        let hit = if target.blends.draws_in_place(pipeline_key.blend_mode()) {
-            self.path_cache.get_for_solid(&key)
-        } else {
-            (self.path_cache.get(&key))
-                .map(|(positions, indices)| SolidPathHit::Baked(positions, indices))
-        };
-        match hit {
+        match self.path_cache.get_for_solid(&key) {
             Some(SolidPathHit::Resident {
                 slot,
                 generation,
@@ -357,7 +324,7 @@ impl DrawBatcher {
 
     /// Records `path`, a fill or a stroke, as tiles (ADR-0512): one instance of the tiles
     /// the path cache keeps for the scale of the current transform, in `ink`, drawn
-    /// `onto` the open segment or a scratch. `false` where the path is not drawn as
+    /// under `pipeline_key` in the open segment. `false` where the path is not drawn as
     /// tiles, and nothing was recorded.
     fn draw_as_tiles(
         &mut self,
@@ -366,7 +333,7 @@ impl DrawBatcher {
         path: &Path,
         paint: &Paint,
         ink: TileInk<'_>,
-        onto: TilesOnto,
+        pipeline_key: PipelineKey,
     ) -> bool {
         let transform = state.current_transform();
         let linear = [
@@ -430,36 +397,10 @@ impl DrawBatcher {
             },
             fill,
             bounds: tiles.bounds,
-            pipeline_key: match onto {
-                TilesOnto::Segment(key) => key,
-                TilesOnto::Scratch(_) => PipelineKey::alpha_blend(),
-            },
+            pipeline_key,
             single_coverage: SingleCoverage::NotNeeded,
         };
-        match onto {
-            TilesOnto::Segment(_) => shape.push(target.segment, state, draw),
-            TilesOnto::Scratch(mode) => {
-                let place = TilePlacement {
-                    linear: [m00, m01, m10, m11].map(f64::from),
-                    origin: [affine[4], affine[5]].map(f64::from),
-                };
-                let device_bounds = place.bounds_of(tiles.bounds.map(f64::from));
-                // What precedes the shape is drawn before the pixels under it are copied.
-                target.seal();
-                let (apart, is_recorded) = target.segment.record_sibling(|segment| {
-                    shape.push(segment, state, draw);
-                    true
-                });
-                if is_recorded {
-                    target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
-                        segment: apart.seal(),
-                        mode,
-                        device_bounds,
-                        stage: None,
-                    }));
-                }
-            }
-        }
+        shape.push(target.segment, state, draw);
         true
     }
 
@@ -726,8 +667,7 @@ mod tests {
         );
     }
 
-    /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment
-    /// or a shape mixed with a copy of what is under it.
+    /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment.
     fn records_a_mesh(path: &Path, paint: &Paint, scale: f32) -> bool {
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
@@ -745,15 +685,10 @@ mod tests {
         state.scale(scale, scale);
         batcher.draw_path(&mut target, &state, path, paint);
         !target.segment.vertices.is_empty()
-            || target
-                .order
-                .iter()
-                .any(|item| matches!(item, crate::record::command_ir::DrawItem::AdvancedShape(_)))
     }
 
     /// The tessellator keeps a mesh finite in local space, and a transform can still carry a
-    /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU, on the
-    /// route that draws in place and on the one that mixes with a copy.
+    /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU.
     #[test]
     fn a_mesh_the_transform_carries_past_f32_draws_nothing() {
         let mut path = Path::new();
@@ -761,7 +696,7 @@ mod tests {
         path.line_to(Point::new(3.0e38, 0.0));
         path.line_to(Point::new(20.0, 20.0));
         path.close();
-        for blend_mode in [BlendMode::SrcOver, BlendMode::Darken] {
+        for blend_mode in [BlendMode::SrcOver, BlendMode::Multiply] {
             let mut paint = Paint::fill(Color::RED);
             paint.blend_mode = blend_mode;
             assert!(

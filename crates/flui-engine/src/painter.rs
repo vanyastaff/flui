@@ -980,10 +980,9 @@ impl FramePainter {
             printed.items(0, items);
         }
         // The paths drawn as tiles: every fill of a frame that keeps them (ADR-0512), and in a
-        // frame of triangles those in an image or a program (ADR-0555 §4), those a shadow is
-        // cut from (ADR-0428 §1) and those mixed with a copy of what is under them (ADR-0512 §4)
-        // alone. The ledger may refuse a new page, and with it the frame; a frame that draws no
-        // tiles asks for none.
+        // frame of triangles those in an image or a program (ADR-0555 §4) and those a shadow is
+        // cut from (ADR-0428 §1) alone. The ledger may refuse a new page, and with it the frame; a
+        // frame that draws no tiles asks for none.
         let paths = &mut self.batcher.path_cache;
         let sheet_layout = self.pipelines.current().path_tile_sheet_layout();
         let tiles_uploaded = match fills {
@@ -1744,7 +1743,6 @@ impl FramePainter {
                 DrawItem::Segment(segment) => segment.ir_bytes(&mut out),
                 DrawItem::Backdrop(_)
                 | DrawItem::OpacityLayer(_)
-                | DrawItem::AdvancedShape(_)
                 | DrawItem::PathShadow(_)
                 | DrawItem::Filter(_)
                 | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),

@@ -84,8 +84,8 @@ pub(crate) struct GradientRun {
     pub(crate) scissor: ScissorRect,
     /// The blend mode this run's pipeline is keyed by.
     ///
-    /// Always one the device draws in place (`BlendSources::draws_in_place`): `dispatch_shader`
-    /// diverts the others into `DrawItem::AdvancedShape` before a run is recorded.
+    /// Always one the device draws in place (`BlendSources::draws_in_place`): the painter
+    /// records the others as layers (`FramePainter::mix_apart`), so no run has one.
     pub(crate) blend: BlendMode,
     pub(crate) start: u32,
     pub(crate) count: u32,
@@ -1018,38 +1018,6 @@ impl DrawSegment {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
 
-    /// Records `record` into an empty sibling segment that draws on this
-    /// segment's budget, the one frame cap every segment shares, and keeps
-    /// the sibling: its charges and its first failure are this segment's
-    /// once `record` returns.
-    pub(crate) fn record_sibling<T>(&mut self, record: impl FnOnce(&mut Self) -> T) -> (Self, T) {
-        let mut sibling = Self::with_budget(self.budget.clone());
-        let kept = record(&mut sibling);
-        self.budget = sibling.budget.clone();
-        (sibling, kept)
-    }
-
-    /// [`Self::record_sibling`] for a recording that may discard its sibling.
-    ///
-    /// A sibling `record` keeps (`Some`) hands its budget back whole. A
-    /// sibling it discards (`None`) hands back only its first failure, so a
-    /// refused or invalid draw still fails the frame, or its list's scope where
-    /// the fault is the list's own (ADR-0463 §2), while the content no one
-    /// draws is not charged. The budget returns on every exit of `record`,
-    /// which is why no other path branches a sibling off.
-    pub(crate) fn try_record_sibling<T>(
-        &mut self,
-        record: impl FnOnce(&mut Self) -> Option<T>,
-    ) -> Option<(Self, T)> {
-        let mut sibling = Self::with_budget(self.budget.clone());
-        let Some(kept) = record(&mut sibling) else {
-            self.budget.adopt_error_from(&sibling.budget);
-            return None;
-        };
-        self.budget = sibling.budget.clone();
-        Some((sibling, kept))
-    }
-
     pub(crate) fn with_budget(budget: crate::record::budget::RecordingBudget) -> Self {
         Self {
             budget,
@@ -1094,7 +1062,7 @@ impl DrawSegment {
         }
     }
     /// Clears every arena while retaining their heap capacities, attaching a
-    /// new frame or sibling budget.
+    /// new budget.
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
@@ -1341,10 +1309,6 @@ impl DrawSegment {
         add(self.placed_glyph_batch.instances.charged_footprint());
         (bytes, elems)
     }
-    pub(crate) fn seal(self) -> SealedSegment {
-        Box::new(self).seal_boxed()
-    }
-
     /// Seals an already-boxed segment with zero allocation.
     pub(crate) fn seal_boxed(mut self: Box<Self>) -> SealedSegment {
         if self.record_error.is_none() {
@@ -1680,54 +1644,6 @@ impl Default for DrawSegment {
     }
 }
 
-/// A single draw mixed with a copy of what is under it.
-///
-/// Recorded (by [`crate::record::batches::DrawBatcher::add_tessellated_with_key`] for a shape)
-/// where no blend state of the device draws the paint's mode
-/// (`BlendSources::draws_in_place`). Instead
-/// of batching the shape into the current `DrawSegment`, the shape's geometry is isolated here
-/// and rendered offscreen at replay time, so that `flush_advanced_layer` can read the backdrop
-/// and compute the blend.
-///
-/// ## Record-side contract
-///
-/// `AdvancedShapeOp` derives `Clone` like [`DrawSegment`]: it holds CPU data
-/// only, and a `PooledTexture` field (the one `!Clone` texture type here)
-/// cannot be added without the derive failing. See `DrawSegment`'s doc for
-/// what that does and does not prove.
-///
-/// ## AA note
-///
-/// A path in a colour is tiles, which cover by area in a pass at one sample
-/// (ADR-0512 §4). Tessellated geometry draws into its offscreen target in a four-sample
-/// pass that resolves into it (ADR-0454 §2). Either way the edges are smoothed before
-/// the blend reads them.
-#[derive(Clone)]
-pub(crate) struct AdvancedShapeOp {
-    /// The one draw of this shape: an instance of a path's tiles, or tessellated geometry
-    /// (vertices already baked to device space; indices relative to segment-local base).
-    pub(crate) segment: SealedSegment,
-    /// The mode the shape is mixed with the backdrop by.
-    pub(crate) mode: BlendMode,
-    /// Device-space AABB of the producer's coverage in device pixels.
-    ///
-    /// For tessellated shapes: computed as the AABB of `segment.vertices[*].position`
-    /// (baked to device space at record time).
-    ///
-    /// For tiles: the box their instance takes the bounds of the tiles to.
-    ///
-    /// For gradient and image producers: the transformed quad/rect or union of
-    /// tile/sprite destination rects in device space (no vertex array is stored for
-    /// these instanced producers).
-    ///
-    /// Used by `flush_advanced_layer` for the backdrop-copy region, the `src_uv`
-    /// remap, and the damage-straddle guard.
-    pub(crate) device_bounds: Rect<f64>,
-    /// The frame graph stage the lowering declared for the foreground
-    /// (ADR-0429); `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<StageId>,
-}
-
 /// How a segment shows a path shadow.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShownShadow {
@@ -1742,7 +1658,7 @@ pub(crate) struct ShownShadow {
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
 ///
-/// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
+/// CPU data only, like [`DrawSegment`]: the GPU passes and their textures
 /// are made at replay (`GpuReplay::replay_path_shadows`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
@@ -1778,23 +1694,17 @@ pub(crate) struct PathShadowOp {
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
 /// An item in the draw order list: a segment of batched commands, or an item
-/// a pass of its own draws (a backdrop, a layer, an advanced shape, a shadow,
+/// a pass of its own draws (a backdrop, a layer, a shadow,
 /// a filter, a 3D scene).
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
     /// A segment of instanced/tessellated/gradient draw commands.
     Segment(SealedSegment),
-    /// An opacity layer: a group of draw items to render offscreen and composite
-    /// with the given alpha. Created by `save_layer`/`restore_layer`.
+    /// A layer: a group of draw items to render offscreen and composite with the given alpha and mode. Created by
+    /// `save_layer` and `restore_layer`, and for a single draw under a mode that reads what is under it
+    /// (`FramePainter::mix_apart`).
     OpacityLayer(PendingOpacityLayer),
-    /// A single draw mixed with a copy of what is under it, under a mode no blend state of the
-    /// device draws.
-    ///
-    /// Isolated from its surrounding `DrawSegment` at record time so that
-    /// `GpuReplay::submit` can render it to an offscreen foreground and call
-    /// `flush_advanced_layer` for the backdrop-compositing pass.
-    AdvancedShape(AdvancedShapeOp),
     /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
     /// of mask, two blur passes and a tinted composite (ADR-0428).
     PathShadow(PathShadowOp),
@@ -1821,7 +1731,7 @@ impl DrawItem {
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
             Self::Spatial(op) => op.shown_as.is_some(),
-            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) => false,
+            Self::Segment(_) | Self::Backdrop(_) => false,
         }
     }
 }

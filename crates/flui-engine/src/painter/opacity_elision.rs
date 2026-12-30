@@ -26,7 +26,6 @@ fn items_recording_ok(items: &[DrawItem]) -> bool {
         DrawItem::Filter(op) => {
             op.input.recording_result().is_ok() && items_recording_ok(&op.items)
         }
-        DrawItem::AdvancedShape(op) => op.segment.recording_result().is_ok(),
         DrawItem::Backdrop(_) | DrawItem::Spatial(_) => true,
     })
 }

@@ -660,8 +660,9 @@ impl GpuReplay {
         )
     }
 
-    /// Draws fill `index`, whose blend is an advanced one, into a layer of its own, and blends
-    /// the layer onto `target`.
+    /// Draws fill `index`, a mask whose blend is an advanced one, into a layer of its own, and blends
+    /// the layer onto `target`. Any other fill under such a mode is recorded in a layer
+    /// (`FramePainter::mix_apart`); a mask is not, since one that is refused empties the target it masks.
     fn blend_advanced_fill(
         &mut self,
         inputs: &PreparedSegment<'_>,

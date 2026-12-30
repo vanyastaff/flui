@@ -182,10 +182,7 @@ impl Sharing<'_> {
                     self.whole(&mut surface.items, &mut surface.final_segment, pixels);
                 }
             }
-            DrawItem::Segment(_)
-            | DrawItem::Backdrop(_)
-            | DrawItem::AdvancedShape(_)
-            | DrawItem::PathShadow(_) => {}
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
         }
     }
 

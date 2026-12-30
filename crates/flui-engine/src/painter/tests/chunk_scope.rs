@@ -529,13 +529,13 @@ fn a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore() {
     assert_eq!(pixel_at(&rgba, SIZE, 48, 48), GREEN);
 }
 
-/// The rewind gives back every charge the list made, the image content it
-/// recorded through a sibling segment the image path kept included: the
+/// The rewind gives back every charge the list made, those of a layer in it
+/// included, here of an image under a mode the blender mixes with none: the
 /// budget is where it was, but for the capacity the entry's segment grew,
 /// which its arenas keep.
 ///
 /// Red-check: give back only what truncating the entry's segment releases,
-/// and the sibling's elements stay charged.
+/// and the elements of the layer stay charged.
 /// ```diff
 /// src/record/budget.rs
 /// -self.used_bytes = to.bytes;
@@ -543,14 +543,14 @@ fn a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore() {
 /// +let _ = to;
 /// ```
 #[test]
-fn a_rewind_gives_back_what_a_kept_sibling_segment_charged() {
+fn a_rewind_gives_back_what_a_layer_in_the_list_charged() {
     let (device, queue) = test_device_and_queue();
     let _ = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
         let before = painter.current_segment.budget.charges();
         let capacity = painter.current_segment.charged_footprint().0;
         let scope = painter.begin_list();
         let image = Image::from_rgba8(4, 4, vec![255; 64]);
-        let multiply = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Multiply);
+        let overlay = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Overlay);
         painter.draw_image_region(
             &image,
             Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
@@ -558,7 +558,7 @@ fn a_rewind_gives_back_what_a_kept_sibling_segment_charged() {
             None,
             ImageRepeat::NoRepeat,
             None,
-            Some(&multiply),
+            Some(&overlay),
         );
         assert!(
             painter.current_segment.budget.used_elements() > before.elements,

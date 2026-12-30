@@ -11,7 +11,8 @@
   layers under modes that read what is under them share a copy of it
 - **Revised:** 2026-12-30: §4, the noise of a gradient does not depend on the target, and layers under a camera and pictures
   under a map share the passes of the blurs, and so do the layers, filters and shadows inside layers that share a target,
-  the picture of a 3D scene is drawn in the pass of the page, and so is what a mask cuts
+  the picture of a 3D scene is drawn in the pass of the page, and so is what a mask cuts, and a draw under a mode that
+  reads what is under it is a layer of that draw
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -86,19 +87,18 @@ before replay. `FrameGraphBuilder::items` walks every `DrawItem` with no wildcar
 (`FrameAttachment`, whose `backing` is the size of the target texture a backdrop can copy from,
 `None` for a view without one), a filter's input or a layer's content transient inside its
 `items`, the live surface of a `DrawOp::Spatial`. Each lowered stage gets a `StageId`, written into
-the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `AdvancedShapeOp`,
-`BackdropOp`), and a `StagePlan`:
+the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `BackdropOp`), and a
+`StagePlan`:
 
 | Stage | Passes declared | Last pass |
 |---|---|---|
 | Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample); lone blurs that one segment shows draw theirs together (§4) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per eight of the `LayerFilter`s (`ColorMatrix`, `Mode`, gamma) its quad does not apply (§4) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
-| Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
 | Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468), those of lone blurs together (ADR-0230) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
 
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
-A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer or advanced shape
+A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer
 whose bounds miss the attachment, declare nothing, since replay refuses or skips them before it
 reads a stage. A backdrop's sizes and its capture point come from `backdrop::Geometry::plan`, and
 replay encodes the plan the lowering kept; a read the plan skips or refuses declares nothing.
@@ -138,7 +138,7 @@ leaves texels unwritten (a resample's transparent halo).
 
 ### §3 Replay
 
-`GpuReplay::replay_filter`, `replay_path_shadows`, `flush_opacity_layer`, `flush_advanced_shape`
+`GpuReplay::replay_filter`, `replay_path_shadows`, `flush_opacity_layer`
 and `replay_backdrop` read their plan by `StageId` and encode each pass into
 `FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur`,
 `apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`,
@@ -182,6 +182,11 @@ sample count, and at four none of its draws is told apart by depth
 for its smooth edge. The quad of such a content samples a copy of what is under it and mixes in the shader
 (`shaders/texture_reading.wgsl`), in a run of its own kind (`DrawRun::ReadingImage`): the pass ends, the
 pixels under the quads of the run are copied, and the pass goes on with the quads and what follows.
+A box, a path, a gradient or an image drawn under such a mode is a layer of that draw alone
+(`FramePainter::mix_apart`), so it shares a target, a pass and a copy with the layers around it, and counts toward no limit of nested
+layers. So is a fill by an image, a
+program or a mesh gradient, and one of vertices with a shader, under `Multiply`, which has one blend source on every device. A program that masks a layer is not:
+where it cannot be drawn it empties its target, so under such a mode it takes passes and a copy of its own.
 
 `run_order::copy_levels` puts the draws of the segment in the order that takes the fewest copies. In the recorded
 one each card of a page is a ground, such a quad and a label on it, and needs a copy of its own. Draws that share no
@@ -314,10 +319,10 @@ begins, and the runs of the two stay apart.
   three filters and a nested path shadow lower onto one graph; two sibling chains of one size bind
   the same slots but for the texture held for the segment, and the shadow's passes stay inside its filter's input interval, compositing into
   that input.
-- `painter::tests::frame_graph::layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph`:
+- `painter::tests::frame_graph::layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph`:
   two sibling layers of one size, a draw between them and each over a nested layer of two gamma filters, bind the same slots; the nested
-  layer composites into its parent's content inside that content's interval; the blend composite
-  reads the advanced shape's foreground.
+  layer composites into its parent's content inside that content's interval; a segment draws the
+  draw under `Darken` over what it reads.
 - `painter::tests::frame_graph::backdrop_reads_lower_onto_one_aliased_graph`: a group's first read
   copies the attachment, two reads side by side show parts of one run, and a read inside a layer
   copies the layer's content.
@@ -333,7 +338,7 @@ begins, and the runs of the two stay apart.
   a nested path shadow, a three-stage chain, a layer with two filters and `finish`: no allocation.
 - `painter::tests::layer_share`: sixty frames of layers on and beside each other, with every kind of draw in
   them, look as they do with a target and a pass for each; a page of 24 is one target and one segment.
-- `painter::tests::reading_quads`: a page of layers under modes that read is three passes and one copy, layers on each other
+- `painter::tests::reading_quads`: a page of layers, or of single draws, under modes that read is three passes and one copy, layers on each other
   read one another, and filters, nested layers and shadows under such a mode, among opaque boxes too, look as they do
   with a pass for each.
 - `painter::tests::layer_coloring`: every filter a quad applies shows what a pass shows, under no clip, a rounded

@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-30 (§1: under any lean, and in a mode mixed with a copy, as ADR-0512 §4 has it),
+- **Revised:** 2026-12-30 (§1: under any lean, and in the modes ADR-0512 §4 has),
   2026-12-28 (§1: a stroke without anti-aliasing is tiles of whole pixels)
 - **Supersedes:**
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)

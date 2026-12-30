@@ -194,10 +194,11 @@ const ROWS: [Row; 12] = [
             );
         },
         holds: Buffers {
-            segments: 1,
+            // The segment of its layer, and the one that went on after it.
+            segments: 2,
             shadows: 0,
         },
-        made: 1,
+        made: 0,
     },
     Row {
         name: "a shadow",
@@ -323,7 +324,7 @@ const ROWS: [Row; 12] = [
 ///
 /// ```diff
 /// src/painter/layer/restore.rs
-/// -self.segment_pool.park_segment(empty);
+/// -self.segment_pool.park_segment(segment);
 /// ```
 ///
 /// ```diff

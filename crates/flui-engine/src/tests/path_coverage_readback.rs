@@ -477,6 +477,8 @@ fn thin_strokes_follow_the_stroke_rule() {
     // a vertical one's. 0.5 px has lengths 0.5 and 1.5, so it is not thin;
     // 0.25 px has lengths 0.25 and 0.75, so it draws at a local width of 1/3
     // with alpha 1/2: 1/2 across a horizontal stroke, 1/6 across a vertical one.
+    // `Plus` clamps its sum, so on every device its strokes are triangles, which the rule is for:
+    // tiles cover the true width under any scale.
     for (width, across_horizontal, across_vertical) in [(0.5, 1.5, 0.5), (0.25, 0.5, 1.0 / 6.0)] {
         let paint = Paint::stroke(Color::WHITE, width).with_blend_mode(BlendMode::Plus);
         let change = stroke_change(&renderer, Color::BLACK, 0, |canvas| {

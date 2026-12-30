@@ -2,7 +2,7 @@
 //! attachment of its own and composited onto its parent.
 //!
 //! - `GpuReplay::render_items_to_offscreen` replays the items and the final
-//!   segment of a layer, an image filter, an advanced shape or a live surface
+//!   segment of a layer, an image filter or a live surface
 //!   into the attachment its caller bound, through the same item loop as the
 //!   frame (`replay/items.rs`), with a transparent clear as the run's first
 //!   load.
@@ -45,68 +45,17 @@ impl GpuReplay {
         drawn
     }
 
-    /// Renders an `AdvancedShapeOp` into the foreground transient the frame
-    /// graph bound to its stage, sized to the whole pixels of
-    /// `op.device_bounds ∩ attachment`, and blends it onto `target`.
-    pub(crate) fn flush_advanced_shape(
-        &mut self,
-        op: &crate::record::command_ir::AdvancedShapeOp,
-        ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
-    ) -> Result<()> {
-        let Some((tight_origin, tight_dim)) =
-            tight_attachment_bounds(op.device_bounds, self.attachment_origin, ctx.viewport_size)
-        else {
-            return Ok(());
-        };
-        let frame_graph = ctx.replay_resources.frame_graph();
-        let foreground = frame_graph.target(frame_graph.foreground(op.stage));
-        self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
-            replay.render_items_to_offscreen(
-                &[],
-                &op.segment,
-                RenderTarget::sampleable(&foreground.view, &foreground.texture),
-                ctx,
-            )
-        })?;
-        self.composite_group_texture(
-            &foreground.view,
-            GroupCompositeSpec {
-                // Every pixel of the foreground, whose integer bounds hold the
-                // shape's edge pixels: the shape's own fractional bounds would
-                // leave out an edge pixel whose centre lies outside them.
-                bounds: flui_foundation::geometry::Rect::from_xywh(
-                    tight_origin.x as f64,
-                    tight_origin.y as f64,
-                    f64::from(tight_dim.0),
-                    f64::from(tight_dim.1),
-                ),
-                uv: [0.0, 0.0, 1.0, 1.0],
-                foreground_sampling: wgpu::FilterMode::Nearest,
-                opacity: 1.0,
-                tint: [1.0; 3],
-                mode: op.mode,
-                clip: None,
-                scissor: None,
-                foreground_is_coverage: false,
-                never_clamps: false,
-            },
-            ctx,
-            target,
-        )
-    }
-
     /// Replays `items` and then `tail` into `destination`, an attachment of
     /// `ctx.viewport_size` its caller bound: a layer's content, an image
-    /// filter's input, an advanced shape's foreground, a live surface of a 3D
+    /// filter's input, a live surface of a 3D
     /// scene.
     ///
     /// The run's first pass clears the destination to `TRANSPARENT`, so only
     /// drawn pixels carry alpha, which the premultiplied composite of the
     /// result needs. Every later pass loads.
     ///
-    /// The destination is sampleable, so a nested advanced-blend layer or
-    /// `AdvancedShape` can dst-read it as its backdrop: the pool and the frame
+    /// The destination is sampleable, so a nested layer under a
+    /// mode that reads what is under it can copy it: the pool and the frame
     /// graph make every texture with `TEXTURE_BINDING | COPY_SRC |
     /// RENDER_ATTACHMENT`.
     ///

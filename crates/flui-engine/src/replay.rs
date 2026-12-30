@@ -131,7 +131,6 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
             DrawItem::Segment(segment) => segment_gradient_stop_rows(segment, max_rows),
             DrawItem::OpacityLayer(layer) => count_gradient_stop_rows(&layer.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&layer.final_segment, max_rows)),
-            DrawItem::AdvancedShape(op) => segment_gradient_stop_rows(&op.segment, max_rows),
             DrawItem::Filter(op) => count_gradient_stop_rows(&op.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
             DrawItem::Spatial(op) => op.payload.surfaces().iter().fold(0_u32, |acc, surface| {

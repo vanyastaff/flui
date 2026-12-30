@@ -231,7 +231,7 @@ above at a second count and no other variant.
 
 A content target is an attachment that drawn content lands in: the frame's root (the candidate
 of a retained plan, the surface texture of a direct one), an `OpacityLayer` or `SaveLayer`
-offscreen, a `Filter`'s content offscreen, an `AdvancedShape` foreground, the pair of the portable
+offscreen, a `Filter`'s content offscreen, the pair of the portable
 isolation (§4), a damage rect of a partial frame (§3) and the live 2D surface of a
 3D scene. It is a single-sample image, its texture when it has one (a target given as a view only
 has none), and an attachment origin. Readers (a backdrop copy, an advanced blend, the portable isolation, a
@@ -410,8 +410,8 @@ four samples for its own sake is isolated at `One`: two triangles cut to pixels
 (`TessEdges::OnPixels`), a box in a gradient, whose shader covers its edge, an image (§6) and a fill
 by a shader (ADR-0524).
 
-A path in one of the 15 advanced modes is an `AdvancedShapeOp` whose foreground is a content
-target: its foreground pass draws at `Four` by §3, then the backdrop copy and composite every
+A path in one of the 15 advanced modes is a layer of that path alone (ADR-0429 §4), a content
+target: its pass draws the path as under `SrcOver`, at `Four` by §3 where it is a mesh, then the backdrop copy and the quad every
 advanced draw takes run at `One`, and its edges add nothing to them. "No pass per path" holds for
 the 14 Porter-Duff modes, which is what the tile's five passes were spent on.
 

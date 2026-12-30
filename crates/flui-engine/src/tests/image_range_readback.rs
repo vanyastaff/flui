@@ -30,7 +30,6 @@ struct Target {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     texture: wgpu::Texture,
-    view: wgpu::TextureView,
     painter: FramePainter,
 }
 
@@ -43,7 +42,7 @@ impl Target {
     /// A target on `device`.
     fn on((device, queue): (Arc<wgpu::Device>, Arc<wgpu::Queue>)) -> Self {
         let format = wgpu::TextureFormat::Rgba16Float;
-        let (texture, view) = crate::tests::support::create_target(
+        let (texture, _view) = crate::tests::support::create_target(
             &device,
             "Image range target",
             SIZE,
@@ -61,7 +60,6 @@ impl Target {
             device,
             queue,
             texture,
-            view,
             painter,
         }
     }
@@ -74,8 +72,8 @@ impl Target {
         draw(&mut self.painter);
         let mut encoder = crate::device::encoder::FrameEncoder::new(&self.device, None);
         self.painter
-            .render_to_view_with_load(
-                &self.view,
+            .render_to_texture_with_load(
+                &self.texture,
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 &mut encoder,
             )
@@ -868,6 +866,9 @@ fn a_per_channel_gain_map_reads_alike_on_every_sampling_path() {
                     // The layer blends its encoded texels over black at its alpha.
                     let alpha = f32::from(layer_alpha) / 255.0;
                     expected.map(|linear| srgb_to_linear(linear_to_srgb(linear) * alpha))
+                } else if *what == "a lighten blend over black" {
+                    // What reads the page mixes colours of the unit range (`blend_math.wgsl`).
+                    expected.map(|linear| linear.min(1.0))
                 } else {
                     expected
                 };

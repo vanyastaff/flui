@@ -31,7 +31,7 @@
 ## Context and problem statement
 
 A draw under one of the fifteen modes from `Screen` to `Luminosity` ended the pass, was drawn into a texture of its own, had
-the pixels under it copied, and was mixed with them in a shader (`DrawItem::AdvancedShape`): two passes and a copy a draw.
+the pixels under it copied, and was mixed with them in a shader: two passes and a copy a draw.
 `Screen` and `Multiply`, the two an application draws most of beside `SrcOver` (a glow, a tint over a photograph), need none
 of it. With premultiplied source `s` of alpha `sa`, destination `d` of alpha `da`:
 
@@ -136,7 +136,7 @@ leave a dark spot. A draw under `Screen` into such a target holds its source to 
 (`folded_entry_point`).
 
 `Multiply` has no state of one source, so it stays `Advanced`: a device with one source mixes every draw under it with a
-copy, and a fill by an image shader or a program keeps the copy on every device.
+copy, and a fill by an image shader or a program is a layer of its own on every device (ADR-0429 §4).
 
 The portable compositor takes only the eight modes whose coverage does not fold.
 
@@ -156,8 +156,8 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   gradient under another mode: the other `Replacing` and `Masking` ones no widget draws a gradient under, and twelve pipelines
   each would be built for them; `Plus` holds alpha to 1 on a float target only in the portable compositor.
 - A path is drawn as tiles (ADR-0512) under every mode whose coverage reaches the blender exactly: with two sources each mode
-  of §1 but `Plus`, with one the `Absorbing` class (`PipelineKey::for_tiles`). In a colour it is tiles under the modes mixed with a
-  copy too, on the texture the copy is mixed with (ADR-0512 §4).
+  of §1 but `Plus`, with one the `Absorbing` class (`PipelineKey::for_tiles`). A mode the device does not draw in
+  place is a layer of the path under `SrcOver` (ADR-0512 §4).
 - The draws of a run are alike in how their edges reach the blender (`EdgeBlend`), so the passes a draw takes to keep its
   coverage apart are its own, and its neighbours stay in the segment's.
 - Two operations that may be mixed apart are never one draw: together they would be mixed once where both lie. The mode alone
@@ -179,8 +179,9 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   layers cost 13% more than with a copy each on the UHD, and 15% less on the RTX.
 - Good, because an image or a layer under `Multiply` draws in the pass of its neighbours (ADR-0429 §4), with no copy
   and through its clip's slot, onto a target that is only a view.
-- Bad, because a fill by an image shader or a program under `Multiply` keeps the copy: a program's module is validated once
-  for every pipeline of it, and the second source needs a module of its own.
+- Neutral, because a fill by an image shader or a program under `Multiply` is drawn into a target and blended from it by
+  the quad that shows it (ADR-0429 §4), in the pass of its neighbours, with no copy where the device has two sources: a program's module is validated
+  once for every pipeline of it, and the second source needs a module of its own.
 - Good, because a layer masked by a gradient (`ShaderMask`), whose mask lies on whole pixels, shares its target and its pass
   on a device with one source too: a page of 24 such cards is 2 passes, and was 50.
 - Bad, because a device with one source builds 36 pipelines a format more for it, those of three modes.

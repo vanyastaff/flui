@@ -182,7 +182,7 @@ impl DrawBatcher {
                         self.weigh_target(&mut surface.items, last, target, price, costs);
                     }
                 }
-                DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
+                DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
             }
         }
         if let Some(last) = last {

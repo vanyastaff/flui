@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
 - **Revised:** 2026-12-30: tile space leans with the path, and a path too wide for a grid has coarser
-  tiles (§1, §2); a mode mixed with a copy takes tiles (§4);
+  tiles (§1, §2); a path under a mode mixed with a copy is a draw of a layer (§4);
   2026-12-28: a fill without anti-aliasing is tiles of whole pixels (§2, §4);
   2026-12-28: §4 names the paints under which a path made as one shape is that shape;
   2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4); the
@@ -170,11 +170,11 @@ again each frame.
 
 `DrawBatcher::draw_path` draws a fill as tiles when its paint is a solid colour, does
 not set `Paint::shares_edges` or asks for no anti-aliasing, and blends in a mode
-`PipelineKey::for_tiles` has a key for, or, in a colour, one that is mixed with a copy of what is under it. The
+`PipelineKey::for_tiles` has a key for. The
 coverage of a tile is in its colour, so those are the modes in which a pixel the fill does not cover
 keeps what it held (`CoverageClass::Absorbing`), and on a device with two blend sources each mode of
-ADR-0527 §1 but `Plus`. A mode the device does not draw in place mixes the copy with the shape as `SrcOver` drew it
-onto nothing (`DrawItem::AdvancedShape`), and that shape is tiles in a pass at one sample. `Plus`, and on a
+ADR-0527 §1 but `Plus`. A path under a mode the device does not draw in place is the one draw of a layer
+under `SrcOver` (`FramePainter::mix_apart`), tiles as any other and weighed with them (ADR-0515). `Plus`, and on a
 device with one source the modes that change a pixel the fill does not cover, are drawn from triangles at four
 samples in the pass of their neighbours: each sample is clamped or replaced by itself, which is exact, where
 tiles would take a copy and two passes a path. A path made as a rectangle, an oval or a rounded shape is drawn as that shape
