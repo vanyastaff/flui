@@ -885,9 +885,19 @@ impl X11Window {
         let scale = window_scale(display, record.scale);
         if record.scale != scale {
             record.hints_rescaled = true;
-            let normal = record.normal.geometry();
-            let kept = normal.map(|normal| normal.content_size());
-            record.kept_through_rescale = record.kept_through_rescale.or(kept);
+            if let Some(normal) = record.normal.geometry() {
+                let kept = record.kept_through_rescale;
+                record.kept_through_rescale = kept.or(Some(normal.content_size()));
+                // Its corner stays where it is on the desktop, and a point of
+                // a display is counted in pixels of the display's scale.
+                let ratio = record.scale.get() / scale.get();
+                let at = normal.position().and_then(|position| {
+                    let at = position.at();
+                    let at = Point::new(at.x * ratio, at.y * ratio);
+                    flui_platform::WindowPosition::try_new(position.display(), at).ok()
+                });
+                record.normal.ask(|normal| normal.at(at));
+            }
         }
         record.scale = scale;
         self.input_scale.set(scale);

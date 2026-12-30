@@ -3348,8 +3348,8 @@ mod cases {
     }
 
     /// A window keeps its logical size when the desktop's scale changes while
-    /// it is open, one the user cannot resize too; a maximized one covers the
-    /// work area still and returns to it.
+    /// it is open, one the user cannot resize too; a maximized one stays
+    /// maximized and returns to it.
     fn a_window_keeps_its_logical_size_as_the_scale_changes() {
         use WindowCommand::{SetMode, SetResizable};
         use x11rb::protocol::xproto::PropMode;
@@ -3390,6 +3390,8 @@ mod cases {
             resources.dpi(96);
             let states: Rc<RefCell<Vec<flui_platform::WindowState>>> = Rc::default();
             let read = Rc::clone(&states);
+            let rescaled: Rc<RefCell<Vec<WindowMode>>> = Rc::default();
+            let modes = Rc::clone(&rescaled);
             // The displays are watched while the loop runs, so the case is
             // steps of the frames another thread asks for.
             let app = with_log(move |_, owner| {
@@ -3417,7 +3419,8 @@ mod cases {
                             commands.iter().cloned().for_each(apply);
                         }
                         12 => resources.dpi(144),
-                        20 if window.state().mode == WindowMode::Maximized => {
+                        20 => {
+                            modes.borrow_mut().push(window.state().mode);
                             apply(SetMode(WindowMode::Normal));
                         }
                         28 => {
@@ -3441,6 +3444,13 @@ mod cases {
                 (metrics.scale().get(), size.width, size.height)
             };
             assert_eq!(physical(opened), (1.0, 320, 240), "{commands:?}");
+            let maximized = commands.contains(&SetMode(WindowMode::Maximized));
+            let mode = if maximized {
+                WindowMode::Maximized
+            } else {
+                WindowMode::Normal
+            };
+            assert_eq!(*rescaled.borrow(), [mode], "{commands:?}");
             assert_eq!(state.mode, WindowMode::Normal, "{commands:?}");
             assert_eq!(physical(state), (1.5, 480, 360), "{commands:?}");
             assert_eq!(state.content_size, opened.content_size, "{commands:?}");

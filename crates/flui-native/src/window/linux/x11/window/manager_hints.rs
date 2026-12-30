@@ -107,7 +107,7 @@ impl X11Window {
     }
 
     /// The window's scale changed: it takes the logical content size it had
-    /// at the new scale, as a window does on the other hosts. One that covers
+    /// at the new scale. One that covers
     /// the screen takes it once it is back in normal mode.
     pub(super) fn keep_the_size_through_a_rescale(&self) {
         let kept = self.record.borrow().kept_through_rescale;
