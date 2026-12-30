@@ -129,6 +129,7 @@ mod dismissible;
 #[path = "drag_and_drop.rs"]
 mod drag_and_drop;
 #[path = "editable_text.rs"]
+mod drawn;
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
 mod editable_text_apple_keys;

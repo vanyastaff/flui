@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::drawn;
 use flui_foundation::Listenable as _;
 use flui_foundation::testing::goals::{Goal, Goals};
 use flui_painting::text_boundaries::{graphemes, word_starts};
@@ -31,7 +32,7 @@ use flui_widgets::{
     EditingSnapshot, PlaceholderContent, PlaceholderHandle, PlaceholderId, SizedBox,
     TextEditingController,
 };
-use proptest::{collection::vec, prelude::*, sample::select};
+use proptest::{prelude::*, sample::select};
 
 const MARK: char = '\u{FFFC}';
 
@@ -406,6 +407,20 @@ struct Reached {
     whole_history: Goal,
 }
 
+impl Reached {
+    fn of(goals: &Goals) -> Self {
+        Self {
+            inside: goals.must("a caret was asked for inside a character"),
+            joined: goals.must("an edit joined the step before it"),
+            nearly_the_same: goals.must("a selection was replaced by a text one character away"),
+            chip_back: goals.must("an undo brought a placeholder back"),
+            chip_gone: goals.must("the content of a placeholder was let go"),
+            redone: goals.must("a step was made again"),
+            whole_history: goals.must("three steps and more were undone and made again"),
+        }
+    }
+}
+
 /// The share `part` of `whole`, of 255.
 fn share(part: u8, whole: usize) -> usize {
     usize::from(part) * whole / 255
@@ -632,16 +647,14 @@ fn follow(steps: &[Step], reached: &Reached) {
 #[test]
 fn a_controller_does_what_the_model_of_editing_says() {
     let goals = Goals::new();
-    let reached = Reached {
-        inside: goals.must("a caret was asked for inside a character"),
-        joined: goals.must("an edit joined the step before it"),
-        nearly_the_same: goals.must("a selection was replaced by a text one character away"),
-        chip_back: goals.must("an undo brought a placeholder back"),
-        chip_gone: goals.must("the content of a placeholder was let go"),
-        redone: goals.must("a step was made again"),
-        whole_history: goals.must("three steps and more were undone and made again"),
-    };
-    proptest!(ProptestConfig::with_cases(4096), |(steps in vec(step(), 1..48))| {
+    let reached = Reached::of(&goals);
+    proptest!(ProptestConfig::with_cases(4096), |(steps in prop::collection::vec(step(), 1..48))| {
         follow(&steps, &reached);
     });
+}
+
+/// The edits the bytes of a fuzzer's input say, beside the model.
+pub(crate) fn follow_bytes(bytes: &[u8]) {
+    let steps = drawn::steps(&step(), bytes, 48);
+    drawn::beside(|goals| follow(&steps, &Reached::of(goals)));
 }

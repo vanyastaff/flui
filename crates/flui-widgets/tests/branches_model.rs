@@ -15,13 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::drawn;
 use flui_foundation::testing::goals::{Goal, Goals};
 use flui_testing::scenario::Tester;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Branches, Nested, Outlet, PageHandle, Restore, ResultType, RouteResult, RouterError, SizedBox,
 };
-use proptest::{collection::vec, prelude::*};
+use proptest::prelude::*;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -506,6 +507,20 @@ struct Reached {
     kept_answer: Goal,
 }
 
+impl Reached {
+    fn of(goals: &Goals) -> Self {
+        Self {
+            kept_page: goals.must("a tab not shown kept its page"),
+            returned: goals.must("a page returned a number"),
+            came_back: goals.must("a tab came back"),
+            gave_way: goals.must("what a tab kept left"),
+            two_runs: goals.must("two runs of tabs were on the stack"),
+            all_kept: goals.must("two tabs were kept"),
+            kept_answer: goals.must("a tab not shown kept a page that owes an answer"),
+        }
+    }
+}
+
 fn follow(steps: &[Step], reached: &Reached) {
     let mut model = Model::default();
     model.edit(0, vec![Place::tab(0, Page::Index)], false, false, None);
@@ -599,16 +614,14 @@ fn follow(steps: &[Step], reached: &Reached) {
 #[test]
 fn the_tabs_keep_what_the_model_of_their_stacks_keeps() {
     let goals = Goals::new();
-    let reached = Reached {
-        kept_page: goals.must("a tab not shown kept its page"),
-        returned: goals.must("a page returned a number"),
-        came_back: goals.must("a tab came back"),
-        gave_way: goals.must("what a tab kept left"),
-        two_runs: goals.must("two runs of tabs were on the stack"),
-        all_kept: goals.must("two tabs were kept"),
-        kept_answer: goals.must("a tab not shown kept a page that owes an answer"),
-    };
-    proptest!(ProptestConfig::with_cases(1024), |(steps in vec(step(), 1..24))| {
+    let reached = Reached::of(&goals);
+    proptest!(ProptestConfig::with_cases(1024), |(steps in prop::collection::vec(step(), 1..24))| {
         follow(&steps, &reached);
     });
+}
+
+/// The navigations the bytes of a fuzzer's input say, beside the model.
+pub(crate) fn follow_bytes(bytes: &[u8]) {
+    let steps = drawn::steps(&step(), bytes, 24);
+    drawn::beside(|goals| follow(&steps, &Reached::of(goals)));
 }

@@ -2882,6 +2882,7 @@ dependencies = [
  "flui-widgets",
  "futures-core",
  "image",
+ "libfuzzer-sys",
  "proptest",
  "rustc-hash 2.1.5",
  "smallvec",

@@ -88,6 +88,12 @@ impl Goals {
         self.goals.borrow_mut().push(goal.clone());
         goal
     }
+
+    /// Drops the goals unchecked, for a run of one input chosen by somebody else,
+    /// as a fuzzer's is: the many it is one of reach them together.
+    pub fn let_go(mut self) {
+        self.goals.get_mut().clear();
+    }
 }
 
 impl Goal {

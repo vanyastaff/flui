@@ -23,6 +23,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::drawn;
 use flui_foundation::Listenable as _;
 use flui_foundation::testing::goals::{Goal, Goals};
 use flui_testing::scenario::Tester;
@@ -279,14 +280,27 @@ fn page_again() -> impl Strategy<Value = Vec<Step>> {
     })
 }
 
-fn steps() -> impl Strategy<Value = Vec<Step>> {
-    let some = prop_oneof![
+/// One step, or a few that lead to a state steps drawn apart seldom reach.
+fn some_steps() -> impl Strategy<Value = Vec<Step>> {
+    prop_oneof![
         40 => step().prop_map(|step| vec![step]),
         2 => sign_out(),
         1 => desk_twice(),
         1 => page_again(),
-    ];
-    vec(some, 1..32).prop_map(|steps| steps.concat())
+    ]
+}
+
+/// What the Router opens on, and what its guard says then.
+fn opening_with_rules() -> impl Strategy<Value = (Vec<Place>, Rules)> {
+    let closed = option::weighted(0.3, vec((place(), verdict()), 1..4));
+    let rules = closed.prop_map(|closed| {
+        let mut rules = Rules::default();
+        for (page, verdict) in closed.unwrap_or_default() {
+            rules.set(&page, Some(verdict));
+        }
+        rules
+    });
+    (vec(place(), 0..4), rules)
 }
 
 /// What the guard says of a page.
@@ -1139,6 +1153,36 @@ struct Reached {
     vacant: Goal,
 }
 
+impl Reached {
+    fn of(goals: &Goals) -> Self {
+        Self {
+            in_place: goals.must("a query changed on the page that shows it"),
+            side_by_side: goals.must("two runs of one desk stood side by side"),
+            not_current: goals.must("a run was driven under another page"),
+            left_run: goals.must("a run was driven after it left"),
+            returned: goals.must("a page returned a number"),
+            twice_alike: goals.must("two equal routes stood one on the other"),
+            from_the_middle: goals.must("a page left from under another"),
+            popup_left: goals.must("a page was dismissed with its popup"),
+            blocked: goals.must("a page blocked an edit"),
+            covered_blocked: goals.must("a covered page blocked its dismissal"),
+            both_blocked: goals.must("a page and its shell blocked one edit"),
+            sent_over_hold: goals
+                .must("the guard, asked again, sent the Router on over a page that holds"),
+            last_held: goals.must("the last page was dismissed as it held"),
+            refused: goals.must("the guard refused a navigation"),
+            looped: goals.must("the guard sent a navigation in a loop"),
+            cut: goals.must("the guard, asked again, took pages off"),
+            sent_on: goals.must("the guard, asked again, sent the Router elsewhere"),
+            floor: goals.must("the guard, asked again, left the floor alone"),
+            floor_sent_on: goals.must("the guard, asked again, sent the floor elsewhere"),
+            asked_by_run: goals.must("the handle of a run asked the guard again"),
+            uncovered: goals.must("a cut took the popup of the page it came down to"),
+            vacant: goals.must("the guard, asked again, left nothing"),
+        }
+    }
+}
+
 /// The item at the share `part`.
 fn chosen<T>(part: u8, items: &[T]) -> Option<&T> {
     items.get(usize::from(part) * items.len() / 256)
@@ -1459,38 +1503,21 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
 #[test]
 fn a_router_does_what_the_model_of_its_stack_says() {
     let goals = Goals::new();
-    let reached = Reached {
-        in_place: goals.must("a query changed on the page that shows it"),
-        side_by_side: goals.must("two runs of one desk stood side by side"),
-        not_current: goals.must("a run was driven under another page"),
-        left_run: goals.must("a run was driven after it left"),
-        returned: goals.must("a page returned a number"),
-        twice_alike: goals.must("two equal routes stood one on the other"),
-        from_the_middle: goals.must("a page left from under another"),
-        popup_left: goals.must("a page was dismissed with its popup"),
-        blocked: goals.must("a page blocked an edit"),
-        covered_blocked: goals.must("a covered page blocked its dismissal"),
-        both_blocked: goals.must("a page and its shell blocked one edit"),
-        sent_over_hold: goals
-            .must("the guard, asked again, sent the Router on over a page that holds"),
-        last_held: goals.must("the last page was dismissed as it held"),
-        refused: goals.must("the guard refused a navigation"),
-        looped: goals.must("the guard sent a navigation in a loop"),
-        cut: goals.must("the guard, asked again, took pages off"),
-        sent_on: goals.must("the guard, asked again, sent the Router elsewhere"),
-        floor: goals.must("the guard, asked again, left the floor alone"),
-        floor_sent_on: goals.must("the guard, asked again, sent the floor elsewhere"),
-        asked_by_run: goals.must("the handle of a run asked the guard again"),
-        uncovered: goals.must("a cut took the popup of the page it came down to"),
-        vacant: goals.must("the guard, asked again, left nothing"),
-    };
-    let rules = option::weighted(0.3, vec((place(), verdict()), 1..4));
-    let cases = (vec(place(), 0..4), rules, steps());
-    proptest!(ProptestConfig::with_cases(1024), |((opens, closed, steps) in cases)| {
-        let mut rules = Rules::default();
-        for (page, verdict) in closed.unwrap_or_default() {
-            rules.set(&page, Some(verdict));
-        }
+    let reached = Reached::of(&goals);
+    let steps = vec(some_steps(), 1..32).prop_map(|steps| steps.concat());
+    let cases = (opening_with_rules(), steps);
+    proptest!(ProptestConfig::with_cases(1024), |(((opens, rules), steps) in cases)| {
         follow(&opens, rules, &steps, &reached);
     });
+}
+
+/// The navigations the bytes of a fuzzer's input say, beside the model: what the Router opens on and
+/// what the guard says come first.
+pub(crate) fn follow_bytes(bytes: &[u8]) {
+    let (opening, bytes) = bytes.split_at(bytes.len().min(drawn::STEP));
+    let Some((opens, rules)) = drawn::drawn(&opening_with_rules(), opening) else {
+        return;
+    };
+    let steps = drawn::steps(&some_steps(), bytes, 32).concat();
+    drawn::beside(|goals| follow(&opens, rules, &steps, &Reached::of(goals)));
 }

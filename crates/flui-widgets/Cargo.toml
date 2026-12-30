@@ -13,7 +13,7 @@ categories = ["gui"]
 
 # Dev-only files a `cargo package --list` sweep found leaking into the
 # published archive (internal architecture docs, criterion benches, etc.):
-exclude = ["/ARCHITECTURE.md"]
+exclude = ["/ARCHITECTURE.md", "/fuzz/"]
 # Root tests/*.rs are consolidated into the single `widgets_it` binary below
 # (one link of the wgpu stack instead of 49) — disable per-file auto-discovery.
 autotests = false
@@ -204,6 +204,26 @@ serde = [
     "flui-interaction/serde",
     "flui-animation/serde",
 ]
+
+# libFuzzer's runtime, for the fuzz targets below. Named under `cfg(fuzzing)`,
+# which only `.cargo/fuzz.toml` sets, so no other build compiles it.
+[target.'cfg(fuzzing)'.dev-dependencies]
+libfuzzer-sys = { workspace = true }
+
+# The models of `tests/` as fuzz targets (fuzz.yml's `editing_model`,
+# `router_model` and `branches_model`): examples, so they share this manifest's
+# lock and dev-dependencies and build on stable as replayers of a finding.
+[[example]]
+name = "fuzz_editing_model"
+path = "fuzz/editing_model.rs"
+
+[[example]]
+name = "fuzz_router_model"
+path = "fuzz/router_model.rs"
+
+[[example]]
+name = "fuzz_branches_model"
+path = "fuzz/branches_model.rs"
 
 [lints]
 workspace = true
