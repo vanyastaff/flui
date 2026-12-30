@@ -22,14 +22,14 @@ use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_foundation::{TextDirection, ValueKey};
 use flui_objects::RenderParagraph;
 use flui_painting::text_boundaries;
-use flui_painting::typography::TextPosition;
+use flui_painting::typography::{InlineSpan, TextPosition};
 use flui_platform::TargetPlatform;
 use flui_protocol::geometry::LogicalPoint;
 use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
-use flui_view::prelude::*;
 use flui_view::ViewExt;
+use flui_view::prelude::*;
 use flui_widgets::{
     Column, Directionality, SelectionArea, SelectionChangeCause, SelectionController,
     SelectionInput, Text, WidgetsApp,
@@ -107,9 +107,16 @@ enum Step {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum KeyName {
     /// Left or Right, by character or by word.
-    Arrow { right: bool, word: bool },
-    LineEnd { right: bool },
-    TextEnd { forward: bool },
+    Arrow {
+        right: bool,
+        word: bool,
+    },
+    LineEnd {
+        right: bool,
+    },
+    TextEnd {
+        forward: bool,
+    },
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -161,7 +168,7 @@ struct Laid {
 
 fn read(paragraph: &RenderParagraph) -> Laid {
     let painter = paragraph.painter();
-    let text = painter.text().map_or_default(|text| text.to_plain_text());
+    let text = painter.text().map_or_default(InlineSpan::to_plain_text);
     let width = painter.width();
     let point = |nth: u8| match nth {
         0 => 0.0,
@@ -179,7 +186,7 @@ fn read(paragraph: &RenderParagraph) -> Laid {
         (middle, points.collect::<Vec<_>>())
     });
     let bytes = 0..=text.len();
-    let here = |byte| TextPosition::downstream(byte);
+    let here = TextPosition::downstream;
     let on_character = |byte: &usize| text.is_char_boundary(*byte);
     let floor = |byte: usize| (0..=byte).rev().find(on_character).unwrap_or(0);
     let word = |byte| {
@@ -200,6 +207,9 @@ fn read(paragraph: &RenderParagraph) -> Laid {
 /// An end of the selection: a byte of the text with this name.
 type End = (u32, usize);
 
+/// The bytes covered of a text with this name.
+type Part = (u32, Range<usize>);
+
 #[derive(Clone, Copy, Debug)]
 struct Drag {
     unit: Unit,
@@ -218,6 +228,7 @@ struct Reached {
     reworded: Goal,
     reordered: Goal,
     apple_end: Goal,
+    ends_swapped: Goal,
 }
 
 struct Run<'a> {
@@ -331,7 +342,7 @@ impl<'a> Run<'a> {
     }
 
     /// The part of each text between two ends, and whether the second reads first.
-    fn parts(&self, (anchor, focus): (End, End)) -> Option<(Vec<(u32, Range<usize>)>, bool)> {
+    fn parts(&self, (anchor, focus): (End, End)) -> Option<(Vec<Part>, bool)> {
         let (anchor, focus) = (self.place(anchor)?, self.place(focus)?);
         if anchor == focus {
             return None;
@@ -346,15 +357,20 @@ impl<'a> Run<'a> {
         Some(((from.0..=to.0).map(part).collect(), focus < anchor))
     }
 
+    fn runs_back(&self) -> bool {
+        self.ends
+            .is_some_and(|(a, b)| self.place(b) < self.place(a))
+    }
+
     /// The parts the selection has now.
-    fn covered(&self) -> Vec<(u32, Range<usize>)> {
+    fn covered(&self) -> Vec<Part> {
         let ends = (self.ends).and_then(|(a, b)| Some((self.snapped(a)?, self.snapped(b)?)));
         ends.and_then(|ends| self.parts(ends))
             .map_or_default(|(parts, _)| parts)
     }
 
     fn selected(&self) -> Option<String> {
-        let part = |(name, range): &(u32, Range<usize>)| &self.words(*name)[range.clone()];
+        let part = |(name, range): &Part| &self.words(*name)[range.clone()];
         let parts = self.covered();
         let texts: Vec<_> = parts.iter().map(part).collect();
         (!texts.is_empty()).then(|| texts.join("\n"))
@@ -521,7 +537,9 @@ impl<'a> Run<'a> {
 
     fn chord(&self, key: KeyName) -> &'static str {
         match (self.is_apple(), key) {
-            (_, KeyName::Arrow { right, word: false }) => ["Shift+ArrowLeft", "Shift+ArrowRight"][usize::from(right)],
+            (_, KeyName::Arrow { right, word: false }) => {
+                ["Shift+ArrowLeft", "Shift+ArrowRight"][usize::from(right)]
+            }
             (true, KeyName::Arrow { right, word: true }) => {
                 ["Alt+Shift+ArrowLeft", "Alt+Shift+ArrowRight"][usize::from(right)]
             }
@@ -704,7 +722,10 @@ impl<'a> Run<'a> {
             .both_left
             .reach_if(ends.is_some() && !anchor_here && !focus_here);
         self.commit(ends, SelectionChangeCause::TextRemoved, None);
-        if self.drag.is_some_and(|drag| self.rank(drag.from.0).is_none()) {
+        if self
+            .drag
+            .is_some_and(|drag| self.rank(drag.from.0).is_none())
+        {
             self.reached.drag_left.reach();
             self.rebase_drag();
         }
@@ -745,7 +766,11 @@ impl<'a> Run<'a> {
             }
             Step::Key(key) => self.key(key),
             Step::SelectAll => {
-                let chord = if self.is_apple() { "Meta+a" } else { "Control+a" };
+                let chord = if self.is_apple() {
+                    "Meta+a"
+                } else {
+                    "Control+a"
+                };
                 self.tester.press_keys(&[chord]);
                 if let Some(whole) = self.whole().filter(|_| self.focused) {
                     self.commit(Some(whole), KEYBOARD, None);
@@ -788,16 +813,25 @@ impl<'a> Run<'a> {
                 }
             }
             Step::Keep(at) => {
-                if let Some(&kept) = texts.get(at) {
+                // One between the ends, where there is one.
+                let covered = self.covered();
+                let between = covered.get(1..covered.len().saturating_sub(1));
+                let name = between.and_then(|it| Some(it.get(at % it.len().max(1))?.0));
+                let kept = name.and_then(|name| self.rank(name)).unwrap_or(at);
+                if let Some(&kept) = texts.get(kept) {
                     self.show(vec![kept]);
                 }
             }
             Step::Swap(from, to) => {
-                if std::env::var("SWAP").is_ok() && from.max(to) < texts.len() && from != to {
+                if from.max(to) < texts.len() && from != to {
                     texts.swap(from, to);
                     let across = self.covered().len() > 1;
                     self.reached.reordered.reach_if(across);
+                    let backward = self.runs_back();
                     self.show(texts);
+                    self.reached
+                        .ends_swapped
+                        .reach_if(backward != self.runs_back());
                 }
             }
         }
@@ -821,7 +855,9 @@ impl<'a> Run<'a> {
         };
         let held = self.controller.selection();
         let held = held.map(|held| (end(held.anchor()), end(held.focus())));
-        let ends = self.ends.and_then(|(a, b)| self.place(a).zip(self.place(b)));
+        let ends = self
+            .ends
+            .and_then(|(a, b)| self.place(a).zip(self.place(b)));
         assert_eq!(held, ends, "the ends at {step:?}");
         let selected = self.controller.selected_text().map(|it| it.text);
         assert_eq!(selected, self.selected(), "what is selected at {step:?}");
@@ -858,10 +894,11 @@ fn a_selection_is_what_the_model_of_its_ends_says() {
         reworded: goals.must("texts were changed under a selection"),
         reordered: goals.must("two texts changed places under a selection of several"),
         apple_end: goals.must("a key to an end moved the end that did not move last"),
+        ends_swapped: goals.must("the texts of the two ends changed places"),
     };
     let platforms = vec![TargetPlatform::Linux, TargetPlatform::MacOS];
     let directions = vec![TextDirection::Ltr, TextDirection::Rtl];
-    proptest!(ProptestConfig::with_cases(cases(256)), |(
+    proptest!(ProptestConfig::with_cases(cases(512)), |(
         words in vec(0..WORDS.len(), 1..=MOST),
         platform in select(platforms),
         direction in select(directions),

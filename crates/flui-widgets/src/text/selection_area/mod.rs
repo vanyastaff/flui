@@ -46,7 +46,7 @@ use flui_objects::{AnchoredText, SubtreeAnchor, TextLeader};
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{PlaceholderOrdinal, SharedText, TextPosition};
-use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::{
     ActionOutcome, DocumentPosition, DocumentSelection, SemanticsAnchor, SemanticsRole,
@@ -338,6 +338,8 @@ impl StatefulView for SelectionArea {
                 pointer: PointerState::default(),
                 post_frame: RefCell::new(None),
                 settle_pending: Cell::new(false),
+                parts_order: RefCell::default(),
+                order_followed: Cell::new(false),
                 mounted: Cell::new(true),
                 backward: Cell::new(false),
                 caret: Cell::new(CaretMemory::default()),
@@ -571,6 +573,10 @@ struct SelectionModel {
     post_frame: RefCell<Option<PostFrameHandle>>,
     /// Whether the selection is already to be settled after the frame.
     settle_pending: Cell<bool>,
+    /// The places in the registry of the texts, in the order the parts were last given in.
+    parts_order: RefCell<Vec<usize>>,
+    /// Whether the order of the texts is looked at after the next frame.
+    order_followed: Cell<bool>,
     /// Cleared when the area is disposed, so what was scheduled before then
     /// finds no area to tell.
     mounted: Cell<bool>,
@@ -686,6 +692,9 @@ impl SelectionModel {
             });
         }
         self.highlight(covered.as_ref(), &mut failure);
+        if let Some(this) = self.this.upgrade() {
+            this.follow_order();
+        }
         // The claim reads the selection when another client asks, so it
         // answers with what the area holds selected then.
         failure.contain(|| {
@@ -819,6 +828,56 @@ impl SelectionModel {
         }
     }
 
+    /// Follows the order of the texts while the selection runs over several of them: texts that
+    /// change places tell nobody, so after a frame that laid something out and left them in
+    /// another order each is given the part it covers now. The ends stay in their texts. A frame
+    /// that lays nothing out costs one comparison, and the
+    /// watch asks for no frame of its own.
+    fn follow_order(self: &Rc<Self>) {
+        let selection = self.selection.borrow().clone();
+        let spans_several = selection.is_some_and(|it| it.anchor().text() != it.focus().text())
+            && self.mounted.get();
+        if !spans_several || self.order_followed.replace(true) {
+            return;
+        }
+        let Some(post_frame) = self.post_frame.borrow().clone() else {
+            self.order_followed.set(false);
+            return;
+        };
+        let laid_out = self.layouts_run();
+        let model = Rc::downgrade(self);
+        let scheduled = post_frame.schedule(move |_| {
+            let Some(model) = Weak::upgrade(&model) else {
+                return;
+            };
+            model.order_followed.set(false);
+            // The watch goes on though the wake of a text fails.
+            model.follow_order();
+            if model.order_followed.get() && model.layouts_run() != laid_out && !model.is_in_order()
+            {
+                let mut failure = FirstPanic::new();
+                model.republish_ends(&mut failure);
+                failure.resume();
+            }
+        });
+        if scheduled.is_err() {
+            self.order_followed.set(false);
+        }
+    }
+
+    /// Whether the texts are in the order they were last given their parts in.
+    fn is_in_order(&self) -> bool {
+        let order = self.ordered();
+        let order = order.iter().map(|text| text.index);
+        order.eq(self.parts_order.borrow().iter().copied())
+    }
+
+    /// How many layouts the area's render tree has run; `None` while it is not to be read.
+    fn layouts_run(&self) -> Option<u64> {
+        let pipeline = self.pipeline.borrow().clone()?;
+        pipeline.try_with_layout(PipelineOwner::layout_roots_total)
+    }
+
     /// Settles the selection over the texts as they are now. While both of its ends are in texts of
     /// the area, each text is given the part it covers in their order now, where they have one
     /// ([`republish_ends`](Self::republish_ends)), and nobody is told: the selection is where it was.
@@ -922,6 +981,8 @@ impl SelectionModel {
         let mut by_entry: Vec<(Option<CoveredPart>, HandleEnds)> =
             entries.iter().map(|_| (None, (None, None))).collect();
         if let Some(covered) = covered {
+            let order = covered.order.iter().map(|text| text.index);
+            self.parts_order.replace(order.collect());
             for part in covered.highlighted() {
                 if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {
                     *highlight = Some(part.part());

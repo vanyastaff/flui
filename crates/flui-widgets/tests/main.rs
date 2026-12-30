@@ -338,8 +338,6 @@ mod scrollbar;
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
 )]
-#[path = "selection_model.rs"]
-mod selection_model;
 #[path = "selection_area.rs"]
 mod selection_area;
 #[path = "selection_area_controller.rs"]
@@ -372,6 +370,8 @@ mod selection_area_nested;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_model.rs"]
+mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
 #[expect(

@@ -7,11 +7,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::ValueKey;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerButton;
 use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::{BuildContext, IntoView, StatelessView};
 use flui_widgets::{
@@ -414,4 +415,140 @@ fn a_link_with_no_words_is_a_text_of_the_area() {
     scene
         .t
         .finish_unchecked("the link has no name, which is the case under test");
+}
+
+/// A text the application rewords, puts elsewhere and takes out by its name.
+#[derive(Clone, StatelessView)]
+struct Named {
+    #[view(key)]
+    name: ValueKey<&'static str>,
+    words: &'static str,
+}
+
+impl StatelessView for Named {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(self.words)
+    }
+}
+
+/// A column of texts, each its own name.
+fn named(names: &[&'static str]) -> BoxedView {
+    let texts = names.iter().map(|&words| {
+        let name = ValueKey::new(words);
+        Named { name, words }.into_view().boxed()
+    });
+    Column::new(texts.collect::<Vec<_>>()).boxed()
+}
+
+/// An end that new words leave inside a character stands before it, for the highlight, the copy and
+/// the next key alike.
+///
+/// Red-check: highlight the bytes of the end as they are.
+/// ```diff
+/// src/text/selection_area/covered_part.rs
+/// -        self.bytes = start..text_boundaries::grapheme_floor(text, end).max(start);
+/// +        self.bytes = start..end.min(text.len()).max(start);
+/// ```
+/// Red-check: go from the end as it is.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -selection.and_then(|it| self.registry.snap(&it))
+/// +selection
+/// ```
+pub(crate) fn an_end_inside_a_new_character_stands_before_it() {
+    let shown = |words| Column::new(vec![Text::new(words).boxed()]).boxed();
+    let mut scene = Scene::new();
+    scene.replace(shown("ab"));
+    let start = scene.at("ab", 0.0);
+    // A click gives the area the keys.
+    scene.drag(start, start);
+    let text = scene.controller.texts()[0].clone();
+    scene.controller.select(span(&text, 0, 1)).expect("a range");
+    scene.replace(shown("éb"));
+    assert_eq!(scene.controller.selected_text(), None);
+    assert_eq!(scene.painted("éb"), None, "nor is half of it highlighted");
+    let heard = scene.heard.borrow().len();
+    scene.key("Shift+ArrowLeft");
+    assert_eq!(scene.heard.borrow().len(), heard, "it is at the start");
+    scene.key("Shift+ArrowRight");
+    let by_key = SelectionChangeCause::User(SelectionInput::Keyboard);
+    assert_eq!(scene.last(), Some((Some("é".to_owned()), by_key)));
+    assert_eq!(scene.painted("éb"), Some(0..2));
+    scene.t.finish();
+}
+
+/// Texts that change places under a selection of several take the part of it they stand in now, as
+/// a copy does.
+///
+/// Red-check: leave each text the part it had.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -            this.follow_order();
+/// +            let _ = this;
+/// ```
+pub(crate) fn texts_that_change_places_take_their_part_of_the_selection() {
+    let mut scene = Scene::new();
+    scene.replace(named(&["one", "two", "three", "four"]));
+    let texts = scene.controller.texts();
+    let at = |text: usize, byte| DocumentPosition::new(texts[text].clone(), byte);
+    scene
+        .controller
+        .select(DocumentSelection::new(at(0, 1), at(2, 2)))
+        .expect("a range");
+    scene.settle();
+    for (order, copy, parts) in [
+        (
+            ["two", "one", "three", "four"],
+            "ne\nth",
+            [None, Some(1..3), Some(0..2), None],
+        ),
+        (
+            ["three", "four", "two", "one"],
+            "ree\nfour\ntwo\no",
+            [Some(2..5), Some(0..4), Some(0..3), Some(0..1)],
+        ),
+    ] {
+        let heard = scene.heard.borrow().len();
+        scene.replace(named(&order));
+        let copied = scene.controller.selected_text().map(|it| it.text);
+        assert_eq!(copied.as_deref(), Some(copy), "{order:?}");
+        for (words, part) in order.into_iter().zip(parts) {
+            assert_eq!(scene.painted(words), part, "{words} of {order:?}");
+        }
+        assert_eq!(scene.heard.borrow().len(), heard, "its ends are the same");
+    }
+    scene.t.finish();
+}
+
+/// A drag whose first text leaves goes on from the anchor of the selection, also where neither
+/// end of it was in that text.
+///
+/// Red-check: leave the drag on a text that is gone.
+/// ```diff
+/// src/text/selection_area/mod.rs
+/// -holds_an_end(text) || self.drag_began_in(text)
+/// +holds_an_end(text)
+/// ```
+pub(crate) fn a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of() {
+    let mut scene = Scene::new();
+    scene.replace(named(&["one", "two", "three"]));
+    let mouse = HeldPointer::mouse();
+    let (from, to) = (scene.at("two", 0.0), scene.at("two", 1.0));
+    mouse.press(&mut scene.t, from);
+    mouse.move_to(&mut scene.t, to);
+    scene.controller.select_all().expect("attached");
+    scene.replace(named(&["one", "three"]));
+    let to = scene.at("three", 1.0);
+    let short = LogicalPoint::new(to.x - 12.0, to.y);
+    mouse.move_to(&mut scene.t, short);
+    mouse.release(&mut scene.t);
+    scene.settle();
+    let (selected, cause) = scene.last().expect("the drag selected");
+    let selected = selected.expect("from the first text on");
+    assert!(
+        selected.starts_with("one\nt") && selected.len() < "one\nthree".len(),
+        "{selected:?}"
+    );
+    assert_eq!(cause, SelectionChangeCause::User(SelectionInput::Pointer));
+    scene.t.finish();
 }

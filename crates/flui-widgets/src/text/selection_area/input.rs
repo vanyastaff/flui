@@ -670,7 +670,9 @@ impl SelectionModel {
         if !modifiers.contains(Modifiers::SHIFT) {
             return KeyEventResult::Ignored;
         }
-        let Some(selection) = self.selection.borrow().clone() else {
+        // An end that new words left inside a character goes from where it is shown.
+        let selection = self.selection.borrow().clone();
+        let Some(selection) = selection.and_then(|it| self.registry.snap(&it)) else {
             return KeyEventResult::Ignored;
         };
         let ordered = self.ordered();
