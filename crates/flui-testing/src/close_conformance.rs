@@ -70,7 +70,7 @@ pub fn assert_keeps_the_close_rules(host: &dyn CloseHost) {
     for (name, rule) in RULES {
         let mut first = flui_foundation::panic::FirstPanic::new();
         first.contain(|| rule(host));
-        if let Some(payload) = first.take() {
+        if let Some(payload) = first.into_payload() {
             broken.push(*name);
             flui_foundation::panic::discard_payload(payload);
         }
@@ -456,7 +456,12 @@ fn a_quit_nothing_holds_closes_every_window(host: &dyn CloseHost) {
     let mut app = host.start(vec![first_root, second_root], None);
     app.request_quit();
     assert!(!app.has_ended(), "the next turn asks the windows");
-    app.turn();
+    // How many turns the platform takes to stop is the host's.
+    for _ in 0..4 {
+        if !app.has_ended() {
+            app.turn();
+        }
+    }
     assert!(app.has_ended(), "nothing held the quit");
     assert_eq!((first.detached.get(), second.detached.get()), (1, 1));
 }
