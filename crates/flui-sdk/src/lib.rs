@@ -380,6 +380,7 @@ pub mod painting {
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
     pub use flui_rendering::delegates::InkMotion;
+    pub use flui_rendering::delegates::PainterLanguage;
     pub use flui_semantics::SemanticsRegion;
     pub use flui_semantics::SemanticsRegionKey;
 }
@@ -409,6 +410,7 @@ pub mod rendering {
         pub use flui_objects::HitShape;
         pub use flui_objects::MainAxisAlignment;
         pub use flui_objects::MainAxisSize;
+        pub use flui_objects::OverflowBarAlignment;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
         pub use flui_objects::WheelDiameterRatio;

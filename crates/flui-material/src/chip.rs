@@ -22,6 +22,7 @@
 
 use std::any::Any;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::paint::{Paint, Path};
@@ -1050,16 +1051,11 @@ impl CustomPainter for ChipCheckmarkPainter {
         let stroke_width = 2.0 * cell / 24.0;
         let paint = Paint::stroke(self.color, stroke_width);
 
-        // The check is 75% of the cell, offset by 12.5% on both axes — see
-        // this struct's own doc comment.
-        let check_size = cell * 0.75;
-        let origin_offset = cell * 0.125;
-        let point = |dx: f64, dy: f64| Point::new(origin_offset + dx, origin_offset + dy);
-        let mut path = Path::new();
-        path.move_to(point(check_size * 0.15, check_size * 0.45));
-        path.line_to(point(check_size * 0.4, check_size * 0.7));
-        path.line_to(point(check_size * 0.85, check_size * 0.25));
-        canvas.draw_path(&path, &paint);
+        if cell == CHIP_ICON_SIZE {
+            canvas.draw_path(&CHIP_CHECK, &paint);
+        } else {
+            canvas.draw_path(&chip_check(cell), &paint);
+        }
     }
 
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
@@ -1067,4 +1063,25 @@ impl CustomPainter for ChipCheckmarkPainter {
             .downcast_ref::<Self>()
             .is_none_or(|old| old != self)
     }
+}
+
+/// The check of a chip whose leading cell has the size every chip asks for: one path for all of
+/// them, which a repaint does not build again.
+static CHIP_CHECK: LazyLock<Path> = LazyLock::new(|| chip_check(CHIP_ICON_SIZE));
+
+/// The check in a leading cell of `cell`: 75% of it, offset by 12.5% on both axes.
+fn chip_check(cell: f64) -> Path {
+    let check_size = cell * 0.75;
+    let origin_offset = cell * 0.125;
+    let point = |dx: f64, dy: f64| {
+        Point::new(
+            origin_offset + check_size * dx,
+            origin_offset + check_size * dy,
+        )
+    };
+    let mut path = Path::new();
+    path.move_to(point(0.15, 0.45));
+    path.line_to(point(0.4, 0.7));
+    path.line_to(point(0.85, 0.25));
+    path
 }

@@ -4974,7 +4974,7 @@ their own, as Flutter's `RichText` reads it in `createRenderObject` and
 direction takes no dependency on it (`a_named_direction_takes_no_dependency_on_the_ambient_one`). They
 take the language of the nearest `Localizations` from the same `Directionality`, or from
 `Localizations` where another `Directionality` stands between (ADR-0574 §2,
-`texts_are_drawn_in_the_language_of_the_locale`). A `RichText` built
+`texts_are_drawn_in_the_language_of_the_locale`), and `CustomPaint` takes it there for its painters. A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
 so the ambient direction and language are its only dependencies; `Text` lays out at the `MediaQuery`'s

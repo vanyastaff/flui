@@ -1086,7 +1086,7 @@ quadrants.
 
 ### A repainted boundary keeps the chunks that owe no paint or draw the same
 
-**Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
+**Rule (ADR-0304 §2):** a repaint reruns the `paint` of what the rule after this one does not take over, but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
 published before at the same owner and ordinal when the paint that sealed it
 is clean, or when the run it sealed draws as that chunk does
@@ -1162,6 +1162,36 @@ costs one pass over it.
 (`tests/boundary_contents.rs`) pin the rule; flui-engine's
 `a_repainted_boundary_replays_the_chunks_that_did_not_change` pins the replay
 and its pixels on lavapipe.
+
+### A repaint takes over what its clean children left, and calls none of them
+
+**Rule (ADR-0304 §2):** a child painted beside siblings leaves one run of each list of its boundary's
+content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the content copies it
+(`ContentBuilder::splice` and the composer's `take_over`) and calls no render object of the subtree when
+
+- the child owes no paint work (`owes_paint_work`), which a mark or a layout anywhere below it in the
+  boundary sets on the way up;
+- it stands at the same `Spot`: every field of its `PaintSite` a recording can depend on. `Spot` takes a site
+  apart by name, so a field added to the site does not compile until someone decides whether it counts;
+- the stretch is settled. What changes below a child with no mark that reaches it, a queued boundary or a
+  composited-layer update, forgets the reach kept over it and unsettles its stretch in the same call
+  (`ReachCache`);
+- the stretch is of the content published before. It names the paint that left it (`PaintSerial`, never the
+  same for two) and the child whose stretch holds it, and both have to be the ones the walk came through;
+- each boundary slotted in it has a committed record that owes nothing.
+
+**Places are relative.** A stretch says where it begins in the one around it, so taking a group over or moving
+it in the content writes one stretch and leaves the ones inside it true.
+
+**What keeps none.** The only child of its parent: the parent's stretch holds it. A child painted twice in one
+content, a child left out by a clip, and anything after a pass that unwound, which clears them all.
+
+**A missing mark is visible** here too, for the whole subtree.
+
+**Tests:** `tests/taken_over.rs`;
+`random_edits::a_retained_scene_is_a_fresh_one_after_random_edits` compares every frame with a fresh owner's;
+`hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is` moves an anchor.
+`flui-layer`'s `tests/splice.rs` holds the copy to a recording of the same entries.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 
@@ -2066,7 +2096,8 @@ The paint walk mints each painted node's `TextSource` the same way and passes it
 `paint_raw` into its `PaintContext`, whose `text()` lends it only when the render object asks,
 so a render object can shape in paint what it draws. `CustomPainter::paint` receives a
 `CustomPaintContext` (`src/delegates/custom_paint_context.rs`) that `RenderCustomPaint` builds
-from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan. The painter's canvas is
+from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan, in the
+language `RenderCustomPaint` was given (`PainterLanguage`, ADR-0574 §2). The painter's canvas is
 taken from the recorder, in a save of its own, when it is first used, so one that bounds all it draws
 (`CustomPaintContext::draw_within`) costs a hidden row no canvas and no shaping. A painter that draws
 a chart label lays a `TextPainter` out through it, as Flutter's painter does in

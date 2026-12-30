@@ -32,6 +32,7 @@ use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_painting::typography::TextLanguage;
 use flui_painting::{FontCollection, TextContext, TextMeasurement, TextSizing};
 
 use super::node_record::NodeRecord;
@@ -285,12 +286,19 @@ pub(crate) fn read_ratio(source: TextSource<'_>) -> DevicePixelRatio {
 ///
 /// Measurement binds the shared resources to this presentation's sizing policy.
 /// Raw diagnostic shaping explicitly chooses fixed logical sizes.
-pub struct TextContextMut<'a>(RefMut<'a, TextContext>, TextSizing);
+pub struct TextContextMut<'a>(RefMut<'a, TextContext>, TextSizing, Option<TextLanguage>);
 
 impl TextContextMut<'_> {
-    /// Measure through this presentation's explicit numeric authority.
+    /// The loan for text that is in `language` where it names none.
+    pub(crate) fn in_language(mut self, language: Option<TextLanguage>) -> Self {
+        self.2 = language;
+        self
+    }
+
+    /// Measure through this presentation's explicit numeric authority, in the language of the loan
+    /// where the text names none.
     pub fn measurement(&mut self) -> TextMeasurement<'_> {
-        TextMeasurement::new(&mut self.0, &self.1)
+        TextMeasurement::new(&mut self.0, &self.1).default_language(self.2)
     }
 
     /// Resolve one size through an explicit override or this presentation.
@@ -339,6 +347,7 @@ pub(crate) fn lend(source: TextSource<'_>) -> crate::RenderResult<TextContextMut
     Ok(TextContextMut(
         context,
         source.sizing.cloned().unwrap_or_default(),
+        None,
     ))
 }
 

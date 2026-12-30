@@ -5986,8 +5986,8 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// Red-check: leave the report out of a paint, and the tint stays.
 /// ```diff
 /// src/painter_part.rs
-/// -            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled);
-/// +            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), None);
+/// -            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled, language);
+/// +            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), None, language);
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.
@@ -21421,6 +21421,8 @@ fn family_layout_geometry() {
             ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
             ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
             ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
+            ("custom_multi_child_layout_keeps_its_ids_between_layouts", layout_geometry::harness_custom_multi_child_layout_keeps_its_ids_between_layouts),
+            ("custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id", layout_geometry::harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id),
         ],
     );
 }

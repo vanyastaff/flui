@@ -1,8 +1,8 @@
 //! The pipelines of cut-outs: surfaces that are there where their alpha reaches a cutoff
 //! (`AlphaMode::Cutout`, ADR-0583).
 //!
-//! At four samples a cut-out is drawn twice in the opaque pass. First its depth alone, where the
-//! alpha says which samples of an edge it covers; then its light, where its depth is the one that
+//! At four samples a cut-out is drawn twice in the opaque pass. First its depth alone, at the samples
+//! of an edge its shader names (ADR-0619); then its light, where its depth is the one that
 //! stands. So the colour is stored whole at every sample it covers, and the surfaces of one mesh
 //! hide each other right in any order. At one sample a pixel is covered or not, and one draw does.
 
@@ -60,16 +60,21 @@ impl CutoutPipelines {
                         targets: &targets,
                         depth: depth.clone(),
                         samples,
-                        alpha_to_coverage: entry_point == COVERAGE,
+                        alpha_to_coverage: entry_point == BY_ALPHA,
                         cull,
                     },
                 )
             })
         };
+        // WebGL2 has no `gl_SampleMask`, and OpenGL has one path wherever it runs.
+        let by_samples = match gpu.device().adapter_info().backend {
+            wgpu::Backend::Gl => BY_ALPHA,
+            _ => "fs_cutout_depth",
+        };
         let four_samples = || CutoutSampledPipelines {
             depth: Some(build(
                 "FLUI Scene3d Cutout Depth Pipeline",
-                COVERAGE,
+                by_samples,
                 wgpu::ColorTargetState {
                     format: color_format,
                     blend: None,
@@ -106,8 +111,8 @@ impl CutoutPipelines {
     }
 }
 
-/// The entry point whose alpha is the share of a pixel's samples a cut-out covers.
-const COVERAGE: &str = "fs_cutout_coverage";
+/// The entry point whose alpha is the share of a pixel's samples a cut-out covers, for a device whose shaders name none.
+const BY_ALPHA: &str = "fs_cutout_depth_by_alpha";
 
 /// The shadow pipelines whose fragment stage reads the alpha of a material.
 fn shadow_pipelines(

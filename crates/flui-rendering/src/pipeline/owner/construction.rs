@@ -94,6 +94,7 @@ impl PipelineOwner {
             scene_frame: None,
             staged_scene: None,
             paint_scratch: None,
+            paint_serials: super::paint::PaintSerials::default(),
             orphans: Vec::new(),
             subtree_buffers: crate::storage::SubtreeBuffers::default(),
             removed_nodes: Vec::new(),

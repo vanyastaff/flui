@@ -1321,10 +1321,13 @@ fn paint_panic_reports_are_bounded_across_passes() {
     let mut scene = SceneHost::new();
     scene.run_frame(&mut owner).expect("contained");
 
-    // The column's repaint reaches every trip: the ten poisoned ones are filled without a
-    // report, and the ten that paint now panic for the first time.
+    // The ten poisoned ones are filled without a report, and the ten that are painted again now
+    // panic for the first time.
     second.arm(true);
-    owner.mark_needs_paint(root);
+    let trips = owner.render_tree().children(root).to_vec();
+    for trip in &trips[10..] {
+        owner.mark_needs_paint(*trip);
+    }
     scene.run_frame(&mut owner).expect("contained");
     let taken = owner.take_paint_panics();
     assert_eq!(

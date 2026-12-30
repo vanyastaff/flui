@@ -914,6 +914,10 @@ fn text_input_contracts() {
             text_field::a_field_of_many_lines_stands_tall_and_takes_breaks,
         ),
         (
+            "text_field::no debug output of a field holds what was typed",
+            text_field::no_debug_output_of_a_field_holds_what_was_typed,
+        ),
+        (
             "text_form_field::validator error reaches the input decorator error line",
             text_form_field::validator_error_reaches_the_input_decorator_error_line,
         ),
@@ -970,6 +974,18 @@ fn overlay_contracts() {
         (
             "dialog::a tap on an action fires its handler",
             dialog::a_tap_on_an_action_fires_its_handler,
+        ),
+        (
+            "dialog::actions too wide for a row stand in a column",
+            dialog::actions_too_wide_for_a_row_stand_in_a_column,
+        ),
+        (
+            "dialog::a dialog stands above the soft keyboard",
+            dialog::a_dialog_stands_above_the_soft_keyboard,
+        ),
+        (
+            "show_dialog::a shown dialog keeps clear of the safe area",
+            show_dialog::a_shown_dialog_keeps_clear_of_the_safe_area,
         ),
         (
             "show_dialog::dialog covers the page and a barrier tap dismisses it leaving page state intact",
