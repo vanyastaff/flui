@@ -2,7 +2,7 @@
 // (`image_shader.wgsl`) and a program's `flui_image` (`fragment_program_host.wgsl`) are one
 // picture by it (ADR-0501 §6, ADR-0564 §2).
 //
-// Needs `cubic.wgsl` and `include/cubic_fetch.wgsl` beside it. No function takes a derivative, so
+// Needs `include/nearest.wgsl`, `cubic.wgsl` and `include/cubic_fetch.wgsl` beside it. No function takes a derivative, so
 // each may be called in any control flow.
 
 // `FilterQuality::None`: the nearest texel, by the sampler.
@@ -75,12 +75,14 @@ fn readLevel(tex: texture_2d<f32>, samp: sampler, image: TiledImage, uv: vec2<f3
 
 // The texel `uv` falls in, as the texture holds it: `samp` is the nearest one, and tiles.
 fn nearestTexel(tex: texture_2d<f32>, samp: sampler, image: TiledImage, uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(tex, 0));
+    let texel = texel_at(uv * size);
     // A place that is no number is inside of nothing, as one past the edge.
-    let inside = (uv >= vec2<f32>(0.0)) & (uv < vec2<f32>(1.0));
+    let inside = (texel >= vec2<f32>(0.0)) & (texel < size);
     if (any(!inside & (image.tiles == vec2<u32>(TILE_DECAL)))) {
         return vec4<f32>(0.0);
     }
-    return textureSampleLevel(tex, samp, uv, 0.0);
+    return textureSampleLevel(tex, samp, (texel + vec2<f32>(0.5)) / size, 0.0);
 }
 
 // The weights of the taps of an axis of a cubic, those of a decal's texels past its edge gone.
