@@ -9,17 +9,32 @@ use crate::scene3d::morph::MorphWeights3d;
 /// much of each morph target shows. [`scene`](Self::scene) draws it.
 ///
 /// Two poses of one model mix, which is how an animation fades into another. A pose holds what it needs
-/// of its model, so an application may keep the one it showed last and fade from there, also when a fade
-/// is cut short by the next:
+/// of its model, so an application may keep the one it showed last, and a fade that is cut short by the
+/// next one goes on from there:
 ///
 /// ```
 /// use std::time::Duration;
-/// use flui_painting::scene3d::{Animation3d, ModelPose3d, Scene3d};
+/// use flui_painting::scene3d::{Animation3d, ModelPose3d};
 ///
-/// /// `share` goes from 0 to 1 while `next` takes over from what was `shown` when it started.
-/// fn fade(shown: &ModelPose3d, next: Animation3d<'_>, time: Duration, share: f64) -> Option<Scene3d> {
-///     let pose = shown.toward(&next.pose_at(time), share)?;
-///     Some(pose.scene())
+/// struct Figure {
+///     /// What the last frame showed.
+///     shown: ModelPose3d,
+///     /// What it showed when the present animation started.
+///     left: ModelPose3d,
+/// }
+///
+/// impl Figure {
+///     /// Another animation starts, also in the middle of a fade.
+///     fn change(&mut self) {
+///         self.left = self.shown.clone();
+///     }
+///
+///     /// `next` at `time` since it started. It has taken over after a fifth of a second.
+///     fn play(&mut self, next: Animation3d<'_>, time: Duration) {
+///         let share = (time.as_secs_f64() / 0.2).min(1.0);
+///         let pose = ModelPose3d::lerp(&self.left, &next.pose_at(time), share);
+///         self.shown = pose.expect("two poses of one model");
+///     }
 /// }
 /// ```
 #[derive(Clone, Debug)]
@@ -45,29 +60,28 @@ impl ModelPose3d {
         self.model.shown(&self.places, &self.weights)
     }
 
-    /// The pose `share` of the way from this one to `other`: this one at 0 and below, `other` at 1 and
-    /// above, and this one for a `share` that is not a number. `None` where `other` is a pose of another
-    /// model, whose nodes are not these.
+    /// The pose between `a` (`t = 0`) and `b` (`t = 1`), or `None` where they are poses of two models or `t`
+    /// is not finite. A clone of a [`Model3d`](super::Model3d) is the same model. The same file read again is
+    /// another, so an application that keeps a pose keeps its model too.
     ///
     /// Each node goes straight in its place and its size and turns along the shorter arc, in the space of
-    /// the node that holds it, and each weight goes straight. A part of the model one of the two leaves at
-    /// rest goes to its rest, or from it.
+    /// the node that holds it, and each weight goes straight. A `t` outside `0.0..=1.0` goes on the same way.
+    /// A part of the model one of the two leaves at rest goes to its rest, or from it.
     #[must_use]
-    pub fn toward(&self, other: &Self, share: f64) -> Option<Self> {
-        if !Arc::ptr_eq(&self.model, &other.model) {
+    pub fn lerp(a: &Self, b: &Self, t: f64) -> Option<Self> {
+        if !t.is_finite() || !Arc::ptr_eq(&a.model, &b.model) {
             return None;
         }
-        let share = if share > 0.0 { share.min(1.0) } else { 0.0 };
-        let places = self.places.iter().zip(&other.places);
-        let weights = self.weights.iter().zip(&other.weights);
+        let places = a.places.iter().zip(&b.places);
+        let weights = a.weights.iter().zip(&b.weights);
         Some(Self {
-            model: Arc::clone(&self.model),
-            places: places.map(|(from, to)| from.toward(to, share)).collect(),
+            model: Arc::clone(&a.model),
+            places: places.map(|(a, b)| Place::lerp(a, b, t)).collect(),
             weights: weights
-                .map(|(from, to)| {
-                    let shown = from.weights().iter().zip(to.weights());
-                    MorphWeights3d::new(shown.map(|(from, to)| {
-                        let [weight] = mix([f64::from(*from)], [f64::from(*to)], share);
+                .map(|(a, b)| {
+                    let shown = a.weights().iter().zip(b.weights());
+                    MorphWeights3d::new(shown.map(|(a, b)| {
+                        let [weight] = mix([f64::from(*a)], [f64::from(*b)], t);
                         weight as f32
                     }))
                 })

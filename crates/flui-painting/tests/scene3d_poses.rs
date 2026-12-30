@@ -1,6 +1,9 @@
 //! What a model shows between two of its poses.
 
-use std::{f64::consts::FRAC_1_SQRT_2, time::Duration};
+use std::{
+    f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4},
+    time::Duration,
+};
 
 use flui_foundation::{geometry::Matrix4, testing::heap::HeapCounts};
 use flui_painting::scene3d::{Model3d, ModelPose3d};
@@ -41,22 +44,22 @@ fn posed(mut file: File, poses: &[(&str, String, &str, &[f32])]) -> Model3d {
 /// Red-check: a node keeps the place of the first pose
 /// ```diff
 /// src/scene3d/model.rs
-/// -                translation: mix(from.translation, to.translation, share),
-/// +                translation: from.translation,
+/// -                translation: mix(a.translation, b.translation, t),
+/// +                translation: a.translation,
 /// ```
 ///
 /// Red-check: a node does not turn
 /// ```diff
 /// src/scene3d/model.rs
-/// -                rotation: from.rotation.slerp(to.rotation, share),
-/// +                rotation: from.rotation,
+/// -                rotation: a.rotation.slerp(b.rotation, t),
+/// +                rotation: a.rotation,
 /// ```
 ///
 /// Red-check: a node keeps its size
 /// ```diff
 /// src/scene3d/model.rs
-/// -                scale: mix(from.scale, to.scale, share),
-/// +                scale: from.scale,
+/// -                scale: mix(a.scale, b.scale, t),
+/// +                scale: a.scale,
 /// ```
 #[test]
 fn a_node_goes_between_two_poses() {
@@ -70,8 +73,8 @@ fn a_node_goes_between_two_poses() {
             ("grown", of(1, "scale"), VEC3, &[5.0, 1.0, 1.0]),
         ],
     );
-    let shown = |from: &ModelPose3d, to: &ModelPose3d, share: f64| {
-        let pose = from.toward(to, share).expect("poses of one model");
+    let shown = |a: &ModelPose3d, b: &ModelPose3d, t: f64| {
+        let pose = ModelPose3d::lerp(a, b, t).expect("poses of one model");
         pose.scene().instances()[0].transform
     };
     let (rest, far) = (model.pose(), pose(&model, "far"));
@@ -86,45 +89,57 @@ fn a_node_goes_between_two_poses() {
     let expected = at(0.0) * turn(-60.0) * Matrix4::scaling(7.0 / 3.0, 1.0, 1.0);
     assert_near(&shown(&turned, &grown, 1.0 / 3.0), &expected, "turn, size");
     // A mix is a pose, so a third one takes over from the middle of a fade.
-    let halfway = far.toward(&rest, 0.5).expect("poses of one model");
+    let halfway = ModelPose3d::lerp(&far, &rest, 0.5).expect("poses of one model");
     let expected = at(2.0) * turn(-45.0);
     assert_near(&shown(&halfway, &turned, 0.5), &expected, "cut short");
 }
 
-/// A share past either end stays at the end, as the overshoot of a spring asks for, and one that is not a
-/// number is the start.
+/// A mix is of nodes in the ones that hold them: under a node that turns by a quarter, one that stands two
+/// away goes round it two away. Half way between its two places in the world it would be 1.4 away.
 ///
-/// Red-check: a share goes past the end
+/// Red-check: a node does not turn
 /// ```diff
-/// src/scene3d/model/pose.rs
-/// -        let share = if share > 0.0 { share.min(1.0) } else { 0.0 };
-/// +        let share = if share > 0.0 { share } else { 0.0 };
-/// ```
-///
-/// Red-check: a share is taken as it is
-/// ```diff
-/// src/scene3d/model/pose.rs
-/// -        let share = if share > 0.0 { share.min(1.0) } else { 0.0 };
-/// +        let share = share.min(1.0);
+/// src/scene3d/model.rs
+/// -                rotation: a.rotation.slerp(b.rotation, t),
+/// +                rotation: a.rotation,
 /// ```
 #[test]
-fn a_share_past_an_end_stays_at_it() {
+fn a_node_keeps_its_distance_from_one_that_turns() {
+    let half = FRAC_1_SQRT_2 as f32;
+    let model = posed(
+        File::new(r#"{"children":[1]},{"mesh":0,"translation":[2,0,0]}"#),
+        &[("turned", of(0, "rotation"), VEC4, &[0.0, 0.0, half, half])],
+    );
+    let mixed = ModelPose3d::lerp(&model.pose(), &pose(&model, "turned"), 0.5);
+    let scene = mixed.expect("one model").scene();
+    let expected = Matrix4::rotation_z(FRAC_PI_4) * Matrix4::translation(2.0, 0.0, 0.0);
+    assert_near(&scene.instances()[0].transform, &expected, "half way");
+}
+
+/// A mix goes on past either end, as a spring that overshoots asks for, and is at each end what stands there.
+/// There is none at a `t` that is not finite.
+///
+/// Red-check: a mix at no number is one
+/// ```diff
+/// src/scene3d/model/pose.rs
+/// -        if !t.is_finite() || !Arc::ptr_eq(&a.model, &b.model) {
+/// +        if !Arc::ptr_eq(&a.model, &b.model) {
+/// ```
+#[test]
+fn a_mix_goes_on_past_its_ends() {
     let model = posed(
         File::new(r#"{"mesh":0,"translation":[1,0,0]}"#),
         &[("far", of(0, "translation"), VEC3, &[3.0, 0.0, 0.0])],
     );
     let (rest, far) = (model.pose(), pose(&model, "far"));
-    for (share, expected) in [
-        (0.0, 1.0),
-        (1.0, 3.0),
-        (-0.5, 1.0),
-        (1.5, 3.0),
-        (f64::NEG_INFINITY, 1.0),
-        (f64::INFINITY, 3.0),
-        (f64::NAN, 1.0),
-    ] {
-        let scene = rest.toward(&far, share).expect("one model").scene();
-        assert_eq!(place(&scene, 0), [expected, 0.0, 0.0], "{share}");
+    for (t, expected) in [(0.0, 1.0), (1.0, 3.0), (-0.5, 0.0), (1.5, 4.0)] {
+        let scene = ModelPose3d::lerp(&rest, &far, t)
+            .expect("one model")
+            .scene();
+        assert_eq!(place(&scene, 0), [expected, 0.0, 0.0], "{t}");
+    }
+    for t in [f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+        assert!(ModelPose3d::lerp(&rest, &far, t).is_none(), "{t}");
     }
 }
 
@@ -133,15 +148,15 @@ fn a_share_past_an_end_stays_at_it() {
 /// Red-check: a mesh keeps the shape of the first pose
 /// ```diff
 /// src/scene3d/model/pose.rs
-/// -                        let [weight] = mix([f64::from(*from)], [f64::from(*to)], share);
-/// +                        let [weight] = mix([f64::from(*from)], [f64::from(*to)], 0.0);
+/// -                        let [weight] = mix([f64::from(*a)], [f64::from(*b)], t);
+/// +                        let [weight] = mix([f64::from(*a)], [f64::from(*b)], 0.0);
 /// ```
 #[test]
 fn a_shape_goes_between_two_poses() {
     let file = two_targets(r#"{"mesh":0,"weights":[1,0]}"#, "");
     let model = posed(file, &[("open", of(0, "weights"), SCALAR, &[0.0, 1.0])]);
     let open = pose(&model, "open");
-    let quarter = model.pose().toward(&open, 0.25).expect("one model");
+    let quarter = ModelPose3d::lerp(&model.pose(), &open, 0.25).expect("one model");
     // The targets take the vertex 1 and 10 along `x`.
     assert_eq!(drawn(&quarter.scene())[0], 0.75 + 2.5);
 }
@@ -152,8 +167,8 @@ fn a_shape_goes_between_two_poses() {
 /// Red-check: a size loses its sign
 /// ```diff
 /// src/scene3d/model.rs
-/// -                scale: mix(from.scale, to.scale, share),
-/// +                scale: mix(from.scale.map(f64::abs), to.scale.map(f64::abs), share),
+/// -                scale: mix(a.scale, b.scale, t),
+/// +                scale: mix(a.scale.map(f64::abs), b.scale.map(f64::abs), t),
 /// ```
 #[test]
 fn a_mirrored_node_stays_mirrored_between_two_poses() {
@@ -161,7 +176,7 @@ fn a_mirrored_node_stays_mirrored_between_two_poses() {
         File::new(r#"{"mesh":0,"scale":[-1,1,1]}"#),
         &[("grown", of(0, "scale"), VEC3, &[-3.0, 1.0, 1.0])],
     );
-    let half = model.pose().toward(&pose(&model, "grown"), 0.5);
+    let half = ModelPose3d::lerp(&model.pose(), &pose(&model, "grown"), 0.5);
     let scene = half.expect("one model").scene();
     let expected = Matrix4::scaling(-2.0, 1.0, 1.0);
     assert_near(&scene.instances()[0].transform, &expected, "half way");
@@ -173,8 +188,8 @@ fn a_mirrored_node_stays_mirrored_between_two_poses() {
 /// Red-check: every two poses mix
 /// ```diff
 /// src/scene3d/model/pose.rs
-/// -        if !Arc::ptr_eq(&self.model, &other.model) {
-/// +        if false {
+/// -        if !t.is_finite() || !Arc::ptr_eq(&a.model, &b.model) {
+/// +        if !t.is_finite() {
 /// ```
 #[test]
 fn poses_of_two_models_do_not_mix() {
@@ -182,10 +197,10 @@ fn poses_of_two_models_do_not_mix() {
     let read = || file.read().expect("the model reads");
     let (one, another) = (read(), read());
     let kept = one.pose();
-    assert!(kept.toward(&another.pose(), 0.5).is_none());
+    assert!(ModelPose3d::lerp(&kept, &another.pose(), 0.5).is_none());
     let clone = one.clone();
     drop(one);
-    let mixed = kept.toward(&clone.pose(), 0.5).expect("one model");
+    let mixed = ModelPose3d::lerp(&kept, &clone.pose(), 0.5).expect("one model");
     drop((kept, clone));
     assert_eq!(place(&mixed.scene(), 0), [1.0, 0.0, 0.0]);
 }
@@ -200,8 +215,11 @@ fn a_mix_allocates_once_for_any_number_of_nodes() {
         let far = ("far", of(1, "translation"), VEC3, &[8.0, 0.0, 0.0][..]);
         let model = posed(file, &[far]);
         let (rest, far) = (model.pose(), pose(&model, "far"));
-        let (counts, mixed) = HeapCounts::during(|| rest.toward(&far, 0.5));
-        assert_eq!(mixed.expect("one model").scene().instances().len(), children);
+        let (counts, mixed) = HeapCounts::during(|| ModelPose3d::lerp(&rest, &far, 0.5));
+        assert_eq!(
+            mixed.expect("one model").scene().instances().len(),
+            children
+        );
         assert_eq!(counts.allocations, 1, "{children} nodes");
     }
 }

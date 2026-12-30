@@ -124,16 +124,16 @@ pub(super) struct Pose {
 }
 
 impl Place {
-    /// The place `share` of the way from this one to `to`, which is another of the same node.
-    fn toward(&self, to: &Self, share: f64) -> Self {
-        match (self, to) {
-            (Self::Posed(from), Self::Posed(to)) => Self::Posed(Pose {
-                translation: mix(from.translation, to.translation, share),
-                rotation: from.rotation.slerp(to.rotation, share),
-                scale: mix(from.scale, to.scale, share),
+    /// The place between `a` (`t = 0`) and `b` (`t = 1`), two of the same node.
+    fn lerp(a: &Self, b: &Self, t: f64) -> Self {
+        match (a, b) {
+            (Self::Posed(a), Self::Posed(b)) => Self::Posed(Pose {
+                translation: mix(a.translation, b.translation, t),
+                rotation: a.rotation.slerp(b.rotation, t),
+                scale: mix(a.scale, b.scale, t),
             }),
             // No animation moves what a matrix placed, so the two are one.
-            _ => *self,
+            _ => *a,
         }
     }
 
@@ -291,7 +291,7 @@ impl<'a> Animation3d<'a> {
     }
 
     /// How the model stands `time` after the animation starts, to mix with another pose of it
-    /// ([`ModelPose3d::toward`]). [`scene_at`](Self::scene_at) is the scene of this pose.
+    /// ([`ModelPose3d::lerp`]). [`scene_at`](Self::scene_at) is the scene of this pose.
     #[must_use]
     pub fn pose_at(&self, time: Duration) -> ModelPose3d {
         let mut pose = ModelPose3d::at_rest(self.model);

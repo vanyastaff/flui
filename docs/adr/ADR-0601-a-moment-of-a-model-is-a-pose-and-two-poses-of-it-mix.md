@@ -57,13 +57,13 @@ that made it.
 
 ### §2 Two poses of one model mix
 
-`pose.toward(&other, share)` answers the pose `share` of the way: a translation, a scale and a weight go
-straight, a rotation along the shorter arc. The share is held between 0 and 1, since a spring that overshoots
-would fold a model past its poses, and one that is not a number is 0. The mix is a pose, so three are mixed
-by two calls.
+`ModelPose3d::lerp(&a, &b, t)` answers the pose between two: a translation, a scale and a weight go straight,
+a rotation along the shorter arc. It is said as `Path::lerp` and `Gradient::lerp` are, with the same `Option`
+and the same `t`, which a spring may take past an end. The mix is a pose, so three are mixed by two calls.
 
 The answer is `None` where the two are poses of different models, told by the identity of the model and not
-by the number of its nodes. A clone is the same model, and a file read again is another.
+by the number of its nodes, and where `t` is not finite. A clone is the same model, and a file read again is
+another.
 
 A node one of the two animations does not move is at rest in its pose, and goes to its rest or from it. No
 weight is divided among clips, so none lessens another.
@@ -71,7 +71,7 @@ weight is divided among clips, so none lessens another.
 ### §3 The course of a fade is the caller's
 
 How long a fade takes, along which curve, and at which time each animation is while it goes, the application
-says by the share and the times it asks for. One that is cut short keeps the pose it showed last and goes on
+says by the `t` and the times it asks for. One that is cut short keeps the pose it showed last and goes on
 from there.
 
 ### Consequences
@@ -90,10 +90,11 @@ from there.
 
 ### Confirmation
 
-- `scene3d_poses`: `a_node_goes_between_two_poses`, `a_share_past_an_end_stays_at_it`,
-  `a_shape_goes_between_two_poses`, `a_mirrored_node_stays_mirrored_between_two_poses`,
+- `scene3d_poses`: `a_node_goes_between_two_poses`, `a_node_keeps_its_distance_from_one_that_turns`,
+  `a_mix_goes_on_past_its_ends`, `a_shape_goes_between_two_poses`,
+  `a_mirrored_node_stays_mirrored_between_two_poses`,
   `poses_of_two_models_do_not_mix`, `a_mix_allocates_once_for_any_number_of_nodes`.
-- The pose of `Animation3d::pose_at` has no lifetime: the example of `ModelPose3d` keeps one.
+- A pose outlives the model it was asked of: `poses_of_two_models_do_not_mix` drops the model first.
 
 ## Pros and cons of the options
 
@@ -102,7 +103,7 @@ from there.
 - Good, because a tool may write it: Bevy loads its `BlendGraph` from a file (`graph.rs:114`), with masks and
   with nodes that add.
 - Bad, because it is a second tree beside that of the views, with its own nodes, weights and identities, to
-  say what an expression over poses says: `idle.toward(&walk.toward(&run, 0.5), share)`.
+  say what an expression over poses says: `lerp(&idle, &lerp(&walk, &run, 0.5)?, t)`.
 
 ### Option 2: two animations and a share
 
