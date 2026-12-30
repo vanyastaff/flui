@@ -42,8 +42,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
     let uy = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
     let unit = vec2<f32>(ux[vi], uy[vi]);
     let fringe_device = 1.5;
-    let col0_len = max(length(img_u.transform.xy), 1e-6);
-    let col1_len = max(length(img_u.transform.zw), 1e-6);
+    let col0_len = max(length(img_u.transform.xy), 1e-18);
+    let col1_len = max(length(img_u.transform.zw), 1e-18);
     let size_safe = max(img_u.bounds.zw, vec2<f32>(1e-6));
     let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
     let local_pos = (unit * (1.0 + 2.0 * expand) - expand) * img_u.bounds.zw;

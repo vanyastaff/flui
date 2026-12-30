@@ -236,8 +236,8 @@ fn stepsThrough(linear: vec4<f32>) -> vec4<f32> {
 /// Where the middle of `bounds` (`[x, y, width, height]`) lies in the pass, in device pixels from
 /// its first texel, under the map `linear` and `translate`. The pass begins at `origin`.
 ///
-/// The two large terms, the translation and the origin, go first: far down a page their
-/// difference is exact where a place on the page is not.
+/// The place of the box and the origin, both large far down a page, are subtracted before the half
+/// size is added: past 2^23 pixels an `f32` holds their difference and not the half.
 fn middleInPass(linear: vec4<f32>, translate: vec2<f32>, bounds: vec4<f32>, origin: vec2<f32>) -> vec2<f32> {
     let map = mat2x2<f32>(linear.xy, linear.zw);
     return (map * bounds.xy + (translate - origin)) + map * (0.5 * bounds.zw);
