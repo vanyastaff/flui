@@ -96,7 +96,7 @@ pub(super) struct CopyLevels {
 
 impl CopyLevels {
     /// Puts the draws of `segment` in the order of their levels, each level in the recorded one, with
-    /// the quads of a level that read next to each other: in one run, or in one for each mask that cuts some, which
+    /// the quads of a level that read next to each other: in one run, or in one for each stretch that one mask cuts, which
     /// share a copy. A run whose draws have several levels comes apart.
     pub(super) fn order(&mut self, segment: &mut DrawSegment) {
         let Some(first) = segment.runs.iter().position(|run| reads(&run.kind)) else {

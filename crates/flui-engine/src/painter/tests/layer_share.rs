@@ -452,7 +452,7 @@ fn clipped_cards(count: u32, clip: impl Fn(&mut FramePainter, Rect<f64>)) -> Vec
 }
 
 /// Layers cut by more shapes than a table of clips holds share a target, and as many segments show it as tables of
-/// clips are filled. A layer that takes a mask shares none.
+/// clips are filled. One that a mask cuts names no shape of the table and shares like the others.
 #[test]
 fn clipped_layers_share_past_the_table_of_clips() {
     let round = |painter: &mut FramePainter, area: Rect<f64>| {
@@ -466,11 +466,10 @@ fn clipped_layers_share_past_the_table_of_clips() {
     let many = clipped_cards(room as u32 + 2, round);
     let target = format!("target of {}", room + 2);
     assert_eq!(many, [&target, &whole[1], "segment with 2"]);
-    let masked = clipped_cards(2, |painter, area| {
-        round(painter, area);
-        round(painter, area.translate(Vec2::new(5.0, 5.0)));
+    let masked = clipped_cards(room as u32 + 2, |painter, area| {
+        painter.clip_path(&leaf(area));
     });
-    assert_eq!(masked[..2], ["target of 1", "target of 1"]);
+    assert_eq!(masked, [target, format!("segment with {}", room + 2)]);
 }
 
 /// One segment holds the textures of its layers up to the pixels of the attachment. The layer past

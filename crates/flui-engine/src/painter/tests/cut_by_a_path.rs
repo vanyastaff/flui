@@ -90,7 +90,7 @@ fn contents_cut_by_a_mask_look_as_on_their_own() {
                         let cut = area.inflate(-2.6, -2.3);
                         painter.save();
                         let edge = [Clip::AntiAlias, Clip::HardEdge][random.below(4) as usize / 3];
-                        match random.below(6) {
+                        match random.below(7) {
                             0 | 1 => cut_to_ticket(painter, cut, edge),
                             2 => {
                                 let round =
@@ -108,6 +108,10 @@ fn contents_cut_by_a_mask_look_as_on_their_own() {
                             }
                             4 => painter
                                 .clip_rrect(RRect::from_rect_circular(cut, 7.0), Clip::AntiAlias),
+                            5 => {
+                                let hole = ticket(cut.inflate(-6.0, -6.0));
+                                painter.clip_path_operation(&hole, edge, ClipOp::Difference);
+                            }
                             _ => {}
                         }
                         for _ in 0..=random.below(2) {
@@ -248,13 +252,15 @@ fn a_layer_under_a_refused_clip_refuses_the_frame() {
             Rect::from_xywh(-1e200, -1e200, 2e200, 2e200),
             Clip::AntiAlias,
         );
-        layer(
-            painter,
-            Rect::from_xywh(50e-200, 4e-200, 30e-200, 30e-200),
-            &paint,
-            color,
-        );
+        let area = Rect::from_xywh(50e-200, 4e-200, 30e-200, 30e-200);
+        painter.save_layer(Some(area), &paint);
+        let inner = area.inflate(-1e-200, -1e-200);
+        painter.draw_rect(inner, &Paint::fill(color));
+        painter.draw_rect(inner, &Paint::fill(color));
+        painter.restore_layer();
         painter.restore();
     });
-    assert!(frame.is_err());
+    let error = frame.err().map(|error| format!("{error:?}"));
+    let refused = "InvalidGeometry(NonFinite { context: \"clip point\" })";
+    assert_eq!(error.as_deref(), Some(refused));
 }

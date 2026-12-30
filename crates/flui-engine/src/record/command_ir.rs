@@ -752,6 +752,11 @@ impl RecordedRun {
         self.form != crate::record::clip_chain::ClipForm::Scissor && self.clip.has_antialias()
     }
 
+    /// Whether what is under its quads is copied before it is drawn.
+    pub(crate) const fn takes_a_copy(&self) -> bool {
+        matches!(self.kind, DrawRun::ReadingImage(_)) && !self.shares_copy
+    }
+
     /// Takes `ink` into what the run may change, as draws are added to it:
     /// not known once either is not.
     pub(crate) fn reach_further(&mut self, ink: Option<PixelBox>) {

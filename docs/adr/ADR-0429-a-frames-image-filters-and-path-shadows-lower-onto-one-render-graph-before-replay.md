@@ -166,9 +166,9 @@ The textures of the contents one segment draws are held until it does, which are
 attachment has pixels at most, or those of one content (of shadows the tiles are counted, whose sheet may
 leave as many empty, or 131 072), beside the shared targets an earlier segment has shown; the content past that begins another segment. So
 does one whose shape has no room in the segment's table of clips. One that a mask cuts, as a path or several shapes ask, is a quad of the segment too: its run binds the mask of its
-chain, as a run of boxes or text under that clip does, and the mask is drawn once and kept (ADR-0499 §6). A shadow under a
-mode whose coverage the blender cannot take (`BlendMode::coverage_must_not_fold`), keep a composite pass
-of their own, and no segment is joined past it, nor
+chain, as a run of boxes or text under that clip does. Clips of one shape at one place in a pixel share the texture of their mask, which is kept (ADR-0499 §6). A shadow under a
+mode whose coverage the blender cannot take (`BlendMode::coverage_must_not_fold`) keeps a composite pass
+of its own, and no segment is joined past it, nor
 past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
 quads that end its items. Segments with nothing between them, as a group that fades without a target
 leaves behind, are joined alike.
@@ -187,7 +187,7 @@ pixels under the quads of the run are copied, and the pass goes on with the quad
 one each card of a page is a ground, such a quad and a label on it, and needs a copy of its own. Draws that share no
 pixel give the same image in any order, so each draw has a level, the copies taken before it: the highest
 level under it, and one more for a quad that reads. None of the quads of a level lies on another, so one copy holds what is
-under them all: they are one run, or one for each mask that cuts some of them, next to each other
+under them all: they are one run, or one for each stretch of neighbours one chain cuts, next to each other
 (`RecordedRun::shares_copy`), and a page whose draws are smoothed by coverage needs as many copies as its highest pile of such quads. A run whose draws have several
 levels comes apart, which costs a draw call a piece and moves no instance; past 8 pieces it stays one, of the highest
 level its draws have. Shapes that

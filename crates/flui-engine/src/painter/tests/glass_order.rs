@@ -546,7 +546,7 @@ fn a_turned_pane_is_no_softer_beside_a_mesh() {
     assert!(worst.0 <= 1, "{worst:?} levels off, x, y");
 }
 
-/// Cards with nothing on them are one pass too: at the end of a frame, before a layer, and before a pane
+/// Cards with nothing on them are one pass too: at the end of a frame, before a shape mixed apart, and before a pane
 /// of another group. One card keeps the pass it has.
 #[test]
 fn cards_with_nothing_on_them_share_a_pass() {
@@ -560,10 +560,10 @@ fn cards_with_nothing_on_them_share_a_pass() {
     let together = ["pane", "pane", "pane", "segment over 3"];
     assert_eq!(cards(3, |_| {}), together);
     assert_eq!(cards(1, |_| {}), ["pane"]);
-    let before_a_layer = cards(3, |painter| {
+    let before_a_shape = cards(3, |painter| {
         mixed_apart(painter);
     });
-    assert_eq!(before_a_layer, [&together[..], &["other"]].concat());
+    assert_eq!(before_a_shape, [&together[..], &["other"]].concat());
     // A layer that fades nothing leaves its draws to the order, and they draw the panes.
     let before_draws = cards(3, |painter| {
         painter.save_layer(None, &Paint::fill(Color::BLACK));
@@ -571,13 +571,13 @@ fn cards_with_nothing_on_them_share_a_pass() {
         painter.restore_layer();
     });
     assert_eq!(before_draws, together);
-    // The first thing in this one is a layer that fades.
-    let before_a_nested_layer = cards(3, |painter| {
+    // The first thing in this one is mixed with a copy of the panes.
+    let before_a_shape_in_a_layer = cards(3, |painter| {
         painter.save_layer(None, &Paint::fill(Color::BLACK));
         mixed_apart(painter);
         painter.restore_layer();
     });
-    assert_eq!(before_a_nested_layer, before_a_layer);
+    assert_eq!(before_a_shape_in_a_layer, before_a_shape);
     let before_a_pane = cards(3, |painter| {
         pane(painter, card(4), &BackdropGroupKey::new());
     });

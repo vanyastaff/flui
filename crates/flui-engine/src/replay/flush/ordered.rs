@@ -13,7 +13,7 @@ use super::clip_stretch::{ClipStretch, clip_stretches};
 use super::run_clip::{reads_a_mask, run_clip};
 use super::{
     DrawRun, DrawSegment, GpuResources, GradientKind, MeshBuffers, OpenPass, ScissorRect,
-    beneath::{quads_of_one_copy, takes_a_copy},
+    beneath::quads_of_one_copy,
     coverage::run_needs_portable,
     early_z::OrdinaryInputs,
     path_meshes::{PreparedResidentMeshes, PreparedTess},
@@ -784,7 +784,7 @@ pub(crate) fn pass_end(device: &wgpu::Device, segment: &DrawSegment, start: usiz
             return start + offset;
         }
         // What it reads is what the pass before it leaves.
-        if offset > 0 && takes_a_copy(run) {
+        if offset > 0 && run.takes_a_copy() {
             return start + offset;
         }
         let asked = PassKind::of(segment, run);
@@ -979,7 +979,7 @@ impl GpuReplay {
         // Asked before anything of the segment is uploaded.
         // Opaque boxes hide what is painted up to the first run that reads what is under it: that is
         // most of a page, whose draws the run order brings before such a run where they do not meet it.
-        let first_reading = segment.runs.iter().position(takes_a_copy);
+        let first_reading = segment.runs.iter().position(RecordedRun::takes_a_copy);
         let hidden = 0..first_reading.unwrap_or(segment.runs.len());
         let occluder_depth = self.take_occluder_depth(segment, hidden.clone(), ctx);
         let (stop_binding, base_stop) = self.prepare_gradient_stops(segment, ctx)?;
@@ -1185,7 +1185,7 @@ impl GpuReplay {
         // first content pass, including the complete pooled attachment.
         let first_owns_load = segment.runs.get(first).is_some_and(|run| {
             !run_needs_portable(ctx.device, segment, run)
-                && !takes_a_copy(run)
+                && !run.takes_a_copy()
                 && inputs.draws_in_a_shared_pass(run)
         });
         if !first_owns_load
@@ -1217,7 +1217,7 @@ impl GpuReplay {
                 }
                 _ => {
                     let end = pass_end(ctx.device, segment, cursor);
-                    if takes_a_copy(run)
+                    if run.takes_a_copy()
                         && let Some(copy) = inputs
                             .external_images
                             .and_then(|images| images.beneath.as_ref())

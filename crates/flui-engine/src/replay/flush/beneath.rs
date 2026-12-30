@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use super::{DrawRun, DrawSegment};
+use super::DrawSegment;
 use crate::{
     device::{RenderTarget, domain::PreparedCost},
     error::{Error, Result},
@@ -19,11 +19,6 @@ use crate::{
     replay::{GpuReplay, ReplayContext},
     resources::texture_pool::PooledTexture,
 };
-
-/// Whether what is under `run` is copied before it is drawn.
-pub(super) const fn takes_a_copy(run: &RecordedRun) -> bool {
-    matches!(run.kind, DrawRun::ReadingImage(_)) && !run.shares_copy
-}
 
 /// The quads that read the copy taken for the first of `runs`.
 pub(super) fn quads_of_one_copy(runs: &[RecordedRun]) -> Range<usize> {
@@ -43,7 +38,7 @@ pub(super) fn quads_of_one_copy(runs: &[RecordedRun]) -> Range<usize> {
 fn quads_by_copy(segment: &DrawSegment) -> impl Iterator<Item = Range<usize>> {
     let runs = &segment.runs;
     (0..runs.len())
-        .filter(|&at| takes_a_copy(&runs[at]))
+        .filter(|&at| runs[at].takes_a_copy())
         .map(|at| quads_of_one_copy(&runs[at..]))
 }
 
