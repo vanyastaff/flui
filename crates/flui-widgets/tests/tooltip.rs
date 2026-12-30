@@ -20,9 +20,15 @@ use flui_widgets::{
     Row, SingleChildScrollView, SizedBox, WidgetsApp,
 };
 
-/// The tips that stand, by their words, and where.
+/// A tip that stands: its words, and where it is.
+type Tip = (String, Rc<Cell<Option<Rect>>>);
+
+/// No tip shows.
+const NONE: [&str; 0] = [];
+
+/// The tips that stand.
 #[derive(Clone, Default)]
-struct Shown(Rc<RefCell<Vec<(String, Rc<Cell<Option<Rect>>>)>>>);
+struct Shown(Rc<RefCell<Vec<Tip>>>);
 
 /// A tip 100 by 30 that is written down while it stands.
 #[derive(Clone, StatefulView)]
@@ -187,7 +193,7 @@ fn a_tip_shows_under_a_view_the_pointer_rests_on() {
     let mut scene = Scene::toolbar();
     scene.point(50.0, 20.0);
     scene.wait(ms(400));
-    assert!(scene.words().is_empty(), "the pointer may be passing");
+    assert_eq!(scene.words(), NONE, "the pointer may be passing");
     scene.wait(ms(150));
     assert_eq!(scene.words(), ["Cut"]);
     let tip = scene.shown.rect();
@@ -202,7 +208,7 @@ fn a_tip_shows_under_a_view_the_pointer_rests_on() {
         "the pointer may be on its way to it"
     );
     scene.wait(ms(100));
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     scene.t.finish();
 }
 
@@ -226,7 +232,7 @@ fn the_pointer_may_rest_on_the_tip() {
     assert_eq!(scene.words(), ["Cut"]);
     scene.point(300.0, 200.0);
     scene.wait(ms(150));
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     scene.t.finish();
 }
 
@@ -261,7 +267,7 @@ fn the_next_tip_along_a_toolbar_does_not_wait() {
     scene.wait(ms(1000));
     scene.point(50.0, 20.0);
     scene.wait(ms(100));
-    assert!(scene.words().is_empty(), "the user is reading no more");
+    assert_eq!(scene.words(), NONE, "the user is reading no more");
     scene.t.finish();
 }
 
@@ -307,7 +313,7 @@ fn escape_takes_the_tip_and_nothing_else() {
     scene.press("Tab");
     assert_eq!(scene.words(), ["Cut"]);
     scene.press("Escape");
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     assert_eq!(dismissed.get(), 0);
     scene.press("Escape");
     assert_eq!(dismissed.get(), 1, "the button still has the focus");
@@ -331,7 +337,7 @@ fn a_press_takes_the_tip_away() {
     scene.mouse.press(&mut scene.t, at(50.0, 20.0));
     scene.mouse.release(&mut scene.t);
     scene.wait(ms(1000));
-    assert!(scene.words().is_empty(), "a press before it showed");
+    assert_eq!(scene.words(), NONE, "a press before it showed");
 
     scene.point(300.0, 200.0);
     scene.point(50.0, 20.0);
@@ -354,7 +360,7 @@ fn a_press_elsewhere_takes_the_tip_away() {
     scene.press("Tab");
     scene.mouse.press(&mut scene.t, at(300.0, 250.0));
     scene.wait(FRAME);
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     scene.mouse.release(&mut scene.t);
     scene.t.finish();
 }
@@ -379,7 +385,7 @@ fn a_finger_that_rests_brings_the_tip_up() {
     scene.wait(ms(1400));
     assert_eq!(scene.words(), ["Cut"]);
     scene.wait(ms(200));
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     scene.t.finish();
 }
 
@@ -403,7 +409,7 @@ fn the_tip_of_the_inner_view_shows() {
     assert_eq!(scene.words(), ["Delete"]);
     scene.point(10.0, 200.0);
     scene.wait(ms(200));
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     scene.t.finish();
 }
 
@@ -452,7 +458,7 @@ fn a_view_that_goes_takes_its_tip_along() {
         .t
         .replace_root(WidgetsApp::new(SizedBox::new(10.0, 10.0)));
     scene.wait(ms(50));
-    assert!(scene.words().is_empty());
+    assert_eq!(scene.words(), NONE);
     scene.t.finish();
 }
 
@@ -475,9 +481,7 @@ fn a_tip_names_an_icon() {
     laid.tick();
     let act = |laid: &mut LaidOut, action: Action| {
         let tree = laid.a11y_tree().expect("published semantics");
-        let mut cut = tree
-            .nodes()
-            .filter(|node| node.label().as_deref() == Some("Cut"));
+        let mut cut = tree.nodes().filter(|node| node.label() == Some("Cut"));
         let node = cut.next().expect("the icon has a name");
         assert!(cut.next().is_none(), "and one node says it");
         assert!(node.supports_action(Action::Click), "the button's");
@@ -496,7 +500,7 @@ fn a_tip_names_an_icon() {
     act(&mut laid, Action::ShowTooltip);
     assert_eq!(shown.words(), ["Cut"]);
     act(&mut laid, Action::HideTooltip);
-    assert!(shown.words().is_empty());
+    assert_eq!(shown.words(), NONE);
 }
 
 /// Words that change while they show are shown as they are now, and none are no tip.
