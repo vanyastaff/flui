@@ -465,6 +465,14 @@ fn a_secondary_click_moves_no_page() {
     let field = EditableText::new(text.clone(), Rc::clone(&focus));
     let (mut t, scroll) = cut_by_the_edge(field, &focus);
     let before = scroll.pixels();
+    // The field has the focus already, so the click is not what brings it.
+    let _ = focus.request_focus();
+    for _ in 0..30 {
+        t.pump_for(Duration::from_millis(16));
+    }
+    assert!(scroll.pixels() > before);
+    scroll.jump_to(before).expect("no build is running");
+    t.pump();
     let click = Pointer::mouse(LogicalPoint::new(5.0, 595.0))
         .press(PointerButton::Secondary)
         .release(PointerButton::Secondary);
