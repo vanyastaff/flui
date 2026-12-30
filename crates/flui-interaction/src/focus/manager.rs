@@ -1546,7 +1546,7 @@ impl FocusManager {
     /// node is alive, attached and owned by this manager. A node of another
     /// window's tree never qualifies, so a key cannot reach its handlers.
     #[must_use]
-    pub fn unfocused_key_target(&self) -> Option<Rc<FocusNode>> {
+    pub(crate) fn unfocused_key_target(&self) -> Option<Rc<FocusNode>> {
         self.unfocused_key_claims
             .borrow()
             .iter()

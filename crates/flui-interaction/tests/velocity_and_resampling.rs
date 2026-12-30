@@ -14,7 +14,7 @@ use flui_interaction::events::{
     pointer::ScrollUnit,
 };
 use flui_interaction::gesture::{GestureValues, VelocityEstimator, VelocityTracker};
-use flui_interaction::pointer::{PointerEventResampler, SamplingClock};
+use flui_interaction::pointer::PointerEventResampler;
 use flui_interaction::{
     binding::GestureBinding,
     gesture::{
@@ -846,16 +846,14 @@ fn boundary_pressure_preserves_reused_contacts_and_shared_delivery() {
     );
 }
 
-/// A Manual sampling clock installed on the binding still paces moves frame
+/// A sample period set on the binding paces moves frame
 /// by frame instead of holding them until the pointer lifts.
-fn manual_clock_does_not_starve_moves() {
+fn a_set_sample_period_paces_moves_frame_by_frame() {
     let binding = Rc::new(GestureBinding::new());
     binding
         .set_resampling_enabled(true)
         .expect("no active pointers");
-    binding.set_sampling_clock(SamplingClock::Manual {
-        period: Duration::from_millis(16),
-    });
+    binding.set_sample_period(Duration::from_millis(16));
     let moves = Rc::new(RefCell::new(0_u32));
     let seen = Rc::clone(&moves);
     let handler: PointerRouteHandler = Rc::new(move |event| {
@@ -948,7 +946,10 @@ fn resampler_interpolates_on_event_time_and_never_drops_terminals() {
                 "overflow keeps terminals",
                 overflow_keeps_terminals_and_the_newest_move,
             ),
-            ("manual clock", manual_clock_does_not_starve_moves),
+            (
+                "manual clock",
+                a_set_sample_period_paces_moves_frame_by_frame,
+            ),
             (
                 "failed delivery preserves accepted terminal debt",
                 failed_delivery_preserves_accepted_terminal_debt,

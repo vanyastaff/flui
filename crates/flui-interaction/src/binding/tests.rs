@@ -329,9 +329,7 @@ fn resampling_never_crosses_a_reused_pointer_sequence() {
 
     let binding = Rc::new(GestureBinding::new());
     set_resampling(&binding, true);
-    binding.set_sampling_clock(SamplingClock::Fixed {
-        period: Duration::from_millis(8),
-    });
+    binding.set_sample_period(Duration::from_millis(8));
 
     let moves = Rc::new(RefCell::new(Vec::new()));
     let replaced_sequence = Rc::new(Cell::new(false));
