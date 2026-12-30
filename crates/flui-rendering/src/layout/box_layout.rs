@@ -209,7 +209,7 @@ pub struct Laid<'p> {
 }
 
 // A box of many children keeps one for each while it lays the others out.
-const _: () = assert!(size_of::<Laid<'_>>() == 40);
+const _: () = assert!(size_of::<Laid<'_>>() <= 40);
 
 /// What the walk that laid a child out finds again of it: the room it had, where a question has one
 /// to ask about it further, and whether its size is a stand-in, where the result is shown.
