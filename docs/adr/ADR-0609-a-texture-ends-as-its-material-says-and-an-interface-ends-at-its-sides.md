@@ -1,6 +1,7 @@
 # ADR-0609: A texture ends as its material says, and an interface ends at its sides
 
 - **Status:** Implemented (2026-12-30)
+- **Revised:** 2026-12-30: option 1 names the maps that lie at coordinates of their own ([ADR-0611](ADR-0611-a-mesh-has-two-sets-of-texture-coordinates-in-the-bytes-of-one.md)).
 - **Date:** 2026-12-30
 - **Related:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   (how an image is read),
@@ -100,8 +101,8 @@ that an interface put on the model ends at its sides along it.
 
 ### Option 1: the material, once
 
-- Good, because the maps of a material lie over one another: a normal that repeats over a colour that ends fits
-  nothing.
+- Good, because the maps of a material most often lie over one another, where a normal that repeats over a colour that
+  ends fits nothing. Those at the second coordinates of a mesh (ADR-0611) need not.
 - Good, because one sampler is bound, as before.
 - Bad, because a file may say otherwise of each map.
 

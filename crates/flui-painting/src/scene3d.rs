@@ -25,6 +25,7 @@ mod morph;
 mod placement;
 mod radiance;
 mod scene;
+mod second_uvs;
 mod shown;
 mod skin;
 mod surface;
@@ -45,6 +46,7 @@ pub use scene::{
     Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
     PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthError, SurfacePicture,
 };
+pub use second_uvs::{MaterialMap, MaterialMaps};
 pub use shown::ShownPart;
 pub use skin::{SkinPose3d, VertexJoints};
 pub use surface::{LayerSurface, MeshSurfaceId};

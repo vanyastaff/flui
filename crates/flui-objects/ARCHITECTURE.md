@@ -796,6 +796,11 @@ query's time, and has the coordinates of the track at rest (`Pose`).
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
 
+**A matrix an animation holds** is `RenderAnimatedMatrix`, for a scene a gesture pans: the fork is
+that of `RenderTransform`, since a scene lies at rest most of the time, and the node reads its
+matrix as `RenderAnimatedTransform` does
+(`harness_animated_matrix_is_shown_as_the_animation_goes`).
+
 **Choice:** `RenderAnimatedTransform` holds its source's value and `is_animating()` as one reading, taken
 before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,
 and so is a change of the motion alone. What a change marks is told from the

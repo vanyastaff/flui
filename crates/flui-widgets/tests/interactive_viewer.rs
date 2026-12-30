@@ -1381,3 +1381,167 @@ pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
         "surrounding Semantics::label stays on the zoom range node when panned away"
     );
 }
+
+/// A held contact that pans builds nothing: the render object follows the controller, and the node
+/// of assistive technology reads what a pan does not change.
+///
+/// Red-check: a relay that tells of a reading whatever the reading is builds the node at every
+/// move.
+///
+/// ```diff
+/// src/scroll/scene_gestures/readings.rs
+/// -            if !is_read() {
+/// +            if !is_read() || true {
+/// ```
+pub(crate) fn a_pan_builds_nothing() {
+    let controller = TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0));
+    let mut laid = lay_out(scene(photo(&controller)), tight(PAGE, PAGE));
+    laid.dispatch_pointer_down(200.0, 200.0);
+    laid.pump_for(Duration::ZERO);
+    let mut built = Vec::new();
+    for step in 1..=6 {
+        laid.dispatch_pointer_move_after(
+            200.0 - 15.0 * f64::from(step),
+            200.0,
+            Duration::from_millis(10),
+        );
+        laid.pump_for(Duration::ZERO);
+        built.push(
+            laid.with_build_owner_mut(|owner| owner.last_frame_build_report().elements_built),
+        );
+    }
+    let (x, _, _) = controller.value().translation_component();
+    assert!(x < -30.0, "the contact pans: {x}");
+    assert_eq!(built[3..], [0, 0, 0]);
+}
+
+/// What the application writes while a gesture holds the scene past its bounds stands: the next
+/// move of the fingers starts from it, and brings nothing back of what they pulled before.
+///
+/// Red-check: a pinch that takes what was pulled before it asks where the scene is carries the
+/// old pull over the new place.
+///
+/// ```diff
+/// src/scroll/scene_gestures/mounted.rs
+/// -        // First: a place written from outside takes the stretch and its travel away.
+/// -        let _ = self.base();
+///          let mut travel = self.travel.get();
+///          let total = travel.log_scale + log_scale;
+/// ```
+///
+/// A pan does too.
+///
+/// ```diff
+/// src/scroll/scene_gestures/mounted.rs
+/// -        // First: a place written from outside takes the stretch and its travel away.
+/// -        let _ = self.base();
+///          let mut travel = self.travel.get();
+///          let carried = |axis: usize, value: f64| if held[axis] { value } else { 0.0 };
+/// ```
+pub(crate) fn a_place_written_during_a_gesture_ends_what_it_pulled() {
+    let written = Matrix4::scaling(1.5, 1.5, 1.0);
+
+    let transform = TransformationController::new();
+    let mut t = show(
+        PAGE,
+        PAGE,
+        scene(
+            photo(&transform)
+                .max_scale(2.0)
+                .boundary_margin(EdgeInsets::all(f64::INFINITY)),
+        ),
+    );
+    let (left, right) = fingers();
+    left.press(&mut t, LogicalPoint::new(130.0, 150.0));
+    right.press(&mut t, LogicalPoint::new(170.0, 150.0));
+    for x in [200.0, 230.0, 270.0] {
+        right.move_to(&mut t, LogicalPoint::new(x, 150.0));
+    }
+    assert!(scale_of(&transform) > 2.05, "{}", scale_of(&transform));
+    transform.set_value(written);
+    right.move_to(&mut t, LogicalPoint::new(271.0, 150.0));
+    let scale = scale_of(&transform);
+    assert!((1.5..1.53).contains(&scale), "one pixel further: {scale}");
+    left.release(&mut t);
+    right.release(&mut t);
+    t.settle();
+    t.finish();
+
+    // At its left edge a photo that is held goes on past it.
+    let transform = TransformationController::with_value(
+        Matrix4::translation(-20.0, 0.0, 0.0) * Matrix4::scaling(2.0, 2.0, 1.0),
+    );
+    let mut t = show(PAGE, PAGE, scene(photo(&transform)));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(60.0, 150.0));
+    for x in [80.0, 100.0, 140.0, 200.0] {
+        finger.move_to(&mut t, LogicalPoint::new(x, 150.0));
+    }
+    let (pulled, _, _) = transform.value().translation_component();
+    assert!(pulled > 20.0, "past the edge by {pulled}");
+    transform.set_value(written);
+    finger.move_to(&mut t, LogicalPoint::new(201.0, 150.0));
+    let (x, _, _) = transform.value().translation_component();
+    assert!(x < 2.0, "one pixel further: {x}");
+    finger.release(&mut t);
+    t.settle();
+    t.finish();
+}
+
+/// What the application writes stands also when the finger only lets go, and while what it had
+/// pulled past the bounds comes back.
+///
+/// Red-check: a release that takes the stretch as it was brings the old pull back.
+///
+/// ```diff
+/// src/scroll/scene_gestures/mounted.rs
+///      pub(super) fn stretch(&self) -> SceneStretch {
+/// -        let _ = self.base();
+/// ```
+///
+/// A run that comes back whatever was written does too.
+///
+/// ```diff
+/// src/scroll/scene_gestures/run.rs
+/// -            if core.controller().place() != shown.get() {
+/// +            if false {
+/// ```
+pub(crate) fn a_place_written_past_the_bounds_stands_when_the_finger_lets_go() {
+    let written = Matrix4::scaling(1.5, 1.5, 1.0);
+    for lets_go_first in [false, true] {
+        let transform = TransformationController::with_value(
+            Matrix4::translation(-20.0, 0.0, 0.0) * Matrix4::scaling(2.0, 2.0, 1.0),
+        );
+        let mut t = show(PAGE, PAGE, scene(photo(&transform)));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, LogicalPoint::new(60.0, 150.0));
+        for x in [80.0, 100.0, 140.0, 200.0] {
+            finger.move_to(&mut t, LogicalPoint::new(x, 150.0));
+        }
+        t.pump_for(Duration::from_millis(300));
+        let past = |transform: &TransformationController| {
+            let (x, _, _) = transform.value().translation_component();
+            assert!(x > 1.0, "past the edge by {x}");
+        };
+        past(&transform);
+        if lets_go_first {
+            finger.release(&mut t);
+            t.pump_for(Duration::from_millis(16));
+            past(&transform);
+            transform.set_value(written);
+        } else {
+            transform.set_value(written);
+            finger.release(&mut t);
+        }
+        for frame in 0..12 {
+            t.pump_for(Duration::from_millis(16));
+            assert_eq!(
+                transform.value(),
+                written,
+                "frame {frame}, let go first: {lets_go_first}"
+            );
+        }
+        t.settle();
+        t.finish();
+    }
+}

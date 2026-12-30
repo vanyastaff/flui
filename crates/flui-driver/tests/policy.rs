@@ -29,8 +29,9 @@ use flui_driver::protocol::window::Environment;
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{LaneLog, Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{
-    Driver, Element, Error, InputPath, InputPolicy, Isolation, Launch, Locator, Scenario,
-    WindowSpec,
+    ActParams, ActionName, DragParams, Driver, Error, GestureOptions, InputPath, InputPolicy,
+    Isolation, Launch, Locator, LongPressParams, PinchParams, PressKeysParams, Scenario,
+    ScrollIntoViewParams, SwipeParams, TypeTextParams, WindowSpec,
 };
 
 use flui_platform::TargetPlatform;
@@ -38,6 +39,7 @@ use serde_json::json;
 
 use crate::fixtures::{Counter, Probe};
 use crate::form::Form;
+use crate::scenarios::point_of;
 
 fn counter(probe: &Probe) -> Launch {
     let probe = probe.clone();
@@ -113,8 +115,7 @@ fn a_default_session_never_selects_os_input() {
 
     let mut window = driver.main_window().expect("a window");
     let tapped = window
-        .locate(Locator::identifier("increment"))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
         .expect("a tap");
     assert_eq!(tapped.via, InputPath::Synthetic);
     let performed = window.perform(a_move()).expect("a move");
@@ -153,7 +154,7 @@ fn a_certification_scenario_takes_the_os_path_announced_once_before_its_first_ev
         let mut window = driver.main_window()?;
         for _ in 0..2 {
             let tapped = report.check("tap", || {
-                window.locate(Locator::identifier("increment")).tap()
+                window.act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
             })?;
             assert_eq!(tapped.via, InputPath::Os);
         }
@@ -239,8 +240,9 @@ fn text_over_the_os_lane_takes_the_place_of_a_selection_of_all() {
         driver
             .main_window()
             .expect("a window")
-            .locate(Locator::identifier("name"))
-            .type_text_with(typed, mode)
+            .act::<method::ElementTypeText>(
+                TypeTextParams::new(Locator::identifier("name"), typed).mode(mode),
+            )
             .unwrap_or_else(|error| panic!("{platform:?} {typed:?} {mode:?}: {error:?}"));
         assert_eq!(log.sent(), wanted, "{platform:?} {typed:?} {mode:?}");
     }
@@ -254,10 +256,10 @@ fn text_is_not_sent_where_the_tap_did_not_bring_the_focus() {
     let (driver, log) = lane_over(Launch::headless(|| Form), &dir);
     let mut driver = driver.with_input_policy(InputPolicy::require(InputPath::Os));
     let mut window = driver.main_window().expect("a window");
-    let typed = window
-        .locate(Locator::identifier("pin"))
-        .timeout(Duration::from_millis(200))
-        .type_text("1234");
+    let typed = window.act::<method::ElementTypeText>(
+        TypeTextParams::new(Locator::identifier("pin"), "1234")
+            .options(GestureOptions::default().timeout_ms(200)),
+    );
     assert!(
         matches!(
             &typed,
@@ -286,8 +288,7 @@ fn keys_reach_an_element_without_a_tap() {
     driver
         .main_window()
         .expect("a window")
-        .locate(Locator::identifier("pin"))
-        .press_keys(&["Enter"])
+        .act::<method::ElementPressKeys>(PressKeysParams::on(Locator::identifier("pin"), ["Enter"]))
         .expect("the element takes the focus, and the keys go out");
     assert_eq!(
         log.sent(),
@@ -298,6 +299,14 @@ fn keys_reach_an_element_without_a_tap() {
     );
 }
 
+/// An act that needs its element to have the focus.
+enum FocusAct {
+    /// `Enter` pressed on it.
+    Enter,
+    /// `hi` typed into it.
+    Type(TypeMode),
+}
+
 /// What a stand-in agent says of the focus, one reading after another, and what the driver made of
 /// it.
 struct FocusRow {
@@ -305,7 +314,7 @@ struct FocusRow {
     /// The place of the focus and whether a field there takes text; `None` for a focus no frame has
     /// drawn yet. The last one stands.
     readings: &'static [Option<(&'static str, bool)>],
-    call: fn(&mut Element<'_>) -> Result<ActOutcome, Error>,
+    act: FocusAct,
     /// What was asked of the app, in order: its focus action, or the source of an injected input.
     asked: &'static [&'static str],
     refused: Option<(ActionabilityCheck, Option<EffectKind>)>,
@@ -321,42 +330,42 @@ fn a_composed_act_types_where_the_app_says_the_focus_is() {
         FocusRow {
             what: "keys on the text a focused field shows",
             readings: &[Some(("around", true))],
-            call: |element| element.press_keys(&["Enter"]),
+            act: FocusAct::Enter,
             asked: &["focus", "key"],
             refused: None,
         },
         FocusRow {
             what: "keys on a text of its own",
             readings: &[Some(("elsewhere", false))],
-            call: |element| element.press_keys(&["Enter"]),
+            act: FocusAct::Enter,
             asked: &["focus"],
             refused: Some((ActionabilityCheck::Focused, None)),
         },
         FocusRow {
             what: "text in a field whose focus is not drawn yet",
             readings: &[None, None, WITHIN],
-            call: |element| element.type_text_with("hi", TypeMode::Insert),
+            act: FocusAct::Type(TypeMode::Insert),
             asked: &["text"],
             refused: None,
         },
         FocusRow {
             what: "text in a field that takes none",
             readings: &[Some(("within", false))],
-            call: |element| element.type_text_with("hi", TypeMode::Insert),
+            act: FocusAct::Type(TypeMode::Insert),
             asked: &[],
             refused: Some((ActionabilityCheck::Editable, None)),
         },
         FocusRow {
             what: "a text that takes the place of what the field holds",
             readings: &[WITHIN],
-            call: |element| element.type_text("hi"),
+            act: FocusAct::Type(TypeMode::Replace),
             asked: &["key", "text"],
             refused: None,
         },
         FocusRow {
             what: "a field whose select-all chord moves the focus on",
             readings: &[WITHIN, WITHIN, WITHIN, Some(("elsewhere", true))],
-            call: |element| element.type_text("hi"),
+            act: FocusAct::Type(TypeMode::Replace),
             asked: &["key"],
             refused: Some((ActionabilityCheck::Focused, Some(EffectKind::Incidental))),
         },
@@ -364,7 +373,7 @@ fn a_composed_act_types_where_the_app_says_the_focus_is() {
     for FocusRow {
         what,
         readings,
-        call,
+        act,
         asked,
         refused,
     } in rows
@@ -375,8 +384,15 @@ fn a_composed_act_types_where_the_app_says_the_focus_is() {
             .expect("the driver attaches");
         let element: ElementRef = "w1/e1".parse().expect("an element handle");
         let mut window = driver.window(element.window);
-        let mut handle = window.element(element).timeout(Duration::from_millis(200));
-        let answer = call(&mut handle);
+        let soon = GestureOptions::default().timeout_ms(200);
+        let answer = match act {
+            FocusAct::Enter => window.act::<method::ElementPressKeys>(
+                PressKeysParams::on(element, ["Enter"]).options(soon),
+            ),
+            FocusAct::Type(mode) => window.act::<method::ElementTypeText>(
+                TypeTextParams::new(element, "hi").mode(mode).options(soon),
+            ),
+        };
         assert_eq!(*log.lock(), asked, "{what}: {answer:?}");
         assert_eq!(why_not_actionable(&answer), refused, "{what}");
     }
@@ -427,9 +443,10 @@ fn a_refused_focus_is_asked_for_until_it_is_taken() {
         let element: ElementRef = "w1/e1".parse().expect("an element handle");
         let answer = driver
             .window(element.window)
-            .element(element)
-            .timeout(Duration::from_millis(200))
-            .press_keys(&["Enter"]);
+            .act::<method::ElementPressKeys>(
+                PressKeysParams::on(element, ["Enter"])
+                    .options(GestureOptions::default().timeout_ms(200)),
+            );
         let sent = log.lock().clone();
         assert!(asked(&sent), "{what}: {sent:?}");
         assert_eq!(why_not_actionable(&answer), refused, "{what}");
@@ -557,8 +574,7 @@ fn what_an_act_did_before_its_text_is_in_its_answer() {
         let element: ElementRef = "w1/e1".parse().expect("an element handle");
         let answer = driver
             .window(element.window)
-            .element(element)
-            .type_text("hi");
+            .act::<method::ElementTypeText>(TypeTextParams::new(element, "hi"));
         assert_eq!(*log.lock(), ["key", "text"], "{answer:?}");
         answer
     };
@@ -845,8 +861,7 @@ fn os_input_without_a_guard_runs_only_where_it_is_isolated() {
         let tapped = driver
             .main_window()
             .expect("a window")
-            .locate(Locator::identifier("increment"))
-            .tap();
+            .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")));
         if admitted {
             assert_eq!(tapped.expect("an isolated run").via, InputPath::Os);
             assert!(
@@ -1286,22 +1301,14 @@ fn an_rtl_windows_button_is_aimed_at_from_the_surfaces_physical_left() {
     .with_input_policy(InputPolicy::require(InputPath::Os))
     .with_lane(lane.guarded())
     .expect("the lane starts");
+    let point = point_of(&mut driver, "first").expect("the first button");
     let mut window = driver.main_window().expect("a window");
-    let point = window
-        .locate(Locator::identifier("first"))
-        .resolve()
-        .expect("the first button")
-        .actionability()
-        .expect("its facts")
-        .point
-        .expect("a point");
     assert!(
         point.x > 400.0,
         "an RTL row puts its first child on the right: {point:?}"
     );
     window
-        .locate(Locator::identifier("first"))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("first")))
         .expect("an OS tap");
     let first_move = log.sent().into_iter().find_map(|event| match event {
         OsEvent::PointerMove { to, .. } => Some(to),
@@ -1442,20 +1449,46 @@ fn a_served_gesture_is_waited_for_as_long_as_its_act_may_hold() {
     assert_eq!(tapped.via, InputPath::Synthetic);
 }
 
-/// A gesture asked through the Rust handles, a locator's or a point's, goes to the app's agent
+/// The app may hold a semantics action until its element is there, so its answer is waited for that much
+/// longer too.
+#[test]
+fn a_semantics_action_is_waited_for_as_long_as_it_may_be_held() {
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::ElementPerformAction::NAME],
+        Box::new(|name, _| {
+            if name == method::WindowList::NAME {
+                return Reply::Result(json!({ "windows": ["w1"] }));
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            Reply::Result(json!({ "via": "semantic", "effect": { "kind": "ran" } }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    driver.set_reply_budget(Duration::from_millis(300));
+    let press = ActParams::new(Locator::identifier("increment"), ActionName::Invoke);
+    let pressed = driver
+        .call::<method::ElementPerformAction>(press.timeout_ms(10_000))
+        .expect("the act's timeout extends the reply's deadline");
+    assert_eq!(pressed.via, InputPath::Semantic);
+}
+
+/// A gesture asked of a window, on a locator or at a point, goes to the app's agent
 /// whole on the synthetic path when the agent serves it: the driver neither locates, checks
 /// actionability nor injects.
 #[test]
-fn a_handles_gesture_on_the_synthetic_path_is_sent_to_the_agent_not_composed() {
+fn a_windows_gesture_on_the_synthetic_path_is_sent_to_the_agent_not_composed() {
     let (agent, asked) = serving_taps(Duration::ZERO);
     let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
         .expect("the driver attaches");
     let window = "w1".parse::<WindowId>().expect("a window handle");
     let tapped = driver
         .window(window)
-        .locate(Locator::identifier("increment"))
-        .via(InputPath::Synthetic)
-        .tap()
+        .act::<method::ElementTap>(
+            TapParams::new(Locator::identifier("increment"))
+                .options(GestureOptions::default().via(InputPolicy::prefer(InputPath::Synthetic))),
+        )
         .expect("the agent answers the tap");
     assert_eq!(tapped.via, InputPath::Synthetic);
     driver
@@ -1512,7 +1545,7 @@ fn serving_every_gesture() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<String>>>
     (agent, asked)
 }
 
-/// Each gesture of the driver's handles sends the agent that serves it its own method, whole: a
+/// Each gesture sends the agent that serves it its own method, whole: a
 /// swipe is `element.swipe` and a fling `element.fling`, and nothing of a composition (a locate,
 /// an actionability read, an injection) is asked.
 #[test]
@@ -1524,26 +1557,51 @@ fn each_gesture_the_agent_serves_reaches_it_as_its_own_method() {
         .expect("the driver attaches");
     let window = "w1".parse::<WindowId>().expect("a window handle");
     let mut window = driver.window(window);
-    let mut target = window
-        .locate(Locator::identifier("increment"))
-        .via(InputPath::Synthetic);
+    let on = || Locator::identifier("increment");
+    let by = GestureOptions::default().via(InputPolicy::prefer(InputPath::Synthetic));
+    let up = SwipeParams::new(on(), Direction::Up).options(by);
     let calls: [(&str, Result<ActOutcome, Error>); 10] = [
-        (method::ElementTap::NAME, target.tap()),
-        (method::ElementDoubleTap::NAME, target.double_tap()),
-        (method::ElementLongPress::NAME, target.long_press(None)),
+        (
+            method::ElementTap::NAME,
+            window.act::<method::ElementTap>(TapParams::new(on()).options(by)),
+        ),
+        (
+            method::ElementDoubleTap::NAME,
+            window.act::<method::ElementDoubleTap>(TapParams::new(on()).options(by)),
+        ),
+        (
+            method::ElementLongPress::NAME,
+            window.act::<method::ElementLongPress>(LongPressParams::new(on()).options(by)),
+        ),
         (
             method::ElementDragTo::NAME,
-            target.drag_to(Target::Locator(Locator::identifier("increment"))),
+            window.act::<method::ElementDragTo>(DragParams::new(on(), on()).options(by)),
         ),
-        (method::ElementSwipe::NAME, target.swipe(Direction::Up)),
-        (method::ElementFling::NAME, target.fling(Direction::Up)),
-        (method::ElementPinch::NAME, target.pinch(2.0)),
+        (
+            method::ElementSwipe::NAME,
+            window.act::<method::ElementSwipe>(up.clone()),
+        ),
+        (
+            method::ElementFling::NAME,
+            window.act::<method::ElementFling>(up),
+        ),
+        (
+            method::ElementPinch::NAME,
+            window.act::<method::ElementPinch>(PinchParams::new(on(), 2.0).options(by)),
+        ),
         (
             method::ElementScrollIntoView::NAME,
-            target.scroll_into_view(),
+            window
+                .act::<method::ElementScrollIntoView>(ScrollIntoViewParams::new(on()).options(by)),
         ),
-        (method::ElementTypeText::NAME, target.type_text("a")),
-        (method::ElementPressKeys::NAME, target.press_keys(&["a"])),
+        (
+            method::ElementTypeText::NAME,
+            window.act::<method::ElementTypeText>(TypeTextParams::new(on(), "a").options(by)),
+        ),
+        (
+            method::ElementPressKeys::NAME,
+            window.act::<method::ElementPressKeys>(PressKeysParams::on(on(), ["a"]).options(by)),
+        ),
     ];
     let asked = asked.lock();
     let gestures: Vec<&str> = asked
