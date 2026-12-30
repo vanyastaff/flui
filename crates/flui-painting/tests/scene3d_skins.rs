@@ -104,8 +104,8 @@ fn a_vertex_stands_between_the_places_its_joints_take_it_to() {
 /// Red-check: a normal is turned as a direction is
 /// ```diff
 /// src/scene3d/skin.rs
-/// -    let cofactors = [cross(down, deep), cross(deep, across), cross(across, down)];
-/// +    let cofactors = map.map(|[x, y, z, _]| [x, y, z]);
+/// -        let rows = [cross(down, deep), cross(deep, across), cross(across, down)];
+/// +        let rows = [across, down, deep];
 /// ```
 ///
 /// Red-check: a mirror turns a normal inside out
@@ -140,11 +140,11 @@ fn a_normal_stays_square_to_what_a_joint_stretches() {
             [1.0, 0.0, 0.0, 1.0],
         ),
         (
-            "its normal past an f32 on the way",
+            "its cofactors past an f32",
             Matrix4::rotation_y(0.7)
                 * Matrix4::rotation_x(0.6)
                 * Matrix4::scaling(1e20, 1e20, 1e20),
-            [0.0, 0.0, 1.0],
+            [0.531_696, -0.564_642_5, 0.631_252],
             [0.764_842_2, 0.0, -0.644_217_7, 1.0],
         ),
     ] {
@@ -296,6 +296,9 @@ fn the_front_of_a_mirrored_mesh_is_its_outside() {
         assert!(back.world_normal[2] < -0.99, "{case}: {back:?}");
     }
     assert!(!posed([mirror, still]).is_mirrored());
+    // Its determinant is no number of an `f32`.
+    let least = Matrix4::scaling(-1e-16, 1e-16, 1e-16);
+    assert!(posed([least; 2]).is_mirrored());
 }
 
 /// What a scene shows is another where a joint is elsewhere, and the same where the joints are equal.

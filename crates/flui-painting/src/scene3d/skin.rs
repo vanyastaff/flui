@@ -195,11 +195,7 @@ impl MeshSkin {
 
     /// Whether `pose` mirrors the mesh: most of the joints it follows do.
     pub(super) fn is_mirrored(&self, pose: &SkinPose3d) -> bool {
-        let mirrors = |reach: &&Reach| {
-            let [across, down, deep] = *pose.joint(reach.joint);
-            let over = cross(down, deep);
-            (0..3).map(|at| across[at] * over[at]).sum::<f32>() < 0.0
-        };
+        let mirrors = |reach: &&Reach| Cofactors::of(pose.joint(reach.joint)).determinant < 0.0;
         2 * self.reaches.iter().filter(mirrors).count() > self.reaches.len()
     }
 
@@ -259,34 +255,44 @@ fn blend(followed: &VertexJoints, pose: &SkinPose3d) -> JointMap {
 }
 
 fn bent(vertex: &Vertex3d, map: &JointMap) -> Vertex3d {
-    let [across, down, deep] = *map;
     let along = |row: [f32; 4], [x, y, z]: [f32; 3]| row[0] * x + row[1] * y + row[2] * z;
     let turned = |of: [f32; 3]| map.map(|row| along(row, of));
-    // The cofactors are the inverse of the transpose times the determinant, so a normal stays square to
-    // its surface under a joint that stretches, and there is one where the inverse is not.
-    let cofactors = [cross(down, deep), cross(deep, across), cross(across, down)];
-    let determinant: f32 = (0..3).map(|at| across[at] * cofactors[0][at]).sum();
-    // One past an `f32` may be no number, and then the vertex has the side it was made with.
+    let Cofactors { rows, determinant } = Cofactors::of(map);
     let side = if determinant < 0.0 { -1.0 } else { 1.0 };
-    let normal = cofactors.map(|row| {
-        side * (row[0] * vertex.normal[0] + row[1] * vertex.normal[1] + row[2] * vertex.normal[2])
-    });
+    let [nx, ny, nz] = vertex.normal.map(f64::from);
+    let normal = rows.map(|[x, y, z]| f64::from(side) * (x * nx + y * ny + z * nz));
     let [tx, ty, tz, handedness] = vertex.tangent;
     let tangent = [tx, ty, tz];
     let [tx, ty, tz] = unit(turned(tangent).map(f64::from), tangent);
     let moved = turned(vertex.position);
     Vertex3d {
         position: std::array::from_fn(|axis| moved[axis] + map[axis][3]),
-        normal: unit(normal.map(f64::from), vertex.normal),
+        normal: unit(normal, vertex.normal),
         tangent: [tx, ty, tz, handedness * side],
         uv: vertex.uv,
     }
 }
 
-fn cross(a: [f32; 4], b: [f32; 4]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+/// The cofactors of the turning part of a joint map, in `f64`, where no product of three of its numbers is lost.
+/// They are the inverse of its transpose times its determinant, so a normal they turn stays square to its
+/// surface under a joint that stretches, and there is one where the inverse is not.
+struct Cofactors {
+    rows: [[f64; 3]; 3],
+    determinant: f64,
+}
+
+impl Cofactors {
+    fn of(map: &JointMap) -> Self {
+        let [across, down, deep] = map.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let rows = [cross(down, deep), cross(deep, across), cross(across, down)];
+        let determinant = (0..3).map(|at| across[at] * rows[0][at]).sum();
+        Self { rows, determinant }
+    }
 }

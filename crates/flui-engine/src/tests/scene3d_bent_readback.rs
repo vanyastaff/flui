@@ -5,6 +5,7 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
+    paint::Image,
     scene3d::{
         AlphaMode, Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, MorphTarget3d,
         MorphWeights3d, PbrMaterial, Scene3d, SkinPose3d, VertexJoints, VertexOffset3d,
@@ -133,6 +134,13 @@ fn a_bent_mesh_is_drawn_as_one_made_so() {
 /// -            is_mirrored: instance.is_mirrored(),
 /// +            is_mirrored: instance.is_mirrored() && false,
 /// ```
+///
+/// Red-check: the bumps of a mirrored mesh lean the other way
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, is_mirrored));
+/// +    out.world_tangent = vec4<f32>(wt, in.tangent.w);
+/// ```
 #[test]
 fn a_mirrored_mesh_is_drawn_as_one_made_so() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -141,13 +149,19 @@ fn a_mirrored_mesh_is_drawn_as_one_made_so() {
     let turned = Matrix4::rotation_y(0.5) * Matrix4::rotation_x(0.4);
     let mirrored =
         |x: f64| Matrix4::translation(x, 0.0, 0.0) * Matrix4::scaling(-1.0, 1.0, 1.0) * turned;
-    for (case, mode, alpha) in [
-        ("opaque", AlphaMode::Opaque, 255),
-        ("blended", AlphaMode::Blend, 128),
-        ("cut out", AlphaMode::Cutout { cutoff: 0.5 }, 255),
+    // Bumps that lean up the surface.
+    let bumps = Image::from_rgba8(1, 1, vec![128, 230, 180, 255]);
+    for (case, mode, alpha, is_rough) in [
+        ("opaque", AlphaMode::Opaque, 255, false),
+        ("rough", AlphaMode::Opaque, 255, true),
+        ("blended", AlphaMode::Blend, 128, false),
+        ("cut out", AlphaMode::Cutout { cutoff: 0.5 }, 255, false),
     ] {
         let material = PbrMaterial::from_color(Color::rgba(220, 120, 40, alpha), 0.6);
-        let material = material.alpha_mode(mode);
+        let mut material = material.alpha_mode(mode);
+        if is_rough {
+            material = material.normal_map(bumps.clone());
+        }
         let mesh = cube();
         let of = |mesh: &Mesh3d, transform| {
             MeshInstance3d::new(mesh.clone(), material.clone(), transform)
