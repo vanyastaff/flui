@@ -261,6 +261,8 @@ impl ViewState<ShelfList> for ShelfListState {
             move |item| {
                 selecting.built.borrow_mut().push(item.index());
                 let name = rows[item.index()].clone();
+                // One is twice as high as the others.
+                let height = if name == "tall" { 2.0 * height } else { height };
                 let text = Kept(name, Rc::clone(&selecting));
                 if !selecting.selectable.get() {
                     return SizedBox::new(width, height).child(text).into_view().boxed();
@@ -1027,20 +1029,51 @@ pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
     t.finish();
 }
 
-/// A drag that goes straight back to the row that made room for it puts its row back: that row
-/// answers again once the rows rest.
+/// A drag that goes straight back to the row that made room for it puts its row back, whether
+/// that row has come to rest or is on its way: the finger is where the row was taken.
 pub(crate) fn a_drag_goes_back_to_the_row_that_made_room() {
-    let shelf = Shelf::new(&["a", "b", "c"]);
+    for on_the_way in [Duration::from_millis(100), Duration::from_secs(1)] {
+        let shelf = Shelf::new(&["a", "b", "c"]);
+        let mut t = shelf.show();
+        let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
+        t.pump_for(on_the_way);
+        assert!(text_at(&mut t, "b").dy < ROW, "b makes room");
+        mouse.move_to(&mut t, LogicalPoint::new(HANDLE_X, 5.0));
+        t.settle();
+        assert_eq!(text_at(&mut t, "b").dy, ROW, "b is back, {on_the_way:?}");
+        mouse.release(&mut t);
+        t.settle();
+        assert_eq!(shelf.moves(), [], "let go where it was taken");
+        t.finish();
+    }
+}
+
+/// Over a row longer than its own a drag makes its gap where the gap comes under the pointer, and
+/// stays there: a pointer that trembles while the rows slide past it sends nothing to and fro.
+pub(crate) fn a_drag_over_a_longer_row_keeps_one_place() {
+    let shelf = Shelf::new(&["a", "tall", "c"]);
     let mut t = shelf.show();
-    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
-    t.settle();
-    assert_eq!(text_at(&mut t, "b").dy, 0.0, "b made room");
-    mouse.move_to(&mut t, point(row_at(0, HANDLE_X)));
-    t.settle();
-    assert_eq!(text_at(&mut t, "b").dy, ROW, "b is back");
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), (HANDLE_X, ROW + 5.0));
+    let tremble = |t: &mut Tester, y: f64| {
+        for step in 0..12_u8 {
+            let y = y + f64::from(step % 2);
+            mouse.move_to(t, LogicalPoint::new(HANDLE_X, y));
+            t.pump_for(Duration::from_millis(30));
+        }
+        t.settle();
+        shelf.log.previews.borrow_mut().drain(..).count()
+    };
+    assert_eq!(tremble(&mut t, ROW + 5.0), 1, "over its own place");
+    assert_eq!(
+        text_at(&mut t, "tall").dy,
+        ROW,
+        "the near half makes no room"
+    );
+    assert_eq!(tremble(&mut t, 2.0 * ROW + 5.0), 1, "over one place more");
+    assert_eq!(text_at(&mut t, "tall").dy, 0.0, "the far half does");
     mouse.release(&mut t);
     t.settle();
-    assert_eq!(shelf.moves(), [], "the row was let go where it was taken");
+    assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
     t.finish();
 }
 

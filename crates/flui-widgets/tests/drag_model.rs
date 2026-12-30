@@ -551,12 +551,14 @@ impl<'a> Run<'a> {
                 let at = (left + GRAB.0, top + GRAB.1);
                 self.fingers[it] = Some((Holds::Card(card), at));
                 finger(it).press(&mut self.tester, LogicalPoint::new(at.0, at.1));
-                // A press is the drag at once where no long press waits for the finger too: a
-                // mouse, and a finger beside another one that waits.
-                let told = self.seen.told.borrow().len() > self.read;
-                assert!(told || it != MOUSE, "a mouse waits for nothing");
                 self.waited[it] = 0;
-                if !told {
+                // The menu's long press waits for the first finger on the card; a press it does
+                // not wait for, another finger's or a mouse's, is the drag at once.
+                let waits = |(other, held): (usize, &Option<(Holds, _)>)| {
+                    other != it && matches!(held, Some((Holds::Card(on), _)) if *on == card)
+                };
+                let beside = self.fingers.iter().enumerate().any(waits);
+                if it != MOUSE && !beside {
                     return Vec::new();
                 }
                 let (id, started) = self.start(card);

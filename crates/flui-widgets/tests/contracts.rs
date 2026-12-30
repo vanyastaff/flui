@@ -267,6 +267,10 @@ fn reorderable_list_focus_and_commands() {
                 crate::reorderable::a_drag_goes_back_to_the_row_that_made_room,
             ),
             (
+                "reorderable::a_drag_over_a_longer_row_keeps_one_place",
+                crate::reorderable::a_drag_over_a_longer_row_keeps_one_place,
+            ),
+            (
                 "reorderable::a_cancelled_drag_returns_the_row_to_its_place",
                 crate::reorderable::a_cancelled_drag_returns_the_row_to_its_place,
             ),

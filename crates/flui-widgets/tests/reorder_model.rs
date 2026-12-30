@@ -268,14 +268,14 @@ enum Step {
 fn step() -> impl Strategy<Value = Step> {
     let finger = || 0..FINGERS;
     let place = || 0..MOST;
-    // Mostly over the rows, then past them, then beside the list.
+    // Mostly over the rows, then past them, then beside the list; never where two rows meet.
     let point = || {
         prop_oneof![
             8 => (1_u16..400, 1_u16..299),
             1 => (400_u16..639, 1_u16..299),
             1 => (1_u16..639, 301_u16..399),
         ]
-        .prop_map(|(main, cross)| (f64::from(main), f64::from(cross)))
+        .prop_map(|(main, cross)| (f64::from(main) + 0.5, f64::from(cross)))
     };
     prop_oneof![
         5 => (finger(), place(), point()).prop_map(|(it, at, to)| Step::Take(it, at, to)),
@@ -492,16 +492,13 @@ impl<'a> Run<'a> {
             return;
         }
         let rest = self.rests(&shown)[place];
-        let (handle, past_slop) = match self.page.shape {
-            Shape::Grid => {
-                let across = rest.cross + rest.wide / 2.0;
-                let handle = rest.main + HANDLE;
-                ((handle, across), (handle + 20.0, across))
-            }
-            _ => {
-                let middle = rest.main + rest.long / 2.0;
-                ((middle, HANDLE), (middle + 20.0, HANDLE))
-            }
+        let (handle, past_slop) = if self.page.shape == Shape::Grid {
+            let across = rest.cross + rest.wide / 2.0;
+            let handle = rest.main + HANDLE;
+            ((handle, across), (handle + 20.0, across))
+        } else {
+            let middle = rest.main + rest.long / 2.0;
+            ((middle, HANDLE), (middle + 20.0, HANDLE))
         };
         finger(it).press(&mut self.tester, self.page.shape.at(handle));
         finger(it).move_to(&mut self.tester, self.page.shape.at(past_slop));

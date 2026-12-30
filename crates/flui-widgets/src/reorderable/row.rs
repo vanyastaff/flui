@@ -1,4 +1,4 @@
-//! One row of a list or grid: its drag handle, its drop target, its long press and
+//! One row of a list or grid: its drag handle, its long press and
 //! the plate a label-less drag shows.
 
 use std::rc::Rc;
