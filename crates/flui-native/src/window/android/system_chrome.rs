@@ -24,7 +24,7 @@ use crate::owner::signal::OwnerSignal;
 use crate::version::gate::android::{
     AndroidApi, InsetsController, MultiWindow, NavigationBarContrast,
 };
-use crate::window::activity_screen::{ActivityScreen, OwedWrite, requested_orientation};
+use crate::window::activity_screen::{ActivityScreen, CLEAR, OwedWrite, requested_orientation};
 
 /// `WindowInsetsController.BEHAVIOR_DEFAULT`.
 const BEHAVIOR_DEFAULT: i32 = 1;
@@ -111,6 +111,14 @@ fn write_bars(
     owed: OwedWrite,
 ) -> jni::errors::Result<()> {
     let window = env.as_cast::<Activity<'_>>(activity)?.get_window(env)?;
+    if let Some(color) = owed.asked.navigation_color(api) {
+        env.as_cast::<Window<'_>>(&window)?
+            .set_navigation_bar_color(env, color)?;
+    }
+    if owed.asked.clears_status() {
+        env.as_cast::<Window<'_>>(&window)?
+            .set_status_bar_color(env, CLEAR)?;
+    }
     if owed.asked.styles_navigation() && api.since::<NavigationBarContrast>().is_some() {
         env.as_cast::<WindowApi29<'_>>(&window)?
             .set_navigation_bar_contrast_enforced(env, false)?;

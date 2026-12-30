@@ -563,11 +563,9 @@ pub(crate) mod android {
 
     /// `Window.setNavigationBarContrastEnforced` (API 29). Without it the system draws no scrim
     /// behind the navigation bar.
-    #[cfg(target_os = "android")]
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct NavigationBarContrast;
 
-    #[cfg(target_os = "android")]
     impl Gate for NavigationBarContrast {
         type Version = AndroidApi;
         const SINCE: u64 = 29;
