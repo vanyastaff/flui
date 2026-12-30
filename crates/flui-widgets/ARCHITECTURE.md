@@ -2951,10 +2951,13 @@ next by the drag machinery, autoscrolls on its own if the drag is near its edge.
 A step that is not finite is dropped where it enters the dispatcher, the one boundary every
 source crosses, so no participant or leaf is offered one. A jump to NaN moves nothing; a jump
 whose finite target and offset overflow the distance between them lands its target without a
-step (`a_step_that_is_not_finite_reaches_no_participant`). A scrollable past its extent takes a remainder or a drop autoscroll step only toward its range, never
-farther than the step and never farther out
-(`a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range`,
-`drag_autoscroll_from_past_an_edge_moves_by_its_step`). A run has reached the edge it hands
+step (`a_step_that_is_not_finite_reaches_no_participant`).
+A remainder of a contact moves an ancestor as a drag of its own would, by its physics, so a bouncing
+one stretches at its extent (`a_drag_past_a_clamping_list_stretches_the_bouncing_list_around_it`,
+`a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does`). Any other remainder, and a drop
+autoscroll step, stays within the extents: from past one it moves only toward the range, and never
+farther than the step
+(`drag_autoscroll_from_past_an_edge_moves_by_its_step`). A run has reached the edge it hands
 a residual on from within half a device pixel, however long the list
 (`a_run_short_of_the_edge_of_a_long_list_hands_nothing_on`).
 

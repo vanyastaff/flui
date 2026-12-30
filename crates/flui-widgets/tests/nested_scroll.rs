@@ -3544,9 +3544,9 @@ fn list_at_the_top_of_a_bouncing_list(
         .boxed()
 }
 
-/// A remainder that reaches an ancestor scrolled past its edge moves it by
-/// the remainder toward its range, never against the remainder and never
-/// past the remainder's length, and never farther out.
+/// A remainder that reaches an ancestor scrolled past its edge moves it by the remainder toward
+/// its range, never past the remainder's length, and farther out by what its physics lets
+/// through (ADR-0615 §1).
 pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does() {
     for device in DEVICES {
         // The inner list at its end: a finger moving up leaves its whole
@@ -3581,7 +3581,7 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does() 
         t.finish();
 
         // The inner list at its top: a finger moving down asks the ancestor
-        // to go farther past its top, which a remainder never does.
+        // to go farther past its top.
         let (outer, inner) = (ScrollController::new(), ScrollController::new());
         let mut t = show(
             300.0,
@@ -3601,8 +3601,9 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does() 
             |_| track.push(outer.pixels()),
         );
         assert!(
-            track.iter().all(|pixels| *pixels == -100.0),
-            "{device:?}: an outward remainder moves nothing: {track:?}"
+            track.windows(2).all(|pair| pair[1] <= pair[0])
+                && (-150.0..-100.0).contains(&outer.pixels()),
+            "{device:?}: farther out, by less than the 50 px of the finger: {track:?}"
         );
         t.finish();
     }
@@ -4642,4 +4643,147 @@ pub(crate) fn drag_autoscroll_from_past_an_edge_moves_by_its_step() {
     drag.tick(&laid, 48);
     assert_eq!(controller.pixels(), stepped, "never farther past its top");
     drag.exit(&laid);
+}
+
+/// A clamping list at its start leaves a drag past it to the bouncing list around it, which goes
+/// where a drag of its own takes it and springs back (ADR-0615 §1). A finger that turns back takes
+/// the outer list with it, and a wheel moves neither.
+///
+/// Red-check: keep the remainder of a contact within the extents.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -if step.cause != ScrollCause::UserInput || !step.contact {
+/// +if true {
+/// ```
+/// Red-check: take a wheel for a contact.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -if step.cause != ScrollCause::UserInput || !step.contact {
+/// +if step.cause != ScrollCause::UserInput {
+/// ```
+pub(crate) fn a_drag_past_a_clamping_list_stretches_the_bouncing_list_around_it() {
+    for device in DEVICES {
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            list_at_the_top_of_a_bouncing_list(&outer, &inner),
+        );
+        // By the outer list's own content, then by the list inside it.
+        let [own, through] = [205.0, 60.0].map(|from| {
+            let mut furthest = 0.0_f64;
+            seq::slow_stepped(
+                &mut t,
+                device,
+                at(150.0, from),
+                at(150.0, from + 90.0),
+                || furthest = furthest.min(outer.pixels()),
+            );
+            t.settle();
+            assert_eq!(
+                (outer.pixels(), inner.pixels()),
+                (0.0, 0.0),
+                "{device:?}: it springs back"
+            );
+            furthest
+        });
+        assert!(own < -10.0, "{device:?}: stretched to {own}");
+        assert!(
+            (own - through).abs() < 1e-9,
+            "{device:?}: {through} through the inner list, {own} by itself"
+        );
+
+        let mut path = line(at(150.0, 60.0), at(150.0, 150.0), 10);
+        path.extend(line(at(150.0, 150.0), at(150.0, 40.0), 10));
+        let mut track = Vec::new();
+        seq::drag_stepped(
+            &mut t,
+            device,
+            &path,
+            SAMPLE,
+            Duration::from_millis(300),
+            |_| track.push((outer.pixels(), inner.pixels())),
+        );
+        assert!(
+            track.iter().any(|(outer, _)| *outer < -10.0) && outer.pixels() >= 0.0,
+            "{device:?}: out and back: {track:?}"
+        );
+        assert!(
+            track.iter().all(|(_, inner)| *inner == 0.0),
+            "{device:?}: the inner list waits: {track:?}"
+        );
+        t.settle();
+        outer.jump_to(0.0).expect("no build is running");
+        t.pump();
+
+        t.perform(&seq::notch(at(150.0, 100.0), -3.0));
+        for _ in 0..20 {
+            t.pump_for(SAMPLE);
+            assert_eq!((outer.pixels(), inner.pixels()), (0.0, 0.0), "a wheel");
+        }
+        t.finish();
+    }
+}
+
+/// The nearest list that stretches takes the whole of a contact's remainder: what its rubber band
+/// resists moves no list around it, though that one has room.
+pub(crate) fn a_stretched_list_leaves_the_page_around_it_still() {
+    for device in DEVICES {
+        let (page, outer, inner) = (
+            ScrollController::new(),
+            ScrollController::new(),
+            ScrollController::new(),
+        );
+        let content = Column::new(vec![
+            SizedBox::new(300.0, 300.0)
+                .child(list_at_the_top_of_a_bouncing_list(&outer, &inner))
+                .boxed(),
+            SizedBox::new(300.0, 1000.0).boxed(),
+        ]);
+        let mut t = show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(page.clone())
+                .child(content),
+        );
+        page.jump_to(50.0).expect("no build is running");
+        t.pump();
+        let (furthest, moved) = (Cell::new(0.0_f64), Cell::new(false));
+        seq::slow_stepped(&mut t, device, at(150.0, 20.0), at(150.0, 120.0), || {
+            furthest.set(furthest.get().min(outer.pixels()));
+            moved.set(moved.get() || page.pixels() != 50.0);
+        });
+        assert!(furthest.get() < -10.0, "{device:?}: {}", furthest.get());
+        assert!(!moved.get(), "{device:?}: the page stays");
+        t.settle();
+        t.finish();
+    }
+}
+
+/// A fling goes only outward (ADR-0615 §4): one the outer list runs to its end leaves the list
+/// inside it, which has room, where it was.
+pub(crate) fn a_fling_of_the_outer_list_leaves_the_list_inside_it() {
+    for device in DEVICES {
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let content = Column::new(vec![
+            SizedBox::new(300.0, 400.0).boxed(),
+            SizedBox::new(300.0, 300.0).child(list(&inner)).boxed(),
+        ]);
+        let mut t = show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(outer.clone())
+                .child(content),
+        );
+        t.perform(&seq::fling(device, at(150.0, 290.0), at(150.0, 40.0)));
+        t.settle();
+        assert_eq!(
+            (outer.pixels(), inner.pixels()),
+            (400.0, 0.0),
+            "{device:?}: at its end, over a list with room"
+        );
+        t.finish();
+    }
 }

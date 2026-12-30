@@ -150,9 +150,8 @@ pub(crate) fn a_remainder_catches_a_springing_ancestor_and_moves_it_once() {
     }
 }
 
-/// A remainder an ancestor past its top cannot take, pointing farther out,
-/// leaves its spring running: it comes back to its top while the finger
-/// pulls the other way.
+/// A remainder that points farther out catches the spring of an ancestor past its top as well, and
+/// stretches it on (ADR-0615 §1).
 pub(crate) fn an_outward_remainder_catches_a_springing_ancestor() {
     for handoff in HANDOFFS {
         for device in DEVICES {
@@ -174,14 +173,8 @@ pub(crate) fn an_outward_remainder_catches_a_springing_ancestor() {
                 "{device:?}/{handoff:?}: the inner list left its pull to the chain"
             );
             assert!(
-                track.iter().all(|pixels| *pixels >= pulled),
-                "{device:?}/{handoff:?}: nothing pulls it farther out: {track:?}"
-            );
-            assert_eq!(
-                *track.last().expect("a track"),
-                0.0,
-                "{device:?}/{handoff:?}: its spring brings it back while the finger moves: \
-                 {track:?}"
+                track.last().is_some_and(|last| *last < pulled),
+                "{device:?}/{handoff:?}: pulled past {pulled}: {track:?}"
             );
         }
     }

@@ -33,14 +33,14 @@ those above the place it started at.
 - A drag and a fling into the same edge have the same end.
 - A scrollable answers its own drag and a remainder by one rule, its physics.
 - A finger that turns back undoes what it did, in the reverse order.
-- A step allocates nothing, and a chain without a stretched scrollable costs what it costs now.
+- A step allocates nothing, and one inside the extents costs what it costs now.
 - Nothing guesses which scrollable the user meant.
 
 ## Considered options
 
 For the drag:
 
-1. An ancestor takes a contact's remainder by its own physics, and gives a stretch back first
+1. An ancestor takes a contact's remainder by its own physics, and the latch keeps the contact on it
 2. The remainder goes through the whole chain within the extents, and what is left stretches the
    outermost that can
 3. No ancestor is stretched by a drag, and a fling's residual stops at the extent too
@@ -63,11 +63,10 @@ goes first, as with a fling's residual (ADR-0209 §4). A wheel, a key, momentum 
 stay within the extents. What a rubber band resists is spent, so no scrollable further out moves by it.
 `OverscrollBehavior::Contain` and the latch hold as before.
 
-**§2. A stretch is given back before anything below it moves.** A sequence that holds a scrollable
-past an extent offers it the part of a contact's step toward its range first, before `pre_scroll` and
-the leaf, and it takes no more than brings it to the extent. Of several, the last one stretched goes
-first. The snapshot's link says so (`Link::owed`, with the owner past its extent), so there is no
-second record. Without this the inner list would scroll away under an outer one still pulled down.
+**§2. A finger that turns back takes the stretched scrollable with it.** The one that stretched holds
+the latch of the axis, as any that moves by a remainder does (ADR-0209 §5), so the rest of the contact
+goes to it: back to its extent, and on into its range. The scrollable the drag started on waits for
+the next contact. This is what the latch does already, and no second pass is needed.
 
 **§3. A release settles it as it does now.** The sequence owes a settle to what it moved (ADR-0209
 §6a), which springs back from past the extent under the same sequence.
@@ -83,6 +82,7 @@ header takes its part of every step.
 - Good, because an ancestor's custom physics is asked for a drag, whoever hands it over.
 - Bad, because an application that put a clamping list in a bouncing one sees the outer one stretch
   where it stood still.
+- Bad, because a remainder that points farther out now stops an ancestor's spring, which ran on before.
 - Bad, because a fling started on an outer page still ends at the page's edge, over an inner list
   with room to go.
 - Neutral, because the order on iOS is not recorded on a device yet (ADR-0209 §6a says the same).
@@ -93,7 +93,7 @@ Rows of `crates/flui-widgets/tests/contracts.rs`, by touch and by mouse:
 
 - a drag past the start of a clamping list in a bouncing one stretches the outer, as far as a drag of
   its own does, and a release brings it back;
-- a finger that turns back brings the outer to its extent before the inner moves;
+- a finger that turns back brings the outer back, and the inner waits;
 - a wheel at the same edge moves neither;
 - a grandparent with room stays still while a bouncing parent takes the drag;
 - a fling of the outer scrollable over an inner one leaves the inner where it was, and the sequence
@@ -103,11 +103,12 @@ Rows of `crates/flui-widgets/tests/contracts.rs`, by touch and by mouse:
 
 ## Pros and cons of the options
 
-### 1. The ancestor's own physics, a stretch given back first
+### 1. The ancestor's own physics
 
 - Good, because it is the rule a residual already follows, and it adds no setting.
-- Good, because Compose gives a stretch back first too (`applyToScroll` relaxes before it scrolls).
-- Bad, because a step of a contact looks at each scrollable of the chain once more.
+- Good, because a stretch is given back before the list inside moves, as Compose does it
+  (`applyToScroll` relaxes before it scrolls).
+- Bad, because a finger that turns back far enough scrolls the outer list, not the one it is on.
 
 ### 2. Within the extents first, then the outermost
 
