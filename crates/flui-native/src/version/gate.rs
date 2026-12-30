@@ -561,16 +561,6 @@ pub(crate) mod android {
         const SINCE: u64 = 26;
     }
 
-    /// `Window.setNavigationBarContrastEnforced` (API 29). Without it the system draws no scrim
-    /// behind the navigation bar.
-    #[derive(Debug, Clone, Copy)]
-    pub(crate) struct NavigationBarContrast;
-
-    impl Gate for NavigationBarContrast {
-        type Version = AndroidApi;
-        const SINCE: u64 = 29;
-    }
-
     /// `Activity.isInMultiWindowMode` (API 24). Without it every Activity has its display alone.
     #[cfg(target_os = "android")]
     #[derive(Debug, Clone, Copy)]

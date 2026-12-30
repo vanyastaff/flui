@@ -149,8 +149,6 @@ bind_java_type! {
     methods {
         fn get_decor_view() -> "android.view.View",
         fn set_flags(arg0: jint, arg1: jint),
-        fn set_navigation_bar_color(arg0: jint),
-        fn set_status_bar_color(arg0: jint),
     },
 }
 
@@ -158,13 +156,6 @@ bind_java_type! {
     pub WindowApi26 => "android.view.Window",
     methods {
         fn set_color_mode(arg0: jint),
-    },
-}
-
-bind_java_type! {
-    pub WindowApi29 => "android.view.Window",
-    methods {
-        fn set_navigation_bar_contrast_enforced(arg0: jboolean),
     },
 }
 

@@ -14,7 +14,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::styling::OpaqueColor;
 use flui_platform::{ScreenOrientation, SystemBar, SystemUiOverlayStyle};
 
-use crate::version::gate::android::{AndroidApi, NavigationBarContrast, NavigationBarIcons};
+use crate::version::gate::android::{AndroidApi, NavigationBarIcons};
 use crate::window::activity_insets::Edges;
 use crate::window::bar_icons::icons_over;
 
@@ -34,13 +34,6 @@ const FLAG_LIGHT_NAVIGATION_BAR: i32 = 0x10;
 const APPEARANCE_LIGHT_STATUS_BARS: i32 = 0x8;
 /// `WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS`.
 const APPEARANCE_LIGHT_NAVIGATION_BARS: i32 = 0x10;
-
-/// An `@ColorInt` that paints nothing.
-pub(crate) const CLEAR: i32 = 0;
-/// The scrims behind the navigation bar's icons that AndroidX's `enableEdgeToEdge` draws where the
-/// system has none (`EdgeToEdge.kt`, `DefaultLightScrim` and `DefaultDarkScrim`).
-const LIGHT_SCRIM: i32 = 0xe6ff_ffff_u32.cast_signed();
-const DARK_SCRIM: i32 = 0x801b_1b1b_u32.cast_signed();
 
 /// What the windows ask of the Activity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,12 +76,6 @@ impl ScreenRequest {
         (status | navigation, status_mask | navigation_mask)
     }
 
-    /// Whether the content chose the icons of the navigation bar, and so wants no
-    /// scrim behind them.
-    pub(crate) fn styles_navigation(self) -> bool {
-        self.navigation_icons.is_some()
-    }
-
     /// The icons the status bar is to draw.
     fn status(self) -> Option<SystemUiOverlayStyle> {
         self.status_icons.or(self.ground_icons)
@@ -97,30 +84,6 @@ impl ScreenRequest {
     /// The icons the navigation bar is to draw.
     fn navigation(self) -> Option<SystemUiOverlayStyle> {
         self.navigation_icons.or(self.ground_icons)
-    }
-
-    /// Whether the status bar is to be clear, so that its icons stand on the content they were
-    /// chosen for: before Android 15 the theme paints the bar.
-    pub(crate) fn clears_status(self) -> bool {
-        self.status().is_some()
-    }
-
-    /// The colour of the navigation bar, which the theme paints before Android 15; `None` leaves
-    /// the theme's.
-    ///
-    /// The bar is clear where the content chose the icons, and where the system draws a scrim
-    /// behind them. Without one the bar has the scrim itself, since a list scrolls under it, and a
-    /// dark one where the bar has light icons alone.
-    pub(crate) fn navigation_color(self, api: AndroidApi) -> Option<i32> {
-        let icons = self.navigation()?;
-        let dark_icons = api.since::<NavigationBarIcons>().is_some();
-        Some(match icons {
-            SystemUiOverlayStyle::Dark if !dark_icons => DARK_SCRIM,
-            _ if self.styles_navigation() => CLEAR,
-            _ if api.since::<NavigationBarContrast>().is_some() => CLEAR,
-            SystemUiOverlayStyle::Dark => LIGHT_SCRIM,
-            _ => DARK_SCRIM,
-        })
     }
 }
 
@@ -227,11 +190,13 @@ impl ActivityScreen {
         })
     }
 
-    /// A window opens, in fullscreen or not. The one before it lets go of the
+    /// A window opens, in fullscreen or not. The one before it lets go of the icons and the
     /// orientation it held.
     pub(crate) fn open_window(&self, fullscreen: bool) -> bool {
         self.ask(|asked| ScreenRequest {
             fullscreen,
+            status_icons: None,
+            navigation_icons: None,
             orientation: None,
             ..asked
         })
@@ -367,10 +332,8 @@ mod tests {
     fn the_appearance_names_the_bars_that_were_asked_for() {
         let screen = ActivityScreen::default();
         assert_eq!(screen.owed().asked.appearance(), (0, 0));
-        assert!(!screen.owed().asked.styles_navigation());
         assert!(screen.ask_icons(SystemBar::Navigation, Light));
         assert_eq!(screen.owed().asked.appearance(), (0, 0x10));
-        assert!(screen.owed().asked.styles_navigation());
         assert!(screen.ask_icons(SystemBar::Status, Dark));
         assert_eq!(screen.owed().asked.appearance(), (0x8, 0x18));
     }
@@ -380,62 +343,21 @@ mod tests {
     #[test]
     fn a_bar_nobody_styled_stands_on_the_windows_colour() {
         let screen = ActivityScreen::default();
-        assert_eq!(
-            screen
-                .owed()
-                .asked
-                .navigation_color(AndroidApi::from_level(29)),
-            None
-        );
-        assert!(!screen.owed().asked.clears_status(), "the theme's bars");
-
         assert!(screen.stand_on(OpaqueColor::WHITE));
         assert!(!screen.stand_on(OpaqueColor::WHITE), "told once");
         assert_eq!(screen.owed().asked.appearance(), (0x18, 0x18));
         assert_eq!(flags(&screen, LAYOUT, 29), LAYOUT | 0x2010);
-        assert!(screen.owed().asked.clears_status());
-        assert!(!screen.owed().asked.styles_navigation(), "keeps its scrim");
 
         assert!(screen.ask_icons(SystemBar::Status, Light));
         assert_eq!(screen.owed().asked.appearance(), (0x10, 0x18));
         assert!(screen.stand_on(OpaqueColor::BLACK));
         assert_eq!(screen.owed().asked.appearance(), (0, 0x18));
-        assert!(!screen.open_window(false));
-        assert_eq!(screen.owed().asked.appearance(), (0, 0x18), "kept");
-    }
-
-    /// The navigation bar is clear where the system draws the scrim or the content chose the
-    /// icons, and has a scrim of its own on an older system.
-    #[test]
-    fn the_navigation_bar_has_one_scrim() {
-        let colors = |ask: &dyn Fn(&ActivityScreen) -> bool| {
-            let screen = ActivityScreen::default();
-            assert!(ask(&screen));
-            [25, 28, 29].map(|api| {
-                let api = AndroidApi::from_level(api);
-                screen.owed().asked.navigation_color(api)
-            })
-        };
+        assert!(screen.open_window(false));
+        assert!(screen.stand_on(OpaqueColor::WHITE));
         assert_eq!(
-            colors(&|screen| screen.stand_on(OpaqueColor::WHITE)),
-            [Some(DARK_SCRIM), Some(LIGHT_SCRIM), Some(CLEAR)]
-        );
-        assert_eq!(
-            colors(&|screen| screen.stand_on(OpaqueColor::BLACK)),
-            [Some(DARK_SCRIM), Some(DARK_SCRIM), Some(CLEAR)]
-        );
-        assert_eq!(
-            colors(&|screen| screen.ask_icons(SystemBar::Navigation, Dark)),
-            [Some(DARK_SCRIM), Some(CLEAR), Some(CLEAR)]
-        );
-        assert_eq!(
-            colors(&|screen| screen.ask_icons(SystemBar::Navigation, Light)),
-            [Some(CLEAR); 3]
-        );
-        assert_eq!(
-            colors(&|screen| screen.ask_icons(SystemBar::Status, Dark)),
-            [None; 3],
-            "the other bar"
+            screen.owed().asked.appearance(),
+            (0x18, 0x18),
+            "the next window's content has asked for nothing"
         );
     }
 
@@ -482,8 +404,8 @@ mod tests {
         assert!(screen.owed().turns());
     }
 
-    /// A window that opens takes neither the fullscreen nor the orientation of
-    /// the one it replaces, and keeps the icons until it says which it wants.
+    /// A window that opens takes neither the fullscreen, the orientation nor the icons of
+    /// the one it replaces.
     #[test]
     fn a_window_opens_without_what_the_one_before_asked() {
         let screen = ActivityScreen::default();
@@ -494,7 +416,7 @@ mod tests {
         assert!(screen.open_window(false));
         let asked = screen.owed().asked;
         assert_eq!((asked.fullscreen, asked.orientation), (false, None));
-        assert_eq!(asked.appearance(), (0x8, 0x8));
+        assert_eq!(asked.appearance(), (0, 0));
         assert!(screen.open_window(true), "or it opens in fullscreen");
         assert!(screen.owed().asked.fullscreen);
     }
