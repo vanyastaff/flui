@@ -885,6 +885,75 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
     );
 }
 
+/// The line of a semantics node at `rect` that says `said` and nothing else.
+fn semantics_line(indent: &str, rect: &str, said: &[(&str, &str)]) -> String {
+    const SILENT: &[(&str, &str)] = &[
+        ("clips_children", "false"),
+        ("popup_page", "false"),
+        ("role", "none"),
+        ("label", "none"),
+        ("value", "none"),
+        ("hint", "none"),
+        ("identifier", "none"),
+        ("heading_level", "none"),
+        ("text_direction", "none"),
+        ("toggled", "none"),
+        ("selected", "none"),
+        ("expanded", "none"),
+        ("enabled", "none"),
+        ("read_only", "none"),
+        ("focusable", "none"),
+        ("focused", "none"),
+        ("hidden", "none"),
+        ("modal", "none"),
+        ("required", "none"),
+        ("busy", "none"),
+        ("scopes_route", "none"),
+        ("names_route", "none"),
+        ("invalid", "none"),
+        ("current", "none"),
+        ("has_popup", "none"),
+        ("auto_complete", "none"),
+        ("orientation", "none"),
+        ("live_region", "none"),
+        ("live_atomic", "none"),
+        ("position_in_set", "none"),
+        ("size_of_set", "none"),
+        ("level", "none"),
+        ("row_index", "none"),
+        ("sort_direction", "none"),
+        ("multiselectable", "none"),
+        ("tooltip", "none"),
+        ("placeholder", "none"),
+        ("fallback_label", "none"),
+        ("keyboard_shortcut", "none"),
+        ("language", "none"),
+        ("words_language", "none"),
+        ("url", "none"),
+        ("role_description", "none"),
+        ("native_view", "none"),
+        ("scroll_position", "none"),
+        ("scroll_axis_direction", "none"),
+        ("scroll_extent_min", "none"),
+        ("scroll_extent_max", "none"),
+        ("index_origin", "none"),
+        ("focus_node", "none"),
+        ("blocks_previous_siblings", "false"),
+        ("makes_document_selections", "false"),
+        ("actions", "[]"),
+        ("custom_actions", "[]"),
+    ];
+    let mut line = format!("{indent}SemanticsNode  rect={rect}  reveal_rect={rect}");
+    for (name, silent) in SILENT {
+        let value = said
+            .iter()
+            .find(|(said, _)| said == name)
+            .map_or(silent, |(_, value)| value);
+        line.push_str(&format!("  {name}={value}"));
+    }
+    line
+}
+
 /// A semantics node's line says what its configuration tells assistive technology (its role,
 /// names, states, live region, place in a set, the actions and the custom actions it offers)
 /// and where it is, in window coordinates, and the nodes stand in their children's order under
@@ -953,52 +1022,40 @@ fn the_semantics_record_says_what_a_node_announces() {
     let record = seam::semantics(run.pipeline()).expect("semantics are on");
     // A blocked node offers none of the actions its configuration declares.
     let expected = [
-        concat!(
-            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false  popup_page=false",
-            "  role=none  label=none  value=none  hint=none  tooltip=none",
-            "  fallback_label=none  placeholder=none",
-            "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
-            "  read_only=none  focusable=none  focused=none  hidden=none  modal=none",
-            "  required=none  busy=none  invalid=none  current=none  has_popup=none",
-            "  auto_complete=none  orientation=none  scopes_route=none  names_route=none",
-            "  live_region=none  live_atomic=none  identifier=none  role_description=none",
-            "  keyboard_shortcut=none  language=none  url=none  native_view=none  text_direction=none",
-            "  position_in_set=none  row_index=none  level=none  multiselectable=none",
-            "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
-            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]",
+        semantics_line("", "0,0 20x600", &[]),
+        semantics_line(
+            "  ",
+            "0,0 20x10",
+            &[
+                ("role", "button"),
+                ("label", "\"Save\""),
+                ("value", "\"draft\""),
+                ("hint", "\"stores the draft\""),
+                ("identifier", "\"save\""),
+                ("text_direction", "Rtl"),
+                ("toggled", "On"),
+                ("selected", "true"),
+                ("expanded", "false"),
+                ("invalid", "Grammar"),
+                ("current", "Page"),
+                ("has_popup", "Menu"),
+                ("auto_complete", "List"),
+                ("live_region", "Polite"),
+                ("position_in_set", "3"),
+                ("level", "2"),
+                ("multiselectable", "true"),
+                ("tooltip", "\"Save the draft\""),
+                ("placeholder", "\"untitled\""),
+                ("keyboard_shortcut", "\"Ctrl+S\""),
+                ("language", "\"en\""),
+                ("url", "\"https://example.com/save\""),
+                ("role_description", "\"save button\""),
+                ("index_origin", "Authored"),
+                ("actions", "[click, customAction]"),
+                ("custom_actions", "[\"Archive\"]"),
+            ],
         ),
-        concat!(
-            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false  popup_page=false",
-            "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
-            "  tooltip=\"Save the draft\"  fallback_label=none  placeholder=\"untitled\"  heading_level=none",
-            "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
-            "  focusable=none  focused=none  hidden=none  modal=none  required=none",
-            "  busy=none  invalid=Grammar  current=Page  has_popup=Menu  auto_complete=List",
-            "  orientation=none  scopes_route=none  names_route=none  live_region=Polite",
-            "  live_atomic=none  identifier=\"save\"  role_description=\"save button\"",
-            "  keyboard_shortcut=\"Ctrl+S\"  language=\"en\"  url=\"https://example.com/save\"",
-            "  native_view=none  text_direction=Rtl  position_in_set=3  row_index=none  level=2",
-            "  multiselectable=true  scroll_position=none  scroll_extent_min=none",
-            "  scroll_extent_max=none  blocks_previous_siblings=false",
-            "  makes_document_selections=false  actions=[click, customAction]",
-            "  custom_actions=[\"Archive\"]",
-        ),
-        concat!(
-            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false  popup_page=false",
-            "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
-            "  fallback_label=none  placeholder=none  heading_level=none  toggled=none  selected=none",
-            "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
-            "  hidden=none  modal=none  required=none  busy=none  invalid=none",
-            "  current=none  has_popup=none  auto_complete=none  orientation=none",
-            "  scopes_route=none  names_route=none  live_region=none  live_atomic=none",
-            "  identifier=none  role_description=none  keyboard_shortcut=none",
-            "  language=none  url=none  native_view=none  text_direction=none  position_in_set=none",
-            "  row_index=none  level=none  multiselectable=none  scroll_position=none",
-            "  scroll_extent_min=none  scroll_extent_max=none",
-            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]",
-        ),
+        semantics_line("  ", "0,10 20x10", &[("label", "\"Blocked\"")]),
     ];
     assert_eq!(record.lines().collect::<Vec<&str>>(), expected);
     assert_eq!(
