@@ -1339,8 +1339,9 @@ fn piles_in_cards_hold_no_more_than_the_target_around_them() {
 /// Red-check: let an inner layer of any size go along.
 /// ```diff
 /// src/record/layer_share.rs
-/// -!inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
-/// +!inner.shown_as.is_empty()
+/// -&& parts_of(inner, &whole)
+/// -.iter()
+/// -.all(|part| stays_in_one(*part))
 /// ```
 #[test]
 fn a_card_with_a_wider_layer_in_it_keeps_its_target() {
@@ -1398,7 +1399,7 @@ fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u
 /// the sheets of one list. Where each holds two blurs on each other, or a picture turned under a camera, their inputs hold
 /// more texels than the page has pixels, and what the first sheet has no room for begins another.
 ///
-/// Red-check: leave each card's shadow, its blur or what the blur reads to itself.
+/// Red-check: leave each card's shadow, its blur, what the blur reads or its groups to itself.
 /// ```diff
 /// src/record/shadow_sheet.rs
 /// -shown.sheet = *sheet.get_or_insert(shown.content);
@@ -1419,6 +1420,13 @@ fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u
 /// ```diff
 /// src/record/filter_sheet.rs
 /// -shared_of(before.iter_mut(), sheet).members += 1;
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& parts_of(inner, &whole)
+/// -.iter()
+/// -.all(|part| stays_in_one(*part))
+/// +&& stays_in_one(whole)
 /// ```
 #[test]
 fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
@@ -1476,6 +1484,15 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
     assert_eq!(passes_of_cards_with(turn), (121, 10));
     assert_eq!(passes_of_cards_with(apart), (241, 5));
     assert_eq!(passes_of_cards_with(halves), (529, 6));
+    let groups = |painter: &mut FramePainter, area: Rect<f64>| {
+        for left in [area.left() - 9.0, area.left() + 31.0] {
+            let half = Rect::from_xywh(left, area.top(), 32.0, area.height());
+            fading_with(painter, half, |painter| {
+                fading(painter, half.inflate(-6.0, -6.0), 0.5)
+            });
+        }
+    };
+    assert_eq!(passes_of_cards_with(groups), (241, 4));
 }
 
 /// Cards whose shadows, with the layers in the cards beside them, make more texels together than the page has pixels take
@@ -1519,4 +1536,55 @@ fn shadows_in_cards_hold_no_more_than_the_page() {
         assert!(made.sum::<f64>() <= f64::from(WINDOW.0) * f64::from(WINDOW.1));
     }
     assert_eq!(targets, 2);
+}
+
+fn layers(items: &[DrawItem]) -> impl Iterator<Item = &PendingOpacityLayer> {
+    items.iter().filter_map(|item| match item {
+        DrawItem::OpacityLayer(layer) => Some(layer),
+        _ => None,
+    })
+}
+
+/// Layers inside two halves of a card share a target that covers what lies between them as well, and it counts where
+/// the halves of all cards are then held against the target around them.
+///
+/// Red-check: keep what was counted before the layers inside shared.
+/// ```diff
+/// src/record/layer_share.rs
+/// -*texels = held;
+/// +let _ = texels;
+/// ```
+#[test]
+fn layers_that_came_to_share_count_as_they_are() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..22 {
+            fading_with(painter, card(at), |painter| {
+                let area = card(at);
+                if at < 10 {
+                    fading_with(painter, area, |painter| {
+                        painter.draw_shadow(&leaf(area), Color::BLACK, 8.0);
+                    });
+                    return;
+                }
+                for (half, edge) in [(0.0, 2.0), (46.0, 74.0)] {
+                    let half = Rect::from_xywh(area.left() + half, area.top(), 44.0, 90.0);
+                    let edge = Rect::from_xywh(area.left() + edge, area.top() + 5.0, 14.0, 80.0);
+                    fading_with(painter, half, |painter| fading(painter, edge, 0.5));
+                }
+            });
+        }
+    });
+    painter.release_frame_graph_for_test();
+    let area = |layer: &PendingOpacityLayer| layer.target().width() * layer.target().height();
+    for page in layers(&items) {
+        for group in layers(&page.items) {
+            let made = group.items.iter().map(|item| match item {
+                DrawItem::PathShadow(op) => op.shown_texels(),
+                DrawItem::OpacityLayer(inner) => area(inner),
+                _ => panic!("the groups hold shadows and layers alone"),
+            });
+            let made = made.sum::<f64>();
+            assert!(made <= area(page), "{made} texels in {}", area(page));
+        }
+    }
 }

@@ -10,7 +10,8 @@
   layers that share no pixel share a target, the path shadows and the lone blurs of a segment share their passes, and the
   layers under modes that read what is under them share a copy of it
 - **Revised:** 2026-12-30: §4, the noise of a gradient does not depend on the target, and layers under a camera and pictures
-  under a map share the passes of the blurs, and so do the layers, filters and shadows inside layers that share a target
+  under a map share the passes of the blurs, and so do the layers, filters and shadows inside layers that share a target,
+  and the picture of a 3D scene is drawn in the pass of the page
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -242,6 +243,12 @@ hold an attachment of texels already: the shadows take the sheet of the first, a
 again, with the pictures each holds already (`filter_sheet::share_passes`). 24 fading cards that hold a path shadow or a blur each
 are 5 passes. Layers join while the textures such a list makes, those of the layers in it among them, hold no more texels together than the attachment has
 pixels, which is the bound for a segment of the page too.
+
+**The picture of a 3D scene, or of a group of cards, is shown in the same way** where it lies on whole pixels
+([ADR-0473](ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) §3).
+It is no texture of the graph: replay hands it to the segment that shows it, and one lent by the pool goes back once that
+segment is drawn. A scene of which no pixel shows is not drawn at all. A page of six still scenes, whose pictures are kept, is one pass, in place of 13. A scene that is
+magnified, turned or moved between pixels, or cut by a mask, is composited in a pass of its own.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet
 (`record::shadow_sheet`), in rows of falling height: one pass draws every silhouette, each cut to its tile,
