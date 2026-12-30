@@ -37,8 +37,8 @@ impl IntoIterator for VertexJoints {
 }
 
 /// The joints each vertex of a [`Mesh3d`](super::Mesh3d) follows, by their numbers in a
-/// [`SkinPose3d`](super::SkinPose3d), and its share in each. A vertex may follow any number of them, and costs a
-/// frame and the memory of the mesh what it follows.
+/// [`SkinPose3d`](super::SkinPose3d), and its share in each. A vertex may follow any number of them, and the mesh
+/// holds as many as it follows.
 ///
 /// They are collected from a list of joints for each vertex, in the order of the vertices:
 ///
