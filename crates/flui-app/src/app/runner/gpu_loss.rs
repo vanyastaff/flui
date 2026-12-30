@@ -122,10 +122,9 @@ impl GpuLossLedger {
 
 /// The right to rebuild the renderer, held until the rebuild ends.
 ///
-/// Dropping it without [`complete`](Self::complete) or a final
-/// [`no_device`](Self::no_device): the rebuild failed, was
-/// abandoned, or its future was dropped unfinished. That owes the rebuild again,
-/// to the next wake rather than at once: a driver still resetting would be
+/// Dropped without [`complete`](Self::complete) or a final [`no_device`](Self::no_device), it
+/// owes the rebuild again: it failed, was abandoned, or its future was dropped unfinished. The debt is
+/// to the next wake rather than paid at once: a driver still resetting would be
 /// asked in a tight loop, and the browser's animation frames pace a visible
 /// tab.
 pub(super) struct RebuildClaim {
