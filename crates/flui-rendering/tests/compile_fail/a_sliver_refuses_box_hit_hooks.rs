@@ -41,9 +41,18 @@ impl Render for ShownElsewhere {
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.asks_child_outside_size();
 }
 
+#[derive(RenderConfig, Inspect)]
+struct HitOver {}
+
+impl Render for HitOver {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_over_child(|_, _| None);
+}
+
 fn main() {
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Shaped {}));
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Reaching {}));
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(HitInPart {}));
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(ShownElsewhere {}));
+    let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(HitOver {}));
 }

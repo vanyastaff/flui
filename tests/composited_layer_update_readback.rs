@@ -793,11 +793,11 @@ fn decoration_filters_read_the_interpolated_colour_and_keep_batch_identity() {
     let image = Image::from_rgba8(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]);
     let (root, _) = tree::mount(
         &mut owner,
-        box_node(RenderCustomPaint::new(
+        box_node(Mounted::new(RenderCustomPaint::new(
             Some(Rc::new(FilterPainter(image))),
             None,
             Size::new(16.0, 16.0),
-        )),
+        ))),
     );
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));
@@ -890,11 +890,11 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
             let (root, _) = tree::mount(
                 &mut owner,
-                box_node(RenderCustomPaint::new(
+                box_node(Mounted::new(RenderCustomPaint::new(
                     Some(Rc::new(ImagePainter(BoxDecoration::with_image(image)))),
                     None,
                     Size::new(16.0, 16.0),
-                )),
+                ))),
             );
             owner.set_root_id(Some(root));
             owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));

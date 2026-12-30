@@ -1815,15 +1815,13 @@ out is a second, nested surface with its own set of regions, for which no use wa
 `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
 `harness_tap_region_scope_marks_its_hit_entry` hold the marks.
 
-### A proxy box is a one-child `RenderBox`, not a base object
+### A proxy box is a configuration over one child, not a base object
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
-query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
-over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
-passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderCustomPaint` and others of `src/proxy/`, whose
-leaves and sliver anchor are not proxies) and passes them through
-`flui_rendering::context::proxy_queries`. Nothing of Flutter's
+query. FLUI has no such object to instantiate. Every proxy of the catalogue is a type written as its
+configuration (ADR-0521): over `Children = Through` where it takes the size of its child
+(`RenderOpacity`, `RenderClip`), whose queries `Mounted` passes through, or over
+`One<BoxProtocol>` where it has a size of its own without one (`RenderCustomPaint`). Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
 layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`

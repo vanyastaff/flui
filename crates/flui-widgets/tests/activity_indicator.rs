@@ -23,6 +23,7 @@ use flui_layer::Layer;
 use flui_painting::DrawOp;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
+use flui_rendering::layout::Mounted;
 use flui_testing::a11y::Role;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{HeldPointer, Tester, find};
@@ -612,8 +613,8 @@ fn indicator_callback_requests_removal(source: usize) {
             .render_tree()
             .iter()
             .filter_map(|(id, node)| {
-                node.downcast_render_object::<flui_objects::RenderCustomPaint>()
-                    .and_then(|paint| paint.painter())
+                node.downcast_render_object::<Mounted<flui_objects::RenderCustomPaint>>()
+                    .and_then(|paint| paint.configuration().painter())
                     .and_then(|painter| painter.repaint())
                     .map(|animation| (id, animation))
             })
@@ -658,7 +659,7 @@ fn indicator_callback_requests_removal(source: usize) {
             .render_tree()
             .iter()
             .filter_map(|(id, node)| {
-                node.downcast_render_object::<flui_objects::RenderCustomPaint>()
+                node.downcast_render_object::<Mounted<flui_objects::RenderCustomPaint>>()
                     .map(|_| id)
             })
             .collect::<Vec<_>>()

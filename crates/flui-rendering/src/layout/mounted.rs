@@ -66,11 +66,13 @@ impl<T: Render> Mounted<T> {
         // A comparison is user code. Where one panics after the anchor was replaced, the node is
         // still named in the anchor its configuration holds by then. A source brought by such an
         // update is not listened to until the next one: listening runs code of the source.
-        let update = Renaming {
+        let mut update = Taking {
             from: self.node.as_ref().and_then(|_| self.anchor().cloned()),
             mounted: self,
+            is_judged: false,
         };
         let impact = update.mounted.configuration.update(next);
+        update.is_judged = true;
         drop(update);
         // The draft that waits may name a listener the update has replaced.
         let impact = if self.recall.void_draft() {
@@ -78,7 +80,7 @@ impl<T: Render> Mounted<T> {
         } else {
             impact
         };
-        impact | self.listen()
+        self.listen(impact)
     }
 
     /// Where the last layout placed the child.
@@ -147,7 +149,7 @@ impl<T: Render> Mounted<T> {
         // What it had asked for went with the tree it left.
         let has_asked = self.recall.has_asked();
         self.node = Some(node);
-        let impact = self.listen();
+        let impact = self.listen(RenderUpdateImpact::NONE);
         self.mark(impact);
         if has_asked && let Some(node) = &self.node {
             // The node is in the tree by now, so its mark is taken.
@@ -194,12 +196,23 @@ impl<T: Render> Mounted<T> {
     }
 
     /// Listens, while the node is mounted, to each source of its configuration it does not hear,
-    /// and answers what the values read by that mark.
-    fn listen(&mut self) -> RenderUpdateImpact {
-        let mut impact = RenderUpdateImpact::NONE;
+    /// and answers `owed` with what the values read by that mark.
+    ///
+    /// Listening runs code of the source: one that panics keeps no other unheard, and the marks,
+    /// lost with the answer, are made before the panic goes on.
+    fn listen(&mut self, owed: RenderUpdateImpact) -> RenderUpdateImpact {
+        let mut impact = owed;
         if let Some(node) = &self.node {
-            self.configuration
-                .visit_watched(&mut |field| impact |= field.listen(node));
+            let mut failure = FirstPanic::new();
+            self.configuration.visit_watched(&mut |field| {
+                if let Some(read) = failure.contain(|| field.listen(node)) {
+                    impact |= read;
+                }
+            });
+            if failure.is_held() {
+                failure.contain(|| self.mark(impact));
+            }
+            failure.resume();
         }
         impact
     }
@@ -219,15 +232,22 @@ impl<T: Render> Mounted<T> {
 }
 
 /// An update of a node named in `from`, which its drop names in the anchor the update left.
-struct Renaming<'a, T: Render> {
+struct Taking<'a, T: Render> {
     from: Option<SubtreeAnchor>,
     mounted: &'a mut Mounted<T>,
+    /// Whether the update answered what it marks. One that a comparison ended by its panic has
+    /// taken over some fields and told of none, so the node is due everything.
+    is_judged: bool,
 }
 
-impl<T: Render> Drop for Renaming<'_, T> {
+impl<T: Render> Drop for Taking<'_, T> {
     fn drop(&mut self) {
         if let Some(node) = &self.mounted.node {
             SubtreeAnchor::hand_over(self.from.as_ref(), self.mounted.anchor(), node.id());
+        }
+        if !self.is_judged {
+            self.mounted
+                .mark(RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS);
         }
     }
 }

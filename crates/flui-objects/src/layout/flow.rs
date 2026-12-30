@@ -33,7 +33,7 @@
 //! Per ADR-0013, [`FlowDelegate::repaint`] returns an optional `Listenable`
 //! that [`RenderBox::attach`] subscribes to (marking this node needing paint
 //! on notify) and [`RenderBox::detach`] tears down; a delegate swap migrates
-//! the subscription (as `RenderCustomPaint` does).
+//! the subscription.
 //!
 //! # Coordinate mapping
 //!
@@ -100,7 +100,7 @@ impl FlowPresentation {
 /// hit-testing reads what paint presented.
 // NOT `Clone`: holds live per-node lifecycle state (a `LocalRenderInvalidationHandle` bound to
 // its `RenderId` + a repaint-`Listenable` subscription id). Cloning would
-// duplicate an id the clone does not own — move-only, like `RenderCustomPaint`
+// duplicate an id the clone does not own: move-only
 // (the ADR-0013 sibling).
 #[derive(Debug)]
 pub struct RenderFlow {

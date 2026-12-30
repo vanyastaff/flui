@@ -11,8 +11,8 @@ use std::time::Duration;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{ChangeNotifier, RenderId, Single, Subscription, TextDirection};
-use flui_interaction::events::PointerKind;
-use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
+use flui_interaction::events::{CursorIcon, PointerKind};
+use flui_interaction::pointer::{CursorRequest, HitMetadata, HitTestBehavior};
 use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
 use flui_objects::{
     RenderColoredBox, RenderInputRegion, RenderParagraph, RenderSliverToBoxAdapter, RenderStack,
@@ -38,7 +38,9 @@ use flui_rendering::testing::{
 use flui_rendering::traits::{
     PaintClip, PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline,
 };
-use flui_semantics::SemanticsConfiguration;
+use flui_semantics::{
+    SemanticsConfiguration, SemanticsRegion, SemanticsRegionKey, SemanticsRegions,
+};
 
 /// A value equal to every other of its number, whatever its `copy`: which of two equal values a
 /// configuration holds can be seen.
@@ -468,6 +470,83 @@ fn an_offstage_box_is_out_of_the_picture_with_its_child_laid_out() {
     };
     assert_eq!(answers(false), (true, true, true, Some(0.5), false));
     assert_eq!(answers(true), (false, false, false, None, true));
+}
+
+/// Drawn over its child along the left edge and under it along the top one, in parts that show a
+/// cursor of their own and are told to assistive technology.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Framed {
+    #[affects(layout)]
+    away: bool,
+}
+
+impl Render for Framed {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .offstage(|framed| framed.away)
+        .hit_over_child(|_, at| {
+            (at.dx < 10.0).then_some(CursorRequest::Show(CursorIcon::EwResize.into()))
+        })
+        .hit_under_child(|_, at| {
+            (at.dy < 10.0).then_some(CursorRequest::Show(CursorIcon::NsResize.into()))
+        })
+        .semantics_regions(|shown| {
+            let own = Rect::from_origin_size(Point::ZERO, shown.size);
+            SemanticsRegions {
+                after_children: vec![SemanticsRegion::new(
+                    SemanticsRegionKey(1),
+                    own,
+                    SemanticsConfiguration::new(),
+                )],
+                ..SemanticsRegions::default()
+            }
+        });
+}
+
+/// A part over the child is hit before the child is asked, one under it where the child is not, each
+/// with its own cursor; a hit of the child has none. Offstage none of them is hit or told of.
+#[test]
+fn a_part_of_a_node_is_hit_over_its_child_or_under_it() {
+    let size = Size::new(40.0, 40.0);
+    let hit = |away, at, child_is_hit| {
+        let node = Mounted::new(Framed { away });
+        let node: &dyn RenderObject<BoxProtocol> = &node;
+        let asked = Cell::new(false);
+        let outcome = node.hit_test_raw(at, 1, size, &mut |_, _, _| {
+            asked.set(true);
+            child_is_hit
+        });
+        assert_eq!(outcome.add_self, outcome.blocks_below);
+        (outcome.add_self, outcome.cursor, asked.get())
+    };
+    let show = |icon: CursorIcon| Some(CursorRequest::Show(icon.into()));
+    let (corner, top, middle) = (
+        Offset::new(5.0, 5.0),
+        Offset::new(20.0, 5.0),
+        Offset::new(20.0, 20.0),
+    );
+    let over = (true, show(CursorIcon::EwResize), false);
+    for child_is_hit in [false, true] {
+        assert_eq!(hit(false, corner, child_is_hit), over);
+        assert_eq!(hit(true, corner, child_is_hit), (false, None, false));
+        assert_eq!(hit(true, top, child_is_hit), (false, None, false));
+        let outside = Offset::new(5.0, 41.0);
+        assert_eq!(hit(false, outside, child_is_hit), (false, None, false));
+    }
+    let under = (true, show(CursorIcon::NsResize), true);
+    assert_eq!(hit(false, top, false), under);
+    assert_eq!(hit(false, top, true), (true, None, true));
+    assert_eq!(hit(false, middle, false), (false, None, true));
+
+    let told = |away| {
+        let node = Mounted::new(Framed { away });
+        RenderObject::<BoxProtocol>::semantics_regions(&node, size)
+            .iter()
+            .map(|region| region.rect)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(false), [Rect::from_origin_size(Point::ZERO, size)]);
+    assert_eq!(told(true), []);
 }
 
 /// Offstage, a box adds no input region of its own and takes no press out of the area it stands
@@ -1515,8 +1594,8 @@ fn a_source_alone_in_its_field_is_watched() {
 /// Red-check: listen to the sources an update brings alone.
 /// ```diff
 /// src/layout/mounted.rs
-/// -        impact | self.listen()
-/// +        if impact.is_none() { impact } else { impact | self.listen() }
+/// -        self.listen(impact)
+/// +        if impact.is_none() { impact } else { self.listen(impact) }
 /// ```
 #[test]
 fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
@@ -1566,6 +1645,88 @@ fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
     refusing.0.0.set(false);
     assert_eq!(update(&refusing), Some(Impact::NONE));
     assert_eq!(refusing.0.1.len(), 1, "listened to by the update");
+}
+
+/// A source that panics as it is listened to keeps no other unheard, and the update that brought them
+/// is served all the same, though its answer went with the unwinding.
+#[test]
+fn a_source_that_refuses_costs_no_other_its_listener_nor_the_update_its_marks() {
+    struct Told {
+        refuses: bool,
+        changed: ChangeNotifier,
+    }
+    #[derive(Clone)]
+    struct Maybe(Rc<Told>);
+    impl Maybe {
+        fn new(refuses: bool) -> Self {
+            let changed = ChangeNotifier::new();
+            Self(Rc::new(Told { refuses, changed }))
+        }
+    }
+    impl Source for Maybe {
+        fn is_same(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+
+        fn mark_on_change(
+            &self,
+            node: &LocalRenderInvalidationHandle,
+            impact: Impact,
+        ) -> Subscription {
+            assert!(!self.0.refuses, "the source refuses");
+            self.0.changed.mark_on_change(node, impact)
+        }
+    }
+    #[derive(RenderConfig, Inspect)]
+    struct FollowsTwo {
+        #[affects(layout)]
+        #[inspect(skip)]
+        first: Watched<Maybe>,
+        #[affects(paint)]
+        #[inspect(skip)]
+        second: Watched<Maybe>,
+    }
+    impl Render for FollowsTwo {
+        type Children = Through;
+    }
+    let of = |first: &Maybe, second: &Maybe| FollowsTwo {
+        first: Watched::new(first.clone()),
+        second: Watched::new(second.clone()),
+    };
+
+    let (quiet, other) = (Maybe::new(false), Maybe::new(false));
+    let mut run = RenderTester::mount(box_node(Mounted::new(of(&quiet, &quiet)))).run_frame();
+    let node = run.root();
+    let owner = run.owner_mut();
+    assert_eq!(owner.queued_for_layout(), []);
+    let mut next = of(&Maybe::new(true), &other);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.update_render_object::<Mounted<FollowsTwo>>(node, |shown| shown.update(&mut next))
+    }));
+    assert!(refused.is_err());
+    assert_eq!(other.0.changed.len(), 1);
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_layout(), [node]);
+}
+
+/// A comparison that panics half way through an update leaves a node that shows some of the next
+/// configuration, so all of it is done again.
+#[test]
+fn an_update_that_fails_half_way_is_laid_out_again() {
+    let faulty = || Faulty {
+        anchor: SubtreeAnchor::new(),
+        fault: 0,
+    };
+    let mut run = RenderTester::mount(box_node(Mounted::new(faulty()))).run_frame();
+    let node = run.root();
+    let owner = run.owner_mut();
+    let mut next = faulty();
+    let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.update_render_object::<Mounted<Faulty>>(node, |shown| shown.update(&mut next))
+    }));
+    assert!(updated.is_err());
+    owner.drain_pending_dirty();
+    assert_eq!(owner.queued_for_layout(), [node]);
 }
 
 /// A change a source tells of marks what its field names, with no update.
