@@ -73,7 +73,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     if ((page & GLYPH_GRADIENT) != 0u) {
         let gradient = gradientHeader(u32(instance.color.z));
-        out.place = instance.color.xy + vertex.position * size * gradient.scale;
+        out.place = instance.color.xy + vertex.position * size * gradient.scale / fieldFineness(page);
         out.box_size = gradient.box_size;
         out.ramp = gradient.ramp;
         out.geometry = gradient.geometry;

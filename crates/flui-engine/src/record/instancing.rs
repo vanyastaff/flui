@@ -17,6 +17,7 @@ use crate::record::{
 };
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::Rect;
+use flui_painting::glyphs::FieldFineness;
 use flui_painting::styling::Color;
 use flui_platform::SubpixelOrder;
 
@@ -830,8 +831,8 @@ pub(crate) enum GlyphPageKind {
     Color,
     /// A colour image's alpha, tinted by the instance colour.
     ColorSilhouette,
-    /// A 3-channel distance field, drawn as a mask is.
-    Msdf,
+    /// A 3-channel distance field so fine, drawn as a mask is.
+    Msdf(FieldFineness),
     /// The coverage of a pixel's three stripes, whose middle one is the mask: drawn as a mask
     /// is unless the glyph takes stripes (ADR-0528 §1).
     Stripes,
@@ -864,7 +865,7 @@ impl GlyphPage {
     const fn in_ink(self, ink: GlyphPageInk) -> Self {
         match self.kind {
             GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => self,
-            GlyphPageKind::Mask | GlyphPageKind::Msdf | GlyphPageKind::Stripes => {
+            GlyphPageKind::Mask | GlyphPageKind::Msdf(_) | GlyphPageKind::Stripes => {
                 Self { ink, ..self }
             }
         }
@@ -900,7 +901,7 @@ impl GlyphPage {
             GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => {
                 Self::new(GlyphPageKind::ColorSilhouette)
             }
-            GlyphPageKind::Mask | GlyphPageKind::Msdf | GlyphPageKind::Stripes => Self {
+            GlyphPageKind::Mask | GlyphPageKind::Msdf(_) | GlyphPageKind::Stripes => Self {
                 stripes: None,
                 ..self.in_ink(GlyphPageInk::Shadow)
             },
@@ -913,6 +914,10 @@ impl GlyphPage {
     const STRIPES_BIT: u8 = 8;
     const RGB_BIT: u8 = 16;
     const BGR_BIT: u8 = 32;
+    /// How fine a distance field is, in the bits of the stripes it never has: `GLYPH_TWICE` and
+    /// `GLYPH_FOUR_TIMES` of the shaders.
+    const TWICE_BIT: u8 = Self::RGB_BIT;
+    const FOUR_TIMES_BIT: u8 = Self::BGR_BIT;
 
     /// The bits the shaders read.
     pub(crate) const fn bits(self) -> u8 {
@@ -920,7 +925,9 @@ impl GlyphPage {
             GlyphPageKind::Mask => 0,
             GlyphPageKind::Color => 1,
             GlyphPageKind::ColorSilhouette => 2,
-            GlyphPageKind::Msdf => 3,
+            GlyphPageKind::Msdf(FieldFineness::Once) => 3,
+            GlyphPageKind::Msdf(FieldFineness::Twice) => 3 | Self::TWICE_BIT,
+            GlyphPageKind::Msdf(FieldFineness::FourTimes) => 3 | Self::FOUR_TIMES_BIT,
             GlyphPageKind::Stripes => Self::STRIPES_BIT,
         };
         let ink = match self.ink {
@@ -966,7 +973,12 @@ impl GlyphPage {
             0 => GlyphPageKind::Mask,
             1 => GlyphPageKind::Color,
             2 => GlyphPageKind::ColorSilhouette,
-            3 => GlyphPageKind::Msdf,
+            3 => GlyphPageKind::Msdf(match bits & (Self::TWICE_BIT | Self::FOUR_TIMES_BIT) {
+                0 => FieldFineness::Once,
+                Self::TWICE_BIT => FieldFineness::Twice,
+                Self::FOUR_TIMES_BIT => FieldFineness::FourTimes,
+                _ => return None,
+            }),
             Self::STRIPES_BIT => GlyphPageKind::Stripes,
             _ => return None,
         };
@@ -977,6 +989,9 @@ impl GlyphPage {
             _ => return None,
         };
         let page = Self::new(kind).in_ink(ink);
+        if let GlyphPageKind::Msdf(_) = kind {
+            return (page.bits() == bits).then_some(page);
+        }
         let page = match bits & (Self::RGB_BIT | Self::BGR_BIT) {
             0 => page,
             Self::RGB_BIT => page.in_stripes(Some(SubpixelOrder::Rgb))?,
@@ -1059,6 +1074,7 @@ impl PlacedGlyphInstance {
     pub(crate) fn with_msdf(
         dst_rect: [f32; 4],
         atlas_texel: [u32; 2],
+        fineness: FieldFineness,
         edge_bias: f32,
         color: [f32; 4],
     ) -> Self {
@@ -1067,7 +1083,7 @@ impl PlacedGlyphInstance {
             atlas: [
                 atlas_texel[0] as f32,
                 atlas_texel[1] as f32,
-                GlyphPage::new(GlyphPageKind::Msdf).lane(),
+                GlyphPage::new(GlyphPageKind::Msdf(fineness)).lane(),
                 edge_bias,
             ],
             color,

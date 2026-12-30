@@ -105,7 +105,7 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
                 continue;
             }
             // A grid key asks for no distance field.
-            debug_assert_ne!(slot.kind, GlyphSlotKind::Msdf);
+            debug_assert!(!matches!(slot.kind, GlyphSlotKind::Msdf(_)));
             // A representable placed origin can have bitmap bearings
             // outside i32. Keep the quad wide until scissor exclusion.
             let x = i64::from(glyph.x) + i64::from(slot.left);
@@ -119,7 +119,7 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
             if fill.is_gradient() {
                 let quad = [at[0], at[1], w as f32, h as f32];
                 let instance = PlacedGlyphInstance::with_rgba(quad, slot.texel, page, fill.rgba);
-                self.placed(fill.fill(instance));
+                self.placed(fill.fill(instance, 1.0));
             } else if let Some(letter) =
                 GlyphInstance::new(at, slot.size, slot.texel, page, fill.rgba)
             {
@@ -211,13 +211,24 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
             return false;
         }
 
-        let local_x = glyph.x.mul_add(space.texels, slot.left as f32);
-        let local_y = (run.baseline() + glyph.dy).mul_add(space.texels, -(slot.top as f32));
+        // The quad is counted in the slot's own texels, which the run's space holds so many of.
+        let finer = match slot.kind {
+            GlyphSlotKind::Msdf(fineness) => fineness.texels() as f32,
+            GlyphSlotKind::Mask | GlyphSlotKind::Color | GlyphSlotKind::Stripes => 1.0,
+        };
+        let texels = space.texels * finer;
+        let linear = space.linear.map(|part| part / finer);
+        let local_x = glyph.x.mul_add(texels, slot.left as f32);
+        let local_y = (run.baseline() + glyph.dy).mul_add(texels, -(slot.top as f32));
         let dst_rect = [local_x, local_y, slot.size[0] as f32, slot.size[1] as f32];
         let instance = match slot.kind {
-            GlyphSlotKind::Msdf => {
-                PlacedGlyphInstance::with_msdf(dst_rect, slot.texel, space.edge_bias, fill.rgba)
-            }
+            GlyphSlotKind::Msdf(fineness) => PlacedGlyphInstance::with_msdf(
+                dst_rect,
+                slot.texel,
+                fineness,
+                space.edge_bias,
+                fill.rgba,
+            ),
             // A field quad lands at any fraction of a pixel and nothing in the shader covers its
             // edge, so it takes the slot's transparent gutter: the bitmap's edge fades into it under
             // bilinear sampling instead of being cut where the quad ends (ADR-0454 §6).
@@ -233,11 +244,11 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
         // The device box of the instance's mapped quad: a glyph a rotation or zoom carries out of
         // the scissor costs no instance, as a grid glyph outside it does not. A cached splice culls
         // by the same quad.
-        let bounds = field_quad_bounds(space.linear, space.origin, instance.dst_rect);
+        let bounds = field_quad_bounds(linear, space.origin, instance.dst_rect);
         if bounds.is_none_or(|(x, y, w, h)| outside_scissor(self.draw.cull, x, y, w, h)) {
             return false;
         }
-        self.placed(fill.fill(instance).with_affine(space.linear, space.origin));
+        self.placed(fill.fill(instance, finer).with_affine(linear, space.origin));
         true
     }
 

@@ -735,7 +735,7 @@ impl GlyphRasterizer for FontRasterizer {
 
         // 6. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
         if key.msdf() {
-            return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE);
+            return super::msdf::generate_msdf(&self.outline);
         }
 
         // 7. Analytic scanline coverage, of the pixel or of its three stripes.

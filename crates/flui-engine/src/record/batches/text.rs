@@ -222,7 +222,7 @@ const fn slot_page(kind: GlyphSlotKind) -> GlyphPage {
     GlyphPage::new(match kind {
         GlyphSlotKind::Mask => GlyphPageKind::Mask,
         GlyphSlotKind::Color => GlyphPageKind::Color,
-        GlyphSlotKind::Msdf => GlyphPageKind::Msdf,
+        GlyphSlotKind::Msdf(fineness) => GlyphPageKind::Msdf(fineness),
         GlyphSlotKind::Stripes => GlyphPageKind::Stripes,
     })
 }

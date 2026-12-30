@@ -55,7 +55,7 @@
 use std::sync::Arc;
 
 use flui_foundation::MemoryHolderKind;
-use flui_painting::glyphs::{FontRasterizer, GlyphContent, GlyphRasterizer};
+use flui_painting::glyphs::{FieldFineness, FontRasterizer, GlyphContent, GlyphRasterizer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -121,8 +121,9 @@ pub(crate) enum GlyphSlotKind {
     Mask,
     /// 4-byte straight-alpha RGBA bitmap on the colour page (`Rgba8Unorm`).
     Color,
-    /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`).
-    Msdf,
+    /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`), as fine as its
+    /// glyph takes (ADR-0620).
+    Msdf(FieldFineness),
     /// 4-byte coverage of a pixel's three stripes on the colour page (`Rgba8Unorm`), the
     /// mask's in green (ADR-0528 §1).
     Stripes,
@@ -134,7 +135,7 @@ impl GlyphSlotKind {
         match content {
             GlyphContent::Mask => Self::Mask,
             GlyphContent::Color => Self::Color,
-            GlyphContent::Msdf => Self::Msdf,
+            GlyphContent::Msdf(fineness) => Self::Msdf(fineness),
             GlyphContent::Subpixel => Self::Stripes,
         }
     }
@@ -143,7 +144,7 @@ impl GlyphSlotKind {
     const fn page(self) -> PageKind {
         match self {
             Self::Mask => PageKind::Mask,
-            Self::Color | Self::Msdf | Self::Stripes => PageKind::Color,
+            Self::Color | Self::Msdf(_) | Self::Stripes => PageKind::Color,
         }
     }
 }

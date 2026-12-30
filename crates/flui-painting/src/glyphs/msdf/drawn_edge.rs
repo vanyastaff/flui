@@ -7,8 +7,6 @@ use zeno::Point;
 
 use super::*;
 
-const PX_RANGE: f32 = 4.0;
-
 /// Samples looked at along each texel.
 const STEPS: usize = 8;
 
@@ -41,13 +39,17 @@ fn way_to(chords: &[(Point, Point)], at: Point) -> f32 {
     })
 }
 
-/// How far from the outline, in texels, the field draws a point on the wrong
+/// How far from the outline, in texels of the canonical size, the field draws a point on the wrong
 /// side of it: 0 for a field that is right everywhere.
 fn stray(outline: &OutlineBuf) -> f32 {
-    let image = generate_msdf(outline, PX_RANGE).expect("the outline fits a field");
+    let image = generate_msdf(outline).expect("the outline fits a field");
     let texels = image.data().as_chunks::<4>().0;
     let (width, height) = (image.width() as usize, image.height() as usize);
-    let chords = fine_chords(outline);
+    let finer = fineness_of(&image).texels() as f32;
+    let chords: Vec<_> = fine_chords(outline)
+        .into_iter()
+        .map(|(from, to)| (from * finer, to * finer))
+        .collect();
     let mut farthest = 0.0f32;
     for sample_y in 0..height.saturating_sub(1) * STEPS {
         let down = (sample_y as f32 + 0.5) / STEPS as f32;
@@ -85,7 +87,18 @@ fn stray(outline: &OutlineBuf) -> f32 {
             }
         }
     }
-    farthest
+    farthest / finer
+}
+
+fn fineness_of(image: &GlyphImage) -> FieldFineness {
+    let finenesses = [
+        FieldFineness::Once,
+        FieldFineness::Twice,
+        FieldFineness::FourTimes,
+    ];
+    let is_of = |fineness: &FieldFineness| image.content() == GlyphContent::Msdf(*fineness);
+    let found = finenesses.into_iter().find(is_of);
+    found.expect("a field holds distances")
 }
 
 /// The strays of every `step`th glyph of a font at the canonical size, the
@@ -157,7 +170,7 @@ fn contours_that_cross_are_one_shape() {
     let strays = stray(&plus);
     assert!(strays < 0.4, "the plus strays {strays} texels");
 
-    let image = generate_msdf(&plus, PX_RANGE).expect("the plus fits a field");
+    let image = generate_msdf(&plus).expect("the plus fits a field");
     let texels = image.data().as_chunks::<4>().0;
     for (x, y) in [(14, 20), (20, 14), (25, 20), (20, 25)] {
         let row = usize::try_from(image.top() - 1 - y).expect("a row of the field");
@@ -278,7 +291,7 @@ fn an_outline_of_many_curves_is_still_drawn() {
             .extend([Verb::MoveTo, Verb::QuadTo, Verb::QuadTo, Verb::Close]);
     }
     assert!(flattened(&outline, CHORD_ERROR).is_none());
-    assert!(generate_msdf(&outline, PX_RANGE).is_some_and(|field| field.width() > 0));
+    assert!(generate_msdf(&outline).is_some_and(|field| field.width() > 0));
 }
 
 /// The segments of an outline, `None` where they are more than a field takes.
@@ -301,4 +314,87 @@ fn flattened(outline: &OutlineBuf, chord_error: f32) -> Option<Vec<FlatSegment>>
         }
     }
     Some(segments)
+}
+/// A ring and a cross of strokes `thick` texels wide.
+fn thin_letters(thick: f32) -> [(&'static str, OutlineBuf); 2] {
+    let mut ring = OutlineBuf::default();
+    // Four curves about (20, 20), the inner ones the other way round.
+    for (radius, way) in [(16.0, 1.0f32), (16.0 - thick, -1.0)] {
+        let arm = radius * 0.552_284_8;
+        let around = [
+            (radius, 0.0),
+            (radius, arm),
+            (arm, radius),
+            (0.0, radius),
+            (-arm, radius),
+            (-radius, arm),
+            (-radius, 0.0),
+            (-radius, -arm),
+            (-arm, -radius),
+            (0.0, -radius),
+            (arm, -radius),
+            (radius, -arm),
+            (radius, 0.0),
+        ];
+        (ring.points).extend(around.map(|(x, y)| point((20.3 + x, way.mul_add(y, 20.3)))));
+        ring.verbs.push(Verb::MoveTo);
+        ring.verbs.extend([Verb::CurveTo; 4]);
+        ring.verbs.push(Verb::Close);
+    }
+    let mut cross = OutlineBuf::default();
+    let across = thick * std::f32::consts::FRAC_1_SQRT_2;
+    for corners in [
+        [
+            (4.0, 4.0),
+            (4.0 + across, 4.0 - across),
+            (34.0, 34.0),
+            (34.0 - across, 34.0 + across),
+        ],
+        [
+            (34.0, 4.0),
+            (34.0 + across, 4.0 + across),
+            (4.0, 34.0),
+            (4.0 - across, 34.0 - across),
+        ],
+    ] {
+        let [a, b, c, d] = corners.map(point);
+        // The far end of the stroke, square to it.
+        cross.points.extend([a, b, c, d]);
+        cross.verbs.extend([
+            Verb::MoveTo,
+            Verb::LineTo,
+            Verb::LineTo,
+            Verb::LineTo,
+            Verb::Close,
+        ]);
+    }
+    [("ring", ring), ("cross", cross)]
+}
+
+/// Strokes a texel wide and thinner are drawn along their outline: their field is as fine as that takes.
+///
+/// Red-check: a field is of the canonical size whatever it draws
+/// ```diff
+/// src/glyphs/msdf/held.rs
+/// -    astray <= PART * length
+/// +    astray <= length
+/// ```
+#[test]
+fn a_thin_letter_is_drawn_along_its_outline() {
+    for (thick, fineness) in [
+        (4.0, FieldFineness::Once),
+        (0.95, FieldFineness::Twice),
+        (0.5, FieldFineness::FourTimes),
+    ] {
+        for (name, letter) in thin_letters(thick) {
+            let image = generate_msdf(&letter).expect("the letter fits a field");
+            assert_eq!(
+                fineness_of(&image),
+                fineness,
+                "the {name} of {thick} texels"
+            );
+            let stray = stray(&letter);
+            assert!(stray < 0.1, "the {name} of {thick} texels strays {stray}");
+        }
+    }
 }

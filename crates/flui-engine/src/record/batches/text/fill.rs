@@ -56,11 +56,12 @@ impl RunFill {
     }
 
     /// `quad`, not mapped by an affine yet, in the run's fill: it has the run's colour already.
-    pub(super) fn fill(&self, quad: PlacedGlyphInstance) -> PlacedGlyphInstance {
+    /// `finer` of its texels are one of the space of the run's quads.
+    pub(super) fn fill(&self, quad: PlacedGlyphInstance, finer: f32) -> PlacedGlyphInstance {
         let Some(QuadGradient { header, space }) = self.gradient else {
             return quad;
         };
-        let [x, y, ..] = quad.dst_rect;
+        let [x, y, ..] = quad.dst_rect.map(|side| side / finer);
         let place =
             |axis: usize, at: f32| f64::from(at).mul_add(space.scale, space.origin[axis]) as f32;
         quad.in_gradient(header, [place(0, x), place(1, y)])

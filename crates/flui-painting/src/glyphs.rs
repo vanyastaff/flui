@@ -73,12 +73,47 @@ pub enum GlyphContent {
     Color,
     /// Four bytes per texel: 3-channel edge-coloured signed distance field in
     /// RGB plus true signed distance in alpha, normalized over
-    /// `[-Self::MSDF_PX_RANGE / 2, +Self::MSDF_PX_RANGE / 2]` around `0.5`.
-    Msdf,
+    /// `[-Self::MSDF_PX_RANGE / 2, +Self::MSDF_PX_RANGE / 2]` texels of the
+    /// canonical size around `0.5`.
+    ///
+    /// The texels are those of a font size [`FieldFineness::texels`] times
+    /// [`Self::MSDF_CANONICAL_SIZE`], and so are the image's bearings.
+    Msdf(FieldFineness),
+}
+
+/// How much finer a glyph's distance field is than one of
+/// [`GlyphContent::MSDF_CANONICAL_SIZE`]: a letter of thin strokes takes a
+/// finer one, or it would be drawn off its outline (ADR-0620).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a renderer scales each field by how fine it is"
+)]
+pub enum FieldFineness {
+    /// The canonical size.
+    #[default]
+    Once,
+    /// Two texels for each one, along each axis.
+    Twice,
+    /// Four texels for each one, along each axis.
+    FourTimes,
+}
+
+impl FieldFineness {
+    /// How many texels of the field lie along one of the canonical size.
+    #[must_use]
+    pub const fn texels(self) -> u32 {
+        match self {
+            Self::Once => 1,
+            Self::Twice => 2,
+            Self::FourTimes => 4,
+        }
+    }
 }
 
 impl GlyphContent {
-    /// Distance-field spread in texels encoded into [`Self::Msdf`] channels.
+    /// Distance-field spread encoded into [`Self::Msdf`] channels, in texels of
+    /// a field of [`Self::MSDF_CANONICAL_SIZE`], however fine the field is.
     pub const MSDF_PX_RANGE: f32 = 4.0;
 
     /// Canonical font size in texels per em used when caching reusable MSDF
@@ -90,7 +125,7 @@ impl GlyphContent {
     pub const fn bytes_per_texel(self) -> u32 {
         match self {
             Self::Mask => 1,
-            Self::Subpixel | Self::Color | Self::Msdf => 4,
+            Self::Subpixel | Self::Color | Self::Msdf(_) => 4,
         }
     }
 }
