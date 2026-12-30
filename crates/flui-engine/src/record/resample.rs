@@ -5,7 +5,10 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{ImageSampling, ImageTransform};
 
 pub(crate) use super::homography::Homography;
-use crate::error::GeometryError;
+use crate::{
+    error::GeometryError,
+    record::command_ir::{ChainStep, FilterFrame, ImageFilterPass},
+};
 
 /// How a resample reads between texels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +80,95 @@ impl ResampleFilter {
     pub(crate) fn fetches(self, samples: usize) -> Option<usize> {
         samples.checked_mul(self.taps())
     }
+}
+
+/// What a resample pass reads and writes, in texels of its two textures.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResamplePlan {
+    /// From a point of what the pass writes to the one of its source it shows, in homogeneous
+    /// coordinates.
+    pub(crate) map: glam::DMat3,
+    pub(crate) filter: ResampleFilter,
+    /// The part of the source that is shown: past it lies transparency.
+    pub(crate) decal: Rect<f64>,
+    /// The size of the texture that holds the source.
+    pub(crate) source_size: (u32, u32),
+    /// The size of what the pass writes.
+    pub(crate) size: (u32, u32),
+}
+
+impl ResamplePlan {
+    /// The plan of `pass` over `step`, each frame in a texture of its own; `None` for a pass that
+    /// does not move its input.
+    pub(crate) fn of(pass: &ImageFilterPass, step: &ChainStep) -> Option<Self> {
+        let at =
+            |frame: FilterFrame| glam::DVec2::new(frame.origin.x as f64, frame.origin.y as f64);
+        let (source, target) = (at(step.input), at(step.output));
+        let (map, filter) = match pass {
+            ImageFilterPass::Projective(pass) => (pass.map.texel_map(source, target), pass.filter),
+            ImageFilterPass::Resample { map, filter } => {
+                let map = glam::DAffine2::from_translation(-source)
+                    * *map
+                    * glam::DAffine2::from_translation(target);
+                (glam::DMat3::from(map), *filter)
+            }
+            _ => return None,
+        };
+        // A sample past the content's edge by less than its reach still weighs a texel of it.
+        let decal = if step.support.is_empty() {
+            Rect::ZERO
+        } else {
+            let support = moved(step.support, -source);
+            support.inflate(filter.reach(), filter.reach())
+        };
+        Some(Self {
+            map,
+            filter,
+            decal,
+            source_size: step.input.dim,
+            size: step.output.dim,
+        })
+    }
+
+    /// How many texels past its source it may weigh: a sample at the edge of the decal reads as far past it as one
+    /// inside does.
+    pub(crate) fn guard(&self) -> f64 {
+        (2.0 * self.filter.reach()).ceil().max(1.0)
+    }
+
+    /// The same pass where its source begins at `source_at` of a texture of `source_size`, and what
+    /// it writes at `target_at` of another.
+    pub(crate) fn between(
+        self,
+        source_at: [u32; 2],
+        source_size: (u32, u32),
+        target_at: [u32; 2],
+    ) -> Self {
+        let source_at = glam::DVec2::from(source_at.map(f64::from));
+        let target_at = glam::DVec2::from(target_at.map(f64::from));
+        Self {
+            map: glam::DMat3::from_translation(source_at)
+                * self.map
+                * glam::DMat3::from_translation(-target_at),
+            decal: if self.decal.is_empty() {
+                Rect::ZERO
+            } else {
+                moved(self.decal, source_at)
+            },
+            source_size,
+            ..self
+        }
+    }
+}
+
+/// `rect` moved by `by`.
+fn moved(rect: Rect<f64>, by: glam::DVec2) -> Rect<f64> {
+    Rect::from_xywh(
+        rect.left() + by.x,
+        rect.top() + by.y,
+        rect.width(),
+        rect.height(),
+    )
 }
 
 /// `transform`, given in the space the 4x4 column-major `matrix` maps to

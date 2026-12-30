@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use crate::{
     device::RenderTarget,
     error::{Error, Result},
-    filters::blur::{BlurEncoder, apply_blurs},
+    filters::sheet::{SheetEncoder, apply_sheet},
     graph::{
         PassTarget,
         frame::{BackdropRun, StageId, chain_cost, pass_target_sizes},
@@ -155,11 +155,11 @@ impl GpuReplay {
                 encoder,
                 ..
             } = ctx.reborrow();
-            apply_blurs(
+            apply_sheet(
                 replay_resources.frame_graph(),
                 blurs,
-                BlurEncoder {
-                    pipeline: pipelines.filters(device).blur(),
+                SheetEncoder {
+                    filters: pipelines.filters(device),
                     uniform_pool: resources.uniform_pool_mut(),
                     device,
                     encoder,
