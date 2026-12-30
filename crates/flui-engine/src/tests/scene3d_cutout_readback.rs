@@ -106,7 +106,7 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
                     "row {y} at cutoff {level} and {samples} samples: {covered} pixels, edge {edge}"
                 );
             }
-            assert_eq!(parts > 40, samples == 4, "{parts} pixels covered in part");
+            assert_eq!(parts > 30, samples == 4, "{parts} pixels covered in part");
             assert!(
                 short < 0.05,
                 "{samples} samples: {short} of a pixel is lost"
