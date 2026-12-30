@@ -302,7 +302,7 @@ fn a_slide_in_a_window_that_hid_goes_on_once_it_is_seen() {
 /// Red-check: hide the slot in each wake without a frame, or in none.
 #[test]
 fn a_window_whose_frames_do_not_come_keeps_its_slot_shown() {
-    let (mut ui_runtime, slot, _slots) = window_sliding();
+    let (mut ui_runtime, mut slot, _slots) = window_sliding();
     let shown = |slot: &RasterSlot| {
         let read = |host: &super::RasterHost| {
             let placed = host.placed.as_ref().expect("the window has a slot");

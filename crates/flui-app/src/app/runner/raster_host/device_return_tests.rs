@@ -135,6 +135,21 @@ impl Window {
         }
     }
 
+    /// Wake until `reached`, as the answer of a worker allows; how often `asked` counted during
+    /// the last wake, which the worker's own word for its answer came before.
+    fn wake_until(&mut self, asked: &AtomicUsize, reached: impl Fn(&Self) -> bool) -> usize {
+        // wall clock: a worker of the operating system runs meanwhile.
+        let gives_up = std::time::Instant::now() + WORKER_WAIT;
+        let mut before = asked.load(Ordering::SeqCst);
+        while !reached(self) {
+            assert!(std::time::Instant::now() < gives_up, "{:?}", self.wait());
+            std::thread::yield_now();
+            before = asked.load(Ordering::SeqCst);
+            self.wake();
+        }
+        asked.load(Ordering::SeqCst) - before
+    }
+
     /// Move to the next deadline and run the wake it asks for.
     fn wake_at_the_deadline(&mut self) {
         let wait = self.wait().expect("a deadline");
@@ -654,15 +669,9 @@ fn a_window_beside_hears_of_the_give_up_and_of_the_return() {
     assert_eq!(slot.frame_deadline(), None, "told once");
 
     window.wake_at_the_deadline();
-    let before = asked.load(Ordering::SeqCst);
     // Only the first window's frames take the answer.
-    let gives_up = std::time::Instant::now() + WORKER_WAIT;
-    while window.slot.device != DeviceHealth::Healthy {
-        assert!(std::time::Instant::now() < gives_up, "no device came");
-        window.wake();
-        std::thread::yield_now();
-    }
-    assert!(asked.load(Ordering::SeqCst) > before, "asked at the return");
+    let told = window.wake_until(&asked, |window| window.slot.device == DeviceHealth::Healthy);
+    assert!(told > 0, "asked at the return");
     assert!(slot.frame_deadline().is_some());
     let now = window.now();
     assert!(slot.pump(&mut runtime, now, None), "drawn again");
@@ -688,9 +697,8 @@ fn a_refusal_taken_by_another_windows_frame_reaches_the_window_that_asked() {
             .is_some_and(DeviceRecovery::is_abandoned),
         "awaited"
     );
-    let before = asked.load(Ordering::SeqCst);
-    window.answers();
-    assert!(asked.load(Ordering::SeqCst) > before);
+    let told = window.wake_until(&asked, |window| window.wait() == Some(4 * SECOND));
+    assert!(told > 0);
     assert!(slot.frame_deadline().is_some(), "its answer is due");
     slot.pump(&mut runtime, now, None);
     assert!(
