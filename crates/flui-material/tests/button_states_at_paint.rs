@@ -90,10 +90,14 @@ fn mount(style: ButtonStyle) -> Tester {
 fn surface(t: &mut Tester) -> (Color, f64) {
     let mut frame = t.frame();
     let color = frame
-        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
+        .read::<Mounted<RenderPhysicalModel>, Color>(&find::root(), |surface| {
+            surface.configuration().color()
+        })
         .expect("the button composes one Material surface");
     let elevation = frame
-        .read::<RenderPhysicalModel, f64>(&find::root(), RenderPhysicalModel::elevation)
+        .read::<Mounted<RenderPhysicalModel>, f64>(&find::root(), |surface| {
+            surface.configuration().elevation()
+        })
         .expect("the button composes one Material surface");
     (color, elevation)
 }

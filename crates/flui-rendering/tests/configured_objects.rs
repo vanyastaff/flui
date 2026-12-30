@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_foundation::{ChangeNotifier, RenderId, Subscription, TextDirection};
+use flui_foundation::{ChangeNotifier, RenderId, Single, Subscription, TextDirection};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::{CubicBezier, CubicBezierTrack, Layer, TrackTime};
@@ -23,6 +23,7 @@ use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
+use flui_rendering::context::PaintContext;
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::{
     Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Shown, Source, SubtreeAnchor,
@@ -995,6 +996,139 @@ fn the_later_of_two_clip_hooks_holds() {
     assert_eq!(clips(box_node(Mounted::new(CutTwice::<false> {}))), 0);
 }
 
+/// Paints a plate over its whole size, and its child in the left half of it alone.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Drawer {
+    #[affects(paint)]
+    #[inspect(skip)]
+    behavior: Clip,
+}
+
+impl Drawer {
+    fn opening(&self, size: Size) -> PaintClip {
+        PaintClip::Rect {
+            rect: Rect::from_xywh(0.0, 0.0, size.width / 2.0, size.height),
+            behavior: self.behavior,
+        }
+    }
+}
+
+impl Render for Drawer {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .paint(|shown, ctx| {
+            let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+            ctx.canvas().draw_rect(plate, &Paint::fill(Color::BLUE));
+            ctx.with_clip(
+                shown.node.opening(shown.size),
+                PaintContext::<Single>::paint_child,
+            );
+        })
+        .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
+        .clip_child(|shown| Some(shown.node.opening(shown.size)));
+}
+
+/// The clip of the child alone leaves the node to be hit outside it, and is what assistive
+/// technology is told; a clip that cuts nothing does neither. The node keeps its own paint whole:
+/// one clip layer, which the paint opened.
+///
+/// Red-check: ask the child wherever the node is hit.
+/// ```diff
+/// src/layout/node.rs
+/// -            (!cuts_child_alone || is_left())
+/// +            (!cuts_child_alone || is_left() || true)
+/// ```
+/// Red-check: miss the node with its child.
+/// ```diff
+/// src/layout/node.rs
+/// -            || (!cuts_child_alone && !is_left())
+/// +            || !is_left()
+/// ```
+#[test]
+fn a_child_cut_alone_leaves_the_rest_of_the_node() {
+    for (behavior, outside, told) in [
+        (
+            Clip::HardEdge,
+            "drawer",
+            Some(Rect::from_xywh(0.0, 0.0, 50.0, 40.0)),
+        ),
+        (Clip::None, "child", None),
+    ] {
+        let run = RenderTester::mount(
+            box_node(Mounted::new(Drawer { behavior }))
+                .label("drawer")
+                .child(box_node(RenderColoredBox::red(100.0, 40.0)).label("child")),
+        )
+        .with_size(Size::new(100.0, 40.0))
+        .run_frame();
+        let first = |x: f64| run.hit_first(x, 20.0);
+        assert_eq!(first(10.0), Some(run.id("child")), "{behavior:?}");
+        assert_eq!(first(90.0), Some(run.id(outside)), "{behavior:?}");
+
+        let owner = run.owner();
+        let node = owner
+            .render_object::<Mounted<Drawer>>(run.id("drawer"))
+            .expect("the drawer is mounted");
+        let size = Size::new(100.0, 40.0);
+        assert_eq!(
+            RenderObject::<BoxProtocol>::describe_approximate_paint_clip(node, 0, size),
+            told,
+            "{behavior:?}"
+        );
+
+        let clips = run.layer_tree().map_or(0, |tree| {
+            tree.iter()
+                .filter(|(_, node)| matches!(node.layer(), Layer::ClipRect(_)))
+                .count()
+        });
+        assert_eq!(clips, 1, "{behavior:?}: the paint opens the clip");
+    }
+}
+
+/// Cut to a shape that holds nothing: a line at the left edge.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Shut {}
+
+impl Render for Shut {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip_in_paint(|shown| {
+        Some(PaintClip::Rect {
+            rect: Rect::from_xywh(0.0, 0.0, 0.0, shown.size.height),
+            behavior: Clip::HardEdge,
+        })
+    });
+}
+
+/// A shape that holds nothing leaves no picture, and its line, which contains the points on it, is
+/// not hit.
+///
+/// Red-check: paint inside an empty clip.
+/// ```diff
+/// src/layout/node.rs
+/// -                Some(clip) if clip.is_empty() => {}
+/// ```
+/// Red-check: ask an empty shape what it contains.
+/// ```diff
+/// src/layout/node.rs
+/// -            .is_none_or(|clip| !clip.is_empty() && clip.contains(at))
+/// +            .is_none_or(|clip| clip.contains(at))
+/// ```
+#[test]
+fn an_empty_clip_shows_nothing_and_is_not_hit() {
+    let run = RenderTester::mount(
+        box_node(Mounted::new(Shut {})).child(box_node(RenderColoredBox::red(40.0, 40.0))),
+    )
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
+    let layers = run.layer_tree().map_or(0, |tree| {
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::ClipRect(_) | Layer::Picture(_)))
+            .count()
+    });
+    assert_eq!(layers, 0);
+    assert_eq!(run.hit_first(0.0, 20.0), None);
+}
+
 /// Is hit itself in its left half, behind its child.
 #[derive(Debug, RenderConfig, Inspect)]
 struct LeftSide {}
@@ -1385,6 +1519,65 @@ fn a_source_alone_in_its_field_is_watched() {
     assert_eq!(update(&first), Impact::NONE);
     assert_eq!(update(&second), Impact::LAYOUT);
     assert_eq!([first.heard(), second.heard()], [(1, 1), (1, 0)]);
+}
+
+/// A source that panics when it is listened to leaves its node without a subscription, and the next
+/// update that keeps the source listens to it, rather than take it for one that is heard.
+///
+/// Red-check: listen to the sources an update brings alone.
+/// ```diff
+/// src/layout/mounted.rs
+/// -        impact | self.listen()
+/// +        if impact.is_none() { impact } else { impact | self.listen() }
+/// ```
+#[test]
+fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
+    #[derive(Clone)]
+    struct Refusing(Rc<(Cell<bool>, ChangeNotifier)>);
+    impl Source for Refusing {
+        fn is_same(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+
+        fn mark_on_change(
+            &self,
+            node: &LocalRenderInvalidationHandle,
+            impact: Impact,
+        ) -> Subscription {
+            assert!(!self.0.0.get(), "the source refuses");
+            self.0.1.mark_on_change(node, impact)
+        }
+    }
+    #[derive(RenderConfig, Inspect)]
+    struct Follows {
+        #[affects(paint)]
+        #[inspect(skip)]
+        source: Watched<Refusing>,
+    }
+    impl Render for Follows {
+        type Children = Through;
+    }
+
+    let refusing = Refusing(Rc::new((Cell::new(false), ChangeNotifier::new())));
+    let first = Refusing(Rc::new((Cell::new(false), ChangeNotifier::new())));
+    let of = |source: &Refusing| Follows {
+        source: Watched::new(source.clone()),
+    };
+    let mut run = RenderTester::mount(box_node(Mounted::new(of(&first)))).run_frame();
+    let node = run.root();
+    let mut update = |source: &Refusing| {
+        let mut next = of(source);
+        run.owner_mut()
+            .update_render_object::<Mounted<Follows>>(node, |shown| shown.update(&mut next))
+    };
+    refusing.0.0.set(true);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update(&refusing)));
+    assert!(refused.is_err());
+    assert!(refusing.0.1.is_empty());
+
+    refusing.0.0.set(false);
+    assert_eq!(update(&refusing), Some(Impact::NONE));
+    assert_eq!(refusing.0.1.len(), 1, "listened to by the update");
 }
 
 /// A change a source tells of marks what its field names, with no update.

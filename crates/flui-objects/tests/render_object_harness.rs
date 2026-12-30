@@ -10620,6 +10620,17 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
 // RenderPhysicalModel / RenderPhysicalShape
 // ============================================================================
 
+/// Hands the node `id` its next configuration, and answers what that marks.
+fn reconfigure<T: Render>(
+    run: &mut FrameRun,
+    id: flui_foundation::RenderId,
+    mut next: T,
+) -> flui_rendering::RenderUpdateImpact {
+    run.owner_mut()
+        .update_render_object::<Mounted<T>>(id, |node| node.update(&mut next))
+        .expect("the node holds a configuration of this type")
+}
+
 /// A white surface with rounded corners, whose fill no child's rectangle is taken for.
 fn rounded_surface() -> RenderPhysicalModel {
     use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
@@ -10629,7 +10640,7 @@ fn rounded_surface() -> RenderPhysicalModel {
 
 fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     let run = RenderTester::mount(
-        box_node(rounded_surface().with_elevation(4.0))
+        box_node(Mounted::new(rounded_surface().with_elevation(4.0)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -10668,28 +10679,28 @@ fn harness_physical_model_without_child_paints_its_surface() {
         [
             (
                 "rectangle model",
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalModel::new(Color::WHITE)
                         .with_elevation(6.0)
                         .with_clip_behavior(clip),
-                ),
+                )),
             ),
             (
                 "circle model",
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalModel::new(Color::WHITE)
                         .with_elevation(6.0)
                         .with_outline(SurfaceOutline::Oval)
                         .with_clip_behavior(clip),
-                ),
+                )),
             ),
             (
                 "shape",
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalShape::new(Color::WHITE)
                         .with_elevation(6.0)
                         .with_clip_behavior(clip),
-                ),
+                )),
             ),
         ]
     };
@@ -10782,11 +10793,11 @@ fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
         (SurfaceOutline::Oval, false),
     ] {
         let run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderPhysicalModel::new(Color::WHITE)
                     .with_outline(outline)
                     .with_clip_behavior(Clip::AntiAlias),
-            )
+            ))
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(40.0)))),
         )
         .with_size(Size::new(40.0, 40.0))
@@ -10829,11 +10840,11 @@ fn harness_physical_model_transparent_shadow_records_nothing() {
         (Color::rgba(255, 0, 0, 0), 0),
         (Color::rgba(255, 0, 0, 1), 1),
     ] {
-        let run = RenderTester::mount(box_node(
+        let run = RenderTester::mount(box_node(Mounted::new(
             rounded_surface()
                 .with_elevation(4.0)
                 .with_shadow_color(shadow),
-        ))
+        )))
         .with_size(Size::new(96.0, 64.0))
         .run_frame();
         let commands = run.draw_list();
@@ -10859,21 +10870,21 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         assert_eq!(built.elevation(), 0.0, "built with {requested}");
 
         let mut run = RenderTester::mount(
-            box_node(rounded_surface().with_elevation(4.0))
+            box_node(Mounted::new(rounded_surface().with_elevation(4.0)))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
         .run_frame();
         let root = run.root();
-        flui_rendering::testing::update_render_object::<RenderPhysicalModel>(
-            run.owner_mut(),
-            root,
-            |node| {
-                let impact = node.set_elevation(requested);
-                assert_eq!(node.elevation(), 0.0, "set to {requested}");
-                impact
-            },
-        );
+        let next = rounded_surface().with_elevation(requested);
+        let _ = reconfigure(&mut run, root, next);
+        let painted = run
+            .owner()
+            .render_object::<Mounted<RenderPhysicalModel>>(root)
+            .expect("one physical model")
+            .configuration()
+            .elevation();
+        assert_eq!(painted, 0.0, "set to {requested}");
         run.pump();
 
         let commands = run.draw_list();
@@ -10892,8 +10903,10 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         // what its owner wrote, and the model paints no shadow for it.
         let source = one_value(4.0);
         let mut run = RenderTester::mount(
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_elevation(live(&source)))
-                .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+            box_node(Mounted::new(
+                RenderPhysicalShape::new(Color::WHITE).with_elevation(live(&source)),
+            ))
+            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -10907,10 +10920,10 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         run.pump();
         let commands = run.draw_list();
         assert_eq!(
-            flui_rendering::testing::RenderReads::read::<RenderPhysicalShape, f64>(
+            flui_rendering::testing::RenderReads::read::<Mounted<RenderPhysicalShape>, f64>(
                 &run,
                 run.root(),
-                RenderPhysicalShape::elevation,
+                |shape| shape.configuration().elevation(),
             )
             .expect("one physical shape"),
             0.0,
@@ -10946,11 +10959,11 @@ fn live_shape(
     elevation: &Rc<OneValue<f64>>,
 ) -> FrameRun {
     RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(live(color))
                 .with_shadow_color(live(shadow))
                 .with_elevation(live(elevation)),
-        )
+        ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -11009,12 +11022,11 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
 /// shadow color and elevation one record holds is one listener of it, and
 /// a change of the record repaints all three with one mark.
 ///
-/// Red-check: subscribe each live value's source in its own slot, and the
-/// record holds three listeners.
+/// Red-check: subscribe each live value for itself, and the record holds three listeners.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -    (!shared).then_some(source)
-/// +    (!shared || true).then_some(source)
+/// src/proxy/surface_paint.rs
+/// -                    .any(|earlier| Rc::ptr_eq(earlier, source))
+/// +                    .any(|earlier| Rc::ptr_eq(earlier, source) && false)
 /// ```
 fn harness_physical_shape_values_of_one_source_subscribe_once() {
     let blue = Color::rgb(0, 0, 255);
@@ -11029,11 +11041,11 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
         (),
     );
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
                 .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
                 .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION)),
-        )
+        ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -11071,54 +11083,74 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
     // The fill takes a fixed color: the record still feeds the other two,
     // so its subscription stays.
     let root = run.root();
-    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-        run.owner_mut(),
-        root,
-        |node| node.set_color(Color::WHITE),
-    );
+    let fixed_fill = RenderPhysicalShape::new(Color::WHITE)
+        .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
+        .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION));
+    let _ = reconfigure(&mut run, root, fixed_fill);
     assert_eq!(
         surface.listeners(),
         1,
         "the values left on the source keep its subscription"
     );
-    // The shadow color and the elevation take fixed values too: nothing
-    // reads the record, so its subscription goes.
-    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-        run.owner_mut(),
-        root,
-        |node| node.set_shadow_color(Color::BLACK) | node.set_elevation(1.0),
+    // A fill of another source beside them: each source is subscribed once, and marks.
+    let fill = one_value(green);
+    let of_two = RenderPhysicalShape::new(live(&fill))
+        .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
+        .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION));
+    let _ = reconfigure(&mut run, root, of_two);
+    assert_eq!([fill.listeners(), surface.listeners()], [1, 1]);
+    run.pump();
+    set(&fill, blue);
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1, "the fill's");
+    let _: bool = surface.write(
+        SurfacePaint {
+            fill: Color::WHITE,
+            shadow: Color::BLACK,
+            elevation: 3.0,
+        }
+        .record(),
     );
-    assert_eq!(surface.listeners(), 0, "a source nothing reads is let go");
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1, "the others'");
+    // The values take fixed ones: nothing reads the sources, so their subscriptions go.
+    let fixed = RenderPhysicalShape::new(Color::WHITE).with_elevation(1.0);
+    let _ = reconfigure(&mut run, root, fixed);
+    assert_eq!(
+        [fill.listeners(), surface.listeners()],
+        [0, 0],
+        "a source nothing reads is let go"
+    );
 }
 
 /// A shape detached while it stays alive, as a relocation under a
-/// `GlobalKey` detaches it, withdraws every live value's subscription; a
-/// setter given another source while it is detached subscribes nothing,
+/// `GlobalKey` detaches it, withdraws every live value's subscription; an
+/// update that brings another source while it is detached subscribes nothing,
 /// and attaching it back subscribes each source it holds once.
 ///
-/// Red-check: leave the subscriptions in place in `RenderPhysicalClip::detach`, and each source
-/// keeps its listener.
+/// Red-check: leave the subscriptions in place at the unmount, and each source keeps its listener.
 /// ```diff
-/// src/proxy/physical_model.rs
-/// -        self.subscriptions.detach(&mut failure);
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -            .visit_watched(&mut |field| field.silence(&mut failure));
+/// +            .visit_watched(&mut |_| {});
 /// ```
-/// Red-check: keep the handle in `PaintSubscriptions::detach`, and the setter subscribes the new
-/// source while the shape is detached.
+/// Red-check: keep the handle at the unmount, and the update subscribes the new source while the
+/// shape is detached.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -        self.handle = None;
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -        if let Some(node) = self.node.take()
+/// +        if let Some(node) = self.node.clone()
 /// ```
-/// Red-check: attach with the handle of the first attachment, which no setter uses in between, and
-/// the owner drops the marks.
+/// Red-check: mount with the handle of the first mount, which no update uses in between, and the
+/// owner drops the marks.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -        self.handle = Some(handle);
-/// +        self.handle.get_or_insert(handle);
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -        impact | self.listen()
+/// +        impact
 /// @@
-/// -        self.handle = None;
+/// -        self.node = Some(node);
+/// +        let _ = self.node.get_or_insert(node);
 /// @@
-/// -            if let Some(source) = now {
-/// +            if let Some(source) = now.filter(|_| false) {
+/// -        if let Some(node) = self.node.take()
+/// +        if let Some(node) = self.node.clone()
 /// ```
 fn harness_physical_shape_detached_live_values_mark_nothing() {
     let color = one_value(Color::WHITE);
@@ -11161,11 +11193,10 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
     );
 
     let fresh = one_value(Color::rgb(20, 20, 20));
-    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-        run.owner_mut(),
-        root,
-        |node| node.set_color(live(&fresh)),
-    );
+    let of_fresh = RenderPhysicalShape::new(live(&fresh))
+        .with_shadow_color(live(&shadow))
+        .with_elevation(live(&elevation));
+    let _ = reconfigure(&mut run, root, of_fresh);
     assert_eq!(
         [Rc::strong_count(&color), fresh.listeners()],
         [1, 0],
@@ -11190,44 +11221,34 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
     );
 }
 
-/// A setter given the source field the shape already reads changes
-/// nothing; one given another source closes the old subscription and
-/// subscribes the new one once.
+/// An update that brings the source field the shape already reads changes nothing; one that brings
+/// another source lets the old one go and subscribes the new one once.
 ///
-/// Red-check: subscribe the new source and leave the old subscription
-/// open, or subscribe it twice, and the sources' listeners show it.
+/// Red-check: take every surface for the one shown, or subscribe a source twice, and the sources'
+/// listeners show it.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -            failure.contain(|| subscription.detach());
-/// +            std::mem::forget(subscription);
+/// src/proxy/surface_paint.rs
+/// -        self == other
+/// +        self == other || true
 /// ```
 /// ```diff
-/// src/paint_subscriptions.rs
-///              if let Some(source) = now {
-/// +                std::mem::forget(source.listen(Rc::new(|| {})));
-///                  self.subscribe(slot, source, failure);
+/// src/proxy/surface_paint.rs
+/// -            source.listen(Rc::new(move || {
+/// +            source.listen(Rc::new(|| {})).forget();
+/// +            source.listen(Rc::new(move || {
 /// ```
 fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     let first = one_value(Color::WHITE);
     let second = one_value(Color::BLACK);
     let mut run = RenderTester::mount(
-        box_node(RenderPhysicalShape::new(live(&first)))
+        box_node(Mounted::new(RenderPhysicalShape::new(live(&first))))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
     .run_frame();
     let root = run.root();
     let set = |run: &mut FrameRun, source: &Rc<OneValue<Color>>| {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-            run.owner_mut(),
-            root,
-            |node| {
-                impact = node.set_color(live(source));
-                impact
-            },
-        );
-        impact
+        reconfigure(run, root, RenderPhysicalShape::new(live(source)))
     };
     assert_eq!(first.listeners(), 1, "the shape subscribes its source");
     assert!(
@@ -11293,8 +11314,10 @@ fn harness_physical_shape_hit_test_triangular_clipper() {
             })
             .expect("register triangle path target");
         RenderTester::mount(
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)))
-                .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
+            box_node(Mounted::new(
+                RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)),
+            ))
+            .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
         )
         .with_size(Size::new(100.0, 100.0))
         .run_layout()
@@ -11331,7 +11354,9 @@ fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
             )))
         }),
         ("RenderPhysicalShape", |target| {
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)))
+            box_node(Mounted::new(
+                RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)),
+            ))
         }),
     ];
     for (name, build) in outlined {
@@ -11404,11 +11429,11 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
             .expect("register half-width path target");
         for initial in [Clip::None, Clip::HardEdge, Clip::AntiAliasWithSaveLayer] {
             let mut run = RenderTester::mount(
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalShape::new(Color::WHITE)
                         .with_path_clip(PathClip::new(target.clone()))
                         .with_clip_behavior(initial),
-                )
+                ))
                 .child(
                     annotated(
                         RenderSemanticsAnnotations::from_configuration(labelled("Surface child"))
@@ -11428,11 +11453,10 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
                 Clip::None,
             ] {
                 let root = run.root();
-                flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-                    run.owner_mut(),
-                    root,
-                    |node| node.set_clip_behavior(clip),
-                );
+                let clipped = RenderPhysicalShape::new(Color::WHITE)
+                    .with_path_clip(PathClip::new(target.clone()))
+                    .with_clip_behavior(clip);
+                let _ = reconfigure(&mut run, root, clipped);
                 run.pump();
                 let owner = run.owner().semantics_owner().expect("semantics enabled");
                 let (_, node) = owner

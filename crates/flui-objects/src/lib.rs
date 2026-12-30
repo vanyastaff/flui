@@ -51,7 +51,6 @@ mod dynamic_type;
 mod image;
 mod interaction;
 mod layout;
-mod paint_subscriptions;
 mod proxy;
 mod scene3d;
 mod shimmer;

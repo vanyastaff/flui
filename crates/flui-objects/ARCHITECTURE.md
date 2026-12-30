@@ -662,31 +662,20 @@ hold the marks, the change of source and the detach.
 colour and the elevation (ADR-0423 §3).
 A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
-The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
-inline, one subscription per distinct source its live values read, compared by its `Rc` and held
-in the slot of the first value that reads it, so a button's fill and elevation, read from one
-source, are one subscription. Each subscription's relay, which holds a clone of the handle and
-marks `PAINT`, is its one allocation: an object whose values are fixed asks the heap for nothing.
-The relay is not gated (the rule is in `subscription.rs`): a `PaintSource`'s withdrawal is
-flui-foundation's own and always takes the entry, and the owner refuses the handle's marks once
-detach withdraws its attachment, so the next attach subscribes with relays of the new handle. A
-setter given the same field of the same source, or an equal fixed value, reports nothing; any
-other value repaints, and the subscriptions follow the sources: one no value reads any more is
-closed, one no slot subscribed is subscribed while the object is attached (a slot whose `listen`
-panicked included), and the others stay, but for a source whose first reader took another source,
-which is subscribed again in the slot of its next reader. A setter called
-while the object is detached stores its value and subscribes nothing until the next attach. A
-replaced source is dropped under containment, since its owner's captures may run in its
-destructor. The elevation is normalized by `RenderPhysicalClip::shadow_elevation` where it is
-read, so a live source holding a negative or non-finite value paints no shadow whoever wrote it;
-an owner that writes a live elevation calls the same function. The objects are not `Clone`.
+The three are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
+listens once to each distinct source the values read, compared by its `Rc`, so a button's fill and
+elevation, read from one source, are one subscription, and a surface whose values are fixed asks
+the heap for nothing. Two are the same source when each value paints alike: an update that brings
+such a one keeps the subscriptions, any other repaints and subscribes the sources anew. The rule of
+relays that are not gated is in `subscription.rs`. The elevation is normalized by
+`RenderPhysicalClip::shadow_elevation` where it is read, so a live source holding a negative or
+non-finite value paints no shadow whoever wrote it; an owner that writes a live elevation calls the
+same function.
 `harness_physical_shape_live_values_repaint_without_layout`,
 `harness_physical_shape_values_of_one_source_subscribe_once`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
-a setter while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
-live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it, and
-`a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow` (`paint_subscriptions.rs`) the
-slot a panicking `listen` left empty.
+an update while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
+live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
 
 ### A decorated box reads its fill and border at paint
 
@@ -1466,10 +1455,11 @@ items while it paints.
   place, one region and one semantics node:
   `harness_wheel_item_across_the_band_edge_reports_its_regions_once`.
 
-### A sliver clip is one answer, written when layout commits
+### A sliver clip is one answer, computed from the kept layout
 
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
-to its child and then builds its shape over the sliver's maximum paint rectangle
+to its child, keeps the layout (`Through<Kept>`, ADR-0521 §3) and answers its shape in one hook,
+`clip_in_paint`, over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
 extent from where the leading edge is now, less what the sliver keeps pinned past its end
 (`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
@@ -1479,21 +1469,19 @@ overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge
 is empty, not inverted; under `PreserveShape` the part that may slide under the overlap is the
 clip's length less its corners at the radii it is drawn with (`RRect::normalized`), where
 Flutter reads the radii as authored. A negative radius is a square corner. The shape `S` is a
-sealed trait of the sliver module, which builds, moves and contains the shape and gives its
+sealed trait of the sliver module, which builds and moves the shape and gives its
 paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
-The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
-emptied when a layout starts and written once the child's geometry is in hand, so paint, the
-hit test, the semantics visit and the reported clip read one answer. It is a shown record as
-those of `src/shown.rs` are: `every_keeper_of_a_shown_record_runs_the_shared_row`
-names it with them, and the clip runs the shared row under a pinned header
-(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
-an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
+Paint, the hit test, the semantics visit and the reported clip are cut by that answer, so a change of
+the corners or of the overlap behaviour repaints and republishes and lays nothing out. The clip runs the
+row the keepers of a shown record (`src/shown.rs`) share, under a pinned header
+(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). After a layout that returns
+an error the node keeps none and shows nothing; a child replaced by the walk's stand-in is clipped over
+the stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
 once poisoned,
 over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
 scroll the shape still matches where the served child paints.
-A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
-the record without a shape: the child is not shown while the behaviour clips, and shown whole at
+Over a shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded)
+the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
 where Flutter reports the unmoved one, so semantics and input regions are cut where paint is.
 The hit test's containment is inclusive on every edge until ADR-0098 §3 is built. The object
@@ -1505,19 +1493,18 @@ pin it.
 
 ### A decorated sliver covers its maximum paint rectangle
 
-`RenderDecoratedSliver` passes layout through to its child and keeps one value from the pass:
-the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
-(`sliver/max_paint_rect.rs`), emptied when a layout starts and written once the child's geometry
-is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
+`RenderDecoratedSliver` passes layout through to its child and keeps the layout (`Through<Kept>`):
+its `BoxDecoration` covers the sliver's maximum paint rectangle (`sliver/max_paint_rect.rs`) of it.
+The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
 rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
 axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
-that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
+that returns an error leaves none, and the sliver is not shown; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
 once poisoned, which the rectangle covers over the served child's constraints
 (`SliverLayoutContext::served_child_constraints`), so after a scroll the decoration still covers
 where the served child paints. A rectangle
-that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
+that is not finite (a cross axis a parent hands on unbounded) is not painted, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
 child's: unlike `RenderDecoratedBox`, the decoration takes no hit of its own, as in Flutter. A
@@ -1828,7 +1815,7 @@ Flutter's `RenderProxyBox` is a base class that sizes itself to its child and fo
 query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
 over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
 passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderPhysicalModel`, `RenderPhysicalShape` and others of `src/proxy/`, whose
+(`RenderCustomPaint` and others of `src/proxy/`, whose
 leaves and sliver anchor are not proxies) and passes them through
 `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of

@@ -4,6 +4,7 @@ use std::fmt;
 
 use flui_foundation::PopupId;
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::inspect::Fields;
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
@@ -55,10 +56,11 @@ type Paint<T> =
 /// Where the line of a box is, by [`Hooks::line`].
 type LineOf<T> = fn(&T, TextBaseline) -> Line;
 
-/// What cuts a box and its children, by [`Hooks::clip`] or [`Hooks::clip_in_paint`].
+/// What cuts a node with its child, by [`Hooks::clip`] or [`Hooks::clip_in_paint`], or the child
+/// alone, by [`Hooks::clip_child`].
 type ClipOf<T> = fn(&Shown<'_, T>) -> Option<PaintClip>;
 
-/// How a box is cut. One value, so that the later of the two hooks is the one that holds.
+/// How a node is cut. One value, so that the last of the three hooks is the one that holds.
 pub(super) enum Cut<T: Render> {
     /// It is not.
     Nothing,
@@ -66,6 +68,8 @@ pub(super) enum Cut<T: Render> {
     Layer(ClipOf<T>),
     /// By a scope of its own picture, by [`Hooks::clip_in_paint`].
     InPaint(ClipOf<T>),
+    /// Its child alone, in a scope its paint opens itself, by [`Hooks::clip_child`].
+    Child(ClipOf<T>),
 }
 
 impl<T: Render> Cut<T> {
@@ -73,7 +77,7 @@ impl<T: Render> Cut<T> {
     pub(super) fn shape(&self, shown: &Shown<'_, T>) -> Option<PaintClip> {
         match self {
             Self::Nothing => None,
-            Self::Layer(clip) | Self::InPaint(clip) => clip(shown),
+            Self::Layer(clip) | Self::InPaint(clip) | Self::Child(clip) => clip(shown),
         }
     }
 }
@@ -83,6 +87,9 @@ type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
 
 /// What a box is shown through, by [`Hooks::transform`].
 type TransformOf<T> = fn(&Shown<'_, T>) -> Option<Pose>;
+
+/// What the last layout of a node left that its geometry does not say, by [`Hooks::inspect`].
+type InspectOf<T> = fn(&Shown<'_, T>, &mut Fields<'_>);
 
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
@@ -139,6 +146,7 @@ pub struct Hooks<T: Render> {
     pub(super) excludes_semantics: Option<fn(&T) -> bool>,
     pub(super) reading_rank: Option<fn(&T) -> i32>,
     pub(super) identity: Option<fn(&T) -> Option<&SubtreeAnchor>>,
+    pub(super) inspect: Option<InspectOf<T>>,
 }
 
 impl<T: Render> Hooks<T> {
@@ -172,6 +180,7 @@ impl<T: Render> Hooks<T> {
         excludes_semantics: None,
         reading_rank: None,
         identity: None,
+        inspect: None,
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
@@ -197,7 +206,9 @@ impl<T: Render> Hooks<T> {
     /// [`Clip::None`](flui_painting::paint::Clip::None) it cuts none of them and stays a layer, so
     /// that a change of the behaviour paints nothing again. `None` is no clip and no layer: the
     /// answer of a box that cuts only while something leaves it. A field that
-    /// changes the shape marks the layer and the semantics. Without the hook, nothing is cut.
+    /// changes the shape marks the layer and the semantics. A shape that
+    /// [holds nothing](PaintClip::is_empty) is hit nowhere, its edges included. Without the hook,
+    /// nothing is cut.
     ///
     /// ```
     /// # use flui_foundation::geometry::{Point, Rect};
@@ -229,8 +240,10 @@ impl<T: Render> Hooks<T> {
     /// }
     /// ```
     ///
-    /// A type with the hook serves a box tree alone. Mounted in a sliver tree it does not
-    /// compile: a sliver is cut to what its layout committed.
+    /// The type serves a box tree. In a sliver tree it does so with
+    /// [`Through<Kept>`](super::Through) alone, and does not compile with any other kind of children: a
+    /// sliver is cut to a shape that follows from what its layout was given and gave
+    /// ([`Shown::laid`]), stated in the coordinates it paints in.
     #[must_use]
     pub const fn clip(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
         self.cut = Cut::Layer(hook);
@@ -239,8 +252,9 @@ impl<T: Render> Hooks<T> {
 
     /// As [`clip`](Self::clip), but the clip is a part of the node's own picture and not a layer. A
     /// change of it paints the node, and a node out of view is known to draw nothing past it, whatever
-    /// its paint does inside: the clip of a box that always cuts to its size.
-    /// Of the two hooks the later one holds.
+    /// its paint does inside: the clip of a box that always cuts to its size, or of a sliver whose
+    /// shape moves as it scrolls. A shape that [holds nothing](PaintClip::is_empty) leaves no picture.
+    /// Of the hooks that cut the last one holds.
     ///
     /// The clip is inside the node's [`effects`](Self::effects): a blur there spreads the cut picture
     /// past the edge. A type with a [`present`](Self::present) hook has none: the matrix would move the
@@ -248,6 +262,52 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn clip_in_paint(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
         self.cut = Cut::InPaint(hook);
+        self
+    }
+
+    /// The shape the child of a box is cut to while the node's own paint reaches past it: a surface
+    /// that casts a shadow around the outline it cuts its content by. The [`paint`](Self::paint)
+    /// hook, without which the type does not compile, draws what lies outside and opens the clip
+    /// itself, around the child ([`PaintContext::with_clip`]). This hook cuts the other two by the
+    /// same shape: a position outside it does not reach the child, though it may reach the node, and
+    /// assistive technology is told of the child what the shape's
+    /// [`approximate_bounds`](PaintClip::approximate_bounds) hold. Under
+    /// [`Clip::None`](flui_painting::paint::Clip::None) it cuts neither. A field that changes the
+    /// shape marks a paint and the semantics. Of the hooks that cut the last one holds.
+    ///
+    /// ```
+    /// # use flui_foundation::geometry::{Point, Rect, Size};
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_painting::paint::{Clip, Paint};
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// # use flui_rendering::traits::PaintClip;
+    /// /// Shows the top of its child alone, over a plate of its whole size.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderDrawer {}
+    ///
+    /// fn opening(size: Size) -> PaintClip {
+    ///     PaintClip::Rect {
+    ///         rect: Rect::from_xywh(0.0, 0.0, size.width, size.height / 2.0),
+    ///         behavior: Clip::HardEdge,
+    ///     }
+    /// }
+    ///
+    /// impl Render for RenderDrawer {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+    ///         .paint(|shown, ctx| {
+    ///             let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+    ///             ctx.canvas().draw_rect(plate, &Paint::default());
+    ///             ctx.with_clip(opening(shown.size), |ctx| ctx.paint_child());
+    ///         })
+    ///         .clip_child(|shown| Some(opening(shown.size)));
+    /// }
+    /// ```
+    ///
+    /// A sliver has no such clip, so a type with the hook does not compile in a sliver tree.
+    #[must_use]
+    pub const fn clip_child(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
+        self.cut = Cut::Child(hook);
         self
     }
 
@@ -407,7 +467,8 @@ impl<T: Render> Hooks<T> {
     ///
     /// The type has none of the hooks whose answer is read where the box lies and not where it is
     /// shown: [`present`](Self::present), [`clip`](Self::clip),
-    /// [`clip_in_paint`](Self::clip_in_paint), [`popup`](Self::popup), [`hit_area`](Self::hit_area),
+    /// [`clip_in_paint`](Self::clip_in_paint), [`clip_child`](Self::clip_child),
+    /// [`popup`](Self::popup), [`hit_area`](Self::hit_area),
     /// [`semantics`](Self::semantics), [`adds_regions`](Self::adds_regions),
     /// [`claims_presses`](Self::claims_presses) and [`passes_presses`](Self::passes_presses). It
     /// serves a box tree alone. Anything else does not compile.
@@ -626,6 +687,17 @@ impl<T: Render> Hooks<T> {
         self.identity = Some(hook);
         self
     }
+
+    /// Writes what the last layout of the node left that its size or geometry does not say, for a
+    /// snapshot and a record of the frame
+    /// ([`RenderObject::inspect_layout`](crate::traits::RenderObject::inspect_layout)). What the
+    /// configuration holds is written by its [`Inspect`](flui_foundation::inspect::Inspect), and what
+    /// it remembers by the [`Memory`](super::Memory). Without the hook, nothing.
+    #[must_use]
+    pub const fn inspect(mut self, hook: InspectOf<T>) -> Self {
+        self.inspect = Some(hook);
+        self
+    }
 }
 
 impl<T: Render> fmt::Debug for Hooks<T> {
@@ -634,6 +706,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("effects", &self.effects.is_some())
             .field("clip", &matches!(self.cut, Cut::Layer(_)))
             .field("clip_in_paint", &matches!(self.cut, Cut::InPaint(_)))
+            .field("clip_child", &matches!(self.cut, Cut::Child(_)))
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
             .field("offstage", &self.offstage.is_some())
@@ -660,6 +733,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("excludes_semantics", &self.excludes_semantics.is_some())
             .field("reading_rank", &self.reading_rank.is_some())
             .field("identity", &self.identity.is_some())
+            .field("inspect", &self.inspect.is_some())
             .finish()
     }
 }

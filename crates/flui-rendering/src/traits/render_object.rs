@@ -982,7 +982,12 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// type of `flui-objects` to that by laying it out under two constraints.
     ///
     /// Default: nothing.
-    fn inspect_layout(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    fn inspect_layout(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        _out: &mut flui_foundation::inspect::Fields<'_>,
+    ) {
+    }
 
     /// Marks this render object for reprocessing after hot reload.
     ///

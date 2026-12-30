@@ -11,6 +11,7 @@ use flui_material::{MaterialApp, ThemeData};
 use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::{Radius, Rect};
 use flui_sdk::painting::DrawOp;
@@ -86,7 +87,8 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPla
         .expect("a long press shows the toolbar");
     let card = t
         .frame()
-        .read_all::<RenderPhysicalModel, (Color, f64, SurfaceOutline)>(|surface| {
+        .read_all::<Mounted<RenderPhysicalModel>, (Color, f64, SurfaceOutline)>(|surface| {
+            let surface = surface.configuration();
             (surface.color(), surface.elevation(), surface.outline())
         })
         .into_iter()

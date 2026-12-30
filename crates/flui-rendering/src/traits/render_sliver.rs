@@ -542,7 +542,11 @@ where
         <T as RenderSliver>::pinned_before_child(self, child_slot, parent_data)
     }
 
-    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect_layout(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        out: &mut flui_foundation::inspect::Fields<'_>,
+    ) {
         <T as RenderSliver>::inspect_layout(self, out);
     }
 
