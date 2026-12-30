@@ -89,14 +89,14 @@ pressure lets them go with the engine's other scratch.
 
 The dither is interleaved gradient noise (J. Jimenez, SIGGRAPH 2014) in place of the Bayer matrix: two
 `fract` and a dot product, where the matrix took twenty operations on integers. Over any 8 by 8 pixels
-its rounding error averages to at most 1/8 of a step. The noise is taken at the pixel of the page and not of
+its rounding error averages to at most 1/7 of a step. The noise is taken at the pixel of the page and not of
 the attachment, so a layer drawn in part, whose texture begins at another pixel, keeps it.
 
 The noise is at most 0.4 of a step of eight bits to either side. Direct3D lets a card write a value as any step
 within 0.6 of it (`D3D12_FLOAT32_TO_INTEGER_TOLERANCE_IN_ULP`), so an opaque colour of eight bits is
 written as it is. With 0.5 an RTX 3070 Ti wrote 6 % of the pixels of an even dark grey a step lower, with 0.44
 still some, and with 0.4 none at any of the 256 levels. The price is a mean over 8 by 8 pixels that lies up to
-1/8 of a step off the ramp for 1/16.
+1/7 of a step off the ramp for 1/16.
 
 ### Consequences
 
@@ -120,7 +120,7 @@ still some, and with 0.4 none at any of the 256 levels. The price is a mean over
   path and a text, upright and turned.
 - `a_gradient_blends_as_its_ramp_says` (`src/tests/gradient_ramp_readback.rs`) reads seven kinds of fill
   back in every space and alpha, by points and by stops, asserting which, and `a_dithered_ramp_tracks_the_exact_ramp`
-  (`hdr_readback.rs`) holds the mean of each 8 by 8 pixels to a tenth of a step.
+  (`hdr_readback.rs`) holds the mean of each 8 by 8 pixels to an eighth of a step.
 - The runs of the bench on the two adapters below.
 
 ## Pros and cons of the options
