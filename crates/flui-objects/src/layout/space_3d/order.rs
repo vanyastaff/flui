@@ -776,7 +776,7 @@ mod tests {
             parts.iter().position(|part| part.plane == 0),
             Some(parts.len() - 1)
         );
-        assert!(parts[parts.len() - 1].cuts.is_empty());
+        assert_eq!(parts[parts.len() - 1].cuts, []);
     }
 
     #[test]
@@ -807,7 +807,7 @@ mod tests {
     /// Of more than are cut the farthest are drawn whole, and all are shown once.
     #[test]
     fn of_a_large_circle_no_more_are_cut_than_the_limit() {
-        let fan: Vec<_> = (0..MOST_CUT + 1)
+        let fan: Vec<_> = (0..=MOST_CUT)
             .map(|n| {
                 #[expect(clippy::cast_precision_loss, reason = "a few")]
                 let turn = n as f64 * 0.1 - 0.45;

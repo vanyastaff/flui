@@ -1,6 +1,6 @@
 # ADR-0591: Planes that share a space are children of one box, which orders them by depth
 
-- **Status:** Accepted (2026-12-29)
+- **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-30: planes that cross or go round in a circle are drawn in parts, where the first
   text drew them whole (§2, §4)
