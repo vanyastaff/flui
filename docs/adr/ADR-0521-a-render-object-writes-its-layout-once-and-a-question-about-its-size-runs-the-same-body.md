@@ -5,7 +5,8 @@
 - **Revised:** 2026-12-24 (a frame has no compositing phase,
   [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md); the names of the hit, region and semantics
   hooks in §6), 2026-12-29 (the memory is named by an attribute, §1; §5 and §7 say what a settled
-  memory and an edit of the tree by a listener do)
+  memory and an edit of the tree by a listener do), 2026-12-30 (`hit_over_child`, `hit_under_child` and
+  `semantics_regions` in §6, and what a source or a comparison that panics leaves)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -320,9 +321,9 @@ forwards it: its method is `#[doc(hidden)]`.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
   Values a node reads together are one source: a surface's fill, shadow and elevation implement `Source`
   as one value, equal when each paints alike, which listens once to each object they are read from.
-  A source that panics as it is listened to keeps no other field from its own subscription, and the
-  panic goes on once every field is listened to and what the update changed is marked. An update that
-  panics before all is compared marks a layout and the semantics, so nothing keeps what it was made of.
+  A source that panics as it is listened to keeps no other from its subscription, and the panic goes on
+  once every source is listened to and what the update changed is marked. An update that panics before
+  all is compared listens to what it brought, and marks a layout and the semantics.
 - **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
   raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
   when its mark is drained: before the layout of a frame, once for all the ticks until then, and before

@@ -1594,8 +1594,8 @@ fn a_source_alone_in_its_field_is_watched() {
 /// Red-check: listen to the sources an update brings alone.
 /// ```diff
 /// src/layout/mounted.rs
-/// -        self.listen(impact)
-/// +        if impact.is_none() { impact } else { self.listen(impact) }
+/// -        self.listen(impact, failure)
+/// +        if impact.is_none() { impact } else { self.listen(impact, failure) }
 /// ```
 #[test]
 fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
@@ -1647,36 +1647,34 @@ fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
     assert_eq!(refusing.0.1.len(), 1, "listened to by the update");
 }
 
+/// A source that refuses to be listened to, where it is made so.
+struct Told {
+    refuses: bool,
+    changed: ChangeNotifier,
+}
+#[derive(Clone)]
+struct Maybe(Rc<Told>);
+impl Maybe {
+    fn new(refuses: bool) -> Self {
+        let changed = ChangeNotifier::new();
+        Self(Rc::new(Told { refuses, changed }))
+    }
+}
+impl Source for Maybe {
+    fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn mark_on_change(&self, node: &LocalRenderInvalidationHandle, impact: Impact) -> Subscription {
+        assert!(!self.0.refuses, "the source refuses");
+        self.0.changed.mark_on_change(node, impact)
+    }
+}
+
 /// A source that panics as it is listened to keeps no other unheard, and the update that brought them
 /// is served all the same, though its answer went with the unwinding.
 #[test]
 fn a_source_that_refuses_costs_no_other_its_listener_nor_the_update_its_marks() {
-    struct Told {
-        refuses: bool,
-        changed: ChangeNotifier,
-    }
-    #[derive(Clone)]
-    struct Maybe(Rc<Told>);
-    impl Maybe {
-        fn new(refuses: bool) -> Self {
-            let changed = ChangeNotifier::new();
-            Self(Rc::new(Told { refuses, changed }))
-        }
-    }
-    impl Source for Maybe {
-        fn is_same(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.0, &other.0)
-        }
-
-        fn mark_on_change(
-            &self,
-            node: &LocalRenderInvalidationHandle,
-            impact: Impact,
-        ) -> Subscription {
-            assert!(!self.0.refuses, "the source refuses");
-            self.0.changed.mark_on_change(node, impact)
-        }
-    }
     #[derive(RenderConfig, Inspect)]
     struct FollowsTwo {
         #[affects(layout)]
@@ -1709,24 +1707,70 @@ fn a_source_that_refuses_costs_no_other_its_listener_nor_the_update_its_marks() 
     assert_eq!(owner.queued_for_layout(), [node]);
 }
 
-/// A comparison that panics half way through an update leaves a node that shows some of the next
-/// configuration, so all of it is done again.
+/// The same of the sources of one field.
 #[test]
-fn an_update_that_fails_half_way_is_laid_out_again() {
-    let faulty = || Faulty {
-        anchor: SubtreeAnchor::new(),
+fn a_source_that_refuses_costs_no_other_of_its_field_its_listener() {
+    #[derive(RenderConfig, Inspect)]
+    struct FollowsAll {
+        #[affects(paint)]
+        #[inspect(skip)]
+        sources: Vec<Watched<Maybe>>,
+    }
+    impl Render for FollowsAll {
+        type Children = Through;
+    }
+    let other = Maybe::new(false);
+    let mut run = RenderTester::mount(box_node(Mounted::new(FollowsAll {
+        sources: Vec::new(),
+    })))
+    .run_frame();
+    let node = run.root();
+    let mut next = FollowsAll {
+        sources: vec![Watched::new(Maybe::new(true)), Watched::new(other.clone())],
+    };
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run.owner_mut()
+            .update_render_object::<Mounted<FollowsAll>>(node, |shown| shown.update(&mut next))
+    }));
+    assert!(refused.is_err());
+    assert_eq!(other.0.changed.len(), 1);
+}
+
+/// A comparison that panics half way through an update leaves a node that shows some of the next
+/// configuration: all of it is done again, and what the update brought is listened to.
+#[test]
+fn an_update_that_fails_half_way_is_done_again_and_heard() {
+    #[derive(RenderConfig, Inspect)]
+    struct HalfWay {
+        #[affects(paint)]
+        #[inspect(skip)]
+        source: Watched<Maybe>,
+        #[affects(by = fails)]
+        #[inspect(skip)]
+        fault: u8,
+    }
+    impl Render for HalfWay {
+        type Children = Through;
+    }
+    let of = |source: &Maybe| HalfWay {
+        source: Watched::new(source.clone()),
         fault: 0,
     };
-    let mut run = RenderTester::mount(box_node(Mounted::new(faulty()))).run_frame();
+    let brought = Maybe::new(false);
+    let mut run = RenderTester::mount(box_node(Mounted::new(of(&Maybe::new(false)))))
+        .with_semantics_enabled()
+        .run_frame();
     let node = run.root();
     let owner = run.owner_mut();
-    let mut next = faulty();
+    let mut next = of(&brought);
     let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner.update_render_object::<Mounted<Faulty>>(node, |shown| shown.update(&mut next))
+        owner.update_render_object::<Mounted<HalfWay>>(node, |shown| shown.update(&mut next))
     }));
     assert!(updated.is_err());
     owner.drain_pending_dirty();
     assert_eq!(owner.queued_for_layout(), [node]);
+    assert_eq!(owner.queued_for_semantics(), [node]);
+    assert_eq!(brought.0.changed.len(), 1);
 }
 
 /// A change a source tells of marks what its field names, with no update.

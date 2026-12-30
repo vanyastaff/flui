@@ -796,7 +796,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             );
             assert!(
                 run.pump().painted,
-                "accepted replacement retains its paint work even though the setter unwinds"
+                "accepted replacement retains its paint work though letting go of the replaced painter unwinds"
             );
             assert!(
                 run.draw_list().colors().contains(&Color::BLUE),
@@ -982,8 +982,11 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
             1,
             "the rejected painter is destroyed, not retained"
         );
+        assert!(run.pump().painted, "a failed update is done again");
+        assert!(run.draw_list().colors().contains(&Color::RED));
+        assert!(!run.pump().painted, "and once");
         old.source.notify_listeners();
-        assert!(run.pump().painted);
+        assert!(run.pump().painted, "the kept painter is still heard");
         assert!(run.draw_list().colors().contains(&Color::RED));
         drop(run);
         assert_eq!(
@@ -1032,10 +1035,11 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
             // The replaced painter is the caller's to let go of.
             let retired =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(next)));
-            assert_eq!(
-                retired.err().map(|_| "old removal"),
-                old_cancellation_fails.then_some("old removal")
-            );
+            if old_cancellation_fails {
+                assert_eq!(caught_failure(retired), "old removal");
+            } else {
+                assert!(retired.is_ok());
+            }
             assert!(run.pump().painted);
             new.source.notify_listeners();
             assert!(
@@ -11196,7 +11200,7 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
 /// owner drops the marks.
 /// ```diff
 /// /crates/flui-rendering/src/layout/mounted.rs
-/// -        self.listen(impact)
+/// -        self.listen(impact, failure)
 /// +        impact
 /// @@
 /// -        self.node = Some(node);
