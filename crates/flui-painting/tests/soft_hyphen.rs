@@ -7,8 +7,8 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    Hyphens, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderSpan, TextAlign,
-    TextOverflow, TextPosition, TextSpan, TextStyle,
+    FontWeight, Hyphens, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderSpan,
+    TextAlign, TextIndent, TextOverflow, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
     Invalidation, MeasuringCanvas, TextConstraints, TextContext, TextMeasurement, TextPainter,
@@ -140,6 +140,31 @@ fn the_narrowest_width_has_room_for_the_hyphen() {
     assert_eq!(long.line_metrics().len(), 3, "no part is cut");
 }
 
+/// The narrowest width has room for a hyphen beside the indent of its own line: the first of a
+/// paragraph, a later one, or the first behind a hard break.
+#[test]
+fn the_narrowest_width_has_room_for_an_indent_beside_the_hyphen() {
+    let mut ctx = TextContext::new(&fonts());
+    let part = width_of("national\u{2010}", &mut ctx);
+    let whole = width_of("nationally", &mut ctx);
+    // An indent of one is as wide as the text is large, 14 pixels.
+    for (text, indent, expected) in [
+        ("a\nnational\u{ad}ly", TextIndent::EachParagraph(1.0), 14.0),
+        ("a\nnational\u{ad}ly", TextIndent::Hanging(1.0), 0.0),
+        ("a national\u{ad}ly", TextIndent::Hanging(1.0), 14.0),
+        ("a national\u{ad}ly", TextIndent::EachParagraph(1.0), 0.0),
+    ] {
+        let mut soft = painter(TextSpan::new(text)).with_indent(indent);
+        soft.layout(&mut ctx, 0.0, 500.0).expect("lays out");
+        let narrowest = soft.min_intrinsic_width(&mut ctx).expect("measures");
+        let wanted = (part + expected).max(14.0 + width_of("a", &mut ctx));
+        assert!(
+            (narrowest - wanted).abs() < 0.01 && narrowest < whole + 14.0,
+            "{text:?}, {indent:?}: {narrowest}, not {wanted}"
+        );
+    }
+}
+
 #[test]
 fn a_hyphen_is_set_and_filled_as_the_text_it_ends() {
     let mut ctx = TextContext::new(&fonts());
@@ -164,6 +189,89 @@ fn a_hyphen_is_set_and_filled_as_the_text_it_ends() {
         (run.font_size(), format!("{:?}", run.fill()))
     };
     assert_eq!(last_of_line(&soft), last_of_line(&written));
+}
+
+/// The hyphen is as wide as the letters beside it are thick: a face made bolder than it is has a
+/// bolder one, and the line stands where one with a written hyphen does.
+#[test]
+fn a_hyphen_is_as_bold_as_the_text_it_ends() {
+    let mut ctx = TextContext::new(&fonts());
+    let lines_of = |text: &str, ctx: &mut TextContext, width: f64| {
+        let bold = TextStyle::new().with_font_weight(FontWeight::W900);
+        let mut painter = painter(TextSpan::styled(text, bold)).with_text_align(TextAlign::End);
+        painter.layout(ctx, width, width).expect("lays out");
+        let widths = painter.line_metrics();
+        let widths = widths.iter().map(|line| line.width).collect::<Vec<_>>();
+        (inked(&painter), widths)
+    };
+    let (soft, written) = (
+        lines_of("inter\u{ad}national", &mut ctx, 80.0),
+        lines_of("inter\u{2010}\nnational", &mut ctx, 80.0),
+    );
+    // Summed in another order, the last bits of a place are others.
+    let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+    let same = soft.0.len() == written.0.len()
+        && std::iter::zip(&soft.0, &written.0)
+            .all(|(a, b)| (a.0, a.1) == (b.0, b.1) && near(a.2, b.2));
+    assert!(same, "{soft:?}, not {written:?}");
+    let widths = std::iter::zip(&soft.1, &written.1);
+    assert!(widths.into_iter().all(|(a, b)| (a - b).abs() < 0.001));
+}
+
+/// What a line with a hyphen is measured to draw holds what it paints, and its ink is not told
+/// before it is painted: the layout has a hidden glyph where the hyphen stands.
+///
+/// Red-check: take the ink of the text for the ink of the line.
+/// ```diff
+/// src/parley_text/shape/display.rs
+/// -        self.counted.is_none() && self.cutting.is_none() && !self.ends_with_a_hyphen()
+/// +        self.counted.is_none() && self.cutting.is_none()
+/// ```
+#[test]
+fn a_hyphen_is_measured_with_its_line() {
+    let mut ctx = TextContext::new(&fonts());
+    // The first line is the longer one. The letters of the second do not join.
+    let arabic = "\u{62f}\u{627}\u{631}\u{62f}";
+    for (word, rest, direction) in [
+        ("international", "ly", TextDirection::Ltr),
+        (arabic, "\u{62f}", TextDirection::Rtl),
+    ] {
+        let text = TextSpan::new(format!("{word}\u{ad}{rest}"));
+        let mut soft = painter(text).with_text_direction(direction);
+        let width = width_of(&format!("{word}\u{2010}"), &mut ctx) + 0.5;
+        soft.layout(&mut ctx, 0.0, width).expect("lays out");
+        let measured = extent(&mut MeasuringCanvas::new(), &soft);
+        let drawn = painted(&soft).ink_bounds().expect("a face with bounds");
+        assert_eq!(soft.line_metrics().len(), 2, "{word}");
+        assert!(measured.contains_rect(&drawn), "{measured:?}, {drawn:?}");
+        assert_eq!(soft.ink_bounds(), None, "{word}");
+    }
+}
+
+/// A face without U+2010 ends the line with its hyphen-minus.
+#[test]
+fn a_face_without_a_hyphen_shows_its_hyphen_minus() {
+    let mut roboto = include_bytes!("../assets/fonts/Roboto-Regular.ttf").to_vec();
+    // The group of its character map from U+200A to U+2014, which now ends at U+200F.
+    let group = [0x200a_u32, 0x2014, 0x455].map(u32::to_be_bytes).concat();
+    let at = roboto
+        .windows(group.len())
+        .position(|bytes| bytes == group)
+        .expect("the group is in the font");
+    roboto[at + 4..at + 8].copy_from_slice(&0x200f_u32.to_be_bytes());
+    let fonts = fonts();
+    fonts.register_font(roboto).expect("the font loads");
+    let mut ctx = TextContext::new(&fonts);
+    let mut inked_of = |text: &str| {
+        let style = TextStyle::new().with_font_family("Roboto");
+        let mut painter = painter(TextSpan::styled(text, style));
+        painter.layout(&mut ctx, 60.0, 60.0).expect("lays out");
+        inked(&painter)
+    };
+    assert_eq!(
+        inked_of("inter\u{ad}national"),
+        inked_of("inter-\nnational")
+    );
 }
 
 #[test]
