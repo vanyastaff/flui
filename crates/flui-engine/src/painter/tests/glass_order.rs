@@ -5,6 +5,7 @@ use super::{
     clip_frames::Stage,
     frame_graph::{lower_onto, lowered_onto},
     held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    shown_contents::blurred,
     *,
 };
 use crate::{
@@ -19,7 +20,10 @@ use flui_foundation::geometry::{Point, RRect};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
     VertexMesh,
-    paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, VertexBlendMode, VertexMode},
+    paint::{
+        BlendMode, Clip, FilterLength, GlassLens, ImageFilter, Paint, Path, VertexBlendMode,
+        VertexMode,
+    },
     styling::Color,
 };
 
@@ -86,6 +90,8 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                             }
                             clip_to(painter, random.below(5), area);
                             let sigma = [1.0, 4.0][random.below(2) as usize];
+                            let lens = (random.below(4) == 0)
+                                .then(|| GlassLens::new(6.0).depth(FilterLength::new(5.0)));
                             let modes = [BlendMode::SrcOver, BlendMode::Multiply];
                             let mode = modes[usize::from(random.below(6) == 0)];
                             painter
@@ -94,7 +100,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                     &ImageFilter::blur(FilterLength::new(sigma)),
                                     mode,
                                     groups.get(random.below(3) as usize),
-                                    None,
+                                    lens.as_ref(),
                                 )
                                 .expect("the backdrop records");
                             if random.below(4) != 0 {
@@ -257,30 +263,95 @@ fn panes_in_no_group_that_read_nothing_drawn_since_share_a_pass() {
     );
 }
 
-/// Panes that read one backdrop and lie too far apart to share a run of their filter blur in the passes
-/// of one.
+/// A pane in no group shows what lies under it when it is drawn, in a layer whose edge is past the
+/// window's and in one that composites nothing after a pane of its group stood in the page.
 ///
-/// Red-check: answer no run in `SharedRuns::put_first`.
+/// Red-check: let `FramePainter::join_an_earlier_pane` go on in a layer that reaches past the target, or
+/// take a group the application gave in any layer.
+#[test]
+fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
+    let mut stage = Stage::new(SIZE);
+    let group = BackdropGroupKey::new();
+    let blur = ImageFilter::blur(FilterLength::new(2.0));
+    let glass = |painter: &mut FramePainter, area: Rect<f64>, group: Option<&BackdropGroupKey>| {
+        painter
+            .record_backdrop_filter(area, &blur, BlendMode::SrcOver, group, None)
+            .expect("the backdrop records");
+    };
+    let red = Paint::fill(Color::RED);
+    let ground = |painter: &mut FramePainter| {
+        let page = Rect::from_xywh(-40.0, -40.0, 240.0, 200.0);
+        painter.draw_rect(page, &Paint::fill(Color::rgb(40, 120, 220)));
+    };
+    let past_the_edge = |painter: &mut FramePainter| {
+        blurred(painter, 6.0, |painter| {
+            ground(painter);
+            glass(painter, Rect::from_xywh(-14.0, 80.0, 40.0, 20.0), None);
+            painter.draw_rect(Rect::from_xywh(-16.0, 20.0, 13.0, 30.0), &red);
+            glass(painter, Rect::from_xywh(-16.0, 20.0, 40.0, 30.0), None);
+        });
+    };
+    let around_the_layer = |painter: &mut FramePainter| {
+        ground(painter);
+        glass(painter, Rect::from_xywh(4.0, 4.0, 30.0, 20.0), Some(&group));
+        painter.draw_rect(Rect::from_xywh(80.0, 60.0, 30.0, 30.0), &red);
+        painter.save_layer_with_filter_stages(None, smallvec::SmallVec::new());
+        glass(
+            painter,
+            Rect::from_xywh(4.0, 90.0, 30.0, 20.0),
+            Some(&group),
+        );
+        glass(painter, Rect::from_xywh(80.0, 60.0, 50.0, 30.0), None);
+        painter.restore_layer();
+    };
+    let pages: [(&str, &dyn Fn(&mut FramePainter)); 2] = [
+        ("past the edge", &past_the_edge),
+        ("around the layer", &around_the_layer),
+    ];
+    for (name, page) in pages {
+        let mut frame = |apart: bool| {
+            let drawn = stage.frame(|painter| {
+                let graph = painter.replay_resources.frame_graph_mut();
+                graph.keeps_composites_apart = apart;
+                page(painter);
+            });
+            drawn.expect("the frame renders").pixels
+        };
+        let worst = farthest(&frame(true), &frame(false));
+        assert!(worst.0 <= 1, "{name}: {worst:?} levels off, x, y");
+    }
+}
+
+/// Panes that read one backdrop and lie too far apart to share a run of their filter blur in the passes
+/// of one, as long as what they copy together is no more than the page.
+///
+/// Red-check: answer no run in `SharedRuns::put_first`, or let `FrameGraphBuilder::capture` share the
+/// blurs of runs whatever they copy.
 #[test]
 fn panes_apart_blur_in_the_passes_of_one() {
-    let mut stage = Stage::new(WINDOW);
-    let mut passes = |sigmas: &[f64]| {
+    let mut stage = Stage::new((640, 1000));
+    let mut passes = |height: f64, apart: f64, sigmas: &[f64]| {
+        let group = BackdropGroupKey::new();
         let drawn = stage.frame(|painter| {
-            fill(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
+            fill(painter, Rect::from_xywh(0.0, 0.0, 640.0, 1000.0));
             for (at, &sigma) in (0..).zip(sigmas) {
-                let bar = Rect::from_xywh(0.0, f64::from(at) * 215.0, 640.0, 50.0);
+                let bar = Rect::from_xywh(0.0, f64::from(at) * apart, 640.0, height);
                 let blur = ImageFilter::blur(FilterLength::new(sigma));
                 painter
-                    .record_backdrop_filter(bar, &blur, BlendMode::SrcOver, None, None)
+                    .record_backdrop_filter(bar, &blur, BlendMode::SrcOver, Some(&group), None)
                     .expect("the backdrop records");
-                fill(painter, bar.inflate(-20.0, -20.0));
             }
         });
         drawn.expect("the frame renders").work.render_passes
     };
-    let one = passes(&[8.0]);
-    assert_eq!(passes(&[8.0, 8.0, 8.0]), one);
-    assert_eq!(passes(&[8.0, 1.0, 4.0]), one, "unlike blurs");
+    let one = passes(50.0, 0.0, &[8.0]);
+    assert_eq!(passes(50.0, 470.0, &[8.0, 8.0, 8.0]), one);
+    assert_eq!(passes(50.0, 470.0, &[8.0, 1.0, 4.0]), one, "unlike blurs");
+    let whole = passes(1000.0, 0.0, &[8.0, 1.0, 4.0]);
+    assert!(
+        whole > one,
+        "{whole} passes of three panes of the whole page"
+    );
 }
 
 /// A pane its clip leaves nothing of captures no backdrop, so the next of its group reads what is drawn

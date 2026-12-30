@@ -1408,7 +1408,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// Lays out the shadow tiles from `made` on, declares the passes of their sheets, and names the
-    /// each blur ends in, with the texels it holds there, in `made`, and those textures in `reads`.
+    /// textures of the contents of `layout`.
     fn shadow_sheets(
         &mut self,
         made: usize,

@@ -158,6 +158,7 @@ impl FramePainter {
             },
             lens,
             group: group.cloned(),
+            is_group_given: group.is_some(),
             region_pass: self.region_pass,
             ends_a_rect: false,
             stage: None,
@@ -194,9 +195,13 @@ impl FramePainter {
     /// Has `op`, a pane in no group, read what stood under an earlier one, where that is what it finds on
     /// the target: nothing drawn since touches a pixel it reads. The two are then a group, whose backdrop
     /// is copied once, and the open segment may go on past `op`.
+    ///
+    /// Not in a layer that reaches past the target, as one under a blur does: what is drawn out there would
+    /// have to be compared too.
     fn join_an_earlier_pane(&mut self, op: &mut BackdropOp, domain: Rect<f64>) {
         if op.group.is_some()
             || !matches!(self.draw_order.last(), Some(DrawItem::Backdrop(_)))
+            || !self.viewport_bounds().contains_rect(&domain)
             || !self.replay_resources.frame_graph().joins_composites()
         {
             return;
@@ -215,6 +220,8 @@ impl FramePainter {
             })
             .count();
         let first = self.draw_order.len() - since;
+        // A layer that turns out to composite nothing puts its items after those of the list around it.
+        let is_in_a_layer = self.compositor.depth() > 0;
         let leader = (first..self.draw_order.len()).rev().find(|&at| {
             let captures = |item: &DrawItem, of: &BackdropOp| {
                 matches!(item, DrawItem::Backdrop(pane)
@@ -224,6 +231,7 @@ impl FramePainter {
                 return false;
             };
             pane.captures_in(domain)
+                && !(is_in_a_layer && pane.is_group_given)
                 && (pane.group.is_none()
                     || !(self.draw_order[..at].iter().rev()).any(|item| captures(item, pane)))
         });
@@ -238,7 +246,8 @@ impl FramePainter {
         }
     }
 
-    /// The pixels of the target `op` reads, or more: a layer it is in may be cut to fewer.
+    /// The pixels `op` reads, or more: a layer it is in, which reaches no further than the target, may be
+    /// cut to fewer.
     fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
         let target = Attachment {
             origin: AttachmentOrigin::ROOT,
