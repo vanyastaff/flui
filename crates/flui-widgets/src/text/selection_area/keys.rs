@@ -24,8 +24,8 @@ pub(super) enum KeyStep {
 
 impl KeyStep {
     /// What `key` asks with Shift and `modifiers`; `None` for a key the area leaves to what is
-    /// around it. `direction` is that of the text the end is in: Left and Right name sides of
-    /// its line.
+    /// around it. `direction` says which way Left and Right go: toward a side of a line that
+    /// reads that way.
     ///
     /// | Keys | macOS, iOS | Elsewhere |
     /// |---|---|---|

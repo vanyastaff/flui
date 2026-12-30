@@ -663,15 +663,16 @@ impl SelectionModel {
             return KeyEventResult::Ignored;
         };
         let ordered = self.ordered();
-        let Some(rank) = ordered.rank_of(selection.focus()) else {
+        if ordered.rank_of(selection.focus()).is_none() {
             return KeyEventResult::Ignored;
-        };
+        }
         let platform = self.platform.get();
-        let direction = self.reads(&ordered[rank].entry);
+        let direction = self.sides_direction(&ordered, selection.anchor());
         let Some(step) = KeyStep::of(key, modifiers, platform, direction) else {
             return KeyEventResult::Ignored;
         };
         let mut memory = self.caret.get();
+        let last_moved = selection.focus();
         let (mut anchor, mut moving) = (selection.anchor(), selection.focus());
         if is_apple(platform)
             && let KeyStep::LineEnd { forward } | KeyStep::TextEnd { forward } = step
@@ -727,6 +728,10 @@ impl SelectionModel {
             }),
         };
         if let Some(focus) = focus {
+            if moving != last_moved && focus == *moving {
+                // The other end is there already: the one moved last goes on moving.
+                return KeyEventResult::Handled;
+            }
             let selection = DocumentSelection::new(anchor.clone(), focus);
             self.commit(
                 ctx,
@@ -738,12 +743,19 @@ impl SelectionModel {
         KeyEventResult::Handled
     }
 
-    /// The direction `entry`'s text reads in; the area's while it is not laid out.
-    fn reads(&self, entry: &SelectableEntry) -> TextDirection {
-        self.with_paragraph(entry, |paragraph, _, _| {
-            paragraph.painter().text_direction()
-        })
-        .unwrap_or_else(|| self.direction.get())
+    /// Which way Left and Right go: as in the text the selection began in, or the one around it
+    /// that it is nested in, and as the area while that is not laid out. The end that moves
+    /// crosses texts of either direction, and would turn back at the first of the other one.
+    fn sides_direction(&self, ordered: &ReadingOrder, anchor: &DocumentPosition) -> TextDirection {
+        ordered
+            .rank_of(anchor)
+            .and_then(|rank| {
+                let (outer, _) = ordered.outermost(rank, anchor.byte());
+                self.with_paragraph(&ordered[outer].entry, |paragraph, _, _| {
+                    paragraph.painter().text_direction()
+                })
+            })
+            .unwrap_or_else(|| self.direction.get())
     }
 
     /// The start or end of the line `byte` is on; `upstream` places a byte
