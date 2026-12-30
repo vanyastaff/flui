@@ -1375,6 +1375,8 @@ impl X11Window {
         self.end_attention();
         if !self.unmapped() {
             self.keep_what_it_is_mapped_with();
+            // Nothing answers a window no window manager manages.
+            self.end_mode_wait();
         }
         {
             let mut record = self.record.borrow_mut();
@@ -1444,11 +1446,14 @@ impl X11Window {
                 "{size:?} is not a size an X11 window takes"
             )));
         };
-        let mode = self
-            .cell
-            .mode_in_flight(Instant::now())
-            .unwrap_or_else(|| self.mode_now());
-        if !self.unmapped() && matches!(mode, WindowMode::Maximized | WindowMode::Fullscreen) {
+        // The mode the properties say, or one on its way to them.
+        let modes = [
+            Some(self.mode_now()),
+            self.cell.mode_in_flight(Instant::now()),
+        ];
+        let covers = modes.contains(&Some(WindowMode::Maximized))
+            || modes.contains(&Some(WindowMode::Fullscreen));
+        if !self.unmapped() && covers {
             self.expect_mode(WindowMode::Normal);
             self.is_mapped_in_mode_instead(WindowMode::Normal);
             let states = self.atoms.states;
@@ -1521,8 +1526,10 @@ impl X11Window {
             let mut record = self.record.borrow_mut();
             record.normal.ask(|normal| normal.at(Some(at)));
         }
-        if self.unmapped() {
+        if self.unmapped() || on_its_way {
             self.record.borrow_mut().to_map.placed = true;
+        }
+        if self.unmapped() {
             self.write_the_state_to_map();
         }
         Ok(())

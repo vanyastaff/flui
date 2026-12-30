@@ -80,8 +80,6 @@ impl X11Window {
         if let Some(level) = self.record.borrow().level_asked {
             kept = with_level(&kept, level, &levels).unwrap_or(kept);
         }
-        // Nothing answers a window no window manager manages.
-        self.end_mode_wait();
         self.record.borrow_mut().to_map = ToMap {
             state: kept,
             placed: true,
