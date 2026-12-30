@@ -15,7 +15,8 @@ where
     /// Holds the frame against the reference named `name` in `goldens`: exactly, on the adapter
     /// its `goldens.toml` names, once. A frame drawn on another adapter, or with no renderer,
     /// is not verified: the test goes on and says so on its standard error, and fails instead
-    /// when the run requires goldens (`FLUI_REQUIRE_GOLDENS`). `FLUI_BLESS` writes the frame as
+    /// when the frame does not look like its reference and the record has a `[likeness]` table
+    /// (ADR-0598), or when the run requires goldens (`FLUI_REQUIRE_GOLDENS`). `FLUI_BLESS` writes the frame as
     /// the reference, on the named adapter only.
     ///
     /// # Panics
@@ -29,6 +30,7 @@ where
         // A frame the run did not verify, or wrote, is said where the test's output is read.
         match &held {
             Held::Skipped(report) => eprintln!("golden not verified: {report}"),
+            Held::Alike(report) => eprintln!("{report}"),
             Held::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
             _ => {}
         }
@@ -40,7 +42,8 @@ where
     /// # Errors
     ///
     /// [`TestError::Golden`] when the name is not 1 to 96 bytes of `[a-z0-9_]`, the window has
-    /// presented no frame, the frame differs from its reference or cannot be drawn, or the run
+    /// presented no frame, the frame differs from its reference, or on another adapter does not look
+    /// like it as the record's `[likeness]` asks, it cannot be drawn, or the run
     /// cannot verify it and requires goldens or blesses. The name and the frame are checked
     /// before the renderer is, so a host without a GPU refuses what one with a GPU refuses.
     #[track_caller]

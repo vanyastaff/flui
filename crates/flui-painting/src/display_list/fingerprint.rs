@@ -858,15 +858,36 @@ impl<S: Sink> Fingerprint<S> {
         }
         self.len(scene.instances().len());
         for inst in scene.instances() {
-            if S::COMPARES {
-                // A mesh never changes once built: its allocations name it, as
-                // an image's does.
-                self.0.write_usize(inst.mesh.vertices().as_ptr().addr());
-                self.0.write_usize(inst.mesh.indices().as_ptr().addr());
+            // Every field by its name, so that a new one does not compile until it is written.
+            let crate::scene3d::MeshInstance3d {
+                mesh,
+                material,
+                transform,
+                pose,
+                weights,
+            } = inst;
+            // A mesh never changes once built: its id names it, its joints and its targets, as an image's
+            // allocation names the image.
+            self.0.write_u64(if S::COMPARES {
+                mesh.id().get()
             } else {
-                self.0.write_u64(inst.mesh.content_hash());
+                mesh.content_hash()
+            });
+            self.matrix(transform);
+            self.tag(pose);
+            if let Some(pose) = pose {
+                self.len(pose.joint_count());
+                for part in pose.parts() {
+                    self.f32(part);
+                }
             }
-            self.matrix(&inst.transform);
+            self.tag(weights);
+            if let Some(weights) = weights {
+                self.len(weights.weights().len());
+                for &weight in weights.weights() {
+                    self.f32(weight);
+                }
+            }
             // Every field by its name, so that a new one does not compile until it is written.
             let crate::scene3d::PbrMaterial {
                 base_color,
@@ -883,7 +904,7 @@ impl<S: Sink> Fingerprint<S> {
                 occlusion_strength,
                 alpha_mode,
                 double_sided,
-            } = &inst.material;
+            } = material;
             for &v in base_color {
                 self.f32(v);
             }

@@ -1,5 +1,5 @@
-//! The vertices of the instances whose joints a pose moves, bent once for all the passes of a scene
-//! (ADR-0592).
+//! The vertices of the instances whose morph targets and joints move them, bent once for all the passes of a
+//! scene (ADR-0592, ADR-0600).
 
 use std::{num::NonZeroU64, ops::Range};
 
@@ -22,7 +22,7 @@ impl DrawnMesh {
         let index = || u32::try_from(index).expect("BUG: a scene's drawn instances fit a buffer");
         Self {
             mesh: instance.mesh.id(),
-            bent: instance.bent_vertices().is_some().then(index),
+            bent: instance.is_bent().then(index),
         }
     }
 }
@@ -46,7 +46,7 @@ pub(super) struct BentVertices {
 }
 
 impl BentVertices {
-    /// Bends each of `instances` that has a pose, in place of those of the scene before; answers
+    /// Bends each of `instances` that is bent, in place of those of the scene before; answers
     /// whether all of them are there. One past what a buffer of the device holds is not.
     pub(super) fn bend(
         &mut self,

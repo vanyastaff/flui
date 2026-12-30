@@ -494,11 +494,11 @@ impl CustomPainter for ChartLabelPainter {
 #[test]
 fn custom_painter_draws_text_through_the_facade() {
     use flui::testing::rendering::{RenderTester, box_node};
-    let run = RenderTester::mount(box_node(flui::rendering::objects::RenderCustomPaint::new(
+    let run = RenderTester::mount(box_node(flui::rendering::layout::Mounted::new(flui::rendering::objects::RenderCustomPaint::new(
         Some(Rc::new(ChartLabelPainter)),
         None,
         Size::new(80.0, 24.0),
-    )))
+    ))))
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 100.0)))
     .run_frame();
     assert!(!run.draw_list().texts().is_empty(), "{:?}", run.draw_list());

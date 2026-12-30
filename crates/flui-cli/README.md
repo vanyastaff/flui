@@ -894,6 +894,8 @@ names, so a picture taken on one machine holds on another with the same drivers,
 
 The failure of the test names the frame, the picture and their difference as files. A machine
 without the named adapter verifies nothing and says so: the tests pass, or fail with `--goldens`.
+Where `goldens.toml` has a `[likeness]` table (`beyond = 6`, `drift = 4.0`), a picture drawn there still has to
+look like its reference, or its test fails.
 `--json` tells `test.goldens`.
 
 ### Lines no test runs
@@ -1493,7 +1495,9 @@ page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the
-app reads the safe area, and states `[web] description` and
+app reads the safe area and for `<meta name="text-scale" content="scale">` so its
+text follows the system's text size (a page of your own needs both tags for the
+same), and states `[web] description` and
 `[web] theme_color`. The project's web manifest and icons (`manifest.json`
 and `icons` in its web platform directory) are copied as they are; a manifest
 from `flui.toml` is written when the project has none.

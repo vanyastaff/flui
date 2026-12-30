@@ -121,18 +121,9 @@ impl ParagraphLayout {
             && self.metrics().height <= size.height + PAST_THE_BOX
     }
 
-    /// The box around everywhere the kept lines can put a pen, grown by what any
-    /// glyph of the text, or of its ellipsis, inks around its own.
-    fn ink_around_the_lines(&self) -> Option<InkBox> {
-        let around = self.shaping.glyph_overhang()?;
-        let hiding = self.cutting.as_ref().filter(|cutting| cutting.hides());
-        if around == InkBox::NOTHING && hiding.is_none() {
-            return Some(around);
-        }
-        let mut around = around.rect();
-        if let Some(cutting) = hiding {
-            around = around.union(&cutting.ellipsis.glyph_overhang()?.rect());
-        }
+    /// How far left and how far right the kept lines can put a pen, the white space they end with
+    /// among them.
+    pub(super) fn pens_across(&self) -> (f32, f32) {
         let hang = self.hang();
         let (left, right) = self.sides(hang);
         // Letters set closer than they are wide lead a pen out of its line and back.
@@ -148,11 +139,27 @@ impl ParagraphLayout {
         // A pen stands where the clusters before it were added to the start of its
         // line, which rounds otherwise than the line's own sum.
         let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;
+        (left - aside, right + aside)
+    }
+
+    /// The box around everywhere the kept lines can put a pen, grown by what any
+    /// glyph of the text, or of its ellipsis, inks around its own.
+    fn ink_around_the_lines(&self) -> Option<InkBox> {
+        let around = self.shaping.glyph_overhang()?;
+        let hiding = self.cutting.as_ref().filter(|cutting| cutting.hides());
+        if around == InkBox::NOTHING && hiding.is_none() {
+            return Some(around);
+        }
+        let mut around = around.rect();
+        if let Some(cutting) = hiding {
+            around = around.union(&cutting.ellipsis.glyph_overhang()?.rect());
+        }
+        let (left, right) = self.pens_across();
         let (first, last) = self.lines.baselines();
         Some(InkBox::around(Rect::from_ltrb(
-            f64::from(left - aside) + around.min.x,
+            f64::from(left) + around.min.x,
             f64::from(first) + around.min.y,
-            f64::from(right + aside) + around.max.x,
+            f64::from(right) + around.max.x,
             f64::from(last) + around.max.y,
         )))
     }

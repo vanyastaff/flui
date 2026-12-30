@@ -771,6 +771,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::SrgbColor;",
         "pub use flui_platform::SubmitError;",
         "pub use flui_platform::SystemPreferences;",
+        "pub use flui_platform::SystemUiOverlayStyle;",
         "pub use flui_platform::TargetPlatform;",
         "pub use flui_platform::TextWeightPreference;",
         "pub use flui_platform::Unsupported;",

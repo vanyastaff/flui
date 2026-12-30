@@ -7,8 +7,10 @@ use flui_painting::scene3d::{Animation3d, GlbError, Model3d, PunctualLight3d, Sc
 
 use crate::scene3d_contract::build_glb;
 
-/// A file of one triangle with the nodes, lights and animations a test gives it.
-struct File {
+/// A file of one mesh, a triangle, with the nodes, lights and animations a test gives it.
+pub(crate) struct File {
+    /// What mesh 0 states.
+    pub(crate) mesh: String,
     nodes: String,
     animations: Vec<String>,
     binary: Vec<u8>,
@@ -16,14 +18,15 @@ struct File {
 }
 
 /// The type of an accessor of floats.
-const SCALAR: &str = r#""componentType":5126,"type":"SCALAR""#;
-const VEC3: &str = r#""componentType":5126,"type":"VEC3""#;
-const VEC4: &str = r#""componentType":5126,"type":"VEC4""#;
+pub(crate) const SCALAR: &str = r#""componentType":5126,"type":"SCALAR""#;
+pub(crate) const VEC3: &str = r#""componentType":5126,"type":"VEC3""#;
+pub(crate) const VEC4: &str = r#""componentType":5126,"type":"VEC4""#;
 
 impl File {
     /// `nodes` hold mesh 0, a triangle.
-    fn new(nodes: &str) -> Self {
+    pub(crate) fn new(nodes: &str) -> Self {
         let mut file = Self {
+            mesh: r#""primitives":[{"attributes":{"POSITION":0}}]"#.to_owned(),
             nodes: nodes.to_owned(),
             animations: Vec::new(),
             binary: Vec::new(),
@@ -34,24 +37,35 @@ impl File {
     }
 
     /// Adds an accessor of `count` elements over `numbers`, and answers its index.
-    fn push(&mut self, count: usize, kind: &str, numbers: &[f32]) -> usize {
+    pub(crate) fn push(&mut self, count: usize, kind: &str, numbers: &[f32]) -> usize {
         let bytes: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
         self.push_bytes(count, kind, &bytes)
     }
 
-    fn push_bytes(&mut self, count: usize, kind: &str, bytes: &[u8]) -> usize {
+    pub(crate) fn push_bytes(&mut self, count: usize, kind: &str, bytes: &[u8]) -> usize {
+        let offset = self.lay(bytes);
+        self.state(format!(
+            r#"{{"bufferView":0,"byteOffset":{offset},"count":{count},{kind}}}"#
+        ))
+    }
+
+    /// Adds `bytes` to the one view of the file, and answers where in it they start.
+    pub(crate) fn lay(&mut self, bytes: &[u8]) -> usize {
         let offset = self.binary.len();
         self.binary.extend_from_slice(bytes);
         self.binary.resize(self.binary.len().next_multiple_of(4), 0);
-        self.accessors.push(format!(
-            r#"{{"bufferView":0,"byteOffset":{offset},"count":{count},{kind}}}"#
-        ));
+        offset
+    }
+
+    /// Adds the accessor `stated`, and answers its index.
+    pub(crate) fn state(&mut self, stated: String) -> usize {
+        self.accessors.push(stated);
         self.accessors.len() - 1
     }
 
     /// Adds an animation called `name` of `channels`, each a target, the times and the values of its
     /// keys as accessors, and an interpolation.
-    fn animate(&mut self, name: &str, channels: &[(&str, usize, usize, &str)]) {
+    pub(crate) fn animate(&mut self, name: &str, channels: &[(&str, usize, usize, &str)]) {
         let samplers = channels.iter().map(|(_, input, output, interpolation)| {
             format!(r#"{{"input":{input},"output":{output}{interpolation}}}"#)
         });
@@ -71,10 +85,11 @@ impl File {
         let json = format!(
             r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{}],
             "extensions":{{"KHR_lights_punctual":{{"lights":[{{"type":"point"}},{{"type":"directional"}}]}}}},
-            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"animations":[{}],
+            "meshes":[{{{}}}],"animations":[{}],
             "buffers":[{{"byteLength":{length}}}],"bufferViews":[{{"buffer":0,"byteLength":{length}}}],
             "accessors":[{}]}}"#,
             self.nodes,
+            self.mesh,
             self.animations.join(","),
             self.accessors.join(","),
             length = self.binary.len(),
@@ -82,22 +97,22 @@ impl File {
         build_glb(&json, &self.binary)
     }
 
-    fn read(&self) -> Result<Model3d, GlbError> {
+    pub(crate) fn read(&self) -> Result<Model3d, GlbError> {
         Model3d::from_glb_bytes(&self.bytes())
     }
 }
 
-fn after(animation: Animation3d<'_>, seconds: f64) -> Scene3d {
+pub(crate) fn after(animation: Animation3d<'_>, seconds: f64) -> Scene3d {
     animation.scene_at(Duration::from_secs_f64(seconds))
 }
 
-fn place(scene: &Scene3d, instance: usize) -> [f64; 3] {
+pub(crate) fn place(scene: &Scene3d, instance: usize) -> [f64; 3] {
     let m = scene.instances()[instance].transform.m;
     [m[12], m[13], m[14]]
 }
 
 #[track_caller]
-fn assert_near(is: &Matrix4, expected: &Matrix4, case: &str) {
+pub(crate) fn assert_near(is: &Matrix4, expected: &Matrix4, case: &str) {
     let apart = is.m.iter().zip(expected.m).map(|(a, b)| (a - b).abs());
     assert!(
         apart.fold(0.0, f64::max) < 1e-5,
@@ -128,8 +143,8 @@ fn assert_near(is: &Matrix4, expected: &Matrix4, case: &str) {
 /// Red-check: a curve is read through its tangents
 /// ```diff
 /// src/scene3d/model/animation.rs
-/// -            Interpolation::CubicSpline => self.vector(key * 3 + 1),
-/// +            Interpolation::CubicSpline => self.vector(key * 3),
+/// -            Interpolation::CubicSpline => self.vector(key * 3 + 1, column),
+/// +            Interpolation::CubicSpline => self.vector(key * 3, column),
 /// ```
 #[test]
 fn a_property_goes_from_key_to_key_as_its_file_says() {
@@ -454,15 +469,15 @@ fn an_animation_at_its_duration_is_at_its_last_key() {
 /// Red-check: a property is moved twice
 /// ```diff
 /// src/scene3d/glb/animations.rs
-/// -        if !is_free || !moved.insert((node, property)) {
-/// +        if !is_free || !moved.insert((node, property)) && end < 0.0 {
+/// -        if !moved.insert((node, property)) {
+/// +        if !moved.insert((node, property)) && end < 0.0 {
 /// ```
 ///
 /// Red-check: an animation moves what a matrix places
 /// ```diff
 /// src/scene3d/glb/animations.rs
-/// -        if !is_free || !moved.insert((node, property)) {
-/// +        if !moved.insert((node, property)) {
+/// -                if !matches!(placed.nodes[node].place, Place::Posed(_)) {
+/// +                if end < 0.0 {
 /// ```
 #[test]
 fn keys_that_gltf_does_not_allow_refuse_the_model() {

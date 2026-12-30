@@ -2,7 +2,7 @@ use flui::geometry::{Matrix4, Size};
 use flui::painting::paint::Image;
 use flui::painting::scene3d::{
     Animation3d, Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, Model3d,
-    PbrMaterial, PointLight3d, Scene3d,
+    ModelPose3d, PbrMaterial, PointLight3d, Scene3d,
 };
 use flui::prelude::*;
 use flui::widgets::{
@@ -339,6 +339,8 @@ fn lamp_among_blocks() -> Scene3d {
 struct Playing {
     file: &'static [u8],
     animation: &'static str,
+    /// Whether it goes from its rest into the animation and out of it to its rest.
+    fades: bool,
     eye: [f64; 3],
     target: [f64; 3],
 }
@@ -347,6 +349,7 @@ struct Playing {
 const WINDMILL: Playing = Playing {
     file: include_bytes!("../../../../assets/windmill.glb"),
     animation: "Turn",
+    fades: false,
     eye: [0.0, 0.6, 4.1],
     target: [0.0; 3],
 };
@@ -355,6 +358,7 @@ const WINDMILL: Playing = Playing {
 const DANCER: Playing = Playing {
     file: include_bytes!("../../../../assets/tube-dancer.glb"),
     animation: "Dance",
+    fades: true,
     eye: [0.0, 1.5, 4.6],
     target: [0.0, 1.1, 0.0],
 };
@@ -366,7 +370,15 @@ impl Playing {
         let length = self.moves(&model).duration();
         let played = AnimatedLerp::new(presses as f64, move |plays: &f64| {
             let moves = self.moves(&model);
-            let scene = moves.scene_at(moves.duration().mul_f64(plays.fract()));
+            let part = plays.fract();
+            let shown = moves.pose_at(moves.duration().mul_f64(part));
+            let share = if self.fades {
+                (part.min(1.0 - part) * 6.0).min(1.0)
+            } else {
+                1.0
+            };
+            let pose = ModelPose3d::lerp(&model.pose(), &shown, share);
+            let scene = pose.expect("BUG: two poses of one model").scene();
             let camera = Camera3d::perspective(self.eye, self.target, std::f64::consts::FRAC_PI_4);
             Scene3dView::new(scene.with_camera(camera))
         });
@@ -420,7 +432,7 @@ pub(super) const PAGE: Page = Page {
             build: || motion::on_press(|presses| WINDMILL.played(presses)),
         },
         Story {
-            name: "A dancer whose skin bends at its joints",
+            name: "A dancer whose skin bends at its joints, from its rest and back to it",
             build: || motion::on_press(|presses| DANCER.played(presses)),
         },
     ],

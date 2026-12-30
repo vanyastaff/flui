@@ -13,13 +13,13 @@ use flui_painting::text_boundaries::{next_lettered_word_end, previous_lettered_w
 use flui_painting::typography::TextPosition;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
-    ImeComposition, Key, KeyPress, KeyState, Modifiers, NamedKey,
+    ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 use flui_platform::text::store::{EnterAction, TextInputOptions};
 use flui_view::prelude::*;
 
 use super::SubmitCallback;
-use super::line_keys::{LineKeys, commands, enter_breaks_line, is_apple};
+use super::line_keys::{LineKeys, commands, enter_breaks_line, is_apple, move_by_unit};
 use crate::interaction::actions::{
     Action, ActionOutcome, ActivateIntent, ActivationPressIntent, DismissIntent,
 };
@@ -120,6 +120,19 @@ pub(crate) fn is_word_jump_modifier(modifiers: Modifiers, platform: TargetPlatfo
         .all(|modifier| modifiers.contains(modifier) == required.contains(modifier))
 }
 
+/// Whether `event` is Shift+Delete outside macOS and iOS, a cut of the field's. The field takes
+/// it itself, before a `Shortcuts` around it: a file list's "delete for good" is that chord too,
+/// and must not run while a name is edited, with nothing to cut either.
+pub(super) fn is_field_cut(event: &KeyEvent, platform: TargetPlatform) -> bool {
+    let modifiers = command_modifiers(event.modifiers);
+    !is_apple(platform)
+        && event.key == Key::Named(NamedKey::Delete)
+        && matches!(event.state, KeyState::Down(_))
+        && event.composition != ImeComposition::Active
+        && modifiers.contains(Modifiers::SHIFT)
+        && !has_any_command_modifier(modifiers)
+}
+
 /// Whether an arrow chord is left to the enclosing route: exactly Alt, no
 /// Shift, outside Apple. See [`is_word_jump_modifier`]'s `# DEFERRED`.
 #[inline]
@@ -189,6 +202,9 @@ impl KeyRules {
                 controller.delete(|text, caret| caret..next_lettered_word_end(text, caret));
             }
             NamedKey::Delete if by_word => controller.delete_word_forward(),
+            NamedKey::Delete if is_apple(platform) && commands(modifiers) == Modifiers::META => {
+                self.line_keys.delete_to_line_end(controller);
+            }
             NamedKey::Delete if !has_any_command_modifier(modifiers) => controller.delete_forward(),
             // Outside Apple, Alt+Left and Alt+Right are no field motion while
             // the line-boundary intent they are reserved for is absent: the
@@ -202,9 +218,9 @@ impl KeyRules {
             // the selection, and the two are not the same operation with a
             // flag: unmodified, an arrow collapses a selection to its edge and
             // stops there; modified, it steps the extent from wherever it is
-            // and leaves the anchor. Ctrl/Alt raises
-            // the granularity from character to WORD without changing that
-            // axis: the two modifiers compose independently.
+            // and leaves the anchor. Ctrl/Alt raises the granularity from
+            // character to WORD, and a word is counted past a selection: from
+            // the caret, or on Apple platforms from its near end.
             //
             // The controller steps by offset: its `left` is toward the text's
             // start. Left and Right name sides of the line, so under a
@@ -242,8 +258,7 @@ impl KeyRules {
 /// A word key in an obscured field, whose whole text is one word: a stop inside it would show
 /// where the words of a password begin and end.
 ///
-/// An arrow without Shift leaves a selection as the platform's own word arrow does: Apple goes on
-/// from it, the others stop at its edge.
+/// An arrow without Shift goes on from a selection to the end of the text on its side.
 fn obscured_word_key(
     controller: &TextEditingController,
     key: NamedKey,
@@ -257,14 +272,17 @@ fn obscured_word_key(
         NamedKey::ArrowLeft | NamedKey::ArrowRight => {
             let toward_start = (key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
             let extend = modifiers.contains(Modifiers::SHIFT);
-            let stops_at_edge = !extend && !is_apple(platform) && controller.has_selection();
-            let to = match (toward_start, stops_at_edge) {
-                (true, true) => controller.selection().start,
-                (true, false) => 0,
-                (false, true) => controller.selection().end,
-                (false, false) => controller.text_len(),
+            let to = if toward_start {
+                0
+            } else {
+                controller.text_len()
             };
-            controller.move_caret_to(TextPosition::downstream(to), extend);
+            move_by_unit(
+                controller,
+                TextPosition::downstream(to),
+                extend,
+                is_apple(platform),
+            );
         }
         _ => return KeyEventResult::Ignored,
     }
@@ -290,7 +308,7 @@ fn move_by_lettered_word(controller: &TextEditingController, forward: bool, exte
     } else {
         previous_lettered_word_start(text.as_str(), from)
     };
-    controller.move_caret_to(TextPosition::downstream(to), extend);
+    move_by_unit(controller, TextPosition::downstream(to), extend, true);
 }
 
 /// Build the key-event handler closure for `controller`.

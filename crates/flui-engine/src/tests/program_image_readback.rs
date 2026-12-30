@@ -296,9 +296,11 @@ fn steps_of_zero_and_not_finite_read_level_zero() {
         Shader::Image(paint.with_transform(placed)),
     );
     let image = image.with_filter_quality(FilterQuality::Medium);
-    // A row past the program's own is zero, which no compiler folds.
+    // A row past the program's own is zero, which no compiler folds. The step that is no number is
+    // made of its bits: Metal may answer one for a value divided by itself.
     let infinite = "vec2<f32>(0.0, 1.0 / flui_uniform(9u).x)";
-    let no_number = "vec2<f32>(flui_uniform(9u).x / flui_uniform(9u).x)";
+    let no_number =
+        "bitcast<vec2<f32>>(bitcast<vec2<u32>>(flui_uniform(9u).xy) | vec2<u32>(0x7fc00000u))";
     for (across, down) in [
         ("vec2<f32>(0.0)", "vec2<f32>(0.0)"),
         (infinite, infinite),

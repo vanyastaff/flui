@@ -3,7 +3,7 @@
 //!
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
-//! and `translation`/`rotation`/`scale` TRS), skins, `pbrMetallicRoughness` materials,
+//! and `translation`/`rotation`/`scale` TRS), skins, morph targets, `pbrMetallicRoughness` materials,
 //! embedded `KTX2` textures and `KHR_lights_punctual` lights without pulling
 //! `gltf` or `serde_json` into production dependencies.
 
@@ -15,6 +15,7 @@ mod materials;
 mod meshes;
 mod nodes;
 mod skins;
+mod targets;
 mod writer;
 
 use super::{
@@ -94,16 +95,16 @@ impl Scene3d {
 
 impl Model3d {
     /// Reads a `.glb` as [`Scene3d::from_glb_bytes`] does, and keeps its nodes and the `animations` that
-    /// move, turn or scale them.
+    /// move, turn or scale them or change the shape of what they hold.
     ///
     /// A mesh of a node with a `skin` follows the joints of it, the first four of each vertex, and the node
-    /// does not move it. The `weights` of a morph target and the properties an extension animates move
-    /// nothing.
+    /// does not move it. The morph `targets` of a mesh move its positions, normals and tangents, and have the
+    /// names of `extras.targetNames`. The properties an extension animates move nothing.
     ///
     /// # Errors
     /// What [`Scene3d::from_glb_bytes`] refuses, and an animation that glTF does not allow: keys whose
     /// times do not rise, as many values as fit no interpolation, a rotation of no length, two channels
-    /// for one property of a node, or one for a node placed by a matrix.
+    /// for one property of a node, or one that moves, turns or scales a node placed by a matrix.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         read(bytes, animations::read_animations)
     }
@@ -125,14 +126,19 @@ fn read(
     let placed = nodes::place(root, &meshes)?;
     let skins = skins::read_skins(root, &buffers, &placed)?;
     let motions = animations(root, &buffers, &placed)?;
-    if placed.followed.is_empty() {
+    if placed.held.is_empty() {
         return Err(GlbError::EmptyScene);
     }
     let parts = ModelParts {
         scene: placed.scene,
         nodes: placed.nodes,
-        followed: placed.followed,
+        held: placed.held,
         skins,
+        weights: placed
+            .weights
+            .into_iter()
+            .map(|(_, weights)| weights)
+            .collect(),
         lights: placed.lights,
         motions,
     };

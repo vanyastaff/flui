@@ -1630,6 +1630,15 @@ one that was not, and its causes go to the next one unless a later frame has sho
 names spans and copies neither log: whoever watches the frames reads one with `app.trail` or
 `input.journal`.
 
+It also says what the frame's raster took where the sink's backend counts it (`FrameRaster`: the
+whole, the wait for its thread, the steps the frame ran, the pipelines built, the engine's GPU
+memory) and the bytes of counted heap. The GPU answers after a frame was told and the window reads
+its answers once a frame's verdict is in, so a frame's GPU time comes with a later frame's event,
+under its own number (`FrameGpuTime`), one time an event, while the frame's number is kept
+(`PresentationState::shown_frame_number`); a window whose last frame nothing follows is not told
+that frame's. The runtime reaches both through `AgentSide`
+(`a_frame_says_what_its_raster_took`, `a_frames_gpu_time_is_told_with_a_later_frame`).
+
 **Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
 widgets, `inspect_render` for render objects. The snapshot becomes the protocol's `InspectReading` in

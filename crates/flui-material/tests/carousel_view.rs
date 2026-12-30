@@ -10,6 +10,7 @@ use flui_material::{CarouselView, CarouselViewThemeData, Theme, ThemeData};
 use flui_objects::{RenderColoredBox, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::CarouselLayout;
@@ -74,7 +75,7 @@ fn shown(scopes: &Scopes, index: usize) -> Option<f64> {
 fn card_widths(t: &mut Tester) -> Vec<f64> {
     let mut widths: Vec<f64> = t
         .frame()
-        .render_all::<RenderPhysicalModel>()
+        .render_all::<Mounted<RenderPhysicalModel>>()
         .iter()
         .map(|card| card.size.expect("a laid-out card").width)
         .collect();
@@ -194,7 +195,8 @@ pub fn the_widget_beats_the_theme_which_beats_the_tokens() {
         let mut t = mount_with(*theme, carousel);
         let card = t
             .frame()
-            .read::<RenderPhysicalModel, (Color, f64)>(&find::root(), |card| {
+            .read::<Mounted<RenderPhysicalModel>, (Color, f64)>(&find::root(), |card| {
+                let card = card.configuration();
                 (card.color(), card.elevation())
             })
             .expect("one card");

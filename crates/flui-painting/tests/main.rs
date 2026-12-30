@@ -418,6 +418,10 @@ mod scene3d_glb_layout;
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_morph_targets.rs"]
+mod scene3d_morph_targets;
+#[path = "scene3d_poses.rs"]
+mod scene3d_poses;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
 
@@ -868,6 +872,18 @@ fn text_rewrap_contract() {
             (
                 "a_measure_collects_no_glyph",
                 tr::a_measure_collects_no_glyph,
+            ),
+            (
+                "an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley",
+                tr::an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley,
+            ),
+            (
+                "a_measure_of_a_gradient_copies_no_layout",
+                tr::a_measure_of_a_gradient_copies_no_layout,
+            ),
+            (
+                "a_measure_places_no_line_for_what_is_beside_its_glyphs",
+                tr::a_measure_places_no_line_for_what_is_beside_its_glyphs,
             ),
             (
                 "a_recolour_before_the_first_drawing_is_drawn",
@@ -1563,6 +1579,10 @@ fn recording_contract() {
             (
                 "a_count_a_shadow_may_not_be_in_is_told_of",
                 recording::a_count_a_shadow_may_not_be_in_is_told_of,
+            ),
+            (
+                "a_count_of_what_is_beside_glyphs_is_told_of",
+                recording::a_count_of_what_is_beside_glyphs_is_told_of,
             ),
             (
                 "a_buffer_handed_to_a_measure_leaves_its_extent",
@@ -2389,6 +2409,10 @@ fn golden_store_contract() {
             (
                 "another_adapter_cannot_verify_and_blesses_nothing",
                 gs::another_adapter_cannot_verify_and_blesses_nothing,
+            ),
+            (
+                "another_adapter_is_held_to_look_alike_where_the_record_says_how",
+                gs::another_adapter_is_held_to_look_alike_where_the_record_says_how,
             ),
             (
                 "a_bless_rewrites_only_a_changed_reference",

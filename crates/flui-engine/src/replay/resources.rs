@@ -7,8 +7,10 @@
 
 #[cfg(all(test, feature = "testing"))]
 use crate::filters::lut::CachedLutGpu;
+use flui_foundation::RasterStep;
+
 use crate::{
-    device::phases::{ContentPhases, Phase},
+    device::phases::{ContentPhases, trace_span},
     filters::lut::LutCache,
     graph::{FrameGraph, compile::CompileError, frame::FrameAttachment},
     record::command_ir::DrawItem,
@@ -62,12 +64,12 @@ impl ReplayResources {
         layer_pool: &mut TexturePool,
         content_phases: &mut ContentPhases,
     ) -> Result<(), CompileError> {
-        let _phase = Phase::Lower.span().entered();
+        let _phase = trace_span(RasterStep::Lower).entered();
         let started = web_time::Instant::now();
         let lowered = self
             .frame_graph
             .lower(items, root, format, max_extent, layer_pool);
-        content_phases.lower(started.elapsed());
+        content_phases.since(RasterStep::Lower, started);
         lowered
     }
 

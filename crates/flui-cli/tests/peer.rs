@@ -179,9 +179,10 @@ impl<S: Wire> Peer<S> {
         self.send(&json!({ "id": id, "result": result }).to_string());
     }
 
-    /// Whether the client has gone by now, a moment allowed for the news of it to arrive.
+    /// Whether the client goes without another word. It is waited for as long as a line is: a client
+    /// on a busy machine takes a while to end.
     pub(crate) fn is_gone(&mut self) -> bool {
-        self.heard_soon().is_none_or(|line| {
+        self.lines.next().is_none_or(|line| {
             // How a port tells of a client that left with something unread.
             line.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionReset)
         })

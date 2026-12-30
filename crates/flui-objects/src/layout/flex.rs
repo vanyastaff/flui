@@ -1,9 +1,12 @@
 //! RenderFlex - lays out children in a row or column.
 
+use std::ops::RangeInclusive;
+
 use flui_foundation::TextDirection;
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, Offset, Size};
 
+use super::cross_extent::CrossExtent;
 use crate::VerticalDirection;
 
 use flui_rendering::{
@@ -437,10 +440,14 @@ impl RenderFlex {
         Ok(max_flex_fraction * total_flex as f64 + inflexible_space)
     }
 
-    /// Folds child intrinsics along the cross axis (max of child cross sizes),
-    /// subtracting inflexible children's main intrinsics and inter-child
-    /// spacing from a finite `main_extent` before dividing the remaining main
-    /// space across flexible children in proportion to their flex factors.
+    /// Folds child intrinsics along the cross axis, subtracting inflexible
+    /// children's main intrinsics and inter-child spacing from a finite
+    /// `main_extent` before dividing the remaining main space across flexible
+    /// children in proportion to their flex factors.
+    ///
+    /// The answer is the largest child, or in a row aligned on its baselines
+    /// the reach above the shared line and below it, as [`Self::compute_sizes`]
+    /// takes them.
     fn fold_cross_axis_intrinsics(
         &self,
         ctx: &mut BoxIntrinsicsContext<'_>,
@@ -457,44 +464,57 @@ impl RenderFlex {
         ) -> flui_rendering::RenderResult<f64>,
     ) -> flui_rendering::RenderResult<f64> {
         let child_count = ctx.child_count();
-        if child_count == 0 {
-            return Ok(0.0);
-        }
-        if !main_extent.is_finite() {
-            let mut max_cross = 0.0_f64;
-            for i in 0..child_count {
-                max_cross = max_cross.max(child_cross(ctx, i, f64::INFINITY)?);
-            }
-            return Ok(max_cross);
-        }
-
-        let mut allocated_main = self.spacing * (child_count.saturating_sub(1)) as f64;
-        let mut total_flex = 0_i64;
-        let mut max_cross = 0.0_f64;
-
-        for i in 0..child_count {
-            let flex = ctx.child_flex(i);
-            if flex > 0 {
-                total_flex += i64::from(flex);
+        let baseline_aligned = self.is_baseline_aligned();
+        let mut across = CrossExtent::default();
+        // The child `child_main` long, whose layout gives it `main` to take.
+        let mut take = |ctx: &mut BoxIntrinsicsContext<'_>,
+                        i: usize,
+                        child_main: f64,
+                        main: RangeInclusive<f64>|
+         -> flui_rendering::RenderResult<()> {
+            let cross = child_cross(ctx, i, child_main)?;
+            let baseline = if baseline_aligned {
+                let given = BoxConstraints::new(*main.start(), *main.end(), 0.0, f64::INFINITY);
+                ctx.child_dry_baseline(i, given, self.text_baseline)?
             } else {
-                let child_main = child_max_main(ctx, i, f64::INFINITY)?;
-                allocated_main += child_main;
-                max_cross = max_cross.max(child_cross(ctx, i, child_main)?);
-            }
-        }
+                None
+            };
+            across.take(cross, baseline);
+            Ok(())
+        };
 
-        if total_flex > 0 {
+        if main_extent.is_finite() {
+            let mut allocated_main = self.spacing * (child_count.saturating_sub(1)) as f64;
+            let mut total_flex = 0_i64;
+            for i in 0..child_count {
+                let flex = ctx.child_flex(i);
+                if flex > 0 {
+                    total_flex += i64::from(flex);
+                } else {
+                    let child_main = child_max_main(ctx, i, f64::INFINITY)?;
+                    allocated_main += child_main;
+                    take(ctx, i, child_main, 0.0..=f64::INFINITY)?;
+                }
+            }
             let free_main = (main_extent - allocated_main).max(0.0);
             for i in 0..child_count {
                 let flex = ctx.child_flex(i);
                 if flex > 0 {
                     let child_main = free_main * (f64::from(flex) / total_flex as f64);
-                    max_cross = max_cross.max(child_cross(ctx, i, child_main)?);
+                    let least = match ctx.child_parent_data_as::<FlexParentData>(i) {
+                        Some(data) if data.fit == FlexFit::Loose => 0.0,
+                        _ => child_main,
+                    };
+                    take(ctx, i, child_main, least..=child_main)?;
                 }
+            }
+        } else {
+            for i in 0..child_count {
+                take(ctx, i, f64::INFINITY, 0.0..=f64::INFINITY)?;
             }
         }
 
-        Ok(max_cross)
+        Ok(across.extent())
     }
 
     /// Whether children are positioned by their baselines — only ever true for
@@ -595,34 +615,13 @@ impl RenderFlex {
         let mut child_sizes: FlexVec<Size> = smallvec::smallvec![Size::ZERO; child_count];
         let mut inflexible_main = 0.0;
         let mut flex_main = 0.0;
-        let mut max_cross = 0.0;
         let baseline_aligned = self.is_baseline_aligned();
         let mut alignment_baselines = if baseline_aligned {
             smallvec::smallvec![None; child_count]
         } else {
             FlexVec::new()
         };
-        // Running (max ascent, max descent) over the children that reported a
-        // baseline. `None` while no child has; folded into the cross extent
-        // once every child is sized.
-        let mut ascent_descent: Option<(f64, f64)> = None;
-
-        // Records a measured child: its raw cross size feeds `max_cross`, and,
-        // if it reported a baseline, its ascent/descent feed the running pair.
-        let accumulate_cross =
-            |child_size: Size,
-             baseline: Option<f64>,
-             max_cross: &mut f64,
-             ascent_descent: &mut Option<(f64, f64)>| {
-                *max_cross = (*max_cross).max(self.cross_size(child_size));
-                if let Some(ascent) = baseline {
-                    let descent = self.cross_size(child_size) - ascent;
-                    *ascent_descent = Some(match *ascent_descent {
-                        None => (ascent, descent),
-                        Some((a, d)) => (a.max(ascent), d.max(descent)),
-                    });
-                }
-            };
+        let mut across = CrossExtent::default();
 
         for (i, spec) in specs.iter().enumerate() {
             if spec.flex == 0 {
@@ -632,7 +631,7 @@ impl RenderFlex {
                     alignment_baselines[i] = baseline;
                 }
                 inflexible_main += self.main_size(child_size);
-                accumulate_cross(child_size, baseline, &mut max_cross, &mut ascent_descent);
+                across.take(self.cross_size(child_size), baseline);
             }
         }
 
@@ -656,7 +655,7 @@ impl RenderFlex {
                         alignment_baselines[i] = baseline;
                     }
                     inflexible_main += self.main_size(child_size);
-                    accumulate_cross(child_size, baseline, &mut max_cross, &mut ascent_descent);
+                    across.take(self.cross_size(child_size), baseline);
                 }
             }
         }
@@ -701,13 +700,9 @@ impl RenderFlex {
                         alignment_baselines[i] = baseline;
                     }
                     flex_main += self.main_size(child_size);
-                    accumulate_cross(child_size, baseline, &mut max_cross, &mut ascent_descent);
+                    across.take(self.cross_size(child_size), baseline);
                 }
             }
-        }
-
-        if let Some((ascent, descent)) = ascent_descent {
-            max_cross = max_cross.max(ascent + descent);
         }
 
         // ── Container size ────────────────────────────────────────────────────
@@ -725,8 +720,8 @@ impl RenderFlex {
             FlexDirection::Vertical => constraints.constrain_height(ideal_main),
         };
         let cross_extent = match self.direction {
-            FlexDirection::Horizontal => constraints.constrain_height(max_cross),
-            FlexDirection::Vertical => constraints.constrain_width(max_cross),
+            FlexDirection::Horizontal => constraints.constrain_height(across.extent()),
+            FlexDirection::Vertical => constraints.constrain_width(across.extent()),
         };
 
         Ok(FlexSizes {

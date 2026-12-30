@@ -973,7 +973,8 @@ pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
 /// A wrap asked how tall it is at a width measures each child at the width the
 /// layout gives it, which is never more than the wrap's own: a child of area
 /// 6000 that would like 300 is 60 tall in a wrap of 100, not the 20 of its
-/// unwrapped width. A vertical wrap answers its width the same way.
+/// unwrapped width. A vertical wrap answers its width the same way. A wrap without
+/// children takes nothing.
 pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
     let wide = || {
         box_node(AreaLeaf {
@@ -1006,6 +1007,19 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
     assert_eq!(run.box_geometry(wrap), Size::new(60.0, 100.0));
     assert_eq!(run.min_intrinsic_width(wrap, 100.0), 60.0);
     assert_eq!(run.max_intrinsic_width(wrap, 100.0), 60.0);
+
+    for direction in [Axis::Horizontal, Axis::Vertical] {
+        let mut run = frame(
+            box_node(RenderWrap::new().with_direction(direction)).label("wrap"),
+            BoxConstraints::UNCONSTRAINED,
+        );
+        let wrap = run.id("wrap");
+        let across = match direction {
+            Axis::Horizontal => run.max_intrinsic_height(wrap, 100.0),
+            Axis::Vertical => run.max_intrinsic_width(wrap, 100.0),
+        };
+        assert_eq!(across, 0.0, "a wrap without children, {direction:?}");
+    }
 }
 
 /// Non-positive `FlexParentData::flex` values (`None`, `Some(0)`, or `Some(-k)`)
@@ -3762,6 +3776,24 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
         "dry layout",
         run.dry_layout(root, constraints),
         Size::new(150.0, 90.0),
+    );
+    // With no text baseline to line up on, a baseline cell stands at the top of its row.
+    let run = frame(
+        over(
+            box_node(
+                RenderTable::new(2)
+                    .with_default_column_width(TrackSize::Fixed(50.0))
+                    .with_text_baseline(None),
+            ),
+            vec![baseline(30.0, Some(20.0)), baseline(20.0, Some(5.0))],
+        ),
+        constraints,
+    );
+    mismatches.check(
+        "no text baseline",
+        "cells",
+        placements(&run, 2),
+        vec![placed(0.0, 0.0, 50.0, 30.0), placed(50.0, 0.0, 50.0, 20.0)],
     );
     mismatches.assert_none("table baseline row");
 }

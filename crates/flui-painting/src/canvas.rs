@@ -104,7 +104,8 @@ pub struct Canvas {
     drawn_blind: Cell<bool>,
 
     /// Whether the recording holds a draw a canvas that only measures cannot count: one that may
-    /// have recorded nothing ([`Self::draw_or_measure_in_doubt`]), or a bounded drawing
+    /// have recorded nothing ([`Self::draw_or_measure_in_doubt`]) or several commands it tells as one
+    /// ([`Self::leave_count_in_doubt`]), or a bounded drawing
     /// ([`Self::draw_within`]).
     count_in_doubt: bool,
 }

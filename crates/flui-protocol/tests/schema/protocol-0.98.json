@@ -1190,6 +1190,10 @@
           "type": "string"
         },
         {
+          "const": "alternative_differs",
+          "type": "string"
+        },
+        {
           "const": "text_contrast",
           "type": "string"
         },
@@ -4421,6 +4425,24 @@
           "minimum": 0,
           "type": "integer"
         },
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameGpuTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "heap_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "inputs": {
           "anyOf": [
             {
@@ -4433,6 +4455,16 @@
         },
         "presented": {
           "type": "boolean"
+        },
+        "raster": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRaster"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "time_us": {
           "format": "uint64",
@@ -4470,6 +4502,25 @@
         "window",
         "frame",
         "presented"
+      ],
+      "type": "object"
+    },
+    "FrameGpuTime": {
+      "properties": {
+        "frame": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "took_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "frame",
+        "took_us"
       ],
       "type": "object"
     },
@@ -4533,6 +4584,43 @@
       },
       "required": [
         "at"
+      ],
+      "type": "object"
+    },
+    "FrameRaster": {
+      "properties": {
+        "gpu_memory_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pipelines_built": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps": {
+          "$ref": "#/$defs/RasterSteps"
+        },
+        "took_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waited_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "took_us",
+        "waited_us",
+        "steps",
+        "pipelines_built"
       ],
       "type": "object"
     },
@@ -11542,6 +11630,75 @@
           "type": "object"
         }
       ]
+    },
+    "RasterSteps": {
+      "properties": {
+        "blit_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lower_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "overlay_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "plan_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "present_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "record_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "replay_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "submit_us": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "RawMotion": {
       "properties": {

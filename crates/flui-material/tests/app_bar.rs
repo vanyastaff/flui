@@ -9,6 +9,7 @@ use std::rc::Rc;
 use flui_material::{AppBar, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
@@ -38,7 +39,7 @@ enum Screen {
 /// page has no layout, so it contributes none.
 fn leading_icon_buttons(t: &mut Tester) -> usize {
     t.frame()
-        .render_all::<RenderPhysicalModel>()
+        .render_all::<Mounted<RenderPhysicalModel>>()
         .iter()
         .filter(|surface| surface.size == Some(Size::new(40.0, 40.0)))
         .count()
@@ -274,4 +275,87 @@ pub fn the_title_announces_as_a_level_one_heading() {
     assert_eq!(heading.name.as_deref(), Some("Inbox"), "{heading:?}");
     assert_eq!(heading.level, Some(1), "{heading:?}");
     t.finish();
+}
+
+/// The clock over an app bar is seen on the bar's own background, whatever the theme: the bar
+/// names dark icons or light ones, and a background one sees through is that of the theme's surface.
+pub fn the_bar_names_the_icons_seen_on_its_background() {
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::painting::styling::Color;
+    use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
+    use flui_sdk::rendering::layout::Mounted;
+
+    let deep = Color::rgb(0x31, 0x1b, 0x92);
+    for (theme, background, icons) in [
+        (ThemeData::light as fn() -> ThemeData, None, Dark),
+        (ThemeData::dark, None, Light),
+        (ThemeData::light, Some(deep), Light),
+        (ThemeData::dark, Some(Color::WHITE), Dark),
+        (ThemeData::light, Some(Color::TRANSPARENT), Dark),
+        (ThemeData::dark, Some(Color::TRANSPARENT), Light),
+    ] {
+        let mut bar = AppBar::new().title(Text::new("Inbox"));
+        if let Some(background) = background {
+            bar = bar.background_color(background);
+        }
+        let mut t = Tester::mount_in(
+            Theme::new(theme(), bar),
+            TestWindow::new(WindowSpec::new(400, 64)),
+        );
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named
+            .into_iter()
+            .map(|(at, style)| (at.size, style))
+            .collect();
+        assert_eq!(
+            named,
+            [(Some(Size::new(400.0, 64.0)), Some(icons))],
+            "over {background:?}"
+        );
+        t.finish();
+    }
+}
+
+/// A page that has a picture under the bar names the icons itself, on a sliver bar too.
+pub fn a_page_names_the_icons_over_its_picture() {
+    use flui_material::SliverAppBar;
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::platform::SystemUiOverlayStyle;
+    use flui_sdk::rendering::layout::Mounted;
+    use flui_sdk::widgets::CustomScrollView;
+
+    let light = SystemUiOverlayStyle::Light;
+    let bars = [
+        AppBar::new().system_overlay_style(light).boxed(),
+        CustomScrollView::new(vec![
+            SliverAppBar::new().system_overlay_style(light).boxed(),
+        ])
+        .boxed(),
+    ];
+    for bar in bars {
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), bar),
+            TestWindow::new(WindowSpec::new(400, 200)),
+        );
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named.into_iter().map(|(_, style)| style).collect();
+        assert_eq!(named, [Some(light)]);
+        t.finish();
+    }
 }

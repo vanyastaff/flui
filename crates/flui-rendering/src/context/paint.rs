@@ -103,7 +103,7 @@ pub enum FragmentOp {
     Measured(DamageExtent),
 
     /// The painter of what was drawn since the operation before read what it had drawn, counted it
-    /// after a bounded drawing, or drew on another canvas than the one it was lent
+    /// after a draw a measure cannot count, or drew on another canvas than the one it was lent
     /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
     /// measure, so only a paint tells how far it reaches.
     Unmeasured,

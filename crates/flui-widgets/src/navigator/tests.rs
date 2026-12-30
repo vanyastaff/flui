@@ -151,11 +151,17 @@ fn boxed(value: i32) -> super::route::AnyResult {
 // 3-5. RESULT CHANNEL
 // ============================================================================
 
-/// The completer fires exactly once: `RouteEntry::arm_complete`'s
-/// `>= remove` early-return is what stops a second completion being reached.
+/// The completer fires exactly once: a route the history has disposed of is
+/// not found again.
 ///
-/// Red-check: delete that early-return in `RouteEntry::arm_complete`; the second
-/// `remove_route` re-arms a disposed-or-removing entry.
+/// Red-check: have `remove_route` answer `true` for a route it does not hold.
+/// ```diff
+/// src/navigator/history.rs
+///  let Some(index) = self.entries.iter().position(|entry| entry.id() == id) else {
+///      self.record_undelivered(result);
+/// -    return false;
+/// +    return true;
+/// ```
 fn double_pop_or_double_remove_does_not_double_complete() {
     let log: Log = Log::default();
     let mut history = RouteHistory::new();
@@ -212,6 +218,12 @@ fn double_pop_or_double_remove_does_not_double_complete() {
 /// stack enforces.
 ///
 /// Red-check: delete the `assert!` in `RouteHistory::flush`.
+/// ```diff
+/// src/navigator/history.rs
+///  assert!(
+/// -    !self.flushing.get(),
+/// +    true,
+/// ```
 fn reentrant_flush_panics_with_bug() {
     let mut history = RouteHistory::new();
     history.force_flushing_for_test();
@@ -331,9 +343,12 @@ fn binding_for(
 /// Before the command queue existed this shape was structurally unreachable. It is the reason the
 /// `BUG:` assert existed.
 ///
-/// Red-check: make `RouteBinding::finalize` call `RouteHistory::finalize_route`
-/// directly — it deadlocks on the history borrow (a hang, not a panic), which is
-/// exactly why the queue exists.
+/// Red-check: leave a command raised during the walk to a later flush.
+/// ```diff
+/// src/navigator/history.rs
+/// -        while self.apply_pending_commands() {
+/// +        while false {
+/// ```
 fn route_binding_finalize_during_flush_is_deferred_not_reentrant() {
     let log: Log = Log::default();
     let mut history = RouteHistory::new();

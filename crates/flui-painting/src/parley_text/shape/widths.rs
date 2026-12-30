@@ -278,7 +278,7 @@ impl ParagraphLayout {
     }
 
     /// Where the lines may end. The first width that moves the lines of a shaping reads
-    /// nothing and is left to Parley, which breaks them once: the table is read with two
+    /// nothing and is left to Parley, which breaks them once: the table is read with two or three
     /// breakings of a copy, which a text laid out at two widths and left there does not
     /// earn back.
     fn line_ends(&self) -> Option<Arc<LineEnds>> {
@@ -361,6 +361,22 @@ impl ParagraphLayout {
             layout
         });
         Some(placed)
+    }
+
+    /// What `read` answers of where the lines stand, which nothing reads at the next widths: a
+    /// text out of view that is measured once is not placed at each width from then on.
+    pub(crate) fn read_once<R>(&self, read: impl FnOnce() -> R) -> R {
+        let before = self.read.load(Ordering::Relaxed);
+        let answer = read();
+        self.read.store(before, Ordering::Relaxed);
+        answer
+    }
+
+    /// Whether the kept lines are counted and no layout holds them: what reads where they stand
+    /// has them placed.
+    pub(super) fn awaits_placing(&self) -> bool {
+        let counted = self.counted.as_ref();
+        counted.is_some_and(|counted| counted.placed.get().is_none())
     }
 
     /// Whether no line the box ends is left out of the kept ones.

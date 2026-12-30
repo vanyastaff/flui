@@ -367,9 +367,8 @@ pub(super) struct ComposingState {
 /// whitespace beyond it); backward returns to the **current** word's own
 /// start without skipping it — only a caret already sitting exactly at a
 /// word's start, or inside/after pure whitespace, continues back to the
-/// *previous* word's start. Word movement collapses an active selection
-/// to its edge without a further jump, the same rule
-/// [`Self::move_caret_left`] documents for character movement.
+/// *previous* word's start. With text selected a word move starts at the caret, not at the
+/// selection's edge: only [`Self::move_caret_left`] and its mirror stop there.
 ///
 /// The segments are the ones
 /// [`flui_painting::TextPainter::word_boundary`] picks from for a
@@ -1084,27 +1083,22 @@ impl TextEditingController {
     /// Move the caret one WORD toward the text's start: Ctrl/Alt+Left in a
     /// left-to-right field.
     ///
-    /// With an active selection, collapses to its logical start without a
-    /// further jump — the same rule [`Self::move_caret_left`] documents for
-    /// character movement, kept here for consistency within this
-    /// controller's own API (see the type doc's `# Word unit` section). Also clears
+    /// An active selection collapses, and the word is counted from the caret, whichever of the
+    /// selection's ends it is. Also clears
     /// [`Self::caret_hidden_by_ime`], for the reason
     /// [`Self::move_caret_left`] documents.
     pub fn move_caret_word_left(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection.is_extended() {
-                guard.selection = Selection::collapsed(guard.selection.range().start);
-                true
+            let caret = guard.selection.caret;
+            let to = if caret == 0 {
+                caret
             } else {
-                let caret = guard.selection.caret;
-                if caret == 0 {
-                    false
-                } else {
-                    let prev = previous_word_start(guard.text.as_str(), caret);
-                    guard.selection = Selection::collapsed(prev);
-                    true
-                }
+                previous_word_start(guard.text.as_str(), caret)
             };
+            let moved = guard.selection.is_extended() || to != caret;
+            if moved {
+                guard.selection = Selection::collapsed(to);
+            }
             let unhid = clear_caret_hidden(guard);
             moved || unhid
         });
@@ -1115,19 +1109,16 @@ impl TextEditingController {
     /// of [`Self::move_caret_word_left`] — see its doc.
     pub fn move_caret_word_right(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection.is_extended() {
-                guard.selection = Selection::collapsed(guard.selection.range().end);
-                true
+            let caret = guard.selection.caret;
+            let to = if caret == guard.text.as_str().len() {
+                caret
             } else {
-                let caret = guard.selection.caret;
-                if caret == guard.text.as_str().len() {
-                    false
-                } else {
-                    let next = next_word_start(guard.text.as_str(), caret);
-                    guard.selection = Selection::collapsed(next);
-                    true
-                }
+                next_word_start(guard.text.as_str(), caret)
             };
+            let moved = guard.selection.is_extended() || to != caret;
+            if moved {
+                guard.selection = Selection::collapsed(to);
+            }
             let unhid = clear_caret_hidden(guard);
             moved || unhid
         });
@@ -1471,15 +1462,27 @@ mod tests {
     // ------------------------------------------------------------------
     // Grapheme-cluster correctness: the unit is the user-perceived
     // character, not the Unicode scalar.
-    //
-    // Red-check: swap either helper back to `char_indices`/`chars` and the
-    // ZWJ cases below leave a dangling joiner.
     // ------------------------------------------------------------------
 
     /// A family emoji is one grapheme made of five scalars (three people
     /// joined by two Zero-Width-Joiners); one Backspace removes all of it.
     const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}";
 
+    /// One Backspace, and one Delete, take the whole cluster.
+    ///
+    /// Red-check: step one scalar in `previous_grapheme_boundary` or in `next_grapheme_boundary`;
+    /// a joiner is left dangling.
+    /// ```diff
+    /// /crates/flui-painting/src/text_boundaries.rs
+    /// +    return text.floor_char_boundary(offset - 1);
+    ///      let from = line_start(text, offset - 1);
+    /// ```
+    /// ```diff
+    /// /crates/flui-painting/src/text_boundaries.rs
+    /// +    return text.ceil_char_boundary(offset + 1);
+    ///      grapheme_boundaries_from(text, line_start(text, offset))
+    ///          .find(|&boundary| boundary > offset)
+    /// ```
     fn backspace_removes_a_whole_zwj_sequence_not_one_scalar() {
         let controller = TextEditingController::with_text(format!("a{FAMILY}"));
         controller.backspace();
@@ -1490,18 +1493,16 @@ mod tests {
              dangling joiner behind"
         );
         assert_eq!(controller.caret_byte_offset(), 1);
-    }
 
-    // ------------------------------------------------------------------
-    // Word-boundary correctness: UAX #29 word segmentation, not ASCII
-    // whitespace runs.
-    //
-    // See `TextEditingController`'s `# Word unit` doc section for the
-    // forward/backward tie-break.
-    // Red-check: swap `next_word_start`/`previous_word_start` back to an
-    // ASCII-whitespace scan and the CJK/Arabic/emoji cases below jump by
-    // scalar or byte instead of by word.
-    // ------------------------------------------------------------------
+        let controller = TextEditingController::with_text(format!("{FAMILY}a"));
+        controller.set_caret_byte_offset(0);
+        controller.delete_forward();
+        assert_eq!(
+            controller.text(),
+            "a",
+            "one Delete removes the whole family emoji"
+        );
+    }
 
     // ------------------------------------------------------------------
     // Change notification
@@ -1537,8 +1538,11 @@ mod tests {
     /// leaving its range describing text that moved: Backspace is never
     /// suppressed while composing (only `Key::Character` is, per ADR-0030).
     ///
-    /// Red-check: comment out the `guard.composing = None;` line in
-    /// `backspace` — the composition survives with a stale range.
+    /// Red-check: keep the composition through `end_edit`; it survives with a stale range.
+    /// ```diff
+    /// src/text/controller.rs
+    /// -        self.composing = None;
+    /// ```
     fn backspace_during_active_composition_clears_it() {
         let controller = TextEditingController::with_text("Hello nihao");
         compose(&controller, 6..11, false);

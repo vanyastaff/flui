@@ -21,4 +21,4 @@
 
 ### Removed
 
-- **Breaking:** **`flui-protocol`**: `AuditRule::AlternativeDiffers`, which no application ran. Protocol 0.98.
+- **Breaking:** **`flui-protocol`**: `AuditRule::AlternativeDiffers`, which no application ran. Protocol 0.99.
