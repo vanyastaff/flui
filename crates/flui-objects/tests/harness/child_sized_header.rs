@@ -13,7 +13,7 @@ use std::rc::Rc;
 use flui_animation::AnimationController;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Axis, Point, Size};
+use flui_foundation::geometry::{Axis, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, Single};
 use flui_objects::{
@@ -26,6 +26,8 @@ use flui_objects::{
     RenderViewport, SnapAction, SnapCommand,
 };
 use flui_painting::Alignment;
+use flui_painting::paint::Paint;
+use flui_painting::styling::Color;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::context::{
     BoxIntrinsicsContext, BoxLayoutContext, PaintContext, SliverLayoutContext,
@@ -2960,4 +2962,155 @@ pub fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps
 
     check!(RenderSliverFloatingPersistentHeader);
     check!(RenderSliverFloatingPinnedPersistentHeader);
+}
+
+/// A box `main` long along `axis` that counts its paints.
+#[derive(Debug)]
+pub(super) struct CountsPaints {
+    size: Size,
+    paints: Rc<Cell<usize>>,
+}
+
+impl CountsPaints {
+    pub(super) fn long(axis: AxisDirection, main: f64, paints: &Rc<Cell<usize>>) -> Self {
+        Self {
+            size: sized(axis, main, CROSS),
+            paints: paints.clone(),
+        }
+    }
+}
+
+impl Inspect for CountsPaints {
+    fn kind(&self) -> &'static str {
+        "CountsPaints"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderBox for CountsPaints {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, Self::ParentData>,
+    ) -> RenderResult<Size> {
+        Ok(ctx.constraints().constrain(self.size))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
+        self.paints.set(self.paints.get() + 1);
+        let own = Rect::from_origin_size(Point::ZERO, ctx.size());
+        ctx.canvas().draw_rect(own, &Paint::fill(Color::BLUE));
+    }
+}
+
+/// What a header holds at the edge of the viewport is painted as it comes there and not again while
+/// the content scrolls under it, whichever header it is, on its own or in a group, in the four axis
+/// directions (ADR-0622 §5). It is drawn where it is hit.
+///
+/// Red-check: paint the child of each in the space of the rows.
+/// ```diff
+/// src/sliver/child_sized_header.rs
+/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
+/// -        ctx.paint_child_in_own_space();
+/// +        ctx.paint_child();
+/// ```
+/// ```diff
+/// src/sliver/child_sized_header.rs
+/// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
+/// -        ctx.paint_child_in_own_space();
+/// +        ctx.paint_child();
+/// ```
+/// ```diff
+/// src/sliver/child_sized_header.rs
+/// -        pass.show_in_own_space(0);
+/// +        pass.show(0, None);
+/// ```
+/// ```diff
+/// src/sliver/sliver_persistent_header.rs
+/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
+/// -        ctx.paint_child_in_own_space();
+/// +        ctx.paint_child();
+/// ```
+/// ```diff
+/// src/sliver/sliver_persistent_header.rs
+/// -        // It stands or slides while the space around it scrolls (ADR-0622 §5).
+/// -        ctx.paint_child_in_own_space();
+/// +        ctx.paint_child();
+/// ```
+pub(super) fn harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls() {
+    use ScrollDirection::{Forward, Reverse};
+    const HEADER: f64 = 30.0;
+    let record = HeaderFrameRecord::new;
+    let kinds: [(&str, fn(HeaderFrameRecord) -> TreeNode); 6] = [
+        ("pinned", |record| {
+            sliver_node(RenderPinnedHeaderSliver::new(record))
+        }),
+        ("floating", |record| {
+            sliver_node(RenderSliverFloatingHeader::new(record, None))
+        }),
+        ("resizing", |record| {
+            let prototypes = HeaderPrototypes {
+                min_extent: true,
+                max_extent: true,
+            };
+            sliver_node(RenderSliverResizingHeader::new(record, prototypes))
+        }),
+        ("persistent, pinned", |_| {
+            sliver_node(RenderSliverPinnedPersistentHeader::new(HEADER, HEADER))
+        }),
+        ("persistent, floating", |_| {
+            sliver_node(RenderSliverFloatingPersistentHeader::new(
+                HEADER, HEADER, None,
+            ))
+        }),
+        ("persistent, floating and pinned", |_| {
+            sliver_node(RenderSliverFloatingPinnedPersistentHeader::new(
+                HEADER, HEADER, None,
+            ))
+        }),
+    ];
+    for (kind, header) in kinds {
+        for axis in AXES {
+            for grouped in [false, true] {
+                let paints = Rc::new(Cell::new(0));
+                let child = CountsPaints::long(axis, HEADER, &paints);
+                let header = header(record()).child(box_node(child).label("child"));
+                let header = match kind {
+                    "resizing" => header.child(leaf(axis, HEADER, "min")).child(leaf(
+                        axis,
+                        2.0 * HEADER,
+                        "max",
+                    )),
+                    _ => header,
+                };
+                let content = [header, adapted(axis, 1_000.0, "after")];
+                let slivers = if grouped {
+                    let group = sliver_node(RenderSliverMainAxisGroup::new());
+                    vec![content.into_iter().fold(group, TreeNode::child)]
+                } else {
+                    Vec::from(content)
+                };
+                let mut run = frame(axis, viewport(axis, 0.0, slivers));
+                user_scroll_to(&mut run, 200.0, Reverse);
+                // Far enough back for one that floats to stand whole at the edge.
+                user_scroll_to(&mut run, 120.0, Forward);
+                let there = paints.replace(0);
+                assert!(there > 0, "{kind}, {axis:?}: premise: it was painted");
+                for pixels in [113.0, 105.5, 90.0] {
+                    user_scroll_to(&mut run, pixels, Forward);
+                    let case = format!("{kind}, {axis:?}, grouped: {grouped}, at {pixels}");
+                    assert_eq!(paints.get(), 0, "{case}");
+                    let near = at(axis, 0.0, 0.0);
+                    let far = at(axis, HEADER, CROSS);
+                    let drawn = (run.draw_list().rects().into_iter())
+                        .find_map(|(rect, color)| (color == Color::BLUE).then_some(rect));
+                    assert_eq!(drawn, Some(Rect::from_points(near, far)), "{case}");
+                    assert!(hits(&run, "child", at(axis, 1.0, 10.0)), "{case}");
+                }
+            }
+        }
+    }
 }
