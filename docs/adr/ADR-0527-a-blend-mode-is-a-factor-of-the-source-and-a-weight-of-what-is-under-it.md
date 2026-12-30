@@ -156,7 +156,8 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   gradient under another mode: the other `Replacing` and `Masking` ones no widget draws a gradient under, and twelve pipelines
   each would be built for them; `Plus` holds alpha to 1 on a float target only in the portable compositor.
 - A path is drawn as tiles (ADR-0512) under every mode whose coverage reaches the blender exactly: with two sources each mode
-  of §1 but `Plus`, with one the `Absorbing` class (`PipelineKey::for_tiles`).
+  of §1 but `Plus`, with one the `Absorbing` class (`PipelineKey::for_tiles`). In a colour it is tiles under the modes mixed with a
+  copy too, on the texture the copy is mixed with (ADR-0512 §4).
 - The draws of a run are alike in how their edges reach the blender (`EdgeBlend`), so the passes a draw takes to keep its
   coverage apart are its own, and its neighbours stay in the segment's.
 - Two operations that may be mixed apart are never one draw: together they would be mixed once where both lie. The mode alone

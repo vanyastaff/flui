@@ -1354,17 +1354,18 @@ in a colour or a gradient ([ADR-0522](adr/ADR-0522-a-path-in-a-gradient-is-an-in
 an image or a fragment program ([ADR-0555](adr/ADR-0555-a-path-filled-by-an-image-or-a-program-is-the-tiles-a-solid-one-is.md)).
 What still draws from `lyon`'s triangles, and what the tiles cost:
 
-- a path that shares its edges, or that the tiles refuse, filled with an image or a fragment program: its triangles
-  are drawn at one sample, so its edge is not smoothed at all
+- a path that the tiles refuse, filled with an image or a fragment program: its triangles
+  are drawn at one sample, so its edge is not smoothed at all. So are those of one whose paint shares its edges, as a
+  rule: whole pixels leave no seam between two such paths
   ([ADR-0524](adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §2);
 - a path without anti-aliasing that the tiles refuse or have no blend mode for: in a four-sample pass its
   edge is softened all the same, as that of a sector without anti-aliasing is by the shader of its instance
   (`arc_instanced.wgsl`). `lyon` leaves the engine when these and those of the points above and below are tiles;
 - the mask of a blurred path or of a path's shadow, where the tiles refuse the path
   (`Silhouette::Triangles`, [ADR-0428](adr/ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md) §1);
-- a fill or a stroke in a mode outside `PipelineKey::for_tiles`: `Plus`, the modes mixed with a copy of what is
-  under them, and on a device with one blend source the `Replacing` and `Masking` modes. The coverage of a tile is
-  in its colour, and those modes need it apart;
+- a path in a gradient in a mode mixed with a copy of what is under it, at four samples; one in a colour is tiles.
+  `Plus`, and on a device with one blend source the `Replacing` and `Masking` modes, stay at four samples by the rule of
+  ADR-0512 §4;
 - every fill in a colour or a gradient of a frame whose tiles list more than a piece for each twenty pixels of the
   four-sample pass they would open (`DrawBatcher::settle_fills`, [ADR-0515](adr/ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md)):
   letters drawn as paths in their hundreds. The bound is set for an integrated GPU, so a fast one
@@ -1372,9 +1373,8 @@ What still draws from `lyon`'s triangles, and what the tiles cost:
   option 9) would draw these at one sample;
 - a path whose paint sets `Paint::shares_edges`. Tiles drawn into a four-sample pass with a mask of
   samples (ADR-0512, option 7) would fill a shared edge without triangles;
-- a fill whose transform leans the path's axes more than 30 degrees from a right angle, a shear
-  past 0.58 or a turn under an uneven scale: the box a pixel is given lies along the path's axes.
-  Up to that lean a pixel is off by up to an eighth, and under a turn alone by up to 6 %. The box
+- the box a pixel is given lies along the axes of tile space, so under a lean, a shear or a turn under an uneven
+  scale, a pixel is off by up to an eighth, and under a turn alone by up to 6 %. The box
   of the pixel itself needs the winding of its corner by a ray in tile space and the area in
   device space, two predicates that must agree to the bit;
 - in a pass that is at four samples for another draw, a pixel a side of a tile splits is off by up

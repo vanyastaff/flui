@@ -2,7 +2,9 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
-- **Revised:** 2026-12-28: a fill without anti-aliasing is tiles of whole pixels (§2, §4);
+- **Revised:** 2026-12-30: tile space leans with the path, and a path too wide for a grid has coarser
+  tiles (§1, §2); a mode mixed with a copy takes tiles (§4);
+  2026-12-28: a fill without anti-aliasing is tiles of whole pixels (§2, §4);
   2026-12-28: §4 names the paints under which a path made as one shape is that shape;
   2026-12-24: the pipelines of the tiles are placed in the warm-up's lists (ADR-0513 §4); the
   pages of §3 are shelves the meshes of ADR-0466 use too, and a long buffer is a page of its own.
@@ -99,10 +101,17 @@ transform of a scale.
 Tile space is the path's own space times a power of two, the largest at which a device pixel is no
 wider than a tile unit along either axis of the path (`TileScale::of`,
 `record/path_tiles/contours.rs`), counted from the start of the path's first contour
-(`contours::anchor`). A tile is four units a side. Curves are cut into straight pieces that lie
+(`contours::anchor`). A tile is four units a side. A path whose grid would have more than 2^20 tiles, some
+4100 units a side, is cut with units twice as wide, and again up to four times (`MAX_COARSER`): a pixel's box is a
+smaller part of its tile then, so the edge is the same and a pixel adds up more pieces.
+
+Where the transform leans the path's axes past §2's bound, tile space leans too: along the shorter axis, as the
+transform draws them, it is sheared by a number of 1024ths that brings the two back near a right angle (`Lean`). The
+steps are coarse, a quarter to a half of how far the shorter axis stands off the longer, so a lean in motion keeps its
+tiles for a while. Curves are cut into straight pieces that lie
 within a thirty-second of a unit of them, closer where the transform stretches the path.
 
-The key of a fill's tiles is its fill rule, that scale and its commands from the anchor, in steps of
+The key of a fill's tiles is its fill rule, that scale, the lean with it, and its commands from the anchor, in steps of
 a 4096th of a tile unit, finer by what the scale stretches a unit: under a 2000th of a device pixel
 (`ShapeFrom`, `record/path_cache.rs`). So a fill has one set of tiles for every translation, turn
 and zoom inside a scale of two, and so have the copies of one shape drawn at different places,
@@ -120,13 +129,14 @@ the signed area each listed piece cuts from the pixel's box, which is the mean w
 and applies the fill rule to it: its magnitude clamped to one, or its distance from the nearest
 even number.
 
-The box is taken along the axes of the path, as long along each as the pixel reaches. Under a
+The box is taken along the axes of tile space, which are the path's but under a wide lean, as long along each as the pixel reaches. Under a
 translation, a mirror and a scale along the path's axes it is the pixel, and the result is the share
 of the pixel the fill covers. Under a turn it is the pixel turned with the path: the same area, and
 a pixel off by 6 % at most, 2 % in the mean (measured at 45 degrees). Where the transform leans the
 path's axes from a right angle, by a shear or by a turn under an uneven scale, the box is a rhombus
-wider than the pixel. `TileScale::of` refuses a lean past 30 degrees (`MAX_LEAN`), up to which a
-pixel stays within an eighth of its share, and the fill is drawn from triangles.
+wider than the pixel. Up to 30 degrees (`MAX_LEAN`) a pixel stays within an eighth of its share; past that
+tile space leans with the path (§1), which leaves less than 30 degrees of any lean. A shader takes a point of tile
+space back to the path's by the same shear (`shaders/include/path_lean.wgsl`).
 
 Where a contour crosses itself or another inside one pixel the mean winding is not the mean of the
 rule, and that pixel is off by up to its whole.
@@ -160,19 +170,24 @@ again each frame.
 
 `DrawBatcher::draw_path` draws a fill as tiles when its paint is a solid colour, does
 not set `Paint::shares_edges` or asks for no anti-aliasing, and blends in a mode
-`PipelineKey::for_tiles` has a key for. The
+`PipelineKey::for_tiles` has a key for, or, in a colour, one that is mixed with a copy of what is under it. The
 coverage of a tile is in its colour, so those are the modes in which a pixel the fill does not cover
 keeps what it held (`CoverageClass::Absorbing`), and on a device with two blend sources each mode of
-ADR-0527 §1 but `Plus`. A path made as a rectangle, an oval or a rounded shape is drawn as that shape
+ADR-0527 §1 but `Plus`. A mode the device does not draw in place mixes the copy with the shape as `SrcOver` drew it
+onto nothing (`DrawItem::AdvancedShape`), and that shape is tiles in a pass at one sample. `Plus`, and on a
+device with one source the modes that change a pixel the fill does not cover, are drawn from triangles at four
+samples in the pass of their neighbours: each sample is clamped or replaced by itself, which is exact, where
+tiles would take a copy and two passes a path. A path made as a rectangle, an oval or a rounded shape is drawn as that shape
 under every paint but a smooth fill that sets `Paint::shares_edges`, and never comes to the tiles as a
 path (`FramePainter::draw_path`).
 
 The tiles refuse:
 
-- a transform that is not finite, leaves the path no area, or leans its axes past §2's bound;
+- a transform that is not finite, leaves the path no area, leans its axes to within a thousandth of a line, or stretches it
+  more than 2^11 times along one axis over the other;
 - a path with a point that is not finite or lies past 2^20 tile units, with a control point
   that is not finite, with
-  more than 2^18 edges or a grid of more than 2^20 tiles, and a tile with more than 65,535 pieces;
+  more than 2^18 edges or a grid of more than 2^20 of the widest tiles, and a tile with more than 65,535 pieces;
 - a crowded fill, one that lists more than eight pieces to a tile of its box or more than the
   largest sheet holds (262,144): there a pixel would add up more pieces than four samples cost,
   as the letters of the table do. The listing stops at that count, so the work of a refusal is
@@ -235,8 +250,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   one, and a frame that mixes such fills with paths drawn from triangles draws the fills at one
   sample over the target and the others at four over their rects.
 - Bad, because the edge of a fill depends on its transform: exact where the path's axes lie along
-  the device's, within 6 % under a turn, within an eighth under a lean, and drawn by another
-  route, with five levels, past it. In a pass that is at four samples for another draw, a pixel
+  the device's, within 6 % under a turn, and within an eighth under a lean. In a pass that is at four samples for another draw, a pixel
   on a tile's side beside the contour is off by up to a fifth.
 
 ### Confirmation
@@ -245,7 +259,8 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   triangle, a star under both fill rules and a circle with a hole against 256 samples a pixel;
   `a_turned_and_stretched_fill_stays_within_an_eighth_of_its_share` does under four transforms,
   and compares the fill with the one drawn from triangles;
-  `a_leaned_fill_is_tiles_up_to_thirty_degrees` holds §2's bound and the route past it.
+  `a_leaned_fill_stays_within_an_eighth_of_its_share` holds §2's bound under leans up to a few degrees from flat,
+  and `a_fill_of_twelve_thousand_pixels_keeps_its_smooth_edge` the coarser tiles of §1.
 - `a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws`,
   `of_two_hard_paths_that_meet_through_centres_one_has_the_pixel` and
   `a_hard_stroke_thinner_than_a_pixel_has_no_gaps` (`src/tests/hard_tiles_readback.rs`) hold what a paint
@@ -254,7 +269,7 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   `fills_that_differ_by_their_place_are_one_set_of_tiles_and_one_draw` (the same file) count the
   entries, the draws and the uploaded bytes; `a_shape_has_one_set_of_tiles_wherever_it_starts`
   and `fills_a_stretch_tells_apart_have_tiles_of_their_own` (`record/path_cache.rs`) hold the key.
-- `a_fill_is_tiles_under_the_modes_its_coverage_folds_into`,
+- `a_fill_is_tiles_under_the_modes_that_keep_what_it_does_not_cover`,
   `a_path_the_tiles_refuse_is_drawn_from_triangles` and
   `a_shape_that_shares_its_edges_is_drawn_from_triangles` hold §4's route, and
   `every_blend_mode_covers_a_path_edge` (`src/tests/path_coverage_readback.rs`) the pixels of each

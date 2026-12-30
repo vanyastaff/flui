@@ -465,6 +465,49 @@ mod tests {
         assert_ne!(TileScale::of(turn(0.4, DVec2::splat(2.0))), Some(scales[0]));
     }
 
+    /// Tile space leans with the path, so the axes a pixel's box lies along stay within 30 degrees
+    /// of a right angle however far the path's own lean, and the box within a tile's reach.
+    #[test]
+    fn any_lean_leaves_tile_space_near_a_right_angle() {
+        for step in 0..200 {
+            // From a square to a sliver a three hundredth as wide.
+            let stands = 0.972_f64.powi(step);
+            for turned in [0.0_f64, 0.4, 1.9] {
+                for length in [1.0, 0.37, 5.2] {
+                    let (sin, cos) = turned.sin_cos();
+                    let at = |x: f64, y: f64| [cos * x - sin * y, sin * x + cos * y];
+                    let lean = (1.0 - stands * stands).max(0.0).sqrt();
+                    let ([xx, xy], [yx, yy]) =
+                        (at(2.0, 0.0), at(2.0 * length * lean, 2.0 * length * stands));
+                    let m = [xx, xy, yx, yy];
+                    let scale = TileScale::of(m).expect("tiles");
+                    let [xx, xy, yx, yy] = scale.to_device(m);
+                    let left = (xx * yx + xy * yy) / (xx.hypot(xy) * yx.hypot(yy));
+                    assert!(left.abs() <= MAX_LEAN, "{stands} leaves {left}");
+                    let [x, y] = scale.half_box(m);
+                    assert!((0.25..=0.5).contains(&x.max(y)), "{x} by {y} at {stands}");
+                    // What tiles take to the device is what the path does.
+                    let point = dvec2(3.0, -2.0);
+                    let tile = scale.place(point);
+                    let shown = dvec2(xx * tile.x + yx * tile.y, xy * tile.x + yy * tile.y);
+                    let path = dvec2(m[0] * 3.0 - m[2] * 2.0, m[1] * 3.0 - m[3] * 2.0);
+                    assert!(shown.distance(path) < 1e-9, "{shown} for {path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lean_in_motion_keeps_its_tiles_for_a_while() {
+        let scales: Vec<TileScale> = (0..200)
+            .map(|step| {
+                TileScale::of([1.0, 0.0, 1.0 + f64::from(step) * 0.01, 1.0]).expect("tiles")
+            })
+            .collect();
+        let changes = scales.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert!(changes <= 20, "{changes} cuts in 200 frames");
+    }
+
     #[test]
     fn a_stretched_path_is_flattened_for_its_long_side() {
         // Ten device pixels to a unit along x, one along y: a tile unit is

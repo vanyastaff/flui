@@ -57,8 +57,8 @@ fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
     painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
 }
 
-/// Draws a blurred triangle that leans past what tiles are cut for (ADR-0512 §2): its mask is cut
-/// from triangles, whose buffers are the pool's, and it is a draw of its own.
+/// Draws a blurred triangle whose paint shares edges, which no tiles are cut for (ADR-0512 §5): its
+/// mask is cut from triangles, whose buffers are the pool's, and it is a draw of its own.
 fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     let mut path = Path::new();
     path.move_to(Point::new(ax, ay));
@@ -66,27 +66,10 @@ fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     path.line_to(Point::new(cx, cy));
     path.close();
     let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a blur");
-    painter.save();
-    painter.transform(&Matrix4::new(
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        -0.8,
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-        0.8 * ay,
-        0.0,
-        0.0,
-        1.0,
-    ));
-    painter.draw_path(&path, &Paint::fill(Color::BLACK).with_mask_filter(blur));
-    painter.restore();
+    let paint = Paint::fill(Color::BLACK)
+        .with_mask_filter(blur)
+        .with_shared_edges(true);
+    painter.draw_path(&path, &paint);
 }
 
 fn shadow(painter: &mut FramePainter) {
