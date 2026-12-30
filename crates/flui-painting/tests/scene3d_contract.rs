@@ -11,7 +11,8 @@ use flui_painting::{
     scene3d::{
         AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
         EnvironmentMap, GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial,
-        PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
+        PointLight3d, RadianceSh9, Ray3d, Scene3d, SecondMaps, SpotLight3d, SurfacePicture,
+        Vertex3d,
     },
     styling::Color,
 };
@@ -753,6 +754,13 @@ pub fn content_hash_follows_equality_and_every_builder() {
         (
             "second coordinates",
             with_material(&|m| m.at_second_uvs([MaterialMap::Normal])),
+        ),
+        (
+            "second coordinates' sides",
+            with_material(&|m| {
+                let ends = SecondMaps::default().wrap(TextureWrap::Clamp, TextureWrap::Clamp);
+                m.at_second_uvs(ends)
+            }),
         ),
         (
             "unlit",

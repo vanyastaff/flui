@@ -1164,7 +1164,7 @@ fn a_3d_command_says_what_its_scene_holds() {
         }),
         ("pixelated", &|mesh| mesh.material.pixelated ^= true),
         ("second coordinates", &|mesh| {
-            mesh.material.second_uvs = [MaterialMap::Normal].into_iter().collect();
+            mesh.material.second_maps = [MaterialMap::Normal].into();
         }),
         ("light", &|mesh| mesh.material.unlit ^= true),
         ("sides", &|mesh| mesh.material.double_sided ^= true),
