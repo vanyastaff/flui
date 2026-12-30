@@ -4,7 +4,7 @@
 use super::{
     clip_frames::Stage,
     frame_graph::{lower_onto, lowered_onto},
-    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, SIZE, draw, farthest, reads_the_page},
     shown_contents::blurred,
     *,
 };
@@ -132,7 +132,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                 let color = Color::rgba(random.below(256) as u8, 90, 20, alpha);
                                 let within = area.inflate(grown, grown);
                                 let kind = random.below(KINDS);
-                                reads |= kind == READING_LAYER;
+                                reads |= reads_the_page(kind);
                                 draw(painter, kind, within, color, &contents);
                             }
                             painter.restore();
