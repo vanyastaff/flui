@@ -119,15 +119,19 @@ warm-up's pipelines for scenes and their shaders' text stay in every binary.
 
 ### Consequences
 
-- Good, because the counter's Linux binary goes from @BASE@ to @NEW@ bytes and its wasm32 module
-  from @WBASE@ to @WNEW@.
+- Good, because the counter's Linux binary goes from 25,178,920 to 24,792,984 bytes
+  (385,936, 1.5%) and its wasm32 module from 16,765,091 to 16,419,691 (345,400, 2.1%), measured
+  over `af782c66a` with the `size` job's commands on one machine.
 - Good, because a feature added behind one of the kinds costs an application that does not use it
   close to nothing.
 - Good, because an author learns nothing new.
 - Bad, because it rests on an optimisation the compiler does not promise. The `size` job checks it
   (Confirmation).
 - Bad, because a build without whole-program optimisation gains nothing.
-- Bad, because each read of a payload loads a byte and branches. @INSTR@
+- Bad, because each read of a payload loads a byte, tests it and branches. Four of `flui-rendering`'s
+  five perf tests hold their recorded instruction counts with it; the fifth fails in the same way
+  without it, by the ratio of a layout that reads no payload. No scenario counts the instructions of
+  the engine's reads.
 - Neutral, because option 3 stays open. It is the shape for the day an application brings GPU
   passes of its own; the marks would then cover the kinds that stay.
 
@@ -166,7 +170,7 @@ warm-up's pipelines for scenes and their shaders' text stay in every binary.
 - Bad, because it covers 3D alone: mesh gradients, vertices and atlases are drawn by the engine's
   own batches.
 - Neutral, because by the counter's symbols it could remove at most the 254,327 bytes that name
-  3D, of which option 4 leaves about 63,000. It was not built.
+  3D, of which option 4 leaves about 60,000. It was not built.
 
 ### 4. A mark per kind of payload
 

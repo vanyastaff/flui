@@ -1,12 +1,15 @@
 //! Whether a program ever comes to a place in its code (ADR-0594).
 //!
-//! A mark is for code that a match makes reachable from every
-//! program although few programs make the value it is for. The place that
-//! makes the value marks a [`Reached`], and the code behind the match asks
-//! for the mark. Where the whole program is optimised at once (`lto = "fat"`)
-//! and nothing in it makes the value, the optimiser sees a mark nobody sets,
-//! and the code behind the question is left out of the binary. Any other build
-//! keeps the code and runs the same.
+//! A mark is for code that a match makes reachable from every program although
+//! few programs make the value it is for. The place that makes the value marks
+//! a [`Reached`], and the code behind the match asks for the mark. Where the
+//! whole program is optimised at once (`lto = "fat"`) and nothing in it makes
+//! the value, the optimiser sees a mark nobody sets, and the code behind the
+//! question is left out of the binary. Any other build keeps the code and runs
+//! the same.
+//!
+//! A type that holds the value and asks in its one accessor leaves no reader
+//! that forgets to, as `flui-painting` does for a display list's payloads.
 //!
 //! ```
 //! use flui_foundation::reached::Reached;
