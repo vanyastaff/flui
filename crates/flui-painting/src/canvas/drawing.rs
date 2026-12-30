@@ -16,8 +16,9 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Re
 
 use super::Canvas;
 use crate::display_list::{
-    BlendMode, BorderBand, ColorFilter, DrawOp, DrawnLines, FilterQuality, ImageRegionPlacement,
-    ImageRepeat, LineMesh, LineWidth, NestedRRects, Paint, PointMode, TextureId,
+    AreaMesh, BlendMode, BorderBand, ColorFilter, DrawOp, DrawnLines, FilterQuality,
+    ImageRegionPlacement, ImageRepeat, LineMesh, LineWidth, NestedRRects, Paint, PointMode,
+    TextureId,
 };
 use crate::display_list::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 
@@ -419,6 +420,33 @@ impl Canvas {
         }
         let lines = DrawnLines::new(mesh.clone(), width);
         self.record_with(lines, |lines| DrawOp::LineMesh { lines, color });
+    }
+
+    /// Fills the areas of `mesh` with `color`.
+    ///
+    /// The points and the triangles lie on the GPU from the first draw on, so a frame that draws the
+    /// mesh under another transform or in another colour sends none of them ([`AreaMesh`]). An edge is
+    /// smooth to the outside alone: a pixel whose centre is in an area is filled whole.
+    ///
+    /// Areas that meet or cross are one in the colour, whatever its alpha: one that is not opaque is
+    /// drawn as a layer of its own ([`Self::save_layer`]). Nothing is recorded of a mesh without an area or
+    /// in a transparent colour.
+    pub fn draw_area_mesh(&mut self, mesh: &AreaMesh, color: Color) {
+        if mesh.is_empty() || color.alpha_f32() <= 0.0 {
+            return;
+        }
+        let is_layer = !color.is_opaque();
+        if is_layer {
+            self.save_layer_opacity(None, f64::from(color.alpha_f32()));
+        }
+        let opaque = color.with_alpha(255);
+        self.record_with(mesh.clone(), |areas| DrawOp::AreaMesh {
+            areas,
+            color: opaque,
+        });
+        if is_layer {
+            self.restore();
+        }
     }
 
     /// Fills `rect` with `mesh`, whose points are in units of it: `0.0` stands on its left or top side

@@ -26,6 +26,12 @@ pub use flui_painting::scene3d;
 pub use flui_painting::{
     Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit, BoxShape, FittedSizes, TextSizing,
 };
+/// Areas and lines a painter makes once and draws in any colour and width: [`Canvas::draw_area_mesh`]
+/// and [`Canvas::draw_line_mesh`].
+pub use flui_painting::{
+    AreaMesh, AreaMeshBuilder, AreaMeshError, LineMesh, LineMeshBuilder, LineMeshError, LineWidth,
+    WidthStops, WidthStopsError,
+};
 pub use flui_painting::{
     BlurSigma, BorderBand, BoxShadowSide, Canvas, DisplayList, DrawCommand, DrawCommandBuf,
     DrawCommands, DrawOp, EdgePlacement, ImagePlacement, ImageRegionPlacement, LiveValue,
@@ -35,10 +41,6 @@ pub use flui_painting::{
 pub use flui_painting::{
     Invalidation, ShapedParagraph, TextConstraints, TextLayoutError, TextMeasurement,
     TextMeasurementError, TextPainter, TextPreparationPendingError, TextResolvedSize,
-};
-/// Lines a painter makes once and draws in any width: [`Canvas::draw_line_mesh`].
-pub use flui_painting::{
-    LineMesh, LineMeshBuilder, LineMeshError, LineWidth, WidthStops, WidthStopsError,
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.
 pub use flui_painting::{paint, styling, typography};

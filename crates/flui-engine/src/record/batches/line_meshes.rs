@@ -1,7 +1,7 @@
-//! A line mesh (`Canvas::draw_line_mesh`): its points given a place on the GPU, and the width of
-//! the draw found in device pixels.
+//! A line mesh (`Canvas::draw_line_mesh`) and an area mesh (`Canvas::draw_area_mesh`): their points
+//! given a place on the GPU, and the width of lines found in device pixels.
 
-use flui_painting::{LineMesh, LineWidth, paint::Paint, styling::Color};
+use flui_painting::{AreaMesh, LineMesh, LineWidth, paint::Paint, styling::Color};
 use glam::DMat2;
 
 use super::{DrawBatcher, RecordTarget, shader_fills::ShaderFillShape};
@@ -9,6 +9,7 @@ use crate::{
     error::GeometryError,
     record::{
         command_ir::{LinePen, RecordError, ShaderFillGeometry, ShaderFillPaint},
+        line_cache::LinePlace,
         state_stack::GpuStateStack,
     },
 };
@@ -27,12 +28,7 @@ impl DrawBatcher {
         if mesh.is_empty() {
             return;
         }
-        let transform = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
-        let linear = DMat2::from_cols(
-            transform.x_axis.truncate().truncate(),
-            transform.y_axis.truncate().truncate(),
-        );
-        let scale = lesser_scale(linear);
+        let scale = scale_of(state);
         if scale <= 0.0 {
             // Seen edge-on: a plane without a side to show, as for a path.
             return;
@@ -48,29 +44,90 @@ impl DrawBatcher {
         if width <= 0.0 || paint.color.alpha_f32() <= 0.0 {
             return;
         }
-        let Some(place) = self.line_cache.place(mesh) else {
+        let Some(place) = self.place_lines(target, mesh) else {
+            return;
+        };
+        let pen = LinePen::of_width(rgb(color), width);
+        Self::push_mesh(
+            target,
+            state,
+            mesh,
+            &paint,
+            (ShaderFillGeometry::Lines(place), pen),
+        );
+    }
+
+    /// Fills the areas of `mesh` with `color`: its triangles the pixels they hold the centre of, and
+    /// after them its outline the half pixel past the edge. Nothing of the mesh is copied but at
+    /// the first draw since it left the GPU.
+    pub(crate) fn draw_area_mesh(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        mesh: &AreaMesh,
+        color: Color,
+    ) {
+        let paint = Paint::fill(color);
+        let is_seen = !mesh.is_empty() && scale_of(state) > 0.0 && paint.color.alpha_f32() > 0.0;
+        if !is_seen {
+            return;
+        }
+        let mesh = mesh.outline();
+        let Some(place) = self.place_lines(target, mesh) else {
+            return;
+        };
+        let pen = LinePen::of_edge(rgb(color));
+        for geometry in [
+            ShaderFillGeometry::Area(place),
+            ShaderFillGeometry::Lines(place),
+        ] {
+            Self::push_mesh(target, state, mesh, &paint, (geometry, pen));
+        }
+    }
+
+    /// The place of `mesh` on the GPU; `None`, which fails the frame, where there is none for it.
+    fn place_lines(&mut self, target: &mut RecordTarget<'_>, mesh: &LineMesh) -> Option<LinePlace> {
+        let place = self.line_cache.place(mesh);
+        if place.is_none() {
             target.segment.budget.record_error(RecordError::Limit {
                 resource: "line mesh points",
                 requested: mesh.points().len(),
                 limit: LineMesh::MAX_POINTS,
             });
-            return;
-        };
+        }
+        place
+    }
 
-        let [red, green, blue, _] = color.to_rgba_f32_array();
-        let pen = LinePen {
-            color: [red, green, blue],
-            width,
-        };
+    fn push_mesh(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        mesh: &LineMesh,
+        paint: &Paint,
+        (geometry, pen): (ShaderFillGeometry, LinePen),
+    ) {
         Self::push_shader_fill(
             target.segment,
             state,
             mesh.bounds(),
-            &paint,
+            paint,
             ShaderFillPaint::Pen(pen),
-            |_, _| Some(ShaderFillShape::of(ShaderFillGeometry::Lines(place))),
+            |_, _| Some(ShaderFillShape::of(geometry)),
         );
     }
+}
+
+fn rgb(color: Color) -> [f32; 3] {
+    let [red, green, blue, _] = color.to_rgba_f32_array();
+    [red, green, blue]
+}
+
+/// [`lesser_scale`] of the transform of `state`.
+fn scale_of(state: &GpuStateStack) -> f64 {
+    let transform = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+    lesser_scale(DMat2::from_cols(
+        transform.x_axis.truncate().truncate(),
+        transform.y_axis.truncate().truncate(),
+    ))
 }
 
 /// How long the shorter axis is of the ellipse that `linear` makes of a circle of radius one; zero

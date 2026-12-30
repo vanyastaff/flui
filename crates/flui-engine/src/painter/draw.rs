@@ -777,6 +777,21 @@ impl super::FramePainter {
         batcher.draw_line_mesh(&mut target, state, mesh, width, color);
     }
 
+    /// Fill the areas of `mesh` with `color`.
+    pub(crate) fn draw_area_mesh(
+        &mut self,
+        mesh: &flui_painting::AreaMesh,
+        color: flui_painting::styling::Color,
+    ) {
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_area_mesh(&mut target, state, mesh, color);
+    }
+
     /// Draw a registered external texture with explicit per-draw sampling.
     ///
     /// `FilterQuality::None` uses nearest; Low, Medium and High currently use

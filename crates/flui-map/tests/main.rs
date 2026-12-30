@@ -6,5 +6,7 @@ mod common;
 mod gestures;
 #[path = "markers.rs"]
 mod markers;
+#[path = "shapes.rs"]
+mod shapes;
 #[path = "tiles.rs"]
 mod tiles;

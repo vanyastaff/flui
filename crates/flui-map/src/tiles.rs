@@ -6,6 +6,7 @@ use std::time::Duration;
 use flui_sdk::painting::paint::Image;
 use flui_sdk::scheduler::Instant;
 
+use crate::cut::CutTile;
 use crate::grid::Tile;
 
 /// A tile that took longer than this comes in slowly; a faster one is there at once.
@@ -31,9 +32,31 @@ pub(crate) enum Lack {
     Failed,
 }
 
+/// What is drawn of a tile.
+#[derive(Debug)]
+pub(crate) enum Content {
+    Picture(Image),
+    Shapes(CutTile),
+}
+
+impl Content {
+    fn held_bytes(&self) -> usize {
+        match self {
+            Self::Picture(image) => image.held_bytes(),
+            Self::Shapes(tile) => tile.held_bytes(),
+        }
+    }
+}
+
+impl From<Image> for Content {
+    fn from(image: Image) -> Self {
+        Self::Picture(image)
+    }
+}
+
 #[derive(Debug)]
 struct Here {
-    image: Image,
+    content: Content,
     /// Since when it is coming in, for one that was late.
     since: Option<Instant>,
     /// The last look at the tiles that saw it.
@@ -64,7 +87,7 @@ enum Lacking {
     For(Wait),
 }
 
-/// The pictures of tiles in memory, within a budget.
+/// What is drawn of the tiles in memory, within a budget.
 #[derive(Debug, Default)]
 pub(crate) struct Tiles {
     here: BTreeMap<Tile, Here>,
@@ -92,28 +115,38 @@ impl Tiles {
         self.changes
     }
 
-    /// The picture of `tile`.
-    pub(crate) fn image(&self, tile: Tile) -> Option<&Image> {
-        self.here.get(&tile).map(|here| &here.image)
+    /// What is drawn of `tile`.
+    pub(crate) fn content(&self, tile: Tile) -> Option<&Content> {
+        self.here.get(&tile).map(|here| &here.content)
     }
 
-    /// Keeps `image`, which was asked for at `asked`.
-    pub(crate) fn keep(&mut self, tile: Tile, image: Image, asked: Instant, now: Instant) {
+    /// Keeps `content`, which was asked for at `asked`.
+    pub(crate) fn keep(
+        &mut self,
+        tile: Tile,
+        content: impl Into<Content>,
+        asked: Instant,
+        now: Instant,
+    ) {
+        let content = content.into();
         self.changes += 1;
         // One that was on its way as the server asked for quiet does not end it.
         if self.quiet.is_some_and(|quiet| quiet.until <= asked) {
             self.quiet = None;
         }
         self.lacking.remove(&tile);
-        self.bytes += image.held_bytes();
-        let since = (now.saturating_duration_since(asked) > LATE).then_some(now);
+        self.bytes += content.held_bytes();
+        // Half a street over another is neither, so shapes are there at once.
+        let comes_in = matches!(content, Content::Picture(_));
+        let is_late = now.saturating_duration_since(asked) > LATE;
+        let since = (comes_in && is_late).then_some(now);
         let here = Here {
-            image,
+            content,
             since,
             seen: self.looks,
         };
         if let Some(old) = self.here.insert(tile, here) {
-            self.bytes -= old.image.held_bytes();
+            self.bytes -= old.content.held_bytes();
         }
     }
 
@@ -192,7 +225,7 @@ impl Tiles {
             }
             if let Some(gone) = self.here.remove(&tile) {
                 self.changes += 1;
-                self.bytes -= gone.image.held_bytes();
+                self.bytes -= gone.content.held_bytes();
             }
         }
     }
@@ -288,7 +321,7 @@ mod tests {
             tiles.look([tile(x)].into_iter(), usize::MAX);
         }
         tiles.look([tile(0)].into_iter(), bytes * 2);
-        let here = |tiles: &Tiles| [0, 1, 2, 3].map(|x| tiles.image(tile(x)).is_some());
+        let here = |tiles: &Tiles| [0, 1, 2, 3].map(|x| tiles.content(tile(x)).is_some());
         assert_eq!(here(&tiles), [true, false, false, true]);
         tiles.look([tile(0), tile(3)].into_iter(), 0);
         assert_eq!(here(&tiles), [true, false, false, true]);

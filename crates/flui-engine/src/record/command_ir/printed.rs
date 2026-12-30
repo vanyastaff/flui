@@ -354,6 +354,7 @@ impl PrintedIr {
             }
             // The place is the cache's own and tells two recordings of one scene apart.
             ShaderFillGeometry::Lines(_) => self.line(depth, format_args!("over a line mesh")),
+            ShaderFillGeometry::Area(_) => self.line(depth, format_args!("over an area mesh")),
             ShaderFillGeometry::Tiles(place) => {
                 self.line(
                     depth,

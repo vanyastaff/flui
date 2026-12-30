@@ -18,7 +18,7 @@ use flui_layer::{
     SceneWriter, ShaderMaskLayer, SurfaceKey, TransformLayer,
 };
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
     paint::{
         BlendMode, BlurStyle, ColorFilter, FilterLength, FragmentProgram, Image, ImageFilter,
         MaskFilter, Paint, Path, Shader, TileMode,
@@ -294,6 +294,25 @@ fn star(area: Rect<f64>) -> Path {
     path
 }
 
+/// A slanted area with a slanted hole.
+fn land(area: Rect<f64>) -> AreaMesh {
+    let slanted = |by: f64| {
+        let part = area.inflate(-by, -by);
+        [
+            [part.left(), part.center().y],
+            [part.center().x, part.top()],
+            [part.right(), part.center().y],
+            [part.center().x, part.bottom()],
+        ]
+        .map(|at| at.map(|along| along as f32))
+    };
+    let hole = area.width().min(area.height()) / 4.0;
+    let mut land = AreaMesh::builder();
+    land.area(&[slanted(0.0), slanted(hole)])
+        .expect("two rings of finite points");
+    land.finish()
+}
+
 fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
     let Ink {
         shape,
@@ -357,6 +376,8 @@ fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
             &fill
                 .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a finite blur")),
         ),
+        // It has no blend mode: it covers what is under it.
+        Shape::Land => canvas.draw_area_mesh(&land(area), color),
         Shape::Turned => {
             canvas.save();
             canvas.clip_rrect(RRect::from_rect_circular(area, 6.0));

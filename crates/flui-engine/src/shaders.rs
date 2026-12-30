@@ -317,6 +317,9 @@ const PATH_COVERAGE: ShaderText = assembly![wgsl_source!("include/path_sheet.wgs
 /// How a mesh's vertex colour combines with what its paint is.
 const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
 
+/// What a line mesh and an area mesh are drawn with (`line_mesh.wgsl`, `area_mesh.wgsl`).
+const MESH_PEN: ShaderText = wgsl_source!("include/mesh_pen.wgsl");
+
 /// What fills a path with one colour.
 const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
 
@@ -762,7 +765,17 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     LINE_MESH = assembly![
         CLIP_CARRIED,
         COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
         wgsl_source!("line_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// The triangles of an area mesh (`pipelines::fragment_program`).
+    AREA_MESH = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        wgsl_source!("area_mesh.wgsl"),
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
