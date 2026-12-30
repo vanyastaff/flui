@@ -16,7 +16,6 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_objects::RenderDecoratedBox;
 use flui_painting::styling::Color;
-use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
@@ -282,7 +281,7 @@ impl<'a> Run<'a> {
             (Axis::Horizontal, false) => ("ArrowRight", "ArrowLeft"),
             (Axis::Horizontal, true) => ("ArrowLeft", "ArrowRight"),
         };
-        let heading = self.page;
+        let heading = (self.page, self.asked);
         // A key turns the page nearest to what is shown, not the one a turn under way goes to.
         self.page = self.page_at(self.pixels());
         // A key that cannot move the pager goes on to the focus, which leaves it.
@@ -293,7 +292,7 @@ impl<'a> Run<'a> {
             KeyName::Last => self.go_to(self.pages - 1),
         }
         if (self.offset(self.page) - self.pixels()).abs() <= 0.5 {
-            self.page = heading;
+            (self.page, self.asked) = heading;
             return;
         }
         let chord = match key {
@@ -407,9 +406,9 @@ impl<'a> Run<'a> {
                 let offset = self.offset(self.page);
                 let is_short = offset < self.page as f64 * self.page_length() - 0.5;
                 let grew = is_short && pages > self.pages;
-                // One on its way goes on to the page asked for, and one at rest goes to the page
-                // nearest to where it is.
-                let is_under_way = self.is_moving && (self.pixels() - offset).abs() > 0.5;
+                // One on its way goes on to the page asked for, also while it has no room to move, and one
+                // at rest goes to the page nearest to where it is.
+                let is_under_way = self.controller.position().is_scrolling();
                 self.reached.grew.reach_if(grew && !is_under_way);
                 self.reached.grew_under_way.reach_if(grew && is_under_way);
                 self.pages = pages;
@@ -574,10 +573,6 @@ fn a_pager_is_on_the_page_the_model_says() {
         run.tester.settle();
         run.is_moving = false;
         run.at_rest(&Step::Pages(run.pages));
-        if run.pages == 1 {
-            let reason = "the menu of a pager's only page has no page to turn to";
-            run.tester.expect_finding(AuditRule::NoAlternative, reason);
-        }
         run.tester.finish();
     });
 }

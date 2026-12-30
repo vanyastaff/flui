@@ -13,7 +13,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{Center, ColoredBox, PageController, PageView, SizedBox, ViewportFraction};
 
-use crate::common::{lay_out, pager_alternatives, tight};
+use crate::common::{LaidOut, lay_out, pager_alternatives, tight};
 
 const WINDOW: f64 = 400.0;
 const TURN: Duration = Duration::from_millis(200);
@@ -39,6 +39,15 @@ fn on(page: usize, fraction: f64) -> PageController {
 
 fn ease() -> SharedCurve {
     SharedCurve::new(curves::EASE_IN_OUT)
+}
+
+/// The turns the pager offers to assistive technology.
+fn turns(laid: &LaidOut) -> Vec<String> {
+    let tree = laid.a11y_tree().expect("published semantics");
+    tree.nodes()
+        .flat_map(|node| node.raw().custom_actions().to_vec())
+        .map(|action| action.description)
+        .collect()
 }
 
 fn pixels(controller: &PageController) -> f64 {
@@ -169,19 +178,15 @@ fn the_turns_offered_follow_the_pages_a_pager_has() {
     let mut laid = lay_out(pager(&controller, 2, WINDOW), tight(WINDOW, WINDOW));
     laid.enable_semantics();
     laid.tick();
-    for (count, expected) in [
-        (3, &["Previous page", "Next page"][..]),
-        (2, &["Previous page"][..]),
+    for (count, width, expected) in [
+        (3, WINDOW, &["Previous page", "Next page"][..]),
+        (2, WINDOW, &["Previous page"][..]),
+        (2, 0.0, &["Previous page"][..]),
+        (3, 0.0, &["Previous page", "Next page"][..]),
     ] {
-        laid.pump_widget(pager(&controller, count, WINDOW));
+        laid.pump_widget(pager(&controller, count, width));
         laid.tick();
-        let tree = laid.a11y_tree().expect("published semantics");
-        let offered: Vec<_> = tree
-            .nodes()
-            .flat_map(|node| node.raw().custom_actions().to_vec())
-            .map(|action| action.description)
-            .collect();
-        assert_eq!(offered, expected, "with {count} pages");
+        assert_eq!(turns(&laid), expected, "with {count} pages, {width} wide");
     }
 }
 
@@ -220,4 +225,24 @@ fn a_finger_beside_the_menu_button_of_a_pager_turns_the_page() {
         assert_eq!(controller.page(), Some(1.0), "from {y}");
     }
     t.finish();
+}
+
+/// Pages that are all in sight leave no turn to offer.
+///
+/// Red-check: offer the next page wherever there is one.
+/// ```diff
+/// src/scroll/page_view.rs
+/// -            .filter(|page| *page < pages && controller.has_way()),
+/// +            .filter(|page| *page < pages),
+/// ```
+#[test]
+fn a_pager_with_all_its_pages_in_sight_offers_no_turn() {
+    let controller = on(0, 0.25);
+    let mut laid = lay_out(pager(&controller, 3, WINDOW), tight(WINDOW, WINDOW));
+    laid.enable_semantics();
+    laid.tick();
+    assert_eq!(turns(&laid), [""; 0]);
+    laid.pump_widget(pager(&controller, 5, WINDOW));
+    laid.tick();
+    assert_eq!(turns(&laid), ["Next page"], "one is out of sight now");
 }
