@@ -296,6 +296,17 @@ pub enum LaunchError {
     ))]
     #[error("the application's entry handed no application to the development launcher")]
     NoApplication,
+    /// This launch was handed to the application's running instance
+    /// (`Application::single_instance`), which does not open links of it: a
+    /// scheme or a domain it does not declare, or text that is no URL.
+    /// Nothing started here, and what else the launch opens is open there.
+    #[error("the running application does not open {links} of this launch's links: {reasons}")]
+    LinksRefused {
+        /// How many of the launch's links the application does not open.
+        links: usize,
+        /// Why, each reason once. The links themselves are not named.
+        reasons: String,
+    },
     /// The `on_ready` observer unwound before the first window was created.
     #[error("application on_ready callback panicked")]
     OnReadyPanicked,

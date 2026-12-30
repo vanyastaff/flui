@@ -428,11 +428,11 @@ mod tests {
         use std::rc::Rc;
         use std::sync::Arc;
 
-        use crate::QuitAnswer;
         use crate::error::BootstrapError;
         use crate::owner::OwnerPlatform;
         use crate::owner::app_delivery::testing::{AppCall, AppLog, bound};
         use crate::platform::{AppHandler, ExitAnswer};
+        use crate::{QuitAnswer, RefusedLinks};
         use flui_platform::{Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
         /// The log, and on its first reopen AppKit reporting another.
@@ -461,6 +461,9 @@ mod tests {
             }
             fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
                 self.log.opened(owner, opened);
+            }
+            fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> RefusedLinks {
+                self.log.refused_links(owner, opened)
             }
             fn session_end(
                 &self,

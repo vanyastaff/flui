@@ -578,14 +578,24 @@ impl OpenRouting {
         }
     }
 
-    /// The URLs of `urls` the application opens, by the rule each UI runtime
-    /// admits them by ([`OpenDeclarations::admit`]), each given its place in
-    /// the order of admission. The rest are refused here, by reason, before
-    /// any is held or can make a window open.
-    fn admitted(&self, urls: Vec<String>, target: OpenTarget) -> Vec<HeldUrl> {
-        if urls.is_empty() {
-            return Vec::new();
-        }
+    /// Why the application does not open each link of `opened` it refuses, by
+    /// the rule [`Self::deliver`] admits them by ([`Self::admission`]). It
+    /// keeps nothing and routes nothing.
+    pub(crate) fn refused_links(&self, opened: &Opened) -> flui_native::RefusedLinks {
+        let admits = self.admission();
+        flui_native::RefusedLinks::new(
+            opened
+                .urls
+                .iter()
+                .filter_map(|url| admits(url).err())
+                .collect::<Vec<&'static str>>(),
+        )
+    }
+
+    /// The rule each UI runtime admits a URL by ([`OpenDeclarations::admit`]),
+    /// with what this run declares, as it stands now: `Err` says why a URL is
+    /// not opened.
+    fn admission(&self) -> impl Fn(&str) -> Result<(), &'static str> {
         let declarations = self.declarations();
         // Cloned, so no borrow is held while parsing logs to a subscriber.
         let origin = self
@@ -593,12 +603,25 @@ impl OpenRouting {
             .borrow()
             .as_ref()
             .and_then(|origin| origin.parsed.clone());
+        move |url| {
+            OpenedUrl::parse(url)
+                .and_then(|parsed| declarations.admit(&parsed, origin.as_ref()))
+                .map_err(|refused| refused.reason())
+        }
+    }
+
+    /// The URLs of `urls` the application opens ([`Self::admission`]), each
+    /// given its place in the order of admission. The rest are refused here,
+    /// by reason, before any is held or can make a window open.
+    fn admitted(&self, urls: Vec<String>, target: OpenTarget) -> Vec<HeldUrl> {
+        if urls.is_empty() {
+            return Vec::new();
+        }
+        let admits = self.admission();
         let mut refusals: Vec<&'static str> = Vec::new();
         let mut admitted = Vec::new();
         for url in urls {
-            match OpenedUrl::parse(&url)
-                .and_then(|parsed| declarations.admit(&parsed, origin.as_ref()))
-            {
+            match admits(&url) {
                 Ok(()) => {
                     let order = self.next_order.get();
                     self.next_order.set(
@@ -616,7 +639,7 @@ impl OpenRouting {
                         bound: None,
                     });
                 }
-                Err(refused) => refusals.push(refused.reason()),
+                Err(reason) => refusals.push(reason),
             }
         }
         for reason in refusals {

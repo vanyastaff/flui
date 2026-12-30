@@ -221,6 +221,14 @@ impl flui_native::AppHandler for Page {
     // It registers no URL scheme and no file type, so nothing is opened with it.
     fn opened(&self, _: &flui_native::OwnerPlatform, _: flui_platform::Opened) {}
 
+    fn refused_links(
+        &self,
+        _: &flui_native::OwnerPlatform,
+        _: &flui_platform::Opened,
+    ) -> flui_native::RefusedLinks {
+        flui_native::RefusedLinks::default()
+    }
+
     fn session_end(
         &self,
         _: &flui_native::OwnerPlatform,

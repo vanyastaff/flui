@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use flui_platform::{Launch, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
+use crate::RefusedLinks;
 use crate::error::BootstrapError;
 use crate::owner::OwnerPlatform;
 use crate::platform::{AppHandler, ExitAnswer, Platform, QuitAnswer};
@@ -91,6 +92,8 @@ pub enum AppCall {
 
 type Bootstrap = Box<dyn FnOnce(OwnerPlatform) -> Result<(), BootstrapError>>;
 type Reaction = Rc<dyn Fn(AppCall, &OwnerPlatform)>;
+/// What the application says of a launch's links.
+type LinksAnswer = Rc<dyn Fn(&Opened) -> RefusedLinks>;
 
 /// Records every call, runs what it was told to on each, and answers with
 /// what it was given: `Proceed`, keep running and no deadline until told
@@ -103,6 +106,7 @@ pub struct AppLog {
     session_end: RefCell<Rc<dyn Fn(SessionEndPhase) -> SessionEndAnswer>>,
     exit: RefCell<Rc<dyn Fn() -> ExitAnswer>>,
     quit: RefCell<Rc<dyn Fn() -> QuitAnswer>>,
+    refused_links: RefCell<LinksAnswer>,
     deadline: RefCell<Rc<dyn Fn() -> Option<web_time::Instant>>>,
     turn_deadline: RefCell<Rc<dyn Fn() -> Option<web_time::Instant>>>,
 }
@@ -119,6 +123,7 @@ impl AppLog {
             session_end: RefCell::new(Rc::new(|_| SessionEndAnswer::Proceed)),
             exit: RefCell::new(Rc::new(|| ExitAnswer::KeepRunning)),
             quit: RefCell::new(Rc::new(|| QuitAnswer::Quit)),
+            refused_links: RefCell::new(Rc::new(|_| RefusedLinks::default())),
             deadline: RefCell::new(Rc::new(|| None)),
             turn_deadline: RefCell::new(Rc::new(|| None)),
         })
@@ -160,6 +165,13 @@ impl AppLog {
     /// says when asked; [`QuitAnswer::Quit`] until told otherwise.
     pub fn answer_quit_with(&self, answer: impl Fn() -> QuitAnswer + 'static) {
         self.quit.replace(Rc::new(answer));
+    }
+
+    /// Answer which of a launch's links the application does not open with
+    /// what `answer` says; none until told otherwise. The question is not
+    /// among [`Self::calls`]: it opens nothing.
+    pub fn answer_refused_links_with(&self, answer: impl Fn(&Opened) -> RefusedLinks + 'static) {
+        self.refused_links.replace(Rc::new(answer));
     }
 
     /// Answer the exit policy with `answer`.
@@ -278,6 +290,11 @@ impl AppHandler for AppLog {
         };
         self.opens.borrow_mut().push(opened);
         self.heard(call, owner);
+    }
+
+    fn refused_links(&self, _: &OwnerPlatform, opened: &Opened) -> RefusedLinks {
+        let answer = self.refused_links.borrow().clone();
+        answer(opened)
     }
 
     fn session_end(&self, owner: &OwnerPlatform, phase: SessionEndPhase) -> SessionEndAnswer {

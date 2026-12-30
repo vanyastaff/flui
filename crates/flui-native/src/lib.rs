@@ -272,6 +272,7 @@ mod platform;
 mod preferences;
 #[cfg(any(windows, unix))]
 mod process;
+mod refused_links;
 pub mod storage;
 #[cfg(test)]
 mod table_test;
@@ -344,6 +345,7 @@ pub use process::current_user_id;
 pub use process::current_user_sid;
 #[cfg(any(windows, unix))]
 pub use process::end_process;
+pub use refused_links::RefusedLinks;
 // The owner-thread capability (ADR-0039 §1): minted only by a backend,
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
@@ -593,6 +595,10 @@ pub enum HostStart {
     /// Another process of the application runs in this user session and took what this launch
     /// opens: this process starts no host and ends, as GApplication's second instance does.
     Forwarded,
+    /// Another process of the application runs in this user session and took this launch, but
+    /// does not open these links of it: this process starts no host and ends as a failure, so
+    /// whoever started it learns what the running instance alone would have known.
+    Refused(RefusedLinks),
 }
 
 #[cfg(feature = "single-instance")]
@@ -601,6 +607,7 @@ impl std::fmt::Debug for HostStart {
         match self {
             Self::Started(platform) => f.debug_tuple("Started").field(&platform.name()).finish(),
             Self::Forwarded => f.write_str("Forwarded"),
+            Self::Refused(refused) => f.debug_tuple("Refused").field(refused).finish(),
         }
     }
 }
@@ -670,7 +677,8 @@ impl CurrentHost {
     /// serves a named pipe, both named by `app_id` and the session and granted to the current
     /// user alone. A later launch hands it what it opens, as
     /// [`Launch::Running`](flui_platform::Launch::Running), with its launcher's activation token
-    /// (Linux) or its right to the foreground (Windows), and ends ([`HostStart::Forwarded`]), or,
+    /// (Linux) or its right to the foreground (Windows), and ends ([`HostStart::Forwarded`], or
+    /// [`HostStart::Refused`] where the application does not open a link of it), or,
     /// where `when_running` says so, leaves it alone and starts beside it. A
     /// session that cannot keep one instance is warned about and the host starts as an instance
     /// of its own, so the launch is never lost. macOS, iOS and Android keep one instance
@@ -717,9 +725,18 @@ impl CurrentHost {
             }
             let instance = match single_instance::claim(&executor, None, bus_name, launch) {
                 Ok(Claim::First(instance)) => Some(instance),
-                Ok(Claim::Forwarded) => {
+                Ok(Claim::Forwarded(refused)) if refused.is_empty() => {
                     tracing::info!(bus_name, "another instance took this launch");
                     return Ok(HostStart::Forwarded);
+                }
+                Ok(Claim::Forwarded(refused)) => {
+                    tracing::warn!(
+                        bus_name,
+                        links = refused.len(),
+                        reasons = %refused,
+                        "another instance took this launch and does not open links of it"
+                    );
+                    return Ok(HostStart::Refused(refused));
                 }
                 Ok(Claim::Held) => {
                     tracing::info!(bus_name, "another instance runs: this one runs beside it");
@@ -764,9 +781,18 @@ impl CurrentHost {
             }
             let instance = match single_instance::claim(&executor, name, launch.as_ref()) {
                 Ok(Claim::First(instance)) => Some(instance),
-                Ok(Claim::Forwarded) => {
+                Ok(Claim::Forwarded(refused)) if refused.is_empty() => {
                     tracing::info!(name, "another instance took this launch");
                     return Ok(HostStart::Forwarded);
+                }
+                Ok(Claim::Forwarded(refused)) => {
+                    tracing::warn!(
+                        name,
+                        links = refused.len(),
+                        reasons = %refused,
+                        "another instance took this launch and does not open links of it"
+                    );
+                    return Ok(HostStart::Refused(refused));
                 }
                 Ok(Claim::Held) => {
                     tracing::info!(name, "another instance runs: this one runs beside it");

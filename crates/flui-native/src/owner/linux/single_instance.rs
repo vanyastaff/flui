@@ -203,6 +203,7 @@ mod bus {
     use zbus::{OwnedVariant as OwnedValue, Variant as Value};
 
     use super::{Forwarded, object_path, platform_data, token_of};
+    use crate::RefusedLinks;
     use crate::executor::NativeExecutor;
     use crate::owner::panic_boundary::contain_owner_callback;
     use crate::owner::signal::OwnerSignal;
@@ -269,8 +270,9 @@ mod bus {
     pub(crate) enum Claim {
         /// This process owns the name: it is the first instance.
         First(FirstInstance),
-        /// Another process owns it and took this launch.
-        Forwarded,
+        /// Another process owns it and took this launch, but for the links it
+        /// does not open.
+        Forwarded(RefusedLinks),
         /// Another process owns it, and was told nothing.
         Held,
     }
@@ -432,9 +434,16 @@ mod bus {
         },
     }
 
-    /// A launch's two possible answers, addressed to its caller.
+    /// The answer to a launch the owner took some of whose links the
+    /// application does not open: a D-Bus error, so any launcher that calls
+    /// `Open` hears a failure, whose body is a sentence for a person and then
+    /// why each link was refused, for a later process of FLUI's own.
+    const LINKS_REFUSED: &str = "dev.flui.Error.LinksRefused";
+
+    /// A launch's possible answers, addressed to its caller.
     struct Replies {
         taken: zbus::message::Builder<'static>,
+        links_refused: zbus::message::Builder<'static>,
         refused: zbus::message::Builder<'static>,
     }
 
@@ -451,6 +460,7 @@ mod bus {
                     let replies = expects_answer.then(|| {
                         Box::new(Replies {
                             taken: zbus::Message::method_return(&header),
+                            links_refused: zbus::Message::error(&header, LINKS_REFUSED),
                             refused: zbus::Message::error(
                                 &header,
                                 "org.freedesktop.DBus.Error.Failed",
@@ -489,7 +499,11 @@ mod bus {
                     return;
                 };
                 let built = match answered {
-                    Ok(()) => replies.taken.build(&()),
+                    Ok(refused) if refused.is_empty() => replies.taken.build(&()),
+                    Ok(refused) => replies.links_refused.build(&(
+                        format!("the application does not open what it was given: {refused}"),
+                        refused.reasons().collect::<Vec<&str>>(),
+                    )),
                     Err(reason) => replies.refused.build(&(reason,)),
                 };
                 match built {
@@ -702,29 +716,30 @@ mod bus {
                     forward(&connection, bus_name, &path, launch),
                 )
                 .await
-                .map_err(late)??;
-                Ok(Claim::Forwarded)
+                .map_err(late)?
+                .map(Claim::Forwarded)
             }
             Err(error) => Err(error),
         }
     }
 
     /// Hand `launch` to the instance that owns `bus_name`: `Open` with its
-    /// URIs, or `Activate` when it opens nothing.
+    /// URIs, or `Activate` when it opens nothing. The links of it the
+    /// application does not open, once the instance took it.
     async fn forward(
         connection: &zbus::Connection,
         bus_name: &str,
         path: &str,
         launch: Forwarded,
-    ) -> zbus::Result<()> {
+    ) -> zbus::Result<RefusedLinks> {
         let data: DBusDict<&str, Value<'_>> = platform_data(launch.token.as_deref())
             .into_iter()
             .map(|(key, value)| (key, Value::from(value)))
             .collect();
-        if launch.uris.is_empty() {
+        let answered = if launch.uris.is_empty() {
             connection
                 .call_method(Some(bus_name), path, Some(INTERFACE), "Activate", &(data,))
-                .await?;
+                .await
         } else {
             connection
                 .call_method(
@@ -734,9 +749,21 @@ mod bus {
                     "Open",
                     &(launch.uris, data),
                 )
-                .await?;
+                .await
+        };
+        match answered {
+            Ok(_) => Ok(RefusedLinks::default()),
+            Err(zbus::Error::MethodError(name, _, answer)) if name.as_str() == LINKS_REFUSED => {
+                // One whose reasons do not read is a refusal all the same:
+                // the instance holds the launch, which does not run twice.
+                let reasons = answer
+                    .body()
+                    .deserialize::<(String, Vec<String>)>()
+                    .map_or_else(|_| Vec::new(), |(_, reasons)| reasons);
+                Ok(RefusedLinks::heard(reasons))
+            }
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 }
 
@@ -905,6 +932,7 @@ mod bus_tests {
     use std::time::{Duration, Instant};
 
     use super::{Claim, FirstInstance, Forwarded};
+    use crate::RefusedLinks;
     use crate::executor::NativeExecutor;
     use crate::owner::signal::OwnerSignal;
 
@@ -961,7 +989,7 @@ mod bus_tests {
     fn delivered(first: &FirstInstance) -> Vec<Forwarded> {
         std::iter::from_fn(|| first.take_next())
             .map(|(launch, delivery)| {
-                delivery.delivered();
+                delivery.delivered(RefusedLinks::default());
                 launch
             })
             .collect::<Vec<Forwarded>>()
@@ -1024,7 +1052,7 @@ mod bus_tests {
         );
         let (claimed, taken) = forward_while_taking(&executor, address, &first, second.clone());
         assert!(
-            matches!(claimed, Ok(Claim::Forwarded)),
+            matches!(claimed, Ok(Claim::Forwarded(_))),
             "a second launch forwards"
         );
         assert_eq!(taken, [second]);
@@ -1032,7 +1060,7 @@ mod bus_tests {
 
         let bare = launch(&[], Some("token-2"));
         let (claimed, taken) = forward_while_taking(&executor, address, &first, bare.clone());
-        assert!(matches!(claimed, Ok(Claim::Forwarded)));
+        assert!(matches!(claimed, Ok(Claim::Forwarded(_))));
         assert_eq!(taken, [bare]);
 
         // The owner takes nothing more and ends while a launch waits.
@@ -1061,12 +1089,78 @@ mod bus_tests {
             match claim(&executor, Some(address), NAME, launch(&[], None)) {
                 Ok(Claim::First(_)) => break,
                 // Still owned, or owned by a connection that is closing.
-                Ok(Claim::Forwarded | Claim::Held) | Err(_) => {
+                Ok(Claim::Forwarded(_) | Claim::Held) | Err(_) => {
                     assert!(Instant::now() < deadline, "the name stays owned");
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
         }
+    }
+
+    /// A launch the application takes but whose links it does not open is
+    /// answered with why each was refused, and one it takes whole is not; a
+    /// launcher that is no FLUI process hears a D-Bus error whose text names
+    /// the reasons.
+    #[test]
+    fn a_second_launch_hears_the_links_the_application_does_not_open() {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        let executor = NativeExecutor::own();
+        let address = bus.address.as_str();
+        let Claim::First(first) =
+            claim(&executor, Some(address), NAME, launch(&[], None)).expect("the bus answers")
+        else {
+            panic!("the first launch owns the name");
+        };
+        let reasons = ["undeclared scheme", "not a URL"];
+        let answering = |ask: &(dyn Fn() + Sync)| {
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(ask);
+                while !asking.is_finished() {
+                    if let Some((_, delivery)) = first.take_next() {
+                        delivery.delivered(RefusedLinks::new(reasons));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                asking.join().expect("the caller does not panic");
+            });
+        };
+        answering(&|| {
+            let launch = launch(&["other:x", "x", "notes:///note/3"], None);
+            let claimed = claim(&executor, Some(address), NAME, launch);
+            let Ok(Claim::Forwarded(refused)) = claimed else {
+                panic!("the first took the launch");
+            };
+            assert_eq!(refused, RefusedLinks::new(reasons));
+        });
+        answering(&|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let called = runtime.block_on(async {
+                let launcher = zbus::connection::Builder::address(address)
+                    .build()
+                    .await
+                    .expect("the launcher reaches the bus");
+                let data = std::collections::BTreeMap::<&str, zbus::Variant<'_>>::new();
+                launcher
+                    .call_method(
+                        Some(NAME),
+                        super::object_path(NAME).as_str(),
+                        Some("org.freedesktop.Application"),
+                        "Open",
+                        &(vec!["other:x"], data),
+                    )
+                    .await
+            });
+            let Err(zbus::Error::MethodError(_, Some(said), _)) = called else {
+                panic!("the launcher hears an error, not {called:?}");
+            };
+            assert!(said.contains("undeclared scheme, not a URL"), "{said}");
+        });
     }
 
     /// A launch that hands nothing on is told that the name is held, and the first instance hears nothing of
@@ -1087,7 +1181,7 @@ mod bus_tests {
         let person = launch(&["notes:///note/3"], None);
         let (claimed, taken) =
             forward_while_taking(&executor, &bus.address, &first, person.clone());
-        assert!(matches!(claimed, Ok(Claim::Forwarded)));
+        assert!(matches!(claimed, Ok(Claim::Forwarded(_))));
         assert_eq!(taken, [person], "the next launch still reaches it");
     }
 
@@ -1337,7 +1431,7 @@ mod bus_tests {
             forwarding.join().expect("the claim does not panic")
         });
         match answered {
-            Ok(Claim::Forwarded) => {}
+            Ok(Claim::Forwarded(_)) => {}
             Ok(Claim::First(_) | Claim::Held) => {
                 panic!("the name was owned while the launch waited")
             }
@@ -1405,7 +1499,7 @@ mod bus_tests {
             let claimed = claim(&NativeExecutor::own(), Some(&address), NAME, launch)
                 .expect("the bus answers");
             assert!(
-                matches!(claimed, Claim::Forwarded),
+                matches!(claimed, Claim::Forwarded(_)),
                 "the first owns the name"
             );
             return;

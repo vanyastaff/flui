@@ -382,6 +382,10 @@ fn native_linux() {
                 native_linux::a_drivers_process_runs_beside_the_running_instance as fn(),
             ),
             (
+                "native_linux::a_later_process_whose_link_is_refused_ends_as_a_failure",
+                native_linux::a_later_process_whose_link_is_refused_ends_as_a_failure as fn(),
+            ),
+            (
                 "native_linux::a_threads_sleeps_are_read_from_its_status",
                 native_linux::a_threads_sleeps_are_read_from_its_status as fn(),
             ),

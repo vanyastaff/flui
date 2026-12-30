@@ -13,6 +13,7 @@ use flui_platform::{
     SystemPreferences, WindowCapabilities, WindowHandler, WindowOptions,
 };
 
+use crate::RefusedLinks;
 use crate::error::{BootstrapError, PlatformError};
 use crate::host::{
     self, Clipboard as _, Displays as _, Drag as _, Host, Launch as _, Lifecycle as _, Loop as _,
@@ -97,6 +98,15 @@ pub trait AppHandler: 'static {
     /// returns; of those that wait for the handler at once, the first
     /// sixteen are kept and a later one is dropped with a warning.
     fn opened(&self, owner: &OwnerPlatform, opened: Opened);
+
+    /// The links of `opened` the application does not open, and why, asked
+    /// as a host that keeps one instance answers a later launch whose links
+    /// they are: the later process says so and ends as a failure (ADR-0339
+    /// §7). [`opened`](Self::opened) follows with the whole of it, where the
+    /// same rule refuses the same links. The answer opens nothing, waits for
+    /// nothing and calls no code of the application: it can be asked while
+    /// another of these methods runs, a handler inside a modal loop included.
+    fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> RefusedLinks;
 
     /// A phase of the user's session ending (log off, restart, shut down),
     /// possibly inside a nested native loop. The answer to
