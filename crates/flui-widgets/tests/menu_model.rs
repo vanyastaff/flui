@@ -434,6 +434,7 @@ impl<'a> Menu<'a> {
                     return;
                 }
                 self.mouse.move_to(&mut self.tester, at);
+                self.tester.pump_for(MOMENT);
                 self.tester.pump_for(REST);
                 let is_open = self.way.as_ref().and_then(|way| way.get(depth)) == Some(&line);
                 match self.at(depth)[line].of {
