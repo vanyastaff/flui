@@ -136,6 +136,8 @@ keeps its frames out of the list.
 - Bad, because the owner keeps, for a content repainted again and again, 24 bytes for each child under its
   clips that has siblings and is walked or taken: 0.7 KB for the list of 300 rows, 2.9 KB for the dashboard. The list
   that describes the content on screen and the one the next repaint fills are allocated once and change places.
+  A content whose first child stays where it was files a list though nothing in it can be taken: scrolling the
+  dashboard by a screen allocates 6.2 KB more, once, and paints as many nodes as before.
 - Bad, because a missing mark shows in more cases than it did.
 - Neutral, because a subtree with a layer, a boundary or an anchor in it is walked, and so is every
   child under no clip. [gaps](../gaps.md#a-repaint-walks-the-clean-render-objects-under-no-clip-and-those-that-hold-a-layer)
