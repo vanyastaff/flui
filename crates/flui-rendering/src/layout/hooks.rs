@@ -33,6 +33,8 @@ pub enum Boundary {
 pub enum Line {
     /// Where the child's is, that of the first one where there are several.
     Child,
+    /// Where the one nearest to the top of the box is, of the children the box shows.
+    Highest,
     /// Nowhere: the box has no baseline, whatever its child has.
     None,
     /// This far below the top of the box, whatever its child has.
@@ -397,7 +399,7 @@ impl<T: Render> Hooks<T> {
 
     /// Where the line of text of each kind is in a box, for a question before a layout and one
     /// after it. A field that changes the answer marks a layout. Without the hook, [`Line::Child`], and
-    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A box without
+    /// [`Line::None`] for the kind [`Many`](super::Many), whose children may each have one. A box without
     /// children (`()`) has no line, and the hook does not compile there. A sliver has no
     /// line, so there it says nothing.
     #[must_use]

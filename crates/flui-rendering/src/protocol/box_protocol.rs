@@ -421,8 +421,8 @@ impl ErasedLayoutContext<BoxProtocol> for DriverBoxLayoutContext<'_> {
             .map(|pd| (pd as &dyn std::any::Any).type_id())
     }
 
-    fn descendant_layout_degraded(&self) -> bool {
-        self.degradation.degraded()
+    fn descendant_failures(&self) -> u64 {
+        self.degradation.count()
     }
 
     fn note_provisional_layout(&mut self) {

@@ -149,15 +149,15 @@ fn a_texel_is_there_or_not() {
 /// Red-check: the ramp reaches past an empty texel and a full one
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+/// -    let ramp = mix(min(change, narrow), whole, texel.past);
 /// +    let ramp = mix(change, whole, texel.past);
 /// ```
 ///
 /// Red-check: a full texel taken for one whatever the base colour
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
-/// +    let ramp = mix(min(change, 2.0 * min(cutoff, 1.0 - cutoff)), whole, texel.past);
+/// -    let narrow = 2.0 * min(cutoff, max(whole - cutoff, 0.0)) + vertex_change;
+/// +    let narrow = 2.0 * min(cutoff, max(1.0 - cutoff, 0.0)) + vertex_change;
 /// ```
 #[test]
 fn the_ramp_of_an_edge_ends_at_an_empty_texel_and_a_full_one() {
@@ -336,8 +336,8 @@ fn a_far_cut_out_shows_a_surface_at_the_same_depth() {
 /// Red-check: the level read is that of the atlas, where bars and gaps are one grey
 /// ```diff
 /// src/shaders/scene3d/shadow_cutout.wgsl
-/// -    let alpha = textureSampleLevel(base_color_tex, mat_sampler, in.uv, 0.0).a * in.alpha.x;
-/// +    let alpha = textureSample(base_color_tex, mat_sampler, in.uv).a * in.alpha.x;
+/// -    let alpha = textureSampleLevel(base_color_tex, mat_sampler, in.uv, 0.0).a * in.alpha.x * in.vertex_alpha;
+/// +    let alpha = textureSample(base_color_tex, mat_sampler, in.uv).a * in.alpha.x * in.vertex_alpha;
 /// ```
 #[test]
 fn a_cut_out_casts_its_shape() {

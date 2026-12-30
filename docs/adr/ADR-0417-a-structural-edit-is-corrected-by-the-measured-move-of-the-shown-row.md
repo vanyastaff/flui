@@ -132,6 +132,11 @@ whatever becomes of the pass: a degraded pass that publishes no dimensions (ADR-
 all give the scroll offset the corrections gathered so far (`ViewportCore::keep_corrections`,
 which notifies no listener).
 
+The offset keeps a correction as far as the ends of its content. New extents clamp it, and under
+extents equal to the last ones `ScrollPosition::apply_content_dimensions` stops it at the end and
+asks for the layout again, so a list never rests past its last row. An offset a drag or a bounce
+already holds past an end stays there, and a correction takes it no further out.
+
 When the layout walk serves a poisoned sliver's last committed geometry as a stand-in, it
 clears `scroll_offset_correction` on the served geometry, so neither the viewport nor any
 wrapper sliver between them replays a correction from a failed child.

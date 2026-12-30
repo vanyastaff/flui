@@ -1034,6 +1034,22 @@ impl PresentationState {
         }
     }
 
+    /// Whether a perf span of this window holds a time line (ADR-0603): its sink then keeps each
+    /// frame's raster steps and GPU passes.
+    pub(crate) fn times_frames(&self) -> bool {
+        self.agent_side
+            .get()
+            .is_some_and(|agent| agent.times_frames(self))
+    }
+
+    /// The frame path learned `fact` about a frame of this window: its time line writes it, where
+    /// a perf span holds one.
+    pub(crate) fn tell_time_line(&self, fact: crate::ui_runtime::FrameFact) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_fact(self, fact);
+        }
+    }
+
     fn tell_agents_of_frame(&self, presented: bool, settled: Option<&SettledFrame>) {
         if let Some(agent) = self.agent_side.get() {
             agent.frame_counted(self, presented, settled);

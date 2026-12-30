@@ -675,6 +675,11 @@ fn a_controller_drives_the_table_that_holds_it() {
 
 #[test]
 fn a_focused_row_outlives_the_band() {
+    if crate::common::is_not_for_recomputation(
+        "the row builder makes a new focus node at each build",
+    ) {
+        return;
+    }
     let nodes: Nodes = Rc::default();
     for (extent, shrink_wrap) in [
         (RowExtent::fixed(40.0), false),

@@ -814,6 +814,8 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
     let at = scene.along(width_of("alpha be"));
     scene.secondary_click(at);
     assert_eq!(scene.popup(), strings(&EDITING));
+    // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+    scene.key("Escape");
     scene.t.finish();
 }
 

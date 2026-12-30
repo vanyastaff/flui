@@ -872,7 +872,7 @@ pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
     let (sibling_object, sibling) = retaining_leaf();
     let (inner_object, inner) = retaining_leaf();
     let mut run = RenderTester::mount(
-        box_node(RenderStack::new().with_fit(StackFit::Expand))
+        box_node(Mounted::new(RenderStack::new().with_fit(StackFit::Expand)))
             .label("stack")
             .child(box_node(broken_object).label("broken"))
             .child(box_node(sibling_object).label("sibling"))
@@ -1074,7 +1074,7 @@ pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles(
         box_node(Mounted::new(RenderPadding::all(0.0)))
             .label("root")
             .child(
-                box_node(RenderStack::new().with_fit(StackFit::Loose))
+                box_node(Mounted::new(RenderStack::new().with_fit(StackFit::Loose)))
                     .label("parent")
                     .child(box_node(HealthyTarget { label: "healthy" }).label("healthy"))
                     .child(
