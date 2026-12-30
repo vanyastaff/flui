@@ -604,6 +604,7 @@ mod tests {
             is_group_given: false,
             region_pass: 0,
             ends_a_rect: false,
+            read: None,
             stage: None,
         };
         let attachment = Attachment {

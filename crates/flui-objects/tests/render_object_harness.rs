@@ -200,6 +200,8 @@ mod first_that_fits;
 mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
+#[path = "harness/flutter_hit_corpus.rs"]
+mod flutter_hit_corpus;
 #[path = "harness/flutter_viewport_corpus.rs"]
 mod flutter_viewport_corpus;
 #[path = "harness/frame_contracts.rs"]
@@ -18378,6 +18380,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flex_hit,
     flutter_corpus,
+    flutter_hit_corpus,
     flutter_viewport_corpus,
     frame_contracts,
     grid,
@@ -22237,6 +22240,14 @@ fn family_varied_extent() {
             (
                 "sliver_list_records_each_child_at_its_own_extent",
                 varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
+            ),
+            (
+                "sliver_list_keeps_its_estimate_over_rows_it_has_measured",
+                varied_extent::harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured,
+            ),
+            (
+                "sliver_list_counts_a_row_the_widened_band_measured",
+                varied_extent::harness_sliver_list_counts_a_row_the_widened_band_measured,
             ),
         ],
     );

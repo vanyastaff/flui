@@ -21,7 +21,7 @@ enum Reach {
 }
 
 /// The seventh row of a list that scrolls, observed at quarters, with what its observer reported
-/// last written above the list, in a line of its own height so the report never moves the list.
+/// last written below the list, so the report never moves the list.
 #[derive(Clone, StatefulView)]
 struct Observed {
     reach: Reach,
@@ -66,11 +66,11 @@ impl ViewState<Observed> for Report {
             })
             .collect();
         Column::new((
-            SizedBox::height(24.0).child(Text::new(format!("Reported: {}", last.get(ctx)))),
             SizedBox::height(160.0).child(
                 SingleChildScrollView::new()
                     .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Start)),
             ),
+            Text::new(format!("Reported: {}", last.get(ctx))),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }

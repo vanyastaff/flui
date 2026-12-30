@@ -10,6 +10,7 @@
 //! afterwards runs under no borrow of it.
 
 use std::marker::PhantomData;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_protocol::clock::{ClockRequest, ClockState};
@@ -21,11 +22,13 @@ use flui_view::__runtime::{LeaseId, LeaseLines};
 use super::super::UiRuntime;
 use super::super::agent::AgentError;
 use super::super::agent_events::{MAX_SUBSCRIPTIONS, Subscriber};
-use super::super::agent_perf::PerfSpan;
+use super::super::agent_perf::{PerfSpan, WindowTimeLine};
 use super::super::agent_record::RecordingHold;
 use super::super::agent_serve::Dispatching;
+use super::super::preferences::RootChange;
 use super::{Leases, MAX_LEASE_RECORDINGS, MAX_LEASE_SUBSCRIPTIONS, ObserverHolds};
 use crate::presentation::PresentationState;
+use crate::presentation::emulated::EmulatedPreferences;
 use crate::semantics_host::SemanticsHandle;
 
 /// The kinds of hold as types, one for each [`Hold`](flui_protocol::method::Hold), and
@@ -58,6 +61,8 @@ kinds! {
     Overlay,
     /// The window's dialogs, answered in the system's place.
     Dialog,
+    /// The window's preferences, set in its host's place.
+    Emulation,
 }
 
 /// The hold of kind `K` of the lease a call was asked through, and no other of it.
@@ -158,6 +163,24 @@ impl Held<'_, Dialog> {
     }
 }
 
+impl Held<'_, Emulation> {
+    /// The window's preferences are `emulated` in its host's place, or its host's again for the
+    /// empty set: what the root is to be told, once the call's answer is made.
+    pub(in crate::ui_runtime) fn emulate(
+        &self,
+        runtime: &UiRuntime,
+        emulated: EmulatedPreferences,
+    ) -> Result<RootChange, AgentError> {
+        let lease = self.lease;
+        self.table(|leases| {
+            let holds = leases.driver_mut(lease).ok_or(AgentError::LeaseEnded)?;
+            holds.emulation = !emulated.is_empty();
+            Ok(())
+        })?;
+        Ok(runtime.emulate(self.state, emulated))
+    }
+}
+
 impl Held<'_, Span> {
     /// The lease holds the span `begin` starts, which runs only when the lease holds none.
     /// `begin` runs while the table is borrowed: it reads no lease.
@@ -181,6 +204,20 @@ impl Held<'_, Span> {
         self.observed(|holds| {
             holds.span.take().ok_or(AgentError::InvalidArgument {
                 reason: "this lease has no perf span on this window; perf.start begins one",
+            })
+        })
+    }
+}
+
+impl Held<'_, Span> {
+    /// The time line the lease's span asked for.
+    pub(in crate::ui_runtime) fn time_line(&self) -> Result<Rc<WindowTimeLine>, AgentError> {
+        self.observed(|holds| {
+            let span = holds.span.as_ref().ok_or(AgentError::InvalidArgument {
+                reason: "this lease has no perf span on this window; perf.start begins one",
+            })?;
+            span.time_line.clone().ok_or(AgentError::InvalidArgument {
+                reason: "this lease's perf span asked for no time line; perf.start with timeline begins one that has it",
             })
         })
     }

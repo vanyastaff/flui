@@ -2,7 +2,7 @@
 
 use flui_painting::scene3d::{GlbError, Mesh3d, Model3d};
 
-use crate::scene3d_animations::{File, VEC3};
+use crate::scene3d_animations::{File, VEC3, VEC4};
 
 /// The component types of the integers of glTF, and the largest of each.
 const INTEGERS: [(u32, i32); 4] = [(5120, 127), (5121, 255), (5122, 32_767), (5123, 65_535)];
@@ -134,6 +134,49 @@ fn a_target_in_integers_moves_as_far_as_they_say() {
         .map(|offset| (offset.vertex, offset.position))
         .collect();
     assert!(moved.contains(&(1, [0.0, 300.0, 0.0])) && moved.contains(&(2, [-2.0, 0.0, 0.0])));
+}
+
+/// A normal and a tangent of a morph target stored in integers turn as far as they say, and are not made one
+/// long: they are how far, and no direction.
+///
+/// Red-check: the normals of a target are floats alone
+/// ```diff
+/// src/scene3d/glb/targets.rs
+/// -        stated("NORMAL", Buffers::signed_shares::<3>)?
+/// +        stated("NORMAL", Buffers::floats::<3>)?
+/// ```
+///
+/// Red-check: the tangents of a target are one long
+/// ```diff
+/// src/scene3d/glb/targets.rs
+/// -        stated("TANGENT", Buffers::signed_shares::<3>)?
+/// +        stated("TANGENT", Buffers::directions::<3>)?
+/// ```
+#[test]
+fn a_target_in_integers_turns_as_far_as_they_say() {
+    for (component, largest) in [INTEGERS[0], INTEGERS[2]] {
+        let mut file = File::new(r#"{"mesh":0}"#);
+        let normal = file.push(3, VEC3, &[0.0, 0.0, 1.0].repeat(3));
+        let tangent = file.push(3, VEC4, &[1.0, 0.0, 0.0, 1.0].repeat(3));
+        let turned = push(
+            &mut file,
+            (component, true),
+            &[[largest / 2, 0, -largest]; 3],
+        );
+        let primitive = format!(
+            r#"{{"attributes":{{"POSITION":0,"NORMAL":{normal},"TANGENT":{tangent}}},
+            "targets":[{{"NORMAL":{turned},"TANGENT":{turned}}}]}}"#
+        );
+        let mesh = mesh(file, &primitive);
+        let expected = [(largest / 2) as f32 / largest as f32, 0.0, -1.0];
+        for offset in mesh.morph_targets()[0].offsets() {
+            assert_eq!(
+                (offset.normal, offset.tangent),
+                (expected, expected),
+                "{component}"
+            );
+        }
+    }
 }
 
 /// A direction in integers glTF does not let it have refuses the file: ones without a sign, and ones that are

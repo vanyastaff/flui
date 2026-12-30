@@ -35,6 +35,9 @@ gesture at a time (ADR-0410).
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
 shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
+`Tester::audit_text_scale(&[1.5, 2.0])` lays the window out at each scale and judges it there, each defect told once with the
+smallest scale that shows it, or with none where a smaller one was not judged whole, and `Tester::emulate` shows the window as for a user with larger text, a dark
+appearance, less motion or high contrast (ADR-0605).
 `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -726,7 +729,8 @@ places apart. A line `@@` starts another place of the same file, broken together
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
 The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
 `linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
-The function under the comment is a test, or a case that a test of the package runs from its table.
+The function under the comment is a test, a case that a test of the package runs from its table, or
+one that a test binary with a `main` of its own runs under the name of the function.
 A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
 `tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
 leaves the list with its last one. A break no single file holds is told without the word.
@@ -743,9 +747,16 @@ cargo run -p red-checks -- --since main      # those the branch wrote or changed
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. Each break builds, incrementally and unoptimized, only the binary that holds its
-test: about six seconds in a small crate, twenty in `flui-interaction`, whose tests build the crates
-over it. The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+tracked files too.
+
+The breaks of a package are built once: where a break stays inside the bodies of functions, the
+broken body stands beside the one that is there, and the environment variable `RED_CHECK` of a run says
+which is on. A test then costs its own time and a second of cargo-nextest's. The others are applied one
+at a time, each with a build of its own of about twenty seconds: a break of a shader, of a constant or a type,
+of a `const fn`, of a function that returns an `impl Trait` and of a macro crate, one that does not compile
+beside the others, and one that went unnoticed, which is judged once more alone before it is told.
+
+The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
 
@@ -1623,9 +1634,14 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
+`crates/flui-widgets/tests/list_model.rs` does it for a mounted `ListView::builder` whose rows have their
+own heights and keys. Scrolls, rows put in, taken out, moved and resized, and a viewport that changes come one
+a frame. At rest the offset lies in its range, the rows in sight follow one another with no gap and reach the
+ends, a scroll moved them by what was asked, and a row that stayed in sight kept its state.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 512 for the lazy list, 1 024 for the Router and the tabs, 4 096 for the text
 controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

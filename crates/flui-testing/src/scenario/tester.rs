@@ -8,9 +8,10 @@ use flui_protocol::act::{
     ActOutcome, ActParams, ActionabilityCheck, ActionabilityParams, EffectKind,
 };
 use flui_protocol::arguments::{ArgumentValues, CommandCall};
-use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
-use flui_protocol::client::{CallError, Connection, EndChecks};
-use flui_protocol::error::ErrorCode;
+use flui_protocol::audit::{AuditParams, AuditReport, AuditRule, TextScaleParams};
+use flui_protocol::client::{CallError, Connection, EndChecks, audit_text_scale};
+use flui_protocol::emulation::{EmulationParams, TextScale};
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, ImeAction, InputParams, InputSource,
@@ -23,8 +24,9 @@ use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, re
 use flui_protocol::method::{
     AuditScreen, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
     ElementLocate, ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
-    ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
-    InspectRenderTree, InspectWidgetTree, LayoutExplain, Method, WindowMethod, WindowSnapshot,
+    ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, EmulationSetPreferences,
+    InputInject, InspectRenderTree, InspectWidgetTree, LayoutExplain, Method, WindowMethod,
+    WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
@@ -33,6 +35,7 @@ use flui_protocol::wire::ActionName;
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
+use super::emulated::Emulated;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
 use super::headless::{Headless, Observed};
@@ -1217,15 +1220,68 @@ impl<C: Connection> Tester<C> {
             .connection
             .call::<AuditScreen>(params)
             .map_err(|error| self.call_error(&step, None, error))?;
+        self.judged(&step, report)
+    }
+
+    /// Lay the window out with its text at each of `scales`, and audit it at each by the rules a
+    /// layout breaks when its text grows ([`AuditRule::LAYOUT`]): the protocol's
+    /// `audit.text_scale` (ADR-0605 §3), the same loop on every connection.
+    ///
+    /// Each defect is told once, with the smallest of the scales that shows it; one found above a scale
+    /// that was not judged whole names none, and its detail says at which it was found. The window is given
+    /// back what it [emulated](Self::emulate) before, and once it has settled, which is waited for as long as
+    /// for a scale, the frame it shows is laid out in that. The test's clock moves as each scale settles.
+    ///
+    /// A pass says that nothing the window shows now, at its scroll offsets, breaks a rule at those
+    /// scales. It does not say that every text grew: one under a `MediaQuery` of its own, or a
+    /// `RichText`, is sized by its author.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_audit_text_scale`] fails.
+    #[track_caller]
+    pub fn audit_text_scale(&mut self, scales: &[f64]) -> AuditReport {
+        let result = self.try_audit_text_scale(scales);
+        self.raised(result)
+    }
+
+    /// [`Self::audit_text_scale`], its failure returned. No scales are those of the protocol: 1, 1.5
+    /// and 2.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::AuditFailed`] with the report when an element breaks a rule, a rule did not run,
+    /// or the window was not judged at a scale: it did not settle within two seconds, or it draws no
+    /// frame, as a hidden window does. [`TestError::Agent`] for a scale that is no number from 0.02
+    /// to 64 in steps of 0.01, for more than eight, and when the window cannot answer.
+    #[track_caller]
+    pub fn try_audit_text_scale(&mut self, scales: &[f64]) -> Result<AuditReport, TestError> {
+        let step = self.step("audit_text_scale", Location::caller());
+        let _running = self.report.guard(step.verb, step.caller);
+        let scales = scales.iter().map(|scale| TextScale::try_new(*scale));
+        let report = (scales.collect::<Result<Vec<_>, _>>())
+            .map_err(invalid_argument)
+            .and_then(|scales| {
+                let params = TextScaleParams::new(self.window).scales(scales);
+                audit_text_scale(&mut self.connection, &params)
+            })
+            .map_err(|error| self.call_error(&step, None, error))?;
+        self.judged(&step, report)
+    }
+
+    /// `step`, whose audit answered `report`: returned where it passed, and failed otherwise.
+    fn judged(&mut self, step: &Step, report: AuditReport) -> Result<AuditReport, TestError> {
         if report.verdict == Verdict::Pass {
-            return Ok(self.returned(&step, report));
+            return Ok(self.returned(step, report));
         }
         let broken = report
             .findings
             .iter()
             .map(|finding| {
+                let from = (finding.text_scale)
+                    .map_or_else(String::new, |scale| format!(" from the text scale {scale}"));
                 format!(
-                    "{} at {}: {}",
+                    "{} at {}{from}: {}",
                     finding.rule.name(),
                     finding.node,
                     finding.detail
@@ -1234,8 +1290,47 @@ impl<C: Connection> Tester<C> {
             .collect::<Vec<String>>();
         Err(TestError::AuditFailed {
             report: Box::new(report),
-            diagnosis: Box::new(self.diagnosis(&step, broken, Vec::new())),
+            diagnosis: Box::new(self.diagnosis(step, broken, Vec::new())),
         })
+    }
+
+    /// Show the window as it is for a user with other preferences: `emulated` lies over what the
+    /// host reports and under the application's motion policy, in the place of the set before it,
+    /// until the test ends or [`Emulated::new`] is set (`emulation.set_preferences`, ADR-0605). The
+    /// next frame is built in it.
+    ///
+    /// It goes over the connection, so it works on a device too, whose system the test cannot set.
+    /// [`TestPlatform::set_system_preferences`](super::TestPlatform::set_system_preferences) is the
+    /// host's own report, for a test of how the application follows one.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_emulate`] fails.
+    #[track_caller]
+    pub fn emulate(&mut self, emulated: Emulated) {
+        let result = self.try_emulate(emulated);
+        self.raised(result);
+    }
+
+    /// [`Self::emulate`], its failure returned.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] for a value the protocol refuses, while a recording of the application's
+    /// input runs, and when the window cannot answer: nothing is set then.
+    #[track_caller]
+    pub fn try_emulate(&mut self, emulated: Emulated) -> Result<(), TestError> {
+        let step = self.step("emulate", Location::caller());
+        let _running = self.report.guard(step.verb, step.caller);
+        (emulated.to_wire())
+            .map_err(invalid_argument)
+            .and_then(|set| {
+                let params = EmulationParams::new(self.window, set);
+                self.connection.call::<EmulationSetPreferences>(params)
+            })
+            .map_err(|error| self.call_error(&step, None, error))?;
+        self.returned(&step, ());
+        Ok(())
     }
 
     /// Focus the one field `find` names, then put `text` in place of all it holds; an empty `text`
@@ -2100,6 +2195,14 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         }
     }
     found
+}
+
+/// The failure of a call whose arguments were refused before it was made, for `why`.
+fn invalid_argument(why: impl std::fmt::Display) -> CallError {
+    CallError::Failed(ErrorObject::new(
+        ErrorCode::InvalidArgument,
+        why.to_string(),
+    ))
 }
 
 #[cfg(test)]

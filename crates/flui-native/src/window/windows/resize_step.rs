@@ -145,6 +145,16 @@ mod tests {
     ///
     /// Red-check: leave out either end, and a frame there is shown without its size or the size
     /// without its frame.
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    /// -    let wait = if since < after {
+    /// +    let wait = if false {
+    /// ```
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    /// -    } else if until < before {
+    /// +    } else if false {
+    /// ```
     #[test]
     fn a_frame_and_its_size_fall_between_two_refreshes() {
         // 144 Hz: 6.94 ms.
@@ -161,6 +171,16 @@ mod tests {
     ///
     /// Red-check: keep either end whole, and a step at 360 Hz waits for the next refresh each time,
     /// so the drag gets one size in two.
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    /// -        BEFORE_REFRESH.min(eighth * 5),
+    /// +        BEFORE_REFRESH,
+    /// ```
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    /// -        AFTER_REFRESH.min(eighth * 2),
+    /// +        AFTER_REFRESH,
+    /// ```
     #[test]
     fn a_fast_display_leaves_a_time_to_present_in_each_refresh() {
         // 240 Hz: 4.16 ms, where 1 ms after one and 2.6 ms before the next.
@@ -183,6 +203,11 @@ mod tests {
     ///
     /// Red-check: ask the desktop first, and a window on a second display is presented by the
     /// refreshes of the first.
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    /// -    own.or_else(desktop).and_then(until_shown_with_size)
+    /// +    desktop().or(own).and_then(until_shown_with_size)
+    /// ```
     #[test]
     fn the_windows_own_display_says_when_a_frame_is_shown() {
         let timing = |since| {
@@ -204,6 +229,12 @@ mod tests {
     ///
     /// Red-check: take the time since its last refresh for a part of the period, and no moment
     /// of a fast one is early enough.
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    ///      } = timing;
+    /// -    let eighth = period / 8;
+    /// +    let eighth = (since + until) / 8;
+    /// ```
     #[test]
     fn a_silent_display_holds_a_frame_no_longer() {
         assert_eq!(wait_on_a_display(6940, 900_000, 4000), None);
@@ -255,6 +286,11 @@ mod tests {
     ///
     /// Red-check: propose the next one all the same, and a window whose drag shows an outline is
     /// drawn for sizes it never has; each step of a drag that ends in other sizes is drawn twice.
+    /// ```diff
+    /// src/window/windows/resize_step.rs
+    /// -            Self::Coming(_) | Self::Refused => Self::Refused,
+    /// +            Self::Coming(_) | Self::Refused => Self::Coming(next),
+    /// ```
     #[test]
     fn a_size_that_does_not_come_is_the_last_drawn_ahead() {
         let proposed = NextSize::Unknown.proposed(coming(400));

@@ -380,6 +380,16 @@ mod tests {
     /// AT-SPI entry: a panic in one is contained by the handler, which answers
     /// as if no listener ran, and the bridge stays usable. Red-check: call the
     /// listener outside `os_entry`.
+    /// ```diff linux
+    /// src/accessibility/bridge.rs
+    /// -        os_entry(
+    /// -            "an AccessKit action",
+    /// -            (),
+    /// -            AfterPanic::Answer(|()| ()),
+    /// -            || self.0.notify_action(request),
+    /// -        );
+    /// +        self.0.notify_action(request);
+    /// ```
     #[test]
     fn a_panicking_listener_stays_inside_its_handler() {
         let accessibility = UnixAccessibility::new();

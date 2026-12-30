@@ -307,6 +307,12 @@ fn a_window_that_closes_commits_what_it_accepted() {
 /// A window that closes lets go of a field it is asked to serve meanwhile.
 /// Red-check: leave that request in the queue, and the host keeps the field for as long
 /// as it lives itself.
+/// ```diff
+/// src/text/mirror_host.rs
+///          let_go(host, &mut failure);
+///      }
+/// -    drain(host, &mut failure);
+/// ```
 #[test]
 fn a_window_that_closes_keeps_no_field_asked_for_meanwhile() {
     let desk = Desk::new();

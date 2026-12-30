@@ -204,6 +204,10 @@ pub struct PipelineOwner {
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
 
+    /// The time line a perf span keeps of this window, written by each layout and each paint
+    /// while a strong handle of it lives (ADR-0603 §2).
+    work_track: std::rc::Weak<flui_foundation::work_track::WorkTrack>,
+
     /// The render objects whose paint panicked and has not succeeded since: the paint walk
     /// fills their boxes and leaves their subtrees out until their own state changes
     /// (ADR-0478 §3). See [`paint_poison::PaintPoison`].

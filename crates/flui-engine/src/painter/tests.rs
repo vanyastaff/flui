@@ -7,6 +7,7 @@ use super::FramePainter;
 
 mod among_occluders;
 mod band_route;
+mod beneath;
 mod blend_in_place;
 mod blur_sheets;
 mod box_parts;

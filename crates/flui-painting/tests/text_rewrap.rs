@@ -1630,6 +1630,7 @@ struct Taken {
     what: &'static str,
     /// Each piece with its size and how far apart its letters and words stand.
     spans: &'static [(&'static str, f64, f64, f64)],
+    align: TextAlign,
     direction: TextDirection,
     shown: (TextOverflow, TextWrap),
     indent: TextIndent,
@@ -1643,6 +1644,7 @@ const ANY_HEIGHT: f64 = f64::INFINITY;
 /// thousands: in the last box the text has the size, the lines and the glyphs a fresh one has there,
 /// and is drawn within what a measure of it says.
 pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
+    use TextAlign::{Justify, Start};
     use TextDirection::{Ltr, Rtl};
     use TextOverflow::{Ellipsis, StartEllipsis, Visible};
     use TextWrap::{Balance, NoWrap, Wrap};
@@ -1650,6 +1652,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "a line of two fonts, the last its box may have and then not",
             spans: &[("illTo. \u{304b}\u{306a}\u{3002}", 15.4, 0.0, 0.0)],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, Wrap),
             indent: TextIndent::None,
@@ -1658,6 +1661,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "a space that hangs past the left end of its line",
             spans: &[(" ", 10.0, 0.0, 0.0)],
+            align: Start,
             direction: Rtl,
             shown: (Ellipsis, Balance),
             indent: TextIndent::None,
@@ -1666,6 +1670,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "a mark whose letter is spaced closer than it is wide",
             spans: &[(" \u{301}", 10.0, -0.5, 0.0)],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, Balance),
             indent: TextIndent::None,
@@ -1674,6 +1679,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "an indented line that ends at the right",
             spans: &[(" ", 15.4, 0.0, 0.0)],
+            align: Start,
             direction: Rtl,
             shown: (Ellipsis, Wrap),
             indent: TextIndent::FirstLine(1.5),
@@ -1682,6 +1688,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "letters that run back into the box they left",
             spans: &[("\u{6f22}\u{5b57}", 10.0, -8.0, 0.0)],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, Wrap),
             indent: TextIndent::FirstLine(1.5),
@@ -1690,6 +1697,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "letters set far back over each other",
             spans: &[("  -1,234.5n\u{3000}", 11.3, -8.0, -10.0)],
+            align: Start,
             direction: Rtl,
             shown: (Ellipsis, Balance),
             indent: TextIndent::Hanging(2.3),
@@ -1698,6 +1706,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "a ligature in the last line of a lower box",
             spans: &[("(or)(or)waffle", 15.4, 0.0, 0.0)],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, Balance),
             indent: TextIndent::None,
@@ -1711,6 +1720,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                 0.0,
                 0.0,
             )],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, Balance),
             indent: TextIndent::None,
@@ -1728,6 +1738,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                 (" \u{301}\u{5e9}\u{5dc}", 10.0, 0.0, 0.0),
                 ("ill", 15.4, 2.0, 0.0),
             ],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, Wrap),
             indent: TextIndent::None,
@@ -1741,6 +1752,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                 2.0,
                 -10.0,
             )],
+            align: Start,
             direction: Ltr,
             shown: (Ellipsis, NoWrap),
             indent: TextIndent::None,
@@ -1752,6 +1764,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "a space no longer kerned to the word after it",
             spans: &[("\nAV\u{b}To.wafflewaffleill To.", 10.0, 0.0, 0.0)],
+            align: Start,
             direction: Rtl,
             shown: (Visible, Wrap),
             indent: TextIndent::None,
@@ -1764,10 +1777,61 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         Taken {
             what: "a letter wider than the last line its box may have",
             spans: &[("n", 16.0, 0.0, 0.0)],
+            align: Start,
             direction: Ltr,
             shown: (StartEllipsis, Wrap),
             indent: TextIndent::None,
             boxes: &[(0.0, ANY_HEIGHT), (0.0, 24.0)],
+        },
+        Taken {
+            what: "letters that run back into a wider and higher box",
+            spans: &[("\u{304b}\u{306a}\u{3002}", 10.0, -8.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::EachParagraph(0.7),
+            boxes: &[(0.0, 1.2), (1.0, 24.0)],
+        },
+        Taken {
+            what: "a stretched line above the one that is cut",
+            spans: &[("a long word", 16.0, 0.0, 0.0)],
+            align: Justify,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(64.552_750_134_669, ANY_HEIGHT), (65.552_750_134_669, 49.2)],
+        },
+        Taken {
+            what: "lines wider than their box, which round as they are placed",
+            spans: &[("\u{b}AVnna long wordn1,234.5\r\n", 15.4, 0.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (StartEllipsis, Wrap),
+            indent: TextIndent::Hanging(2.3),
+            boxes: &[(0.0, 49.2)],
+        },
+        Taken {
+            what: "a mark on a space that words set far back",
+            spans: &[("n \u{301}", 11.3, 0.0, -10.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(1.0, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "a last line that is not stretched",
+            spans: &[(
+                "\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}\u{6f22}\u{5b57}",
+                15.4,
+                0.0,
+                0.0,
+            )],
+            align: Justify,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(95.393_406_423_767_35, 1.2), (95.643_406_423_767_35, 49.2)],
         },
     ];
     let fonts = fonts();
@@ -1786,6 +1850,7 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
         let text_len = text.to_plain_text().len();
         let set = || {
             painter(text.clone())
+                .with_text_align(case.align)
                 .with_text_direction(case.direction)
                 .with_overflow(case.shown.0)
                 .with_wrap(case.shown.1)

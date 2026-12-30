@@ -642,6 +642,13 @@ mod tests {
     /// left alone.
     /// Red-check: count a drawable only once it is shown at a time, and the frame waits for
     /// its grace.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        self.unshown.retain(|present| present.number > number);
+    /// +        if at.is_some() {
+    /// +            self.unshown.retain(|present| present.number > number);
+    /// +        }
+    /// ```
     #[test]
     fn a_frame_waits_for_room_in_the_layer() {
         let (frames, looks) = frames_of_two();
@@ -683,6 +690,11 @@ mod tests {
     /// A drawable that nothing is presented in takes no room, and one presented without a
     /// frame of the window does.
     /// Red-check: count the drawables handed out, and the first case waits.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    ///  let slot = DrawableSlot::default();
+    /// +        let _ = self.presents.lock().makes(Instant::now());
+    /// ```
     #[test]
     fn what_is_presented_takes_room() {
         for (presented, room_left) in [(false, true), (true, false)] {
@@ -702,6 +714,14 @@ mod tests {
     /// The layer keeps what it holds as the renderer configures it again, and one that the
     /// renderer let go of holds nothing back.
     /// Red-check: start the count over, and the frame starts over a full layer.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        self.presents.lock().holds = latency;
+    /// +        *self.presents.lock() = LayerPresents {
+    /// +            holds: latency,
+    /// +            ..LayerPresents::default()
+    /// +        };
+    /// ```
     #[test]
     fn a_layer_configured_again_keeps_what_it_holds() {
         let (frames, _) = frames_of_two();
@@ -721,6 +741,11 @@ mod tests {
     /// AppKit draws a window when it wants to, over a full layer too: the frame starts, takes
     /// the request that waited, and a later one that waits has its whole grace.
     /// Red-check: start it as the held one, and the next grace is twice as long.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        let held = self.hold(frames, waits, now) != Some(FrameHold::Free);
+    /// +        let held = false;
+    /// ```
     #[test]
     fn a_frame_that_appkit_wants_waits_for_nothing() {
         let (frames, _) = frames_of_two();
@@ -785,8 +810,18 @@ mod tests {
     /// display shows nothing new for each refresh until then and the one after. A present not
     /// shown by then was not taken.
     ///
-    /// Red-check: leave the GPU's time out, and the slow frame is taken at 10 ms; count the
-    /// presents alone, or with one refresh more for any wait, and the slow one is seen too soon.
+    /// Red-check: leave the GPU's time out, and the slow frame is taken at 10 ms.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -            done: ends(last.map(|last| last.done), self.gpu.back()),
+    /// +            done: ends(last.map(|last| last.done), None),
+    /// ```
+    /// Or count the presents alone, and the slow one is seen too soon.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -            Some((taken, presents.max(self.unshown.len())))
+    /// +            Some((taken, self.unshown.len()))
+    /// ```
     #[test]
     fn a_present_is_taken_at_the_first_refresh_with_its_frame_done() {
         let ms = Duration::from_millis;
@@ -833,6 +868,12 @@ mod tests {
     /// comes after that refresh it does not.
     ///
     /// Red-check: ask for room again as the pass runs, and the frame is for no refresh.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        if waits && self.is_let_go(now) {
+    /// -            return Some(FrameHold::Free);
+    /// -        }
+    /// ```
     #[test]
     fn a_frame_let_go_keeps_its_refresh_until_the_display_pass() {
         let ms = Duration::from_millis;
@@ -841,7 +882,7 @@ mod tests {
             waits: true,
             saves: false,
         };
-        for (pass, is_for_one) in [(ms(1), true), (ms(400), false)] {
+        for (pass, is_for_one) in [(ms(2), true), (ms(400), false)] {
             let (frames, _) = frames_of_two();
             frames.gpu(AT_ONCE);
             frames.configured(Some(FrameLatency::Low));
@@ -1047,9 +1088,19 @@ mod tests {
     /// present waiting in the layer as with two, and where the work takes more than a refresh too.
     ///
     /// Red-check: leave the server's refresh out of the lead, and frames are late until each
-    /// step of it was learned from some; count a present that the server took until it is shown,
-    /// and with one waiting every second refresh shows none; cap the lead with that refresh in it
-    /// at two of them, and frames of 9 ms are a refresh older.
+    /// step of it was learned from some.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -            taken_before: period.unwrap_or_default() * depth,
+    /// +            taken_before: Duration::ZERO,
+    /// ```
+    /// Or count a present that the server took until it is shown, and with one waiting every
+    /// second refresh shows none.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        let waiting = self.unshown.len() - taken.iter().filter(|at| **at <= now).count();
+    /// +        let waiting = self.unshown.len();
+    /// ```
     #[test]
     fn a_frame_is_done_before_the_refresh_in_which_it_is_composed() {
         let period = u64::try_from(PERIOD.as_micros()).expect("a small number");
@@ -1083,6 +1134,11 @@ mod tests {
     ///
     /// Red-check: learn the refresh from late frames alone, and over a server that is slow from
     /// its 20th refresh a window of light frames loses 13, and one of `Low` every third.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -            self.depth.shown(present, period);
+    /// +            let _ = (present, period);
+    /// ```
     #[test]
     fn a_window_server_that_shows_frames_later_is_met() {
         let period = u64::try_from(PERIOD.as_micros()).expect("a small number");
@@ -1119,6 +1175,11 @@ mod tests {
     ///
     /// Red-check: take a present for late wherever the refresh before it was free, and windows
     /// of `Low` whose frames take more than a refresh start each a refresh sooner.
+    /// ```diff
+    /// src/owner/apple/server_depth.rs
+    /// -            is_free && !self.was_free && (self.refreshes + 1..=Self::MOST).contains(&least);
+    /// +            is_free && (self.refreshes + 1..=Self::MOST).contains(&least);
+    /// ```
     #[test]
     fn a_slower_display_is_no_slower_server() {
         let period = u64::try_from(PERIOD.as_micros()).expect("a small number");
@@ -1150,8 +1211,22 @@ mod tests {
     /// Another display has another window server's word to wait for: what the last one needed,
     /// and presents made for it, say nothing of this one.
     ///
-    /// Red-check: keep the depth, there or at another rate, or judge those presents by the new
-    /// display.
+    /// Red-check: keep the depth on another display.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        self.depth = ServerDepth::default();
+    /// ```
+    /// Or keep it at another rate.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        if is_another_rate || new.is_another_display {
+    /// +        if new.is_another_display {
+    /// ```
+    /// Or judge the presents made before by the new display.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -        self.unjudged = self.made;
+    /// ```
     #[test]
     fn another_display_starts_the_depth_over() {
         let ms = Duration::from_millis;
@@ -1194,6 +1269,13 @@ mod tests {
     /// frame among short ones does not make the next one's present look held for less.
     ///
     /// Red-check: take the time of the last frame told alone, and the depth is lost.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -                ends(last.map(|last| last.between[0]), self.gpu.iter().min()),
+    /// -                ends(last.map(|last| last.between[1]), self.gpu.iter().max()),
+    /// +                ends(last.map(|last| last.between[0]), self.gpu.back()),
+    /// +                ends(last.map(|last| last.between[1]), self.gpu.back()),
+    /// ```
     #[test]
     fn one_long_frame_does_not_hide_a_slow_server() {
         let ms = Duration::from_millis;
@@ -1214,7 +1296,12 @@ mod tests {
     /// Nor does a short frame before a long one make the long one's present look held: it was
     /// done later than the short one says.
     ///
-    /// Red-check: take the time of the last frame told alone, and the depth grows.
+    /// Red-check: tell the latest end by the last frame alone, and the depth grows.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -                ends(last.map(|last| last.between[1]), self.gpu.iter().max()),
+    /// +                ends(last.map(|last| last.between[1]), self.gpu.back()),
+    /// ```
     #[test]
     fn long_frames_among_short_ones_make_no_slow_server() {
         let ms = Duration::from_millis;
@@ -1241,6 +1328,11 @@ mod tests {
     ///
     /// Red-check: count a present as taken for longer than the refresh in which it is composed,
     /// and the thread stands for as long as the window is covered.
+    /// ```diff
+    /// src/owner/apple/layer_frames.rs
+    /// -            let in_time = (taken.first()).is_none_or(|first| now < seen(first) + period / 8);
+    /// +            let in_time = true;
+    /// ```
     #[test]
     fn a_covered_window_waits_without_a_drawable() {
         let (low, balanced) = (FrameLatency::Low, FrameLatency::Balanced);

@@ -298,6 +298,15 @@ impl PipelineOwner {
             crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
+        // A paint that only measures is no work of the frame, and writes no event (ADR-0603 §2).
+        let work_track = (recorded_for != RecordedFor::Measure)
+            .then(|| self.work_track.upgrade())
+            .flatten();
+        let work = work_track.as_deref().map(|track| {
+            use flui_foundation::work_track::{SubjectKey, WorkKind};
+            let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+            track.open(WorkKind::Paint, subject)
+        });
         let painted = flui_foundation::panic::catch(|| {
             let inside = site.inside(render_node);
             let anchor = inside.anchor.map(|frame| frame.at(inside.origin));
@@ -307,6 +316,7 @@ impl PipelineOwner {
             own_effect_layers(render_node.paint_effects(), site.origin, own_effects);
             (start, OwnReach::of(own_effects), inside)
         });
+        drop(work);
         let (start, own, inside) = match painted {
             Ok(recorded) => {
                 // Of a paint: a measure calls no poisoned node.

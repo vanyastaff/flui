@@ -1447,6 +1447,11 @@ mod cases {
     /// A window kept while it was open is unmapped, not destroyed, once it
     /// closes. Red-check: with `X11Window::retire` destroying the window
     /// whatever was recorded, the server no longer has the kept window.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -NativeFate::Keep => xcb.unmap_window(xid).map(drop),
+    /// +NativeFate::Keep => xcb.destroy_window(xid).map(drop),
+    /// ```
     fn a_window_kept_past_its_close_is_unmapped_not_destroyed() {
         close_a_kept_window(KeepAt::Open);
     }
@@ -1454,6 +1459,13 @@ mod cases {
     /// A keep the handler's release makes is honoured: the fate settles after
     /// the release. Red-check: with `X11Window::retire` settling the fate
     /// before the release, the server no longer has the kept window.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -let fate = retirement.settle();
+    /// @@
+    /// +let fate = retirement.settle();
+    ///  self.delivery.clear_then(move || {
+    /// ```
     fn a_keep_the_handler_release_makes_is_honoured() {
         close_a_kept_window(KeepAt::HandlerRelease);
     }
@@ -1462,6 +1474,11 @@ mod cases {
     /// reaches the caller, and the handler is still let go of and the X
     /// window destroyed. Red-check: with `X11Window::close` running its steps
     /// uncontained, the handler stays held and the server keeps the window.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -failure.contain(|| self.delivery.dispatch_close());
+    /// +self.delivery.dispatch_close();
+    /// ```
     fn a_close_whose_handler_panics_still_releases_the_window() {
         let platform = X11Platform::try_new().expect("the X11 platform");
         let server = RustConnection::connect(None)
@@ -2251,6 +2268,28 @@ mod cases {
     /// Red-check: write one of the two marks, leave the hint once the window
     /// has the focus or is hidden, ask for the end of no mark but the window's
     /// own, or leave the mark out as a hidden window is shown.
+    /// ```diff linux
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.send_state(StateAction::Add, mark, 0);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.ask_attention(false);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.record.borrow_mut().asks_attention = asks;
+    /// +let asked = std::mem::replace(&mut self.record.borrow_mut().asks_attention, asks);
+    /// @@
+    /// -} else {
+    /// -    self.send_state(StateAction::Remove, mark, 0);
+    /// +} else if asked {
+    /// +    self.send_state(StateAction::Remove, mark, 0);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -self.keep_attention();
+    /// ```
     fn a_window_asks_for_attention_until_it_has_the_focus() {
         const URGENCY: u32 = 1 << 8;
         /// `_NET_WM_STATE`'s actions.
@@ -2865,6 +2904,12 @@ mod cases {
     /// taking the selection and announcing it with `MANAGER` as one does.
     /// Red-check: hear no change of the selection's owner, and the window
     /// keeps saying it cannot tell a covering after each way of going.
+    /// ```diff linux
+    /// src/window/linux/x11/window/compositing.rs
+    /// -matches!(event, Event::XfixesSelectionNotify(notify) if self.heard && notify.selection == self.selection)
+    /// +let _ = event;
+    /// +false
+    /// ```
     fn a_compositing_manager_that_goes_gives_the_covering_report_back() {
         use flui_platform::WindowCapability;
         const UNAVAILABLE: WindowCapability =
@@ -3947,6 +3992,14 @@ mod cases {
     /// too when it closes without a word.
     ///
     /// Red-check: keep the saver suspended past the close; suspend nothing.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -self.screen_on.let_go();
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window/screen.rs
+    /// -saver.suspend(true);
+    /// ```
     fn a_window_keeps_the_servers_screen_saver_off() {
         use x11rb::protocol::screensaver::{ConnectionExt as _, State};
         use x11rb::protocol::xproto::{Blanking, Exposures, ScreenSaver};
@@ -4027,6 +4080,12 @@ mod cases {
     /// end of it, also by the window's close.
     ///
     /// Red-check: suspend the server's saver alone.
+    /// ```diff linux
+    /// src/window/linux/desktop_idle.rs
+    /// -if let Err(error) = keep(connect(), &application, dropped).await {
+    /// +let _ = (&application, dropped);
+    /// +if let Err(error) = Ok::<(), zbus::Error>(()) {
+    /// ```
     fn a_window_keeps_the_desktops_session_from_idling() {
         let Some(session) = SessionSaver::serve() else {
             eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");

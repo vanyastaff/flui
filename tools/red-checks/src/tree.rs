@@ -12,7 +12,7 @@ use crate::verdict::Verdict;
 /// A worktree of the checkout, with a build directory that stays for the next run.
 #[derive(Debug)]
 pub struct Tree {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// Held while the tree is in use: a second run waits, where it would judge by the first one's
     /// broken code.
     _lock: File,
@@ -73,14 +73,7 @@ impl Tree {
             package.display(),
             tail(&run)
         );
-        let listed = output(self.nextest(package, "list").args([
-            "--run-ignored",
-            "all",
-            "--message-format",
-            "oneline",
-            "-E",
-            &filter,
-        ]))?;
+        let listed = output(self.nextest(package, "list").args(LIST).arg(&filter))?;
         ensure!(
             listed.status.success(),
             "{}: nextest does not list the tests\n{}",
@@ -89,11 +82,7 @@ impl Tree {
         );
         Ok(Passed {
             package: package.to_owned(),
-            listed: String::from_utf8_lossy(&listed.stdout)
-                .lines()
-                .filter_map(|line| line.split_once(' '))
-                .map(|(binary, test)| (binary.to_owned(), test.to_owned()))
-                .collect(),
+            listed: listed_in(&listed),
         })
     }
 
@@ -119,9 +108,16 @@ impl Tree {
         Ok(Verdict::of(&run?, package, &named.site, test))
     }
 
-    fn nextest(&self, package: &Path, command: &str) -> Command {
-        let mut nextest = Command::new("cargo");
+    pub(crate) fn nextest(&self, package: &Path, command: &str) -> Command {
+        let mut nextest = self.cargo(package);
+        nextest.args(["nextest", command, "--locked", "--all-features"]);
         nextest
+    }
+
+    /// Cargo as every build here runs it, in `package`.
+    pub(crate) fn cargo(&self, package: &Path) -> Command {
+        let mut cargo = Command::new("cargo");
+        cargo
             .current_dir(self.root.join(package))
             // The worktree's build is its own: the checkout's would hold broken code.
             .env_remove("CARGO_TARGET_DIR")
@@ -132,13 +128,12 @@ impl Tree {
             // this one takes 20, and its tests run in one.
             .env("CARGO_PROFILE_DEV_OPT_LEVEL", "0")
             // A break may leave an import or a parameter without use.
-            .env("CARGO_BUILD_WARNINGS", "allow")
-            .args(["nextest", command, "--locked", "--all-features"]);
-        nextest
+            .env("CARGO_BUILD_WARNINGS", "allow");
+        cargo
     }
 }
 
-const RUN: [&str; 7] = [
+pub(crate) const RUN: [&str; 7] = [
     "--no-fail-fast",
     // One left out of ordinary runs would pass unrun, and seem to notice nothing.
     "--run-ignored",
@@ -148,6 +143,18 @@ const RUN: [&str; 7] = [
     "--final-status-level",
     "none",
 ];
+
+/// Lists the tests that the filter after it takes.
+pub(crate) const LIST: [&str; 5] = ["--run-ignored", "all", "--message-format", "oneline", "-E"];
+
+/// Each test that such a list names: its binary by nextest's id, and its path in that.
+pub(crate) fn listed_in(list: &Output) -> Vec<(String, String)> {
+    String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(binary, test)| (binary.to_owned(), test.to_owned()))
+        .collect()
+}
 
 /// The tests of a package that pass on the code as it is, each with the binary that holds it.
 #[derive(Debug)]
@@ -180,11 +187,11 @@ impl Passed {
     }
 }
 
-fn filter_of(tests: &[&str]) -> String {
+pub(crate) fn filter_of(tests: &[&str]) -> String {
     format!("test(/(^|::)({})$/)", tests.join("|"))
 }
 
-fn output(nextest: &mut Command) -> Result<Output> {
+pub(crate) fn output(nextest: &mut Command) -> Result<Output> {
     nextest.output().context("cargo nextest starts")
 }
 

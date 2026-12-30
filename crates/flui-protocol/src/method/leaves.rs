@@ -13,9 +13,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    ClockSet, DialogSetAnswerer, EventsSubscribe, EventsUnsubscribe, Hold, InputInject,
-    InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus, PerfStart, PerfStop,
-    RecordingStart, RecordingStop,
+    ClockSet, DialogSetAnswerer, EmulationSetPreferences, EventsSubscribe, EventsUnsubscribe, Hold,
+    InputInject, InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus,
+    PerfRead, PerfStart, PerfStop, RecordingStart, RecordingStop,
 };
 use crate::input::{
     ActionSequence, InputSource, KeyAction, PointerAction, PointerButton, ScrollPhase,
@@ -141,6 +141,13 @@ impl Touching for DialogSetAnswerer {
     }
 }
 
+/// Writes the preferences the lease sets for the window, the empty set writing none.
+impl Touching for EmulationSetPreferences {
+    fn touch(_: &Self::Params) -> Touch {
+        Touch::Sets
+    }
+}
+
 /// A report writes the window's one status for the caller, `succeeded` writing none.
 impl Touching for OverlayShowBuildStatus {
     fn touch(_: &Self::Params) -> Touch {
@@ -152,6 +159,13 @@ impl Touching for OverlayShowBuildStatus {
 impl Touching for InputReleaseActions {
     fn touch(_: &Self::Params) -> Touch {
         Touch::Sets
+    }
+}
+
+/// Reads the time line the lease's span asked for, and leaves the span running.
+impl Touching for PerfRead {
+    fn touch(_: &Self::Params) -> Touch {
+        Touch::Passes
     }
 }
 

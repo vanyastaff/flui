@@ -76,8 +76,8 @@ mod tests {
     /// nothing; the update lands once it returns, and an update of a window
     /// no wrapper holds any more records nothing.
     ///
-    /// Red-check: share the record as `Arc<Mutex<_>>` and hold the lock across
-    /// the update, and the nested read waits on its own thread forever.
+    /// Holding a lock on the record across the update would leave that read waiting on its own
+    /// thread.
     #[test]
     fn a_read_inside_a_record_update_sees_the_last_record_set() {
         let shared = Rc::new(Cell::new(record(400.0)));

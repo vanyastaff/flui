@@ -651,6 +651,16 @@ fn a_recovered_read_outside_a_turn_wakes_the_owner() {
 ///
 /// Red-check: wake for no notice of a read that ended; wake for the ones of a
 /// read that answered alone.
+/// ```diff
+/// src/preferences/read.rs
+/// -        if self.admission.take_notice_unread() && !signal.in_application_turn() {
+/// +        if false {
+/// ```
+/// ```diff
+/// src/preferences/read.rs
+/// -        if self.admission.take_notice_unread() && !signal.in_application_turn() {
+/// +        if self.admission.take_notice_unread() && matches!(read, Some(Ok(_))) {
+/// ```
 #[test]
 fn a_turn_refused_inside_a_read_runs_again() {
     for answer in [Answer::Values, Answer::Error] {

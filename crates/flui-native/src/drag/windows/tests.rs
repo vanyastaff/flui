@@ -452,7 +452,7 @@ fn shown_windows() -> Vec<String> {
 /// the foreground (the test desktop, ADR-0355) a window raised later does not
 /// stay above it, so for a point over both OLE's loop and `WindowFromPoint`
 /// answer the earlier case's window, and a drag over the later one never
-/// enters it. Runs last. Red-check: remove `Window`'s `Drop`.
+/// enters it. Runs last. Without the test `Window`'s `Drop` it fails.
 fn no_case_leaves_a_window_shown() {
     let _ = pump_until(|| false, Duration::from_millis(50));
     assert_eq!(shown_windows(), Vec::<String>::new());
@@ -1325,6 +1325,13 @@ fn a_second_window_repaints_while_the_modal_loop_rests() {
 /// while the loop rests. It proves this where no input reaches the loop (the
 /// run's own test desktop); where input reached it early (a desktop that takes
 /// input) it says it cannot verify, whatever `FLUI_REQUIRE_INPUT_DESKTOP` says.
+/// ```diff windows
+/// src/owner/windows/modal_loop.rs
+/// -            pace.woken = true;
+/// -        }
+/// -        door.thread.unpark();
+/// +        }
+/// ```
 fn work_from_another_thread_reaches_a_resting_drag_loop() {
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
@@ -1426,6 +1433,16 @@ fn work_from_another_thread_reaches_a_resting_drag_loop() {
 /// target's method tells the thread's modal loops that the platform's code
 /// ran, and a running pacing whose timer had stopped asks again. Red-check:
 /// leave `com_method` without the guard, and the timer stays stopped.
+/// ```diff windows
+/// src/drag/windows/com.rs
+///  fn com_method<R>(body: impl FnOnce() -> windows_core::Result<R>) -> windows_core::Result<R> {
+///      os_entry(
+///          "OLE drag and drop",
+///          (),
+///          AfterPanic::Answer(|()| Err(E_UNEXPECTED.into())),
+///          || {
+/// -            let _ask_again = ModalLoops::ask_again_on_this_thread();
+/// ```
 fn a_com_entry_asks_a_running_modal_loop_again() {
     use crate::owner::modal_pace::PaceTimer;
 
@@ -1672,14 +1689,15 @@ impl Drop for Released {
     }
 }
 
-/// `request(ended)` whose provider sets `released` as it goes, and whose
-/// end hook panics after recording the end when `end_panics`.
+/// `request(ended)` whose provider sets `released` as it goes, and whose end hook
+/// records an end only while the provider lives, then panics when `end_panics`.
 fn releasing_request(
     ended: &Rc<Cell<Option<OsDragEnd>>>,
     released: &Rc<Cell<bool>>,
     end_panics: bool,
 ) -> OsDragRequest {
     let capture = Released(Rc::clone(released));
+    let gone = Rc::clone(released);
     let OsDragParts {
         terms,
         press,
@@ -1695,7 +1713,9 @@ fn releasing_request(
             serve(index)
         }),
         Box::new(move |how| {
-            end(how);
+            if !gone.get() {
+                end(how);
+            }
             assert!(!end_panics, "a session's end hook panicked");
         }),
     )
@@ -1704,6 +1724,11 @@ fn releasing_request(
 /// A provider that panics serving a fetch is dropped at once, contained, and
 /// is not called again: later fetches are refused (ADR-0281). Red-check: put
 /// the panicked provider back in its slot.
+/// ```diff windows
+/// src/drag/windows/com.rs
+/// -            crate::owner::panic_boundary::contain_owner_callback(|| drop(provider));
+/// +            let _ = lease.borrow_mut().replace(provider);
+/// ```
 fn a_provider_that_panicked_is_dropped_and_not_called_again() {
     use crate::drag::windows::crossing::NativeFormat;
 
@@ -1761,7 +1786,12 @@ fn pending(
 
 /// A request begun by a press that has ended is refused, though the same
 /// mouse is pressed again and holds its button: the session would start from
-/// that later press. Red-check: resolve the contact by its pointer id.
+/// that later press. Red-check: take whatever press is open for the one named.
+/// ```diff windows
+/// src/input/assembly/registry.rs
+/// -            .find(|open| open.id == press)
+/// +            .find(|_| true)
+/// ```
 fn a_request_from_a_press_the_window_does_not_hold_is_refused() {
     use crate::input::assembly::{NativeContact, ReadingAction};
     use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerKind};
@@ -1815,6 +1845,13 @@ fn a_request_from_a_press_the_window_does_not_hold_is_refused() {
 /// window goes, and its provider is released after, when that end hook
 /// panics too (ADR-0281). Red-check: release the provider before telling
 /// the end.
+/// ```diff windows
+/// src/drag/windows.rs
+/// -    contain_owner_callback(|| on_end(OsDragEnd::Cancelled));
+/// -    contain_owner_callback(|| drop(provider));
+/// +    contain_owner_callback(|| drop(provider));
+/// +    contain_owner_callback(|| on_end(OsDragEnd::Cancelled));
+/// ```
 fn a_pending_session_is_cancelled_with_its_platform() {
     for end_panics in [false, true] {
         let (ended, released) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
@@ -1831,8 +1868,13 @@ fn a_pending_session_is_cancelled_with_its_platform() {
 
 /// A platform dropped by an unwind with a session pending still ends it: its
 /// end hook is told `Cancelled` and its provider released, each contained,
-/// and the unwind goes on (ADR-0281). Red-check: skip `OwnerDrag`'s pending
-/// session while the thread unwinds.
+/// and the unwind goes on (ADR-0281). Red-check: drop `OwnerDrag`'s pending
+/// session unheard while the thread unwinds.
+/// ```diff windows
+/// src/drag/windows.rs
+/// -        let pending = self.pending.borrow_mut().take();
+/// +        let pending = self.pending.borrow_mut().take().filter(|_| !std::thread::panicking());
+/// ```
 fn a_pending_session_ends_when_its_platform_unwinds() {
     let (ended, released) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
     let session = releasing_request(&ended, &released, false);
@@ -1860,6 +1902,12 @@ fn a_pending_session_ends_when_its_platform_unwinds() {
 /// A drag source reads the contacts of the window it was made for, never of
 /// a window the OS later built behind the same handle. Red-check: read the
 /// context by handle alone in `press_kind`.
+/// ```diff windows
+/// src/input/windows/mod.rs
+///      ) -> Option<flui_platform::input::pointer::PointerKind> {
+/// -        let input = self.of(window)?;
+/// +        let input = self.by_handle(window.hwnd())?;
+/// ```
 fn a_drag_source_reads_only_its_own_windows_contacts() {
     use crate::owner::windows::WindowRef;
     use flui_platform::input::pointer::{PenTool, PointerKind};
@@ -1932,6 +1980,11 @@ fn a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing() {
 /// user drags.
 /// Red-check: run the session whatever the owner waits for, and it ended before
 /// the drop returned.
+/// ```diff windows
+/// src/drag/windows.rs
+/// -        if self.owner.running.get() || self.owner.dropping.get().is_some() {
+/// +        if self.owner.running.get() {
+/// ```
 fn a_session_accepted_while_a_drop_waits_starts_after_it() {
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
@@ -1990,7 +2043,7 @@ fn a_session_accepted_while_a_drop_waits_starts_after_it() {
 /// The user's input stays in the queue while a drop waits, for the loop the drop
 /// returns to: a press taken there could start a move or a menu, whose loop would
 /// keep the drop's source.
-/// Red-check: take every message in `wait_running_messages`.
+/// Taking every message in `wait_running_messages` fails it.
 fn the_users_input_waits_for_the_drop_to_return() {
     if !takes_the_users_input("the user's input while a drop waits") {
         return;

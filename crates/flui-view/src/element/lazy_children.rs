@@ -21,6 +21,7 @@ use flui_foundation::{ElementId, SaltedKey, ViewKey};
 use flui_rendering::lazy::LazySlot;
 use flui_rendering::lazy::{KeyRegion, LazyKey, MAX_BUILT_PER_SERVICE};
 
+use crate::element::child_manager::ServicePass;
 use crate::key::hash_index::KeyHashIndex;
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic};
 use crate::tree::id_reconcile::can_update_by_id;
@@ -47,6 +48,10 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     /// for the residents, whose content it cannot compare. It is cleared once every resident was
     /// refreshed, so a service that panicked on the way owes the reconcile again.
     stale: bool,
+    /// The children a reconcile moved to another key, ascending by id, until a later `Build` finds
+    /// nothing to build. Extents are kept by key, so a region stated before the children at the
+    /// new keys were laid out may leave out one the viewport shows.
+    moved: Vec<ElementId>,
     /// The keys taken from the demand, ascending.
     wanted: Vec<K>,
     /// The keys the builder answered `None` for in this service.
@@ -132,6 +137,7 @@ impl<K: LazyKey> LazyChildren<K> {
             residents: Vec::new(),
             spare: Vec::new(),
             stale: false,
+            moved: Vec::new(),
             wanted: Vec::new(),
             declined: Declined::NONE,
             built: 0,
@@ -186,6 +192,7 @@ impl<K: LazyKey> LazyChildren<K> {
     /// Drops every entry without touching the tree: the children retire with their host.
     pub(crate) fn clear(&mut self) {
         self.residents.clear();
+        self.moved.clear();
     }
 
     /// The delegate changed: the next service updates the residents from it.
@@ -214,6 +221,7 @@ impl<K: LazyKey> LazyChildren<K> {
     /// answers for the keys.
     pub(crate) fn serve(
         &mut self,
+        pass: ServicePass,
         region: K::Region,
         source: &ChildSource<'_, K>,
         scope: &mut ServiceScope<'_, '_>,
@@ -224,7 +232,8 @@ impl<K: LazyKey> LazyChildren<K> {
         self.wanted.retain(|&key| (source.holds)(key));
         self.resolve_held(scope);
         let mut judged = true;
-        if self.stale {
+        let reconciles = self.stale;
+        if reconciles {
             let owner = &mut *scope.owner;
             owner.global_key_reservations.note_items_refresh(scope.host);
             worked |= self.reconcile(region, source, scope);
@@ -240,7 +249,12 @@ impl<K: LazyKey> LazyChildren<K> {
         } else {
             worked |= self.has_leaving(region);
         }
-        worked |= self.build_wanted(region, source, scope);
+        let built = self.build_wanted(region, source, scope);
+        worked |= built;
+        if pass == ServicePass::Build && !reconciles && !built && !self.moved.is_empty() {
+            self.moved.clear();
+            worked |= self.evict(region, scope);
+        }
         self.collect_pinned(region, scope);
         worked
     }
@@ -272,18 +286,21 @@ impl<K: LazyKey> LazyChildren<K> {
         })
     }
 
-    /// Evicts every resident but those `region` holds and those a lease holds. Says whether it evicted
-    /// one.
+    /// Evicts every resident but those `region` holds, those a lease holds and those that moved. Says
+    /// whether it evicted one or left one that moved for a later region.
     fn evict(&mut self, region: K::Region, scope: &mut ServiceScope<'_, '_>) -> bool {
-        let held = &self.held;
+        let (held, moved) = (&self.held, &self.moved);
         let mut sweep = Sweep::over(&mut self.residents);
-        let mut evicted = false;
+        let mut worked = false;
         while let Some((_, resident)) = sweep.next() {
             if region.contains(resident.key) || held.binary_search(&resident.child).is_ok() {
                 sweep.keep(resident);
+            } else if moved.binary_search(&resident.child).is_ok() {
+                sweep.keep(resident);
+                worked = true;
             } else {
                 evict_child(resident, scope);
-                evicted = true;
+                worked = true;
             }
         }
         drop(sweep);
@@ -299,7 +316,7 @@ impl<K: LazyKey> LazyChildren<K> {
                 "a lazy host evicted with keep-alive holds"
             );
         }
-        evicted
+        worked
     }
 
     /// Builds the wanted keys that are absent, at most [`MAX_BUILT_PER_SERVICE`] with those the
@@ -619,17 +636,21 @@ impl<K: LazyKey> LazyChildren<K> {
             "BUG: a reconcile leaves one resident at a key"
         );
 
-        let mut moved = false;
+        let moved = &mut self.moved;
+        let mut worked = false;
         for (key, old, slot) in survivors() {
             if old.key == key {
                 tree.stamp_lazy_child(old.child, slot);
             } else {
+                moved.push(old.child);
                 tree.relocate_lazy_child(old.child, slot);
                 tracing::trace!(from = ?old.key, to = ?key, child = ?old.child, "moved a lazy child");
-                moved = true;
+                worked = true;
             }
         }
-        moved
+        moved.sort_short();
+        moved.dedup();
+        worked
     }
 
     /// Updates the residents the views claimed and mounts the other views inside the region, each

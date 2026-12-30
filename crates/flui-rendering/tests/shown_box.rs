@@ -593,8 +593,7 @@ fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
 /// ```diff
 /// src/layout/pose.rs
 ///             effects.track = Some(Arc::clone(track));
-/// -            effects
-/// +            effects.with_transform(self.transform)
+/// +            effects.transform = Some(self.transform);
 /// ```
 /// Red-check: hit the box under the matrix.
 /// ```diff
