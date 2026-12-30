@@ -331,6 +331,10 @@ Two answers are FLUI's own. The intrinsic extent across the scroll axis is
 asked of the child with no extent along it, since layout gives the child none.
 What its semantics keep past the edge is the cache extent of a sliver viewport.
 
+With `set_wraps_first` the child has the viewport's own bound along the scroll axis too, though no
+less than its least intrinsic extent, so its text wraps before anything scrolls, as a table does
+in a CSS box with `overflow-x: auto`.
+
 It answers no baseline: the child's moves with the scroll, and a parent that
 aligns by it would move with it. `harness_single_child_viewport_*` pin the size
 under each kind of constraint, the placement in the four directions, the clip and
@@ -791,6 +795,11 @@ query's time, and has the coordinates of the track at rest (`Pose`).
 `harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits one within half a pixel
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
+
+**A matrix an animation holds** is `RenderAnimatedMatrix`, for a scene a gesture pans: the fork is
+that of `RenderTransform`, since a scene lies at rest most of the time, and the node reads its
+matrix as `RenderAnimatedTransform` does
+(`harness_animated_matrix_is_shown_as_the_animation_goes`).
 
 **Choice:** `RenderAnimatedTransform` holds its source's value and `is_animating()` as one reading, taken
 before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,

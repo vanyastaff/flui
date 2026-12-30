@@ -703,14 +703,15 @@ pub struct DataTableThemeData {
     /// Overrides each data row's minimum height. Defaults to
     /// `kMinInteractiveDimension` (`48.0`).
     pub data_row_min_height: Option<f64>,
-    /// Overrides each data row's maximum height. Defaults to
-    /// `kMinInteractiveDimension` (`48.0`).
+    /// Overrides each data row's maximum height. By default a `DataTable`'s row is as tall as its
+    /// tallest cell, and a `SliverDataTable`'s is `kMinInteractiveDimension` (`48.0`).
     pub data_row_max_height: Option<f64>,
     /// Overrides the data cells' text style. Defaults to `TextTheme.bodyMedium`.
     pub data_text_style: Option<TextStyle>,
     /// Overrides the heading row's background color, per state.
     pub heading_row_color: Option<StateColor>,
-    /// Overrides the heading row's height. Defaults to `56.0`.
+    /// Overrides the heading row's height. Defaults to `56.0`, which a `DataTable`'s heading outgrows
+    /// with its text.
     pub heading_row_height: Option<f64>,
     /// Overrides the heading cells' text style. Defaults to `TextTheme.titleSmall`.
     pub heading_text_style: Option<TextStyle>,

@@ -1791,7 +1791,7 @@ impl DrawItem {
     /// attachment as it is.
     pub(crate) fn is_shown_by_a_segment(&self) -> bool {
         match self {
-            Self::OpacityLayer(layer) => layer.shown_as.is_some(),
+            Self::OpacityLayer(layer) => !layer.shown_as.is_empty(),
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
             Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
@@ -1926,9 +1926,9 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Which half of a layer with a native view in it this is, if one.
     pub(crate) half: Option<super::compositor::GroupHalf>,
-    /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
-    /// nothing into the attachment.
-    pub(crate) shown_as: Option<ShownContent>,
+    /// Its numbers where a segment draws its quads (`record::content_place`), so that its own turn draws
+    /// nothing into the attachment: its own, and those of the layers inside others that share its target.
+    pub(crate) shown_as: SmallVec<[ShownContent; 1]>,
     /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
     pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer

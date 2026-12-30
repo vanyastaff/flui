@@ -582,17 +582,24 @@ connected to goes on as it was, one that keeps a single instance too: a process 
   those of the layer or the semantics node that belongs to it as well. The heading of each leads to it
   in its own tree. A node stays selected as you go from one tree to another.
 
-"Time line" in the bar shows the work of the window in place of the three panes. While "Record" is
-on, the app times every build, layout and paint of the window, and the inspector draws them as
-nested bars on one axis of time, under the steps of the raster and the passes of the GPU of each
-frame. While "Follow" is on the chart shows the last frame that built, laid out or painted
-something, fit to the pane. A wheel zooms around the pointer and a drag moves the chart; Page Down
-and Page Up go from one such frame to the next, passing over the turns of the window that had
+"Time line" in the bar shows the work of the window in place of the three panes, under the strip of
+its frames. While "Record" is on, the app times every build, layout and paint of the window, and the
+inspector draws them as nested bars on one axis of time, under the steps of the raster and the passes
+of the GPU of each frame. Where that work, without the raster and the GPU, goes on past the display's
+period, the chart is tinted. While "Follow" is on the chart shows the last frame that built, laid out
+or painted something, fit to the pane. A frame clicked in the strip is shown in its place, if it was
+recorded, until "Follow" is pressed. A wheel zooms around the pointer and a drag moves the chart; Page
+Down and Page Up go from one such frame to the next, passing over the turns of the window that had
 nothing to do, Home shows all that is still kept (the oldest frames go once a quarter of a million
-events are held) and End follows the app again. The bar under the pointer, or the one a click
-chose, says what it timed, how long it took, the frame it belongs to and, for a view, the line that
-created it. What was recorded stays on the screen once "Record" is off, and the next recording
-begins an empty chart; an app that records nothing times nothing.
+events are held) and End follows the app again.
+
+Under the chart stand the bar under the pointer, or the one a click chose, with what it timed, how
+long it took, the frame it belongs to and, for a view, the line that created it; how the time of that
+bar's frame splits into build, layout, paint, raster and GPU, a redraw of it left out; and the five
+widgets or render objects that took the most of it by themselves, without what they held. With no bar
+pointed at or chosen the last two are of the last frame on the chart. What was recorded stays on the
+screen once "Record" is off, and the next recording begins an empty chart; an app that records nothing
+times nothing.
 
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A

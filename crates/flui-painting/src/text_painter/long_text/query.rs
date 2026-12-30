@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{Offset, Rect, Size};
 
-use super::blocks::{Block, LaidBlock};
+use super::blocks::{Block, LaidBlock, LinesMemo};
 use super::{Laid, LongTextPainter, first_baseline};
 use crate::text_boundaries::word_at;
 use crate::typography::{
@@ -20,14 +20,14 @@ use crate::typography::{
 pub struct LineLayouts<'a> {
     /// The byte of the text the lines count theirs from.
     pub start: usize,
-    /// How many lines of the text are above the first.
-    pub first_line: usize,
     /// How far down the text the lines count their tops from.
     pub top: f64,
     /// The text the lines hold, their breaks included.
     pub text: &'a str,
     /// The lines.
     pub lines: &'a [TextLineLayout],
+    /// What the last reader of these lines kept of them.
+    pub memo: &'a LinesMemo,
 }
 
 impl LongTextPainter {
@@ -224,10 +224,10 @@ impl LongTextPainter {
             let (block, laid) = self.laid(index);
             LineLayouts {
                 start: block.start,
-                first_line: block.first_line,
                 top: block.top,
                 text: &self.text[block.text()],
                 lines: laid.layout.line_layouts(),
+                memo: &laid.memo,
             }
         })
     }

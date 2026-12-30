@@ -39,6 +39,7 @@ use super::bounds::SlotRuns;
 use super::content::{Entry, EntryIndex};
 use super::holders::Feature;
 use super::id::NodeKey;
+use super::table::Reader;
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
@@ -86,6 +87,20 @@ pub(crate) struct Geometry<'v> {
     clip_hides: bool,
     /// When its tracks are read. Bounds a version stores hold at any time whatever this says.
     moment: Moment,
+}
+
+/// Reads [`Geometry::slot_scope`] of children slotted near each other: keys minted together
+/// stand in one leaf of the version's table, which is found once for a run of them.
+pub(crate) struct SlotScopes<'v>(Reader<'v, NodeRecord>);
+
+impl SlotScopes<'_> {
+    /// What the child boundary `child` draws in its parent's space.
+    pub(crate) fn of(&mut self, child: NodeKey) -> Scope {
+        let record = (self.0.get(child.table_key()))
+            .filter(|record| record.is(child))
+            .expect("BUG: a slot's node is in its version");
+        Scope::slotted(record)
+    }
 }
 
 impl<'v> Geometry<'v> {
@@ -414,7 +429,7 @@ impl<'v> Geometry<'v> {
             };
             *into = into.join(left.inside.through(&links, to));
         };
-        let mut nodes = self.version.nodes.reader();
+        let mut slots = self.slot_scopes();
         let kept = unfiltered && self.reads_as_kept(outer);
         let mut next_effect = first_effect;
         let mut at = 0;
@@ -483,12 +498,8 @@ impl<'v> Geometry<'v> {
                         at += covered - 1;
                         continue;
                     }
-                    let child = nodes
-                        .get(node.key().table_key())
-                        .filter(|record| record.is(node.key()))
-                        .expect("BUG: a slot's node is in its version");
                     let into = open.last_mut().map_or(&mut whole, |open| &mut open.inside);
-                    *into = into.join(Scope::slotted(child));
+                    *into = into.join(slots.of(node.key()));
                 }
                 // The structural entries hold no chunk.
                 Entry::Chunk { .. } => {}
@@ -504,6 +515,11 @@ impl<'v> Geometry<'v> {
     /// space, from its stored bounds.
     pub(crate) fn slot_scope(self, child: NodeKey) -> Scope {
         Scope::slotted(self.record(child))
+    }
+
+    /// [`Self::slot_scope`] of children slotted near each other, asked one after another.
+    pub(crate) fn slot_scopes(self) -> SlotScopes<'v> {
+        SlotScopes(self.version.nodes.reader())
     }
 
     /// Whether the child boundary `child` draws the same in its parent's

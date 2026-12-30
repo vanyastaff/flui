@@ -108,7 +108,9 @@ fn selection_owner_with(count: u32) -> SemanticsOwner {
             TextRun::try_new(parts).expect("a bench run is well formed"),
         ])
         .expect("one run")
-        .with_run_identities(identities.allocate(1).expect("bench identities fit"))
+        .with_run_identities(vec![
+            identities.allocate(1).expect("bench identities fit").into(),
+        ])
         .expect("one identity per run");
         text.config_mut().set_role(SemanticsRole::None);
         text.config_mut().add_anchor(anchor.clone());

@@ -1,5 +1,5 @@
-//! The actions that answer [`ZoomIntent`] and [`PanIntent`] inside a viewer, and
-//! the mount that places the viewer's gesture alternatives around its content.
+//! The actions that answer [`ZoomIntent`] and [`PanIntent`] inside a scene, and
+//! the mount that places the scene's gesture alternatives around its content.
 
 use std::rc::Rc;
 
@@ -7,16 +7,17 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, IntoView, View, ViewState};
 
-use super::types::{PanIntent, ZoomIntent};
-use super::viewer_core::ViewerCore;
+use super::input::{PanIntent, ZoomIntent};
+use super::mounted::MountedScene;
+use super::rules::SceneRules;
 use crate::{Action, ActionOutcome, Focus, GestureAlternatives};
 
-/// Answers [`ZoomIntent`] for everything inside the viewer.
-pub(super) struct ZoomAction(pub(super) Rc<ViewerCore>);
+/// Answers [`ZoomIntent`] for everything inside the scene.
+pub(super) struct ZoomAction<R: SceneRules>(pub(super) Rc<MountedScene<R>>);
 
-impl Action<ZoomIntent> for ZoomAction {
+impl<R: SceneRules> Action<ZoomIntent> for ZoomAction<R> {
     fn is_enabled(&self, _intent: &ZoomIntent) -> bool {
-        self.0.config.get().scale_enabled
+        self.0.input.get().scale_enabled
     }
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &ZoomIntent) -> ActionOutcome {
@@ -24,25 +25,25 @@ impl Action<ZoomIntent> for ZoomAction {
     }
 }
 
-/// Answers [`PanIntent`] for everything inside the viewer.
-pub(super) struct PanAction(pub(super) Rc<ViewerCore>);
+/// Answers [`PanIntent`] for everything inside the scene.
+pub(super) struct PanAction<R: SceneRules>(pub(super) Rc<MountedScene<R>>);
 
-impl Action<PanIntent> for PanAction {
+impl<R: SceneRules> Action<PanIntent> for PanAction<R> {
     fn invoke(&self, _ctx: &mut EventContext<'_>, intent: &PanIntent) -> ActionOutcome {
         ActionOutcome::performed_if(self.0.pan_step(*intent))
     }
 }
 
-/// Mounts the alternatives around the viewer's content, and resolves their
-/// first command from below the viewer's own actions for the double tap.
+/// Mounts the alternatives around the scene's content, and resolves their
+/// first command from below the scene's own actions for the double tap.
 #[derive(Clone)]
-pub(super) struct AlternativesMount {
+pub(super) struct AlternativesMount<R: SceneRules> {
     pub(super) alternatives: GestureAlternatives,
-    pub(super) core: Rc<ViewerCore>,
+    pub(super) core: Rc<MountedScene<R>>,
     pub(super) content: BoxedView,
 }
 
-impl std::fmt::Debug for AlternativesMount {
+impl<R: SceneRules> std::fmt::Debug for AlternativesMount<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AlternativesMount")
             .field("alternatives", &self.alternatives)
@@ -50,7 +51,7 @@ impl std::fmt::Debug for AlternativesMount {
     }
 }
 
-impl View for AlternativesMount {
+impl<R: SceneRules> View for AlternativesMount<R> {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
     }
@@ -60,7 +61,7 @@ impl View for AlternativesMount {
 /// of `build`.
 pub(super) struct AlternativesMountState;
 
-impl StatefulView for AlternativesMount {
+impl<R: SceneRules> StatefulView for AlternativesMount<R> {
     type State = AlternativesMountState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
@@ -68,8 +69,8 @@ impl StatefulView for AlternativesMount {
     }
 }
 
-impl ViewState<AlternativesMount> for AlternativesMountState {
-    fn apply_view(&mut self, view: &AlternativesMount, ctx: &dyn BuildContext) {
+impl<R: SceneRules> ViewState<AlternativesMount<R>> for AlternativesMountState {
+    fn apply_view(&mut self, view: &AlternativesMount<R>, ctx: &dyn BuildContext) {
         let outgoing = view
             .core
             .command
@@ -77,7 +78,7 @@ impl ViewState<AlternativesMount> for AlternativesMountState {
         drop(outgoing);
     }
 
-    fn build(&self, view: &AlternativesMount, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &AlternativesMount<R>, _ctx: &dyn BuildContext) -> impl IntoView {
         view.alternatives.clone().child(RowFocusProbe {
             core: Rc::clone(&view.core),
             child: view.content.clone(),
@@ -85,20 +86,20 @@ impl ViewState<AlternativesMount> for AlternativesMountState {
     }
 }
 
-/// Records the focus node of the alternatives' row the viewer sits in.
+/// Records the focus node of the alternatives' row the scene sits in.
 #[derive(Clone)]
-pub(super) struct RowFocusProbe {
-    pub(super) core: Rc<ViewerCore>,
+pub(super) struct RowFocusProbe<R: SceneRules> {
+    pub(super) core: Rc<MountedScene<R>>,
     pub(super) child: BoxedView,
 }
 
-impl std::fmt::Debug for RowFocusProbe {
+impl<R: SceneRules> std::fmt::Debug for RowFocusProbe<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RowFocusProbe").finish_non_exhaustive()
     }
 }
 
-impl View for RowFocusProbe {
+impl<R: SceneRules> View for RowFocusProbe<R> {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
     }
@@ -108,7 +109,7 @@ impl View for RowFocusProbe {
 /// `build`.
 pub(super) struct RowFocusProbeState;
 
-impl StatefulView for RowFocusProbe {
+impl<R: SceneRules> StatefulView for RowFocusProbe<R> {
     type State = RowFocusProbeState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
@@ -116,13 +117,13 @@ impl StatefulView for RowFocusProbe {
     }
 }
 
-impl ViewState<RowFocusProbe> for RowFocusProbeState {
-    fn apply_view(&mut self, view: &RowFocusProbe, ctx: &dyn BuildContext) {
+impl<R: SceneRules> ViewState<RowFocusProbe<R>> for RowFocusProbeState {
+    fn apply_view(&mut self, view: &RowFocusProbe<R>, ctx: &dyn BuildContext) {
         let outgoing = view.core.row_focus.replace(Focus::maybe_of(ctx));
         drop(outgoing);
     }
 
-    fn build(&self, view: &RowFocusProbe, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &RowFocusProbe<R>, _ctx: &dyn BuildContext) -> impl IntoView {
         view.child.clone()
     }
 }

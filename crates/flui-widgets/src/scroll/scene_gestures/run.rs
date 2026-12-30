@@ -1,4 +1,4 @@
-//! The viewer's inertia: the friction run of a release velocity and the spring
+//! The scene's inertia: the friction run of a release velocity and the spring
 //! that returns an overshoot to its bounds.
 
 use std::cell::{Cell, RefCell};
@@ -6,40 +6,42 @@ use std::rc::{Rc, Weak};
 
 use flui_animation::{Animation, AnimationController, FrictionSimulation, Tolerance};
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{Offset, Rect, Vec2};
+use flui_foundation::geometry::{Offset, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_scheduler::PostFrameHandle;
 
-use super::viewer_core::ViewerCore;
-use super::{Overlay, Travel};
+use super::controller::SceneMove;
+use super::mounted::MountedScene;
+use super::rules::SceneRules;
+use super::stretch::SceneStretch;
 use crate::scroll::nested::{ScrollCause, ScrollEndReason, ScrollSequence};
 
-/// What a run of the viewer's motion controller drives.
+/// What a run of the scene's motion controller drives.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Motion {
     /// Inertia: a friction run of the focal velocity; its value is the
     /// distance travelled.
     Friction,
-    /// The overlay shown at a release coming back; the run's value is the
+    /// The stretch shown at a release coming back; the run's value is the
     /// fraction of it left.
-    Release(Overlay),
+    Release(SceneStretch),
     /// A fling the boundary stopped at `velocity` (viewport pixels per
     /// second): the scene overshoots past the bound and comes back; the
     /// run's value is the overshoot in pixels.
     Overshoot(Offset<f64>),
 }
 
-/// The viewer's own motion: its inertia, its steps dispatched under the
+/// The scene's own motion: its inertia, its steps dispatched under the
 /// sequence that released it, and its snap-backs.
 #[derive(Debug)]
-pub(super) struct FocalFling {
+pub(super) struct SceneRun<R: SceneRules> {
     pub(super) controller: AnimationController,
-    pub(super) run: RefCell<Option<Rc<FocalRun>>>,
+    pub(super) run: RefCell<Option<Rc<LiveRun<R>>>>,
     pub(super) clock_bound: Cell<bool>,
     pub(super) closed: Cell<bool>,
 }
 
-impl FocalFling {
+impl<R: SceneRules> SceneRun<R> {
     pub(super) fn new(controller: AnimationController) -> Self {
         Self {
             controller,
@@ -56,11 +58,6 @@ impl FocalFling {
             run.finish(reason);
         }
         let _ = self.controller.stop();
-    }
-
-    /// Whether a run (inertia or a snap-back) is live.
-    pub(super) fn is_running(&self) -> bool {
-        self.run.borrow().as_ref().is_some_and(|run| run.live.get())
     }
 
     /// Stop inertia, not a snap-back: a press that turns out a tap leaves
@@ -95,18 +92,18 @@ impl FocalFling {
     /// into an overshoot.
     pub(super) fn start(
         &self,
-        core: &Rc<ViewerCore>,
+        core: &Rc<MountedScene<R>>,
         velocity: Offset<f64>,
         sequence: Option<Rc<ScrollSequence>>,
         post_frame: Option<PostFrameHandle>,
     ) {
         self.stop(ScrollEndReason::Preempted);
         let speed = velocity.dx.hypot(velocity.dy);
-        let geometry = core.geometry();
+        let view = core.view();
         let simulation = FrictionSimulation::try_new(0.1, 0.0, speed, Tolerance::DEFAULT);
-        let (Some(post_frame), Some((viewport, boundary)), Ok(simulation), true) = (
+        let (Some(post_frame), Some(view), Ok(simulation), true) = (
             post_frame,
-            geometry,
+            view,
             simulation,
             speed.is_finite() && speed > 0.0,
         ) else {
@@ -186,10 +183,10 @@ impl FocalFling {
                 let _ = animation.stop();
             }
         }));
-        let run = Rc::new(FocalRun {
+        let run = Rc::new(LiveRun {
             listener: std::cell::Cell::new(Some(listener)),
-            viewport,
-            boundary,
+            mover: Cell::new(Some(core.controller().begin_move())),
+            view,
             core: Rc::downgrade(core),
             post_frame,
             animation: self.controller.clone(),
@@ -201,16 +198,14 @@ impl FocalFling {
         *self.run.borrow_mut() = Some(Rc::clone(&run));
         let _ = self.controller.animate_with(simulation);
         run.schedule();
-        // The run is stored and scheduled: the content reads it as moving.
-        core.changes.fling_changed();
     }
 
-    /// Bring the scene back inside its bounds: the overlay a release left,
+    /// Bring the scene back inside its bounds: the stretch a release left,
     /// or the overshoot of a fling the boundary stopped. Without a clock the
     /// scene is back at once. The run is `sequence`'s last.
     pub(super) fn snap_back(
         &self,
-        core: &Rc<ViewerCore>,
+        core: &Rc<MountedScene<R>>,
         motion: Motion,
         sequence: Option<Rc<ScrollSequence>>,
         post_frame: Option<PostFrameHandle>,
@@ -223,15 +218,10 @@ impl FocalFling {
             }
             Motion::Friction => return,
         };
-        let rest = || {
-            core.overlay.set(Overlay::default());
-            core.travel.set(Travel::default());
-            core.publish(core.base());
-        };
-        let (Some(post_frame), Some((viewport, boundary)), Ok(simulation)) =
-            (post_frame, core.geometry(), simulation)
+
+        let (Some(post_frame), Some(view), Ok(simulation)) = (post_frame, core.view(), simulation)
         else {
-            rest();
+            core.rest();
             if let Some(sequence) = sequence {
                 let mut failure = FirstPanic::new();
                 sequence.end(ScrollEndReason::Released, &mut failure);
@@ -240,13 +230,14 @@ impl FocalFling {
             return;
         };
         if !self.admits(sequence.as_ref()) {
-            rest();
+            core.rest();
             return;
         }
         let live = Rc::new(Cell::new(true));
         let animation = self.controller.clone();
         let weak = Rc::downgrade(core);
         let step_live = Rc::clone(&live);
+        let shown = Cell::new(core.controller().place());
         let listener = self.controller.listen(Rc::new(move || {
             if !step_live.get() {
                 return;
@@ -258,24 +249,28 @@ impl FocalFling {
             if !value.is_finite() {
                 return;
             }
-            let overlay = match motion {
-                Motion::Release(overlay) => overlay.scaled(value.clamp(0.0, 1.0)),
+            if core.controller().place() != shown.get() {
+                // Written from outside: that place stands, and nothing comes back to another.
+                let _ = animation.stop();
+                return;
+            }
+            let stretch = match motion {
+                Motion::Release(stretch) => stretch.scaled(value.clamp(0.0, 1.0)),
                 Motion::Overshoot(velocity) => {
                     let speed = velocity.dx.hypot(velocity.dy);
-                    Overlay {
+                    SceneStretch {
                         pan: velocity / speed * value.max(0.0),
-                        ..Overlay::default()
+                        ..SceneStretch::default()
                     }
                 }
                 Motion::Friction => return,
             };
-            core.overlay.set(overlay);
-            core.publish(core.base());
+            shown.set(core.show_stretch(stretch));
         }));
-        let run = Rc::new(FocalRun {
+        let run = Rc::new(LiveRun {
             listener: std::cell::Cell::new(Some(listener)),
-            viewport,
-            boundary,
+            mover: Cell::new(Some(core.controller().begin_move())),
+            view,
             core: Rc::downgrade(core),
             post_frame,
             animation: self.controller.clone(),
@@ -287,8 +282,6 @@ impl FocalFling {
         *self.run.borrow_mut() = Some(Rc::clone(&run));
         let _ = self.controller.animate_with(simulation);
         run.schedule();
-        // The run is stored and scheduled: the content reads it as moving.
-        core.changes.fling_changed();
     }
 
     pub(super) fn close(&self) {
@@ -300,13 +293,14 @@ impl FocalFling {
 
 /// Completed layout validates the immutable limits before the next motion tick.
 /// Publication remains on the Vsync listener, before build and paint.
-pub(super) struct FocalRun {
+pub(super) struct LiveRun<R: SceneRules> {
     /// Detached with the run; `None` after. A cell because the run detaches
     /// through a shared reference.
     pub(super) listener: std::cell::Cell<Option<flui_foundation::Subscription>>,
-    pub(super) viewport: Rect<f64>,
-    pub(super) boundary: Rect<f64>,
-    pub(super) core: Weak<ViewerCore>,
+    /// Says that the scene moves until the run detaches.
+    pub(super) mover: Cell<Option<SceneMove<R::Place>>>,
+    pub(super) view: Size<f64>,
+    pub(super) core: Weak<MountedScene<R>>,
     pub(super) post_frame: PostFrameHandle,
     pub(super) animation: AnimationController,
     pub(super) live: Rc<Cell<bool>>,
@@ -316,16 +310,16 @@ pub(super) struct FocalRun {
     pub(super) blocked: Rc<Cell<Option<Offset<f64>>>>,
 }
 
-impl std::fmt::Debug for FocalRun {
+impl<R: SceneRules> std::fmt::Debug for LiveRun<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FocalRun")
+        f.debug_struct("LiveRun")
             .field("live", &self.live.get())
             .field("motion", &self.motion)
             .finish_non_exhaustive()
     }
 }
 
-impl FocalRun {
+impl<R: SceneRules> LiveRun<R> {
     /// Detach the run once. Returns whether it was still live.
     pub(super) fn detach(&self) -> bool {
         if !self.live.replace(false) {
@@ -333,6 +327,7 @@ impl FocalRun {
         }
         drop(self.listener.take());
         let _ = self.animation.stop();
+        drop(self.mover.take());
         true
     }
 
@@ -343,16 +338,11 @@ impl FocalRun {
         if !self.detach() {
             return;
         }
-        if let Some(core) = self.core.upgrade() {
-            if self.motion != Motion::Friction && reason != ScrollEndReason::Preempted {
-                core.overlay.set(Overlay::default());
-                core.travel.set(Travel::default());
-                core.publish(core.base());
-            }
-            // The run is detached: the content reads the transform at rest
-            // unless a gesture holds it. The end of a fling writes no matrix,
-            // so the controller's relay alone would not tell it.
-            core.changes.fling_changed();
+        if self.motion != Motion::Friction
+            && reason != ScrollEndReason::Preempted
+            && let Some(core) = self.core.upgrade()
+        {
+            core.rest();
         }
         if let Some(sequence) = &self.sequence {
             let mut failure = FirstPanic::new();
@@ -381,8 +371,7 @@ impl FocalRun {
             return;
         }
         let core = self.core.upgrade();
-        let geometry = core.as_ref().and_then(|core| core.geometry());
-        if geometry != Some((self.viewport, self.boundary)) {
+        if core.as_ref().and_then(|core| core.view()) != Some(self.view) {
             self.finish(ScrollEndReason::Cancelled);
             return;
         }
@@ -391,7 +380,7 @@ impl FocalRun {
         {
             // The boundary stopped the coast: the same sequence overshoots.
             self.detach();
-            core.fling.snap_back(
+            core.run.snap_back(
                 &core,
                 Motion::Overshoot(velocity),
                 self.sequence.clone(),

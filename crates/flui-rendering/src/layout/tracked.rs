@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use flui_animation::Animation;
 use flui_foundation::Subscription;
-use flui_foundation::geometry::{Offset, RelativeRect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::{
     BlurTrack, DecorationTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackTime,
@@ -80,6 +80,14 @@ impl<V: Sampled> Sampled for Option<V> {
 impl Sampled for Offset {
     fn is_usable(&self) -> bool {
         self.is_finite()
+    }
+}
+
+impl Sampled for Matrix4 {
+    fn is_usable(&self) -> bool {
+        self.to_col_major_array()
+            .iter()
+            .all(|value| value.is_finite())
     }
 }
 

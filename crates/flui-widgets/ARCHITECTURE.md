@@ -3312,25 +3312,34 @@ the viewer's friction run covers only the axes it holds, each tick a `SideEffect
 at its boundary (it overshoots there, below): under the default remainder rule the ancestor
 moves on the next contact. Under `WheelScaleGate::CtrlWheel` a plain wheel packet pans as a step of
 the binding's latch, which the viewer starts only when it can move; arrows are a keyboard
-sequence per press whose repeats continue it. Everything the callbacks share lives in one
-`ViewerCore` in the element state, updated by `did_update_view`, so a rebuild between two
-events of a gesture keeps it. The constructor takes `GestureAlternatives`; the viewer
-answers `ZoomIntent` below them, its double tap performs their first command through a
+sequence per press whose repeats continue it. The constructor takes `GestureAlternatives`; the
+viewer answers `ZoomIntent` below them, its double tap performs their first command through a
 handle resolved under its own `Actions`, and its semantics node publishes the scale as a
 numeric range.
 
-Snap-back keeps the in-bounds transform and what shows past it apart: `ViewerCore` holds
+The viewer itself is a few pure functions over a matrix, `MatrixRules`. The gestures are
+`SceneGestures<R: SceneRules>` (`scroll/scene_gestures`), which knows no matrix: the rules say
+where a step leads from a place, how a place looks past its bounds and how large a scene is
+shown, and nothing in them changes while they are asked, so a wheel tick is judged before it is
+claimed (ADR-0613 §2). Everything the callbacks share lives in one
+`MountedScene` in the element state, updated by `did_update_view`, so a rebuild between two
+events of a gesture keeps it. The handlers are wired once for a configuration. A move of the
+scene builds nothing but its semantics node, and that only where the scale changed:
+`RenderAnimatedMatrix` follows the controller, which counts the gestures and the runs of every
+view that move it.
+
+Snap-back keeps the place inside the bounds and what shows past it apart: `MountedScene` holds
 the gesture's unresisted travel past the bounds (pixels per axis, the logarithm of the
-scale) and the overlay it shows (`interactive_viewer/stretch.rs`: travel through
+scale) and the stretch it shows (`scene_gestures/stretch.rs`: travel through
 `d · (1 − 1/(0.55·x/d + 1))` for a pan, `d` the viewport side, and the same curve with half
-an octave as `d` for a scale), and publishes the overlay over the in-bounds transform; a
+an octave as `d` for a scale), and publishes the stretch over the in-bounds place; a
 value written to the controller from outside replaces both. Only a contact pan on an axis
 the viewer already holds stretches, so the first motion at an edge still latches the
-ancestor. A release with an overlay runs a critically damped spring of the overlay's
+ancestor. A release with a stretch runs a critically damped spring of the stretch's
 fraction instead of inertia; a friction run the boundary stops records its velocity on the
 stopped axes and, at the next frame, becomes a spring overshoot out from the bound and back.
 Both are the sequence's last run and end it `Released`; a new contact preempts them and turns
-the overlay back into travel, and every path that is no gesture first collapses it. A pinch
+the stretch back into travel, and every path that is no gesture first collapses it. A pinch
 accumulates in logarithms, so two extreme cumulative native factors cannot overflow their
 ratio.
 
