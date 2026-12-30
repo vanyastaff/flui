@@ -25,10 +25,12 @@ pub use client::WinHttpClient;
 
 #[cfg(target_os = "windows")]
 mod client {
+    use std::sync::Arc;
+
     use flui_platform::http::{HttpAuthority, HttpClient, HttpFuture, HttpRequest, HttpResponse};
 
     use super::stack::Sessions;
-    use crate::http::blocking::BlockingClient;
+    use crate::http::blocking::{BlockingClient, KeptAnswers};
 
     /// An HTTP client over Windows' WinHTTP (ADR-0280).
     ///
@@ -47,7 +49,14 @@ mod client {
         /// first request.
         #[must_use]
         pub fn new() -> Self {
-            Self(BlockingClient::new(Sessions::new()))
+            Self(BlockingClient::new(Sessions::new(), None))
+        }
+
+        /// The same, which keeps the answers a request asks to keep in `kept`
+        /// ([`HttpRequest::keep`]).
+        #[must_use]
+        pub fn keeping(kept: Arc<KeptAnswers>) -> Self {
+            Self(BlockingClient::new(Sessions::new(), Some(kept)))
         }
     }
 
@@ -70,6 +79,10 @@ mod client {
 
         fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
             self.0.send(request)
+        }
+
+        fn forget_kept(&self) -> HttpFuture<()> {
+            self.0.forget_kept()
         }
     }
 }

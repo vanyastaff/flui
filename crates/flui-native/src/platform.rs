@@ -21,6 +21,8 @@ use crate::host::{
 };
 use crate::host_window::{HostWindow, OwnerThreadToken};
 use crate::owner::{OpenWindowError, OwnerPlatform};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::CacheFolder;
 use crate::storage::DataStore;
 
 /// What the platform tells and asks the application it runs, passed once to
@@ -203,6 +205,8 @@ mod sealed {
     use flui_platform::transfer::data::DragTransport;
 
     use crate::host_window::OwnerThreadToken;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::storage::CacheFolder;
     use crate::storage::DataStore;
 
     /// The seal of [`Platform`](super::Platform): public in a private module,
@@ -232,6 +236,10 @@ mod sealed {
 
         /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
         fn data_store(&self, owner: OwnerThreadToken, app: &AppDataDir) -> Option<DataStore>;
+
+        /// [`OwnerPlatform::cache_folder`](crate::OwnerPlatform::cache_folder).
+        #[cfg(not(target_arch = "wasm32"))]
+        fn cache_folder(&self, owner: OwnerThreadToken, app: &AppDataDir) -> Option<CacheFolder>;
     }
 }
 
@@ -642,6 +650,11 @@ impl<H: Host> sealed::Sealed for HostPlatform<H> {
 
     fn data_store(&self, _: OwnerThreadToken, app: &AppDataDir) -> Option<DataStore> {
         H::Storage::data_store(&self.owner, app)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(&self, _: OwnerThreadToken, app: &AppDataDir) -> Option<CacheFolder> {
+        H::Storage::cache_folder(&self.owner, app)
     }
 }
 
