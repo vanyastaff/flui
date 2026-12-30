@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use flui_foundation::PresentationId;
 use flui_interaction::{
     binding::SignalSource,
-    events::{PointerEvent, PointerEventExt},
+    events::{PointerEvent, PointerEventExt, PointerSource},
     ids::{InputSurface, PointerId},
 };
 
@@ -544,6 +544,27 @@ impl HeldPointerQueue {
         if dropped != 0 {
             self.trace_counts("dropped held pointer input", dropped);
         }
+    }
+
+    /// Drop every held event that aims at the picture the presentation no
+    /// longer follows, and answer the contacts among them still down. What says
+    /// that a pointer is gone (it left, or its device did) aims at nothing and
+    /// stays, for what it hovered to hear of it.
+    pub(crate) fn drop_aimed(&mut self) -> SmallVec<[PointerSource; 2]> {
+        let mut down: SmallVec<[PointerSource; 2]> = SmallVec::new();
+        let mut gone = VecDeque::new();
+        for held in std::mem::take(&mut self.events) {
+            match &held.event {
+                PointerEvent::Down(press) => down.push(press.pointer),
+                PointerEvent::Up(release) => down.retain(|open| open.id != release.pointer.id),
+                PointerEvent::Cancel(cancel) => down.retain(|open| open.id != cancel.pointer.id),
+                PointerEvent::Leave(_) | PointerEvent::DeviceRemoved(_) => gone.push_back(held),
+                _ => {}
+            }
+        }
+        self.clear();
+        self.events = gone;
+        down
     }
 
     fn total_len(&self) -> usize {

@@ -793,3 +793,26 @@ fn a_driver_that_answers_during_a_later_try_brings_the_next_forward() {
     assert_eq!(window.wait(), Some(2 * SECOND));
     drop(second);
 }
+
+/// A window nobody sees runs no frame, and hears all the same that another's frames lost the
+/// device and brought it back: until it does, it owes the surface it keeps no picture.
+#[test]
+fn a_covered_window_hears_of_the_device_without_a_frame() {
+    let mut window = Window::shown();
+    let (mut runtime, mut slot, _asked) = window.beside();
+    slot.pump(&mut runtime, window.now(), None);
+    slot.show(&mut runtime, false);
+    window.lose_the_device();
+    slot.show(&mut runtime, false);
+    assert!(
+        runtime
+            .primary_device_recovery()
+            .is_some_and(DeviceRecovery::is_abandoned)
+    );
+    window.wake_at_the_deadline();
+    window.answers();
+    assert_eq!(window.slot.device, DeviceHealth::Healthy);
+    slot.show(&mut runtime, false);
+    assert_eq!(runtime.primary_device_recovery(), None);
+    assert!(runtime.has_pending_tree_work(), "drawn whole when it is");
+}

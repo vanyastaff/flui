@@ -435,7 +435,7 @@ impl RasterSlot {
     /// only do not come may be seen, and keeps what it shows (ADR-0507 §1).
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app::runner) fn show_for(
-        &self,
+        &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         action: WakeAction,
     ) {
@@ -452,14 +452,22 @@ impl RasterSlot {
     /// Tracks on their way in a window that hides are owed a frame
     /// ([`settle_picture`](Self::settle_picture)), which waits in `ui_runtime` until the window is
     /// seen: nothing else would ask for one then.
-    pub(crate) fn show(&self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
+    /// Its runtime hears here of a device another window's frames lost or regained, which its own
+    /// frame would tell it: until then it owes its surface none (ADR-0389).
+    pub(crate) fn show(&mut self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
         if shown {
             self.host
                 .set_visibility(self.address, SlotVisibility::Shown);
         } else {
             self.host
                 .set_visibility(self.address, SlotVisibility::Hidden);
-            self.settle_picture(ui_runtime).resume();
+            let mut first = self.settle_picture(ui_runtime);
+            first.contain(|| {
+                if self.settle_device(ui_runtime) {
+                    ui_runtime.mark_primary_needs_full_repaint();
+                }
+            });
+            first.resume();
         }
     }
 

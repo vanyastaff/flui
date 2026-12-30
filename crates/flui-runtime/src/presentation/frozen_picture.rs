@@ -6,7 +6,7 @@ use std::{cell::Cell, time::Duration};
 use flui_interaction::binding::GestureBinding;
 use flui_platform::{
     EventTime,
-    input::pointer::{PanZoomPhase, PointerEvent, ScrollEvent, ScrollPhase, TouchpadSwipePhase},
+    input::pointer::{PanZoomPhase, PointerEvent, ScrollEvent, ScrollPhase},
 };
 
 use crate::frame_failure::DeviceRecovery;
@@ -27,10 +27,9 @@ pub(crate) struct FrozenPicture {
     acted: Cell<bool>,
     /// The last packet of a scroll dropped here; the rest of that scroll is dropped too.
     cut_scroll: Cell<Option<EventTime>>,
-    /// A pinch goes nowhere until one starts on a live picture: its transform is cumulative.
+    /// A pinch goes nowhere until one starts on a live picture: its transform is cumulative. (A
+    /// swipe needs no word here: the binding opens one at its start alone.)
     cut_pan_zoom: Cell<bool>,
-    /// A swipe goes nowhere until one starts on a live picture.
-    cut_swipe: Cell<bool>,
 }
 
 impl FrozenPicture {
@@ -40,7 +39,6 @@ impl FrozenPicture {
             Some(DeviceRecovery::Abandoned { .. }) => {
                 self.frozen.set(true);
                 self.cut_pan_zoom.set(true);
-                self.cut_swipe.set(true);
             }
             None | Some(DeviceRecovery::Dead) => self.frozen.set(false),
             Some(_) => {}
@@ -83,13 +81,17 @@ impl FrozenPicture {
                 frozen,
                 pinch.phase == PanZoomPhase::Start,
             ),
-            PointerEvent::TouchpadSwipe(swipe) => cut(
-                &self.cut_swipe,
-                frozen,
-                swipe.phase == TouchpadSwipePhase::Start,
-            ),
             PointerEvent::Down(press) if frozen => {
                 gestures.refuse_contact(press.pointer);
+                true
+            }
+            // Its end is all that is left of it: kept, the refusals of taps on a dead screen pile up.
+            PointerEvent::Up(release) if frozen => {
+                gestures.end_refused_contact(release.pointer.id);
+                true
+            }
+            PointerEvent::Cancel(cancel) if frozen => {
+                gestures.end_refused_contact(cancel.pointer.id);
                 true
             }
             _ => frozen,

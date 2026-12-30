@@ -431,9 +431,8 @@ impl UiRuntime {
         let dies =
             recovery == Some(crate::frame_failure::DeviceRecovery::Dead) && previous != recovery;
         let gives_up = abandons && !was_abandoned;
-        if gives_up {
-            presentation.held_pointer_input().borrow_mut().clear();
-        }
+        let held_down =
+            gives_up.then(|| presentation.held_pointer_input().borrow_mut().drop_aimed());
         let mut told = flui_foundation::panic::FirstPanic::new();
         if gives_up || dies {
             presentation.disarm_failure_retry();
@@ -454,6 +453,10 @@ impl UiRuntime {
                     runtime.cancel_pointer_sequences_for(presentation.id());
                 });
             });
+            // Never admitted, so the cancel above refused none of them.
+            for contact in held_down.into_iter().flatten() {
+                presentation.gestures().refuse_contact(contact);
+            }
             // An OS drag over the window is over nothing from here.
             told.contain(|| {
                 self.enter(|runtime| runtime.release_committed_held_drags(presentation));

@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_foundation::geometry::Offset;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_interaction::events::{
-    Code, make_down_event, make_move_event, make_pinch_gesture_event, make_scroll_event,
-    make_up_event,
+    Code, make_down_event, make_down_event_for_id, make_move_event, make_pinch_gesture_event,
+    make_scroll_event, make_up_event, make_up_event_for_id,
 };
+use flui_interaction::ids::PointerId;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
@@ -658,21 +659,10 @@ fn a_pointer_that_leaves_a_frozen_window_hovers_nothing() {
 fn a_button_pressed_during_a_refused_contact_reaches_nothing() {
     let mut window = Frozen::shown();
     window.give_up();
-    let down = make_down_event(AT, PointerKind::Mouse).expect("finite");
-    let PointerEvent::Down(press) = down.clone() else {
-        panic!("a press: {down:?}");
-    };
-    window.send(PlatformInput::Pointer(down));
+    let (press, second) = a_press_and_a_second_button();
+    window.send(PlatformInput::Pointer(PointerEvent::Down(press)));
     window.return_the_device();
-    let second = PointerPress::new(
-        press.pointer,
-        PointerButton::SECONDARY,
-        press.buttons(),
-        press.sample,
-    );
-    window.send(PlatformInput::Pointer(PointerEvent::ButtonChange(
-        ButtonChange::Pressed(second),
-    )));
+    window.send(second);
     assert_eq!(window.moves.get(), 0);
 }
 
@@ -724,4 +714,68 @@ fn a_held_tap_is_dropped_and_a_dead_renderer_unfreezes() {
     window.down();
     window.up();
     assert_eq!(window.taps.get(), 1);
+}
+
+/// What was held for a commit at the give-up aims at the old picture, but for the word that the
+/// pointer left; a contact held down is refused like one that was under way.
+#[test]
+fn what_is_held_at_the_give_up_leaves_no_hover_and_no_contact() {
+    let mut window = Frozen::shown();
+    window.send(PlatformInput::Pointer(
+        make_move_event(AT, PointerKind::Mouse).expect("finite"),
+    ));
+    window.lost.runtime.mark_primary_needs_full_repaint();
+    window.lost.run_frame();
+    assert_eq!(window.hovers.get(), 1);
+    window.lost.device.lost = true;
+    window.lost.runtime.mark_primary_needs_full_repaint();
+    window.lost.run_frame();
+    let (press, second) = a_press_and_a_second_button();
+    window.send(PlatformInput::Pointer(PointerEvent::Leave(
+        PointerSignal::new(press.pointer, press.sample.time),
+    )));
+    window.send(PlatformInput::Pointer(PointerEvent::Down(press)));
+    window.give_up();
+    window.lost.device.lost = false;
+    window.return_the_device();
+    assert_eq!(window.hovers.get(), 0);
+    window.send(second);
+    assert_eq!(window.moves.get(), 0);
+}
+
+/// Any number of taps on a frozen picture leaves nothing behind that a later contact runs into.
+#[test]
+fn many_taps_on_a_frozen_picture_leave_no_refusals() {
+    let mut window = Frozen::shown();
+    window.give_up();
+    for id in 100..200_u64 {
+        let id = PointerId::try_from(id).expect("nonzero");
+        for event in [
+            make_down_event_for_id(id, AT, PointerKind::Touch),
+            make_up_event_for_id(id, AT, PointerKind::Touch),
+        ] {
+            window.send(PlatformInput::Pointer(event.expect("finite")));
+        }
+    }
+    window.return_the_device();
+    // A pointer that was never down here: its held button makes it no hover.
+    let (_, second) = a_press_and_a_second_button();
+    window.send(second);
+    assert!(window.moves.get() > 0);
+}
+
+/// A mouse press on the button, and another button pressed while the first is down.
+fn a_press_and_a_second_button() -> (PointerPress, PlatformInput) {
+    let down = make_down_event(AT, PointerKind::Mouse).expect("finite");
+    let PointerEvent::Down(press) = down else {
+        panic!("a press: {down:?}");
+    };
+    let second = PointerPress::new(
+        press.pointer,
+        PointerButton::SECONDARY,
+        press.buttons(),
+        press.sample,
+    );
+    let second = PointerEvent::ButtonChange(ButtonChange::Pressed(second));
+    (press, PlatformInput::Pointer(second))
 }
