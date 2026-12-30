@@ -177,6 +177,66 @@ fn a_pen_keeps_its_identity_from_hover_through_contact() {
     );
 }
 
+/// A stroke Samsung renames because the pen's side button is held is a
+/// stroke with that button, whether the button was down before the pen or is
+/// pressed and let go in the middle; its cancel is a cancel.
+fn a_samsung_pen_draws_with_its_side_button_held() {
+    let held = |feed: &mut Feed, code, ms| {
+        feed.event(
+            SOURCE_STYLUS,
+            MotionAction::from_code(code),
+            ms,
+            button::STYLUS_PRIMARY,
+            &[pointer(0, Tool::Stylus, at(10.0 + ms as f32, 10.0))],
+        )
+    };
+    let mut feed = Feed::new();
+    let mut events = held(&mut feed, 211, 1);
+    let Some(PointerEvent::Down(press)) = events.iter().find_map(|event| {
+        event
+            .as_pointer()
+            .filter(|event| matches!(event, PointerEvent::Down(_)))
+    }) else {
+        panic!("the renamed down presses: {events:?}");
+    };
+    assert!(press.buttons().contains(PointerButton::SECONDARY));
+    events.extend(held(&mut feed, 213, 2));
+    events.extend(held(&mut feed, 212, 3));
+    let mut plain = Feed::new();
+    let mut ordinary = plain.pen(MotionAction::Down, 1, at(11.0, 10.0));
+    ordinary.extend(plain.pen(MotionAction::Move, 2, at(12.0, 10.0)));
+    ordinary.extend(plain.pen(MotionAction::Up, 3, at(13.0, 10.0)));
+    assert_eq!(verbs(&events), verbs(&ordinary));
+
+    let mut events = feed.pen(MotionAction::from_code(0), 4, at(1.0, 1.0));
+    events.extend(held(&mut feed, 211, 5));
+    events.extend(held(&mut feed, 213, 6));
+    events.extend(feed.pen(MotionAction::from_code(0), 7, at(1.0, 1.0)));
+    events.extend(feed.pen(MotionAction::from_code(1), 8, at(1.0, 1.0)));
+    let verbs_of = verbs(&events);
+    assert_eq!(
+        (
+            verbs_of
+                .iter()
+                .filter(|verb| verb.starts_with("down"))
+                .count(),
+            verbs_of
+                .iter()
+                .filter(|verb| verb.starts_with("up"))
+                .count(),
+        ),
+        (1, 1),
+        "{verbs_of:?}"
+    );
+
+    let mut events = held(&mut feed, 211, 9);
+    events.extend(held(&mut feed, 214, 10));
+    assert!(
+        verbs(&events).iter().any(|verb| verb.starts_with("cancel")),
+        "{events:?}"
+    );
+}
+
 /// An exit no press continues is a leave: delivered by the next event, or
 /// at the end of an owner turn once [`EXIT_GRACE`] has passed, never before.
 fn an_exit_no_press_continues_is_a_leave() {
@@ -925,6 +985,10 @@ fn android_motion_translation() {
             (
                 "an_exit_no_press_continues_is_a_leave",
                 an_exit_no_press_continues_is_a_leave,
+            ),
+            (
+                "a_samsung_pen_draws_with_its_side_button_held",
+                a_samsung_pen_draws_with_its_side_button_held,
             ),
             (
                 "a_touchpad_pinch_is_pan_zoom_about_its_cursor",

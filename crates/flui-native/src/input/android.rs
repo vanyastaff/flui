@@ -394,17 +394,36 @@ pub(crate) mod motion {
         /// `ACTION_BUTTON_PRESS`.
         ButtonPress,
         /// `ACTION_BUTTON_RELEASE`.
-        #[cfg_attr(
-            all(test, not(target_os = "android")),
-            expect(dead_code, reason = "only the NDK decoding reads this action")
-        )]
         ButtonRelease,
         /// Any other action, which delivers nothing.
-        #[cfg_attr(
-            all(test, not(target_os = "android")),
-            expect(dead_code, reason = "only the NDK decoding reads this action")
-        )]
         Other,
+    }
+
+    impl MotionAction {
+        /// The action of a `MotionEvent.getActionMasked` code.
+        ///
+        /// Samsung's dispatcher renames the touches of an S Pen whose side
+        /// button is held: 211 for down, 212 up, 213 move and 214 cancel (the
+        /// values Chromium's `SPenSupport` has from Samsung). No code of
+        /// Android's own is near them.
+        #[must_use]
+        pub fn from_code(code: u32) -> Self {
+            match code {
+                0 | 211 => Self::Down,
+                1 | 212 => Self::Up,
+                2 | 213 => Self::Move,
+                3 | 214 => Self::Cancel,
+                5 => Self::PointerDown,
+                6 => Self::PointerUp,
+                7 => Self::HoverMove,
+                8 => Self::Scroll,
+                9 => Self::HoverEnter,
+                10 => Self::HoverExit,
+                11 => Self::ButtonPress,
+                12 => Self::ButtonRelease,
+                _ => Self::Other,
+            }
+        }
     }
 
     /// `MotionEvent` tool types.
@@ -1552,7 +1571,7 @@ use std::{
 use rustc_hash::FxHashMap;
 
 #[cfg(target_os = "android")]
-use android_activity::input::{Axis, KeyAction, MotionAction as NdkAction, ToolType};
+use android_activity::input::{Axis, KeyAction, ToolType};
 #[cfg(target_os = "android")]
 use flui_foundation::sync::CrossThreadMutex;
 #[cfg(target_os = "android")]
@@ -1636,7 +1655,7 @@ fn motion_device(
         && !needs_device_query(
             Some(cached.capabilities),
             u32::from(event.source()),
-            action(event.action()),
+            MotionAction::from_code(event.action().into()),
         )
     {
         return DeviceReading::Present {
@@ -1783,7 +1802,7 @@ impl ActivityInput for AndroidInput {
     ) -> Option<(i32, f32, f32)> {
         let pointer = event.pointer_at_index(0);
         let code = motion::touch_exploration(
-            action(event.action()),
+            MotionAction::from_code(event.action().into()),
             tool(pointer.tool_type()),
             u32::from(event.source()),
         )?;
@@ -1921,7 +1940,7 @@ impl AndroidInputState {
         let motion = Motion {
             device: id,
             source: u32::from(event.source()),
-            action: action(event.action()),
+            action: MotionAction::from_code(event.action().into()),
             action_index: event.pointer_index(),
             action_button: u32::from(event.action_button()),
             buttons: event.button_state().0,
@@ -1939,25 +1958,6 @@ impl AndroidInputState {
             discovery,
             web_time::Instant::now(),
         )
-    }
-}
-
-#[cfg(target_os = "android")]
-fn action(action: NdkAction) -> MotionAction {
-    match action {
-        NdkAction::Down => MotionAction::Down,
-        NdkAction::Up => MotionAction::Up,
-        NdkAction::Move => MotionAction::Move,
-        NdkAction::Cancel => MotionAction::Cancel,
-        NdkAction::PointerDown => MotionAction::PointerDown,
-        NdkAction::PointerUp => MotionAction::PointerUp,
-        NdkAction::HoverEnter => MotionAction::HoverEnter,
-        NdkAction::HoverMove => MotionAction::HoverMove,
-        NdkAction::HoverExit => MotionAction::HoverExit,
-        NdkAction::Scroll => MotionAction::Scroll,
-        NdkAction::ButtonPress => MotionAction::ButtonPress,
-        NdkAction::ButtonRelease => MotionAction::ButtonRelease,
-        _ => MotionAction::Other,
     }
 }
 
