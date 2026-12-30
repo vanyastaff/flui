@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- **`flui-widgets`**: a page, a sheet or a card the finger throws goes on in the first frame after the finger lifts, instead of standing still for it.
+- **`flui-widgets`**: a scrollable, an anchored drag or a dismissible the finger throws goes on in the first frame after the finger lifts, instead of standing still for it.

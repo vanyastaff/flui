@@ -407,6 +407,9 @@ pub(crate) struct ScrollOwner {
     /// Where the offset stood when the contact sequence began, for the snap
     /// policy at its release.
     contact_origin: Cell<Option<(InputSequenceId, f64)>>,
+    /// The frame the user last moved this leaf after ([`AnimationController::frame`]): the next one
+    /// shows that move.
+    moved_after: Cell<Option<u64>>,
     driving: RefCell<Option<Driving>>,
     /// The offset and the extents the position last notified with, and the snap policy it was placed
     /// under, which tell whether new extents
@@ -459,6 +462,7 @@ impl ScrollOwner {
             rebuilding: Cell::new(false),
             contact: RefCell::new(None),
             contact_origin: Cell::new(None),
+            moved_after: Cell::new(None),
             driving: RefCell::new(None),
             told: Cell::new(None),
             keyboard: RefCell::new(None),
@@ -513,6 +517,9 @@ impl ScrollOwner {
 
     /// Move the offset to `pixels` for `cause`, and tell the motion hook.
     fn publish(&self, pixels: f64, cause: ScrollCause) {
+        if cause == ScrollCause::UserInput {
+            self.moved_after.set(self.fling.frame());
+        }
         let from = self.controller.pixels();
         self.controller
             .writer()
@@ -1466,8 +1473,9 @@ impl ScrollOwner {
         if min.to_bits() == extents.0.to_bits() && max.to_bits() == extents.1.to_bits() {
             return false;
         }
-        // A settle on a target that both extents hold goes on as it is: a rebuilt one would stand for a
-        // frame. Not where layout clamped the offset under it, or a participant took of its steps: its
+        // A settle on a target that both extents hold goes on as it is: a rebuilt one would go the same
+        // way, and ask the physics and tell the activity anew. Not where layout clamped the offset
+        // under it, or a participant took of its steps: its
         // remaining motion would land the leaf off the target.
         let is_held = self.reaches_its_aim(&run);
         let last = shown.offset_from_viewport(run.last.get(), run.viewport);
@@ -1811,8 +1819,20 @@ impl ScrollOwner {
             Course::Release(release),
             failure,
         );
+        // The next frame is to show one frame of the motion: a move the user made since the last
+        // one is that, and the run goes on from it in the frame after.
+        let is_moved = self
+            .moved_after
+            .get()
+            .is_some_and(|frame| self.fling.frame() == Some(frame));
         // The controller samples the simulation as it starts it.
-        let animated = failure.contain(|| self.fling.animate_with_at_once(simulation));
+        let animated = failure.contain(|| {
+            if is_moved {
+                self.fling.animate_with(simulation)
+            } else {
+                self.fling.animate_with_at_once(simulation)
+            }
+        });
         let future = match animated {
             Some(Ok(future)) => future,
             Some(Err(_)) => {

@@ -965,6 +965,84 @@ pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
     t.finish();
 }
 
+/// A finger that moves and lifts between two frames, as a fast touch panel tells it: the next frame
+/// shows the move alone, and the fling goes on from there without a leap.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            if is_moved {
+/// +            if false && is_moved {
+/// ```
+pub(crate) fn a_finger_that_moves_and_lifts_in_one_frame_adds_no_step() {
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_testing::replay::TouchScript;
+
+    let controller = ScrollController::new();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
+    host.attach(&long_list(&controller)).expect("a fresh host");
+    let _ = host.pump(FRAME);
+    let height = |step: u32| at(150.0, 250.0 - 20.0 * f64::from(step));
+    let mut drag = TouchScript::new("a drag").down(1, height(0));
+    for step in 1..=5 {
+        drag = drag.wait(FRAME).move_to(1, height(step)).frame();
+    }
+    let lift = drag.wait(FRAME).move_to(1, height(6)).up(1);
+    host.run_script(&lift.build().expect("a script"));
+    let dragged = controller.pixels();
+    let mut shown = Vec::new();
+    for passed in [Duration::ZERO, FRAME, FRAME, FRAME] {
+        let _ = host.pump(passed);
+        shown.push(controller.pixels());
+    }
+    assert_eq!(shown[0], dragged, "the finger's own step alone");
+    let steps: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // The finger went 20 a frame.
+    assert!(
+        steps.iter().all(|step| *step > 10.0 && *step < 21.0),
+        "{steps:?}"
+    );
+}
+
+/// A fling whose list measures itself anew under it goes on at its speed: a run rebuilt for other
+/// extents neither stands for a frame nor runs ahead.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -                self.fling.animate_with_at_once(simulation)
+/// +                self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_fling_rebuilt_every_frame_keeps_its_speed() {
+    use crate::nested_scroll::framed;
+    let flung = |growth: f64| {
+        let controller = ScrollController::new();
+        let list = |extent: f64| {
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(SizedBox::new(300.0, extent))
+        };
+        let mut t = show(300.0, 300.0, list(5000.0));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(150.0, 250.0));
+        finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 5));
+        finger.release(&mut t);
+        let mut shown = vec![controller.pixels()];
+        for frame in 1..=6 {
+            let extent = 5000.0 + growth * f64::from(frame);
+            t.replace_root(framed(300.0, 300.0, list(extent)));
+            t.pump();
+            shown.push(controller.pixels());
+        }
+        t.finish();
+        shown
+    };
+    let (kept, rebuilt) = (flung(0.0), flung(10.0));
+    for (kept, rebuilt) in kept.iter().zip(&rebuilt) {
+        assert!((kept - rebuilt).abs() < 1.0, "{kept} and {rebuilt}");
+    }
+}
+
 /// A fling whose scrollable moves to another frame registry goes on under it, and stops
 /// publishing once the scrollable is removed.
 pub(crate) fn an_active_fling_migrates_between_registries() {

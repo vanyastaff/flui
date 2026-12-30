@@ -1553,6 +1553,8 @@ fn scroll_physics_and_activity() {
             ("scroll::a_notch_of_a_wheel_moves_the_page_in_the_next_frame", crate::scroll::a_notch_of_a_wheel_moves_the_page_in_the_next_frame),
             ("scroll::a_wheels_first_step_is_one_frame_of_the_windows_display", crate::scroll::a_wheels_first_step_is_one_frame_of_the_windows_display),
             ("scroll::a_fling_goes_on_in_the_first_frame_after_the_finger_lifts", crate::scroll::a_fling_goes_on_in_the_first_frame_after_the_finger_lifts),
+            ("scroll::a_fling_rebuilt_every_frame_keeps_its_speed", crate::scroll::a_fling_rebuilt_every_frame_keeps_its_speed),
+            ("scroll::a_finger_that_moves_and_lifts_in_one_frame_adds_no_step", crate::scroll::a_finger_that_moves_and_lifts_in_one_frame_adds_no_step),
             ("scroll::a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it", crate::scroll::a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it),
             ("scroll::resting_fingers_catch_a_fling_and_leave_wheel_easing", crate::scroll::resting_fingers_catch_a_fling_and_leave_wheel_easing),
             ("scroll::precise_and_unknown_wheels_interrupt_synthetic_motion_once", crate::scroll::precise_and_unknown_wheels_interrupt_synthetic_motion_once),
