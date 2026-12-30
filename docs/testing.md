@@ -1692,9 +1692,15 @@ Taps, the controller, keys, drags, flings and a finger that catches the pages fo
 while the tabs change in number and the pages leave, come back or lose their room. At rest the controller, the position, the
 indicator, the page in sight and the listener name the model's tab.
 
+`crates/flui-widgets/tests/menu_model.rs` holds the menu of a `MenuAnchor` to the line each open submenu hangs from and the
+line with the focus. Keys, letters, fingers, a mouse that rests or is overtaken by a key, and the requests of a screen
+reader follow one another, in a window with room for the submenus and in one where they cover their menu, while the
+application gives the button another menu. After every step the lines in sight, what each says of itself and the commands
+that ran are the model's.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list, the pager and the tabs of Material, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list, the pager, the tabs of Material and the menu, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

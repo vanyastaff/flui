@@ -10,7 +10,7 @@ use flui_foundation::TextDirection;
 use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::{Locator, StateFilter};
-use flui_protocol::wire::Role;
+use flui_protocol::wire::{ActionName, Role};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
@@ -218,6 +218,31 @@ fn a_tap_opens_a_submenu_that_says_so() {
     menu.t.tap(&Find::from_locator(item("Link")));
     menu.settle();
     assert_eq!(menu.ran(), ["Link"]);
+    menu.t.finish();
+}
+
+/// A reader opens a submenu and closes it by the two actions its line offers, one after the other,
+/// and the focus stays on the line.
+///
+/// Red-check: leave a submenu a reader asks to close.
+/// ```diff
+/// src/popup_menu.rs
+/// -                    move |_ctx| closes.close(),
+/// +                    move |_ctx| closes.open(false),
+/// ```
+#[test]
+fn a_reader_opens_a_submenu_and_closes_it() {
+    let mut menu = open(TextDirection::Ltr);
+    let share = Find::from_locator(item("Share"));
+    for _ in 0..2 {
+        menu.t.semantics_action(&share, ActionName::Expand);
+        menu.settle();
+        assert_eq!(menu.lines(), SHARE);
+        menu.t.semantics_action(&share, ActionName::Collapse);
+        menu.settle();
+        assert_eq!(menu.lines(), ROOT);
+        assert!(menu.is_on("Share"));
+    }
     menu.t.finish();
 }
 

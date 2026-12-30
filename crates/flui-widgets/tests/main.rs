@@ -255,6 +255,8 @@ mod menu_bar;
 mod menu_bar_system;
 #[path = "menu_entries.rs"]
 mod menu_entries;
+#[path = "menu_model.rs"]
+mod menu_model;
 #[path = "menu_page_actions.rs"]
 mod menu_page_actions;
 #[path = "mesh_gradient_box.rs"]

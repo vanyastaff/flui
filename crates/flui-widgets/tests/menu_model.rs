@@ -25,6 +25,8 @@ use proptest::prelude::*;
 
 /// The window, wide enough for the deepest menu on either side of the button.
 const WIDTH: f64 = 1000.0;
+/// A width in which a submenu covers the menu it hangs from.
+const NARROW: f64 = 150.0;
 const HEIGHT: f64 = 700.0;
 const MOMENT: Duration = Duration::from_millis(16);
 /// Longer than the pointer rests before a submenu opens, or before one it goes to closes.
@@ -58,7 +60,11 @@ enum Of {
 /// The lines numbered from `next` as they are written, three first letters among them. The first
 /// ten items have a key.
 fn numbered(lines: &[Line], next: &mut usize) -> Vec<Shown> {
-    fn go(lines: &[Line], next: &mut usize, digits: &mut std::ops::RangeInclusive<char>) -> Vec<Shown> {
+    fn go(
+        lines: &[Line],
+        next: &mut usize,
+        digits: &mut std::ops::RangeInclusive<char>,
+    ) -> Vec<Shown> {
         let mut shown = Vec::with_capacity(lines.len());
         for line in lines {
             let number = *next;
@@ -179,6 +185,7 @@ struct Reached {
     from_afar: Goal,
     collapsed: Goal,
     overtaken: Goal,
+    covered: Goal,
 }
 
 struct Menu<'a> {
@@ -189,6 +196,7 @@ struct Menu<'a> {
     offered: Vec<Shown>,
     /// The number of the next line.
     next: usize,
+    width: f64,
     direction: TextDirection,
     performs: Runs,
     mouse: HeldPointer,
@@ -217,17 +225,18 @@ fn click(pointer: &HeldPointer, tester: &mut Tester, at: LogicalPoint) {
 }
 
 impl<'a> Menu<'a> {
-    fn mount(lines: &[Line], direction: TextDirection, reached: &'a Reached) -> Self {
+    fn mount(lines: &[Line], width: f64, direction: TextDirection, reached: &'a Reached) -> Self {
         let mut next = 0;
         let lines = numbered(lines, &mut next);
         let runs = Runs::default();
         able(&lines, &mut runs.able.borrow_mut());
-        let window = TestWindow::new(WindowSpec::new(WIDTH as u32, HEIGHT as u32));
+        let window = TestWindow::new(WindowSpec::new(width as u32, HEIGHT as u32));
         let mut menu = Self {
             tester: Tester::mount_in(app(&lines, direction, runs.clone()), window),
             offered: lines.clone(),
             lines,
             next,
+            width,
             direction,
             performs: runs,
             mouse: HeldPointer::mouse(),
@@ -307,6 +316,29 @@ impl<'a> Menu<'a> {
             .flat_map(|depth| (0..self.at(depth).len()).map(move |line| (depth, line)))
             .collect();
         all[((all.len() as f64 * share) as usize).min(all.len() - 1)]
+    }
+
+    /// [`Self::in_sight`], where no submenu covers the middle of that line.
+    fn uncovered(&mut self, share: f64) -> Option<(usize, usize)> {
+        let place = self.in_sight(share);
+        let at = self.place(place);
+        let depths = self.way.as_ref().map_or(0, Vec::len) + 1;
+        for depth in place.0 + 1..depths {
+            let corners = [0, self.at(depth).len() - 1].map(|line| {
+                let label = self.at(depth)[line].label.clone();
+                self.tester.rect(&Find::from_locator(item(&label)))
+            });
+            let [first, last] = corners;
+            // The room around the lines of a menu.
+            let room = 8.0;
+            let across = first.x - room..=first.x + first.width + room;
+            let down = first.y - room..=last.y + last.height + room;
+            if across.contains(&at.x) && down.contains(&at.y) {
+                self.reached.covered.reach();
+                return None;
+            }
+        }
+        Some(place)
     }
 
     fn place(&mut self, (depth, line): (usize, usize)) -> LogicalPoint {
@@ -439,13 +471,17 @@ impl<'a> Menu<'a> {
             Step::Key(digit) => self.item_key(digit),
             Step::Replace(ref lines) => self.replace(lines),
             Step::Tap(share) => {
-                let place = self.in_sight(share);
+                let Some(place) = self.uncovered(share) else {
+                    return;
+                };
                 let at = self.place(place);
                 click(&HeldPointer::touch(), &mut self.tester, at);
                 self.choose(place.0, place.1, false);
             }
             Step::Click(share) => {
-                let (depth, line) = self.in_sight(share);
+                let Some((depth, line)) = self.uncovered(share) else {
+                    return;
+                };
                 let at = self.place((depth, line));
                 if matches!(self.at(depth)[line].of, Of::Item(_, _, false)) {
                     self.point(depth, line);
@@ -467,12 +503,14 @@ impl<'a> Menu<'a> {
                 self.way = None;
             }
             Step::Leave => {
-                let away = LogicalPoint::new(WIDTH - 5.0, HEIGHT - 5.0);
+                let away = LogicalPoint::new(self.width - 5.0, HEIGHT - 5.0);
                 self.mouse.move_to(&mut self.tester, away);
                 self.mouse_at = Some(away);
             }
             Step::Overtaken(share) => {
-                let place = self.in_sight(share);
+                let Some(place) = self.uncovered(share) else {
+                    return;
+                };
                 let open = self.way.as_ref().map_or(0, Vec::len);
                 // Before an open submenu the pointer may be on its way there, which takes a rest.
                 if place.0 < open {
@@ -489,7 +527,9 @@ impl<'a> Menu<'a> {
                 self.reached.overtaken.reach_if(is_new && is_submenu);
             }
             Step::Point(share) => {
-                let (depth, line) = self.in_sight(share);
+                let Some((depth, line)) = self.uncovered(share) else {
+                    return;
+                };
                 self.point(depth, line);
             }
         }
@@ -535,7 +575,10 @@ impl<'a> Menu<'a> {
     }
 
     fn finds(&mut self, at: Locator) -> bool {
-        !self.tester.find_all(&Find::from_locator(at).all()).is_empty()
+        !self
+            .tester
+            .find_all(&Find::from_locator(at).all())
+            .is_empty()
     }
 
     fn compare(&mut self, step: &Step) {
@@ -565,7 +608,7 @@ impl<'a> Menu<'a> {
                 assert!(
                     at.x >= 0.0
                         && at.y >= 0.0
-                        && at.x + at.width <= WIDTH
+                        && at.x + at.width <= self.width
                         && at.y + at.height <= HEIGHT,
                     "{step:?}: {} is in the window",
                     line.label
@@ -610,7 +653,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => share.clone().prop_map(Step::Read),
         3 => share.clone().prop_map(Step::ReadShut),
         1 => lines().prop_map(Step::Replace),
-        2 => share.clone().prop_map(Step::Overtaken),
+        5 => share.clone().prop_map(Step::Overtaken),
         1 => Just(Step::TapOutside),
         6 => share.prop_map(Step::Point),
         1 => Just(Step::Leave),
@@ -638,14 +681,16 @@ fn a_menu_is_open_as_far_as_the_model_says() {
         from_afar: goals.must_times(15, "a key performed an item of a menu"),
         collapsed: goals.must_times(15, "a reader closed a submenu"),
         overtaken: goals.must_times(15, "a key came before the submenu under the mouse opened"),
+        covered: goals.must_times(15, "a submenu covered a line around it"),
     };
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         lines in lines(),
         is_ltr in any::<bool>(),
+        is_narrow in any::<bool>(),
         steps in steps(),
     )| {
         let direction = if is_ltr { TextDirection::Ltr } else { TextDirection::Rtl };
-        let mut menu = Menu::mount(&lines, direction, &reached);
+        let mut menu = Menu::mount(&lines, if is_narrow { NARROW } else { WIDTH }, direction, &reached);
         menu.step(&Step::Open(is_ltr));
         for step in &steps {
             menu.step(step);
