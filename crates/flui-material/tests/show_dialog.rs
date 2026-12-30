@@ -12,15 +12,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_material::{AlertDialog, Theme, ThemeData, show_dialog};
+use flui_material::{AlertDialog, Dialog, Theme, ThemeData, show_dialog};
 use flui_objects::RenderPhysicalModel;
-use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
+use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, ColoredBox, GestureDetector, PageHandle, Routable, Router, Semantics, Text,
+    Center, ColoredBox, GestureDetector, PageHandle, Routable, Router, Semantics, SizedBox, Text,
 };
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::matcher::{count, exists, gone, name};
@@ -678,5 +679,40 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
         Some(ThemeData::dark().color_scheme.primary),
         "already-open dialog must receive live root Theme changes without being shadowed"
     );
+    t.finish();
+}
+
+/// A shown dialog keeps clear of the window's safe area, one with no inset of its own included,
+/// while its barrier covers the whole window.
+///
+/// Red-check: put on the page without a `SafeArea`, the dialog reaches under the status bar.
+/// ```diff
+/// src/dialog.rs
+/// -            SafeArea::new(builder(ctx)).boxed()
+/// +            builder(ctx).into_view().boxed()
+/// ```
+pub fn a_shown_dialog_keeps_clear_of_the_safe_area() {
+    let (app, slot) = app(|| Text::new("Page body").boxed());
+    let safe_area = EdgeInsets::new(50.0, 0.0, 30.0, 0.0);
+    let mut t = Tester::mount_in(
+        app,
+        TestWindow::new(WindowSpec::new(400, 800).safe_area(safe_area)),
+    );
+    let home = page(&slot);
+    let _result = show_dialog::<(), _, _>(&home, |_ctx| {
+        Dialog::new()
+            .inset_padding(EdgeInsets::ZERO)
+            .child(SizedBox::new(400.0, 800.0).child(Text::new("A tall dialog")))
+    })
+    .expect("the home page is on its navigator");
+    t.settle();
+    assert_eq!(
+        t.rect(&find::role(Role::Dialog)),
+        LogicalRect::new(0.0, 50.0, 400.0, 720.0)
+    );
+    // The barrier is under the status bar too.
+    t.perform(&tap_at(LogicalPoint::new(200.0, 20.0)));
+    t.settle();
+    assert!(home.is_current(), "a tap on the barrier closes the dialog");
     t.finish();
 }

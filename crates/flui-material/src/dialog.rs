@@ -8,12 +8,15 @@ use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::BorderRadius;
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::BoxConstraints;
-use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment, MainAxisSize};
+use flui_sdk::rendering::objects::{
+    CrossAxisAlignment, MainAxisAlignment, MainAxisSize, OverflowBarAlignment,
+};
 use flui_sdk::semantics::{SemanticsAnchor, SemanticsRole};
+use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, Column, ConstrainedBox, DefaultTextStyle, Flexible, IntrinsicWidth, MergeSemantics,
-    Padding, PageError, PageHandle, PopupRoute, RouteResult, Row, Semantics, SizedBox,
+    OverflowBar, Padding, PageError, PageHandle, PopupRoute, RouteResult, SafeArea, Semantics,
 };
 use flui_sdk::{
     geometry::EdgeInsets,
@@ -63,14 +66,18 @@ const INSET_PADDING_VERTICAL: f64 = 24.0;
 ///
 /// A dialog has no surface tint: see [`Material`]'s "No surface tint".
 ///
-/// `Dialog.build` also wraps its content in
-/// `MediaQuery.viewInsetsOf(context) + insetPadding` (so the dialog rides up
-/// above a shown keyboard), `AnimatedPadding` (an implicit inset tween),
-/// `MediaQuery.removeViewInsets`, and a `Semantics(role: ...)` node. None of
-/// these are ported: FLUI has no view-inset-publishing `MediaQuery` consumer
-/// wired to this crate yet, and [`Material`] here applies every prop
-/// immediately (see [`Material`]'s "no implicit shape/elevation animation"
-/// scope note, which this shares).
+/// The dialog stands in the room the soft keyboard leaves: its inset is counted from the
+/// keyboard's edge ([`MediaQueryData::view_insets`]), in the frame the keyboard moves, and its
+/// content reads no view insets, so it makes no room for the keyboard a second time. Flutter
+/// follows the keyboard with a 100 ms `AnimatedPadding`, during which the dialog is partly under
+/// it; here there is no such time. The safe area is left to [`show_dialog`]. A keyboard that
+/// floats over the window covers no edge, and the dialog does not move from it.
+///
+/// `insetAnimationDuration`/`insetAnimationCurve` are therefore not ported, and [`Material`] applies
+/// every prop immediately (see its "no implicit shape/elevation animation" scope note).
+///
+/// [`MediaQueryData::view_insets`]: flui_sdk::view::environment::MediaQueryData::view_insets
+///
 /// `Dialog.fullscreen` (`_fullscreen`, `_DialogFullscreenDefaultsM3`) is not
 /// ported either — no caller yet.
 #[derive(Clone, StatelessView)]
@@ -268,6 +275,10 @@ impl StatelessView for Dialog {
         let inset_padding = self.inset_padding.unwrap_or_else(|| {
             EdgeInsets::symmetric(INSET_PADDING_VERTICAL, INSET_PADDING_HORIZONTAL)
         });
+        // The dialog makes room for the keyboard, so nothing in it does so again.
+        let mut media = MediaQuery::of(ctx);
+        media.view_padding = media.padding();
+        let covered = std::mem::take(&mut media.view_insets);
         let constraints = self.constraints.unwrap_or_else(|| {
             BoxConstraints::new(DEFAULT_MIN_WIDTH, f64::INFINITY, 0.0, f64::INFINITY)
         });
@@ -287,10 +298,11 @@ impl StatelessView for Dialog {
         if let Some(child) = &self.child {
             material = material.child(child.clone());
         }
-        Padding::new(inset_padding).child(
+        Padding::new(covered + inset_padding).child(MediaQuery::new(
+            media,
             Align::new(self.alignment.unwrap_or(Alignment::CENTER))
                 .child(ConstrainedBox::new(constraints).child(semantics.child(material))),
-        )
+        ))
     }
 }
 
@@ -302,7 +314,7 @@ const ACTION_SPACING: f64 = 8.0;
 /// body, and a row of actions, composed onto a [`Dialog`] surface.
 ///
 /// See [`AlertDialog`]'s docs for the exact padding/style table and the named
-/// deferrals (icon slot, scrollable content, actions overflow, semantics).
+/// deferrals (icon slot, scrollable content, semantics).
 ///
 /// ```rust
 /// use flui_material::AlertDialog;
@@ -345,12 +357,12 @@ const ACTION_SPACING: f64 = 8.0;
 /// for every role regardless of brightness, so no extra recolor step is
 /// needed here.
 ///
-/// Actions are laid out in a plain [`Row`] with [`MainAxisAlignment::End`]
-/// and an 8px [`SizedBox`] spacer between each —
-/// Flutter's `OverflowBar(alignment: end, spacing: (buttonPadding?.horizontal
-/// ?? 16) / 2)` with `buttonPadding` always at its `null` default (`8.0`
-/// spacing). `buttonPadding` itself is not exposed: Flutter only ever
-/// consumes it for that spacing calculation, never as a per-button pad, so
+/// Actions are laid out in an [`OverflowBar`]: in a row at the trailing edge with 8 px between two
+/// of them, and, where a narrow window, long labels or a large text size make that row too wide, in
+/// a column at the same edge, the first action at the top. That is Flutter's
+/// `OverflowBar(alignment: end, spacing: (buttonPadding?.horizontal ?? 16) / 2, overflowAlignment:
+/// end)` with `buttonPadding` always at its `null` default. `buttonPadding` itself is not exposed:
+/// Flutter only ever consumes it for that spacing calculation, never as a per-button pad, so
 /// there is nothing else to wire.
 ///
 /// ### Deferred, and named
@@ -360,9 +372,8 @@ const ACTION_SPACING: f64 = 8.0;
 /// - **`scrollable`** — the `SingleChildScrollView`-wrapped title/content
 ///   variant for overflow-prone dialogs.
 /// - **`actionsOverflowAlignment`/`actionsOverflowDirection`/
-///   `actionsOverflowButtonSpacing`** — `OverflowBar`'s column fallback when
-///   actions don't fit a single row; this crate's plain `Row` never overflows to
-///   a column.
+///   `actionsOverflowButtonSpacing`** — the column of actions is always at the trailing edge,
+///   downward, with no spacing between two.
 /// - **Per-instance `titlePadding`/`contentPadding`/`actionsPadding`/
 ///   `actionsAlignment`/`buttonPadding` overrides**, and forwarding
 ///   `backgroundColor`/`elevation`/`shape`/`insetPadding`/`alignment`/
@@ -500,16 +511,14 @@ impl StatelessView for AlertDialog {
         }
 
         if !self.actions.is_empty() {
-            let mut row_children: Vec<BoxedView> = Vec::with_capacity(self.actions.len() * 2);
-            for (index, action) in self.actions.iter().enumerate() {
-                if index > 0 {
-                    row_children.push(SizedBox::width(ACTION_SPACING).boxed());
-                }
-                row_children.push(action.clone());
-            }
             children.push(
                 Padding::new(EdgeInsets::new(0.0, 24.0, 24.0, 24.0))
-                    .child(Row::new(row_children).main_axis_alignment(MainAxisAlignment::End))
+                    .child(
+                        OverflowBar::new(self.actions.clone())
+                            .alignment(MainAxisAlignment::End)
+                            .spacing(ACTION_SPACING)
+                            .overflow_alignment(OverflowBarAlignment::End),
+                    )
                     .boxed(),
             );
         }
@@ -562,6 +571,9 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// callback that opens the dialog (ADR-0330 §3). The dialog covers that page,
 /// and belongs to it: `PageHandle::push_popup` names the navigator that holds it.
 ///
+/// The dialog keeps clear of the window's safe area (Flutter's `useSafeArea`, `true` by default) and
+/// of the soft keyboard ([`Dialog`]); the barrier covers the whole window.
+///
 /// **The transition** is the popup builder of the
 /// [`PageTransitions`](flui_sdk::widgets::PageTransitions) hook in scope where
 /// the navigator is mounted: the route sets none of its own, so under a
@@ -577,7 +589,7 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///
 /// **Not ported**, and named:
 ///
-/// - `useSafeArea`, `routeSettings`, `traversalEdgeBehavior`, `anchorPoint`,
+/// - `routeSettings`, `traversalEdgeBehavior`, `anchorPoint`,
 ///   `fullscreenDialog`, `requestFocus`, `animationStyle`.
 /// - `useRootNavigator`: from a page inside an `Outlet` the dialog covers its
 ///   Router's whole area, the shell included, as Flutter's default does; from
@@ -604,8 +616,10 @@ where
     W: IntoView,
 {
     page.push_popup(
-        PopupRoute::<T>::new(move |ctx, _animation, _secondary| builder(ctx).into_view().boxed())
-            .barrier_dismissible(true)
-            .barrier_color(BARRIER_COLOR),
+        PopupRoute::<T>::new(move |ctx, _animation, _secondary| {
+            SafeArea::new(builder(ctx)).boxed()
+        })
+        .barrier_dismissible(true)
+        .barrier_color(BARRIER_COLOR),
     )
 }
