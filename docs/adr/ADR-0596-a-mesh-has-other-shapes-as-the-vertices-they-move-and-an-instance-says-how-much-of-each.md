@@ -103,7 +103,7 @@ them.
 ### Consequences
 
 - Good, because a frame costs what it shows: 10 000 vertices with five of 52 dense targets shown take
-  0.25 ms on one core of a virtual machine, optimized as a release is, and with all 52 shown 1.3 ms.
+  0.27 ms on one core of a virtual machine, optimized as a release is, and with all 52 shown 2 ms.
 - Good, because an instance takes one buffer of its vertices in a frame, whatever the number of its targets.
 - Good, because the hit test, a child on the mesh and the shadow go with the shape without a line of their own.
 - Bad, because an offset takes 40 bytes, a target that moves positions alone too: the targets of a file may
