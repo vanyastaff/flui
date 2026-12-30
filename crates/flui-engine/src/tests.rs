@@ -36,6 +36,8 @@ mod popup_readback;
 mod stroke_width_readback;
 mod subtree_filter_readback;
 #[cfg(feature = "testing")]
+mod tile_seam_readback;
+#[cfg(feature = "testing")]
 mod track_damage_readback;
 mod version_readback;
 

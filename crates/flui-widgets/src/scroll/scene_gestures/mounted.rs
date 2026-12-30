@@ -6,25 +6,29 @@ use super::input::WheelScaleGate;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_animation::Tolerance;
 use flui_foundation::geometry::{Axis, Offset, Size, Vec2};
 use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::pointer::WheelPreferencesProvider;
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{ScrollEvent, ScrollPhase};
 use flui_rendering::pipeline::PipelineCell;
+use flui_scheduler::PostFrameHandle;
 use flui_semantics::ScrollUnit as SemanticsScrollUnit;
 
-use super::controller::{SceneController, SceneMove};
+use super::controller::{RouteFrom, SceneController, SceneGuide, SceneMove};
 use super::input::{PanAxis, PanIntent, ZoomIntent};
 use super::leaf::{ContactlessInput, GestureTracking, SceneLeaf};
 use super::readings::Readings;
 use super::rules::{SceneReading, SceneRules, SceneStep, Taken};
-use super::run::SceneRun;
+use super::run::{SceneRun, Trip};
 use super::stretch::{SceneStretch, Travel};
 use super::{KEY_STEP, OnSceneEvent, PAGE_FRACTION, SceneGestures, SceneInput};
 use crate::CommandHandle;
 use crate::scroll::WheelScrollDistances;
-use crate::scroll::nested::{ScrollCause, ScrollDevice, ScrollEndReason};
+use crate::scroll::nested::{
+    ScrollCause, ScrollDevice, ScrollEndReason, presentation_device_pixel_ratio,
+};
 use crate::scroll::wheel_axis_delta;
 use crate::support::command_modifiers;
 
@@ -38,6 +42,8 @@ pub(super) struct MountedScene<R: SceneRules> {
     pub(super) on_event: RefCell<Option<OnSceneEvent<R::Place>>>,
     /// Acquired in lifecycle hooks, read only from event callbacks.
     pub(super) pipeline: RefCell<Option<PipelineCell>>,
+    /// Checks a run against the layout after each frame.
+    pub(super) post_frame: RefCell<Option<PostFrameHandle>>,
     pub(super) gesture: GestureTracking,
     pub(super) leaf: SceneLeaf,
     pub(super) run: SceneRun<R>,
@@ -62,6 +68,34 @@ pub(super) struct MountedScene<R: SceneRules> {
     pub(super) readings: Readings,
 }
 
+impl<R: SceneRules> SceneGuide<R::Place> for MountedScene<R> {
+    fn shows(&self, controller: &SceneController<R::Place>) -> bool {
+        self.controller().ptr_eq(controller)
+    }
+
+    fn size(&self) -> Option<Size<f64>> {
+        self.view()
+    }
+
+    fn ticks(&self) -> bool {
+        self.run.ticks() && self.post_frame.borrow().is_some()
+    }
+
+    fn go(self: Rc<Self>, from: RouteFrom<R::Place>, size: Size<f64>) {
+        // Before anything ends: a route is code of the application.
+        let trip = Trip::new(from, self.base(), size);
+        self.controller().hand_over(|| {
+            self.end_runs();
+            self.collapse();
+            // Who heard of an end, or of the scene coming back inside its bounds, may have sent
+            // it elsewhere since: the newer way stands.
+            if !self.controller().is_running() {
+                self.run.travel(&self, trip, size);
+            }
+        });
+    }
+}
+
 impl<R: SceneRules> MountedScene<R> {
     pub(super) fn new(view: &SceneGestures<R>, run: SceneRun<R>) -> Self {
         Self {
@@ -70,6 +104,7 @@ impl<R: SceneRules> MountedScene<R> {
             input: Cell::new(view.input),
             on_event: RefCell::new(view.on_event.clone()),
             pipeline: RefCell::new(None),
+            post_frame: RefCell::new(None),
             gesture: GestureTracking::default(),
             leaf: SceneLeaf::default(),
             run,
@@ -103,12 +138,34 @@ impl<R: SceneRules> MountedScene<R> {
             core.upgrade()
                 .is_none_or(|core| core.readings.has(core.reading()))
         });
+        let guide = Rc::downgrade(self);
+        controller.shown_by(guide);
     }
 
     /// A gesture holds the scene until the hold is taken off.
     pub(super) fn take_hold(&self) {
-        let hold = self.controller().begin_move();
-        drop(self.hold.replace(Some(hold)));
+        let controller = self.controller();
+        controller.hand_over(|| {
+            let hold = controller.begin_move();
+            drop(self.hold.replace(Some(hold)));
+        });
+    }
+
+    /// Ends what moves the scene by itself, for a gesture or a step that moves it now. A stretch
+    /// this view was taking back stays as it shows; one of another view goes.
+    pub(super) fn preempt(&self) {
+        self.end_runs();
+        // Neither shares the scene with a way that somebody answered the end with.
+        self.controller().retire();
+    }
+
+    /// Ends the runs under way now, and none that somebody answers their end with.
+    pub(super) fn end_runs(&self) {
+        let of_any_view = self.controller().running();
+        self.run.stop(ScrollEndReason::Preempted);
+        if let Some(run) = of_any_view {
+            run.retire();
+        }
     }
 
     /// The size of the view, or `None` before it is mounted and laid out.
@@ -127,6 +184,20 @@ impl<R: SceneRules> MountedScene<R> {
     pub(super) fn after(&self, step: SceneStep) -> Option<Taken<R::Place>> {
         let view = self.view()?;
         self.rules().after(self.base(), step, view)
+    }
+
+    /// Where the scene is after `way`, as far as its rules let: the forecast of a fling. `None`
+    /// where they say nothing of it.
+    pub(super) fn ahead(&self, way: Offset<f64>, view: Size<f64>) -> Option<R::Place> {
+        self.rules()
+            .after(self.base(), SceneStep::Pan(way), view)
+            .map(|taken| taken.place)
+    }
+
+    /// How near its end a coast is at rest: half a pixel of the display it is on.
+    pub(super) fn rest_tolerance(&self) -> Tolerance {
+        let pipeline = self.pipeline.borrow().as_ref().map(PipelineCell::downgrade);
+        Tolerance::for_device_pixel_ratio(presentation_device_pixel_ratio(pipeline.as_ref()))
     }
 
     /// `delta` limited to the axes the scene pans now.
@@ -178,7 +249,7 @@ impl<R: SceneRules> MountedScene<R> {
     }
 
     /// Forget the stretch without publishing anything.
-    fn relax(&self) {
+    pub(super) fn relax(&self) {
         self.travel.set(Travel::default());
         self.stretch.set(SceneStretch::default());
         self.stretched.set(None);
@@ -196,11 +267,11 @@ impl<R: SceneRules> MountedScene<R> {
         let controller = self.controller();
         if let Some(shown) = shown {
             self.stretched.set(Some((base, shown)));
-            controller.set_place(shown);
+            controller.move_to(shown);
             shown
         } else {
             self.relax();
-            controller.set_place(base);
+            controller.move_to(base);
             base
         }
     }
@@ -215,7 +286,7 @@ impl<R: SceneRules> MountedScene<R> {
     /// A path that is no gesture moves the scene: the motion stops and the
     /// scene is inside its bounds.
     pub(super) fn interrupt(&self) {
-        self.run.stop(ScrollEndReason::Preempted);
+        self.preempt();
         self.collapse();
     }
 

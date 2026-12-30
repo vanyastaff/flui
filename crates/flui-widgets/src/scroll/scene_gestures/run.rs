@@ -4,13 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_animation::{Animation, AnimationController, FrictionSimulation, Tolerance};
+use flui_animation::{Animation, AnimationController, FrictionSimulation, Simulation, Vsync};
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Offset, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_scheduler::PostFrameHandle;
 
-use super::controller::SceneMove;
+use super::controller::{RouteFrom, Running, SceneController, SceneMove, SceneRoute};
 use super::mounted::MountedScene;
 use super::rules::SceneRules;
 use super::stretch::SceneStretch;
@@ -29,6 +29,80 @@ pub(super) enum Motion {
     /// second): the scene overshoots past the bound and comes back; the
     /// run's value is the overshoot in pixels.
     Overshoot(Offset<f64>),
+    /// A route the application asked for; the run's value is the share of its time.
+    Route,
+}
+
+impl Motion {
+    /// Whether the scene is on its way to another place, rather than back inside its bounds. A
+    /// press stops it.
+    const fn travels(self) -> bool {
+        matches!(self, Self::Friction | Self::Route)
+    }
+}
+
+/// A way the application sent the scene, for as long as a run takes it there.
+pub(super) struct Trip<P> {
+    from: RouteFrom<P>,
+    /// Where the scene was.
+    start: P,
+    route: RefCell<SceneRoute<P>>,
+    end: Cell<P>,
+}
+
+impl<P: Copy> Trip<P> {
+    pub(super) fn new(from: RouteFrom<P>, start: P, size: Size<f64>) -> Self {
+        let route = from(start, size);
+        let end = Cell::new(route.at(1.0));
+        Self {
+            from,
+            start,
+            route: RefCell::new(route),
+            end,
+        }
+    }
+
+    /// The end as it was given, whatever the route makes of its last step.
+    fn at(&self, share: f64) -> P {
+        if share >= 1.0 {
+            return self.end.get();
+        }
+        // Taken out: a route is code of the application.
+        let route = self.route.borrow().clone();
+        route.at(share)
+    }
+
+    /// The same way in a view of another size.
+    fn fit(&self, size: Size<f64>) {
+        let route = (self.from)(self.start, size);
+        self.end.set(route.at(1.0));
+        let outgoing = self.route.replace(route);
+        drop(outgoing);
+    }
+}
+
+/// A clock: goes from 0 to 1 in so many seconds.
+#[derive(Debug, Clone, Copy)]
+struct Share {
+    seconds: f64,
+}
+
+impl Simulation for Share {
+    fn x(&self, time: f64) -> f64 {
+        (time / self.seconds).clamp(0.0, 1.0)
+    }
+
+    fn dx(&self, time: f64) -> f64 {
+        if self.is_done(time) {
+            0.0
+        } else {
+            self.seconds.recip()
+        }
+    }
+
+    fn is_done(&self, time: f64) -> bool {
+        time >= self.seconds
+    }
 }
 
 /// The scene's own motion: its inertia, its steps dispatched under the
@@ -37,6 +111,8 @@ pub(super) enum Motion {
 pub(super) struct SceneRun<R: SceneRules> {
     pub(super) controller: AnimationController,
     pub(super) run: RefCell<Option<Rc<LiveRun<R>>>>,
+    /// The registry the motion ticks in; the driven controller owns the seat.
+    pub(super) clock: RefCell<Option<Vsync>>,
     pub(super) clock_bound: Cell<bool>,
     pub(super) closed: Cell<bool>,
 }
@@ -46,6 +122,7 @@ impl<R: SceneRules> SceneRun<R> {
         Self {
             controller,
             run: RefCell::new(None),
+            clock: RefCell::new(None),
             clock_bound: Cell::new(false),
             closed: Cell::new(false),
         }
@@ -55,35 +132,37 @@ impl<R: SceneRules> SceneRun<R> {
     pub(super) fn stop(&self, reason: ScrollEndReason) {
         let outgoing = self.run.borrow_mut().take();
         if let Some(run) = outgoing {
+            // It stops the clock before anybody hears of the end: the clock may be another run's
+            // after that.
             run.finish(reason);
         }
-        let _ = self.controller.stop();
     }
 
-    /// Stop inertia, not a snap-back: a press that turns out a tap leaves
-    /// the scene coming back inside its bounds.
-    pub(super) fn stop_friction(&self) {
-        let coasting = self
-            .run
-            .borrow()
-            .as_ref()
-            .is_some_and(|run| run.motion == Motion::Friction);
-        if coasting {
-            self.stop(ScrollEndReason::Preempted);
-        }
+    /// The gesture under way was taken away: what the scene does by itself goes no further. A
+    /// route ends where it is, as at any gesture.
+    pub(super) fn cancel(&self) {
+        let on_a_route = (self.run.borrow().as_ref()).is_some_and(|run| run.trip.is_some());
+        self.stop(if on_a_route {
+            ScrollEndReason::Preempted
+        } else {
+            ScrollEndReason::Cancelled
+        });
     }
 
-    /// Whether the run can start; otherwise its sequence ends at once.
-    pub(super) fn admits(&self, sequence: Option<&Rc<ScrollSequence>>) -> bool {
-        if !self.closed.get() && self.clock_bound.get() {
-            return true;
-        }
-        if let Some(sequence) = sequence {
-            let mut failure = FirstPanic::new();
-            sequence.end(ScrollEndReason::Released, &mut failure);
-            failure.resume();
-        }
-        false
+    /// Whether a run would get frames now.
+    pub(super) fn ticks(&self) -> bool {
+        !self.closed.get()
+            && self.clock_bound.get()
+            && self
+                .clock
+                .borrow()
+                .as_ref()
+                .is_some_and(Vsync::is_advancing)
+    }
+
+    /// Whether a run can start.
+    fn admits(&self) -> bool {
+        !self.closed.get() && self.clock_bound.get()
     }
 
     /// Coast at `velocity` (viewport pixels per second) as `sequence`'s
@@ -95,31 +174,36 @@ impl<R: SceneRules> SceneRun<R> {
         core: &Rc<MountedScene<R>>,
         velocity: Offset<f64>,
         sequence: Option<Rc<ScrollSequence>>,
-        post_frame: Option<PostFrameHandle>,
     ) {
-        self.stop(ScrollEndReason::Preempted);
+        (core.controller()).hand_over(|| self.coast(core, velocity, sequence));
+    }
+
+    fn coast(
+        &self,
+        core: &Rc<MountedScene<R>>,
+        velocity: Offset<f64>,
+        sequence: Option<Rc<ScrollSequence>>,
+    ) {
+        let mut failure = FirstPanic::new();
+        let is_free = is_freed(core, &mut failure);
         let speed = velocity.dx.hypot(velocity.dy);
         let view = core.view();
-        let simulation = FrictionSimulation::try_new(0.1, 0.0, speed, Tolerance::DEFAULT);
+        // It rests half a pixel of the display before its end, as a list does (ADR-0415 §5): what
+        // the friction has left would keep frames coming for seconds and move nothing.
+        let simulation = FrictionSimulation::try_new(0.1, 0.0, speed, core.rest_tolerance());
         let (Some(post_frame), Some(view), Ok(simulation), true) = (
-            post_frame,
+            core.post_frame.borrow().clone(),
             view,
             simulation,
-            speed.is_finite() && speed > 0.0,
+            is_free && speed.is_finite() && speed > 0.0 && self.admits(),
         ) else {
-            if let Some(sequence) = sequence {
-                let mut failure = FirstPanic::new();
-                sequence.end(ScrollEndReason::Released, &mut failure);
-                failure.resume();
-            }
+            no_run(sequence.as_ref(), failure);
             return;
         };
-        if !self.admits(sequence.as_ref()) {
-            return;
-        }
         // Ten percent of the release speed remains after one second. The
         // library simulation supplies finite admission and its rest threshold.
         let direction = velocity / speed;
+        let ahead = core.ahead(direction * simulation.x(f64::INFINITY), view);
         let live = Rc::new(Cell::new(true));
         let blocked = Rc::new(Cell::new(None));
         let travelled = Rc::new(Cell::new(0.0_f64));
@@ -183,21 +267,77 @@ impl<R: SceneRules> SceneRun<R> {
                 let _ = animation.stop();
             }
         }));
-        let run = Rc::new(LiveRun {
-            listener: std::cell::Cell::new(Some(listener)),
-            mover: Cell::new(Some(core.controller().begin_move())),
-            view,
+        let scene = core.controller();
+        let run = LiveRun {
+            listener: Cell::new(Some(listener)),
+            mover: Cell::new(Some(scene.begin_run(ahead))),
+            scene,
+            view: Cell::new(view),
             core: Rc::downgrade(core),
             post_frame,
             animation: self.controller.clone(),
             live,
             sequence,
             motion: Motion::Friction,
+            trip: None,
+            inside: None,
             blocked,
-        });
-        *self.run.borrow_mut() = Some(Rc::clone(&run));
-        let _ = self.controller.animate_with(simulation);
-        run.schedule();
+        };
+        self.launch(run, simulation);
+    }
+
+    /// Keep `run` and let it go by `simulation`.
+    fn launch(&self, run: LiveRun<R>, simulation: impl Simulation + 'static) {
+        let run = Rc::new(run);
+        let outgoing = self.run.replace(Some(Rc::clone(&run)));
+        drop(outgoing);
+        let running: Weak<LiveRun<R>> = Rc::downgrade(&run);
+        run.scene.runs(running);
+        Rc::clone(&run).schedule();
+        if run.live.get() {
+            let _ = self.controller.animate_with(simulation);
+        }
+    }
+
+    /// Go along `trip` from the place the scene is at in a view of `view`. Without a clock the
+    /// scene is at its end at once.
+    pub(super) fn travel(&self, core: &Rc<MountedScene<R>>, trip: Trip<R::Place>, view: Size<f64>) {
+        let seconds = trip.route.borrow().lasts().as_secs_f64();
+        let post_frame = core.post_frame.borrow().clone();
+        let scene = core.controller();
+        let (Some(post_frame), true) = (post_frame, seconds > 0.0 && self.admits()) else {
+            scene.move_to(trip.end.get());
+            return;
+        };
+        let live = Rc::new(Cell::new(true));
+        let animation = self.controller.clone();
+        let weak = Rc::downgrade(core);
+        let trip = Rc::new(trip);
+        let (step_live, step_trip) = (Rc::clone(&live), Rc::clone(&trip));
+        let listener = self.controller.listen(Rc::new(move || {
+            if step_live.get()
+                && let Some(core) = weak.upgrade()
+            {
+                let place = step_trip.at(animation.value());
+                core.controller().move_to(place);
+            }
+        }));
+        let run = LiveRun {
+            listener: Cell::new(Some(listener)),
+            mover: Cell::new(Some(scene.begin_run(Some(trip.end.get())))),
+            scene,
+            view: Cell::new(view),
+            core: Rc::downgrade(core),
+            post_frame,
+            animation: self.controller.clone(),
+            live,
+            sequence: None,
+            motion: Motion::Route,
+            trip: Some(trip),
+            inside: None,
+            blocked: Rc::new(Cell::new(None)),
+        };
+        self.launch(run, Share { seconds });
     }
 
     /// Bring the scene back inside its bounds: the stretch a release left,
@@ -208,36 +348,42 @@ impl<R: SceneRules> SceneRun<R> {
         core: &Rc<MountedScene<R>>,
         motion: Motion,
         sequence: Option<Rc<ScrollSequence>>,
-        post_frame: Option<PostFrameHandle>,
     ) {
-        self.stop(ScrollEndReason::Preempted);
+        (core.controller()).hand_over(|| self.come_back(core, motion, sequence));
+    }
+
+    fn come_back(
+        &self,
+        core: &Rc<MountedScene<R>>,
+        motion: Motion,
+        sequence: Option<Rc<ScrollSequence>>,
+    ) {
+        let mut failure = FirstPanic::new();
+        let is_free = is_freed(core, &mut failure);
         let simulation = match motion {
             Motion::Release(_) => super::stretch::release_run(),
             Motion::Overshoot(velocity) => {
                 super::stretch::overshoot_run(velocity.dx.hypot(velocity.dy))
             }
-            Motion::Friction => return,
+            Motion::Friction | Motion::Route => return,
         };
 
-        let (Some(post_frame), Some(view), Ok(simulation)) = (post_frame, core.view(), simulation)
-        else {
-            core.rest();
-            if let Some(sequence) = sequence {
-                let mut failure = FirstPanic::new();
-                sequence.end(ScrollEndReason::Released, &mut failure);
-                failure.resume();
+        let (Some(post_frame), Some(view), Ok(simulation), true) = (
+            core.post_frame.borrow().clone(),
+            core.view(),
+            simulation,
+            is_free && self.admits(),
+        ) else {
+            if !core.controller().is_running() {
+                failure.contain(|| core.rest());
             }
+            no_run(sequence.as_ref(), failure);
             return;
         };
-        if !self.admits(sequence.as_ref()) {
-            core.rest();
-            return;
-        }
         let live = Rc::new(Cell::new(true));
         let animation = self.controller.clone();
         let weak = Rc::downgrade(core);
         let step_live = Rc::clone(&live);
-        let shown = Cell::new(core.controller().place());
         let listener = self.controller.listen(Rc::new(move || {
             if !step_live.get() {
                 return;
@@ -249,11 +395,6 @@ impl<R: SceneRules> SceneRun<R> {
             if !value.is_finite() {
                 return;
             }
-            if core.controller().place() != shown.get() {
-                // Written from outside: that place stands, and nothing comes back to another.
-                let _ = animation.stop();
-                return;
-            }
             let stretch = match motion {
                 Motion::Release(stretch) => stretch.scaled(value.clamp(0.0, 1.0)),
                 Motion::Overshoot(velocity) => {
@@ -263,25 +404,28 @@ impl<R: SceneRules> SceneRun<R> {
                         ..SceneStretch::default()
                     }
                 }
-                Motion::Friction => return,
+                Motion::Friction | Motion::Route => return,
             };
-            shown.set(core.show_stretch(stretch));
+            let _ = core.show_stretch(stretch);
         }));
-        let run = Rc::new(LiveRun {
-            listener: std::cell::Cell::new(Some(listener)),
-            mover: Cell::new(Some(core.controller().begin_move())),
-            view,
+        let scene = core.controller();
+        let inside = core.base();
+        let run = LiveRun {
+            listener: Cell::new(Some(listener)),
+            mover: Cell::new(Some(scene.begin_run(Some(inside)))),
+            scene,
+            view: Cell::new(view),
             core: Rc::downgrade(core),
             post_frame,
             animation: self.controller.clone(),
             live,
             sequence,
             motion,
+            trip: None,
+            inside: Some(inside),
             blocked: Rc::new(Cell::new(None)),
-        });
-        *self.run.borrow_mut() = Some(Rc::clone(&run));
-        let _ = self.controller.animate_with(simulation);
-        run.schedule();
+        };
+        self.launch(run, simulation);
     }
 
     pub(super) fn close(&self) {
@@ -291,21 +435,43 @@ impl<R: SceneRules> SceneRun<R> {
     }
 }
 
+/// Ends what moves the scene of `core`, for a run of its own. `false` where the run is not to
+/// begin: who heard of that end panicked, or sent the scene elsewhere.
+fn is_freed<R: SceneRules>(core: &MountedScene<R>, failure: &mut FirstPanic) -> bool {
+    failure.contain(|| core.end_runs());
+    !failure.is_held() && !core.controller().is_running()
+}
+
+/// Ends `sequence`, which no run goes on with, and then lets a panic held in `failure` go on.
+fn no_run(sequence: Option<&Rc<ScrollSequence>>, mut failure: FirstPanic) {
+    if let Some(sequence) = sequence {
+        sequence.end(ScrollEndReason::Released, &mut failure);
+    }
+    failure.resume();
+}
+
 /// Completed layout validates the immutable limits before the next motion tick.
 /// Publication remains on the Vsync listener, before build and paint.
 pub(super) struct LiveRun<R: SceneRules> {
     /// Detached with the run; `None` after. A cell because the run detaches
     /// through a shared reference.
-    pub(super) listener: std::cell::Cell<Option<flui_foundation::Subscription>>,
+    pub(super) listener: Cell<Option<flui_foundation::Subscription>>,
     /// Says that the scene moves until the run detaches.
     pub(super) mover: Cell<Option<SceneMove<R::Place>>>,
-    pub(super) view: Size<f64>,
+    /// What it moves: a view may be given another scene while it runs.
+    scene: SceneController<R::Place>,
+    /// The size the run was made for.
+    view: Cell<Size<f64>>,
     pub(super) core: Weak<MountedScene<R>>,
     pub(super) post_frame: PostFrameHandle,
     pub(super) animation: AnimationController,
     pub(super) live: Rc<Cell<bool>>,
     pub(super) sequence: Option<Rc<ScrollSequence>>,
     pub(super) motion: Motion,
+    /// Where a [`Motion::Route`] goes.
+    trip: Option<Rc<Trip<R::Place>>>,
+    /// The place inside the bounds that a way back comes to.
+    inside: Option<R::Place>,
     /// The velocity a boundary stopped a friction run with.
     pub(super) blocked: Rc<Cell<Option<Offset<f64>>>>,
 }
@@ -319,36 +485,80 @@ impl<R: SceneRules> std::fmt::Debug for LiveRun<R> {
     }
 }
 
-impl<R: SceneRules> LiveRun<R> {
-    /// Detach the run once. Returns whether it was still live.
-    pub(super) fn detach(&self) -> bool {
-        if !self.live.replace(false) {
-            return false;
-        }
-        drop(self.listener.take());
-        let _ = self.animation.stop();
-        drop(self.mover.take());
-        true
+impl<R: SceneRules> Running for LiveRun<R> {
+    fn is_live(&self) -> bool {
+        self.live.get()
     }
 
-    /// End the run once: detach it and end its sequence for `reason`. A
-    /// snap-back that does not hand the scene to new input leaves it inside
-    /// its bounds.
+    fn travels(&self) -> bool {
+        self.motion.travels()
+    }
+
+    fn coasts(&self) -> bool {
+        self.motion == Motion::Friction
+    }
+
+    fn retire(&self) {
+        self.finish(if self.motion.travels() {
+            ScrollEndReason::Preempted
+        } else {
+            // Nothing goes on from the stretch it was taking back.
+            ScrollEndReason::Cancelled
+        });
+    }
+}
+
+impl<R: SceneRules> LiveRun<R> {
+    /// Whether the run goes on as the rules of its view change: a route is the application's, and
+    /// is fitted to another size at the next frame.
+    pub(super) fn outlives_its_rules(&self) -> bool {
+        self.trip.is_some()
+    }
+
+    /// Detach the run once.
+    fn detach(&self) {
+        if self.live.replace(false) {
+            drop(self.listener.take());
+            let _ = self.animation.stop();
+            drop(self.mover.take());
+        }
+    }
+
+    /// End the run once: detach it and end its sequence for `reason`. Where
+    /// nothing else takes the scene a snap-back leaves it inside its bounds,
+    /// and a route at its end.
     pub(super) fn finish(&self, reason: ScrollEndReason) {
-        if !self.detach() {
+        if !self.live.get() {
             return;
         }
-        if self.motion != Motion::Friction
-            && reason != ScrollEndReason::Preempted
-            && let Some(core) = self.core.upgrade()
-        {
-            core.rest();
-        }
+        let mut failure = FirstPanic::new();
+        failure.contain(|| {
+            self.scene.hand_over(|| {
+                self.detach();
+                if reason == ScrollEndReason::Preempted {
+                    return;
+                }
+                if let Some(trip) = &self.trip {
+                    self.scene.move_to(trip.end.get());
+                } else if let Some(inside) = self.inside {
+                    match self.core.upgrade() {
+                        Some(core) if core.controller().ptr_eq(&self.scene) => core.rest(),
+                        // The view shows another scene now, and no stretch of this one.
+                        core => {
+                            if let Some(core) = core {
+                                core.relax();
+                            }
+                            self.scene.move_to(inside);
+                        }
+                    }
+                }
+            });
+        });
+        // The scrollables around hear of the end, whatever a listener of the scene did.
         if let Some(sequence) = &self.sequence {
-            let mut failure = FirstPanic::new();
             sequence.end(reason, &mut failure);
-            failure.resume();
         }
+        failure.resume();
     }
 
     pub(super) fn schedule(self: Rc<Self>) {
@@ -371,21 +581,42 @@ impl<R: SceneRules> LiveRun<R> {
             return;
         }
         let core = self.core.upgrade();
-        if core.as_ref().and_then(|core| core.view()) != Some(self.view) {
-            self.finish(ScrollEndReason::Cancelled);
-            return;
+        let view = core.as_ref().and_then(|core| core.view());
+        if view != Some(self.view.get()) {
+            let (Some(trip), Some(view)) = (&self.trip, view) else {
+                self.finish(ScrollEndReason::Cancelled);
+                return;
+            };
+            self.view.set(view);
+            let mut failure = FirstPanic::new();
+            failure.contain(|| {
+                trip.fit(view);
+                if self.live.get() {
+                    let end = trip.end.get();
+                    (self.scene).hand_over(|| self.scene.leads_to(Some(end)));
+                }
+            });
+            if failure.is_held() {
+                // The run goes on by the route it has, or is at its end.
+                if self.animation.is_animating() {
+                    self.schedule();
+                } else {
+                    failure.contain(|| self.finish(ScrollEndReason::Released));
+                }
+                failure.resume();
+                return;
+            }
         }
         if let Some(velocity) = self.blocked.take()
             && let Some(core) = core
         {
             // The boundary stopped the coast: the same sequence overshoots.
-            self.detach();
-            core.run.snap_back(
-                &core,
-                Motion::Overshoot(velocity),
-                self.sequence.clone(),
-                Some(self.post_frame.clone()),
-            );
+            self.scene.hand_over(|| {
+                self.detach();
+                let sequence = self.sequence.clone();
+                core.run
+                    .snap_back(&core, Motion::Overshoot(velocity), sequence);
+            });
             return;
         }
         if self.animation.is_animating() {
