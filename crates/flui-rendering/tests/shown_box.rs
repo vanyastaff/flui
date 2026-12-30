@@ -592,8 +592,8 @@ fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
 /// Red-check: carry the matrix beside the track.
 /// ```diff
 /// src/layout/pose.rs
-///             effects.track = Some(Arc::clone(track));
-/// +            effects.transform = Some(self.transform);
+///             effects.get_or_insert_with(|| PaintEffects::NONE).track = Some(Arc::clone(track));
+/// +            effects.get_or_insert_with(|| PaintEffects::NONE).transform = Some(self.transform);
 /// ```
 /// Red-check: hit the box under the matrix.
 /// ```diff

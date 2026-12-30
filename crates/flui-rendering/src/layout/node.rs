@@ -163,7 +163,8 @@ impl<T: Render> Mounted<T> {
     {
         match T::HOOKS.transform {
             Some(_) => self.pose(size)?.at_rest(),
-            None => RenderObject::<BoxProtocol>::paint_effects(self, size).matrix_at_rest(),
+            None => RenderObject::<BoxProtocol>::paint_effects(self, size)
+                .and_then(|effects| effects.matrix_at_rest()),
         }
     }
 
@@ -331,19 +332,17 @@ macro_rules! answers_of_both_protocols {
                 || self.pose(size).is_some_and(|pose| pose.is_collapsed())
         }
 
-        fn paint_effects(&self, size: Size) -> PaintEffects {
-            // Most types draw with no effect: they pay for no value that says so.
+        fn paint_effects(&self, size: Size) -> Option<PaintEffects> {
+            // Most types draw with no effect, and answer so without asking a hook.
             if const { !draws_with_effects::<T>() } {
-                return PaintEffects::NONE;
+                return None;
             }
             // Over the nothing it paints, a filter or a blend mode would still change pixels.
             if self.is_out_of_picture() {
-                return PaintEffects::NONE;
+                return None;
             }
             let shown = self.shown(size);
-            let mut effects = T::HOOKS
-                .effects
-                .map_or(PaintEffects::NONE, |effects| effects(&shown));
+            let mut effects = T::HOOKS.effects.map(|effects| effects(&shown));
             // A plain move is `own_move`.
             if let Some(pose) = self.pose(size) {
                 pose.draw_on(&mut effects);
@@ -351,12 +350,13 @@ macro_rules! answers_of_both_protocols {
             if let Seen::Under(presented) = self.seen(size)
                 && presented.as_move().is_none()
             {
-                effects.transform = Some(PaintTransform::at_rest(*presented.matrix()));
+                effects.get_or_insert_with(|| PaintEffects::NONE).transform =
+                    Some(PaintTransform::at_rest(*presented.matrix()));
             }
             if let Cut::Layer(clip) = T::HOOKS.cut
                 && let Some(clip) = clip(&shown)
             {
-                effects.clip = Some(clip);
+                effects.get_or_insert_with(|| PaintEffects::NONE).clip = Some(clip);
             }
             effects
         }

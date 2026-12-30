@@ -302,7 +302,10 @@ pub(super) fn harness_a_filtered_nodes_effects_read_allocates_nothing() {
         let effects =
             std::hint::black_box(RenderObject::paint_effects(node, Size::new(40.0, 30.0)));
         let asked = HeapCounts::now().since(before).allocations;
-        assert!(effects.filter.is_some(), "the read states the filter");
+        assert!(
+            effects.is_some_and(|effects| effects.filter.is_some()),
+            "the read states the filter"
+        );
         asked
     }
     let chain = ImageFilter::Compose(vec![blur(4.0), ImageFilter::matrix(ColorMatrix::sepia())]);

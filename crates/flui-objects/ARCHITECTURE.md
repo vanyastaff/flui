@@ -435,7 +435,7 @@ otherwise. The slivers still test every child. The rows of
 axes and directions, all six main and three cross alignments, two spacings, whole and fractional
 sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
 
-### An overflow bar decides its form once, and its intrinsic heights estimate it
+### An overflow bar decides its form once
 
 `RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
 wider than the bar may be, and takes a row when the children and their spacing fit the maximum
@@ -448,29 +448,22 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
 
 - **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
   `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
-  measured to fill stays a row; Flutter compares with a strict `>`. A fitting row up to that
-  tolerance wider than the bar leaves a negative free width, which `End`, `Center` and the
-  spread alignments share out as given.
-- **The intrinsic heights decide the form by the children's maximum intrinsic widths**, each
-  bounded by the queried width as the loosened constraints bound it; Flutter decides by the
-  minimum intrinsic widths, which answers a row's height for a bar that lays out as a column.
-  An intrinsics query cannot ask a child for its dry layout, so this is an estimate: it is the
-  layout's form wherever each child takes that bounded width, and differs where a child takes
-  another, as a line of words that breaks narrower than its maximum intrinsic width does (the
-  layout's row, the intrinsics' column). The dry layout and the dry baseline measure the
-  children as a layout does and take its form.
+  measured to fill stays a row; Flutter compares with a strict `>`. What such a row lacks is not
+  shared out: its children stand from the near edge.
+- **The content is as high as the layout.** One body answers both (ADR-0521 §2), so the children are
+  measured alike and the bar takes the same form. Flutter decides by the minimum intrinsic widths,
+  which answers a row's height for a bar that lays out as a column.
 - **The minimum intrinsic width is the widest child's**, as `RenderWrap`'s is, so the bar
   leaves each child room for its own minimum in either form; Flutter sums the children and
   their spacing, which is the maximum here.
 - **Spread alignments keep the spacing.** `SpaceBetween`, `SpaceAround` and `SpaceEvenly` share
-  out the width left after the spacing, so no gap is narrower than the spacing, except in a
-  row the tolerance lets be wider than the bar, whose gaps share out that excess; Flutter uses
+  out the width left after the spacing, so no gap is narrower than the spacing; Flutter uses
   the spacing only to decide the fit.
 - **An aligned row under an unbounded width keeps its own width** rather than an infinite one.
 - **A negative or non-finite gap is taken as 0**, in both forms and every build profile, so no
   two children overlap and no non-finite offset is published; Flutter uses the value as given.
 - **The baseline is its layout's, dry or not.** Both report the highest child baseline where the
-  child is placed, as Flutter's actual baseline does, and leave a non-finite one out. Flutter's
+  child is placed, as Flutter's actual baseline does. Flutter's
   dry baseline takes, in a column, the first child from the top that has one, which differs
   when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
@@ -481,13 +474,11 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
 (`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-`harness_overflow_bar_mirrors_its_row_in_rtl`), the intrinsics and the breaking child
-(`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`), the column's order
+`harness_overflow_bar_mirrors_its_row_in_rtl`), the height of its content and the breaking child
+(`harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout`), the column's order
 (`harness_overflow_bar_orders_its_column_by_direction`), the baseline
-(`harness_overflow_bar_reports_its_highest_baseline`,
-`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`), an update that relays
-out only when the configuration changes and drops the recorded baselines
-(`harness_overflow_bar_relays_out_only_for_a_changed_configuration`) and the inspector's fields
+(`harness_overflow_bar_reports_its_highest_baseline`)
+and the inspector's fields
 (`harness_overflow_bar_describes_its_configuration`);
 `an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
 
@@ -1667,7 +1658,7 @@ out tight at the size of the `SurfaceBinding` at that index, painted inside
 camera shows it (`Scene3d::surface_zoom`, ADR-0568), and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
 recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
-hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit
+hit's `surface_2d_point` (`PbrMaterial::surface_point` of its `uv`) through the map of the plane hit
 (`Scene3d::surface_transform_at`), then the view reports itself hit, so a widget in the child wins a
 gesture over the view's own `on_pick`. A child's paint transform is `Scene3d::surface_transform`, so its
 window geometry and semantics stand where the mesh shows it, and a child on a mesh that
