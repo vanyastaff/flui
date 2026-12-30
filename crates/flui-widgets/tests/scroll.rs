@@ -973,6 +973,7 @@ pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
 /// src/scroll/scroll_owner.rs
 /// -            if is_moved {
 /// +            if false && is_moved {
+///                  self.fling.animate_with(simulation)
 /// ```
 pub(crate) fn a_finger_that_moves_and_lifts_in_one_frame_adds_no_step() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
