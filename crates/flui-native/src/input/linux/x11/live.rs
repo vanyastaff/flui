@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use cursor_icon::CursorIcon;
 use flui_foundation::geometry::{Bounds, DevicePixelRatio};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, PopupId, PressId};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::keyboard::{KeyPress, KeyState};
@@ -901,11 +902,13 @@ impl X11Input {
     }
 
     /// The server says which keys are down, a bit each from key code 8, as
-    /// the focus or the pointer comes to a window and as a grab of the keyboard
-    /// ends. A key let go under a grab (a window manager's switcher) was
-    /// released to the client that had it, and the focus may never have
-    /// moved: it is released here, in the window it was pressed in.
-    fn keys_down(&self, down: &[u8]) -> Vec<(Rc<WindowDelivery>, Delivery)> {
+    /// the focus or the pointer comes to a window, the focus that comes back
+    /// from another client's grab of the keyboard included. A key let go under
+    /// that grab (a window manager's switcher) was released to the client that
+    /// had it, and the focus may never have moved: it is released here, in
+    /// the window it was pressed in. With several master pointers, each with a
+    /// keyboard of its own, the event does not say whose keys it means.
+    fn keys_down(&self, down: &[u8]) {
         let is_down = |keycode: u32| {
             let byte = usize::try_from(keycode / 8)
                 .ok()
@@ -916,15 +919,17 @@ impl X11Input {
         let typed_in = self.with_state(|state| {
             let core = state.keyboard.as_ref()?;
             core.typed_in
-                .filter(|_| core.keyboard.holds_any_but(is_down))
+                .filter(|_| state.pointers.has_one_master() && core.keyboard.holds_any_but(is_down))
         });
         let Some(window) = typed_in else {
-            return Vec::new();
+            return;
         };
-        // The presses the input method still has come before the releases.
-        self.text.pointer_pressed(window);
+        // The presses the input method still has come before the releases,
+        // which come though a handler panicked at one.
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.text.pointer_pressed(window));
         let time = EventTime::from_nanos(event_timestamp_ns());
-        self.with_state(|state| {
+        let released = self.with_state(|state| {
             let Some(core) = state.keyboard.as_mut() else {
                 return Vec::new();
             };
@@ -942,7 +947,9 @@ impl X11Input {
                 (Rc::clone(&target.delivery), input)
             })
             .collect()
-        })
+        });
+        failure.contain(|| deliver(released));
+        failure.resume();
     }
 
     /// Let go of the pointer a window holds, if one does: the grab ends,
@@ -1239,7 +1246,7 @@ fn surface_of(window: WindowRef) -> NativeSurface {
 /// handler's panic leaves the rest delivered, and the first is raised
 /// again after.
 fn deliver(deliveries: Vec<(Rc<WindowDelivery>, Delivery)>) {
-    let mut failure = flui_foundation::panic::FirstPanic::new();
+    let mut failure = FirstPanic::new();
     for (delivery, item) in deliveries {
         failure.contain(|| match item {
             Delivery::Input(input) => {
@@ -1437,7 +1444,10 @@ impl LoopInput for X11Input {
                 self.keymap_stale.set(true);
                 Vec::new()
             }
-            Event::KeymapNotify(keymap) => self.keys_down(&keymap.keys),
+            Event::KeymapNotify(keymap) => {
+                self.keys_down(&keymap.keys);
+                return true;
+            }
             Event::FocusOut(focus) => {
                 // A grab of the keyboard (a window manager's switcher)
                 // moves no focus, but the focus may move while one is on, a
