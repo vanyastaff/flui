@@ -247,7 +247,7 @@ fn a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it() {
     let press = make_down_event(Offset::ZERO, PointerKind::Touch).expect("valid fixture sample");
     let release = make_up_event(Offset::ZERO, PointerKind::Touch).expect("valid fixture sample");
     let pointer = press.pointer_id().expect("fixture contact identity");
-    let mut held = |millis| {
+    let held = |millis| {
         near.add_pointer(PointerDispatch::at_root(&press));
         far.add_pointer(PointerDispatch::at_root(&press));
         arena.close(pointer);
