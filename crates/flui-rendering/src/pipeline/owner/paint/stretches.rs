@@ -24,9 +24,8 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use flui_foundation::geometry::Offset;
-use flui_foundation::{RenderId, SlotSet};
+use flui_foundation::{PagedSlab, RenderId, SlotSet};
 use rustc_hash::FxHashMap;
-use slab::Slab;
 
 use super::super::eviction::evict_records;
 use super::reach::{Cull, Walked};
@@ -225,9 +224,9 @@ const FEWEST_DROPPED: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct Stretches {
     at: FxHashMap<RenderId, u32>,
-    kept: Slab<Kept>,
+    kept: PagedSlab<Kept>,
     /// What the spots of the stretches share, each with the number of stretches that name it.
-    surroundings: Slab<(Surroundings, u32)>,
+    surroundings: PagedSlab<(Surroundings, u32)>,
     /// The surroundings of the stretch kept last, which the next one mostly has too.
     last: Option<u32>,
     /// Emptied room for the children [`Self::drop_out_of_use`] finds.
@@ -302,7 +301,7 @@ impl Stretches {
         let users = &mut self.surroundings[at as usize].1;
         *users -= 1;
         if *users == 0 {
-            self.surroundings.remove(at as usize);
+            self.surroundings.try_remove(at as usize);
             if self.last == Some(at) {
                 self.last = None;
             }
@@ -363,9 +362,14 @@ impl Stretches {
         if !self.at.is_empty()
             && let Some(at) = self.at.remove(&child)
         {
-            let dropped = self.kept.remove(at as usize);
-            self.release(dropped.surroundings);
+            self.drop_at(at);
         }
+    }
+
+    fn drop_at(&mut self, at: u32) {
+        let dropped =
+            (self.kept.try_remove(at as usize)).expect("BUG: the index names a stretch kept");
+        self.release(dropped.surroundings);
     }
 
     /// Notes that something below `child` may have changed without a mark that reaches it.
@@ -382,16 +386,15 @@ impl Stretches {
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         let mut at = std::mem::take(&mut self.at);
         evict_records(&mut at, removed, |_, at| {
-            let dropped = self.kept.remove(at as usize);
-            self.release(dropped.surroundings);
+            self.drop_at(at);
         });
         self.at = at;
     }
 
     pub(super) fn clear(&mut self) {
         self.at.clear();
-        self.kept.clear();
-        self.surroundings.clear();
+        self.kept = PagedSlab::new();
+        self.surroundings = PagedSlab::new();
         self.last = None;
     }
 }
