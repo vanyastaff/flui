@@ -147,21 +147,18 @@ fn grid(node: &Value) -> RenderSliverGrid {
 /// left by its `flex`.
 fn track(slot: &Value, axis: Axis) -> TreeNode {
     let child = sliver(&slot["child"], axis);
-    let (track, allocation) = match maybe(slot, "maxExtent") {
-        Some(most) => (
-            sliver_node(
-                RenderSliverConstrainedCrossAxis::try_new(most)
-                    .expect("a track's extent is finite and not negative"),
-            )
-            .child(child),
+    let (track, allocation) = if let Some(most) = maybe(slot, "maxExtent") {
+        let limit = RenderSliverConstrainedCrossAxis::try_new(most)
+            .expect("a track's extent is finite and not negative");
+        (
+            sliver_node(limit).child(child),
             SliverCrossAxisAllocation::Content,
-        ),
-        None => {
-            let flex = slot.get("flex").map_or(1, |_| count(slot, "flex"));
-            let flex = u32::try_from(flex).ok().and_then(NonZeroU32::new);
-            let flex = flex.expect("a track's flex factor is a positive u32");
-            (child, SliverCrossAxisAllocation::Flex(flex))
-        }
+        )
+    } else {
+        let flex = slot.get("flex").map_or(1, |_| count(slot, "flex"));
+        let flex = u32::try_from(flex).ok().and_then(NonZeroU32::new);
+        let flex = flex.expect("a track's flex factor is a positive u32");
+        (child, SliverCrossAxisAllocation::Flex(flex))
     };
     track.with_parent_data_seed(ParentDataSeed::SliverCrossAxis(
         SliverCrossAxisParentData::new(allocation),
