@@ -17,6 +17,7 @@ use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_foundation::{ValueKey, ViewKey};
 use flui_objects::RenderDecoratedBox;
 use flui_painting::styling::Color;
+use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
@@ -26,7 +27,7 @@ use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     ColoredBox, CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ScrollController,
-    SliverList, StickyRows,
+    SliverFixedExtentList, SliverList, StickyRows,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -107,10 +108,17 @@ enum Host {
     Measured,
     /// A list told the extents.
     Authored,
+    /// A list whose rows are all [`EVEN`] tall.
+    Even,
+    /// A grid of one column, its tiles [`EVEN`] tall.
+    Grid,
     /// The first [`UPPER`] rows in one measured list and the others in another, one after the
     /// other in one scroll view.
     Two,
 }
+
+/// The extent of every row of [`Host::Even`] and [`Host::Grid`].
+const EVEN: u8 = 37;
 
 /// How many rows a section of a list with sticky headers has, its header among them.
 const SECTION: usize = 4;
@@ -123,7 +131,7 @@ const UPPER: usize = 6;
 struct Shape {
     host: Host,
     finds: bool,
-    /// Every [`SECTION`]th row heads a section and sticks at the top, but in [`Host::Two`].
+    /// Every [`SECTION`]th row heads a section and sticks at the top, in the hosts that have sticky rows.
     sticky: bool,
     /// The rows go up from the bottom.
     reversed: bool,
@@ -135,16 +143,35 @@ impl Shape {
     fn holds_both(self, one: usize, other: usize) -> bool {
         self.host != Host::Two || (one < UPPER) == (other < UPPER)
     }
+
+    /// Whether the host is told where the row of a key went: a list of even rows cannot be.
+    fn finds_a_key(self) -> bool {
+        self.finds && self.host != Host::Even
+    }
+
+    /// The extent of a row a step asks to be `extent` tall.
+    fn extent(self, extent: u8) -> u8 {
+        match self.host {
+            Host::Even | Host::Grid => EVEN,
+            Host::Measured | Host::Authored | Host::Two => extent,
+        }
+    }
 }
 
 fn shape() -> impl Strategy<Value = Shape> {
-    let host = prop_oneof![Just(Host::Measured), Just(Host::Authored), Just(Host::Two)];
+    let host = prop_oneof![
+        2 => Just(Host::Measured),
+        2 => Just(Host::Authored),
+        1 => Just(Host::Even),
+        1 => Just(Host::Grid),
+        2 => Just(Host::Two),
+    ];
     let sticky = prop_oneof![3 => Just(false), 1 => Just(true)];
     let reversed = prop_oneof![4 => Just(false), 1 => Just(true)];
     (host, any::<bool>(), sticky, reversed).prop_map(|(host, finds, sticky, reversed)| Shape {
         host,
         finds,
-        sticky: sticky && host != Host::Two,
+        sticky: sticky && matches!(host, Host::Measured | Host::Authored),
         reversed,
     })
 }
@@ -236,6 +263,26 @@ impl ViewState<Listed> for ListedState {
                     .reverse(view.shape.reversed)
                     .boxed()
             }
+            Host::Even => {
+                let (builder, _) = rows_of(&rows);
+                let list = SliverFixedExtentList::builder(f64::from(EVEN), rows.len(), builder);
+                CustomScrollView::new((list,))
+                    .controller(controller)
+                    .reverse(view.shape.reversed)
+                    .boxed()
+            }
+            Host::Grid => {
+                let (builder, finder) = rows_of(&rows);
+                let column = SliverGridDelegateWithFixedCrossAxisCount::new(1)
+                    .with_main_axis_extent(f64::from(EVEN));
+                let mut grid = GridView::builder(column, rows.len(), builder);
+                if finds {
+                    grid = grid.find_index_by_key(finder);
+                }
+                grid.controller(controller)
+                    .reverse(view.shape.reversed)
+                    .boxed()
+            }
             Host::Two => {
                 let (upper, lower) = rows.split_at(rows.len().min(UPPER));
                 let sliver = |rows: &[Row]| {
@@ -297,6 +344,10 @@ struct Reached {
     kept: Goal,
     relocated: Goal,
     stuck: Goal,
+    both: Goal,
+    reversed: Goal,
+    even: Goal,
+    grid: Goal,
 }
 
 impl Reached {
@@ -311,6 +362,10 @@ impl Reached {
             kept: goal("a row in sight took another index"),
             relocated: goal("a row in sight went far in the list"),
             stuck: goal("a header stood away from its own place"),
+            both: goal("rows of two lists stood in one viewport"),
+            reversed: goal("a reversed list rested between its ends"),
+            even: goal("a list of even rows rested between its ends"),
+            grid: goal("a grid rested between its ends"),
         }
     }
 }
@@ -359,7 +414,10 @@ impl<'a> Run<'a> {
     fn open(extents: &[u8], viewport: u8, shape: Shape, reached: &'a Reached) -> Self {
         let rows: Vec<Row> = (0..)
             .zip(extents)
-            .map(|(name, &extent)| Row { name, extent })
+            .map(|(name, &extent)| Row {
+                name,
+                extent: shape.extent(extent),
+            })
             .collect();
         let model = Given { rows, viewport };
         let given = SharedSignal::new(model.clone());
@@ -418,10 +476,14 @@ impl<'a> Run<'a> {
                 });
             }
             Step::Insert(at, extents) => {
+                let shape = self.shape;
                 let at = usize::from(*at) % (rows + 1);
                 let new: Vec<Row> = (self.next..)
                     .zip(extents)
-                    .map(|(name, &extent)| Row { name, extent })
+                    .map(|(name, &extent)| Row {
+                        name,
+                        extent: shape.extent(extent),
+                    })
                     .collect();
                 self.next += u16::try_from(new.len()).expect("a step puts in few rows");
                 self.model.rows.splice(at..at, new);
@@ -435,7 +497,9 @@ impl<'a> Run<'a> {
                 let row = self.model.rows.remove(place(*from));
                 self.model.rows.insert(place(*to), row);
             }
-            Step::Extent(at, extent) if rows > 0 => self.model.rows[place(*at)].extent = *extent,
+            Step::Extent(at, extent) if rows > 0 => {
+                self.model.rows[place(*at)].extent = self.shape.extent(*extent)
+            }
             Step::Move(..) | Step::Extent(..) => {}
             Step::Viewport(extent) => self.model.viewport = *extent,
         }
@@ -638,6 +702,12 @@ impl<'a> Run<'a> {
                 );
             } else {
                 self.reached.middle.reach();
+                self.reached.reversed.reach_if(self.shape.reversed);
+                self.reached.even.reach_if(self.shape.host == Host::Even);
+                self.reached.grid.reach_if(self.shape.host == Host::Grid);
+                self.reached
+                    .both
+                    .reach_if(!self.shape.holds_both(first.index, last.index));
             }
         }
         for row in &all {
@@ -653,7 +723,7 @@ impl<'a> Run<'a> {
             // is asked by the extents the list guessed: one that would leave the row behind builds
             // it again, though the extents the list learns there bring it back in sight.
             let sought = self.shape.holds_both(was.index, row.index)
-                && (self.shape.finds || before.iter().any(|was| was.index == row.index))
+                && (self.shape.finds_a_key() || before.iter().any(|was| was.index == row.index))
                 && scroll.is_none_or(|scroll| {
                     if was.stuck || row.stuck {
                         // Farther off the ends of the sections are guesses, and a jump may pass one.
