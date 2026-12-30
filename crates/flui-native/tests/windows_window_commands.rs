@@ -1520,31 +1520,6 @@ fn a_fullscreen_window_covers_a_monitor_that_changed() {
     assert!(covers_its_monitor(&window), "restored");
 }
 
-/// A minimized window the application activates comes out of the taskbar in the
-/// mode it was minimized from.
-///
-/// On the user's desktop Windows refuses the foreground while a window of another
-/// process is in front, and the window then stays minimized. Whether one is there after
-/// the minimize is that desktop's affair, so the case runs off it, where no process has the
-/// foreground. `windows_foreground::a_minimized_window_comes_out_once_the_foreground_is_handed_over`
-/// holds both answers there, with the process in front started by the test.
-fn an_activated_minimized_window_is_restored() {
-    if crate::on_the_input_desktop() {
-        return;
-    }
-    let platform = platform();
-    let window = open(&platform, options());
-    settle();
-    for mode in [WindowMode::Normal, WindowMode::Maximized] {
-        apply(&window, WindowCommand::SetMode(mode));
-        apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
-        settle();
-        apply(&window, WindowCommand::Activate);
-        settle();
-        assert_eq!(window.state().mode, mode);
-    }
-}
-
 // --- what the system changes under the window ------------------------------
 
 fn a_title_the_system_sets_reaches_the_snapshot() {
@@ -4642,10 +4617,6 @@ fn native_window_commands() {
         (
             "a_fullscreen_window_covers_a_monitor_that_changed",
             a_fullscreen_window_covers_a_monitor_that_changed,
-        ),
-        (
-            "an_activated_minimized_window_is_restored",
-            an_activated_minimized_window_is_restored,
         ),
         (
             "a_title_the_system_sets_reaches_the_snapshot",
