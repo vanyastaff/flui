@@ -85,11 +85,9 @@ impl DeviceRecipe {
             }
             Self::Offscreen { in_software, .. } => instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
-                    force_fallback_adapter: in_software
-                        || std::env::var_os("FLUI_TRIAL_SOFT").is_some(),
+                    force_fallback_adapter: in_software,
                     ..crate::device::adapter::trusted_adapter_options(
-                        wgpu::PowerPreference::from_env()
-                            .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                        wgpu::PowerPreference::HighPerformance,
                         surface,
                     )
                 })
