@@ -543,6 +543,10 @@ fn text_memory_contract() {
         "text_memory",
         &[
             (
+                "a_caret_places_every_line_in_a_few_blocks",
+                tm::a_caret_places_every_line_in_a_few_blocks,
+            ),
+            (
                 "a_label_holds_what_its_line_shows",
                 tm::a_label_holds_what_its_line_shows,
             ),

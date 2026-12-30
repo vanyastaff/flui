@@ -28,7 +28,7 @@ pub(crate) struct CaptureWindow {
 impl CaptureWindow {
     /// The window of a chunk that can change the pixels `shown` in a target of `size`: both of them
     /// with a margin around. `None` keeps every glyph: such a chunk
-    /// stands in a layer whose filter may read past the target.
+    /// stands in a layer whose filter goes by all its content.
     pub(crate) fn around(size: (u32, u32), shown: ScissorRect) -> Self {
         let pixels = shown.map(|shown| {
             let target = RootRect::new(0, 0, size.0, size.1);

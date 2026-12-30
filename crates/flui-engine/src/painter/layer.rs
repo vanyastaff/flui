@@ -369,6 +369,8 @@ impl FramePainter {
             image_filter,
             bounds_array
         );
+        let around = self.compositor.reads(self.size);
+        let reads = (image_filter.as_ref()).map_or(around, |filter| filter.reads(around?));
         self.compositor.push_layer(SavedLayer {
             parent,
             composite,
@@ -377,6 +379,7 @@ impl FramePainter {
             image_filter,
             composite_clip,
             half,
+            reads,
         });
     }
 

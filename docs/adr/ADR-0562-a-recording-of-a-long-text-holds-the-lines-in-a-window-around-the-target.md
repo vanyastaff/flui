@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-28
+- **Revised:** 2026-12-30: a long text in a layer that opens a group is cut as one outside is, where it was
+  recorded whole
 - **Supersedes:** [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
   §2 "no culling by them" only (a kept recording held every glyph its chunk placed); §2 there states
   the current rule
@@ -69,9 +71,15 @@ impl ChunkRecording {
 - The window is the target and the entry scissor together, with half the target on each side. It comes
   from the target and not from the scissor alone, since the scissor of a partial frame is its damage,
   and a window around that would be left on the next frame.
-- A chunk entered under no scissor shows in the target, and the target stands for its scissor. In a
-  layer that opened a group without one it is recorded whole: the layer's filter may read past the
-  target. A recording with a window is not spliced there.
+- A chunk entered under no scissor shows in the target, and the target stands for its scissor.
+- A layer that opens a group gives its content no scissor. What stands for one there is what the content
+  can bring to the target: the target itself, taken through each image filter around the content
+  (`SavedLayer::reads`, `ImageFilterSpec::reads`): grown by the reach of a kernel, mapped by a transform.
+  The clips around the layer and the damage do not cut it, so what a layer records, and whether it takes
+  a target, are the same in a partial frame and a full one. Under a filter that goes by all of its input
+  there is no such part: a blur that carries on, repeats or mirrors the edges of its input, and a program,
+  whose coordinates span it. A chunk is recorded whole there, and a recording with a window is not spliced
+  there.
 - A text whose box, with room for hinting and the padding of a distance field, lies in the window is
   recorded whole. A recording that may lack a glyph keeps the window, which moves with it by whole
   pixels. It is spliced where the window holds the pixels the chunk can change. Elsewhere the chunk is
@@ -90,8 +98,7 @@ impl ChunkRecording {
 - Bad, because a scroll that passes the margin records two targets of text in one frame, where
   recording in place would record one. A scroll of more than half a target in each frame does so on
   every frame.
-- Bad, because a long text in a layer that opens a group with no scissor of its own (an opacity, a
-  filter) is still recorded whole.
+- Bad, because a long text under a filter that goes by all of its input is still recorded whole.
 - Neutral, because only glyphs are left out: a chunk's shapes, images and paths are recorded whole.
 
 ### Confirmation
@@ -110,6 +117,9 @@ impl ChunkRecording {
   holds the number of runs a cut asks for to the same few at any length, and
   `runs_are_searched_only_where_their_baselines_fall` (`crates/flui-painting/src/parley_text/shape/display.rs`)
   the order the search needs.
+- `a_long_text_in_a_layer_shows_what_its_filter_reads` (`recordings.rs`) holds the pixels of a long text in
+  an opacity, a blur, a dilation, a transform and a program to those of a target three times as tall, and
+  which of them leave lines out.
 - `a_text_outside_the_window_shows_once_scrolled_to` (`recordings.rs`) holds the same of a text or a shadow the
   window holds nothing of.
 

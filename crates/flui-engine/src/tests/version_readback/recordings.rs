@@ -2177,6 +2177,8 @@ enum Within {
     Root,
     Clip(Rect<f64>),
     Opacity,
+    /// In a layer the filter of which this builds, for a target with that many rows above.
+    Filter(fn(f64) -> flui_painting::paint::ImageFilter, f64),
 }
 
 /// A root that draws `chunk` once at each of `places`, moved down, one of `nodes` at each. The
@@ -2187,7 +2189,7 @@ fn publish_scrolled(
     chunk: &Arc<Chunk>,
     places: &[(f64, Within)],
 ) -> SceneVersion {
-    use flui_layer::{ClipRectLayer, Effect, OpacityLayer};
+    use flui_layer::{ClipRectLayer, Effect, ImageFilterLayer, OpacityLayer};
     use flui_painting::paint::Clip;
 
     let mut writer = owner.writer();
@@ -2209,6 +2211,7 @@ fn publish_scrolled(
             Within::Root => None,
             Within::Clip(clip) => Some(Effect::from(ClipRectLayer::new(clip, Clip::HardEdge))),
             Within::Opacity => Some(Effect::from(OpacityLayer::new(0.5))),
+            Within::Filter(of, above) => Some(Effect::from(ImageFilterLayer::new(of(above)))),
         };
         let is_within = effect.is_some();
         if let Some(effect) = effect {
@@ -2230,8 +2233,7 @@ fn publish_scrolled(
 /// A text far taller than the target is kept over what shows of it and a margin (ADR-0562):
 /// scrolled within the margin it is replayed, scrolled past it it is recorded again once, and on
 /// every frame its draws and pixels are those of a frame that records it in place. What is recorded
-/// for the cache is a few times what shows, however long the text. In a layer it is recorded whole,
-/// and that recording serves every scroll after it.
+/// for the cache is a few times what shows, however long the text, in a layer too.
 ///
 /// Red-check: let `ChunkRecording::shows` always answer `true`, and the text ends
 /// where the window does.
@@ -2251,6 +2253,7 @@ fn a_long_text_is_kept_where_it_shows() {
     // The clip shows the rows 10 to 110 of a target of 128, whose margin is 64: the window reaches
     // from 64 rows above the target to 64 below it.
     let clip = Within::Clip(Rect::from_xywh(0.0, 10.0, 128.0, 100.0));
+    let blur = Within::Filter(blurred, 0.0);
     let steps = [
         ("captured", -1000.0, clip, (1, 0)),
         ("in place", -1000.0, clip, (0, 1)),
@@ -2268,9 +2271,17 @@ fn a_long_text_is_kept_where_it_shows() {
             Within::Root,
             (1, 0),
         ),
-        ("in a layer", -2900.0, Within::Opacity, (1, 0)),
-        ("in a layer in place", -2900.0, Within::Opacity, (0, 1)),
-        ("far away, kept whole", -200.0, clip, (0, 1)),
+        ("in a layer", -2900.0, Within::Opacity, (0, 1)),
+        (
+            "past the margin in a layer",
+            -2800.0,
+            Within::Opacity,
+            (1, 0),
+        ),
+        ("in a layer in place", -2800.0, Within::Opacity, (0, 1)),
+        ("in a blur", -2800.0, blur, (0, 1)),
+        ("past the margin in a blur", -2700.0, blur, (1, 0)),
+        ("far away under a clip", -200.0, clip, (1, 0)),
     ];
     let paintings: [(&str, Painting); 2] = [
         ("a text", paint_long_text),
@@ -2301,7 +2312,7 @@ fn a_long_text_is_kept_where_it_shows() {
                     kept.ir == fresh.ir,
                     "{painting}, {row}: the draws of a fresh recording"
                 );
-            } else if !matches!(within, Within::Opacity) {
+            } else {
                 assert!(
                     kept.ir.len() < 4 * fresh.ir.len(),
                     "{painting}, {row}: {} bytes are recorded where {} show",
@@ -2315,6 +2326,101 @@ fn a_long_text_is_kept_where_it_shows() {
                 "{painting}, {row}"
             );
             assert!(shows_ink(&fresh), "{painting}, {row}: precondition");
+        }
+    }
+}
+
+/// A blur that reads eight rows and more past what shows of it.
+fn blurred(_: f64) -> flui_painting::paint::ImageFilter {
+    use flui_painting::paint::{FilterLength, ImageFilter};
+
+    ImageFilter::blur(FilterLength::new(4.0))
+}
+
+/// What shows of a long text in a layer is what shows of it in the middle of a target three times as
+/// tall, which records lines a target's height further out: none a filter reads is left out, and a
+/// blur that carries the edges of its input on, or a program, finds them where the whole text has them. The lines past
+/// those are not recorded.
+///
+/// Red-check: take a layer under a filter to read no more than the layer around it, and the lines a
+/// blur spreads into the target are missing.
+/// ```diff
+/// src/painter/layer.rs
+/// -        let reads = (image_filter.as_ref()).map_or(around, |filter| filter.reads(around?));
+/// +        let reads = around;
+/// ```
+#[test]
+fn a_long_text_in_a_layer_shows_what_its_filter_reads() {
+    use flui_foundation::geometry::Point;
+    use flui_layer::FullReason;
+    use flui_painting::paint::{FilterLength, FragmentProgram, ImageFilter, TileMode};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let shrunk = |above: f64| {
+        let middle = Point::new(64.0, above + 64.0);
+        ImageFilter::try_magnify(middle, 0.5).expect("a finite scale")
+    };
+    let grown = |_: f64| ImageFilter::dilate(FilterLength::new(3.0));
+    let smeared = |_: f64| {
+        let sigma = FilterLength::new(12.0);
+        ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Clamp)
+    };
+    let shrunk_blur = |above: f64| {
+        let middle = Point::new(64.0, above + 64.0);
+        let shrunk = ImageFilter::try_magnify(middle, 0.5).expect("a finite scale");
+        ImageFilter::Compose(vec![ImageFilter::blur(FilterLength::new(4.0)), shrunk])
+    };
+    // Its colour says where in the whole text a pixel lies.
+    let placed = |_: f64| {
+        let body = "fn flui_fragment(at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv.x, fract(uv.y * 16.0), 0.0, 1.0);
+        }";
+        let program = FragmentProgram::try_new("placed", body, 0).expect("a valid program");
+        ImageFilter::try_program(program.shader(), 0.0, 0.0).expect("no reach")
+    };
+    type Filter = fn(f64) -> ImageFilter;
+    let layers: [(&str, Option<Filter>, bool); 7] = [
+        ("an opacity", None, true),
+        ("a blur", Some(blurred), true),
+        ("a dilation", Some(grown), true),
+        ("a transform", Some(shrunk), true),
+        ("a blur under a transform", Some(shrunk_blur), true),
+        ("a blur of its edges", Some(smeared), false),
+        ("a program", Some(placed), false),
+    ];
+    for (layer, filter, leaves_out) in layers {
+        // At the top the lines that show are narrower than the widest of the text.
+        for down in [0.0, -1000.0] {
+            let draw = |above: u32, height: u32| {
+                let above = f64::from(above);
+                let mut owner = SceneOwner::new();
+                let chunk = chunk_of(&mut owner.writer(), 2, paint_long_text);
+                let within = filter.map_or(Within::Opacity, |of| Within::Filter(of, above));
+                let places = [(down + above, within)];
+                let version = publish_scrolled(&mut owner, &mut Vec::new(), &chunk, &places);
+                let mut capture = renderer.retained_capture((SIDE, height)).expect("capture");
+                capture.keep_recorded_ir();
+                full_frame(&mut capture, &version, FullReason::DamageOff)
+            };
+            let shown = draw(0, SIDE);
+            let taller = draw(SIDE, 3 * SIDE);
+            let target = shown.pixels.len();
+            let middle = &taller.pixels[target..2 * target];
+            assert!(shows_ink(&shown), "{layer} at {down}: precondition");
+            assert_eq!(
+                pixels_differing(&shown.pixels, middle),
+                0,
+                "{layer} at {down}"
+            );
+            assert_eq!(
+                shown.ir.len() * 5 < taller.ir.len() * 4,
+                leaves_out,
+                "{layer} at {down}: {} bytes are recorded, and {} in the taller target",
+                shown.ir.len(),
+                taller.ir.len()
+            );
         }
     }
 }

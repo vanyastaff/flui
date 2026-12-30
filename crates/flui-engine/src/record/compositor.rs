@@ -22,8 +22,9 @@ use flui_foundation::geometry::Rect;
 use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
 
+use crate::pixel_space::RootRect;
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
+    DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, ScissorRect,
 };
 
 /// One of the two recordings of a layer that holds a native view, in the order they are composited
@@ -100,6 +101,10 @@ pub(crate) struct SavedLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Which half of a layer with a native view in it this is, if one.
     pub(crate) half: Option<GroupHalf>,
+    /// The pixels of its content that can come to the target, whatever the clips and the damage
+    /// leave of them: the target's, taken through the image filters around it and its own. `None`
+    /// where a filter goes by all the content there is ([`ImageFilterSpec::reads`]).
+    pub(crate) reads: ScissorRect,
 }
 
 /// How a closed layer's content is drawn onto its parent.
@@ -242,6 +247,15 @@ impl LayerCompositor {
         self.layer_stack.len()
     }
 
+    /// The pixels of what is drawn now that can come to the target, wherever the clips and the
+    /// damage leave of them: all of the target's outside of layers, [`SavedLayer::reads`] inside.
+    pub(crate) fn reads(&self, size: (u32, u32)) -> ScissorRect {
+        match self.layer_stack.last() {
+            Some(layer) => layer.reads,
+            None => Some(RootRect::new(0, 0, size.0, size.1)),
+        }
+    }
+
     /// Open layers from outermost to innermost.
     pub(crate) fn layers(&self) -> &[SavedLayer] {
         &self.layer_stack
@@ -311,6 +325,7 @@ impl LayerCompositor {
             image_filter,
             composite_clip,
             half,
+            reads: _,
         } = self.layer_stack.pop()?;
         // An empty layer composites nothing only when its mode leaves the
         // destination alone under a transparent source. A destination-
