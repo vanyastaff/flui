@@ -2,6 +2,8 @@
 
 use flui_foundation::TextDirection::{self, Ltr, Rtl};
 use flui_platform::TargetPlatform::{self, Linux, MacOS};
+use flui_testing::a11y::Role;
+use flui_testing::scenario::{TypeMode, find};
 use flui_view::ViewExt;
 use flui_widgets::{Directionality, FieldLines};
 
@@ -199,4 +201,95 @@ pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
         );
         scene.t.finish();
     }
+}
+
+/// An edit leaves the caret beside the text before it, where the break that ends the line is
+/// painted at the other end of that text: after English on the first of two lines of a
+/// right-to-left field the caret stands at its right, as on a last line.
+///
+/// Red-check: leave the caret of an edit at the text after it.
+/// ```diff
+/// src/text/controller.rs
+/// -affinity: TextAffinity::Upstream,
+/// +affinity: TextAffinity::Downstream,
+/// ```
+/// Red-check: leave the caret of the platform's edit at the text after it.
+/// ```diff
+/// src/text/text_store.rs
+/// -affinity: if is_after {
+/// +affinity: if false {
+/// ```
+/// Red-check: keep the side of the caret when what was ahead of it is gone.
+/// ```diff
+/// src/text/controller.rs
+/// -self.selection = if is_ahead && !ahead.starts_with(is_line_break) {
+/// +self.selection = if is_ahead {
+/// ```
+pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
+    let hebrew = "\n\u{5D0}\u{5D1}";
+    let edits: [(&str, fn(&mut Scene)); 4] = [
+        ("inserted", |scene| scene.controller.insert_str("abc")),
+        ("committed", |scene| {
+            let field = find::role(Role::TextInput);
+            scene.t.type_text_with(&field, "abc", TypeMode::Insert);
+        }),
+        ("deleted back", |scene| {
+            scene.controller.insert_str("abcd");
+            scene.controller.backspace();
+        }),
+        ("deleted on", |scene| {
+            scene.controller.insert_str("abcd");
+            scene.controller.set_caret_byte_offset(3);
+            scene.controller.delete_forward();
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut scene = Scene::with(
+            hebrew,
+            Some(Linux),
+            |field| field.lines(FieldLines::many(..)),
+            |field| Directionality::new(Rtl, field).boxed(),
+        )
+        .focused()
+        .caret_at(0);
+        edit(&mut scene);
+        scene.t.pump();
+        assert_eq!(scene.controller.text(), format!("abc{hebrew}"), "{what}");
+        assert_eq!(scene.controller.selection(), 3..3, "{what}");
+        let left_there = caret_x(&mut scene);
+        // Between `b` and `c`.
+        scene.controller.set_caret_byte_offset(2);
+        scene.t.pump();
+        let inside = caret_x(&mut scene);
+        assert!(left_there > inside, "{what}: {left_there}, {inside}");
+        scene.t.finish();
+    }
+}
+
+/// A delete of the text ahead of a caret at the start of a line that wraps leaves the caret on that
+/// line.
+///
+/// Red-check: put the caret of a delete beside the text before it.
+/// ```diff
+/// src/text/controller.rs
+/// -self.selection = if is_ahead && !ahead.starts_with(is_line_break) {
+/// +self.selection = if false {
+/// ```
+pub(crate) fn a_delete_ahead_of_a_caret_keeps_its_line() {
+    let text = "word ".repeat(30);
+    let mut scene = Scene::on(Linux, &text, FieldLines::many(..)).focused();
+    let top = |scene: &mut Scene, offset| {
+        scene.controller.set_caret_byte_offset(offset);
+        scene.t.pump();
+        scene.read(|editable| editable.caret_offset().dy)
+    };
+    let first = top(&mut scene, 0);
+    let wrap = (0..text.len()).find(|&offset| top(&mut scene, offset) > first);
+    let wrap = wrap.expect("the text wraps");
+    let second = top(&mut scene, wrap);
+    scene.controller.delete_forward();
+    scene.t.pump();
+    let after = scene.read(|editable| editable.caret_offset().dy);
+    assert_eq!((scene.controller.selection(), after), (wrap..wrap, second));
+    scene.t.finish();
 }

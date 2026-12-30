@@ -781,17 +781,23 @@ impl EditableTextStore {
         }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
-        let committed_after = (doc.text != original.text
-            || doc.composing != original.composing
-            || doc.origin != original.origin)
-            .then(|| doc.committed());
+        let wrote = doc.text != original.text;
+        let committed_after =
+            (wrote || doc.composing != original.composing || doc.origin != original.origin)
+                .then(|| doc.committed());
+        // The caret of an edit stands beside the text before it, as one of the controller's does.
+        let is_after = wrote && doc.anchor == doc.caret;
         let origin = doc.origin;
         let write = SessionWrite {
             text: doc.text,
             selection: controller::Selection {
                 anchor: doc.anchor,
                 caret: doc.caret,
-                affinity: TextAffinity::Downstream,
+                affinity: if is_after {
+                    TextAffinity::Upstream
+                } else {
+                    TextAffinity::Downstream
+                },
             },
             composing: doc.composing.map(|(range, caret_hidden)| ComposingState {
                 range,

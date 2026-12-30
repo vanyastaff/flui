@@ -9,8 +9,8 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use flui_painting::text_boundaries::{
-    is_grapheme_boundary, next_grapheme_boundary, next_word_start, previous_grapheme_boundary,
-    previous_word_start,
+    is_grapheme_boundary, is_line_break, next_grapheme_boundary, next_word_start,
+    previous_grapheme_boundary, previous_word_start,
 };
 use flui_painting::typography::{TextAffinity, TextPosition};
 
@@ -51,11 +51,11 @@ pub(super) struct Selection {
     pub(super) anchor: usize,
     /// Where the caret is. The end a further extension moves.
     pub(super) caret: usize,
-    /// Which side of a soft wrap the caret is painted on when both its lines
-    /// share its offset. Upstream only where the layout answered the place (a
-    /// tap past the end of a wrapped line, End, a step between lines): an edit
-    /// or any other move leaves the caret downstream, at the start of the text
-    /// that follows it.
+    /// Which text the caret is painted beside where the text before it and the text after it stand
+    /// apart: over a soft wrap, where the text turns, and before a line break. Upstream where the
+    /// layout answered the place (a tap past the end of a wrapped line, End, a step between lines)
+    /// and where an edit wrote or took out the text before the caret. Any other move leaves the
+    /// caret downstream, at the text that follows it.
     pub(super) affinity: TextAffinity,
 }
 
@@ -72,10 +72,20 @@ impl ControllerInner {
     /// Puts `with` where `range` stands and leaves the caret after it, with no composition: one
     /// replace of the value, so a placeholder of `range` whose character `with` hands back stays.
     fn write(&mut self, range: Range<usize>, with: &str) {
+        let before = self.selection;
         let caret = range.start + with.len();
+        let is_ahead = with.is_empty() && before.is_collapsed() && range.start == before.caret;
         self.since.record(&range, with.len());
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
+        // Text taken out ahead of a caret leaves the caret where it stands, at the start of a line
+        // that wraps too. Before a break it has only the text before it to stand beside.
+        let ahead = &self.text.as_str()[self.selection.caret..];
+        self.selection = if is_ahead && !ahead.starts_with(is_line_break) {
+            self.caret_at(TextPosition::new(caret, before.affinity))
+        } else {
+            Selection::after(self.selection.caret)
+        };
     }
 
     /// Leaves a caret at `offset`, moved onto a character's boundary, and no composition.
@@ -121,6 +131,19 @@ impl Selection {
             caret: offset,
             affinity: TextAffinity::Downstream,
         }
+    }
+
+    /// The caret an edit leaves at `offset`, beside the text before it.
+    pub(super) const fn after(offset: usize) -> Self {
+        Self {
+            affinity: TextAffinity::Upstream,
+            ..Self::collapsed(offset)
+        }
+    }
+
+    /// Whether this is a caret at `offset`, beside either text.
+    const fn is_caret_at(self, offset: usize) -> bool {
+        self.is_collapsed() && self.caret == offset
     }
 
     /// The selected span in ascending order, which is what text operations
@@ -1043,7 +1066,7 @@ impl TextEditingController {
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_home(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection == Selection::collapsed(0) {
+            let moved = if guard.selection.is_caret_at(0) {
                 false
             } else {
                 guard.selection = Selection::collapsed(0);
@@ -1062,7 +1085,7 @@ impl TextEditingController {
     pub fn move_caret_end(&self) {
         self.app_edit(|guard| {
             let end = guard.text.as_str().len();
-            let moved = if guard.selection == Selection::collapsed(end) {
+            let moved = if guard.selection.is_caret_at(end) {
                 false
             } else {
                 guard.selection = Selection::collapsed(end);
