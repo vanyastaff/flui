@@ -12,7 +12,7 @@ use flui_painting::Canvas;
 use flui_painting::paint::{Clip, ClipOp};
 use flui_painting::styling::Color;
 
-use super::{CustomPainter, InkMotion};
+use super::{CustomPainter, InkMotion, PainterLanguage};
 use crate::context::{FragmentRecorder, PaintContext};
 use crate::error::{RenderError, RenderResult};
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
@@ -30,6 +30,8 @@ pub struct CustomPaintContext<'a> {
     /// `None` for a context built apart from a paint pass
     /// ([`Self::without_text`]).
     text: Option<TextSource<'a>>,
+    /// The language of a text that names none; `None` without text.
+    language: Option<&'a PainterLanguage>,
     size: Size,
     device_pixel_ratio: DevicePixelRatio,
     own_save: OwnSave,
@@ -73,6 +75,9 @@ impl<'a> CustomPaintContext<'a> {
     /// A track that rests by `settled` was drawn to its end, and is not stated again
     /// ([`Self::draw_in_moving_color`], [`Self::draw_in_motion`]).
     ///
+    /// `language` is that of the text the painter writes, and learns whether it writes: keep it as a
+    /// part of the node's configuration, so that another language paints the node again.
+    ///
     /// The save is made when the painter first asks for the canvas, so one that bounds all it
     /// draws ([`Self::draw_within`]) costs a paint out of view no canvas.
     ///
@@ -84,6 +89,7 @@ impl<'a> CustomPaintContext<'a> {
         paint: &mut PaintContext<'_, A>,
         painter: &dyn CustomPainter,
         settled: Option<TrackTime>,
+        language: &PainterLanguage,
     ) {
         let size = paint.size();
         let device_pixel_ratio = paint.device_pixel_ratio();
@@ -91,6 +97,7 @@ impl<'a> CustomPaintContext<'a> {
         let mut ctx = CustomPaintContext {
             surface: Surface::Node(recorder),
             text: Some(text),
+            language: Some(language),
             size,
             device_pixel_ratio,
             own_save: OwnSave::Due,
@@ -126,6 +133,7 @@ impl<'a> CustomPaintContext<'a> {
         Self {
             surface: Surface::Canvas(canvas),
             text: None,
+            language: None,
             size,
             device_pixel_ratio,
             own_save: OwnSave::None,
@@ -189,11 +197,13 @@ impl<'a> CustomPaintContext<'a> {
         draw: impl FnOnce(&mut CustomPaintContext<'_>),
     ) {
         let (text, size, settled) = (self.text, self.size, self.settled);
+        let language = self.language;
         let device_pixel_ratio = self.device_pixel_ratio;
         let draw = |canvas: &mut Canvas| {
             draw(&mut CustomPaintContext {
                 surface: Surface::Canvas(canvas),
                 text,
+                language,
                 size,
                 device_pixel_ratio,
                 own_save: OwnSave::None,
@@ -349,8 +359,15 @@ impl<'a> CustomPaintContext<'a> {
     /// [`measurement`](TextContextMut::measurement).
     ///
     /// Asking records the painting node as one that measured text, so
-    /// registering a font paints it again. The loan borrows this context:
-    /// shape first, then draw on [`Self::canvas`].
+    /// registering a font paints it again, and so does a change of the language
+    /// around it. The loan borrows this context: shape first, then draw on
+    /// [`Self::canvas`].
+    ///
+    /// A text laid out through the loan is in the language of the application's
+    /// locale where neither its painter nor its style names one.
+    /// One laid out elsewhere and kept in the painter's own
+    /// fields is as it was laid out: name its language, and answer
+    /// [`should_repaint`](CustomPainter::should_repaint) for it.
     ///
     /// # Errors
     ///
@@ -359,6 +376,8 @@ impl<'a> CustomPaintContext<'a> {
     /// [`RenderError::TextContextUnavailable`] for a context built
     /// [`without_text`](Self::without_text).
     pub fn text(&mut self) -> RenderResult<TextContextMut<'_>> {
-        lend_text(self.text.ok_or(RenderError::TextContextUnavailable)?)
+        let source = self.text.ok_or(RenderError::TextContextUnavailable)?;
+        let language = self.language.and_then(PainterLanguage::ask);
+        Ok(lend_text(source)?.in_language(language))
     }
 }

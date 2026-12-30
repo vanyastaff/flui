@@ -3033,6 +3033,10 @@ fn text_language_contract() {
                 "a_painter_is_set_a_language",
                 tl::a_painter_is_set_a_language,
             ),
+            (
+                "a_measurement_gives_a_text_its_language",
+                tl::a_measurement_gives_a_text_its_language,
+            ),
             #[cfg(feature = "serde")]
             (
                 "a_style_is_written_with_its_language",
