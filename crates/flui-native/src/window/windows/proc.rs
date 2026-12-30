@@ -292,6 +292,9 @@ pub(crate) struct WindowContext {
     /// the snapshot; the chrome is drawn in it while
     /// `chrome_follows_system`.
     pub appearance: std::cell::Cell<Brightness>,
+    /// The colour the window's frames clear to, once one has told it
+    /// ([`Self::ground`]).
+    pub(super) frames_ground: std::cell::Cell<Option<flui_painting::styling::OpaqueColor>>,
     /// Where the window stands in the desktop's input, as its messages last
     /// told.
     pub(crate) standing: std::cell::Cell<Standing>,
@@ -1083,9 +1086,10 @@ impl WindowProc {
                 }
 
                 WM_ERASEBKGND => {
-                    // Return 1 to prevent Windows from erasing background
-                    // This allows Mica backdrop and other DWM effects to show through
-                    tracing::debug!("WM_ERASEBKGND - preventing background erase");
+                    if let Some(ctx) = ctx {
+                        let surface = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+                        ctx.lays_ground(hwnd, surface);
+                    }
                     LRESULT(1)
                 }
 
@@ -1182,13 +1186,8 @@ impl WindowProc {
                     let mut ps = PAINTSTRUCT::default();
                     let hdc = BeginPaint(hwnd, &raw mut ps);
                     if !hdc.is_invalid() {
-                        // No GDI painting here. This HWND carries a D3D12 flip-model
-                        // swapchain (wgpu-on-DX12 is always flip-model). Per Microsoft,
-                        // GDI and flip model cannot share an HWND: after the first
-                        // `Present1`, GDI updates to the window are dropped, and the
-                        // contention with the compositor produces visible jitter while
-                        // the window is being live-resized. The background comes from the
-                        // wgpu clear pass + the scene, not from a GDI fill.
+                        // `BeginPaint` has laid the ground (`WM_ERASEBKGND`), and nothing else
+                        // is drawn here: the frame is a layer over it.
                         //
                         // A minimized window's paint requests its frame too: the
                         // runtime, told the window is not visible, services its tasks
@@ -1724,7 +1723,7 @@ impl WindowProc {
                                 // A build that refuses the attribute keeps its chrome.
                                 let _ = super::backdrop::apply_chrome(hwnd, appearance);
                             }
-                            ctx.recolor_native_views();
+                            ctx.ground_changed(hwnd);
                             ctx.publish_window_state(hwnd);
                         }
                         // The taskbar's settings arrive here too: a bar set to

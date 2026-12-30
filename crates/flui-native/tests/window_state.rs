@@ -368,9 +368,9 @@ fn a_refused_maximize_is_accepted_and_changes_nothing() {
 /// `backdrop` follows every path that puts a material behind the window
 /// (ADR-0469 §1): it turns true at an applied `SetMaterial(System)` and is
 /// published, false again at `Opaque`; a refused `SetMaterial` leaves it
-/// false; and a window the host opens on a material reports it from its first
-/// snapshot. Fails if a host fills the fact from the commands it saw rather
-/// than the material it draws.
+/// false; and a window that opens on a material reports it from its first
+/// snapshot, where the host draws one. Fails if a host fills the fact from the
+/// commands it saw rather than the material it draws.
 fn the_backdrop_follows_every_material_the_host_draws() {
     use flui_platform::WindowMaterial;
 
@@ -397,10 +397,21 @@ fn the_backdrop_follows_every_material_the_host_draws() {
     );
     assert!(!window.state().backdrop, "a refused material draws none");
 
-    let platform = HeadlessPlatform::new().with_window_policy(
-        HeadlessWindowPolicy::default().opening_material(WindowMaterial::System),
+    let on_a_material = |platform| {
+        Opened::on(
+            platform,
+            WindowOptions::default().material(WindowMaterial::System),
+        )
+        .expect("a headless window opens")
+    };
+    let window = on_a_material(&platform);
+    assert!(
+        !window.state().backdrop,
+        "nor does one asked for as it opens"
     );
-    let window = open(&platform);
+
+    let platform = HeadlessPlatform::new();
+    let window = on_a_material(&platform);
     assert!(window.state().backdrop, "the material it opens on");
     assert_eq!(
         mock(&window).window_system().material,

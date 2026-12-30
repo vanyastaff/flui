@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-29 (a window opens on a material only where it asks for one, and shows its colour wherever
+  no frame reaches, on every host)
 - **Superseded-by:** [ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §3 for §3 in
   part: a window that holds a native view takes `PreMultiplied` too, and the mode is chosen again as
   the first view comes and the last one goes
@@ -18,7 +20,7 @@
 
 ## Context and problem statement
 
-At `origin/main`:
+As this was decided, on 2026-12-16:
 
 | Fact | Evidence |
 |---|---|
@@ -31,9 +33,9 @@ At `origin/main`:
 | A Win32 window on build 22621 or later opens on Mica without a `SetMaterial`, and the extensions set Acrylic, Mica Alt and the AppKit materials without one | `crates/flui-native/src/window/windows/window.rs:857-883`, `apple/macos/backdrop.rs:29-70`, `docs/gaps.md` |
 | The material is not a fact of the window's published state | `crates/flui-platform/src/window/state.rs:352-360`, `windows/window.rs:1649-1658` |
 
-So the default Windows window, and any window with a material, paints white over the material
-everywhere its content leaves transparent. An application cannot choose the colour under its
-content either.
+So the default Windows window of that day, and any window with a material, painted white over the
+material everywhere its content left transparent, and an application could not choose the colour
+under its content either.
 
 The question: what does a window's frame clear to, who decides, and how does it reach every clear?
 
@@ -104,10 +106,17 @@ The UI runtime derives the value for each window from two facts:
   scaffold background hand it to `WindowBackground`, which sets it when it mounts and whenever the
   colour changes, and leaves the window's colour as it is when the theme's colour is translucent.
 - **Whether the window has a backdrop,** `WindowState::backdrop: bool`, a fact of the snapshot the
-  host publishes. Each host sets it whenever a backdrop is in place, by any path: at open (Win32 on
-  Mica), on an applied `SetMaterial`, on a platform extension, and clears it when the backdrop
-  goes. A refused `SetMaterial` leaves it unchanged. A recording writes it and a replay publishes
-  it.
+  host publishes. Each host sets it whenever a backdrop is in place, by any path: at open
+  (`WindowOptions::material`, `AppConfig::window_material`), on an applied `SetMaterial`, on a
+  platform extension, and clears it when the backdrop goes. A refused `SetMaterial` leaves it
+  unchanged. A recording writes it and a replay publishes it.
+
+A window opens opaque unless it asks. A material is drawn from the desktop's wallpaper in the system's
+theme, and an application that draws in colours of its own cannot know what its text will stand on:
+black text on the Mica of a dark desktop is not legible. An opaque window also has the
+stripes of the display for all its text
+([ADR-0528](ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md)). On Windows
+such a window leaves `DWMSBT_AUTO`, so its title bar is the one every window of the desktop has.
 
 The value is `Transparent { fallback: colour }` while `backdrop` is true, else `Opaque(colour)`.
 The hook runs after the record is committed: `set_background` replaces the colour before it
@@ -119,11 +128,21 @@ a frame; until a frame publishes the value, the presentation owes it
 frame that paints nothing still publishes (`owes_publication`). The scene differ damages the whole
 frame when the background changes, since the retained image holds the old one.
 
-A host that shows a part of the window no frame reaches gives it the same colour. The one that does
-is iOS: while a screen turns, the view's layer is animated from the old size and the layer the
-frames draw into already has the new one, and the `UIWindow` shows around the view. The composition
-root passes the colour of the frame just shown (`HostWindow::set_uncovered_color`); before the first
-frame the window keeps the launch screen's.
+A host that shows a part of the window no frame reaches gives it the same colour
+(`HostWindow::set_uncovered_color`), which the composition root passes once for each new one. Before the
+first the window has the host's own: the theme's, and on a phone the launch screen's.
+- **iOS:** while a screen turns, the view's layer is animated from the old size and the layer the frames
+  draw into already has the new one, and the `UIWindow` shows around the view. The colour is the one of
+  the frame just shown.
+- **Windows:** the window's own surface, which GDI draws, lies under its swap chain, and shows where that
+  does not reach. In a window with a backdrop the surface is cleared, or it would hide the backdrop, and at
+  once: a paint asked for later may lose its erasing. The system's frame reaches under all of the content of
+  such a window only, since the backdrop is drawn in the frame alone; an opaque window with it would have a black
+  title bar while it is active, and the bar's colour in the strip a resize uncovers. A window without the system's title bar has
+  one line of the frame, for its shadow, so the colour is laid with its alpha: one without is added to what the frame shows.
+- **Under a native view** that has painted nothing, on Windows, macOS and iOS
+  ([ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §5),
+  in a window on a material too.
 
 ### §2. Every clear reads the frame's value
 
@@ -204,8 +223,13 @@ so the window shows its colour and not black. The slot logs `background_downgrad
 - `a_configured_background_is_the_first_frame_s`, `a_window_clears_to_the_colour_its_view_hands_it`,
   `the_window_clears_to_the_theme_surface` and `the_window_clears_to_the_scaffold_background`: the
   colour an application, a view or a theme sets is what the window's frames clear to.
+- `the_material_its_windows_open_on_is_kept` and `window_material_on_win32`: a window opens on the
+  material the application asked for, and on none unless it did.
+- `a_window_shows_the_colour_of_its_frames_where_they_do_not_reach`: the runner passes the colour, the
+  first frame's and a later one. `a_window_has_its_colour_where_no_frame_reaches_and_nothing_on_a_material`:
+  the pixel, alpha included, a Win32 window lays on its surface.
 - `rg "frame::protocol::BACKGROUND|background_clear_value" crates` finds nothing.
-- Parity rows for a material window on Windows 11 (the default Mica window included) and macOS.
+- Parity rows for a material window on Windows 11 and macOS.
 
 ## Pros and cons of the options
 
