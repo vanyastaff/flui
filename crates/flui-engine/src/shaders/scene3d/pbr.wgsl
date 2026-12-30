@@ -465,16 +465,16 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
         if (i >= scene_u.counts.y) {
             break;
         }
-        let to_light = scene_u.punctual[i].position.xyz - in.world_pos;
+        // A reference: Adreno's compiler fails on some copies of a whole struct out of an indexed array.
+        let light = &scene_u.punctual[i];
+        let to_light = light.position.xyz - in.world_pos;
         let distance_sq = max(dot(to_light, to_light), 1e-8);
         let l_dir = to_light * inverseSqrt(distance_sq);
         let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
-        let reach = distance_sq * scene_u.punctual[i].position.w;
+        let reach = distance_sq * light.position.w;
         let window = clamp(1.0 - reach * reach, 0.0, 1.0);
         let falloff = window * window / max(distance_sq, 1e-4);
-        let cone = scene_u.punctual[i].cone;
-        let along = dot(scene_u.punctual[i].direction.xyz, -l_dir);
-        let ramp = clamp(along * cone.x + cone.y, 0.0, 1.0);
+        let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
         let strength = nDotL * falloff * ramp * ramp;
         if (strength <= 0.0) {
             continue;
@@ -483,7 +483,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
             MAX_DIRECTIONAL_LIGHTS + i, in.world_pos, surface_n, nDotL, sqrt(distance_sq),
         );
         let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
-        radiance = radiance + brdf * scene_u.punctual[i].color.xyz * (strength * shadow);
+        radiance = radiance + brdf * light.color.xyz * (strength * shadow);
     }
 
     // Image-based light: diffuse from the irradiance at the normal, specular

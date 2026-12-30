@@ -511,7 +511,62 @@ fn a_list_of_long_names_is_cut_for_a_model_and_whole_for_a_script() {
     let one = json!({ "ids": [ids[1]] });
     let taken = client.call("references_accept", one)["structuredContent"].take();
     let taken = taken["done"][0]["reference"].as_str().expect("a file");
-    assert!(taken.starts_with("… ") && taken.len() < 500, "{taken}");
+    assert_eq!(taken, files[1], "one alone has room for its whole name");
+}
+
+/// Whatever the files are called, the outcome of a model's call is within the bytes of any answer, and says of
+/// each change that was named what became of it. More than that has room for are refused before the first is
+/// taken, and a script may name them.
+#[test]
+fn an_outcome_for_a_model_tells_of_every_change_within_its_bytes() {
+    let scene = Scene::new();
+    // Three bytes each: as long a name as a file may have.
+    let folder = [80, 80, 80].map(|long| "変".repeat(long)).join("/");
+    let name = |at: usize| format!("{folder}/{at:03}.jsonl");
+    let files: Vec<_> = (0..120)
+        .map(|at| {
+            let file = scene.write(&name(at), "old");
+            scene.differs("a", &file, Drawn::MOVED);
+            file
+        })
+        .collect();
+    let ids: Vec<_> = scene.waiting().iter().map(Change::id).collect();
+    // Half of those of the first call are out of date, and each says so by its file.
+    for file in files[..100].iter().step_by(2) {
+        std::fs::write(file, "own").expect("edited");
+    }
+    let mut client = served(&scene, grant(vec![Authority::References]), false);
+    let many = json!({ "ids": ids });
+    let refused = client.call("references_accept", many.clone());
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("the most is 100"), "{refused}");
+    assert_eq!(scene.waiting().len(), 120, "none was taken");
+
+    let outcome = client.call("references_accept", json!({ "ids": ids[..100] }));
+    let outcome = &outcome["structuredContent"];
+    let bytes = outcome.to_string().len();
+    assert!(bytes <= 24_000, "{bytes}");
+    let outcome: ReferencesOutcome = serde_json::from_value(outcome.clone()).expect("an outcome");
+    let failed: Vec<_> = outcome.failed.iter().map(|failed| failed.id).collect();
+    assert_eq!(
+        failed,
+        ids[..100].iter().copied().step_by(2).collect::<Vec<_>>()
+    );
+    for (done, at) in outcome.done.iter().zip((1..).step_by(2)) {
+        assert_eq!(done.id, ids[at]);
+        let end = format!("変/{at:03}.jsonl");
+        assert!(done.reference.ends_with(&end), "{done:?}");
+        assert_eq!(read(&files[at]), "new");
+    }
+    assert_eq!(outcome.done.len(), 50);
+    for failed in &outcome.failed {
+        assert_eq!(failed.error.code, ErrorCode::Stale);
+        assert_ne!(failed.error.message, "");
+    }
+
+    let (outcome, _) = asked::<ReferencesOutcome>(&scene, "references.refuse", many);
+    assert_eq!((outcome.done.len(), outcome.failed.len()), (70, 50));
+    assert_eq!(outcome.done[0].reference, name(0));
 }
 
 /// The lines of a text fill the budget its call sets, after its numbers, and the rest is counted.

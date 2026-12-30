@@ -191,6 +191,64 @@ fn contours_that_touch_are_one_shape() {
     }
 }
 
+/// Corners where curves end, the lone one of a drop among them: a contour with
+/// one corner has to be coloured in parts for its two sides to differ there.
+#[test]
+fn a_corner_between_curves_is_drawn() {
+    let mut drop = OutlineBuf::default();
+    drop.points
+        .extend([(20.0, 38.0), (-8.0, 2.0), (48.0, 2.0), (20.0, 38.0)].map(point));
+    drop.verbs
+        .extend([Verb::MoveTo, Verb::CurveTo, Verb::Close]);
+
+    let mut drop_in_pieces = OutlineBuf::default();
+    let around = [
+        (20.0, 38.0),
+        (6.0, 22.0),
+        (6.0, 14.0),
+        (6.0, 2.0),
+        (20.0, 2.0),
+        (34.0, 2.0),
+        (34.0, 14.0),
+        (34.0, 22.0),
+        (20.0, 38.0),
+    ];
+    drop_in_pieces.points.extend(around.map(point));
+    drop_in_pieces.verbs.extend([
+        Verb::MoveTo,
+        Verb::QuadTo,
+        Verb::QuadTo,
+        Verb::QuadTo,
+        Verb::QuadTo,
+        Verb::Close,
+    ]);
+
+    let mut leaf = OutlineBuf::default();
+    let around = [
+        (2.0, 20.0),
+        (20.0, 40.0),
+        (38.0, 20.0),
+        (20.0, 0.0),
+        (2.0, 20.0),
+    ];
+    leaf.points.extend(around.map(point));
+    leaf.verbs
+        .extend([Verb::MoveTo, Verb::QuadTo, Verb::QuadTo, Verb::Close]);
+
+    for (name, shape) in [
+        ("drop", drop),
+        ("drop in pieces", drop_in_pieces),
+        ("leaf", leaf),
+    ] {
+        let stray = stray(&shape);
+        assert!(stray < 0.05, "the {name} strays {stray} texels");
+    }
+}
+
+fn point((x, y): (f32, f32)) -> Point {
+    Point::new(x, y)
+}
+
 /// An outline of a font nobody vouches for: a tangle whose lines cross half a
 /// million times is not cut there, or its field would never be done.
 #[test]
