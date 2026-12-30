@@ -7,6 +7,9 @@ use flui_painting::scene3d::{GlbError, Mesh3d, Scene3d};
 
 use crate::scene3d_contract::build_glb;
 
+/// The place and the texture coordinates of a vertex.
+type Vertex = ([f32; 3], [f32; 2]);
+
 const KHR: &str = "KHR_meshopt_compression";
 
 /// Four vertices of twelve bytes: a place of three shorts, two bytes, and two shorts of a texture coordinate.
@@ -118,7 +121,7 @@ fn vertices(
     packed: (&[u8], &str),
     (stride, count): (usize, usize),
     (kind, at): (u32, usize),
-) -> Result<Vec<([f32; 3], [f32; 2])>, GlbError> {
+) -> Result<Vec<Vertex>, GlbError> {
     let accessors = format!(
         r#"{{"bufferView":0,"componentType":{kind},"type":"VEC3","count":{count}}},
         {{"bufferView":0,"byteOffset":{at},"componentType":{kind},"type":"VEC2","count":{count}}},
@@ -338,7 +341,7 @@ fn a_filter_is_turned_back() {
     let floats = [0, 0xFF00_0003, 0x02FF_FFF7, 0xFE7F_FFFF_u32].map(u32::to_le_bytes);
     let element: [u8; 16] = std::array::from_fn(|at| floats[at / 4][at % 4]);
     let read = read(&pack(&[element; 4]), "EXPONENTIAL", 16, (5126, 8));
-    assert_eq!(read, [([0.0, 1.5, -36.0], [-36.0, 2_097_151.75]); 4]);
+    assert_eq!(read, [([0.0, 1.5, -36.0], [-36.0, 8_388_607.0 / 4.0]); 4]);
 }
 
 /// Packed bytes that end early or late, name what never was, or are of a kind this reader does not know refuse
