@@ -156,10 +156,11 @@ impl MorphTargets {
                 });
             }
             target.offsets.len().hash(&mut hasher);
-            // A vertex that is not stated goes nowhere.
-            let mut low = [0.0_f64; 3];
-            let mut high = [0.0_f64; 3];
+            let mut low = [f64::INFINITY; 3];
+            let mut high = [f64::NEG_INFINITY; 3];
+            let mut stated = 0;
             for of_vertex in target.offsets.chunk_by(|a, b| a.vertex == b.vertex) {
+                stated += 1;
                 let mut moved = [0.0_f64; 3];
                 for offset in of_vertex {
                     offset.vertex.hash(&mut hasher);
@@ -177,6 +178,11 @@ impl MorphTargets {
                     low[axis] = low[axis].min(moved[axis]);
                     high[axis] = high[axis].max(moved[axis]);
                 }
+            }
+            if stated < vertices.len() {
+                // One that is not stated goes nowhere.
+                low = low.map(|end| end.min(0.0));
+                high = high.map(|end| end.max(0.0));
             }
             extents.push((low, high));
         }
@@ -251,17 +257,22 @@ impl MorphWalk<'_> {
     /// `vertex`, that of the mesh at `at`, where the targets take it. Each call asks for a later one.
     pub(super) fn moved(&mut self, at: usize, vertex: &Vertex3d) -> Vertex3d {
         let mut moved = *vertex;
+        let mut is_moved = false;
         for target in &mut self.shown {
             while let Some((offset, left)) = target.left.split_first()
                 && offset.vertex as usize == at
             {
                 target.left = left;
+                is_moved = true;
                 for axis in 0..3 {
                     moved.position[axis] += target.weight * offset.position[axis];
                     moved.normal[axis] += target.weight * offset.normal[axis];
                     moved.tangent[axis] += target.weight * offset.tangent[axis];
                 }
             }
+        }
+        if !is_moved {
+            return moved;
         }
         moved.normal = unit(moved.normal, vertex.normal);
         let along = |[x, y, z, _]: [f32; 4]| [x, y, z];
