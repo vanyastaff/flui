@@ -11,11 +11,17 @@ use crate::{
     record::{cache::CachePolicy, command_ir::DrawItem},
     tests::support::{Numbers, shaped_paragraph},
 };
+use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Vec2};
-use flui_layer::{BackdropFilterLayer, BackdropGroupKey, Scene, SceneBuilder, TransformLayer};
+use flui_layer::{
+    BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ContentBuilder, Scene,
+    SceneBuilder, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
+};
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, DisplayList, FontCollection, ShapedParagraph,
-    paint::{BlendMode, Clip, FilterLength, Image, ImageFilter, Paint, Path},
+    paint::{
+        BlendMode, Clip, FilterLength, FilterQuality, Image, ImageFilter, Paint, Path, TextureId,
+    },
     styling::Color,
     typography::{TextSpan, TextStyle},
 };
@@ -339,4 +345,203 @@ fn a_hairline_at_the_edge_of_a_label_stays_on_it() {
         let worst = farthest(&drawn(true), &drawn(false));
         assert!(worst.0 <= 1, "at {edge}: {worst:?} levels off, x, y");
     }
+}
+
+/// The spike of a corner of a thin line, whose extent tells nothing of it, stays over the label it reaches.
+#[test]
+fn the_spike_of_a_hairline_stays_on_the_label_it_reaches() {
+    let mut stage = Stage::new((160, 120));
+    for step in 0..12 {
+        let tip = 42.0 + f64::from(step) / 2.0;
+        let mut scene = SceneBuilder::new();
+        scene.add(glass(Rect::from_xywh(20.0, 5.0, 100.0, 10.0), 1.0));
+        scene.add_picture(picture(|canvas| {
+            // On the glass, so that it stays above it.
+            let label = Rect::from_xywh(20.0, 10.0, 100.0, 30.0);
+            canvas.draw_rect(label, &Paint::fill(Color::WHITE));
+        }));
+        scene.push_transform(TransformLayer::at_rest(Matrix4::scaling(0.1, 0.1, 1.0)));
+        scene.add_picture(picture(|canvas| {
+            let mut corner = Path::new();
+            corner.move_to(Point::new(580.0, tip * 10.0 + 400.0));
+            corner.line_to(Point::new(620.0, tip * 10.0));
+            corner.line_to(Point::new(660.0, tip * 10.0 + 400.0));
+            let line = Paint::stroke(Color::RED, 0.0).with_stroke_miter_limit(20.0);
+            canvas.draw_path(&corner, &line);
+        }));
+        scene.pop();
+        let scene = scene.build();
+        let mut drawn = |apart| frame(&mut stage, apart, |painter| record(painter, &scene)).pixels;
+        let worst = farthest(&drawn(true), &drawn(false));
+        assert!(worst.0 <= 1, "at {tip}: {worst:?} levels off, x, y");
+    }
+}
+
+/// A list that faults beneath a pane is left out alone: what stands around it draws as without it.
+#[test]
+fn a_list_that_faults_beneath_a_pane_is_left_out_alone() {
+    let mut stage = Stage::new(WINDOW);
+    let page = |faults: bool| {
+        let mut scene = SceneBuilder::new();
+        for area in (0..4).map(post) {
+            scene.add_picture(picture(|canvas| {
+                canvas.draw_rect(area, &Paint::fill(Color::rgb(240, 120, 40)));
+            }));
+            scene.add(glass(area.inflate(-40.0, -30.0), 4.0));
+            scene.add_picture(picture(|canvas| {
+                canvas.draw_rect(area.inflate(-60.0, -40.0), &Paint::fill(Color::WHITE));
+            }));
+            if faults {
+                scene.add_picture(picture(|canvas| {
+                    let mark = Rect::from_xywh(10.0, 470.0, 60.0, 8.0);
+                    canvas.draw_rect(mark, &Paint::fill(Color::RED));
+                    // A mode that reads the page seals the segment in the middle of the list.
+                    let mixed = Paint::fill(Color::RED).with_blend_mode(BlendMode::Hue);
+                    canvas.draw_rect(mark, &mixed);
+                    canvas.draw_texture(TextureId::new(77), mark, None, FilterQuality::Low, 1.0);
+                }));
+            }
+        }
+        scene.build()
+    };
+    let mut drawn = |scene: &Scene| {
+        let mut left_out = 0;
+        let pixels = frame(&mut stage, false, |painter| {
+            let mut dispatcher = LayerDispatcher::new(painter);
+            let recorded =
+                record_scene(scene.version(), None, CachePolicy::Bypass, &mut dispatcher);
+            left_out = recorded.expect("the scene records").chunks_left_out;
+        });
+        (pixels.pixels, left_out)
+    };
+    let (whole, none) = drawn(&page(false));
+    let (without, four) = drawn(&page(true));
+    assert_eq!((none, four), (0, 4));
+    assert_eq!(farthest(&whole, &without).0, 0);
+}
+
+/// Lists kept from one frame to the next are taken from and put into the segment under the panes as
+/// into any other.
+#[test]
+fn kept_lists_look_as_recorded_beneath_the_panes() {
+    let mut stage = Stage::new(WINDOW);
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let mut content = BoundaryContent::builder();
+    for (at, area) in (0_u32..8).map(|at| (at, post(at))) {
+        let mut chunk = |content: &mut ContentBuilder, ordinal, list| {
+            let version = writer.next_content_version().expect("a content version");
+            let chunk = Chunk::new(RenderId::new(at as usize + 2), ordinal, version, list);
+            content.chunk(Arc::new(chunk));
+        };
+        let button = Rect::from_xywh(area.left() + 180.0, area.top() + 40.0, 60.0, 30.0);
+        let photo = picture(|canvas| {
+            let round = RRect::from_rect_circular(area, 9.0);
+            canvas.draw_rrect(round, &Paint::fill(Color::rgb(30 * at as u8, 120, 40)));
+            canvas.draw_circle(area.center(), 30.0, &Paint::fill(Color::WHITE));
+        });
+        chunk(&mut content, 0, photo);
+        content.push_effect(glass(button, 4.0), RenderId::new(at as usize + 2), 1);
+        let label = picture(|canvas| {
+            canvas.draw_rect(button.inflate(-20.0, -10.0), &Paint::fill(Color::BLACK));
+        });
+        chunk(&mut content, 2, label);
+        content.pop_effect();
+    }
+    writer.push(SceneOp::Publish {
+        node: writer.current().root(),
+        content: Arc::new(content.finish()),
+    });
+    let surface = SurfaceKey::new(WINDOW, flui_foundation::SurfaceGeneration::ZERO);
+    owner.apply(surface).expect("the scene applies");
+    let items = items_of(&Scene::from_version(owner.current().clone()));
+    assert_eq!(items[..9], [&["segment"][..], &["pane"; 8]].concat());
+    let mut drawn = |reads, apart| {
+        let mut kept = 0;
+        let rendered = frame(&mut stage, apart, |painter| {
+            let mut dispatcher = LayerDispatcher::new(painter);
+            let recorded = record_scene(owner.current(), None, reads, &mut dispatcher);
+            kept = recorded.expect("the scene records").recording_cache_hits;
+        });
+        (rendered.pixels, kept)
+    };
+    let (own, _) = drawn(CachePolicy::Bypass, true);
+    let frames = [(); 4].map(|()| drawn(CachePolicy::Enabled, false));
+    assert_eq!(frames[3].1, 16, "every list is kept");
+    for (pixels, _) in &frames {
+        assert!(farthest(&own, pixels).0 <= 1);
+    }
+}
+
+/// What a list beneath a pane takes from the budget of the frame is what it draws, whatever the segments
+/// of the pool retain.
+#[test]
+fn lists_beneath_a_pane_are_charged_for_what_they_draw() {
+    let marks = |count: u32, faults: bool| {
+        let mut scene = SceneBuilder::new();
+        scene.add(glass(post(0), 4.0));
+        for at in 0..count {
+            scene.add_picture(picture(|canvas| {
+                let mark = Rect::from_xywh(f64::from(at % 60) * 10.0, 300.0, 8.0, 8.0);
+                if faults {
+                    canvas.draw_texture(TextureId::new(77), mark, None, FilterQuality::Low, 1.0);
+                } else {
+                    canvas.draw_rect(mark, &Paint::fill(Color::RED));
+                }
+            }));
+        }
+        scene.build()
+    };
+    // A page of layers leaves segments of many draws in the pool.
+    let layers = {
+        let mut scene = SceneBuilder::new();
+        for area in (0..6).map(post) {
+            scene.push_opacity(0.5);
+            scene.add_picture(picture(|canvas| {
+                for at in 0..2000 {
+                    let mark = area.inflate(-f64::from(at % 50), 0.0);
+                    canvas.draw_rect(mark, &Paint::fill(Color::RED));
+                }
+            }));
+            scene.pop();
+        }
+        scene.build()
+    };
+    let mut stage = Stage::new(WINDOW);
+    let mut charged = |count, faults| {
+        frame(&mut stage, false, |painter| record(painter, &layers));
+        let mut bytes = 0;
+        frame(&mut stage, false, |painter| {
+            record(painter, &marks(count, faults));
+            bytes = painter.current_segment.budget.charges().bytes;
+        });
+        bytes
+    };
+    for faults in [false, true] {
+        let (few, many) = (charged(2, faults), charged(66, faults));
+        assert!(many < few + 64 * 1024, "{few} bytes, then {many}");
+    }
+}
+
+/// A list looks past 32 panes at the most, so a long feed copies the page once for as many.
+#[test]
+fn a_list_goes_beneath_no_more_than_32_panes() {
+    let small = |at: u32| {
+        let (column, row) = (f64::from(at % 8), f64::from(at / 8));
+        Rect::from_xywh(column * 80.0, row * 80.0, 70.0, 70.0)
+    };
+    let feed = |count: u32| {
+        let mut scene = SceneBuilder::new();
+        for area in (0..count).map(small) {
+            scene.add_picture(picture(|canvas| {
+                canvas.draw_rect(area, &Paint::fill(Color::rgb(240, 120, 40)));
+            }));
+            scene.add(glass(area.inflate(-25.0, -25.0), 2.0));
+        }
+        items_of(&scene.build())
+    };
+    let first = feed(33);
+    assert_eq!(first[33..], ["pane", "segment"]);
+    let past = feed(34);
+    assert_eq!(past[33..], ["pane", "segment", "pane"]);
 }

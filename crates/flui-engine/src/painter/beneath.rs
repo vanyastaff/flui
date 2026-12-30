@@ -23,6 +23,8 @@ const FRINGE: f64 = 2.0;
 pub(crate) struct Above {
     panes: Vec<DrawItem>,
     segment: Box<DrawSegment>,
+    /// Where in the order the segment stood that the list goes on in, if it was in it.
+    reopened_at: Option<usize>,
 }
 
 impl FramePainter {
@@ -37,10 +39,12 @@ impl FramePainter {
             return None;
         }
         let drawn = self.reached_by(list)?;
-        // Outside every layer the order holds the rects of a partial frame before this one too, which
-        // are drawn in passes of their own.
+        // Outside every layer and surface the order holds the rects of a partial frame before this one
+        // too, which are drawn in passes of their own.
         let begins = match self.partial_rects.last() {
-            Some(rect) if self.compositor.depth() == 0 => rect.items.start,
+            Some(rect) if self.compositor.depth() == 0 && !self.mesh_surfaces.is_recording() => {
+                rect.items.start
+            }
             _ => 0,
         };
         let end = self.draw_order.len();
@@ -70,6 +74,7 @@ impl FramePainter {
         let last = (first > begins)
             .then(|| (self.draw_order).pop_if(|item| matches!(item, DrawItem::Segment(_))))
             .flatten();
+        let reopened_at = last.is_some().then_some(self.draw_order.len());
         let beneath = if let Some(DrawItem::Segment(sealed)) = last {
             let mut open = sealed.into_boxed();
             open.budget = budget;
@@ -78,17 +83,34 @@ impl FramePainter {
             self.segment_pool.successor(budget)
         };
         let segment = std::mem::replace(&mut self.current_segment, beneath);
-        Some(Above { panes, segment })
+        Some(Above {
+            panes,
+            segment,
+            reopened_at,
+        })
     }
 
     /// Puts back what [`Self::go_beneath`] took away, after the list recorded beneath it.
     pub(crate) fn come_up(&mut self, above: Above) {
-        self.finish_current_segment();
-        let Above { panes, mut segment } = above;
+        let Above {
+            panes,
+            segment,
+            reopened_at,
+        } = above;
+        // No segment is taken from the pool here: the charge for what one retains would stay on the
+        // frame's budget, once a list.
+        let mut budget = self.current_segment.budget.clone();
+        let beneath = std::mem::replace(&mut self.current_segment, segment);
+        if reopened_at == Some(self.draw_order.len()) || !beneath.is_empty() {
+            self.draw_order
+                .push(DrawItem::Segment(beneath.seal_boxed()));
+        } else {
+            let (bytes, elements) = beneath.charged_footprint();
+            budget.release(bytes, elements);
+            self.segment_pool.park_segment(beneath);
+        }
+        self.current_segment.budget = budget;
         self.draw_order.extend(panes);
-        segment.budget = self.current_segment.budget.clone();
-        let spent = std::mem::replace(&mut self.current_segment, segment);
-        self.segment_pool.park_segment(spent);
     }
 
     /// The pixels of the target `list` may change where it is drawn now, or more. `None` where they are

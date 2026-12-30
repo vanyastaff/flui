@@ -95,10 +95,11 @@ What lies between two panes need not part them. A display list that shares no pi
 or write, nor with a draw of the segment on them, looks the same beneath them, so it is recorded there, at the end of
 the segment they stand on (`FramePainter::go_beneath`), and the next pane follows them directly: a feed of pictures
 with a frosted button on each copies one page with every picture on it, where each button copied a page of its own.
-The pixels of a list are its damage extent (ADR-0545 §3), which never falls short of the ink. A list keeps its place
-where that says too little: under a map that turns, in a layer that is filtered or put in perspective, on a mesh surface.
-So it does after a pane of a group the application gave, since a later pane of the group shows the page without what was
-drawn after the first, and where the blur of a pane reaches it.
+The pixels of a list are its damage extent (ADR-0545 §3) and two more on each side, since a stroke thinner than a pixel is
+drawn a pixel wide, its corners cut to reach no farther than that. A list keeps its place where its extent says too
+little: under a map that turns, and in a layer that is filtered. So it does after a pane of a group the application gave,
+since a later pane of the group shows the page without what was drawn after the first; where the blur of a pane reaches
+it; and after more than 32 panes in a row, so that a long feed copies the page once for as many.
 
 Rejected: a pass held open from one segment to the next, since a segment uploads its instances by
 commands no pass may hold; and moving the draws of a later segment into an earlier one after
