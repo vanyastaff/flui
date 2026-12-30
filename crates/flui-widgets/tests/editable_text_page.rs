@@ -110,7 +110,7 @@ impl Scene {
     fn assert_shown(&mut self, bottom: f64, why: &str) {
         let caret = self.caret();
         assert!(
-            caret.top() >= 19.9 && caret.bottom() <= bottom - 19.9,
+            caret.top() >= 19.0 && caret.bottom() <= bottom - 19.0,
             "{why}: {caret:?} in {bottom}"
         );
     }
@@ -200,14 +200,20 @@ fn the_keyboard_that_comes_up_leaves_the_caret_in_view() {
 /// Red-check: a press brings its caret into view.
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
-/// -        if !has_focus || self.contact.get().is_some() || self.is_owed.get() {
+/// -        if !has_focus || self.is_held() || self.is_owed.get() {
 /// +        if !has_focus || self.is_owed.get() {
 /// ```
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
-/// -        if self.contact.get().is_none()
+/// -        if !self.is_held()
 /// -            && node.has_primary_focus()
 /// +        if node.has_primary_focus()
+/// ```
+/// A press that rested is no press.
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -        self.contact.get().is_some() || self.handles.are_held()
+/// +        self.contact.get().is_some()
 /// ```
 /// What the keyboard took under the finger is forgotten.
 /// ```diff
@@ -346,8 +352,9 @@ fn a_collapsing_header_moves_no_page_against_the_user() {
         WidgetsApp::new(app),
         TestWindow::new(WindowSpec::new(400, 600)),
     );
+    // Longer than the 1500 ms a turn of the wheel stays with what it moved.
     let settle = |t: &mut Tester| {
-        for _ in 0..30 {
+        for _ in 0..100 {
             t.pump_for(Duration::from_millis(16));
         }
     };

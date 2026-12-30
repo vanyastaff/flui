@@ -12,6 +12,7 @@ use flui_scheduler::PostFrameHandle;
 
 use super::SelectionDrag;
 use super::cursor_area::project_caret_rect;
+use super::handles::FieldHandles;
 use crate::scroll::ScrollReveal;
 use crate::text::text_store::with_editable_global;
 
@@ -29,8 +30,10 @@ pub(super) struct PageReveal {
     pub(super) field: Rc<ScrollReveal>,
     pub(super) node: Rc<RefCell<Rc<FocusNode>>>,
     pub(super) inner_anchor: SubtreeAnchor,
-    /// The contact that is down in the field, if one is.
+    /// The contact that is down in the field, if one is, but for a long press.
     pub(super) contact: Rc<Cell<Option<SelectionDrag>>>,
+    /// Know of a long press in the field and of a handle that is dragged.
+    pub(super) handles: Rc<FieldHandles>,
     /// The lines the field shows: one comes into view with the whole box of the field.
     pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) pipeline: RefCell<Option<PipelineCell>>,
@@ -52,7 +55,7 @@ impl PageReveal {
     /// Not under a contact in the field, which is on text that shows and would lose it.
     pub(super) fn caret_changed(self: &Rc<Self>) {
         let has_focus = self.node.borrow().has_primary_focus();
-        if !has_focus || self.contact.get().is_some() || self.is_owed.get() {
+        if !has_focus || self.is_held() || self.is_owed.get() {
             return;
         }
         let Some(post_frame) = self.post_frame.borrow().clone() else {
@@ -78,7 +81,7 @@ impl PageReveal {
     /// A frame is laid out: bring the caret into view where the page lost room, as it does to the
     /// keyboard that comes up for the field. A contact in the field puts it off until it ends.
     pub(super) fn follow_room(&self) {
-        if self.contact.get().is_some() {
+        if self.is_held() {
             return;
         }
         let (had, room) = (self.room.get(), self.field.room_around());
@@ -94,9 +97,14 @@ impl PageReveal {
         }
     }
 
+    /// Whether a contact is on the text of the field or on a handle of it.
+    fn is_held(&self) -> bool {
+        self.contact.get().is_some() || self.handles.are_held()
+    }
+
     fn show_caret(&self) {
         let node = Rc::clone(&self.node.borrow());
-        if self.contact.get().is_none()
+        if !self.is_held()
             && node.has_primary_focus()
             && let Some(line) = self.line_of_caret(&node)
         {
@@ -116,6 +124,16 @@ impl PageReveal {
         } else {
             caret
         };
-        Some(line.intersect(&field).unwrap_or(field))
+        // The field shows none of what is past its sides: it would turn the page of a pager.
+        let (left, right) = (
+            line.left().max(field.left()),
+            line.right().min(field.right()),
+        );
+        Some(Rect::from_ltrb(
+            left.min(right),
+            line.top(),
+            right,
+            line.bottom(),
+        ))
     }
 }
