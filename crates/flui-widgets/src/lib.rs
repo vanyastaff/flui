@@ -142,6 +142,7 @@ mod swipe;
 mod text;
 mod transitions;
 mod value_listenable_builder;
+mod web_page;
 mod widget_state;
 mod wrap;
 
@@ -268,7 +269,7 @@ pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
     VisibilityObserver, VisibilityObserverState, VisibilityThresholds, VisibilityThresholdsError,
 };
-pub use popup_menu::{MenuStyle, PlainSelectionMenu};
+pub use popup_menu::{MenuPopup, MenuStyle, PlainSelectionMenu};
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
@@ -394,6 +395,7 @@ pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilde
 // The interactive-state vocabulary a widget's visual properties can vary
 // over (hover/focus/press/…) — see the module's own docs for named
 // deferrals.
+pub use web_page::{WebPage, WebView, WebViewState};
 pub use widget_state::{
     WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
@@ -452,7 +454,7 @@ pub mod prelude {
         Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextAnchor,
         TextAnchorObserver, TextCut, TextEditingController, TextFollower, TickerMode, Transform,
         Transform3d, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
-        VisibilityGate, VisibilityObserver, WidgetState, WidgetStateConstraint,
+        VisibilityGate, VisibilityObserver, WebPage, WebView, WidgetState, WidgetStateConstraint,
         WidgetStateProperty, WidgetStates, WidgetStatesController, WidgetsApp,
         WidgetsLocalizations, Wrap,
     };

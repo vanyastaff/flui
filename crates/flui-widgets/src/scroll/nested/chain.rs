@@ -1331,15 +1331,21 @@ fn component(vector: Vec2, axis: usize) -> f64 {
     if axis == 0 { vector.x } else { vector.y }
 }
 
+/// How far past the offer, in logical pixels, an answer is still only rounded. A
+/// scrollable reports the difference of two offsets, whose rounding grows with
+/// the offset: about 1e-7 at a thousand million pixels.
+const ANSWER_ROUNDING: f64 = 1e-6;
+
 /// Bring a participant's answer within what it was offered, per axis: not
 /// finite, pointing the other way or larger than offered is clamped, with a
-/// diagnostic.
+/// diagnostic unless the difference is within [`ANSWER_ROUNDING`].
 fn clamp_consumed(taken: Vec2, offered: Vec2, hook: &'static str) -> Vec2 {
     let clamped = Vec2::new(
         clamp_axis(taken.x, offered.x),
         clamp_axis(taken.y, offered.y),
     );
-    let changed = |clamped: f64, taken: f64| taken.is_nan() || clamped != taken;
+    let changed =
+        |clamped: f64, taken: f64| taken.is_nan() || (clamped - taken).abs() > ANSWER_ROUNDING;
     if changed(clamped.x, taken.x) || changed(clamped.y, taken.y) {
         tracing::warn!(
             hook,

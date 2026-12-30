@@ -286,7 +286,10 @@ back from a side, or its blur from the widest, that neither the bound nor those 
 to hold, when its kernel changed, when it begins or ends to blur, when a map that mixes
 the four sides, one that scales the axes apart
 where anything blurs, a filter, a clip that cuts it away or one that cuts a sharp child beside a
-blurred one stands above its slot, and when half the parent's effects and slots changed. A footprint
+blurred one stands above its slot, and when half the parent's effects and slots changed. Short of that
+half, a parent of 64 effects and slots or more is folded over runs of its slots, which the refit keeps for
+the last eight such parents (`SlotRuns`, `src/scene/bounds/runs.rs`): a child that changed costs the 16
+slots around it and the runs over them. A footprint
 is a rect, so it can
 over-report and never under-reports. A republished content pairs its entries by key (a chunk and an
 effect by owner and ordinal, a slot

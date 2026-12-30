@@ -225,7 +225,7 @@ pub enum GestureDisposition {
 impl GestureDisposition {
     /// Returns `true` if accepted.
     #[inline]
-    pub const fn is_accepted(self) -> bool {
+    pub(crate) const fn is_accepted(self) -> bool {
         matches!(self, Self::Accepted)
     }
 }
@@ -2946,17 +2946,6 @@ impl GestureArena {
     pub fn is_open(&self, pointer: PointerId) -> bool {
         self.inspection_slot(pointer)
             .is_some_and(|slot| slot.data.borrow().is_open)
-    }
-
-    /// Check if an arena has an eager winner.
-    pub fn has_eager_winner(&self, pointer: PointerId) -> bool {
-        self.inspection_slot(pointer).is_some_and(|slot| {
-            let entry = slot.data.borrow();
-            entry
-                .eager_winner
-                .as_ref()
-                .is_some_and(|winner| !entry.is_blocked(winner))
-        })
     }
 
     /// Check if sweep is pending for an arena.

@@ -16,8 +16,8 @@ fn panes() -> Vec<Rect<f64>> {
         .collect()
 }
 
-/// Stripes under `panes` of one group, `filter` in each.
-fn page(panes: &[Rect<f64>], filter: &ImageFilter) -> LayerTree {
+/// Stripes under panes of one group, each with a filter of its own.
+fn page<'a>(panes: impl IntoIterator<Item = (Rect<f64>, &'a ImageFilter)>) -> LayerTree {
     let mut canvas = Canvas::new();
     let whole = Rect::from_xywh(0.0, 0.0, 320.0, 240.0);
     canvas.draw_rect(whole, &Paint::fill(Color::rgb(250, 240, 210)));
@@ -29,7 +29,7 @@ fn page(panes: &[Rect<f64>], filter: &ImageFilter) -> LayerTree {
     }
     let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
     let group = BackdropGroupKey::new();
-    for &pane in panes {
+    for (pane, filter) in panes {
         let glass = BackdropFilterLayer::new(filter.clone(), BlendMode::SrcOver, pane)
             .with_group(Some(group.clone()));
         let at = tree.push_child(tree.root(), Layer::from(glass));
@@ -40,7 +40,7 @@ fn page(panes: &[Rect<f64>], filter: &ImageFilter) -> LayerTree {
 }
 
 /// A pane of a group shows what it shows with the group to itself: the panes share the runs of
-/// their filter, and none reads what another drew.
+/// their filter, or the passes of unlike blurs, and none reads what another drew.
 pub(super) fn a_pane_shows_what_it_shows_alone(renderer: &HeadlessRenderer) {
     let render = |tree: &LayerTree| {
         renderer
@@ -64,10 +64,13 @@ pub(super) fn a_pane_shows_what_it_shows_alone(renderer: &HeadlessRenderer) {
         ImageFilter::dilate(FilterLength::new(5.0)),
         ImageFilter::matrix(ColorMatrix::grayscale()),
     ];
-    for filter in blurs.chain(others) {
-        let together = render(&page(&panes, &filter));
-        for (index, pane) in panes.iter().enumerate() {
-            let alone = render(&page(&[*pane], &filter));
+    let blurs: Vec<ImageFilter> = blurs.collect();
+    let alike = (blurs.iter().chain(&others)).map(|filter| vec![filter; panes.len()]);
+    let unlike = blurs.iter().cycle().take(panes.len()).collect();
+    for filters in alike.chain([unlike]) {
+        let together = render(&page(panes.iter().copied().zip(filters.iter().copied())));
+        for (index, (pane, filter)) in panes.iter().zip(filters).enumerate() {
+            let alone = render(&page([(*pane, filter)]));
             let mut furthest = 0;
             for y in pane.top() as u32..(pane.bottom() as u32).min(PAGE.1) {
                 for x in pane.left() as u32..(pane.right() as u32).min(PAGE.0) {

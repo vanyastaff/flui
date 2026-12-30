@@ -26,8 +26,8 @@ use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_foundation::NSObjectProtocol;
 use objc2_foundation::NSProcessInfo;
 use objc2_ui_kit::{
-    UIEvent, UIForceTouchCapability, UIGestureRecognizerState, UIHoverGestureRecognizer, UIPress,
-    UITouch, UITouchType, UITraitEnvironment, UIView,
+    UIEvent, UIForceTouchCapability, UIGestureRecognizerState, UIHoverGestureRecognizer,
+    UIKeyModifierFlags, UIPress, UITouch, UITouchType, UITraitEnvironment, UIView,
 };
 
 use crate::input::apple::indirect::IndirectGestures;
@@ -66,8 +66,9 @@ impl ViewTouches for TouchInputState {
         state: isize,
         location: (f64, f64),
         stamp: Option<f64>,
+        modifiers: Modifiers,
     ) -> Vec<PlatformInput> {
-        TouchInputState::trackpad(self, gesture, state, location, stamp)
+        TouchInputState::trackpad(self, gesture, state, location, stamp, modifiers)
     }
 
     /// GameController reports the mouse's own counts, before the
@@ -206,6 +207,7 @@ impl TouchInputState {
             Some(uptime) => ReadingTime::coarse(NativeTime::UptimeSeconds(uptime)),
             None => ReadingTime::epoch(EventTime::from_nanos(crate::input::event_timestamp_ns())),
         };
+        let modifiers = modifiers_of_flags(recognizer.modifierFlags());
         let pencil = |action| {
             NativeReading::new(
                 PENCIL,
@@ -214,6 +216,7 @@ impl TouchInputState {
                 time,
             )
             .with_primary(true)
+            .with_modifiers(modifiers)
         };
         if state == UIGestureRecognizerState::Ended
             || state == UIGestureRecognizerState::Cancelled
@@ -258,6 +261,7 @@ impl TouchInputState {
         state: isize,
         (x, y): (f64, f64),
         stamp: Option<f64>,
+        modifiers: Modifiers,
     ) -> Vec<PlatformInput> {
         let Some(phase) = crate::input::apple::indirect::phase(state) else {
             return Vec::new();
@@ -267,6 +271,7 @@ impl TouchInputState {
             None => ReadingTime::epoch(EventTime::from_nanos(crate::input::event_timestamp_ns())),
         };
         let placed = |reading: NativeReading| {
+            let reading = reading.with_modifiers(modifiers);
             if x.is_finite() && y.is_finite() {
                 reading.at_logical(x, y)
             } else {
@@ -276,11 +281,25 @@ impl TouchInputState {
         let (component, delta) = match gesture {
             TrackpadGesture::Scroll { translation } => {
                 let (dx, dy) = self.indirect.translate(phase, translation);
-                return self.trackpad_scroll(true, phase, (dx, dy), (x, y), reading_time);
+                return self.trackpad_scroll(
+                    true,
+                    phase,
+                    (dx, dy),
+                    (x, y),
+                    reading_time,
+                    modifiers,
+                );
             }
             TrackpadGesture::Wheel { translation } => {
                 let (dx, dy) = self.wheel.translate(phase, translation);
-                return self.trackpad_scroll(false, phase, (dx, dy), (x, y), reading_time);
+                return self.trackpad_scroll(
+                    false,
+                    phase,
+                    (dx, dy),
+                    (x, y),
+                    reading_time,
+                    modifiers,
+                );
             }
             TrackpadGesture::Pinch { scale } => (
                 GestureComponent::Scale,
@@ -341,6 +360,7 @@ impl TouchInputState {
         (dx, dy): (f64, f64),
         (x, y): (f64, f64),
         reading_time: ReadingTime,
+        modifiers: Modifiers,
     ) -> Vec<PlatformInput> {
         let owned = if precise {
             let Some(owned) = self.scrolling.phase(
@@ -382,7 +402,7 @@ impl TouchInputState {
             precision,
             inversion: ScrollInversion::Unknown,
             time,
-            modifiers: Modifiers::NONE,
+            modifiers,
         });
         scroll.into_iter().collect()
     }
@@ -439,8 +459,12 @@ impl TouchInputState {
             || view.as_ref().is_some_and(|view| {
                 view.traitCollection().forceTouchCapability() == UIForceTouchCapability::Available
             });
+        let modifiers = event.map_or(Modifiers::NONE, |event| {
+            modifiers_of_flags(event.modifierFlags())
+        });
         let read = |sample: &UITouch, action| {
             touch_reading(sample, contact, kind, action, view.as_deref(), has_force)
+                .with_modifiers(modifiers)
         };
         let reading = read(touch, action);
         // A move carries the samples UIKit coalesced into it (a Pencil
@@ -474,6 +498,11 @@ impl TouchInputState {
             .unwrap_or_else(DecodeError::into_inputs)
             .into_vec()
     }
+}
+
+/// The modifiers held as UIKit made an event, from its `modifierFlags`.
+fn modifiers_of_flags(flags: UIKeyModifierFlags) -> Modifiers {
+    crate::input::apple::keys::modifiers_of_flags(flags.0.cast_unsigned())
 }
 
 /// One UIKit sample of `contact` as a reading: its location in `view`,
@@ -600,5 +629,48 @@ mod tests {
         assert_eq!(orientation.azimuth(), Some(std::f64::consts::FRAC_PI_2));
         assert_eq!(pen.contact_size, None);
         assert_eq!(pen_angles(f64::NAN, 0.0), None);
+    }
+
+    /// A scroll, a pinch or the cursor's move with Shift held says so.
+    #[test]
+    fn an_indirect_gesture_carries_the_modifiers_held() {
+        const CHANGED: isize = UIGestureRecognizerState::Changed.0;
+        const BEGAN: isize = UIGestureRecognizerState::Began.0;
+        for (name, gesture) in [
+            ("hover", TrackpadGesture::Hover),
+            (
+                "scroll",
+                TrackpadGesture::Scroll {
+                    translation: (0.0, 8.0),
+                },
+            ),
+            (
+                "wheel",
+                TrackpadGesture::Wheel {
+                    translation: (0.0, 8.0),
+                },
+            ),
+            ("pinch", TrackpadGesture::Pinch { scale: 1.5 }),
+        ] {
+            let mut state = TouchInputState::default();
+            let events: Vec<PlatformInput> = [BEGAN, CHANGED]
+                .into_iter()
+                .flat_map(|step| state.trackpad(gesture, step, (4.0, 4.0), None, Modifiers::SHIFT))
+                .collect();
+            let carried: Vec<Modifiers> = events
+                .iter()
+                .filter_map(|input| match input.as_pointer()? {
+                    PointerEvent::Move(event) => Some(event.modifiers),
+                    PointerEvent::Scroll(event) => Some(event.modifiers),
+                    PointerEvent::PanZoom(event) => Some(event.modifiers),
+                    _ => None,
+                })
+                .collect();
+            assert!(!carried.is_empty(), "{name}: {events:?}");
+            assert!(
+                carried.iter().all(|held| *held == Modifiers::SHIFT),
+                "{name}: {carried:?}"
+            );
+        }
     }
 }

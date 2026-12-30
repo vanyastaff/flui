@@ -38,6 +38,9 @@ const TOOLBAR_GAP: f64 = 8.0;
 /// `kToolbarContentDistanceBelow`, a Material handle's 22 px less 2
 /// (`material/text_selection_toolbar.dart:95`).
 const TOOLBAR_BELOW_GAP: f64 = 20.0;
+/// The handle's share of [`TOOLBAR_BELOW_GAP`]: how far the rect the toolbar is
+/// placed against reaches under the line.
+const HANDLE_ROOM: f64 = TOOLBAR_BELOW_GAP - TOOLBAR_GAP;
 
 /// What a toolbar is placed against, in the overlay's space: `over` (the top
 /// middle of the start's line) and `under` (the bottom middle of
@@ -122,7 +125,7 @@ pub(crate) fn toolbar(
     // handle hanging there, which a toolbar under the selection stands at.
     let anchor = Rect::from_points(
         Point::new(over.dx, over.dy),
-        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+        Point::new(under.dx, under.dy + HANDLE_ROOM),
     );
     // The look builds under the owner's reading direction, though the
     // toolbar stands in the overlay.
@@ -259,8 +262,8 @@ impl StatelessView for OfferedLook {
 }
 
 /// The toolbar's [`AnchoredLayout`], which also tells the look where it
-/// placed the toolbar: the side it chose, and its anchor's point on that
-/// side in the toolbar's own coordinates.
+/// placed the toolbar: the side it chose, and the edge of the selection's line on
+/// that side in the toolbar's own coordinates.
 #[derive(Debug, Clone)]
 struct WatchedLayout {
     placed: AnchoredLayout,
@@ -280,7 +283,7 @@ impl SingleChildLayoutDelegate for WatchedLayout {
         let Placed { offset, side, .. } = self.placed.place_child(size, child_size);
         let anchor = self.placed.anchor();
         let (side, y) = match side {
-            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),
             // `toolbar_placement` lists only the sides above and below.
             _ => (ToolbarSide::Above, anchor.top()),
         };

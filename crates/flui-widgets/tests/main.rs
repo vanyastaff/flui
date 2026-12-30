@@ -453,6 +453,8 @@ mod varied_extent_list;
 mod visibility;
 #[path = "visibility_observer.rs"]
 mod visibility_observer;
+#[path = "web_page.rs"]
+mod web_page;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

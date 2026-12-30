@@ -103,6 +103,7 @@ returned request or poll `try_result` to obtain the window result."
 //! | `material-icons` | off | the Material Icons face in the binary, for an application that draws the family `"Material Icons"` with [`widgets::Icon`] without the `material` catalog, which brings the face itself |
 //! | `cupertino-icons` | off | the Cupertino Icons face (family `"CupertinoIcons"`) in the binary, for an application that draws that family with [`widgets::Icon`]; the `cupertino` catalog draws no glyph of it and does not bring it, as Flutter takes the face from the `cupertino_icons` package |
 //! | `system` | off | `flui::services::system`: `flui-system`'s OS shell services (dialogs, launching, sharing, shortcuts and the rest its crate documentation lists) |
+//! | `web-page` | off | `flui::services::web_page`: `flui-webview`'s provider of the system's engine of web pages; off, a [`widgets::WebView`] shows its placeholder |
 //! | `http` | off | the built-in `HttpCapability` provider, each host's own HTTP stack (`ureq` over rustls on Linux and the BSDs); off, an `HttpCapability` request is refused as not registered and no HTTP client or TLS stack is linked |
 //! | `images` | off | `flui::assets` and the widgets' `Image::asset`, `Image::network`, `Image::memory` and `Image::file`, with the decoded-image cache each UI runtime keeps; a network image also needs `http`; off, no image decoder is linked |
 //! | `webgl2` | off | the WebGL2 fallback of a web build, for a browser that gives no WebGPU adapter; `flui create` names it in every application it generates, and off the wasm32 module carries no GL backend, about 2 MB smaller, and refuses a browser without WebGPU at start (ADR-0404); no other target builds anything for it |
@@ -186,7 +187,7 @@ fn main() -> Result<(), flui::LaunchError> {
 //! | `material` | `flui-material` | `material` | Material Design theming and widget catalog |
 //! | `cupertino` | `flui-cupertino` | `cupertino` | iOS-style theming and widget catalog |
 //! | `native` | `flui-app` (`flui-native` behind it) | `native` | one operating system's window extensions |
-//! | `services` | `flui-system` | `system` | OS services from capability crates; `services::system` |
+//! | `services` | `flui-system`, `flui-webview` | `system`, `web-page` | OS services from capability crates; `services::system` and `services::web_page` |
 //! | `assets` | `flui-assets` | `images` | the decoded-image cache |
 //! | `devtools` | `flui-devtools` | `devtools` | profiler, timeline and inspector counters |
 //! | `testing` | `flui-testing`, `flui-rendering` | `testing` | headless application and render-object tests |
@@ -320,9 +321,16 @@ pub mod scheduler {
 /// lists, the launcher's provider among them, whose handle is
 /// [`platform::launch::Launcher`]. An application registers
 /// `services::system::SystemPlugin`.
-#[cfg(feature = "system")]
+///
+/// `web-page` (`flui-webview`): the system's engine of web pages behind
+/// [`widgets::WebPage`]. An application registers
+/// `services::web_page::WebPagePlugin`.
+#[cfg(any(feature = "system", feature = "web-page"))]
 pub mod services {
+    #[cfg(feature = "system")]
     pub use flui_system as system;
+    #[cfg(feature = "web-page")]
+    pub use flui_webview as web_page;
 }
 /// What one operating system's windows offer beyond the window contract
 /// (ADR-0254 §8). Requires the `native` feature; Evolving, not Stable
@@ -421,6 +429,16 @@ pub mod platform {
         pub use flui_platform::native_view::{
             FocusSide, MountedNativeView, NativeContainer, NativeViewError, NativeViewEvent,
             NativeViewEvents, NativeViewMessage, NativeViewMounting, NativeViewSource, NotPlaced,
+        };
+    }
+    /// A web page the application holds ([`WebPage`](crate::widgets::WebPage)): what it may do, and
+    /// what is told of it.
+    pub mod web_page {
+        pub use flui_platform::web_page::{
+            EngineEnd, EnginePage, GoingBy, GoingTo, HeldPage, Loading, MayGo, NavigationEnd,
+            NavigationId, PageChannel, PageEngine, PageFacts, PageMessage, PageShowing, PageState,
+            PageStep, PageTarget, Refusals, Shown, TextTooLong, Told, WebPageCapability,
+            WebPageEngine, WebPageRules, WebPages,
         };
     }
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.

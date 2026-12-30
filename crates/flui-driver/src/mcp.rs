@@ -113,7 +113,8 @@ pub trait Host {
     /// Why there is none, as the call that needed it is answered.
     fn app(&mut self) -> Result<App, ErrorObject>;
 
-    /// Calls `method` of the run that started the app (`app.reload`, `app.process`, `app.explore`), until `interrupt`
+    /// Calls `method` of the run that started the app (`app.reload`, `app.process`, `app.explore`,
+    /// `app.check`), until `interrupt`
     /// is raised: nobody waits for the answer from then on.
     ///
     /// # Errors
@@ -631,6 +632,13 @@ impl Tools {
                      in it ends, a person or a test may drive it, and it runs on. A call after it \
                      connects again."
                 },
+            ),
+            (
+                "app.check",
+                " To hear what is wrong with the app and where it is slow, call `app_check`: one report with \
+                 a score, the failures, the late frames and the views behind them, the defects of the \
+                 screens and the memory that stays. Call it before an edit and after it: the second says \
+                 what is new. It does what the app's buttons do, so it takes `avoid` too.",
             ),
             (
                 "app.explore",

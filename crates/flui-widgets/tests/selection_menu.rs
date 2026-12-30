@@ -1030,9 +1030,9 @@ impl Scene {
         (*stands, LogicalPoint::new(rect.center().x, rect.center().y))
     }
 
-    /// Whether the mark stands [`TOOLBAR_GAP`] off the edge of the toolbar's
-    /// strip on the side it names, both as the frame drew them: the placement
-    /// drawn is the one the toolbar was drawn at.
+    /// Whether the mark stands off the edge of the toolbar's strip on the side it
+    /// names, [`TOOLBAR_GAP`] over the line and [`TOOLBAR_BELOW_GAP`] under it, both as
+    /// the frame drew them: the placement drawn is the one the toolbar was drawn at.
     fn assert_mark_beside_toolbar(&mut self, what: &str) {
         let strip = self
             .t
@@ -1045,27 +1045,25 @@ impl Scene {
             .expect("the plain toolbar draws its strip first");
         let bar = LogicalRect::new(strip.left(), strip.top(), strip.width(), strip.height());
         let (side, at) = self.mark();
-        let off = match side {
-            Stands::Over => at.y - (bar.y + bar.height),
-            Stands::Under => bar.y - at.y,
+        let (off, gap) = match side {
+            Stands::Over => (at.y - (bar.y + bar.height), TOOLBAR_GAP),
+            Stands::Under => (bar.y - at.y, TOOLBAR_BELOW_GAP),
         };
         assert!(
-            (off - TOOLBAR_GAP).abs() < 0.5,
-            "{what}: the mark stands {TOOLBAR_GAP} {side:?} the toolbar: {at:?}, \
+            (off - gap).abs() < 0.5,
+            "{what}: the mark stands {gap} {side:?} the toolbar: {at:?}, \
              toolbar {bar:?}"
         );
     }
 
     /// Whether the mark is from the side `stands` at the middle of the
     /// selection `middle` along the line: on the line's top from over it,
-    /// under the end's handle from under it.
+    /// on its bottom from under it.
     fn assert_marked(&mut self, stands: Stands, middle: f64, what: &str) {
         let line = self.editable();
         let y = match stands {
             Stands::Over => line.y,
-            Stands::Under => {
-                line.y + self.parts.line_height.get() + TOOLBAR_BELOW_GAP - TOOLBAR_GAP
-            }
+            Stands::Under => line.y + self.parts.line_height.get(),
         };
         let (side, at) = self.mark();
         assert!(
@@ -1088,8 +1086,8 @@ impl Scene {
 /// the selected word to the left).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
-/// +        Point::new(over.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
+/// +        Point::new(over.dx, under.dy + HANDLE_ROOM),
 /// ```
 /// Red-check: place it in the whole overlay (the second row stands over the
 /// line, in the safe area).
@@ -1102,7 +1100,7 @@ impl Scene {
 /// the line).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
 /// +        Point::new(under.dx, under.dy),
 /// ```
 /// Red-check: shrink it to the roomier side (the third row's toolbar is

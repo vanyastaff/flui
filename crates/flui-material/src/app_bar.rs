@@ -2,7 +2,7 @@
 //! [`Material`] surface.
 
 use flui_sdk::foundation::CreationSite;
-use flui_sdk::geometry::Size;
+use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
@@ -12,8 +12,8 @@ use flui_sdk::semantics::HeadingLevel;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
-    IconThemeData, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics, SizedBox,
-    Spacer, Stack,
+    IconThemeData, Padding, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics,
+    SizedBox, Spacer, Stack,
 };
 
 use crate::back_button::BackButton;
@@ -29,6 +29,10 @@ pub const DEFAULT_TOOLBAR_HEIGHT: f64 = 56.0;
 /// this crate (see [`AppBar`]'s docs' deferred list), so this constant is the only
 /// width the slot ever takes.
 const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
+
+/// The room on each side of the title, Flutter's `NavigationToolbar.kMiddleSpacing`
+/// (3.50.2, `widgets/navigation_toolbar.dart:39`).
+const TITLE_SPACING: f64 = 16.0;
 
 /// A Material app bar: a `leading` / `title` / `actions` toolbar painted on a
 /// [`Material`] surface, sized to [`toolbar_height`](Self::toolbar_height) and
@@ -164,6 +168,7 @@ pub struct AppBar {
     leading: Option<BoxedView>,
     automatically_imply_leading: bool,
     title: Option<BoxedView>,
+    title_spacing: f64,
     actions: Vec<BoxedView>,
     toolbar_height: f64,
     background_color: Option<Color>,
@@ -197,6 +202,7 @@ impl AppBar {
             leading: None,
             automatically_imply_leading: true,
             title: None,
+            title_spacing: TITLE_SPACING,
             actions: Vec::new(),
             toolbar_height: DEFAULT_TOOLBAR_HEIGHT,
             background_color: None,
@@ -234,6 +240,20 @@ impl AppBar {
     #[must_use]
     pub fn title(mut self, title: impl IntoView) -> Self {
         self.title = Some(title.into_view().boxed());
+        self
+    }
+
+    /// The room before and after the title, between it and the leading slot, the
+    /// actions or the bar's own edge. 16 by default; `0.0` lets the title, such as a
+    /// search field, fill the space. A spacing that is not finite or is negative is
+    /// the default.
+    #[must_use]
+    pub fn title_spacing(mut self, spacing: f64) -> Self {
+        self.title_spacing = if spacing.is_finite() && spacing >= 0.0 {
+            spacing
+        } else {
+            TITLE_SPACING
+        };
         self
     }
 
@@ -522,10 +542,12 @@ impl StatelessView for AppBar {
             // screen reader can jump to it.
             toolbar_children.push(
                 Expanded::new(
-                    Align::new(AlignmentDirectional::CENTER_START).child(
-                        Semantics::new()
-                            .heading_level(HeadingLevel::H1)
-                            .child(DefaultTextStyle::new(title_style, title.clone())),
+                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+                        Align::new(AlignmentDirectional::CENTER_START).child(
+                            Semantics::new()
+                                .heading_level(HeadingLevel::H1)
+                                .child(DefaultTextStyle::new(title_style, title.clone())),
+                        ),
                     ),
                 )
                 .boxed(),
