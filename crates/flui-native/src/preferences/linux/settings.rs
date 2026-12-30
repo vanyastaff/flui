@@ -15,6 +15,7 @@ use flui_platform::{
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use zbus::OwnedVariant;
 
+use crate::owner::linux::double_click_of;
 use crate::preferences::regional;
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -26,10 +27,6 @@ const GNOME_MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
 /// The group `KDE` of Plasma's `kdeglobals`, whose values the portal gives as the
 /// text of the file, and only those the user changed.
 const KDE: &str = "org.kde.kdeglobals.KDE";
-
-/// The longest double-click interval taken, in milliseconds: the longest Windows keeps
-/// (`SetDoubleClickTime`), past the 2000 the settings of Plasma go up to.
-const LONGEST_DOUBLE_CLICK: u64 = 5_000;
 
 /// The namespaces a read asks the portal for.
 pub(super) const NAMESPACES: [&str; 5] = [APPEARANCE, GNOME, GNOME_A11Y, GNOME_MOUSE, KDE];
@@ -379,14 +376,9 @@ impl PortalSettings {
 ///
 /// # Errors
 ///
-/// None is zero or less, as no second press could come in time, nor over
-/// [`LONGEST_DOUBLE_CLICK`]: a single tap waits that long where a double one is
-/// listened for too.
+/// No desktop's setting lasts that long ([`double_click_of`]).
 fn interval(millis: i32) -> zbus::Result<Duration> {
-    u64::try_from(millis)
-        .ok()
-        .filter(|millis| (1..=LONGEST_DOUBLE_CLICK).contains(millis))
-        .map(Duration::from_millis)
+    double_click_of(millis)
         .ok_or_else(|| zbus::Error::Failure(format!("no interval lasts {millis} ms")))
 }
 
