@@ -349,6 +349,19 @@ fn a_cancelled_load_never_reaches_the_decoder() {
     assert_eq!(lanes.computes(), 0, "the cancelled load never decoded");
     assert_eq!(lanes.pending_io(), 0, "and its read is gone");
 
+    // Bytes already held are ready at the first poll, so only the cancel signal's turn before it
+    // keeps them from the decoder.
+    let held = ImageSource::memory(flui_assets::EncodedImage::new(
+        include_bytes!("fixtures/tiny.png").to_vec(),
+    ));
+    drop(registry.load(&held, &ImageRequest::full(), &lanes.services()));
+    lanes.run_until_idle();
+    assert_eq!(
+        lanes.computes(),
+        0,
+        "a cancelled load of held bytes never decoded"
+    );
+
     let next = registry.load(&fixture_source(), &ImageRequest::full(), &lanes.services());
     lanes.run_until_idle();
     assert_fixture(&block_on(next).expect("the decode slot is free"));
