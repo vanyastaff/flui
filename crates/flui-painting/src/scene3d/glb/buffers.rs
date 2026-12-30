@@ -20,6 +20,9 @@ const FLOAT: u32 = 5126;
 /// bytes, or only a few, may state any number of them.
 pub(super) const MAX_VECTORS: usize = 4_194_304;
 
+/// How the bytes of one component are its number.
+type Component = fn(&[u8]) -> f32;
+
 /// A range of the binary chunk, and how far apart its elements stand where they are not packed.
 struct View {
     offset: usize,
@@ -139,7 +142,7 @@ impl<'a> Buffers<'a> {
     /// Vectors of `N` parts, each a float or an integer, whose largest is `1` where it is a `share` of it.
     fn parts<const N: usize>(&self, at: usize, share: bool) -> Result<Vec<[f32; N]>, GlbError> {
         let accessor = self.vectors(at, N)?;
-        let (size, whole, largest): (usize, fn(&[u8]) -> f32, f32) = match accessor.component_type {
+        let (size, whole, largest): (usize, Component, f32) = match accessor.component_type {
             FLOAT => return self.floats(at),
             BYTE => (1, |part| f32::from(part[0].cast_signed()), 127.0),
             UNSIGNED_BYTE => (1, |part| f32::from(part[0]), 255.0),

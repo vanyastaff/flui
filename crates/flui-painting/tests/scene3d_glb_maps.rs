@@ -268,6 +268,8 @@ fn a_vertex_stands_where_its_maps_are_read() {
         for material in [
             format!(r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{texture}}}}}"#),
             format!(r#"{{"normalTexture":{texture}}}"#),
+            // A picture the file does not have leaves its coordinates.
+            format!(r#"{{"normalTexture":{{"index":9{stated}}}}}"#),
         ] {
             let mesh = read(&material).expect("the model reads").mesh;
             let uvs = mesh.vertices().iter().map(|vertex| vertex.uv);
@@ -294,8 +296,8 @@ fn a_vertex_stands_where_its_maps_are_read() {
 /// Red-check: a map lies where the first one does
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        Ok((*shared == coordinates).then_some(image))
-/// +        Ok((*shared == *shared).then_some(image))
+/// -        Ok(self.textures.image(texture).filter(|_| lies_with_first))
+/// +        Ok(self.textures.image(texture).filter(|_| lies_with_first || texture < 9))
 /// ```
 ///
 /// Red-check: a surface whose map is left out glows whole

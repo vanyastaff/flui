@@ -38,24 +38,26 @@ impl Textures {
 /// [`Vertex3d`](super::super::mesh::Vertex3d) has one pair.
 struct Maps<'a> {
     textures: &'a Textures,
-    /// Those of the first map taken.
+    /// Those of the first map the material names.
     coordinates: Option<Coordinates>,
 }
 
 impl Maps<'_> {
     /// The image `info`, a `textureInfo`, names. `None` where it names none or one that could not be read, and
-    /// for one read at other coordinates than the map taken first: it would lie on the wrong places.
+    /// for one read at other coordinates than the map named first: it would lie on the wrong places.
     fn take(&mut self, info: Option<&JsonValue>) -> Result<Option<Image>, GlbError> {
         let Some(info) = info.and_then(JsonValue::as_obj) else {
             return Ok(None);
         };
-        let texture = info.get("index").and_then(JsonValue::as_usize);
-        let Some(image) = texture.and_then(|at| self.textures.image(at)) else {
+        let Some(texture) = info.get("index").and_then(JsonValue::as_usize) else {
             return Ok(None);
         };
         let coordinates = Coordinates::read(info)?;
+        // Of one that could not be read as well: the vertices are where the file means them for a picture an
+        // application puts there.
         let shared = self.coordinates.get_or_insert_with(|| coordinates.clone());
-        Ok((*shared == coordinates).then_some(image))
+        let lies_with_first = *shared == coordinates;
+        Ok(self.textures.image(texture).filter(|_| lies_with_first))
     }
 }
 
