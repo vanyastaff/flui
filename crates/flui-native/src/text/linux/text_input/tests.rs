@@ -159,6 +159,11 @@ fn a_field_with_a_seat_in_its_window_is_enabled_with_its_state() {
 /// enabled under the last session is disabled when the seat comes back, and
 /// no `enable` follows. Red-check: wrap or saturate the session, and the
 /// second `enable` goes out under a session an earlier grant still names.
+/// ```diff
+/// src/text/linux/text_input.rs
+/// -        let Ok(session) = self.sessions.next().map(Session) else {
+/// +        let Ok(session) = self.sessions.next().or(Ok::<_, ()>(NonZeroU64::MAX)).map(Session) else {
+/// ```
 #[test]
 fn an_exhausted_session_mint_enables_no_field() {
     let store = InMemoryTextStore::new("ab");
@@ -1221,6 +1226,11 @@ fn a_word_a_field_ended_does_not_come_back_from_the_compositor() {
 /// the text input, has it back.
 /// Red-check: enable a wire that entered without a `disable`, and the compositor
 /// repeats the preedit.
+/// ```diff
+/// src/text/linux/text_input.rs
+/// -        if !wire.enable_resets() {
+/// +        if false {
+/// ```
 #[test]
 fn a_preedit_kept_past_a_leave_composes_nothing() {
     for hands in [Hands::WithTheAnswer, Hands::AfterTheAnswers] {
@@ -1249,6 +1259,12 @@ fn a_preedit_kept_past_a_leave_composes_nothing() {
 /// yet: the word composed in the field before holds nothing of this one back.
 /// Red-check: keep that word as the focus moves, and a field turned protected keeps the
 /// hints of ordinary text until the input method answers.
+/// ```diff
+/// src/text/linux/text_input.rs
+///          // losing focus: it never reaches the next one.
+/// -        self.input_method_leaves();
+/// +        *self.pending.borrow_mut() = Pending::default();
+/// ```
 #[test]
 fn a_word_of_the_field_before_holds_no_status_of_the_next_back() {
     let (before, next) = (InMemoryTextStore::new(""), InMemoryTextStore::new(""));
@@ -1263,8 +1279,13 @@ fn a_word_of_the_field_before_holds_no_status_of_the_next_back() {
 
 /// A word that left its field with the text input is not written into another: one that
 /// took the focus meanwhile, or the field of the window the text input went to.
-/// Red-check: forget the word as the text input enters a window, or keep it with the
-/// window, and the text the input method commits then lands there.
+/// Red-check: forget the word as the text input enters a window, and the text the input
+/// method commits then lands there.
+/// ```diff
+/// src/text/linux/text_input.rs
+/// -        (wire.last_word().borrow_mut()).is_entered(field.as_ref());
+/// +        *wire.last_word().borrow_mut() = LastWord::None;
+/// ```
 #[test]
 fn a_word_left_in_one_field_never_reaches_another() {
     for same_window in [false, true] {
@@ -1293,6 +1314,17 @@ fn a_word_left_in_one_field_never_reaches_another() {
 /// to the reset, however long the window's thread took to hear that.
 /// Red-check: forget the word at an answer with nothing, and KWin's order writes it
 /// twice; count the second from the reset, and a slow turn of the application does.
+/// ```diff
+/// src/text/linux/text_input/composed.rs
+/// -            if pending.commit.is_some() || matches!(self, Self::Composed(_)) {
+/// +            if true {
+/// ```
+/// ```diff
+/// src/text/linux/text_input/composed.rs
+///              text,
+/// -            answered: None,
+/// +            answered: Some(Instant::now()),
+/// ```
 #[test]
 fn an_ended_words_text_is_known_for_a_second_after_the_answer() {
     let reset = Instant::now();
@@ -1383,6 +1415,11 @@ fn an_ended_words_text_is_known_for_a_second_after_the_answer() {
 /// of that, is a word of its own: an input method that commits it as it is reset writes
 /// it, once.
 /// Red-check: drop the commit that repeats the last preedit, and the letter is lost.
+/// ```diff
+/// src/text/linux/text_input/composed.rs
+/// -            SentAs::BeforeReset => Self::None,
+/// +            SentAs::BeforeReset => Self::ended(text),
+/// ```
 #[test]
 fn a_letter_typed_past_an_ended_word_is_kept_through_the_reset() {
     let store = InMemoryTextStore::new("");

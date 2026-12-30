@@ -726,7 +726,8 @@ places apart. A line `@@` starts another place of the same file, broken together
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
 The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
 `linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
-The function under the comment is a test, or a case that a test of the package runs from its table.
+The function under the comment is a test, a case that a test of the package runs from its table, or
+one that a test binary with a `main` of its own runs under the name of the function.
 A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
 `tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
 leaves the list with its last one. A break no single file holds is told without the word.
@@ -743,9 +744,16 @@ cargo run -p red-checks -- --since main      # those the branch wrote or changed
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. Each break builds, incrementally and unoptimized, only the binary that holds its
-test: about six seconds in a small crate, twenty in `flui-interaction`, whose tests build the crates
-over it. The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+tracked files too.
+
+The breaks of a package are built once: where a break stays inside the bodies of functions, the
+broken body stands beside the one that is there, and the environment variable `RED_CHECK` of a run says
+which is on. A test then costs its own time and a second of cargo-nextest's. The others are applied one
+at a time, each with a build of its own of about twenty seconds: a break of a shader, of a constant or a type,
+of a `const fn`, of a function that returns an `impl Trait` and of a macro crate, one that does not compile
+beside the others, and one that went unnoticed, which is judged once more alone before it is told.
+
+The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
 

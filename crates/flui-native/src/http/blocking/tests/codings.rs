@@ -20,6 +20,18 @@ fn gzip(bytes: &[u8], chunk: usize) -> VecDeque<Vec<u8>> {
 ///
 /// Red-check: leave `content-length` (it is the coded body's); hand the first
 /// chunk's bytes on as they came.
+/// ```diff
+/// src/http/decoded.rs
+/// -        headers.remove(CONTENT_LENGTH);
+/// ```
+/// ```diff
+/// src/http/blocking/body.rs
+///                          if coded.peek(1)?.is_empty() {
+///                              return Ok(None);
+///                          }
+/// -                        *self = Self::Member(Box::new(GzDecoder::new(coded)));
+/// +                        return Ok(Some(std::mem::take(&mut coded.chunk)));
+/// ```
 #[test]
 fn a_gzip_body_arrives_decoded() {
     let document: Vec<u8> = (0..100_000_u32).flat_map(u32::to_le_bytes).collect();
@@ -72,6 +84,11 @@ fn a_gzip_body_arrives_decoded() {
 /// arrives as it was sent under the head that names it.
 ///
 /// Red-check: report the decoder's end of input for a lost connection.
+/// ```diff
+/// src/http/blocking/body.rs
+/// -                                let failure = decoder.get_mut().failure.take();
+/// +                                let failure = None::<HttpError>;
+/// ```
 #[test]
 fn a_broken_gzip_body_fails_where_it_breaks() {
     let coded = |body: Body| {
@@ -105,8 +122,12 @@ fn a_broken_gzip_body_fails_where_it_breaks() {
 /// A gzip body that goes on decoding to nothing fails: no limit of the
 /// reader's would end it.
 ///
-/// Red-check: read on until something is decoded (the request ends at its
-/// deadline).
+/// Red-check: read on until something is decoded (every chunk is read).
+/// ```diff
+/// src/http/blocking/body.rs
+/// -                if self.quiet > EMPTY {
+/// +                if false {
+/// ```
 #[test]
 fn a_gzip_body_of_nothing_without_end_is_cut_off() {
     let empty_members: Vec<u8> = gzip(b"", 1000).into_iter().flatten().collect();
@@ -140,6 +161,11 @@ fn a_gzip_body_of_nothing_without_end_is_cut_off() {
 /// except where the bytes sent are counted.
 ///
 /// Red-check: hold a decoded body to the length the head gave (it is cut off).
+/// ```diff
+/// src/http/blocking/body.rs
+/// +        wire.left = length;
+///          if offered == Offered::BySystem && describe_by_system(headers) {
+/// ```
 #[test]
 fn a_system_that_decodes_hands_on_what_it_does_not() {
     let range = get("https://example.test/a").header(
@@ -185,7 +211,12 @@ fn a_system_that_decodes_hands_on_what_it_does_not() {
 /// The limit counts decoded bytes, and a body that decodes past it ends there:
 /// a small one that stands for a great deal is not decoded first.
 ///
-/// Red-check: decode a coded chunk to its end at once.
+/// Red-check: decode the whole body before any of it is handed on.
+/// ```diff
+/// src/http/blocking/body.rs
+/// -                        match decoder.read(&mut chunk) {
+/// +                        match decoder.read_to_end(&mut chunk) {
+/// ```
 #[test]
 fn a_gzip_body_that_swells_past_the_limit_is_cut_off() {
     let coded = gzip(&vec![0_u8; 64 * 1024 * 1024], 16 * 1024);
@@ -213,6 +244,16 @@ fn a_gzip_body_that_swells_past_the_limit_is_cut_off() {
 ///
 /// Red-check: stop at the first member's end (the second document is lost);
 /// read the padding as a member (the body is broken).
+/// ```diff
+/// src/http/blocking/body.rs
+/// -                                if coded.peek(MAGIC.len())? != MAGIC {
+/// +                                if true {
+/// ```
+/// ```diff
+/// src/http/blocking/body.rs
+/// -                                if coded.peek(MAGIC.len())? != MAGIC {
+/// +                                if coded.peek(1)?.is_empty() {
+/// ```
 #[test]
 fn a_gzip_body_is_every_member_of_it() {
     for chunk in [1, 7, 1000] {
@@ -239,6 +280,11 @@ fn a_gzip_body_is_every_member_of_it() {
 ///
 /// Red-check: decode whatever says gzip (a part from the middle of a file is
 /// broken).
+/// ```diff
+/// src/http/blocking/body.rs
+/// -        if offered == Offered::Gzip && coding_of(headers) == Coding::Gzip {
+/// +        if coding_of(headers) == Coding::Gzip {
+/// ```
 #[test]
 fn a_coding_nobody_offered_is_left_in_place() {
     let range = get("https://example.test/a.gz").header(

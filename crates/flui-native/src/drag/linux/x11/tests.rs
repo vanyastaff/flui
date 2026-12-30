@@ -1087,6 +1087,18 @@ fn a_refused_drop_finishes_unaccepted_and_exits() {
 /// over a popup that goes leaves the window, and the source is refused there from then on.
 ///
 /// Red-check: answer with the window's own id, or keep the hover in `popup_closed`.
+/// ```diff linux
+/// src/drag/linux/x11.rs
+///                          window: target,
+/// -                        over,
+/// +                        over: window,
+/// ```
+/// ```diff linux
+/// src/drag/linux/x11.rs
+///                  .is_some_and(|hover| hover.over == popup)
+///              {
+/// -                state.end_hover(&self.wire(), &mut after);
+/// ```
 #[test]
 fn a_drag_over_a_popup_is_the_windows() {
     let _server = server();
@@ -2314,6 +2326,12 @@ fn a_session_released_over_a_refusing_target_is_cancelled() {
 /// that closed, ends at once: a drop there would have no answer.
 ///
 /// Red-check: leave out `is_shown` in `released`.
+/// ```diff linux
+/// src/drag/linux/x11/source.rs
+/// -        if let Some(gone) = (session.over).take_if(|over| !self.is_shown(over.target)) {
+/// -            self.leave_visit(&gone);
+/// -        }
+/// ```
 #[test]
 fn a_session_released_where_its_target_went_is_cancelled_at_once() {
     let _server = server();

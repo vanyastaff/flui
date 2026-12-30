@@ -5583,6 +5583,9 @@ version = "0.1.0-dev"
 dependencies = [
  "anyhow",
  "clap",
+ "proc-macro2",
+ "serde_json",
+ "syn 3.0.10",
  "tempfile",
 ]
 

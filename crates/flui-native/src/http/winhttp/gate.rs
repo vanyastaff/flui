@@ -269,6 +269,11 @@ mod tests {
     ///
     /// Red-check: close at once whatever the thread is doing (the handle is
     /// closed inside the call).
+    /// ```diff
+    /// src/http/winhttp/gate.rs
+    /// -            !state.in_call && !state.closed
+    /// +            !state.closed
+    /// ```
     #[test]
     fn an_abort_inside_a_call_closes_the_handle_as_it_returns() {
         let gate = Gate::new(1, close);
@@ -292,6 +297,12 @@ mod tests {
     /// once and ends the wait, whatever the callback reports later.
     ///
     /// Red-check: leave the wait to the callback (the thread waits on).
+    /// ```diff
+    /// src/http/winhttp/gate.rs
+    /// -            if state.aborted {
+    /// -                return Outcome::Aborted;
+    /// -            }
+    /// ```
     #[test]
     fn an_abort_while_waiting_closes_the_handle_and_ends_the_wait() {
         let gate = Arc::new(Gate::new(2, close));
@@ -319,6 +330,15 @@ mod tests {
     ///
     /// Red-check: set the operation pending after the start returns (the
     /// completion delivered inside it is lost and the wait never ends).
+    /// ```diff
+    /// src/http/winhttp/gate.rs
+    /// -            state.step = Step::Pending;
+    ///              state.advanced = false;
+    /// @@
+    ///          let mut state = self.lock();
+    /// +        state.step = Step::Pending;
+    ///          loop {
+    /// ```
     #[test]
     fn a_completion_ends_the_wait_even_from_inside_the_start() {
         let gate = Arc::new(Gate::new(3, close));

@@ -141,6 +141,16 @@ fn no_errors(session: &Session) {
 ///
 /// Red-check: answer every configure with the newest request asked for, or send a request while
 /// one is on its way.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -generation: shown.show.generation,
+/// +generation: self.popups.asked.borrow().as_slice().iter().find(|show| show.id == shown.id()).map_or(shown.show.generation, |show| show.generation),
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -if shown.awaited.is_none() && moved {
+/// +if moved {
+/// ```
 pub(crate) fn a_reactive_configure_moves_the_page() {
     let session = open(Offer::default());
     show(&session, 1, 1, menu(180.0, 90.5));
@@ -234,6 +244,20 @@ fn with_shadow(width: i32, height: i32) -> DeviceSize {
 /// and nothing of it is left at the compositor. Its owner may show it again.
 ///
 /// Red-check: report the popup dismissed before its surface went, or keep its objects.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -self.take_popup(id, failure);
+///  let event = PopupEvent::Dismissed(PopupDismissal::System);
+///  if self.popups.asked.borrow_mut().report(id, &event) {
+///      failure.contain(|| self.delivery.dispatch_popup(id, event));
+///  }
+/// +self.take_popup(id, failure);
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -self.popup.destroy();
+/// -self.xdg_surface.destroy();
+/// ```
 pub(crate) fn popup_done_reaches_the_route() {
     let session = open(Offer::default());
     show(&session, 1, 1, menu(100.0, 50.0));
@@ -264,6 +288,28 @@ pub(crate) fn popup_done_reaches_the_route() {
 ///
 /// Red-check: make it a popup of the window, ask before the menu is shown, or destroy the menu
 /// first.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -Some(parent) => &held.iter().find(|shown| shown.id() == parent)?.xdg_surface,
+/// +Some(_) => &roles.as_ref()?.xdg_surface,
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -is_mapped.then(|| client_frame::Rect {
+/// +true.then(|| client_frame::Rect {
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -loop {
+/// -    let child = self.popups.last_on(id);
+/// -    let Some(child) = child else { break };
+/// -    self.take_popup(child, failure);
+/// -}
+/// @@
+/// +self.take_popup(id, failure);
+///  loop {
+///      let child = self.popups.asked.borrow().last_on(id);
+/// ```
 pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
     let session = open(Offer::default());
     show(&session, 1, 1, menu(100.0, 50.0));
@@ -322,6 +368,19 @@ pub(crate) fn a_submenu_is_a_popup_of_its_menu() {
 /// window closed.
 ///
 /// Red-check: take the popups after the toplevel, or in the order they opened.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/role.rs
+/// -self.take_popups(&mut failure);
+///  // The handler lets go of its swap chain before this returns, a
+/// @@
+///  self.take_role();
+/// +self.take_popups(&mut failure);
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
+/// +let Some(popup) = self.popups.shown.borrow().first().map(Shown::id) else {
+/// ```
 pub(crate) fn a_window_closes_its_popups_before_itself() {
     let two = |session: &Session, count: u32, numbers: [u32; 2]| {
         for (id, number) in [1, 2].into_iter().zip(numbers) {
@@ -380,6 +439,17 @@ pub(crate) fn a_window_closes_its_popups_before_itself() {
 /// and none of the window's; once the popup is gone its surface reports nothing.
 ///
 /// Red-check: count from the corner of the surface, or deliver it to the window.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -corner: (f64::from(SHADOW), f64::from(SHADOW)),
+/// +corner: (0.0, 0.0),
+/// ```
+/// ```diff linux
+/// src/input/linux/wayland/dispatch.rs
+/// -Some(popups.find(|popup| popup.key == surface)?.id)
+/// +popups.find(|popup| popup.key == surface)?;
+/// +None
+/// ```
 pub(crate) fn a_press_on_the_surface_of_a_popup_is_its_input() {
     let session = open(Offer::default().seat(5));
     show(&session, 7, 1, menu(100.0, 50.0));
@@ -451,6 +521,14 @@ pub(crate) fn a_press_on_the_surface_of_a_popup_is_its_input() {
 /// over a popup that goes leaves the window, and is told nothing more of it.
 ///
 /// Red-check: leave out the call of `WaylandDrag::popup_placed`, or of `popup_gone`.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -failure.contain(|| self.drag.popup_placed(self.id, &surface, corner));
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -failure.contain(|| self.drag.popup_gone(&taken.surface.0));
+/// ```
 pub(crate) fn a_drag_over_a_popup_is_its_windows() {
     let session = open(Offer::default().seat(5).drags());
     show(&session, 7, 1, menu(100.0, 50.0));
@@ -529,6 +607,16 @@ pub(crate) fn a_drag_over_a_popup_is_its_windows() {
 /// A popup is drawn at its window's scale, and again as that changes.
 ///
 /// Red-check: draw it at one, or tell the renderer of a surface once alone.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -let metrics = scale::metrics(size, window.fitted(size));
+/// +let metrics = scale::metrics(size, scale::BufferScale::ONE);
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -let Some(metrics) = metrics.filter(|metrics| shown.told != Some(*metrics)) else {
+/// +let Some(metrics) = metrics.filter(|_| shown.told.is_none()) else {
+/// ```
 pub(crate) fn a_popup_is_drawn_at_the_scale_of_its_window() {
     let session = open(Offer::default().fractional_scale());
     show(&session, 1, 1, menu(100.0, 50.0));
@@ -563,6 +651,10 @@ pub(crate) fn a_popup_is_drawn_at_the_scale_of_its_window() {
 /// request names, here the one to bring a window forward.
 ///
 /// Red-check: record an input on a popup under the surface of the popup.
+/// ```diff linux
+/// src/input/linux/wayland/dispatch.rs
+/// -let surface = self.window_surface(&surface).unwrap_or(surface);
+/// ```
 pub(crate) fn a_press_on_a_popup_outlives_it() {
     let session = open(Offer::default().seat(5).activation());
     show(&session, 1, 1, menu(100.0, 50.0));
@@ -601,6 +693,11 @@ pub(crate) fn a_press_on_a_popup_outlives_it() {
 /// asked whether it closes, in the turn that took the request.
 ///
 /// Red-check: let the panic leave the turn before the request is answered.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel.rs
+/// -failure.contain(|| self.settle_popups());
+/// +self.settle_popups();
+/// ```
 #[expect(
     clippy::disallowed_methods,
     reason = "the case catches what the loop resumes"
@@ -664,6 +761,30 @@ fn show_opened_by(session: &Session, id: u64, press: PressId) {
 /// grab beside the first. One no press opened takes nothing.
 ///
 /// Red-check: grab with the seat's latest serial, after the first commit, or for each popup.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -if let Some((seat, serial)) = &named {
+/// -    popup.grab(seat, *serial);
+/// +if let Some(input) = self.last_input.latest().filter(|_| named.is_some()) {
+/// +    popup.grab(&input.seat, input.serial);
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -if let Some((seat, serial)) = &named {
+/// -    popup.grab(seat, *serial);
+/// -}
+/// -// With no buffer: the compositor answers with the first configure.
+/// -surface.commit();
+/// +surface.commit();
+/// +if let Some((seat, serial)) = &named {
+/// +    popup.grab(seat, *serial);
+/// +}
+/// ```
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -let press = show.opened_by.filter(|_| !self.input.popup_grabs());
+/// +let press = show.opened_by;
+/// ```
 pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
     let session = open(Offer::default().seat(5));
     let enter = Step::PointerEnter { x: 5.0, y: 6.0 };
@@ -702,6 +823,14 @@ pub(crate) fn a_wayland_menu_grabs_with_the_serial_of_its_press() {
 /// that one alone.
 ///
 /// Red-check: keep the serial of the key-down, or give the key no press.
+/// ```diff linux
+/// src/input/presses.rs
+/// -*known = named;
+/// ```
+/// ```diff linux
+/// src/input/linux/wayland/dispatch.rs
+/// -let event = self.assembly.press_of_key((seat, code), serial, event);
+/// ```
 pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
     let session = open(Offer::default().seat(5));
     session.compositor.play(Step::KeyboardEnter);
@@ -743,6 +872,11 @@ pub(crate) fn a_wayland_menu_a_key_opened_grabs_with_its_serial() {
 /// did: the second grabs nothing, since the compositor would end the connection of both.
 ///
 /// Red-check: count the grabs of one window alone.
+/// ```diff linux
+/// src/input/linux/wayland/dispatch.rs
+/// -(windows.iter()).any(|window| window.popups.iter().any(|popup| popup.grabs))
+/// +(windows.iter()).skip(1).any(|window| window.popups.iter().any(|popup| popup.grabs))
+/// ```
 pub(crate) fn one_menu_of_the_application_grabs() {
     let session = open(Offer::default().seat(5));
     session
@@ -785,6 +919,11 @@ pub(crate) fn one_menu_of_the_application_grabs() {
 /// had before.
 ///
 /// Red-check: take the keyboard on a popup for one on no window.
+/// ```diff linux
+/// src/input/linux/wayland/dispatch/objects.rs
+/// -let surface = shared.window_surface(&surface).unwrap_or(surface);
+///  let focus = shared.surface_of(&surface);
+/// ```
 pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
     let session = open(Offer::default().seat(5));
     let enter = Step::PointerEnter { x: 5.0, y: 6.0 };
@@ -813,6 +952,14 @@ pub(crate) fn the_keys_of_a_menu_that_grabs_are_its_windows() {
 /// that has a place.
 ///
 /// Red-check: tell the text inputs of no popup, or not where it is.
+/// ```diff linux
+/// src/input/linux/wayland/dispatch.rs
+/// -self.texts.attach_popup(popup.window, &popup.surface);
+/// ```
+/// ```diff linux
+/// src/input/linux/wayland/dispatch.rs
+/// -self.texts.popup_placed(surface, corner);
+/// ```
 pub(crate) fn an_input_method_writes_on_a_popup() {
     let session = open(Offer::default().seat(5).text_input());
     let store = InMemoryTextStore::new("");
@@ -845,6 +992,11 @@ pub(crate) fn an_input_method_writes_on_a_popup() {
 /// surface can be is dismissed and has no place, nor has one that the report of another closed.
 ///
 /// Red-check: report each place that came whether or not its popup is still there.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -let stands = self.popups.asked.borrow_mut().report(popup, &event);
+/// +let stands = true;
+/// ```
 pub(crate) fn a_popup_that_went_has_no_place() {
     let session = open(Offer::default());
     show(&session, 1, 1, menu(100.0, 50.0));
@@ -884,6 +1036,11 @@ pub(crate) fn a_popup_that_went_has_no_place() {
 /// again, with the window itself, as another lets go of its surface included.
 ///
 /// Red-check: stop at the first popup the window is asked for.
+/// ```diff linux
+/// src/window/linux/wayland/toplevel/popups.rs
+/// -let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
+/// +let Some(popup) = self.popups.shown.borrow().last().map(Shown::id).filter(|id| !self.popups.asked.borrow().as_slice().iter().any(|show| show.id == *id)) else {
+/// ```
 pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
     let session = open(Offer::default());
     for id in [1, 2] {

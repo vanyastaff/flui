@@ -742,6 +742,11 @@ mod activation_tests {
     /// answer. Red-check: let `publish` hand the update on
     /// during the activation (the listener sees it come back, as the adapter
     /// would).
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -        (offered && !inside).then_some(Handed {
+    /// +        offered.then_some(Handed {
+    /// ```
     #[test]
     fn a_tree_published_from_inside_the_activation_is_its_answer() {
         for (published, answered) in [
@@ -788,6 +793,16 @@ mod activation_tests {
     /// only after the tree it changes did, in each of the adapter's lives.
     /// Red-check: leave the answer as it was when a fragment comes, or offer
     /// every fragment (an empty tree replaces the placeholder).
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -                answer.change(update);
+    /// +                let _ = answer;
+    /// ```
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -                Held::Placeholder => update.tree.is_some(),
+    /// +                Held::Placeholder => true,
+    /// ```
     #[test]
     fn a_fragment_follows_the_tree_it_changes_to_the_adapter() {
         let shared = Arc::new(BridgeShared::new());
@@ -825,6 +840,19 @@ mod activation_tests {
     /// kept until the question, also when the one before it was taken as the
     /// last assistive technology left. Red-check: keep a tree only before the
     /// first attachment, or let a late take mark the adapter as holding it.
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -                    inside || (held == Held::Nothing && self.attachment() != Attachment::Ended);
+    /// +                    inside || (held == Held::Nothing && self.attachment() == Attachment::NotYet);
+    /// ```
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -            (true, Held::Placeholder) => holding.held = Held::Tree,
+    /// +            (true, Held::Placeholder | Held::Nothing) => holding.held = Held::Tree,
+    /// @@
+    /// -            (true, Held::Nothing | Held::Tree) | (false, Held::Tree) => {}
+    /// +            (true, Held::Tree) | (false, Held::Tree) => {}
+    /// ```
     #[test]
     fn a_tree_built_before_the_question_is_its_answer_in_each_life() {
         let shared = Arc::new(BridgeShared::new());
@@ -847,6 +875,11 @@ mod activation_tests {
     /// AccessKit panics on a node that hangs from nothing: a child taken out
     /// by a later change is not in it, nor what hung from that child. Its
     /// focus is the last one published. Red-check: answer every node kept.
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    ///          nodes.extend(self.changed.drain());
+    /// +        self.whole.nodes.extend(nodes.drain());
+    /// ```
     #[test]
     fn an_answer_leaves_out_what_a_later_change_took_out() {
         let node = |id: u64, children: &[u64]| {
@@ -881,6 +914,12 @@ mod activation_tests {
 
     /// A list scrolled while nobody asks keeps no more than twice its nodes,
     /// however many rows went by. Red-check: fold only for the answer.
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -        if self.changed.len() >= self.whole.nodes.len() {
+    /// -            self.fold();
+    /// -        }
+    /// ```
     #[test]
     fn an_answer_nobody_asks_for_stays_the_size_of_its_tree() {
         let list = |rows: std::ops::Range<u64>| {
@@ -909,6 +948,11 @@ mod activation_tests {
     /// the new placeholder is given an empty tree, and the whole tree that
     /// follows replaces it. Red-check: copy the fragment whatever the adapter
     /// holds.
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -            (false, Held::Nothing | Held::Placeholder) => return empty_tree(),
+    /// +            (false, Held::Nothing | Held::Placeholder) => {}
+    /// ```
     #[test]
     fn a_fragment_offered_to_an_adapter_that_started_over_changes_nothing() {
         let shared = Arc::new(BridgeShared::new());
@@ -933,6 +977,11 @@ mod activation_tests {
     /// A listener that panicked leaves the bridge inactive while the adapter
     /// holds a placeholder: the next whole tree still reaches it, and the
     /// changes after that. Red-check: offer updates only to an active bridge.
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -        (offered && !inside).then_some(Handed {
+    /// +        (offered && !inside && self.is_active()).then_some(Handed {
+    /// ```
     #[test]
     fn an_adapter_whose_activation_panicked_still_takes_the_tree() {
         let shared = Arc::new(BridgeShared::new());
@@ -953,6 +1002,13 @@ mod activation_tests {
     /// what it committed while the bridge reads inactive: the deactivation
     /// still tells it, and it turns semantics off. Red-check: tell only an
     /// active bridge (the root keeps building).
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -        self.tell(false, previous, Some(held));
+    /// +        if previous == Attachment::Attached {
+    /// +            self.tell(false, previous, Some(held));
+    /// +        }
+    /// ```
     #[test]
     fn a_deactivation_reaches_a_root_that_half_took_the_activation() {
         let shared = Arc::new(BridgeShared::new());
@@ -981,6 +1037,11 @@ mod activation_tests {
     /// after an activation whose listener panicked, and holds none before any
     /// activation and after the last assistive technology left. Red-check:
     /// answer `is_active` (the half-taken activation reads as none).
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -        self.attachment() == Attachment::Attached || holding.held != Held::Nothing
+    /// +        self.attachment() == Attachment::Attached
+    /// ```
     #[test]
     fn a_half_taken_activation_may_hold_a_tree() {
         let shared = Arc::new(BridgeShared::new());
@@ -1016,6 +1077,11 @@ mod activation_tests {
     /// so the next end tells the root again. Red-check: put back only the
     /// attachment (what the bridge held is lost in both orders, and after the
     /// half-taken activation no end tells the root again).
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -            holding.lock().held = held;
+    /// +            let _ = (holding, held);
+    /// ```
     #[test]
     fn an_end_the_root_did_not_take_in_is_told_again() {
         use std::sync::atomic::AtomicBool;
@@ -1093,9 +1159,14 @@ mod activation_tests {
 
     /// Two activations of one bridge on two threads overlap and the first
     /// ends first: the second's publish from inside its listener is still its
-    /// answer, and once both ended no thread is left marked. Red-check: one
-    /// slot for the activating thread, restored on drop, and the second's
+    /// answer, and once both ended no thread is left marked. Red-check: clear
+    /// every mark as an activation ends, and the second's
     /// publish reaches the adapter while it is held.
+    /// ```diff
+    /// src/accessibility/bridge.rs
+    /// -                activations.swap_remove(index);
+    /// +                activations.clear();
+    /// ```
     #[test]
     fn overlapping_activations_on_two_threads_keep_each_others_marks() {
         use std::sync::{Barrier, mpsc};
