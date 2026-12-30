@@ -19,6 +19,7 @@ use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Center, ColoredBox, GestureDetector, PageHandle, Routable, Router, Semantics, SizedBox, Text,
@@ -688,8 +689,8 @@ pub fn root_theme_change_reaches_open_dialog_while_local_override_updates_page_h
 /// Red-check: put on the page without a `SafeArea`, the dialog reaches under the status bar.
 /// ```diff
 /// src/dialog.rs
-/// -            SafeArea::new(builder(ctx)).boxed()
-/// +            builder(ctx).into_view().boxed()
+/// -            SafeArea::new(SafeDialog {
+/// +            flui_sdk::widgets::Center::new().child(SafeDialog {
 /// ```
 pub fn a_shown_dialog_keeps_clear_of_the_safe_area() {
     let (app, slot) = app(|| Text::new("Page body").boxed());
@@ -699,7 +700,10 @@ pub fn a_shown_dialog_keeps_clear_of_the_safe_area() {
         TestWindow::new(WindowSpec::new(400, 800).safe_area(safe_area)),
     );
     let home = page(&slot);
-    let _result = show_dialog::<(), _, _>(&home, |_ctx| {
+    let seen: Rc<Cell<Option<EdgeInsets>>> = Rc::default();
+    let reader = Rc::clone(&seen);
+    let _result = show_dialog::<(), _, _>(&home, move |ctx| {
+        reader.set(MediaQuery::padding_of(ctx));
         Dialog::new()
             .inset_padding(EdgeInsets::ZERO)
             .child(SizedBox::new(400.0, 800.0).child(Text::new("A tall dialog")))
@@ -709,6 +713,11 @@ pub fn a_shown_dialog_keeps_clear_of_the_safe_area() {
     assert_eq!(
         t.rect(&find::role(Role::Dialog)),
         LogicalRect::new(0.0, 50.0, 400.0, 720.0)
+    );
+    assert_eq!(
+        seen.get(),
+        Some(EdgeInsets::ZERO),
+        "the builder reads what the dialog has left to keep clear of"
     );
     // The barrier is under the status bar too.
     t.perform(&tap_at(LogicalPoint::new(200.0, 20.0)));

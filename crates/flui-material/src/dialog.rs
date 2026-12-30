@@ -2,6 +2,8 @@
 //! actions composition built on top of it; [`show_dialog`] — pushes either
 //! one as a modal popup route.
 
+use std::rc::Rc;
+
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Radius;
 use flui_sdk::painting::paint::Clip;
@@ -311,7 +313,7 @@ impl StatelessView for Dialog {
 const ACTION_SPACING: f64 = 8.0;
 
 /// A Material Design alert dialog: an optional title, an optional content
-/// body, and a row of actions, composed onto a [`Dialog`] surface.
+/// body, and its actions, composed onto a [`Dialog`] surface.
 ///
 /// See [`AlertDialog`]'s docs for the exact padding/style table and the named
 /// deferrals (icon slot, scrollable content, semantics).
@@ -372,7 +374,7 @@ const ACTION_SPACING: f64 = 8.0;
 /// - **`scrollable`** — the `SingleChildScrollView`-wrapped title/content
 ///   variant for overflow-prone dialogs.
 /// - **`actionsOverflowAlignment`/`actionsOverflowDirection`/
-///   `actionsOverflowButtonSpacing`** — the column of actions is always at the trailing edge,
+///   `actionsOverflowButtonSpacing`**: the column of actions is always at the trailing edge,
 ///   downward, with no spacing between two.
 /// - **Per-instance `titlePadding`/`contentPadding`/`actionsPadding`/
 ///   `actionsAlignment`/`buttonPadding` overrides**, and forwarding
@@ -438,7 +440,9 @@ impl AlertDialog {
         self
     }
 
-    /// Sets the action row shown at the bottom, right-aligned. Pass each
+    /// Sets the actions shown at the bottom: a row at the trailing edge, or a column there where the
+    /// row is too wide. An action takes the width it needs: a `Spacer` or an `Expanded` is refused
+    /// when the dialog is mounted. Pass each
     /// action already boxed (`.boxed()`, from [`ViewExt`]) since actions are
     /// typically a heterogeneous mix of button types.
     #[must_use]
@@ -537,6 +541,22 @@ impl StatelessView for AlertDialog {
     }
 }
 
+/// What [`show_dialog`] was given, its view boxed.
+type DialogBuilder = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
+
+/// What `builder` builds, inside a [`SafeArea`]: it reads the safe area as already kept clear.
+#[derive(Clone, StatelessView)]
+#[view(always_rebuild)]
+struct SafeDialog {
+    builder: DialogBuilder,
+}
+
+impl StatelessView for SafeDialog {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        (self.builder)(ctx)
+    }
+}
+
 /// `Colors.black54` — the Material dialog's default barrier color.
 const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 
@@ -599,8 +619,8 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///   `show_dialog` hardcodes them (see above), so a non-dismissible dialog
 ///   or a custom barrier color is unreachable through this function.
 ///   Construct a [`PopupRoute`] directly (with
-///   `.barrier_dismissible(false)`/`.barrier_color(...)`, wrapping the same
-///   [`Dialog`]/[`AlertDialog`] content this function builds) when either
+///   `.barrier_dismissible(false)`/`.barrier_color(...)`, its content a [`SafeArea`] around the
+///   [`Dialog`]/[`AlertDialog`], as this function builds) when either
 ///   needs to vary. A custom barrier label is reachable through no route:
 ///   a public one waits for `show_dialog` to need it.
 ///
@@ -615,9 +635,13 @@ where
     F: Fn(&dyn BuildContext) -> W + 'static,
     W: IntoView,
 {
+    let builder: DialogBuilder = Rc::new(move |ctx| builder(ctx).into_view().boxed());
     page.push_popup(
-        PopupRoute::<T>::new(move |ctx, _animation, _secondary| {
-            SafeArea::new(builder(ctx)).boxed()
+        PopupRoute::<T>::new(move |_ctx, _animation, _secondary| {
+            SafeArea::new(SafeDialog {
+                builder: Rc::clone(&builder),
+            })
+            .boxed()
         })
         .barrier_dismissible(true)
         .barrier_color(BARRIER_COLOR),

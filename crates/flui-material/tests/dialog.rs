@@ -120,15 +120,16 @@ pub fn actions_too_wide_for_a_row_stand_in_a_column() {
     }
 }
 
-/// A box that writes down what it reads as covered by the keyboard.
+/// A box that writes down what it reads as covered: by the keyboard, and by the safe area past it.
 #[derive(Clone, StatelessView)]
 struct CoveredReader {
-    seen: Rc<Cell<Option<EdgeInsets>>>,
+    seen: Rc<Cell<[Option<EdgeInsets>; 2]>>,
 }
 
 impl StatelessView for CoveredReader {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        self.seen.set(MediaQuery::view_insets_of(ctx));
+        self.seen
+            .set([MediaQuery::view_insets_of(ctx), MediaQuery::padding_of(ctx)]);
         SizedBox::new(280.0, 200.0).child(Text::new("Rename"))
     }
 }
@@ -148,6 +149,11 @@ impl StatelessView for CoveredReader {
 /// -        let covered = std::mem::take(&mut media.view_insets);
 /// +        let covered = media.view_insets;
 /// ```
+/// Red-check: the home indicator the keyboard covers is made room for above the keyboard.
+/// ```diff
+/// src/dialog.rs
+/// -        media.view_padding = media.padding();
+/// ```
 pub fn a_dialog_stands_above_the_soft_keyboard() {
     let docked = |bottom| {
         SoftKeyboard::try_at_rest(KeyboardPlacement::Docked {
@@ -155,7 +161,7 @@ pub fn a_dialog_stands_above_the_soft_keyboard() {
         })
         .expect("a docked keyboard")
     };
-    let seen: Rc<Cell<Option<EdgeInsets>>> = Rc::default();
+    let seen: Rc<Cell<[Option<EdgeInsets>; 2]>> = Rc::default();
     let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
@@ -163,13 +169,14 @@ pub fn a_dialog_stands_above_the_soft_keyboard() {
                 seen: Rc::clone(&seen),
             }),
         ),
-        TestWindow::new(WindowSpec::new(400, 800)).keyboard(docked(400.0)),
+        TestWindow::new(WindowSpec::new(400, 800).safe_area(EdgeInsets::new(0.0, 0.0, 30.0, 0.0)))
+            .keyboard(docked(400.0)),
     );
     // 400 px are left: the dialog's 200 px stand 100 px from their top.
     assert_eq!(
         t.rect(&find::role(Role::Dialog)),
         LogicalRect::new(60.0, 100.0, 280.0, 200.0)
     );
-    assert_eq!(seen.get(), Some(EdgeInsets::ZERO));
+    assert_eq!(seen.get(), [Some(EdgeInsets::ZERO); 2]);
     t.finish();
 }
