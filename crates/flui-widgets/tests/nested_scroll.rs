@@ -4722,17 +4722,36 @@ pub(crate) fn a_drag_past_a_clamping_list_stretches_the_bouncing_list_around_it(
             track.iter().all(|(_, inner)| *inner == 0.0),
             "{device:?}: the inner list waits: {track:?}"
         );
-        t.settle();
-        outer.jump_to(0.0).expect("no build is running");
-        t.pump();
-
-        t.perform(&seq::notch(at(150.0, 100.0), -3.0));
-        for _ in 0..20 {
-            t.pump_for(SAMPLE);
-            assert_eq!((outer.pixels(), inner.pixels()), (0.0, 0.0), "a wheel");
-        }
         t.finish();
     }
+
+    // A connection between the lists has the inner one offer a wheel packet it cannot move by.
+    let (outer, inner, middle) = (
+        ScrollController::new(),
+        ScrollController::new(),
+        Probe::new(),
+    );
+    let content = Column::new(vec![
+        SizedBox::new(300.0, 200.0)
+            .child(NestedScroll::new(middle.connection(), list(&inner)))
+            .boxed(),
+        SizedBox::new(300.0, 4800.0).boxed(),
+    ]);
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(outer.clone())
+            .physics(Rc::new(flui_widgets::BouncingScrollPhysics::new()))
+            .child(content),
+    );
+    t.perform(&seq::notch(at(150.0, 100.0), -3.0));
+    for _ in 0..20 {
+        t.pump_for(SAMPLE);
+        assert_eq!((outer.pixels(), inner.pixels()), (0.0, 0.0), "a wheel");
+    }
+    assert!(!middle.steps().is_empty(), "the wheel was offered");
+    t.finish();
 }
 
 /// The nearest list that stretches takes the whole of a contact's remainder: what its rubber band
