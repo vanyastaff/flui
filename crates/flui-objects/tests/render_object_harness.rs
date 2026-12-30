@@ -2224,6 +2224,13 @@ fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
 /// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
 /// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
 /// transform the hit entry records. A hit on the scene's background enters nothing.
+///
+/// Red-check: a drag on a copy of the surface goes on over the one from `0.0` to `1.0`
+/// ```diff
+/// /crates/flui-painting/src/scene3d/placement.rs
+/// -        finite((to_viewport * plane * tile).flattened())
+/// +        finite((to_viewport * plane).flattened())
+/// ```
 fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     use flui_layer::Layer;
     use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
@@ -2353,6 +2360,58 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
             (x - 135.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
             "{at:?} of the child is drawn at (135, 90) and not at ({x}, {y})"
         );
+    }
+
+    {
+        // A child on a surface whose coordinates run past its sides is entered where it shows there.
+        use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial, TextureWrap, Vertex3d};
+        let quad = Mesh3d::quad(2.0, 2.0);
+        let moved = quad.vertices().iter().map(|vertex| {
+            let uv = vertex.uv.map(|at| at + 0.75);
+            Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, uv)
+        });
+        let mesh = Mesh3d::try_new(moved.collect(), quad.indices().to_vec()).expect("a quad");
+        let size = Size::new(200.0, 200.0);
+        let bindings = [SurfaceBinding::new(1, surface)];
+        let far = Matrix4::translation(0.0, 0.0, 1.5) * Matrix4::rotation_y(0.4);
+        for (along_u, along_v, part) in [
+            (TextureWrap::Repeat, TextureWrap::Mirror, [0.25, 0.75]),
+            (TextureWrap::Mirror, TextureWrap::Repeat, [0.75, 0.25]),
+        ] {
+            let material = PbrMaterial::default().wrap(along_u, along_v);
+            let scene =
+                cube_scene().with_instance(MeshInstance3d::new(mesh.clone(), material, far));
+            let at = |x, y| {
+                let hit = RenderScene3dView::pick(&scene, &bindings, Point::new(x, y), size);
+                hit.and_then(|hit| hit.surface_2d_point).expect("the wall")
+            };
+            let run = RenderTester::mount(
+                box_node(RenderScene3dView::new(scene.clone()).surfaces(&bindings))
+                    .child(box_node(RenderColoredBox::red(1.0, 1.0)).label("tile")),
+            )
+            .with_constraints(loose(200.0))
+            .run_frame();
+            let path = run.hit_with_transforms(100.0, 100.0);
+            let entered = path.iter().find(|(id, _)| *id == run.id("tile"));
+            let entered = entered.and_then(|(_, transform)| *transform);
+            let entered = entered.expect("the child is on the hit path");
+            let local = |x, y| {
+                flui_rendering::testing::inspect::localize_hit_point(entered, x, y)
+                    .expect("an invertible transform")
+            };
+            let pressed = local(100.0, 100.0);
+            let (x, y) = (part[0] * surface.width, part[1] * surface.height);
+            assert!(
+                (pressed.dx - x).abs() < 1e-2 && (pressed.dy - y).abs() < 1e-2,
+                "{pressed:?} is not ({x}, {y})"
+            );
+            // The press goes on over the copy it is on as the pointer moves.
+            let (moved, there) = (local(108.0, 94.0), at(108.0, 94.0));
+            assert!(
+                (moved.dx - there.x).abs() < 1e-2 && (moved.dy - there.y).abs() < 1e-2,
+                "{moved:?} is not {there:?}"
+            );
+        }
     }
 
     // The view draws a child within its own box alone, a view of no area shows none, and semantics
