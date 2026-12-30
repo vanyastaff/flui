@@ -54,7 +54,7 @@ mod cases {
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
     use flui_platform::capability::{Bell, ForwardToken, WayBack};
-    use flui_platform::input::keyboard::{KeyPress, KeyState};
+    use flui_platform::input::keyboard::{KeyPress, KeyState, Modifiers};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
         Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
@@ -84,6 +84,10 @@ mod cases {
             (
                 "a_window_opens_within_the_compositors_bounds",
                 a_window_opens_within_the_compositors_bounds as fn(),
+            ),
+            (
+                "a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard",
+                a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard,
             ),
             (
                 "a_theme_cursor_is_drawn_again_when_its_window_changes_scale",
@@ -1437,6 +1441,44 @@ mod cases {
             session.compositor.heard().buffer,
             Some((1366, 740)),
             "its first frame is the bounded size"
+        );
+    }
+
+    /// The modifiers a compositor tells a window the pointer is over, and the
+    /// keyboard is not in, are those of its clicks: `wl_keyboard.modifiers`
+    /// with no `enter` before it holds until the next one, so Ctrl held over
+    /// a window in the background zooms and picks as it does in front.
+    fn a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard() {
+        const CONTROL: u32 = 1 << 2;
+        let session = Session::open(
+            Offer::default().seat(7),
+            WindowOptions::default().title("in the background"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let presses = |session: &Session| -> Vec<Modifiers> {
+            (session.handler.inputs().into_iter())
+                .filter_map(|input| match input {
+                    PlatformInput::Pointer(PointerEvent::Down(press)) => Some(press.modifiers),
+                    _ => None,
+                })
+                .collect()
+        };
+        session
+            .compositor
+            .play(Step::PointerEnter { x: 20.0, y: 20.0 });
+        for (count, depressed) in [(1, CONTROL), (2, 0)] {
+            session.compositor.play(Step::Modifiers(depressed));
+            for down in [true, false] {
+                session.compositor.play(Step::PointerButton { down });
+            }
+            session.turn_until("the press", |session| presses(session).len() >= count);
+        }
+        assert_eq!(
+            presses(&session),
+            [Modifiers::CONTROL, Modifiers::NONE],
+            "Ctrl is held for the first click, and let go before the second"
         );
     }
 
