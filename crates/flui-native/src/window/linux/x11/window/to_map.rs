@@ -135,13 +135,24 @@ impl X11Window {
         }
     }
 
+    /// Write the state the window is mapped with to its `_NET_WM_STATE`. A
+    /// window with a place of its own takes its mode once it is mapped
+    /// instead: Mutter, Xfwm and IceWM return a window they map maximized or
+    /// full screen to a size or a place off by its frame, or to the screen's.
     fn write_the_state_to_map(&self) {
+        let written: Vec<xproto::Atom> = {
+            let to_map = &self.record.borrow().to_map;
+            let state = to_map.state.iter().copied();
+            state
+                .filter(|atom| !to_map.placed || !self.is_of_the_mode(*atom))
+                .collect()
+        };
         let written = self.xcb().change_property32(
             PropMode::REPLACE,
             self.xid,
             self.atoms.net_wm_state,
             AtomEnum::ATOM,
-            &self.record.borrow().to_map.state,
+            &written,
         );
         if let Err(error) = written {
             tracing::debug!(%error, "cannot set an X11 window's state before it is mapped");
@@ -220,13 +231,24 @@ impl X11Window {
         }
     }
 
+    fn is_of_the_mode(&self, atom: xproto::Atom) -> bool {
+        let states = self.atoms.states;
+        [
+            states.maximized_horz,
+            states.maximized_vert,
+            states.fullscreen,
+        ]
+        .contains(&atom)
+    }
+
     /// The server mapped the window, so its window manager manages it: ask for
-    /// the state it was mapped with once more. A window manager still letting
+    /// the state it is mapped with, all of it. A window manager still letting
     /// go of the window as it was shown empties the state the window wrote,
-    /// and Mutter leaves a window whose hints name a place unmaximized; one
-    /// that has the state does nothing. The property says neither yet.
+    /// and one that has the state does nothing; the property says neither yet.
+    /// The mode comes last: Xfwm raises no full-screen window to a level.
     pub(super) fn once_it_is_mapped(&self) {
-        let ToMap { state, .. } = std::mem::take(&mut self.record.borrow_mut().to_map);
+        let ToMap { mut state, .. } = std::mem::take(&mut self.record.borrow_mut().to_map);
+        state.sort_by_key(|atom| self.is_of_the_mode(*atom));
         let (horz, vert) = (
             self.atoms.states.maximized_horz,
             self.atoms.states.maximized_vert,
