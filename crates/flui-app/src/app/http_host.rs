@@ -8,8 +8,11 @@
 //! a lane that shuts down under an exchange ends it. The caller's future only
 //! waits on a channel: it needs no runtime of its own, and an embedder's
 //! executors send as the host's own lanes do. Dropping it, or the response's
-//! body, abandons the exchange.
+//! body, abandons the exchange. The renewal of a kept answer that went first
+//! is no caller's: it holds no slot, and ends by the limits of its request
+//! (ADR-0612 §3).
 
+use std::cell::OnceCell;
 use std::sync::{Arc, Weak};
 
 use flui_platform::Unsupported;
@@ -19,40 +22,82 @@ use flui_runtime::execution::ExecutionServices;
 
 use super::capability::ExecutionSlot;
 
+/// The run's kept answers, filled when the run starts and one for all its
+/// clients: every window's runtime has a client of its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type KeptAnswersSlot =
+    std::rc::Rc<std::cell::RefCell<Option<Arc<flui_native::http::KeptAnswers>>>>;
+
+/// The run's kept answers in `folder`, `limit` bytes at most (ADR-0612).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn kept_answers(
+    folder: flui_native::storage::CacheFolder,
+    limit: u64,
+) -> Arc<flui_native::http::KeptAnswers> {
+    Arc::new(flui_native::http::KeptAnswers::new(limit, move || {
+        Some(folder.path()?.join(KEPT_ANSWERS))
+    }))
+}
+
+/// The folder of the kept answers in the application's folder for what may be
+/// lost.
+#[cfg(not(target_arch = "wasm32"))]
+const KEPT_ANSWERS: &str = "http";
+
 /// The built-in HTTP provider over the run's lanes.
 pub(crate) struct HostHttp {
     slot: ExecutionSlot,
-    /// The host's own stack, one authority per run: the page's `fetch`,
-    /// Android's `HttpURLConnection`, WinHTTP, `NSURLSession` or `ureq`.
-    system: Http,
+    #[cfg(not(target_arch = "wasm32"))]
+    kept: KeptAnswersSlot,
+    /// The host's own stack, one authority for every client this provider
+    /// hands out: the page's `fetch`,
+    /// Android's `HttpURLConnection`, WinHTTP, `NSURLSession` or `ureq`. Made
+    /// for the first who asks, when the run has filled its slots.
+    system: OnceCell<Http>,
 }
 
 impl HostHttp {
-    pub(crate) fn new(slot: ExecutionSlot) -> Self {
+    pub(crate) fn new(
+        slot: ExecutionSlot,
+        #[cfg(not(target_arch = "wasm32"))] kept: KeptAnswersSlot,
+    ) -> Self {
         Self {
             slot,
-            #[cfg(target_arch = "wasm32")]
-            system: Http::new(Arc::new(flui_native::http::FetchClient::new())),
-            #[cfg(target_os = "android")]
-            system: Http::new(Arc::new(flui_native::http::UrlConnectionClient::new())),
-            #[cfg(target_os = "windows")]
-            system: Http::new(Arc::new(flui_native::http::WinHttpClient::new())),
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            system: Http::new(Arc::new(flui_native::http::UrlSessionClient::new())),
+            #[cfg(not(target_arch = "wasm32"))]
+            kept,
+            system: OnceCell::new(),
+        }
+    }
+
+    fn system(&self) -> Http {
+        #[cfg(target_arch = "wasm32")]
+        let client = flui_native::http::FetchClient::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let client = {
             #[cfg(not(any(
-                target_arch = "wasm32",
                 target_os = "android",
                 target_os = "windows",
                 target_os = "macos",
                 target_os = "ios"
             )))]
-            system: Http::new(Arc::new(flui_native::http::UreqClient::new())),
-        }
+            use flui_native::http::UreqClient as Client;
+            #[cfg(target_os = "android")]
+            use flui_native::http::UrlConnectionClient as Client;
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            use flui_native::http::UrlSessionClient as Client;
+            #[cfg(target_os = "windows")]
+            use flui_native::http::WinHttpClient as Client;
+
+            let kept = self.kept.borrow().clone();
+            kept.map_or_else(Client::new, Client::keeping)
+        };
+        Http::new(Arc::new(client))
     }
 
     /// The client this provider hands out over `services`.
     fn http(&self, services: Weak<ExecutionServices>) -> Http {
-        Http::new(Arc::new(held::LaneHeld::new(services, self.system.clone())))
+        let system = self.system.get_or_init(|| self.system()).clone();
+        Http::new(Arc::new(held::LaneHeld::new(services, system)))
     }
 }
 
@@ -100,6 +145,11 @@ mod held {
     impl HttpClient for LaneHeld {
         fn authority(&self) -> HttpAuthority {
             self.client.authority()
+        }
+
+        // No slot: it reads no network, and a run that ends does not undo it.
+        fn forget_kept(&self) -> HttpFuture<()> {
+            self.client.forget_kept()
         }
 
         fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
@@ -210,7 +260,8 @@ mod tests {
 
     /// An `Http` over `services`, as the built-in provider hands it out.
     fn http_over(services: &Arc<ExecutionServices>) -> Http {
-        HostHttp::new(ExecutionSlot::default()).http(Arc::downgrade(services))
+        HostHttp::new(ExecutionSlot::default(), KeptAnswersSlot::default())
+            .http(Arc::downgrade(services))
     }
 
     /// A loopback server that answers each connection's request with
@@ -430,6 +481,8 @@ mod tests {
             block_on(http.send(get("https://example.test/a"))).expect("the scripted response");
         embedder.run_until_idle();
         assert!(saturated(), "an answered body holds the lane's one slot");
+        assert_eq!(block_on(http.forget_kept()), Ok(()));
+        assert_eq!(scripted.forgettings(), 1, "and forgetting takes none");
         drop(response);
         embedder.run_until_idle();
         assert!(!saturated(), "a dropped body gives its slot back");

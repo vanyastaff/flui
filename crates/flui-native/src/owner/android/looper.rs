@@ -1512,4 +1512,16 @@ impl host::Storage<AndroidLoop> for AndroidLoop {
             },
         ))
     }
+
+    /// The app's `cache` directory (`Context.getCacheDir`), a sibling of
+    /// `files`: no backup takes it, and Android empties it when it is short of
+    /// room.
+    fn cache_folder(
+        owner: &AndroidLoop,
+        app: &flui_platform::AppDataDir,
+    ) -> Option<crate::storage::CacheFolder> {
+        let files = owner.app.internal_data_path()?;
+        let cache = files.parent()?.join("cache");
+        Some(crate::storage::CacheFolder::at(cache.join(app.as_str())))
+    }
 }

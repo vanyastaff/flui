@@ -256,8 +256,8 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
 /// Whether a tessellated draw, a gradient or an image with `mode` under anti-aliased
 /// coverage needs the portable compositor ([`BlendSources::needs_portable`]).
 ///
-/// A gradient's edge is always anti-aliased, so a gradient under such a mode
-/// is never drawn by a pipeline keyed by that mode.
+/// A gradient with an edge under such a mode is never drawn by a pipeline keyed by that mode: one without
+/// is, where nothing else leaves a part of a pixel (`GradientForm::WholePixels`).
 pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
     BlendSources::of(device).needs_portable(mode)
 }

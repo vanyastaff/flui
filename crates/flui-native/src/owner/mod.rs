@@ -438,6 +438,19 @@ impl OwnerPlatform {
         self.platform.data_store(OwnerThreadToken::new(), app)
     }
 
+    /// The folder in which the application `app` keeps what may be lost, such
+    /// as the answers of its servers: its path is found on the thread that
+    /// asks it for one. `None` when an Activity reports no data path, and on a
+    /// headless host unless a test gives it a root.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn cache_folder(
+        &self,
+        app: &flui_platform::AppDataDir,
+    ) -> Option<crate::storage::CacheFolder> {
+        self.platform.cache_folder(OwnerThreadToken::new(), app)
+    }
+
     /// The drag-and-drop transport (ADR-0312 §4): clones of the one
     /// transport the platform holds, whose offer table every window of the
     /// platform shares. A host without drag and drop answers

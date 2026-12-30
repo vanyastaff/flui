@@ -163,6 +163,20 @@ impl BlendSources {
     }
 }
 
+/// Whether `mode` lays a mask over a content: `Modulate`, which `ShaderMask` takes unless told, `DstIn` and
+/// `SrcIn`. A gradient without an edge is drawn under them by a pipeline of its own on a device with one blend
+/// source too (ADR-0527 §4). The other modes whose coverage does not fold stay with the portable
+/// compositor there: no widget draws a gradient under them, and each would cost twelve pipelines more.
+pub(crate) const fn lays_a_mask(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::Modulate | BlendMode::DstIn | BlendMode::SrcIn
+    )
+}
+
+// `Plus` holds alpha to 1 on a float target only in the portable compositor.
+const _: () = assert!(!lays_a_mask(BlendMode::Plus));
+
 /// Whether folding partial coverage into the source alpha gives a wrong
 /// result for `mode`: the `Saturating`, `Replacing` and `Masking`
 /// classes of [`BlendMode::coverage_class`].
