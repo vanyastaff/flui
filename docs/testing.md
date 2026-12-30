@@ -1661,10 +1661,15 @@ that document, and the text the owner got from `on_changed` is the committed one
 writes the field takes what its lines allow, and keeps every break of the application that no write covered. At the
 end every step is undone and made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
 
+`crates/flui-interaction/tests/focus_model.rs` holds a `FocusManager` to who has the focus, over random trees of nodes
+and scopes. Nodes come, go and move, stop taking the focus and take it again; requests, Tab either way and scopes
+entered move it. The manager's listener hears a chain of moves that ends where the focus is, and what a node's
+listener last read of it is still so. A new way to move the focus is a `Step` of the model.
+
 ### A deep run of the models
 
 A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
-controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
 `flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
