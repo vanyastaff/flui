@@ -88,6 +88,8 @@ struct Log {
     lifts: RefCell<Vec<(usize, Lift)>>,
     /// Whether the rows have no label.
     unlabelled: std::cell::Cell<bool>,
+    /// How many times the state of a row was made.
+    made: std::cell::Cell<usize>,
 }
 
 /// The shelf: its model, what it recorded and whether the list is shown.
@@ -259,7 +261,9 @@ impl ViewState<ShelfList> for ShelfListState {
             move |item| {
                 selecting.built.borrow_mut().push(item.index());
                 let name = rows[item.index()].clone();
-                let text = Text::new(name);
+                // One is twice as high as the others.
+                let height = if name == "tall" { 2.0 * height } else { height };
+                let text = Kept(name, Rc::clone(&selecting));
                 if !selecting.selectable.get() {
                     return SizedBox::new(width, height).child(text).into_view().boxed();
                 }
@@ -317,6 +321,27 @@ impl ViewState<ShelfList> for ShelfListState {
             list.item_label(move |index| labels[index].clone())
         };
         list.into_view().boxed()
+    }
+}
+
+/// A row's text, which counts the times its state is made.
+#[derive(Clone, StatefulView)]
+struct Kept(String, Rc<Log>);
+
+struct KeptState;
+
+impl StatefulView for Kept {
+    type State = KeptState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeptState {
+        self.1.made.set(self.1.made.get() + 1);
+        KeptState
+    }
+}
+
+impl ViewState<Kept> for KeptState {
+    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(view.0.clone())
     }
 }
 
@@ -582,8 +607,8 @@ pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
     assert_eq!(shelf.moves(), []);
     t.finish();
 
-    // Two rows fill half the list: the space after them keeps the gap where
-    // the drag last was, and a drop there lands in it.
+    // Two rows fill half the list: the space after them is nearest the last
+    // place, and a drop there lands in it.
     let short = Shelf::new(&["a", "b"]);
     let mut t = short.show();
     let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
@@ -1001,6 +1026,115 @@ pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
     assert_eq!(shelf.moves(), [], "nothing moves before the drop");
     mouse.release(&mut t);
     t.settle();
+    t.finish();
+}
+
+/// A drag that goes straight back to the row that made room for it puts its row back, whether
+/// that row has come to rest or is on its way: the finger is where the row was taken.
+pub(crate) fn a_drag_goes_back_to_the_row_that_made_room() {
+    for on_the_way in [Duration::from_millis(100), Duration::from_secs(1)] {
+        let shelf = Shelf::new(&["a", "b", "c"]);
+        let mut t = shelf.show();
+        let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
+        t.pump_for(on_the_way);
+        assert!(text_at(&mut t, "b").dy < ROW, "b makes room");
+        mouse.move_to(&mut t, LogicalPoint::new(HANDLE_X, 5.0));
+        t.settle();
+        assert_eq!(text_at(&mut t, "b").dy, ROW, "b is back, {on_the_way:?}");
+        mouse.release(&mut t);
+        t.settle();
+        assert_eq!(shelf.moves(), [], "let go where it was taken");
+        t.finish();
+    }
+}
+
+/// Over a row longer than its own a drag makes its gap where the middle of the gap is nearest, and
+/// stays there: a pointer that trembles while the rows slide past it sends nothing to and fro.
+pub(crate) fn a_drag_over_a_longer_row_keeps_one_place() {
+    let shelf = Shelf::new(&["a", "tall", "c"]);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), (HANDLE_X, ROW + 5.0));
+    let tremble = |t: &mut Tester, y: f64| {
+        for step in 0..12_u8 {
+            let y = y + f64::from(step % 2);
+            mouse.move_to(t, LogicalPoint::new(HANDLE_X, y));
+            t.pump_for(Duration::from_millis(30));
+        }
+        t.settle();
+        shelf.log.previews.borrow_mut().drain(..).count()
+    };
+    assert_eq!(tremble(&mut t, ROW + 5.0), 1, "over its own place");
+    assert_eq!(
+        text_at(&mut t, "tall").dy,
+        ROW,
+        "the near half makes no room"
+    );
+    assert_eq!(tremble(&mut t, 2.0 * ROW + 5.0), 1, "over one place more");
+    assert_eq!(text_at(&mut t, "tall").dy, 0.0, "the far half does");
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
+    t.finish();
+
+    // The place is the pointer's, however it came there.
+    for passes_b in [false, true] {
+        let shelf = Shelf::new(&["a", "b", "tall"]);
+        let mut t = shelf.show();
+        let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(0, HANDLE_X));
+        if passes_b {
+            mouse.move_to(&mut t, point(row_at(1, HANDLE_X)));
+            t.pump();
+        }
+        mouse.move_to(&mut t, point((HANDLE_X, 2.0 * ROW + 5.0)));
+        mouse.release(&mut t);
+        t.settle();
+        assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
+        t.finish();
+    }
+}
+
+/// The one row of a list has no moves to offer, and what was around it for them goes; its state
+/// and the drag it is under stay, both ways.
+pub(crate) fn a_row_left_alone_keeps_its_state_and_its_drag() {
+    let shelf = Shelf::new(&["a", "b"]);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(0, HANDLE_X));
+    shelf.items.set(strings(&["a"]));
+    t.settle();
+    shelf.items.set(strings(&["a", "c", "d"]));
+    t.settle();
+    assert_eq!(shelf.log.made.get(), 4, "a, b, c and d, each made once");
+    mouse.move_to(&mut t, point(row_at(2, HANDLE_X)));
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.moves(), [(0, 2, ReorderCause::Drag)]);
+    t.finish();
+}
+
+/// Rows that leave under a drag leave its row where it is shown: last where it was last, and first
+/// once the drag has moved over it there.
+pub(crate) fn a_dragged_row_keeps_its_place_as_rows_leave() {
+    let shelf = Shelf::new(&["a", "b", "c"]);
+    shelf.log.with_feedback.set(true);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    shelf.items.set(strings(&["a", "c"]));
+    t.settle();
+    assert_eq!(text_at(&mut t, "a").dy, ROW, "still last");
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
+
+    let mouse = mouse_drag(&mut t, row_at(1, HANDLE_X), row_at(1, HANDLE_X));
+    shelf.items.set(strings(&["a"]));
+    t.settle();
+    mouse.move_to(&mut t, point(row_at(0, HANDLE_X)));
+    shelf.items.set(strings(&["b", "a"]));
+    t.settle();
+    assert_eq!(text_at(&mut t, "a").dy, 0.0, "still first");
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.items(), strings(&["a", "b"]));
     t.finish();
 }
 

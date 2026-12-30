@@ -14067,8 +14067,9 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
     .run_frame();
     let (a, b) = (run.id("a"), run.id("b"));
 
+    let band = Rc::new(PlacedBand::new());
     slots[1].displace(Offset::new(30.0, 20.0), 1);
-    let pushed = Placement::new(clock, motion, Rc::clone(&slots), 1);
+    let pushed = Placement::new(clock, motion, Rc::clone(&slots), 1).band(Rc::clone(&band));
     run.update::<RenderSliverList>(run.id("list"), |list| {
         let _ = list.set_placement(Some(&pushed));
     });
@@ -14086,9 +14087,13 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
     driver.tick_at(Duration::from_millis(50));
     run.pump();
     assert_eq!(run.offset(b), Offset::new(15.0, 58.0), "half way home");
+    let away = [(0, Offset::ZERO), (1, Offset::new(15.0, 10.0))];
+    assert_eq!([band.get(0), band.get(1)], away.map(Some), "off its rest");
+    assert_eq!(band.get(2), None, "two are laid out");
     driver.tick_at(Duration::from_millis(100));
     run.pump();
     assert_eq!(run.offset(b), Offset::new(0.0, 48.0), "home");
+    assert_eq!(band.get(1), Some((1, Offset::ZERO)), "at rest");
 
     // A push for a generation already applied lands at once.
     slots[0].displace(Offset::new(0.0, 40.0), 1);
@@ -14101,6 +14106,41 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
         Offset::new(0.0, 0.0),
         "no armed pass carries it"
     );
+}
+
+/// What the band says of a child is in the sliver's own space where the list runs against it too.
+fn harness_sliver_list_placement_band_reads_right_in_a_reversed_list() {
+    let (clock, driver, motion) = placement_clock();
+    let slots: Rc<[Rc<PlacementSlot>]> = placement_slots(2).into();
+    let band = Rc::new(PlacedBand::new());
+    let placement = |generation| {
+        let slots = Rc::clone(&slots);
+        Placement::new(clock.clone(), motion.clone(), slots, generation).band(Rc::clone(&band))
+    };
+    let mut list = RenderSliverList::new(2, 48.0);
+    let _ = list.set_placement(Some(&placement(0)));
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::RightToLeft)).child(
+            sliver_node(list)
+                .label("list")
+                .child(seeded(box_node(RenderColoredBox::red(48.0, 300.0)), "a", 0))
+                .child(seeded(box_node(RenderColoredBox::red(48.0, 300.0)), "b", 1)),
+        ),
+    )
+    .with_size(Size::new(400.0, 300.0))
+    .run_frame();
+    let rest = run.offset(run.id("b"));
+
+    slots[1].displace(Offset::new(30.0, 20.0), 1);
+    run.update::<RenderSliverList>(run.id("list"), |list| {
+        let _ = list.set_placement(Some(&placement(1)));
+    });
+    run.pump();
+    driver.tick_at(Duration::from_millis(50));
+    run.pump();
+    let shown = run.offset(run.id("b"));
+    assert_eq!(shown, Offset::new(rest.dx + 15.0, 10.0), "half way home");
+    assert_eq!(band.get(1), Some((1, Offset::new(15.0, 10.0))));
 }
 
 fn harness_sliver_offstage_hidden_reports_zero_geometry() {
@@ -22988,6 +23028,7 @@ fn family_sliver_lists() {
         ("sliver_list_placement_slides_moved_children_into_place", harness_sliver_list_placement_slides_moved_children_into_place),
         ("sliver_grid_placement_slides_tiles_between_cells", harness_sliver_grid_placement_slides_tiles_between_cells),
         ("sliver_list_placement_displace_slides_an_item_home", harness_sliver_list_placement_displace_slides_an_item_home),
+        ("sliver_list_placement_band_reads_right_in_a_reversed_list", harness_sliver_list_placement_band_reads_right_in_a_reversed_list),
         ("sliver_main_axis_group_composes_scroll_extents_and_places_children", harness_sliver_main_axis_group_composes_scroll_extents_and_places_children),
         ("sliver_cross_axis_group_allocates_tracks_in_both_physical_axes", harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes),
         ("sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent", harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent),
