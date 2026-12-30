@@ -276,13 +276,11 @@ impl<'a> Run<'a> {
 
     fn follow(&mut self, step: &Step) {
         let last = self.tabs - 1;
-        let takes_keys = self.takes_keys();
-        match step {
-            Step::Beside(_) | Step::Turn(_) => self.by_keys |= takes_keys,
-            Step::Tap(_) | Step::Return | Step::Drag(_) | Step::Fling(_) | Step::Hold => {
-                self.by_keys = false;
-            }
-            _ => {}
+        if matches!(
+            step,
+            Step::Tap(_) | Step::Return | Step::Drag(_) | Step::Fling(_) | Step::Hold
+        ) {
+            self.by_keys = false;
         }
         match *step {
             Step::Return => {
@@ -308,6 +306,7 @@ impl<'a> Run<'a> {
             Step::Beside(forward) if self.takes_keys() => {
                 let chord = if forward { "Control+]" } else { "Control+[" };
                 self.tester.press_keys(&[chord]);
+                self.by_keys = true;
                 let tab = if forward {
                     self.selected + 1
                 } else {
@@ -323,6 +322,7 @@ impl<'a> Run<'a> {
                 if (0.0..=last as f64).contains(&page) {
                     self.tester
                         .press_keys(&[if forward { "PageDown" } else { "PageUp" }]);
+                    self.by_keys = true;
                     self.ask(page);
                     self.reached.turned_by_key.reach();
                 }
