@@ -12,6 +12,7 @@ where the work of single nodes is recorded, who owns it, how it is read, and the
 | The writers | `flui-view` (build), `flui-rendering` (layout, paint), `flui-runtime` (phases) | four places, ADR-0603 §2 |
 | The journal of frames | `flui-runtime`, through `FrameSink` | what became of each segment's frame, and the engine's sets, in the order learned |
 | Reading | `flui-protocol` `perf.start { timeline }`, `perf.read`; `flui-runtime` `agent_perf` | three journals |
+| The sum | `flui_driver::time_line` (`perf.explain`) | what a span comes to, for a model (ADR-0603 §7) |
 | The screen | `tools/flui-inspector` | the tab of the time line, the tables of a range, the file |
 
 ## The screen

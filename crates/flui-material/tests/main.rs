@@ -913,8 +913,8 @@ fn text_input_contracts() {
             text_field::a_field_highlights_its_selection_in_the_theme_colours,
         ),
         (
-            "text_field::the input purpose reaches the text store",
-            text_field::the_text_input_reaches_the_text_store,
+            "text_field::the input purpose reaches the platform",
+            text_field::the_text_input_reaches_the_platform,
         ),
         (
             "text_field::the field carries its label hint and error for assistive technology",
@@ -1478,6 +1478,10 @@ fn linear_progress_indeterminate_keyframes() {
         (
             "progress_indicator::indeterminate bars follow the published timing",
             progress_indicator::indeterminate_bars_follow_the_published_timing,
+        ),
+        (
+            "progress_indicator::a retained indicator moves to another registry in its phase",
+            progress_indicator::a_retained_indicator_moves_to_another_registry_in_its_phase,
         ),
         (
             "the bars are as thick as the track in a higher box",

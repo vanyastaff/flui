@@ -8,6 +8,7 @@ use flui_sdk::images::{HttpError, HttpUrl};
 
 use crate::camera::{WORLD_SIDE, Zoom, ZoomRange};
 use crate::grid::{DEEPEST, Tile};
+use crate::style::MapStyle;
 
 /// The words a source asks to be shown on its map, and where they lead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +114,17 @@ pub struct TileSource {
     last: u8,
     side: u16,
     see_through: bool,
+    shown: Shown,
+}
+
+/// Which tiles are shown at a zoom between two levels, and how near the last level is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Pictures: those nearest to their own size, and the last ones up to four times as large.
+    Pictures,
+    /// Shapes, which are as sharp at any size: those of the level above, which are the fewest, and
+    /// the last ones up to where the grid of their points begins to show.
+    Shapes,
 }
 
 impl TileSource {
@@ -136,6 +148,7 @@ impl TileSource {
             last: 19,
             side: 256,
             see_through: false,
+            shown: Shown::Pictures,
         };
         for (piece, name) in [(Piece::Level, 'z'), (Piece::Column, 'x'), (Piece::Row, 'y')] {
             if !source.address.contains(&piece) {
@@ -223,25 +236,28 @@ impl TileSource {
 
     /// Whether the tiles are those of `other`, whatever words either asks for.
     pub(crate) fn has_the_tiles_of(&self, other: &Self) -> bool {
-        let tiles = |of: &Self| (of.first, of.last, of.side, of.see_through);
+        let tiles = |of: &Self| (of.first, of.last, of.side, of.see_through, of.shown);
         self.address == other.address && tiles(self) == tiles(other)
     }
 
     /// How much further out the levels of the source are counted than zooms are.
-    fn ahead(&self) -> f64 {
+    pub(crate) fn ahead(&self) -> f64 {
         (f64::from(self.side) / WORLD_SIDE).log2()
     }
 
-    /// The level whose tiles are shown at `zoom`: the nearest to its own size there is.
+    /// The level whose tiles are shown at `zoom`.
     pub(crate) fn level_at(&self, zoom: Zoom) -> u8 {
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "held to the levels of the source"
         )]
-        let level = (zoom.get() - self.ahead())
-            .round()
-            .clamp(f64::from(self.first), f64::from(self.last)) as u8;
+        let level = match self.shown {
+            Shown::Pictures => (zoom.get() - self.ahead()).round(),
+            // A zoom that a rounding left under its level is that level's.
+            Shown::Shapes => (zoom.get() - self.ahead() + 1e-6).floor(),
+        }
+        .clamp(f64::from(self.first), f64::from(self.last)) as u8;
         level
     }
 
@@ -264,13 +280,125 @@ impl TileSource {
     pub(crate) fn zooms(&self) -> ZoomRange {
         ZoomRange {
             least: Zoom::new(f64::from(self.first) + self.ahead()),
-            greatest: Zoom::new(f64::from(self.last) + self.ahead() + PAST_THE_LAST),
+            greatest: Zoom::new(f64::from(self.last) + self.ahead() + self.shown.past_the_last()),
         }
     }
 }
 
-/// How far a map goes nearer than the last level its source has.
-const PAST_THE_LAST: f64 = 2.0;
+impl Shown {
+    /// How far a map goes nearer than the last level its source has.
+    const fn past_the_last(self) -> f64 {
+        match self {
+            Self::Pictures => 2.0,
+            Self::Shapes => 5.0,
+        }
+    }
+}
+
+/// A server of square tiles of shapes, in the format of Mapbox Vector Tiles, which the map draws
+/// itself by a [`MapStyle`]: sharp at every zoom, and in the colours of the application.
+///
+/// ```
+/// use flui_map::{Attribution, MapPalette, MapStyle, VectorSource};
+/// use flui_sdk::painting::styling::Color;
+///
+/// # fn main() -> Result<(), flui_map::TileSourceError> {
+/// let palette = MapPalette::of(Color::WHITE, Color::BLACK);
+/// let source = VectorSource::try_new(
+///     "https://tiles.example.org/{z}/{x}/{y}.mvt",
+///     Attribution::new("© Example"),
+///     MapStyle::streets(&palette),
+/// )?;
+/// # let _ = source;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorSource {
+    tiles: TileSource,
+    style: MapStyle,
+}
+
+impl VectorSource {
+    /// Tiles at `address`, in which `{z}` is the level, `{x}` the column and `{y}` the row, from
+    /// the north down, drawn as `style` says.
+    ///
+    /// Until told otherwise a source has the levels 0 to 14, as those of OpenStreetMap do. A tile is
+    /// 512 points wide at its own level.
+    ///
+    /// # Errors
+    ///
+    /// [`TileSourceError`], each kind for its reason.
+    pub fn try_new(
+        address: &str,
+        attribution: Attribution,
+        style: MapStyle,
+    ) -> Result<Self, TileSourceError> {
+        let mut tiles = TileSource::try_new(address, attribution)?.try_side(512)?;
+        tiles.shown = Shown::Shapes;
+        Ok(Self {
+            tiles: tiles.try_levels(0..=14)?,
+            style,
+        })
+    }
+
+    /// The levels the server has. The map goes no further out than the first, and nearer than the
+    /// last by five.
+    ///
+    /// # Errors
+    ///
+    /// [`TileSourceError::Levels`] for none, and for one past 30.
+    pub fn try_levels(mut self, levels: RangeInclusive<u8>) -> Result<Self, TileSourceError> {
+        self.tiles = self.tiles.try_levels(levels)?;
+        Ok(self)
+    }
+
+    /// The words the source asks to be shown.
+    #[must_use]
+    pub const fn attribution(&self) -> &Attribution {
+        self.tiles.attribution()
+    }
+}
+
+/// What a [`MapView`](crate::MapView) shows: pictures or shapes.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum MapSource {
+    /// Pictures as a server drew them.
+    Pictures(TileSource),
+    /// Shapes, drawn by the map.
+    Shapes(VectorSource),
+}
+
+impl From<TileSource> for MapSource {
+    fn from(source: TileSource) -> Self {
+        Self::Pictures(source)
+    }
+}
+
+impl From<VectorSource> for MapSource {
+    fn from(source: VectorSource) -> Self {
+        Self::Shapes(source)
+    }
+}
+
+impl MapSource {
+    /// Where the tiles are.
+    pub(crate) const fn tiles(&self) -> &TileSource {
+        match self {
+            Self::Pictures(tiles) => tiles,
+            Self::Shapes(source) => &source.tiles,
+        }
+    }
+
+    /// How they are drawn, where the map draws them.
+    pub(crate) const fn style(&self) -> Option<&MapStyle> {
+        match self {
+            Self::Pictures(_) => None,
+            Self::Shapes(source) => Some(&source.style),
+        }
+    }
+}
 
 fn pieces(address: &str) -> Result<Vec<Piece>, TileSourceError> {
     let mut pieces = Vec::new();
@@ -377,6 +505,17 @@ mod tests {
         }
         assert_eq!(large.zooms().least, Zoom::new(1.0));
         assert_eq!(large.zooms().greatest, Zoom::new(22.0));
+        let shapes = VectorSource::try_new(
+            "https://a.example/{z}/{x}/{y}",
+            Attribution::new("© Example"),
+            MapStyle::new(flui_sdk::painting::styling::Color::WHITE),
+        )
+        .expect("a source of shapes");
+        for (zoom, level) in [(0.0, 0), (3.99, 2), (4.0 - 1e-9, 3), (4.0, 3), (19.0, 14)] {
+            let of_shapes = shapes.tiles.level_at(Zoom::new(zoom));
+            assert_eq!(of_shapes, level, "at {zoom}");
+        }
+        assert_eq!(shapes.tiles.zooms().greatest, Zoom::new(20.0));
         assert!(small.clone().try_side(300).is_err());
         assert!(small.clone().try_levels(3..=31).is_err());
         #[expect(clippy::reversed_empty_ranges, reason = "the range that is refused")]

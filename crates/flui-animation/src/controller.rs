@@ -191,7 +191,7 @@ pub(crate) struct WalkProbe {
 #[derive(Clone, Copy)]
 pub(crate) enum RunStart {
     Fresh,
-    /// One frame before the first that ticks it.
+    /// One frame before the first that ticks it, or with the frame that is being delivered.
     AtOnce,
     /// The published seam in the source run's raw elapsed coordinates.
     Continue {
@@ -440,6 +440,19 @@ impl AnimationController {
         registry.map_or(DevicePixelRatio::ONE, |registry| {
             registry.device_pixel_ratio()
         })
+    }
+
+    /// The number of the last frame of the registry this controller ticks on, `None` on none. Two
+    /// moments that read the same number have no frame between them.
+    #[must_use]
+    pub fn frame(&self) -> Option<u64> {
+        let registry = self
+            .inner
+            .borrow()
+            .frame_routes
+            .iter()
+            .find_map(crate::VsyncRegistration::registry)?;
+        Some(registry.frame())
     }
 
     pub(crate) fn add_frame_route(&self, route: crate::VsyncRegistration) {

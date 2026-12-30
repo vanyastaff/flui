@@ -24,7 +24,7 @@ use rustc_hash::FxHasher;
 use super::border_band::BorderBand;
 use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
-use super::line_mesh::{DrawnLines, LineWidth};
+use super::line_mesh::{DrawnLines, LineMesh, LineWidth};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
@@ -273,6 +273,24 @@ impl<S: Sink> Fingerprint<S> {
 
     pub(crate) fn len(&mut self, len: usize) {
         self.0.write_usize(len);
+    }
+
+    /// The points of `mesh`, and the triangles where it has some.
+    fn line_mesh(&mut self, mesh: &LineMesh) {
+        if S::COMPARES {
+            // The allocation holds them, and none changes once it is made.
+            self.0.write_usize(mesh.address());
+            return;
+        }
+        self.len(mesh.points().len());
+        for &[x, y] in mesh.points() {
+            self.f32(x);
+            self.f32(y);
+        }
+        self.len(mesh.triangles().len());
+        for &corner in mesh.triangles() {
+            self.0.write_u32(corner);
+        }
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -741,16 +759,7 @@ impl<S: Sink> Fingerprint<S> {
                 }
             }
             StoredPayload::Lines(DrawnLines { mesh, width }) => {
-                if S::COMPARES {
-                    // The allocation holds the points, none of which changes once it is made.
-                    self.0.write_usize(mesh.address());
-                } else {
-                    self.len(mesh.points().len());
-                    for &[x, y] in mesh.points() {
-                        self.f32(x);
-                        self.f32(y);
-                    }
-                }
+                self.line_mesh(mesh);
                 self.tag(width);
                 match width {
                     LineWidth::Local(width) | LineWidth::Physical(width) => self.f64(*width),
@@ -763,6 +772,7 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
+            StoredPayload::Areas(areas) => self.line_mesh(areas.outline()),
             StoredPayload::Atlas(atlas) => {
                 self.len(atlas.sprites.len());
                 for sprite in &atlas.sprites {
@@ -1235,7 +1245,9 @@ impl<S: Sink> Fingerprint<S> {
                 self.rect(rect);
                 self.paint(paint);
             }
-            DrawOp::LineMesh { lines: _, color } => self.color(*color),
+            DrawOp::LineMesh { lines: _, color } | DrawOp::AreaMesh { areas: _, color } => {
+                self.color(*color);
+            }
             DrawOp::Color { color, blend_mode } => {
                 self.color(*color);
                 self.tag(blend_mode);

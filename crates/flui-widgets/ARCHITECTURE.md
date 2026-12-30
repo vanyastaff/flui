@@ -2805,7 +2805,7 @@ release record (the extents, the mode and the physics it started with) is the on
 the rebuild reads: the rebuilt run keeps the physics, or the snap target (now clamped to
 the new extents), whatever physics or snap policy a rebuild of the scrollable installed
 since. A settle whose target both the old and the new extents hold, with the offset where the run put
-it, is not rebuilt: a rebuilt run stands for a frame. Where layout clamped the offset, or the old
+it, is not rebuilt: it would go the same way, and ask the physics and tell the activity anew. Where layout clamped the offset, or the old
 extents cut the settle short, it is. The values of a run are offsets in the viewport it began in, and
 a pager's offsets are rescaled with its viewport (`ScrollPosition::offset_from_viewport`), so a turn or
 a settle in a window resized meanwhile goes on, page for page, to the page it was going to; in a

@@ -415,3 +415,26 @@ fn a_build_a_layout_asked_for_stands_between_the_layouts_of_its_segment() {
         );
     }
 }
+
+/// A span of more than half a minute of frames still tells what became of its first one, whose work
+/// it holds.
+#[test]
+fn a_long_span_keeps_the_facts_of_its_first_frame() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = Waker::from(CountingWaker::new().shared());
+    let mut driver = Client::connect(&service, &mut host, &waker, None);
+    driver.start(&mut host, &waker, true);
+    present(&mut driver, &mut host, &waker, 2100);
+
+    let last = driver.read_with(&mut host, &waker, "frames", json!({ "since": 4096 }));
+    assert!(!entries(&last["result"], "frames").is_empty(), "{last}");
+    let work = driver.read(&mut host, &waker, "work");
+    let frames = driver.read(&mut host, &waker, "frames");
+    for read in [&work, &frames] {
+        assert_eq!(number(read, "dropped"), 0);
+    }
+    let first = number(&entries(&work, "work")[0], "segment");
+    let is_of_it = |fact: &Value| fact["segment"] == json!(first);
+    assert!(entries(&frames, "frames").iter().any(is_of_it), "{frames}");
+}

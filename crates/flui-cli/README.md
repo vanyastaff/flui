@@ -317,7 +317,7 @@ lists the core ones, and `--caps` adds groups:
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot`; `references_list` and `references_show`: what the last runs of the tests would change in the project's references (goldens, layouts, baselines of captures), each before, after and marked, with no app running; `references_accept` and `references_refuse`, where you allow them |
 | `record` | `window_announcements` |
-| `perf` | `perf_start` and `perf_stop`; `perf_read`, the time line of a span that asked for one: what each build, layout and paint of a frame took, in order |
+| `perf` | `perf_start` and `perf_stop`; `perf_explain`: where the time of the frames went since a `perf_start` with `timeline: true`, how many ran past their budget, the views and render objects that took the most with their lines, the heaviest steps of the raster and the GPU, the slowest frames, and what makes the numbers untrustworthy; `perf_read`, the same time line whole: what each build, layout and paint of a frame took, in order |
 | `audit` | `audit_text_scale` (what of a window's layout breaks as its text grows, each defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole) |
 | `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line; `window_layout_shifts`: what an edit moved, against the screen from before the last reload |
 

@@ -270,6 +270,7 @@ impl DrawOp {
             | Self::Vertices { .. }
             | Self::MeshGradient { .. }
             | Self::LineMesh { .. }
+            | Self::AreaMesh { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
             | Self::Atlas { .. }
@@ -314,6 +315,7 @@ impl DrawOp {
             | Self::Vertices { .. }
             | Self::MeshGradient { .. }
             | Self::LineMesh { .. }
+            | Self::AreaMesh { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
             | Self::Atlas { .. } => false,
@@ -517,7 +519,8 @@ impl DrawOp {
             | DrawOp::Spatial { .. }
             | DrawOp::Vertices { .. }
             | DrawOp::MeshGradient { .. }
-            | DrawOp::LineMesh { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
+            | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
                 if atlas.transforms.iter().any(is_projective) {
@@ -647,6 +650,7 @@ impl DrawOp {
                 let DrawnLines { mesh, width } = resolve(payloads, *lines);
                 Some(mesh.bounds().expand(width.local_reach()))
             }
+            DrawOp::AreaMesh { areas, .. } => Some(resolve(payloads, *areas).bounds()),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
                 atlas

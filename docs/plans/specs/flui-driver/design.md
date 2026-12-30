@@ -164,7 +164,7 @@ placed by that record's procedure.
 | clock | instrument | `clock.set` (A; ADR-0176's operation) |
 | dialog | instrument | `dialog.answer`, `dialog.answer_path`, `dialog.set_answerer` (A; ADR-0558) |
 | overlay | instrument | `overlay.show_build_status` (A; ADR-0395) |
-| perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.expect` (D: budget assertion) |
+| perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.explain` (D: where the time of a span's frames went, ADR-0603 §7); `perf.expect` (D: budget assertion) |
 | recording | instrument | `recording.start`, `recording.stop` (A, for the input and native layers) |
 | inspect | examination | `inspect.widget_tree`, `inspect.render_tree`, `inspect.layer_tree` (A) |
 | audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.text_scale` (D, acts: it emulates each text scale and gives back what it found) |

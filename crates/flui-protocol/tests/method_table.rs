@@ -529,6 +529,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
             "audit.text_scale",
             "input.perform_actions",
             "perf.expect",
+            "perf.explain",
             "references.accept",
             "references.list",
             "references.refuse",
