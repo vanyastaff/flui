@@ -26,7 +26,7 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
-use flui_widgets::{ColoredBox, DragSlot, TransformSlot};
+use flui_widgets::{ColoredBox, DragSlot, ExcludeSemantics, TransformSlot};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -508,7 +508,8 @@ impl<'a> Run<'a> {
         };
         let window = TestWindow::new(WindowSpec::new(300, 300));
         Self {
-            tester: Tester::mount_in(view, window),
+            // A bare detector has no name and takes no focus, which the end of a test would report.
+            tester: Tester::mount_in(ExcludeSemantics::new().child(view), window),
             fingers: [None; FINGERS],
             given,
             slots,
