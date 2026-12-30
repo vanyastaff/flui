@@ -296,8 +296,8 @@ fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
 /// Red-check: the last pixel of an interface in tiles is its first
 /// ```diff
 /// src/scene3d/texture_wrap.rs
-/// -        let number = if at > 0.0 { at.ceil() - 1.0 } else { at.floor() };
-/// +        let number = at.floor();
+/// -            at.ceil() - 1.0
+/// +            at.floor()
 /// ```
 #[test]
 fn a_tap_past_the_side_of_an_interface_lands_on_what_shows_there() {

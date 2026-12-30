@@ -2376,9 +2376,11 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
         let size = Size::new(200.0, 200.0);
         let bindings = [SurfaceBinding::new(1, surface)];
         let far = Matrix4::translation(0.0, 0.0, 1.5) * Matrix4::rotation_y(0.4);
-        let plain = PbrMaterial::default();
-        let tiled = (plain.clone()).wrap(TextureWrap::Repeat, TextureWrap::Mirror);
-        for (material, part, drags) in [(plain, [1.0, 1.0], false), (tiled, [0.25, 0.75], true)] {
+        for (along_u, along_v, part) in [
+            (TextureWrap::Repeat, TextureWrap::Mirror, [0.25, 0.75]),
+            (TextureWrap::Mirror, TextureWrap::Repeat, [0.75, 0.25]),
+        ] {
+            let material = PbrMaterial::default().wrap(along_u, along_v);
             let scene =
                 cube_scene().with_instance(MeshInstance3d::new(mesh.clone(), material, far));
             let at = |x, y| {
@@ -2400,19 +2402,17 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
                     .expect("an invertible transform")
             };
             let pressed = local(100.0, 100.0);
-            let expected = (part[0] * surface.width, part[1] * surface.height);
+            let (x, y) = (part[0] * surface.width, part[1] * surface.height);
             assert!(
-                (pressed.dx - expected.0).abs() < 1e-2 && (pressed.dy - expected.1).abs() < 1e-2,
-                "{pressed:?} is not {expected:?}"
+                (pressed.dx - x).abs() < 1e-2 && (pressed.dy - y).abs() < 1e-2,
+                "{pressed:?} is not ({x}, {y})"
             );
             // The press goes on over the copy it is on as the pointer moves.
-            if drags {
-                let (moved, there) = (local(108.0, 94.0), at(108.0, 94.0));
-                assert!(
-                    (moved.dx - there.x).abs() < 1e-2 && (moved.dy - there.y).abs() < 1e-2,
-                    "{moved:?} is not {there:?}"
-                );
-            }
+            let (moved, there) = (local(108.0, 94.0), at(108.0, 94.0));
+            assert!(
+                (moved.dx - there.x).abs() < 1e-2 && (moved.dy - there.y).abs() < 1e-2,
+                "{moved:?} is not {there:?}"
+            );
         }
     }
 
