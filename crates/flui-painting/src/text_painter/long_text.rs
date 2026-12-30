@@ -15,6 +15,7 @@ mod query;
 use flui_foundation::geometry::Size;
 use flui_foundation::{TextDirection, TextEdit};
 
+pub use blocks::LinesMemo;
 pub use query::LineLayouts;
 
 use blocks::{Block, Blocks};

@@ -1042,11 +1042,13 @@ impl FrameGraphBuilder<'_> {
         );
         let stage = self.layer_chain(content, &layer.filters, size, context.attachment);
         layer.stage = Some(stage);
-        if let Some(shown) = layer.shown_as {
+        if !layer.shown_as.is_empty() {
             let (content, filters) = self.frame.layer(layer.stage);
             let last = filters.last().copied().unwrap_or(content);
-            let holds = Texels::of(FilterFrame { origin, dim: size });
-            self.show(shown, last, holds.map());
+            let holds = Texels::of(FilterFrame { origin, dim: size }).map();
+            for &shown in &layer.shown_as {
+                self.show(shown, last, holds);
+            }
         }
     }
 

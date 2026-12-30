@@ -30,7 +30,7 @@ use crate::{
     CellPosition, DocumentSelection, LiveSetting, NumericRange, SemanticsAction, SemanticsAnchor,
     SemanticsCollection, SemanticsCollectionKind, SemanticsCollectionOrigin,
     SemanticsConfiguration, SemanticsIndexOrigin, SemanticsNode, SemanticsRelation, SemanticsRole,
-    SemanticsTree, SetSize, SortDirection, TableShape, TextContent, TextRun,
+    SemanticsTree, SetSize, SortDirection, TableShape, TextContent,
 };
 
 impl Inspect for SemanticsConfiguration {
@@ -328,31 +328,31 @@ impl TextContent {
     /// the start of the text.
     fn inspect(&self, out: &mut Fields<'_>) {
         let runs = self.runs();
-        let texts: Vec<&str> = runs.iter().map(TextRun::text).collect();
+        let texts: Vec<&str> = runs.clone().map(|run| run.text()).collect();
         out.field("text_runs", &texts);
-        let starts: Vec<usize> = runs.iter().map(|run| run.byte_range().start).collect();
+        let starts: Vec<usize> = runs.clone().map(|run| run.byte_range().start).collect();
         out.field("text_run_starts", &starts);
-        let lines: Vec<usize> = runs.iter().map(TextRun::line).collect();
+        let lines: Vec<usize> = runs.clone().map(|run| run.line()).collect();
         out.field("text_run_lines", &lines);
         let directions: Vec<Value<'static>> = runs
-            .iter()
+            .clone()
             .map(|run| direction_value(run.direction()))
             .collect();
         out.field("text_run_directions", &directions);
-        let rects: Vec<_> = runs.iter().map(TextRun::rect).collect();
+        let rects: Vec<_> = runs.clone().map(|run| run.rect()).collect();
         out.field("text_run_rects", &rects);
         let lengths: Vec<u8> = runs
-            .iter()
+            .clone()
             .flat_map(|run| run.character_lengths().iter().copied())
             .collect();
         out.field("text_character_lengths", &lengths);
         let positions: Vec<f32> = runs
-            .iter()
+            .clone()
             .flat_map(|run| run.character_positions().iter().copied())
             .collect();
         out.field("text_character_positions", &positions);
         let widths: Vec<f32> = runs
-            .iter()
+            .clone()
             .flat_map(|run| run.character_widths().iter().copied())
             .collect();
         out.field("text_character_widths", &widths);

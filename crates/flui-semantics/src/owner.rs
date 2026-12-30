@@ -715,6 +715,8 @@ struct PublishedState {
     offers: FxHashMap<accesskit::NodeId, OfferRecord>,
     /// The published nodes a native view stands at, with the raw value of its id.
     native_views: FxHashMap<accesskit::NodeId, u64>,
+    /// What each published text held: the nodes of its runs are the ones of this content.
+    texts: FxHashMap<accesskit::NodeId, Arc<crate::TextContent>>,
     /// The lists an incremental publish fills, kept empty between flushes.
     scratch: PublishScratch,
 }
@@ -729,6 +731,8 @@ struct PublishScratch {
     changed: Vec<(accesskit::NodeId, accesskit::Node)>,
     /// What each examined node now offers beyond its payload.
     offers: Vec<(accesskit::NodeId, OfferRecord)>,
+    /// What each examined node now publishes as its text, if anything.
+    texts: Vec<(accesskit::NodeId, Option<Arc<crate::TextContent>>)>,
 }
 
 impl PublishedState {
@@ -753,6 +757,7 @@ impl PublishedState {
             focus: update.focus,
             nodes: update.nodes.into_iter().collect(),
             offers: FxHashMap::default(),
+            texts: FxHashMap::default(),
             scratch: PublishScratch::default(),
         }
     }
@@ -762,22 +767,23 @@ impl PublishedState {
         self.nodes.contains_key(&accesskit::NodeId(id.as_u64()))
     }
 
-    /// Records what every published node in `tree` offered, after a full
+    /// Records what every published node in `tree` offered and which text it held, after a full
     /// update delivered them.
-    fn record_offers(&mut self, tree: &SemanticsTree) {
+    fn record_tree(&mut self, tree: &SemanticsTree) {
         // The same rooted, addressable walk the full update was built from:
         // an unattached alias of a published identity records nothing.
-        self.offers = tree
-            .rooted_nodes()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|sid| {
-                let node = tree.get(sid)?;
-                let id = accesskit::NodeId(node.accessibility_id()?.as_u64());
-                let record = OfferRecord::of(node);
-                (!record.is_empty()).then_some((id, record))
-            })
-            .collect();
+        for sid in tree.rooted_nodes().unwrap_or_default() {
+            let Some(node) = tree.get(sid) else { continue };
+            let Some(id) = node.accessibility_id() else {
+                continue;
+            };
+            let id = accesskit::NodeId(id.as_u64());
+            self.update_offers(id, OfferRecord::of(node));
+            let text = crate::accesskit_translation::published_text(node.config().attributes());
+            if let Some(text) = text {
+                self.texts.insert(id, Arc::clone(text));
+            }
+        }
     }
 
     /// Records what one delivered node now offers.
@@ -801,11 +807,27 @@ impl PublishedState {
         }
     }
 
-    /// Forgets a node the adapter dropped.
-    fn forget(&mut self, id: accesskit::NodeId) {
-        self.nodes.remove(&id);
-        self.offers.remove(&id);
-        self.native_views.remove(&id);
+    /// Forgets the nodes the adapter `dropped`, and records what each examined node now publishes
+    /// as its text. A text whose runs were dropped while it stands lists them no more; the flush
+    /// in which it lists them again publishes the whole tree, since it neither sends nor holds them.
+    fn settle_nodes(
+        &mut self,
+        dropped: &FxHashSet<accesskit::NodeId>,
+        texts: impl Iterator<Item = (accesskit::NodeId, Option<Arc<crate::TextContent>>)>,
+    ) {
+        for id in dropped {
+            self.nodes.remove(id);
+            self.offers.remove(id);
+            self.native_views.remove(id);
+            self.texts.remove(id);
+        }
+        for (id, text) in texts {
+            if let Some(text) = text {
+                self.texts.insert(id, text);
+            } else {
+                self.texts.remove(&id);
+            }
+        }
     }
 }
 
@@ -1018,7 +1040,7 @@ impl SemanticsOwner {
             self.commit_announcements(announced.as_ref(), revision);
             self.revision = revision;
             let mut mirror = PublishedState::mirror_of(update);
-            mirror.record_offers(&self.tree);
+            mirror.record_tree(&self.tree);
             self.published = Some(mirror);
             self.agent_tree.replace();
             self.full_publish_pending = false;
@@ -1278,11 +1300,13 @@ impl SemanticsOwner {
         crate::accesskit_translation::decode_request(&routed, |target, selection| {
             let root = self.tree.root()?;
             let (_, field) = self.locate(root, target).ok()?;
-            let (content, runs) =
+            let content =
                 crate::accesskit_translation::published_text(field.config().attributes())?;
             let position = |at: &accesskit::TextPosition| {
                 let run = AccessibilityNodeId::from_u64(at.node.0)?;
-                let index = runs.iter().position(|published| *published == run)?;
+                let index = content
+                    .run_identities()?
+                    .position(|published| published == run)?;
                 Some(crate::TextRunPosition::new(index, at.character_index))
             };
             content
@@ -1387,12 +1411,13 @@ impl SemanticsOwner {
             if beneath.accessibility_id() != text.accessibility_id() {
                 return None;
             }
-            let (content, runs) =
-                crate::accesskit_translation::published_text(text.config().attributes())?;
-            let index = runs.iter().position(|published| *published == run)?;
+            let content = crate::accesskit_translation::published_text(text.config().attributes())?;
+            let index = content
+                .run_identities()?
+                .position(|published| published == run)?;
             let character = at
                 .character_index
-                .min(content.runs().get(index)?.character_count());
+                .min(content.run(index)?.character_count());
             let byte = content
                 .byte_offset(crate::TextRunPosition::new(index, character))
                 .ok()?;
@@ -1408,9 +1433,10 @@ impl SemanticsOwner {
     fn field_of_run(&self, run: AccessibilityNodeId) -> Option<AccessibilityNodeId> {
         self.tree.rooted_nodes()?.into_iter().find_map(|sid| {
             let node = self.tree.get(sid)?;
-            let (_, runs) =
-                crate::accesskit_translation::published_text(node.config().attributes())?;
-            runs.contains(&run)
+            let content = crate::accesskit_translation::published_text(node.config().attributes())?;
+            content
+                .run_identities()?
+                .any(|published| published == run)
                 .then(|| node.accessibility_id())
                 .flatten()
         })
@@ -2207,7 +2233,7 @@ impl SemanticsOwner {
         let published = update.nodes.len();
         self.revision = self.next_revision();
         let mut mirror = PublishedState::mirror_of(update);
-        mirror.record_offers(&self.tree);
+        mirror.record_tree(&self.tree);
         self.published = Some(mirror);
         self.agent_tree.replace();
         self.retain_reach();
@@ -2351,9 +2377,10 @@ impl SemanticsOwner {
         let PublishScratch {
             mut changed,
             offers: mut offer_updates,
+            texts: mut text_updates,
         } = std::mem::take(&mut state.scratch);
         debug_assert!(
-            changed.is_empty() && offer_updates.is_empty(),
+            changed.is_empty() && offer_updates.is_empty() && text_updates.is_empty(),
             "BUG: a flush left its publish lists filled"
         );
 
@@ -2473,10 +2500,17 @@ impl SemanticsOwner {
                 changed.push((id, translated));
             }
             // A field's runs change with its text or layout, which dirties it.
-            for (run, translated) in crate::accesskit_translation::text_run_nodes(data.attrs) {
+            let text = crate::accesskit_translation::published_text(data.attrs);
+            let before = state.texts.get(&id).filter(|_| held(&id).is_some());
+            for (run, translated) in
+                crate::accesskit_translation::text_run_nodes(data.attrs, before.map(|text| &**text))
+            {
                 if held(&run) != Some(&translated) {
                     changed.push((run, translated));
                 }
+            }
+            if text.is_some() || state.texts.contains_key(&id) {
+                text_updates.push((id, text.cloned()));
             }
         }
 
@@ -2559,9 +2593,11 @@ impl SemanticsOwner {
         if reshaped && !shape_is_known() {
             changed.clear();
             offer_updates.clear();
+            text_updates.clear();
             state.scratch = PublishScratch {
                 changed,
                 offers: offer_updates,
+                texts: text_updates,
             };
             return self.publish_full(transient);
         }
@@ -2630,8 +2666,8 @@ impl SemanticsOwner {
             // where they are others, an agent alone reads another tree, and the
             // revision tells it so (ADR-0526).
             let _ = self.tree.take_removed_accessibility_ids();
+            state.settle_nodes(&dropped, text_updates.drain(..));
             for id in &dropped {
-                state.forget(*id);
                 self.reach.forget(*id);
             }
             let mut takes_other_arguments = false;
@@ -2644,6 +2680,7 @@ impl SemanticsOwner {
             state.scratch = PublishScratch {
                 changed,
                 offers: offer_updates,
+                texts: text_updates,
             };
             self.agent_tree.settle();
             self.tree.mark_all_clean();
@@ -2686,8 +2723,8 @@ impl SemanticsOwner {
         let delivered = update.nodes.len();
         state.update_nodes(update.nodes.drain(..));
         let _ = self.tree.take_removed_accessibility_ids();
+        state.settle_nodes(&dropped, text_updates.drain(..));
         for id in &dropped {
-            state.forget(*id);
             self.reach.forget(*id);
         }
         for (id, record) in offer_updates.drain(..) {
@@ -2697,6 +2734,7 @@ impl SemanticsOwner {
         state.scratch = PublishScratch {
             changed: update.nodes,
             offers: offer_updates,
+            texts: text_updates,
         };
 
         self.tree.mark_all_clean();
@@ -3106,7 +3144,7 @@ mod tests {
         let scratch_of = |owner: &SemanticsOwner| {
             let scratch = &owner.published.as_ref().expect("published").scratch;
             assert!(
-                scratch.changed.is_empty() && scratch.offers.is_empty(),
+                scratch.changed.is_empty() && scratch.offers.is_empty() && scratch.texts.is_empty(),
                 "a flush hands its lists back empty"
             );
             (scratch.changed.as_ptr(), scratch.offers.as_ptr())

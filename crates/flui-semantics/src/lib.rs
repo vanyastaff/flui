@@ -119,8 +119,8 @@ pub use relation::{SemanticsAnchor, SemanticsRelation};
 pub use role::{LiveSetting, SemanticsRole, Urgency};
 pub use states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled};
 pub use text_content::{
-    MAX_RUN_CHARACTERS, TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition,
-    TextRunSelection,
+    MAX_RUN_CHARACTERS, PlacedTextBlock, PlacedTextRun, TextBlock, TextContent, TextRun,
+    TextRunError, TextRunParts, TextRunPosition, TextRunSelection,
 };
 pub use tree::{RefusedEdit, SemanticsTree};
 
