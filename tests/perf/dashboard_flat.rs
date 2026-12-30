@@ -394,7 +394,7 @@ fn live_switch(t: &mut UnobservedTester) -> LogicalPoint {
         .map(|(rect, _)| rect)
         .expect("the top bar shows the \"Live\" label");
     t.frame()
-        .render_all::<RenderCustomPaint>()
+        .render_all::<Mounted<RenderCustomPaint>>()
         .into_iter()
         .filter_map(|painter| painter.rect())
         .filter(|rect| rect.left() >= label.right())

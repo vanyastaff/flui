@@ -9,6 +9,7 @@ use std::rc::Rc;
 use flui_material::{AppBar, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
@@ -38,7 +39,7 @@ enum Screen {
 /// page has no layout, so it contributes none.
 fn leading_icon_buttons(t: &mut Tester) -> usize {
     t.frame()
-        .render_all::<RenderPhysicalModel>()
+        .render_all::<Mounted<RenderPhysicalModel>>()
         .iter()
         .filter(|surface| surface.size == Some(Size::new(40.0, 40.0)))
         .count()
@@ -128,7 +129,7 @@ pub fn a_back_button_is_named_in_the_ambient_language() {
 }
 
 /// Under a right-to-left `Directionality` the toolbar runs from the right: the
-/// leading slot takes the right edge, the title starts against it, and the
+/// leading slot takes the right edge, the title starts 16 from it, and the
 /// actions sit at the left edge. The action is a 40-wide box whose label fills it.
 pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
     use flui_sdk::foundation::TextDirection;
@@ -159,8 +160,8 @@ pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
     );
     assert_eq!(
         title.x + title.width,
-        344.0,
-        "the title starts against the leading slot"
+        344.0 - 16.0,
+        "the title starts 16 from the leading slot"
     );
     assert_eq!(
         (action.x, action.width),
@@ -168,6 +169,67 @@ pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
         "the action is at the left edge"
     );
     t.finish();
+}
+
+/// The title stands 16 from the bar's edge, from the leading slot and from the
+/// actions, in both directions, or as far as `title_spacing` says.
+///
+/// Red-check: leave the title no room; keep the default whatever the bar says.
+/// ```diff
+/// src/app_bar.rs
+/// -                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+/// +                    Padding::new(EdgeInsets::symmetric(0.0, 0.0)).child(
+/// ```
+/// ```diff
+/// src/app_bar.rs
+/// -                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+/// +                    Padding::new(EdgeInsets::symmetric(0.0, TITLE_SPACING)).child(
+/// ```
+pub fn a_title_stands_clear_of_the_edge_and_its_neighbours() {
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::widgets::{Directionality, SizedBox};
+
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        for leading in [false, true] {
+            for (spacing, room) in [
+                (None, 16.0),
+                (Some(0.0), 0.0),
+                (Some(24.0), 24.0),
+                (Some(-1.0), 16.0),
+                (Some(f64::NAN), 16.0),
+            ] {
+                // The title is wider than its room, so it fills it.
+                let mut bar = AppBar::new()
+                    .title(SizedBox::new(900.0, 40.0).child(Text::new("Inbox")))
+                    .actions(vec![
+                        SizedBox::new(40.0, 40.0).child(Text::new("Act")).boxed(),
+                    ]);
+                if leading {
+                    bar = bar.leading(Text::new("Lead"));
+                }
+                if let Some(spacing) = spacing {
+                    bar = bar.title_spacing(spacing);
+                }
+                let mut t = Tester::mount_in(
+                    Directionality::new(direction, Theme::new(ThemeData::light(), bar)),
+                    TestWindow::new(WindowSpec::new(400, 64)),
+                );
+                let title = t.rect(&find::role(Role::Heading));
+                let start = if leading { 56.0 } else { 0.0 } + room;
+                let end = 400.0 - 40.0 - room;
+                let expected = match direction {
+                    TextDirection::Ltr => (start, end),
+                    TextDirection::Rtl => (400.0 - end, 400.0 - start),
+                };
+                assert_eq!(
+                    (title.x, title.x + title.width),
+                    expected,
+                    "{direction:?}, leading: {leading}, spacing: {spacing:?}"
+                );
+                t.finish();
+            }
+        }
+    }
 }
 
 /// With no title the actions still stand at the end edge, in both directions and with or
@@ -213,4 +275,87 @@ pub fn the_title_announces_as_a_level_one_heading() {
     assert_eq!(heading.name.as_deref(), Some("Inbox"), "{heading:?}");
     assert_eq!(heading.level, Some(1), "{heading:?}");
     t.finish();
+}
+
+/// The clock over an app bar is seen on the bar's own background, whatever the theme: the bar
+/// names dark icons or light ones, and a background one sees through is that of the theme's surface.
+pub fn the_bar_names_the_icons_seen_on_its_background() {
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::painting::styling::Color;
+    use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
+    use flui_sdk::rendering::layout::Mounted;
+
+    let deep = Color::rgb(0x31, 0x1b, 0x92);
+    for (theme, background, icons) in [
+        (ThemeData::light as fn() -> ThemeData, None, Dark),
+        (ThemeData::dark, None, Light),
+        (ThemeData::light, Some(deep), Light),
+        (ThemeData::dark, Some(Color::WHITE), Dark),
+        (ThemeData::light, Some(Color::TRANSPARENT), Dark),
+        (ThemeData::dark, Some(Color::TRANSPARENT), Light),
+    ] {
+        let mut bar = AppBar::new().title(Text::new("Inbox"));
+        if let Some(background) = background {
+            bar = bar.background_color(background);
+        }
+        let mut t = Tester::mount_in(
+            Theme::new(theme(), bar),
+            TestWindow::new(WindowSpec::new(400, 64)),
+        );
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named
+            .into_iter()
+            .map(|(at, style)| (at.size, style))
+            .collect();
+        assert_eq!(
+            named,
+            [(Some(Size::new(400.0, 64.0)), Some(icons))],
+            "over {background:?}"
+        );
+        t.finish();
+    }
+}
+
+/// A page that has a picture under the bar names the icons itself, on a sliver bar too.
+pub fn a_page_names_the_icons_over_its_picture() {
+    use flui_material::SliverAppBar;
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::platform::SystemUiOverlayStyle;
+    use flui_sdk::rendering::layout::Mounted;
+    use flui_sdk::widgets::CustomScrollView;
+
+    let light = SystemUiOverlayStyle::Light;
+    let bars = [
+        AppBar::new().system_overlay_style(light).boxed(),
+        CustomScrollView::new(vec![
+            SliverAppBar::new().system_overlay_style(light).boxed(),
+        ])
+        .boxed(),
+    ];
+    for bar in bars {
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), bar),
+            TestWindow::new(WindowSpec::new(400, 200)),
+        );
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named.into_iter().map(|(_, style)| style).collect();
+        assert_eq!(named, [Some(light)]);
+        t.finish();
+    }
 }

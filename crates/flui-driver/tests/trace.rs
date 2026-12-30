@@ -1054,6 +1054,10 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "extensions",
         "mime_types",
         "sha256",
+        // What a server names a layout it keeps: `l3`.
+        "earlier",
+        "from",
+        "layout",
         // The names of the events an app tells of.
         "events",
         // What an app says of its build: FLUI's version and the processor it was built for.
@@ -1069,9 +1073,15 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "numbering",
         "numeric_region",
         "region",
-        // What an exploration came to, which a run answers and no trace of an app holds.
+        // What an exploration or a check came to, which a run answers and no trace of an app holds.
         "cut_short",
+        "element",
+        "how",
+        "leaks",
+        "notes",
         "refused",
+        "rule",
+        "says",
         "silent",
         "steps",
         "test",

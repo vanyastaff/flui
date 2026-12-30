@@ -13,7 +13,8 @@
 //! settings in the same way.
 //!
 //! The portal reports motion, contrast, text scale, the color scheme, the
-//! accent colour and GNOME's clock format and overlay scrolling; the preferred
+//! accent colour and GNOME's clock format and overlay scrolling, the double-click
+//! interval of GNOME and Plasma; the preferred
 //! languages and the regional formats set apart from them (`LC_TIME`,
 //! `LC_MEASUREMENT`) come from the process environment, read once, as gettext
 //! and glibc read them.
@@ -42,6 +43,8 @@ use crate::{
 };
 
 mod settings;
+#[cfg(x11_host)]
+pub(crate) mod xsettings;
 
 use settings::{Missing, NAMESPACES, PortalSettings, Setting, SettingsReply};
 
@@ -176,6 +179,11 @@ impl crate::owner::linux::LinuxPreferences for PreferenceSource {
 
     fn saves_energy(&self) -> bool {
         self.observation.lock().accepted.energy_saver() == Some(true)
+    }
+
+    fn double_click_interval(&self) -> Option<Duration> {
+        let observation = self.observation.lock();
+        observation.accepted.gestures().double_click_interval()
     }
 }
 

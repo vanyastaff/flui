@@ -1,6 +1,6 @@
 # Hosts, the platform contract and the runtime
 
-For `flui-native`, `flui-platform`, `flui-system`, `flui-app` and `flui-runtime`. [rust](rust.md)
+For `flui-native`, `flui-platform`, `flui-system`, `flui-webview`, `flui-video`, `flui-app` and `flui-runtime`. [rust](rust.md)
 applies too; [`AGENTS.md`](../../AGENTS.md) says what "Rules a reader holds" are.
 
 ## Before the change
@@ -31,7 +31,7 @@ applies too; [`AGENTS.md`](../../AGENTS.md) says what "Rules a reader holds" are
   method, an AccessKit handler, a closure handed to the OS) is a constant or one call of
   `flui_foundation::panic::os_entry` (`owner::panic_boundary::os_entry` in `flui-native`), or of an
   adapter in its file that is (ADR-0151 §16).
-- **A capability crate** (`flui-system`), outside its tests and `testing` kit, names the window through
+- **A capability crate** (`flui-system`, `flui-webview`, `flui-video`), outside its tests and `testing` kit, names the window through
   the seam's `WindowRef`, never `PlatformWindow`, and names no contract item outside the seam
   (ADR-0153 item 5): each such name widens the surface that has to version with the contract.
 - **The development agent** is reached from a runtime path (the drain, a frame, an owner turn, input,

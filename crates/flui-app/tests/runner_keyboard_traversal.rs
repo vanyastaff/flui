@@ -70,8 +70,12 @@ fn tab(window: &flui_native::testing::HeadlessHostWindow, modifiers: Modifiers) 
     }
 }
 
-/// Red-check: attach a runner's root without `app_root` — Tab leaves the
-/// first field focused.
+/// Red-check: attach a runner's root without `app_root`, and Tab leaves the first field focused.
+/// ```diff
+/// src/app/runner/main_window.rs
+/// -            &|runtime| runtime.attach_root_widget(&flui_widgets::app_root(root.clone())),
+/// +            &|runtime| runtime.attach_root_widget(&root.clone()),
+/// ```
 pub(crate) fn tab_moves_focus_in_every_window_a_runner_installs() {
     let main = Fields::new("main");
     let secondary = Fields::new("secondary");

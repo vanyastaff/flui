@@ -44,6 +44,11 @@ pub enum FontRegistrationError {
 /// A UI runtime is told on its own owner turn, so a call made from inside one
 /// UI runtime's callback reaches that UI runtime after the callback returns.
 ///
+/// Text that does not name the family uses the font only for characters no earlier face has, so an
+/// app ships a font for a script or for emoji by registering it. The faces of the system come
+/// first. Private characters, as the icons of an icon font are, are drawn only for text that names
+/// the family.
+///
 /// Faces are never removed. Called before the app starts, it checks the
 /// bytes and holds them; the first window registers them as it builds the
 /// app's font collection, and measures and paints with them from its first

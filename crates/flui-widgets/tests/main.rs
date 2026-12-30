@@ -92,6 +92,8 @@ mod blend_group;
 mod block_semantics;
 #[path = "branches.rs"]
 mod branches;
+#[path = "branches_model.rs"]
+mod branches_model;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -130,6 +132,8 @@ mod drag_and_drop;
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
 mod editable_text_apple_keys;
+#[path = "editable_text_clicks.rs"]
+mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
 #[expect(
@@ -150,6 +154,8 @@ mod editable_text_lines;
 mod editable_text_platform_selection;
 #[path = "editable_text_spelling.rs"]
 mod editable_text_spelling;
+#[path = "editing_model.rs"]
+mod editing_model;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
@@ -248,6 +254,8 @@ mod modal_barrier;
 mod modal_route;
 #[path = "motion.rs"]
 mod motion;
+#[path = "moving_decoration.rs"]
+mod moving_decoration;
 mod native_view;
 #[path = "navigator.rs"]
 mod navigator;
@@ -299,6 +307,8 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
+#[path = "router_model.rs"]
+mod router_model;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
 mod router_refusals;
@@ -335,6 +345,8 @@ mod selection_area_handles;
 )]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[path = "selection_area_keys.rs"]
+mod selection_area_keys;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -382,6 +394,9 @@ mod sliver_table_reveal;
 mod sliver_visibility;
 #[path = "snap_step.rs"]
 mod snap_step;
+#[path = "space_3d.rs"]
+mod space_3d;
+mod spoken_language;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "sticky_rows.rs"]
@@ -411,6 +426,7 @@ mod tap_region;
 #[path = "text.rs"]
 mod text;
 mod text_anchor;
+mod text_cut;
 #[path = "text_field.rs"]
 mod text_field;
 #[path = "text_field_widget.rs"]
@@ -441,10 +457,14 @@ mod unchanged_child;
 mod url_owner;
 #[path = "varied_extent_list.rs"]
 mod varied_extent_list;
+#[path = "video.rs"]
+mod video;
 #[path = "visibility.rs"]
 mod visibility;
 #[path = "visibility_observer.rs"]
 mod visibility_observer;
+#[path = "web_page.rs"]
+mod web_page;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

@@ -55,9 +55,10 @@ pub(crate) fn apply_resample(
 ) {
     let (x_axis, y_axis, origin) = (map.x_axis, map.y_axis, map.z_axis);
     let (mode, cubic_bc) = match filter {
-        ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
+        ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
         ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
         ResampleFilter::Mean => (2_u32, [0.0, 0.0]),
+        ResampleFilter::Nearest => (3_u32, [0.0, 0.0]),
     };
     // `resample.wgsl` tests `all(source >= decal.xy) && all(source <= decal.zw)`
     // inclusively; emit inverted bounds for an empty decal so even `(0, 0)`
@@ -92,16 +93,12 @@ pub(crate) fn apply_resample(
             crate::record::homography::W_MIN as f32,
         ],
     );
-    let sampler = match filter.filter_mode() {
-        wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
-        wgpu::FilterMode::Linear => &pipeline.linear_sampler,
-    };
     encode_single_source_filter(
         SingleSourceFilterPass {
             label: "FLUI Resample Pass",
             pipeline: &pipeline.pipeline,
             bind_group_layout: &pipeline.bind_group_layout,
-            sampler,
+            sampler: &pipeline.sampler,
             uniform_bytes: cast_slice(&[uniform]),
             source,
             target,

@@ -505,6 +505,13 @@ impl<T: 'static> PopupRoute<T> {
     /// the same way. The button is named by the localized "Dismiss"
     /// ([`WidgetsMessages::DISMISS`]).
     ///
+    /// When `false`, the popup has to be answered: a tap on the barrier plays
+    /// the system's alert where the system has one and the application
+    /// registers its sounds
+    /// ([`SystemSounds`](flui_platform::sound::SystemSounds)). A popup that
+    /// asks nothing replaces the barrier with a silent one through
+    /// [`barrier_builder`](Self::barrier_builder).
+    ///
     /// [`WidgetsMessages::DISMISS`]: crate::WidgetsMessages::DISMISS
     #[must_use]
     pub fn barrier_dismissible(mut self, dismissible: bool) -> Self {
@@ -585,7 +592,8 @@ impl<T: 'static> PopupRoute<T> {
     /// built from [`barrier_color`](Self::barrier_color) and
     /// [`barrier_dismissible`](Self::barrier_dismissible), and returns the
     /// barrier to show. Returning a view that holds the given barrier keeps
-    /// its dismissal and its semantics; one that drops it drops them too.
+    /// its dismissal, its semantics and its alert; one that drops it drops
+    /// them too.
     /// While the popup is offstage the builder is not called and the barrier
     /// lets pointers through.
     ///

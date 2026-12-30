@@ -25,6 +25,7 @@ use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
 use crate::agent::app_process::{AppProcesses, ProcessRecord};
 use crate::agent::claim::Claim;
+use crate::agent::explorer::Searches;
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -56,6 +57,7 @@ pub(super) mod built_app;
 mod dev_dylib;
 mod exploring;
 pub(crate) use dev_dylib::image_compile;
+pub(super) use exploring::{brief, failure_told, not_built, not_explored};
 mod app_output;
 mod image_session;
 mod kept_code;
@@ -336,24 +338,27 @@ fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
 
 /// The run endpoint where `flui mcp` asks this run for reloads (`app.reload`, ADR-0401) and, when
 /// the run `watches_process` (an app on this desktop), for the app's process (`app.process`) and for
-/// an exploration of it (`app.explore`), named as `run` in `session`'s file; none, with a warning, when
+/// an exploration or a check of it (`app.explore`, `app.check`), named as `run` in `session`'s file; none, with a warning, when
 /// it cannot start: the run goes on without it.
 fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Option<RunEndpoint>> {
     let processes = watches_process.then(AppProcesses::default);
-    let explores = watches_process.then(exploring::explorer);
+    let searches = watches_process.then(|| Searches {
+        explores: exploring::explorer(),
+        checks: super::check::checker(),
+    });
     let token = session.credentials().token.clone();
-    let endpoint = match RunEndpoint::start(token, processes.clone(), explores) {
+    let endpoint = match RunEndpoint::start(token, processes.clone(), searches) {
         Ok(endpoint) => endpoint,
         Err(why) => {
             ui::warning(format!(
-                "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
+                "an agent cannot ask this run for reloads, the app's process, explorations or checks: {why}"
             ))?;
             return Ok(None);
         }
     };
     if let Err(why) = session.name_run(endpoint.address(), processes) {
         ui::warning(format!(
-            "an agent cannot ask this run for reloads, the app's process or explorations: {why}"
+            "an agent cannot ask this run for reloads, the app's process, explorations or checks: {why}"
         ))?;
         return Ok(None);
     }
@@ -609,7 +614,7 @@ fn require_one_instance(
 ) -> CliResult<()> {
     crate::declarations::Declarations::collect(
         crate::declarations::Build::at(root)
-            .selecting(crate::declarations::Selection::of_built(Some(package)))
+            .of_built(Some(package))
             .features(features),
         &[host],
     )?

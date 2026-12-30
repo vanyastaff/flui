@@ -4,12 +4,15 @@
 use flui_foundation::TextDirection;
 use smallvec::SmallVec;
 
+use super::shaper::shaped_size;
 use super::shifted::shift_of;
+use crate::parley_text::indent::Indent;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{
-    BaselineShift, Hyphens, SharedText, TextAlign, TextLanguage, TextOverflow, TextStyle, TextWrap,
+    BaselineShift, Hyphens, SharedText, TextAlign, TextIndent, TextLanguage, TextOverflow,
+    TextStyle, TextWrap,
 };
 
 /// What one paragraph is shaped from.
@@ -54,6 +57,8 @@ pub struct ParagraphSpec<'a> {
     pub overflow: TextOverflow,
     /// Whether a line that ends at a soft hyphen shows one.
     pub hyphens: Hyphens,
+    /// Which lines stand in from the side they start at, and how far.
+    pub indent: TextIndent,
     /// The greatest height of the box, in logical pixels, which an ellipsis
     /// keeps as many lines as end within, one at least; `None` or an infinite one is no limit.
     pub max_height: Option<f32>,
@@ -84,6 +89,7 @@ impl<'a> ParagraphSpec<'a> {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         }
     }
@@ -169,6 +175,13 @@ impl<'a> ParagraphSpec<'a> {
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
         self.hyphens = hyphens;
+        self
+    }
+
+    /// Sets [`Self::indent`].
+    #[must_use]
+    pub fn indent(mut self, indent: TextIndent) -> Self {
+        self.indent = indent;
         self
     }
 
@@ -347,6 +360,12 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
                 return Err(TextLayoutError::InvalidSpacing { spacing });
             }
         }
+    }
+    // After the sizes it is measured in.
+    if !Indent::of(paragraph, shaped_size(None, paragraph)).is_valid() {
+        return Err(TextLayoutError::InvalidIndent {
+            indent: f64::from(paragraph.indent.em()),
+        });
     }
     Ok(())
 }

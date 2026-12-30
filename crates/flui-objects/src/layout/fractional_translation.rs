@@ -3,9 +3,9 @@
 
 use flui_foundation::geometry::{Lerp, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_rendering::layout::{Hooks, Presented, Render, RenderConfig, Through};
+use flui_rendering::layout::{Hooks, Presented, Render, RenderConfig, Sampled, Through};
 
-use crate::shown::seen_elsewhere;
+use crate::shown::seen_otherwise;
 
 /// A 2D translation expressed as fractions of the translated subject's
 /// own size.
@@ -39,6 +39,12 @@ impl TranslationFraction {
     #[must_use]
     pub fn resolve(&self, size: Size) -> Offset {
         Offset::new(size.width * self.dx, size.height * self.dy)
+    }
+}
+
+impl Sampled for TranslationFraction {
+    fn is_usable(&self) -> bool {
+        self.dx.is_finite() && self.dy.is_finite()
     }
 }
 
@@ -86,7 +92,7 @@ impl flui_animation::MotionValue for TranslationFraction {
 /// lies.
 #[derive(Debug, Clone, RenderConfig)]
 pub struct RenderFractionalTranslation {
-    #[affects(by = seen_elsewhere)]
+    #[affects(by = seen_otherwise)]
     translation: TranslationFraction,
     #[affects(none)]
     transform_hit_tests: bool,

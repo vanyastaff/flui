@@ -2,8 +2,8 @@
 //
 // Resamples a premultiplied RGBA source through an affine or projective map:
 // the output pixel whose centre is `p` (in output texels) shows the source at
-// `(X, Y) / Z` with `(X, Y, Z) = map · (p, 1)`, in source texels, read either
-// through the bound hardware sampler (nearest or bilinear), as the mean of bilinear samples
+// `(X, Y) / Z` with `(X, Y, Z) = map · (p, 1)`, in source texels, read as the texel it falls in,
+// through the bilinear sampler, as the mean of bilinear samples
 // across the output pixel (what a shrunk picture needs, ADR-0437 §2), or through a
 // separable 16-tap Mitchell-Netravali bicubic filter, whose weights are those
 // of `cubic.wgsl`, shared with the image draws. A point outside `decal`,
@@ -17,7 +17,7 @@
 // |---------|-------|--------------------|--------------------------------|
 // | 0       | FS    | Uniform buffer     | `ResampleUniforms` (80 bytes)  |
 // | 1       | FS    | 2D float texture   | Source (premultiplied RGBA)    |
-// | 2       | FS    | Filtering sampler  | Nearest or linear, clamped     |
+// | 2       | FS    | Filtering sampler  | Linear, clamped                |
 //
 // ## Uniform layout (`ResampleUniforms`, 80 bytes)
 //
@@ -28,14 +28,15 @@
 // | 24          | 8    | source_size | Source texture size in texels                  |
 // | 32          | 16   | decal       | Source texels read, `[l, t, r, b]`             |
 // | 48          | 8    | cubic_bc    | Mitchell-Netravali `[b, c]` parameters         |
-// | 56          | 4    | mode        | `0u` = sampler, `1u` = 16-tap cubic, `2u` = mean |
+// | 56          | 4    | mode        | A `RESAMPLE_MODE_*` below                       |
 // | 60          | 4    | pad         | Explicit alignment padding                     |
 // | 64          | 16   | projective  | `[zx, zy, z0]` the map's Z row, then `w_min`   |
 import package::cubic::{mitchell_weights, unit_span, span_with, clamp_to_span};
 
-const RESAMPLE_MODE_SAMPLER: u32 = 0u;
+const RESAMPLE_MODE_LINEAR: u32 = 0u;
 const RESAMPLE_MODE_CUBIC: u32 = 1u;
 const RESAMPLE_MODE_MEAN: u32 = 2u;
+const RESAMPLE_MODE_NEAREST: u32 = 3u;
 
 /// The most samples a pixel takes along one axis: where the source is shrunk more than this many
 /// times, they stand further than a texel apart.
@@ -55,7 +56,7 @@ struct ResampleUniforms {
     decal: vec4<f32>,
     /// Mitchell-Netravali `[b, c]` parameters when `mode == RESAMPLE_MODE_CUBIC`.
     cubic_bc: vec2<f32>,
-    /// `RESAMPLE_MODE_SAMPLER` (`0u`), `RESAMPLE_MODE_CUBIC` (`1u`) or `RESAMPLE_MODE_MEAN` (`2u`).
+    /// A `RESAMPLE_MODE_*`.
     mode: u32,
     pad: u32,
     /// `[zx, zy, z0, w_min]`: the map's third row, whose value at `p` is the
@@ -217,6 +218,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             acc = acc + row * wy[j];
         }
         return clamp_to_span(acc, span);
+    }
+
+    // A move by half a pixel puts the centre of every pixel on the line between two texels, where one
+    // card's sampler takes the first of them and another's the second. Here it is always the second.
+    if (u.mode == RESAMPLE_MODE_NEAREST) {
+        let last = vec2<i32>(textureDimensions(src_texture)) - 1;
+        let texel = textureLoad(src_texture, clamp(vec2<i32>(floor(source)), vec2<i32>(0), last), 0);
+        return select(vec4<f32>(0.0), texel, inside);
     }
 
     let texel = textureSampleLevel(src_texture, src_sampler, source / u.source_size, 0.0);

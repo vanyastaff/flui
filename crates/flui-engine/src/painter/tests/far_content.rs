@@ -228,3 +228,32 @@ fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
         assert_eq!(pixel_at(&pixels, SIZE, 40, 40), [0; 4], "{towards:?}");
     }
 }
+
+/// A box an odd number of pixels wide stands on whole pixels past 2^23, where `f32` holds no half
+/// pixel, and a map brings the picture of it back into view: its sides are as sharp as near the
+/// corner of the window.
+///
+/// Red-check: add the half size to the box's own place in `middleInPass` before the origin is taken
+/// from it.
+#[test]
+fn a_box_past_the_half_pixels_of_f32_keeps_its_sides() {
+    let shown = |away: f64| {
+        render_with(&mut painter(), |painter| {
+            let back = ImageFilterPass::Resample {
+                map: glam::DAffine2::from_translation(glam::DVec2::new(away, 0.0)),
+                filter: ResampleFilter::Nearest,
+            };
+            painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![back]));
+            let content = Rect::from_xywh(away + 9.0, 11.0, 21.0, 17.0);
+            painter.draw_rect(content, &Paint::fill(Color::BLUE));
+            painter.restore_layer();
+        })
+    };
+    let near = shown(0.0);
+    assert_eq!(pixel_at(&near, SIZE, 9, 20), [0, 0, 255, 255]);
+    let far = shown(f64::from(1 << 23));
+    for (x, y) in (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y))) {
+        let (is, was) = (pixel_at(&far, SIZE, x, y), pixel_at(&near, SIZE, x, y));
+        assert_eq!(is, was, "at {x},{y}");
+    }
+}

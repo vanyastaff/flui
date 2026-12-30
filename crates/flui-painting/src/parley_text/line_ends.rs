@@ -23,21 +23,23 @@
 //!
 //! - a word is wider than the line, and is cut, or nothing before it on its line has
 //!   a width, and Parley ends no line before its pen has moved;
-//! - a line ends inside a word, after a hyphen or between ideographs: the cluster
-//!   at the edge is shaped again on its own and may come out wider. After a space
-//!   the same happens to the space, which hangs past the end of its line.
+//! - a line ends inside a word at an edge that changes a cluster beside it, as after a
+//!   hyphen the face kerns: the cluster is shaped again on its own there and may come out
+//!   wider. After a space the same happens to the space, which hangs past the end of its
+//!   line.
 //!
 //! Parley's breaker is asked there.
 
 use flui_foundation::ShortSort as _;
 use parley::layout::{
-    Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem,
+    Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem, YieldData,
 };
 use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
 use super::cut::{Unit, units_of};
-use super::shape::{Hyphen, Hyphenated, Unpainted, longest_line};
+use super::indent::{After, Indent, box_for};
+use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
 
@@ -90,6 +92,19 @@ fn step(cluster: &Cluster<'_, Unpainted>, bytes: usize) -> Option<f32> {
     Some(of_glyphs.filter(|_| ligature).unwrap_or(advance))
 }
 
+/// By how much `cluster` moves the pen where the clusters of a line are added up: the first of a
+/// ligature by the whole of it, as Parley adds it, and the others by nothing. Their shares of it round
+/// apart.
+pub(super) fn advance_in_line(cluster: &Cluster<'_, Unpainted>) -> f32 {
+    if cluster.is_ligature_continuation() {
+        return 0.0;
+    }
+    if cluster.is_ligature_start() {
+        return cluster.glyphs().map(|glyph| glyph.advance).sum();
+    }
+    cluster.advance()
+}
+
 /// The clusters of `line` in the order of its text: its runs come in visual order,
 /// a run's clusters in the text's.
 pub(super) fn in_text_order<'l>(
@@ -127,10 +142,9 @@ pub(super) fn lines_reach(
         let metrics = line.metrics();
         metrics.advance - metrics.hanging_advance + hyphen(line)
     };
-    let widest = layout
-        .lines()
-        .take(kept)
-        .fold(0.0, |widest: f32, line| widest.max(visible(&line)));
+    let widest = layout.lines().take(kept).fold(0.0, |widest: f32, line| {
+        widest.max(visible(&line) + line.metrics().indent)
+    });
     // The whitespace is taken off a sum that was rounded with it.
     let near = widest * (1.0 - ROUNDED);
     let mut reach = Reach {
@@ -139,9 +153,10 @@ pub(super) fn lines_reach(
     };
     for line in layout.lines().take(kept) {
         let (visible, metrics) = (visible(&line), line.metrics());
-        if visible < near {
+        if visible + metrics.indent < near {
             continue;
         }
+        let room = width - metrics.indent;
         let sum = if metrics.hanging_advance == 0.0 {
             Some(metrics.advance + hyphen(&line))
         } else if justified {
@@ -152,19 +167,20 @@ pub(super) fn lines_reach(
         let shown = sum.unwrap_or_else(|| {
             let above = visible * (1.0 + ROUNDED);
             // A line that fits the box fits it whatever its sum rounds to.
-            if visible <= width && width < above {
+            if visible <= room && room < above {
                 reach.of_box = true;
-                width
+                room
             } else {
                 above
             }
         });
-        let hangs = is_wrapped(line.break_reason()) || shown > width;
-        reach.width = reach.width.max(if hangs {
+        let hangs = is_wrapped(line.break_reason()) || shown > room;
+        let shown = if hangs {
             shown
         } else {
-            metrics.advance.min(width)
-        });
+            metrics.advance.min(room)
+        };
+        reach.width = reach.width.max(box_for(shown, metrics.indent));
     }
     reach
 }
@@ -230,8 +246,10 @@ fn before_last(sum: f32, last: f32) -> Option<f32> {
 enum Last {
     /// Whitespace, which hangs past the line's end.
     Space,
-    /// Part of a word.
+    /// Part of a word that a line edge there changes.
     Word,
+    /// Part of a word that stays as it is with a line edge there.
+    Clean,
     /// A hard break, or the end of the text.
     Break,
 }
@@ -256,6 +274,11 @@ pub(super) struct LineEnds {
     steps: Box<[f32]>,
     /// The units an ellipsis may hide some of; empty where none may.
     units: Box<[Unit]>,
+    /// By how much further white space hangs past the line it ends than its steps say, at most: an
+    /// edge after it takes it out of the pairs the face moves together.
+    hangs_further: f32,
+    /// How far the lines stand in.
+    indent: Indent,
 }
 
 /// What the lines a paragraph keeps at one width measure.
@@ -296,13 +319,16 @@ impl Lines {
         } else {
             line.shown
         };
+        let needs = box_for(needs, line.indent);
         self.fits = self.fits.max(needs);
-        self.longer = self.longer.min(line.longer);
+        self.longer = self.longer.min(box_for(line.longer, line.indent));
         self.total += 1;
         if kept {
             self.kept += 1;
             self.text_end = line.end.bytes as usize;
-            self.reach = self.reach.max(needs.min(width));
+            // An empty line stands in even where the box has no room for its indent.
+            let shown = box_for(line.shown, line.indent);
+            self.reach = self.reach.max(needs.min(width)).max(shown);
             self.hang = self.hang.max(line.whole - line.shown);
         }
     }
@@ -318,9 +344,19 @@ impl Lines {
     }
 }
 
+/// The text of a table after some of its lines.
+pub(super) struct Rest<'e> {
+    /// What an ellipsis may hide of it.
+    pub(super) units: &'e [Unit],
+    /// How far its first line stands in.
+    pub(super) indent: f32,
+}
+
 /// One line of a paragraph.
 struct CountedLine {
     end: End,
+    /// How far it stands in from its side.
+    indent: f32,
     /// How wide it is to the end of its last cluster that does not hang.
     shown: f32,
     /// How wide it is with the whitespace that ends it.
@@ -330,6 +366,15 @@ struct CountedLine {
 }
 
 impl CountedLine {
+    /// What it is to the line that comes after it.
+    fn as_before(&self) -> After {
+        if self.ends_hard() {
+            After::HardBreak
+        } else {
+            After::WrappedLine
+        }
+    }
+
     /// Whether it ends the text or at a hard break: the whitespace before one counts
     /// as far as it fits.
     fn ends_hard(&self) -> bool {
@@ -343,7 +388,12 @@ impl LineEnds {
     /// by a sum of its own, a line may end inside one or where a dictionary says, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
-    pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
+    pub(super) fn read(
+        mut layout: Layout<Unpainted>,
+        text: &str,
+        indent: Indent,
+        cut: bool,
+    ) -> Option<Self> {
         if text.chars().any(needs_a_dictionary) {
             return None;
         }
@@ -352,6 +402,9 @@ impl LineEnds {
             layout.break_all_lines(None);
         }
         let mut ends = Self::of(&layout, text)?;
+        ends.indent = indent;
+        // Each word is told by its own width.
+        Indent::NONE.set(&mut layout);
         if cut {
             let mut units = Vec::with_capacity(ends.steps.len());
             for line in layout.lines() {
@@ -359,7 +412,11 @@ impl LineEnds {
             }
             ends.units = units.into_boxed_slice();
         }
-        ends.stand_alone(&mut layout).then_some(ends)
+        if !ends.stand_alone(&mut layout) {
+            return None;
+        }
+        ends.find_clean_edges(&mut layout, text);
+        Some(ends)
     }
 
     /// As [`read`](Self::read) finds them in a layout none of whose lines wrapped.
@@ -417,6 +474,8 @@ impl LineEnds {
             ends: ends.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
             units: Box::default(),
+            hangs_further: 0.0,
+            indent: Indent::NONE,
         })
     }
 
@@ -425,39 +484,109 @@ impl LineEnds {
     /// changes that whitespace alone, unless the face places a letter by what stands
     /// past the space beside it: a line that ends there is then not as wide as its
     /// words are in one that goes on.
-    fn stand_alone(&self, layout: &mut Layout<Unpainted>) -> bool {
-        let words = || {
+    fn stand_alone(&mut self, layout: &mut Layout<Unpainted>) -> bool {
+        let words = self.ends.iter().filter(|end| end.last != Last::Word);
+        let (mut all_kept, mut further) = (true, 0.0_f32);
+        let apart = self.set_apart(layout, words, |kept, past| {
+            all_kept &= kept;
+            further = further.max(past);
+        });
+        self.hangs_further = further;
+        apart && all_kept
+    }
+
+    /// Breaks `layout` into the pieces that end at `ends`, each in a box as wide as its own sum, and
+    /// tells `each` in turn whether Parley ends it there and has its clusters as wide as they are
+    /// among the others, and by how much further its white space hangs. A piece it does not is taken
+    /// off by its length, so it says nothing of the
+    /// ones after it. `false` where they are other pieces after all.
+    fn set_apart<'e>(
+        &self,
+        layout: &mut Layout<Unpainted>,
+        ends: impl Iterator<Item = &'e End> + Clone,
+        mut each: impl FnMut(bool, f32),
+    ) -> bool {
+        let pieces = || {
             let mut start = 0;
-            self.ends
-                .iter()
-                .filter(|end| end.last != Last::Word)
-                .map(move |end| {
-                    let shown = start as usize..end.shown.max(start) as usize;
-                    start = end.clusters;
-                    (end, &self.steps[shown])
-                })
+            ends.clone().map(move |end| {
+                let shown = end.shown.max(start) as usize;
+                let steps = (
+                    &self.steps[start as usize..shown],
+                    &self.steps[shown..end.clusters as usize],
+                );
+                start = end.clusters;
+                (end, steps)
+            })
         };
+        // The pieces that did not end by their width, in their order.
+        let mut forced: Vec<u32> = Vec::new();
+        let mut before = 0;
         let mut breaker = layout.break_lines();
         breaker.state_mut().set_layout_max_advance(f32::INFINITY);
-        for (_, steps) in words() {
-            let state = breaker.state_mut();
-            state.set_line_max_advance(steps.iter().sum::<f32>());
-            breaker.break_next();
+        for (end, (steps, _)) in pieces() {
+            let sum = steps.iter().sum::<f32>();
+            breaker.state_mut().set_line_max_advance(sum);
+            if let Some(YieldData::LineBreak(line)) = breaker.break_next()
+                && line.reason == BreakReason::Emergency
+                && breaker.revert()
+            {
+                forced.push(end.bytes);
+                if end.last == Last::Break {
+                    breaker.state_mut().set_line_max_advance(f32::INFINITY);
+                    breaker.break_next();
+                } else {
+                    breaker.break_next_with_length(end.characters - before);
+                }
+            }
+            before = end.characters;
         }
         breaker.finish();
+        let mut forced = forced.into_iter().peekable();
         let mut lines = layout.lines();
-        let same = words().zip(lines.by_ref()).all(|((end, steps), line)| {
+        for (end, (steps, blank)) in pieces() {
+            let Some(line) = lines
+                .next()
+                .filter(|line| line.text_range().end == end.bytes as usize)
+            else {
+                return false;
+            };
             let mut clusters = in_text_order(&line);
-            line.break_reason() != BreakReason::Emergency
-                && line.text_range().end == end.bytes as usize
+            let kept = forced.next_if_eq(&end.bytes).is_none()
                 && steps.iter().all(|&among| {
                     clusters
                         .next()
                         .and_then(|cluster| step(&cluster, cluster.text_range().len()))
                         .is_some_and(|alone| alone.to_bits() == among.to_bits())
-                })
-        });
-        same && lines.next().is_none()
+                });
+            each(
+                kept,
+                line.metrics().hanging_advance - blank.iter().sum::<f32>(),
+            );
+        }
+        lines.next().is_none()
+    }
+
+    /// Marks the ends inside a word that a line may take with the clusters around them as wide
+    /// as they are among the others: Parley is asked to break the text at each, and the two pieces
+    /// on either side of an end are compared. The farther ones are for a face that sets a letter by
+    /// the two before it or past it, which an edge beside the one between reaches too. Ideographs of
+    /// nearly every face stand so, and a hyphen the face does not kern. A soft hyphen is not one of
+    /// them, since it shows a hyphen where a line ends with it.
+    fn find_clean_edges(&mut self, layout: &mut Layout<Unpainted>, text: &str) {
+        if self.ends.iter().all(|end| end.last != Last::Word) {
+            return;
+        }
+        let mut kept: Vec<bool> = Vec::with_capacity(self.ends.len());
+        if !self.set_apart(layout, self.ends.iter(), |piece, _| kept.push(piece)) {
+            return;
+        }
+        for (index, end) in self.ends.iter_mut().enumerate() {
+            let around = index.saturating_sub(1)..(index + 3).min(kept.len());
+            let is_soft_hyphen = text[..end.bytes as usize].ends_with(SOFT_HYPHEN);
+            if end.last == Last::Word && !is_soft_hyphen && kept[around].iter().all(|&kept| kept) {
+                end.last = Last::Clean;
+            }
+        }
     }
 
     /// An estimate of the bytes the table of `text` holds: a step for each
@@ -479,6 +608,15 @@ impl LineEnds {
         size_of::<Self>() + characters * size_of::<f32>() + units + places * size_of::<End>()
     }
 
+    /// How far white space that hangs `by` in the sum of its steps hangs once it ends a line, at most.
+    pub(super) fn hang_at_an_edge(&self, by: f32) -> f32 {
+        if by > 0.0 {
+            by + self.hangs_further
+        } else {
+            by
+        }
+    }
+
     /// How many lines the text has in a box wide enough: hard breaks alone end them.
     pub(super) fn hard_breaks(&self) -> usize {
         let hard = |end: &&End| end.last == Last::Break;
@@ -498,11 +636,17 @@ impl LineEnds {
     /// The first `above` lines in a box `width` wide, all of them kept, and the
     /// units of the text after them; `None` in its place where they are all the
     /// lines the text has.
-    pub(super) fn lines_above(&self, width: f32, above: usize) -> Option<(Lines, Option<&[Unit]>)> {
+    pub(super) fn lines_above(
+        &self,
+        width: f32,
+        above: usize,
+    ) -> Option<(Lines, Option<Rest<'_>>)> {
         let mut lines = Lines::NONE;
-        let (mut start, mut next) = (0, 0);
+        let (mut start, mut next, mut before) = (0, 0, After::Nothing);
         while lines.total < above && next < self.ends.len() {
-            let (line, words) = self.line_from(start, &self.ends[next..], width)?;
+            let indent = self.indent.of_line(before);
+            let (line, words) = self.line_from(start, &self.ends[next..], width, indent)?;
+            before = line.as_before();
             lines.add(&line, width, true);
             next += words;
             start = line.end.clusters as usize;
@@ -511,7 +655,10 @@ impl LineEnds {
             let after = self
                 .units
                 .partition_point(|unit| unit.start() < lines.text_end);
-            &self.units[after..]
+            Rest {
+                units: &self.units[after..],
+                indent: self.indent.of_line(before),
+            }
         });
         Some((lines, rest))
     }
@@ -519,33 +666,41 @@ impl LineEnds {
     /// The lines in a box `width` wide, from the first; the last is `None` where
     /// sums do not tell it.
     fn lines(&self, width: f32) -> impl Iterator<Item = Option<CountedLine>> + '_ {
-        let (mut start, mut next) = (0, 0);
+        let (mut start, mut next, mut before) = (0, 0, After::Nothing);
         std::iter::from_fn(move || {
             let ends = self.ends.get(next..).filter(|ends| !ends.is_empty())?;
             // Past the end, so that nothing follows a line sums do not tell.
             next = self.ends.len();
-            let line = self.line_from(start, ends, width);
+            let line = self.line_from(start, ends, width, self.indent.of_line(before));
             if let Some((line, words)) = &line {
                 next = next - ends.len() + words;
                 start = line.end.clusters as usize;
+                before = line.as_before();
             }
             Some(line.map(|(line, _)| line))
         })
     }
 
     /// The line that starts at the cluster `start` and may end at any of `ends`, in a
-    /// box `width` wide, and how many of them it takes.
-    fn line_from(&self, start: usize, ends: &[End], width: f32) -> Option<(CountedLine, usize)> {
+    /// box `width` wide, `indent` of which it leaves free, and how many of them it takes.
+    fn line_from(
+        &self,
+        start: usize,
+        ends: &[End],
+        width: f32,
+        indent: f32,
+    ) -> Option<(CountedLine, usize)> {
+        let room = width - indent;
         let (mut at, mut pen, mut shown) = (start, 0.0, 0.0);
         let mut line = None;
         for (index, &end) in ends.iter().enumerate() {
             let to = end.shown as usize;
             if to > at {
                 pen = self.steps[at..to].iter().fold(pen, |pen, step| pen + step);
-                if pen > width {
+                if pen > room {
                     let (line, words): (CountedLine, usize) = line?;
                     // Parley takes no opportunity before the pen has moved.
-                    return (line.end.last == Last::Space && line.whole != 0.0).then_some((
+                    return (line.end.last != Last::Word && line.whole != 0.0).then_some((
                         CountedLine {
                             longer: pen,
                             ..line
@@ -559,6 +714,7 @@ impl LineEnds {
             pen = self.steps[at..to].iter().fold(pen, |pen, step| pen + step);
             at = to;
             let here = CountedLine {
+                indent,
                 end,
                 shown,
                 whole: pen,

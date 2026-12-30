@@ -63,6 +63,7 @@ mod unbound_generics {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: crate::typography::TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -127,6 +128,7 @@ mod unbound_generics {
     }
 }
 
+const MATERIAL_ICONS: &[u8] = include_bytes!("../../../assets/fonts/MaterialIcons-Regular.ttf");
 const PROBE_SANS: &[u8] = include_bytes!("../../../assets/fonts/probe-sans-400.ttf");
 
 /// A font's bytes with the family names (name IDs 1 and 16) rewritten to
@@ -349,6 +351,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
             wrap: crate::typography::TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: crate::typography::Hyphens::Manual,
+            indent: crate::typography::TextIndent::None,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -670,6 +673,7 @@ fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -762,6 +766,7 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes");
@@ -1080,6 +1085,7 @@ mod family_resolution {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: crate::typography::TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -1204,5 +1210,249 @@ fn a_han_character_is_drawn_in_a_face_of_its_language() {
             (Some("zh-Hans"), Han::Sc),
         ];
         check(locale, &fonts, own, &rows);
+    }
+}
+
+/// Tables that make a font a colour one: any of them does.
+fn colour_tables() -> Vec<([u8; 4], Vec<u8>)> {
+    vec![(*b"COLR", vec![0; 14]), (*b"CPAL", vec![0; 12])]
+}
+
+/// The glyph and the face `character` is drawn with in a text of `language`, whose style names
+/// `family` alone, or none.
+fn drawn_with(
+    fonts: &FontCollection,
+    character: char,
+    family: Option<&str>,
+    language: Option<&str>,
+) -> (u16, crate::glyphs::FaceKey) {
+    let style = family.map(|family| TextStyle::new().with_font_family(family));
+    let spans = [(SharedText::from(character.to_string()), style)];
+    let language = language.map(|tag| {
+        tag.parse::<crate::typography::TextLanguage>()
+            .expect("a valid tag")
+    });
+    let spec = ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr).language(language);
+    let laid = TextContext::new(fonts).shape(&spec).expect("shapes");
+    let shaped = laid.to_shaped();
+    let run = shaped.runs().next().expect("one run");
+    (run.glyphs()[0].id, run.face().key())
+}
+
+/// A character no other face has is drawn in the face an application registered, in a text that
+/// names no family and in any language, whether the host's faces came before it or after, and
+/// once the order was written for another locale. So is an emoji that is text unless a selector
+/// follows it, in a colour face. A private character is drawn only for a text that names its face.
+#[test]
+fn a_registered_face_draws_what_no_other_has() {
+    use crate::testing::font_file::font_drawing;
+    use crate::text_layout::host::HostFonts;
+    use crate::text_layout::system_fallback::SystemFallback;
+
+    const HAN: char = '\u{56fd}';
+    const THAI: char = '\u{e01}';
+    const ARABIC: char = '\u{628}';
+    const EMOJI: char = '\u{2728}';
+    const TEXT_EMOJI: char = '\u{2708}';
+    const ICON: char = '\u{e87d}';
+    const COLOUR_ICON: char = '\u{e001}';
+    let register = |fonts: &FontCollection| {
+        for (character, extra) in [
+            (HAN, Vec::new()),
+            (THAI, Vec::new()),
+            (ARABIC, Vec::new()),
+            (EMOJI, colour_tables()),
+            (TEXT_EMOJI, colour_tables()),
+        ] {
+            let family = format!("Shipped {}", u32::from(character));
+            fonts
+                .register_font(font_drawing(character, &family, extra))
+                .expect("a face");
+        }
+        fonts.register_font(MATERIAL_ICONS).expect("a face");
+        fonts
+            .register_font(font_drawing(COLOUR_ICON, "Colour Icon", colour_tables()))
+            .expect("a face");
+    };
+    let check = |fonts: &FontCollection, name: &str| {
+        for language in [None, Some("ja"), Some("zh-TW"), Some("fa")] {
+            for character in [HAN, THAI, ARABIC, EMOJI, TEXT_EMOJI] {
+                let (glyph, _) = drawn_with(fonts, character, None, language);
+                assert_ne!(glyph, 0, "{name}: {character:?} in {language:?}");
+            }
+            for (icon, family) in [(ICON, "Material Icons"), (COLOUR_ICON, "Colour Icon")] {
+                let (glyph, _) = drawn_with(fonts, icon, None, language);
+                assert_eq!(glyph, 0, "{name}: an icon is asked for by its family");
+                let (glyph, _) = drawn_with(fonts, icon, Some(family), language);
+                assert_ne!(glyph, 0, "{name}: {family} draws its icon");
+            }
+        }
+    };
+    let host = |locale: &str| HostFonts::from_database(fontdb::Database::new(), locale);
+
+    let fonts = FontCollection::new();
+    for character in [HAN, THAI, ARABIC, EMOJI, TEXT_EMOJI] {
+        let (glyph, _) = drawn_with(&fonts, character, None, None);
+        assert_eq!(glyph, 0, "premise: no bundled face has {character:?}");
+    }
+    register(&fonts);
+    check(&fonts, "bundled");
+
+    let (fonts, feed) = FontCollection::with_host_feed();
+    register(&fonts);
+    let mut order = feed.with_host(host("en-US")).run();
+    check(&fonts, "registered, then fed");
+    order.set_system_fallback(&SystemFallback::none("ja-JP"));
+    check(&fonts, "another locale");
+
+    let fonts = FontCollection::with_host_fonts(&host("en-US"));
+    register(&fonts);
+    check(&fonts, "fed, then registered");
+}
+
+/// A colour face is walked first for an emoji and after every other registered face for a text,
+/// whichever was registered first: an emoji font has the digits too.
+#[test]
+fn a_registered_colour_face_leads_for_emoji_alone() {
+    use crate::testing::font_file::font_drawing;
+
+    const EMOJI: char = '\u{2728}';
+    const HAN: char = '\u{56fd}';
+    for colour_first in [true, false] {
+        let fonts = FontCollection::new();
+        for colour in [colour_first, !colour_first] {
+            for character in [EMOJI, HAN] {
+                let (family, extra) = if colour {
+                    (format!("Colour {character}"), colour_tables())
+                } else {
+                    (format!("Plain {character}"), Vec::new())
+                };
+                fonts
+                    .register_font(font_drawing(character, &family, extra))
+                    .expect("a face");
+            }
+        }
+        for (character, expected) in [(EMOJI, "Colour"), (HAN, "Plain")] {
+            let expected = format!("{expected} {character}");
+            assert_eq!(
+                drawn_with(&fonts, character, None, None),
+                drawn_with(&fonts, character, Some(&expected), None),
+                "{expected}, the colour ones registered first: {colour_first}"
+            );
+        }
+    }
+}
+
+/// The families of one file are walked in the order of its faces, on every run.
+#[test]
+fn a_file_of_several_families_is_walked_in_its_order() {
+    use crate::testing::font_file::font_drawing;
+
+    const HAN: char = '\u{56fd}';
+    let families = ["One", "Two", "Three", "Four", "Five", "Six"];
+    let file = collection_file(&families.map(|family| font_drawing(HAN, family, Vec::new())));
+    for _ in 0..8 {
+        let fonts = FontCollection::new();
+        fonts.register_font(file.clone()).expect("faces");
+        assert_eq!(
+            drawn_with(&fonts, HAN, None, None),
+            drawn_with(&fonts, HAN, Some("One"), None)
+        );
+    }
+}
+
+/// For an emoji a registered colour face comes after the host's colour faces and before the faces
+/// of the common list, whichever came first and once the order is written again.
+#[test]
+fn a_registered_colour_face_is_walked_between_the_hosts_lists() {
+    use crate::testing::font_file::font_drawing;
+    use crate::text_layout::fallback_tables::{HOST, common, emoji};
+    use crate::text_layout::host::HostFonts;
+    use crate::text_layout::system_fallback::SystemFallback;
+
+    const EMOJI: char = '\u{2728}';
+    let colour = emoji(HOST).first().expect("a colour face of the platform");
+    let plain = common(HOST)
+        .iter()
+        .find(|name| !emoji(HOST).contains(name))
+        .expect("a common face of the platform");
+    let register = |fonts: &FontCollection| {
+        fonts
+            .register_font(font_drawing(EMOJI, "Shipped", colour_tables()))
+            .expect("a face");
+    };
+    for (hosts, expected) in [(vec![*plain], "Shipped"), (vec![*plain, *colour], *colour)] {
+        let host = || {
+            let mut db = fontdb::Database::new();
+            for name in &hosts {
+                let extra = if name == colour {
+                    colour_tables()
+                } else {
+                    Vec::new()
+                };
+                db.load_font_data(font_drawing(EMOJI, name, extra));
+            }
+            HostFonts::from_database(db, "en-US")
+        };
+        let check = |fonts: &FontCollection, name: &str| {
+            assert_eq!(
+                drawn_with(fonts, EMOJI, None, None),
+                drawn_with(fonts, EMOJI, Some(expected), None),
+                "{hosts:?}, {name}"
+            );
+        };
+        let (fonts, feed) = FontCollection::with_host_feed();
+        register(&fonts);
+        let mut order = feed.with_host(host()).run();
+        check(&fonts, "registered, then fed");
+        order.set_system_fallback(&SystemFallback::none("ja-JP"));
+        check(&fonts, "another locale");
+        let generation = fonts.generation();
+        assert!(!order.set_system_fallback(&SystemFallback::none("ja-JP")));
+        assert_eq!(fonts.generation(), generation, "the same order is no news");
+
+        let fonts = FontCollection::with_host_fonts(&host());
+        register(&fonts);
+        check(&fonts, "fed, then registered");
+    }
+}
+
+/// The host's face for a character is tried before a registered one, whichever came first.
+#[test]
+fn a_registered_face_is_walked_after_the_hosts() {
+    use crate::testing::font_file::font_drawing;
+    use crate::text_layout::fallback_tables::{HOST, Han, han};
+    use crate::text_layout::host::HostFonts;
+
+    const HAN: char = '\u{56fd}';
+    let hosts = *han(HOST, Han::Sc)
+        .first()
+        .expect("the platform tests run on names Han faces");
+    let host = || {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(font_drawing(HAN, hosts, Vec::new()));
+        HostFonts::from_database(db, "en-US")
+    };
+    let shipped = || font_drawing(HAN, "Shipped", Vec::new());
+    let face = |fonts: &FontCollection, family: Option<&str>| {
+        let style = family.map(|family| TextStyle::new().with_font_family(family));
+        let spans = [(SharedText::from(HAN.to_string()), style)];
+        let spec = ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr);
+        let laid = TextContext::new(fonts).shape(&spec).expect("shapes");
+        let shaped = laid.to_shaped();
+        shaped.runs().next().expect("one run").face().key()
+    };
+
+    let (registered_first, feed) = FontCollection::with_host_feed();
+    registered_first.register_font(shipped()).expect("a face");
+    let own = face(&registered_first, None);
+    assert_eq!(own, face(&registered_first, Some("Shipped")));
+    feed.with_host(host()).run();
+    let fed_first = FontCollection::with_host_fonts(&host());
+    fed_first.register_font(shipped()).expect("a face");
+
+    for fonts in [registered_first, fed_first] {
+        assert_eq!(face(&fonts, None), face(&fonts, Some(hosts)));
+        assert_ne!(face(&fonts, None), face(&fonts, Some("Shipped")));
     }
 }

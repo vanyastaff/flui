@@ -2,8 +2,6 @@
 //! [`ParagraphLayout`] paints, its runs naming their faces by blob, its glyphs
 //! placed in logical pixels, and the box its glyphs can ink (ADR-0416 §4).
 
-use std::sync::Arc;
-
 use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
@@ -68,7 +66,7 @@ impl ParagraphLayout {
         let set = layout.into_iter().flat_map(Layout::lines).take(self.kept());
         let label = self.shaping.label().map(|label| KeptLine::Label {
             label,
-            start: self.line_start(label.line.advance),
+            start: self.line_start(0.0, label.line.advance),
         });
         set.map(KeptLine::Set).chain(label)
     }
@@ -123,18 +121,9 @@ impl ParagraphLayout {
             && self.metrics().height <= size.height + PAST_THE_BOX
     }
 
-    /// The box around everywhere the kept lines can put a pen, grown by what any
-    /// glyph of the text, or of its ellipsis, inks around its own.
-    fn ink_around_the_lines(&self) -> Option<InkBox> {
-        let around = self.shaping.glyph_overhang()?;
-        let hiding = self.cutting.as_ref().filter(|cutting| cutting.hides());
-        if around == InkBox::NOTHING && hiding.is_none() {
-            return Some(around);
-        }
-        let mut around = around.rect();
-        if let Some(cutting) = hiding {
-            around = around.union(&cutting.ellipsis.glyph_overhang()?.rect());
-        }
+    /// How far left and how far right the kept lines can put a pen, the white space they end with
+    /// among them.
+    pub(super) fn pens_across(&self) -> (f32, f32) {
         let hang = self.hang();
         let (left, right) = self.sides(hang);
         // Letters set closer than they are wide lead a pen out of its line and back.
@@ -149,12 +138,28 @@ impl ParagraphLayout {
         };
         // A pen stands where the clusters before it were added to the start of its
         // line, which rounds otherwise than the line's own sum.
-        let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;
+        let aside = back + (self.alignment_width.max(self.lines.reach) + hang + back) * ROUNDED;
+        (left - aside, right + aside)
+    }
+
+    /// The box around everywhere the kept lines can put a pen, grown by what any
+    /// glyph of the text, or of its ellipsis, inks around its own.
+    fn ink_around_the_lines(&self) -> Option<InkBox> {
+        let around = self.shaping.glyph_overhang()?;
+        let hiding = self.cutting.as_ref().filter(|cutting| cutting.hides());
+        if around == InkBox::NOTHING && hiding.is_none() {
+            return Some(around);
+        }
+        let mut around = around.rect();
+        if let Some(cutting) = hiding {
+            around = around.union(&cutting.ellipsis.glyph_overhang()?.rect());
+        }
+        let (left, right) = self.pens_across();
         let (first, last) = self.lines.baselines();
         Some(InkBox::around(Rect::from_ltrb(
-            f64::from(left - aside) + around.min.x,
+            f64::from(left) + around.min.x,
             f64::from(first) + around.min.y,
-            f64::from(right + aside) + around.max.x,
+            f64::from(right) + around.max.x,
             f64::from(last) + around.max.y,
         )))
     }
@@ -244,7 +249,7 @@ impl ParagraphLayout {
             debug_assert_eq!(*known, ink, "BUG: a painting inks where its layout says");
         }
         ShapedParagraph {
-            text: Arc::clone(&self.shaping.text),
+            text: self.shaping.text.clone(),
             size: self.painted_size(),
             lines: self.kept(),
             ink,
@@ -289,17 +294,29 @@ impl Placed {
 pub(super) const LABEL_GLYPHS: usize = 64;
 
 impl Shaping {
-    /// How far any glyph of the shaping inks from its pen across and from the baseline of its line
-    /// down, found the first time it is asked; `None` when a face gives no bounds.
+    /// How far any glyph of the shaping inks from its pen across, or from the end of its cluster where
+    /// the pen is past that, and from the baseline of its line down, found the first time it is asked;
+    /// `None` when a face gives no bounds.
     pub(super) fn glyph_overhang(&self) -> Option<InkBox> {
         *self.overhang.get_or_init(|| {
-            ink_of(self.lines(), |run, baseline| {
+            let around = ink_of(self.lines(), |run, baseline| {
                 let down = run.baseline() - baseline;
                 Pens::of(run.glyphs_at_their_pens().map(|glyph| Glyph {
                     y: glyph.y + down,
                     ..glyph
                 }))
-            })
+            })?;
+            let past = self
+                .lines()
+                .flat_map(|line| line.clusters())
+                .map(|cluster| cluster.pen_past_its_end())
+                .fold(0.0, f32::max);
+            if past == 0.0 || around == InkBox::NOTHING {
+                return Some(around);
+            }
+            let mut around = around.rect();
+            around.max.x += f64::from(past);
+            Some(InkBox::around(around))
         })
     }
 }

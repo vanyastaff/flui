@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use parley::Line;
 
-use super::line_ends::{hangs, in_text_order};
+use super::line_ends::{advance_in_line, hangs, in_text_order};
 use super::shape::Unpainted;
 use crate::typography::TextOverflow;
 
@@ -52,10 +52,7 @@ impl Unit {
 pub(super) fn units_of(line: &Line<'_, Unpainted>, text: &str, units: &mut Vec<Unit>) {
     for cluster in in_text_order(line) {
         let range = cluster.text_range();
-        if cluster.is_ligature_continuation()
-            && let Some(ligature) = units.last_mut()
-        {
-            ligature.advance += cluster.advance();
+        if cluster.is_ligature_continuation() && !units.is_empty() {
             continue;
         }
         let kind = if cluster.is_hard_line_break() {
@@ -70,7 +67,7 @@ pub(super) fn units_of(line: &Line<'_, Unpainted>, text: &str, units: &mut Vec<U
         };
         units.push(Unit {
             start: u32::try_from(range.start).unwrap_or(u32::MAX),
-            advance: cluster.advance(),
+            advance: advance_in_line(&cluster),
             style: cluster.style_index(),
             kind,
         });
@@ -109,18 +106,25 @@ pub(super) struct Fitted {
 
 /// What `line` shows in a box `width` wide, beside an ellipsis `ellipsis` wide where it is
 /// cut as `overflow` says. With text `below` it that is left out, it is cut at its end
-/// whether or not it fits.
+/// whether or not it fits. `sum` is what Parley adds the line up to with its white space, where a layout
+/// holds it: clusters of several glyphs are not added up again as it does.
 ///
 /// What is kept grows from nothing by one unit after the other, in an order the width has no
 /// say in, so a wider box never takes back what a narrower one shows. A box as wide as what is
 /// shown shows the same, unless a unit of it moves the pen back.
 pub(super) fn fit(
     line: &[Unit],
+    sum: Option<f32>,
     width: f32,
     ellipsis: f32,
     overflow: TextOverflow,
     below: bool,
 ) -> Fitted {
+    // The break that ends a line may move the pen, and no text ends there.
+    let sum = sum.filter(|_| {
+        line.last()
+            .is_none_or(|end| !end.is_break() || end.advance == 0.0)
+    });
     let line = match line {
         [line @ .., end] if end.is_break() => line,
         line => line,
@@ -129,8 +133,11 @@ pub(super) fn fit(
     let add = |pen: f32, units: &[Unit]| units.iter().fold(pen, |pen, unit| pen + unit.advance);
     // Where the text of the line ends, but for the white space it ends with.
     let end = line.iter().rposition(is_ink).map_or(0, |last| last + 1);
-    let whole = add(0.0, &line[..end]);
-    let with_blanks = add(whole, &line[end..]);
+    let whole = match sum {
+        Some(sum) if end == line.len() => sum,
+        _ => add(0.0, &line[..end]),
+    };
+    let with_blanks = sum.unwrap_or_else(|| add(whole, &line[end..]));
     if !below && whole <= width {
         let shown = with_blanks.min(width).max(whole);
         let all = with_blanks <= width;
@@ -138,7 +145,8 @@ pub(super) fn fit(
             hidden: None,
             shown,
             hang: with_blanks - shown,
-            least: if all { with_blanks } else { width },
+            // White space may move the pen back into a box the text before it does not fit.
+            least: if all { shown } else { width },
             more: if all { f32::INFINITY } else { width.next_up() },
         };
     }

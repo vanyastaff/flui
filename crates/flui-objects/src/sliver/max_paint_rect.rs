@@ -20,9 +20,8 @@
 //! - where the axis and the growth direction together point up or left, the rectangle is flipped
 //!   about the paint extent, as a child is placed from the far edge there.
 //!
-//! The rectangle is a value of one layout: a reader keeps it with the pass that computed it, as
-//! `RenderSliverClip` keeps the shape it builds over it and `RenderDecoratedSliver` the rectangle
-//! its decoration covers.
+//! The rectangle is a value of one layout: `RenderSliverClip` and `RenderDecoratedSliver` compute it
+//! from the constraints and the geometry their node keeps of the last one.
 
 use flui_foundation::geometry::{Axis, Rect};
 use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};

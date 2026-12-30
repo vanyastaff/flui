@@ -1,6 +1,7 @@
 //! Whether an answer is a check that did not pass, and why.
 
 use flui_protocol::audit::AuditReport;
+use flui_protocol::check::CheckReport;
 use flui_protocol::explore::ExploreReport;
 use flui_protocol::perf::PerfVerdict;
 use flui_protocol::reload::{ReloadReport, Reloaded};
@@ -62,6 +63,17 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
             Reloaded::Failed(_) => Some("the build failed".into()),
             _ => None,
         },
+        "app.check" => {
+            let report = read::<CheckReport>(answer)?;
+            let is_worse = report.since.is_some_and(|since| since.is_worse);
+            match (report.found.first(), report.cut_short) {
+                (Some(found), _) => Some(format!("the check found a failure: {}", found.what)),
+                (None, Some(why)) => Some(format!("the check was cut short: {why}")),
+                (None, None) => is_worse.then(|| {
+                    "the check found what the last one had not: `since` names it".to_owned()
+                }),
+            }
+        }
         "app.explore" => {
             let report = read::<ExploreReport>(answer)?;
             match (report.found, report.cut_short) {

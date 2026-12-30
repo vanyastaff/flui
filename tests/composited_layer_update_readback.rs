@@ -161,7 +161,7 @@ fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) 
         box_node(RenderFlex::row())
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderTransform::new(seed))
+                    box_node(Mounted::new(RenderTransform::new(seed)))
                         .label("transform")
                         .child(content),
                 ),
@@ -181,8 +181,9 @@ fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) 
 }
 
 fn set_transform(owner: &mut PipelineOwner, id: flui_foundation::RenderId, matrix: Matrix4) {
-    let updated = owner
-        .update_render_object::<RenderTransform>(id, |transform| transform.set_transform(matrix));
+    let updated = owner.update_render_object::<Mounted<RenderTransform>>(id, |transform| {
+        transform.update(&mut RenderTransform::new(matrix))
+    });
     assert!(updated.is_some(), "transform node is a RenderTransform");
 }
 
@@ -792,11 +793,11 @@ fn decoration_filters_read_the_interpolated_colour_and_keep_batch_identity() {
     let image = Image::from_rgba8(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]);
     let (root, _) = tree::mount(
         &mut owner,
-        box_node(RenderCustomPaint::new(
+        box_node(Mounted::new(RenderCustomPaint::new(
             Some(Rc::new(FilterPainter(image))),
             None,
             Size::new(16.0, 16.0),
-        )),
+        ))),
     );
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));
@@ -889,11 +890,11 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
             let (root, _) = tree::mount(
                 &mut owner,
-                box_node(RenderCustomPaint::new(
+                box_node(Mounted::new(RenderCustomPaint::new(
                     Some(Rc::new(ImagePainter(BoxDecoration::with_image(image)))),
                     None,
                     Size::new(16.0, 16.0),
-                )),
+                ))),
             );
             owner.set_root_id(Some(root));
             owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));

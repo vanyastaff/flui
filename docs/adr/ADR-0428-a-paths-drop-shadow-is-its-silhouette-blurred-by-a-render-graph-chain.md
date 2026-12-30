@@ -125,7 +125,7 @@ The shadows one segment shows take these passes together, their tiles side by si
 The transients come from the layer pool and alias; the graph gives each write its load and
 store. The tile holds premultiplied white times coverage. A quad of the segment around the shadow
 shows it at the offset, tinted by the colour, under the recorded clip and scissor; `composite_group_texture`
-draws one that a mask cuts or another mode than `SrcOver` mixes.
+draws one that a mask cuts, or that the blender cannot mix by its mode as coverage (ADR-0429 §4).
 
 ### §3 Pipelines
 

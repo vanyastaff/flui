@@ -15,8 +15,9 @@ use flui_painting::{PaintRecord, PaintSource, PaintValue, RecordField};
 use flui_testing::scenario::Tester;
 use flui_view::prelude::*;
 use flui_widgets::{
-    AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, Column, DefaultTextStyle, Icon,
-    IconCommand, IconData, IconPath, IconTheme, IconThemeData, SizedBox, Text,
+    AnimatedDefaultTextStyle, AnimatedIcon, AnimatedIconData, Column, DefaultTextLimits,
+    DefaultTextStyle, Icon, IconCommand, IconData, IconPath, IconTheme, IconThemeData, SizedBox,
+    Text,
 };
 
 use flui_testing::fixture::Constrain;
@@ -203,10 +204,9 @@ impl StatelessView for Merged {
 /// `style` merged into a scope of the size `around` and the live colour `ink`, one line long.
 fn merged_into(around: f64, ink: PaintValue<Color>, style: TextStyle) -> BoxedView {
     let scope = DefaultTextStyle::new(TextStyle::new().with_font_size(around), Merged { style })
-        .live_color(ink)
-        .max_lines(1)
-        .overflow(TextOverflow::Ellipsis);
-    SizedBox::new(60.0, 60.0).child(scope).boxed()
+        .live_color(ink);
+    let limits = DefaultTextLimits::new(1, TextOverflow::Ellipsis, scope);
+    SizedBox::new(60.0, 60.0).child(limits).boxed()
 }
 
 /// The size of the font of the one text.
@@ -237,7 +237,7 @@ pub(crate) fn a_merged_scope_keeps_what_its_style_leaves_unset() {
         ])
         .boxed()
     });
-    // One line each and its ellipsis, as the scope above caps them.
+    // One line each and its ellipsis, as the limits above cap them.
     assert_eq!(before, [INK, INK, Color::RED, Color::RED]);
     assert_eq!(after, [NEXT, NEXT, Color::RED, Color::RED]);
 }

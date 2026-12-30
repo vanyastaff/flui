@@ -30,6 +30,7 @@ mod preferred_size;
 mod rotated_box;
 mod sized_box;
 mod sized_overflow_box;
+mod space_3d;
 mod table;
 mod transform;
 mod transform_3d;
@@ -71,6 +72,7 @@ const PAGES: &[&Page] = &[
     &rotated_box::PAGE,
     &sized_box::PAGE,
     &sized_overflow_box::PAGE,
+    &space_3d::PAGE,
     &table::PAGE,
     &transform::PAGE,
     &transform_3d::PAGE,

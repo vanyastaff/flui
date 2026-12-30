@@ -224,7 +224,7 @@ snapshot of a window is a copy of the image it shows, stripes and all.
 ### 3. By window
 
 - Good, because it is one flag.
-- Bad, because the default window of Windows 11 is on Mica and gets none, and a translucent group in an
+- Bad, because a window on a material gets none, and a translucent group in an
   opaque window gets fringes.
 
 ### 4. Two keys

@@ -5,6 +5,7 @@
 
 use flui_material::{Card, CardThemeData, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
+use flui_rendering::layout::Mounted;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::ColoredBox;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -33,7 +34,8 @@ pub fn card_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
 
     let (color, elevation) = t
         .frame()
-        .read::<RenderPhysicalModel, (Color, f64)>(&find::root(), |material| {
+        .read::<Mounted<RenderPhysicalModel>, (Color, f64)>(&find::root(), |material| {
+            let material = material.configuration();
             (material.color(), material.elevation())
         })
         .expect("Card must compose one Material surface");

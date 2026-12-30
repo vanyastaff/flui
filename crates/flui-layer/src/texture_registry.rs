@@ -66,8 +66,8 @@ pub struct TextureIdsExhaustedError;
 /// What the raster backend applies before rendering: the newest frame of each
 /// texture that received one, as an image or as a surface, and the ids to
 /// release. A texture has at most one entry in `frames` and `surfaces`
-/// together.
-#[derive(Debug, Default)]
+/// together. A clone shares their pixels.
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct TextureUpdates {
     /// The newest CPU frame per texture since the previous update.

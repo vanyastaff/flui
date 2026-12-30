@@ -108,7 +108,8 @@ impl Label {
             return None;
         }
         let metrics = line.metrics();
-        let at_the_left = metrics.inline_min_coord == 0.0 && metrics.hanging_advance == 0.0;
+        let at_the_left =
+            metrics.inline_min_coord + metrics.indent == 0.0 && metrics.hanging_advance == 0.0;
         if !at_the_left {
             return None;
         }

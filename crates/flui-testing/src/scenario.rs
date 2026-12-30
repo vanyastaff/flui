@@ -44,6 +44,7 @@ mod golden;
 mod headless;
 mod held_pointer;
 mod in_process;
+mod layout_pin;
 pub mod matcher;
 mod platform;
 mod report;

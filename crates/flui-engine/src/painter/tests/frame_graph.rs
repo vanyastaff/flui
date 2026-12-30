@@ -83,7 +83,10 @@ pub(super) fn lowered_onto(
     if painter.partial_rects.is_empty() {
         share_all(
             &mut items,
-            PixelBox::of_size(size),
+            crate::record::command_ir::Onto {
+                pixels: PixelBox::of_size(size),
+                sources: painter.blends,
+            },
             &mut painter.segment_pool,
         );
     } else {
@@ -91,7 +94,7 @@ pub(super) fn lowered_onto(
             .partial_rects
             .iter_mut()
             .map(PartialRectRun::shared_part);
-        share_targets(&mut items, rects, &mut painter.segment_pool);
+        share_targets(&mut items, rects, painter.blends, &mut painter.segment_pool);
     }
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
@@ -651,7 +654,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
 fn shown_runs(frame: &FrameGraph, items: &[DrawItem]) -> Vec<u32> {
     let shown = items.iter().flat_map(|item| match item {
         DrawItem::Backdrop(op) => {
-            let shown = op.stage.and_then(|stage| frame.backdrop(stage).1);
+            let shown = op.stage.and_then(|stage| frame.backdrop(stage).2);
             Vec::from_iter(shown.map(|shown| shown.run))
         }
         DrawItem::Segment(segment) => runs_beneath(segment),
@@ -806,7 +809,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     );
 
     let (content, _) = frame.layer(layer.stage);
-    let (runs, _) = frame.backdrop(backdrop.stage.expect("a lowered read"));
+    let (runs, ..) = frame.backdrop(backdrop.stage.expect("a lowered read"));
     let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(runs.start));
     let backdrop_bytes = std::iter::once(copy)
         .chain(effect.iter().copied())

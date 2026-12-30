@@ -291,16 +291,12 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // down.
     let kept = clamp(in.inside + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
     let coverage = max(kept.x + kept.y - 1.0, 0.0) * max(kept.z + kept.w - 1.0, 0.0);
-    // `linearToSrgbVec3` with no branch. The vertex stage finds the light, since a pixel is dear to an
-    // integrated GPU (ADR-0571 §2).
-    let light = in.light.rgb / max(in.light.a, 1e-6);
-    let far = abs(light);
-    let bent = 1.055 * pow(far, vec3<f32>(1.0 / 2.4)) - 0.055;
-    let encoded = sign(light) * select(bent, 12.92 * far, far <= vec3<f32>(0.0031308));
+    // The vertex stage finds the light, since a pixel is dear to an integrated GPU (ADR-0571 §2).
+    let encoded = linearToSrgb(in.light.rgb / max(in.light.a, 1e-6));
     // A colour and its alpha go by curves of their own, which may leave more colour than the alpha
     // is for.
     let bounded = clamp(encoded, patches.low.rgb, patches.high.rgb);
-    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.clip_position.xy);
+    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.world_pos);
     let color = vec4<f32>(straight.rgb * straight.a, straight.a) * patches.placed.z;
     return ShadedFragment(color, coverage * clip_alpha);
 }

@@ -4,16 +4,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Mix, Step};
+use flui_driver::explore::{Defect, Exploration, Found, Mix, Step};
 use flui_driver::trace::CodegenOptions;
 use flui_driver::{Driver, Error, Explore, Interrupt};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::explore::{
-    ExploreParams, ExploreReport, FoundFailure, MAX_REFUSED, MAX_SILENT, SHORTENING_SECONDS,
+    ExploreParams, ExploreReport, FoundFailure, MAX_DEFECTS, MAX_REFUSED, MAX_SILENT,
+    MAX_STEPS_TO_A_DEFECT, SHORTENING_SECONDS, ScreenDefect,
 };
 
 use super::BuildOf;
-use super::built_app::BuiltApp;
+use super::built_app::{BuiltApp, Heap};
 use crate::agent::explorer::Explores;
 use crate::build::platform::BuildUnit;
 use crate::error::CliError;
@@ -29,14 +30,15 @@ pub(super) fn explorer() -> Arc<Explores> {
 
 fn explore(params: &ExploreParams, interrupt: &Interrupt) -> Result<ExploreReport, ErrorObject> {
     let build = BuildOf::Exploration(Stop::from(interrupt));
-    let app =
-        BuiltApp::build(&BuildUnit::DefaultBinary, false, &build).map_err(|why| not_built(&why))?;
+    let app = BuiltApp::build(&BuildUnit::DefaultBinary, false, Heap::AsItIs, &build)
+        .map_err(|why| not_built(&why))?;
     let mut explore =
         Explore::new(|| Driver::launch(app.launch().quiet().interruptible(interrupt)))
             .seed(params.seed)
             .steps(u32::MAX)
             .lasting(params.looks_for())
             .shortening_for(Duration::from_secs(SHORTENING_SECONDS.into()))
+            .audits([])
             .interruptible(interrupt);
     if params.keyboard {
         explore = explore.mix(Mix::KEYBOARD);
@@ -46,11 +48,11 @@ fn explore(params: &ExploreParams, interrupt: &Interrupt) -> Result<ExploreRepor
     }
     match explore.run() {
         Ok(explored) => Ok(told(&explored, app.name())),
-        Err(why) => Err(not_explored(&why)),
+        Err(why) => Err(not_explored(&why, "explored")),
     }
 }
 
-fn not_built(why: &CliError) -> ErrorObject {
+pub(in crate::commands) fn not_built(why: &CliError) -> ErrorObject {
     let why = match why {
         CliError::BuildFailed { .. } => {
             format!("{why}; a reload answers with the compiler's errors")
@@ -61,10 +63,10 @@ fn not_built(why: &CliError) -> ErrorObject {
     ErrorObject::new(ErrorCode::Platform, why).retry(Retry::Never)
 }
 
-/// Why the application could not be explored. It is of a process the exploration started: told with a
+/// Why the application could not be `what`, explored or checked. It is of a process the exploration started: told with a
 /// code and a handle of its own, the client would take it for one of the app it is connected to.
-fn not_explored(why: &Error) -> ErrorObject {
-    let told = format!("the app cannot be explored: {why}");
+pub(in crate::commands) fn not_explored(why: &Error, what: &str) -> ErrorObject {
+    let told = format!("the app cannot be {what}: {why}");
     ErrorObject::new(ErrorCode::Platform, told).retry(Retry::Never)
 }
 
@@ -77,32 +79,76 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
     report.launches = explored.launches;
     report.screens = count(explored.screens);
     report.places = count(explored.places.len());
-    let steps = |of: &[Step], most: usize| -> Vec<String> {
-        of.iter().take(most).map(ToString::to_string).collect()
-    };
+    let steps =
+        |of: &[Step], most: usize| -> Vec<String> { of.iter().take(most).map(brief).collect() };
     report.silent = steps(&explored.silent, MAX_SILENT);
     report.refused = steps(&explored.refused, MAX_REFUSED);
+    report.audits = explored.audits;
+    report.truncated = explored.truncated;
+    report.not_checked.clone_from(&explored.not_checked);
+    let defects = explored.defects.iter();
+    report.defects = defects.take(MAX_DEFECTS).map(defect).collect();
+    report.more_defects = count(explored.defects.len().saturating_sub(MAX_DEFECTS));
     report.cut_short.clone_from(&explored.cut_short);
-    report.found = explored.found.first().map(|found| {
-        let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
-        let mut failure = FoundFailure::default();
-        failure.what = found.violation.to_string();
-        failure.steps = found.steps.iter().map(ToString::to_string).collect();
-        failure.is_minimal = found.is_minimal;
-        failure.failed = found.again.failed;
-        failure.runs = found.again.runs;
-        // A test that cannot be written is no reason to keep the failure back.
-        failure.test = found.to_test(&CodegenOptions::new(TEST, &launch)).ok();
-        failure
-    });
+    report.found = explored
+        .found
+        .first()
+        .map(|found| failure_told(found, binary));
     report
+}
+
+fn defect(of: &Defect) -> ScreenDefect {
+    let mut told = ScreenDefect::new(of.rule, brief(&of.detail));
+    told.element = of.named().as_ref().map(brief);
+    told.elements = of.elements;
+    told.is_seen_again = of.is_seen_again;
+    let steps = (of.steps.len() <= MAX_STEPS_TO_A_DEFECT).then_some(&of.steps);
+    told.steps = steps.map(|steps| steps.iter().map(brief).collect());
+    told
+}
+
+/// The most steps of a failure a client is told.
+const STEPS_TOLD: usize = 50;
+
+/// The longest test a client is told, in bytes.
+const LONGEST_TEST: usize = 32 * 1024;
+
+/// The longest text of the application's in an answer, in bytes: a button may be named by a whole letter,
+/// and the endpoint keeps a megabyte for a client.
+const LONGEST_TEXT: usize = 1000;
+
+/// `text` as an answer holds it.
+pub(in crate::commands) fn brief(text: &impl ToString) -> String {
+    let mut text = text.to_string();
+    if text.len() > LONGEST_TEXT {
+        text.truncate(text.floor_char_boundary(LONGEST_TEXT));
+        text.push('…');
+    }
+    text
+}
+
+/// `found` as a client of the run reads it, in an application whose binary is `binary`.
+pub(in crate::commands) fn failure_told(found: &Found, binary: &str) -> FoundFailure {
+    let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
+    let mut failure = FoundFailure::default();
+    failure.what = brief(&found.violation);
+    failure.steps = found.steps.iter().take(STEPS_TOLD).map(brief).collect();
+    let more = found.steps.len().saturating_sub(STEPS_TOLD);
+    failure.more_steps = u32::try_from(more).unwrap_or(u32::MAX);
+    failure.is_minimal = found.is_minimal;
+    failure.failed = found.again.failed;
+    failure.runs = found.again.runs;
+    // A test that cannot be written, or is too long for an answer, is no reason to keep the failure back.
+    let test = found.to_test(&CodegenOptions::new(TEST, &launch)).ok();
+    failure.test = test.filter(|test| test.len() <= LONGEST_TEST);
+    failure
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Exploration, MAX_REFUSED, MAX_SILENT, told};
+    use super::{Exploration, MAX_DEFECTS, MAX_REFUSED, MAX_SILENT, MAX_STEPS_TO_A_DEFECT, told};
 
     fn tap(name: &str) -> Value {
         json!({ "act": { "on": [{ "role": "button", "name": { "match": "exact", "text": name } }, "tap"] } })
@@ -125,6 +171,14 @@ mod tests {
                 "first": 19, "runs": 12, "is_minimal": true, "again": { "failed": 2, "runs": 3 },
                 "times": 1, "patience": { "secs": 0, "nanos": 500_000_000 },
             }],
+            "audits": 40, "truncated": 7,
+            "not_checked": [{ "rule": "text_contrast", "reason": "a gradient" }],
+            "defects": (0..=MAX_DEFECTS).map(|at| json!({
+                "rule": "unnamed", "detail": format!("no name {at}"), "elements": 2,
+                "element": { "role": "button", "identifier": "help" },
+                "steps": (0..at).map(|_| tap("Add")).collect::<Vec<_>>(),
+                "is_seen_again": at != 1,
+            })).collect::<Vec<_>>(),
             "cut_short": "the app did not start again",
         }))
         .expect("an exploration");
@@ -141,6 +195,22 @@ mod tests {
         assert_eq!(
             report.cut_short.as_deref(),
             Some("the app did not start again")
+        );
+        assert_eq!((report.audits, report.more_defects), (40, 1));
+        assert_eq!(report.truncated, 7);
+        assert_eq!(report.not_checked.len(), 1);
+        assert_eq!(report.defects.len(), MAX_DEFECTS);
+        let second = &report.defects[1];
+        assert_eq!(second.element.as_deref(), Some("button #help"));
+        assert_eq!((second.elements, second.detail.as_str()), (2, "no name 1"));
+        assert!(!second.is_seen_again && report.defects[2].is_seen_again);
+        let ways = report
+            .defects
+            .iter()
+            .map(|it| it.steps.as_ref().map(Vec::len));
+        assert!(
+            ways.eq((0..MAX_DEFECTS).map(|at| (at <= MAX_STEPS_TO_A_DEFECT).then_some(at))),
+            "a way too long is left out, not cut"
         );
         let found = report.found.expect("the failure");
         assert!(found.what.contains("three is too many"), "{found:?}");

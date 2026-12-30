@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use parley::Layout;
+use parley::{Alignment, Layout};
 
 use super::cutting::{CutLine, Hidden};
 use super::display::Placed;
@@ -230,10 +230,11 @@ impl ParagraphLayout {
             .parley_lines()
             .into_iter()
             .flat_map(move |layout| standing(layout, self.kept(), cuts));
+        let justified = self.alignment == Some(Alignment::Justify);
         let label = self
             .shaping
             .label()
-            .map(|label| alone(label, self.line_start(label.line.advance)));
+            .map(|label| alone(label, self.line_start(0.0, label.line.advance)));
         set.chain(label).map(move |stands| {
             let hyphen = match (stands.cut, &stands.line) {
                 (None, KeptLine::Set(line)) => Hyphen::ending(line, self.shaping.hyphenated()),
@@ -243,7 +244,7 @@ impl ParagraphLayout {
                 (Some(cut), _) => (self.start_of(cut), cut.shown, cut.hang),
                 (None, KeptLine::Set(line)) => (
                     stands.line.origin().0,
-                    Self::visible_line_width(line, self.shaping.hyphenated()),
+                    Self::visible_line_width(line, self.shaping.hyphenated(), justified),
                     line.metrics().hanging_advance,
                 ),
                 (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
@@ -282,6 +283,11 @@ impl ParagraphLayout {
         } else {
             0.0
         };
-        hanging + self.line_start(cut.shown)
+        let start = hanging + self.line_start(cut.indent, cut.shown);
+        if self.shaping.is_rtl() {
+            start
+        } else {
+            start + cut.indent
+        }
     }
 }

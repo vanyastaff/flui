@@ -29,9 +29,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR,
     DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-    DWMWCP_ROUNDSMALL, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
+    DWMWCP_ROUNDSMALL, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::core::w;
 
@@ -148,9 +150,11 @@ impl Win32WindowError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WindowsBackdrop {
-    /// As the desktop window manager decides.
+    /// As the desktop window manager decides: a tint in the title bar and none
+    /// behind the content, which is how an opaque window opens.
     Auto,
-    /// None: an opaque window.
+    /// None, in the title bar either: in the dark theme an active window's is
+    /// black.
     None,
     /// Mica, the long-lived window's material: a tint of the desktop
     /// wallpaper.
@@ -196,11 +200,12 @@ fn from_system<F: Copy, S: PartialEq + Copy>(table: &[(F, S)], value: S) -> Opti
         .map(|(flui, _)| *flui)
 }
 
-/// The backdrop each material of the contract is: none for an opaque
-/// window, Mica for the system's.
+/// The backdrop each material of the contract is: for an opaque window the one
+/// every window has unless it asks, which is behind its title bar at most, and
+/// Mica for the system's.
 const fn system_backdrop(material: WindowMaterial) -> DWM_SYSTEMBACKDROP_TYPE {
     match material {
-        WindowMaterial::Opaque => DWMSBT_NONE,
+        WindowMaterial::Opaque => DWMSBT_AUTO,
         WindowMaterial::System => DWMSBT_MAINWINDOW,
     }
 }
@@ -216,12 +221,13 @@ fn set_system_backdrop(
 }
 
 /// Whether the desktop window manager draws a backdrop behind `hwnd` now,
-/// whatever wrote it: the Mica a window opens with, an applied
+/// whatever wrote it: the material a window opens on, an applied
 /// `SetMaterial`, the extension's [`Win32Window::set_backdrop`]. A window's
 /// snapshot reads it here rather than remembering what it wrote, so no path
 /// that writes the attribute can leave the fact behind; each path publishes
-/// the snapshot after its write (ADR-0469 §1). A build below the gate, a
-/// failed read, `None` and `Auto` draw none.
+/// the snapshot after its write (ADR-0469 §1). A write through the raw window
+/// handle is seen here too, and [`extend_frame`] hears of FLUI's own alone. A
+/// build below the gate, a failed read, `None` and `Auto` draw none.
 pub(super) fn draws_backdrop(hwnd: HWND, material: flui_platform::WindowCapability) -> bool {
     material.is_available()
         && get(hwnd, SYSTEM_BACKDROP).is_ok_and(|value| {
@@ -230,6 +236,27 @@ pub(super) fn draws_backdrop(hwnd: HWND, material: flui_platform::WindowCapabili
                 Some(WindowsBackdrop::Mica | WindowsBackdrop::MicaAlt | WindowsBackdrop::Acrylic)
             )
         })
+}
+
+/// Has the system's frame reach under the content as far as the window needs: all of it for a
+/// backdrop, which the desktop window manager draws in its frame alone, and not at all under an
+/// opaque window, whose title bar then is as every other window's. A window whose title bar is not
+/// the system's has its shadow for a line of the frame, over which its content lies.
+pub(super) fn extend_frame(hwnd: HWND, has_backdrop: bool, has_system_title_bar: bool) {
+    let (sides, top) = match (has_backdrop, has_system_title_bar) {
+        (true, _) => (-1, -1),
+        (false, true) => (0, 0),
+        (false, false) => (0, 1),
+    };
+    let margins = MARGINS {
+        cxLeftWidth: sides,
+        cxRightWidth: sides,
+        cyTopHeight: top,
+        cyBottomHeight: sides,
+    };
+    // SAFETY: the call reads the stack-local `margins` for its time; a handle that names no window
+    // only makes it fail.
+    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) };
 }
 
 /// Draw `material` behind `hwnd`, on a build the gate let through; the
@@ -460,6 +487,7 @@ impl Win32Window<'_> {
         // The extension bypasses `SetMaterial`: the snapshot it publishes
         // reads the backdrop it left, so the frames clear to match.
         let _ = super::proc::with_window_context(hwnd, "set_backdrop", |ctx| {
+            ctx.ground_changed(hwnd);
             ctx.publish_window_state(hwnd);
         });
         set
@@ -639,7 +667,7 @@ mod material_tests {
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMSBT_NONE};
+    use windows::Win32::Graphics::Dwm::{DWMSBT_AUTO, DWMSBT_MAINWINDOW};
 
     use super::super::WindowsWindow;
     use super::{
@@ -655,11 +683,14 @@ mod material_tests {
 
     fn open(
         platform: &crate::WindowsPlatform,
+        material: WindowMaterial,
     ) -> (Rc<dyn HostWindow>, HWND, Rc<RecordingWindowHandler>) {
         let handler = RecordingWindowHandler::new();
         let window = platform
             .open_window(
-                WindowOptions::default().title("flui material"),
+                WindowOptions::default()
+                    .title("flui material")
+                    .material(material),
                 handler.clone(),
             )
             .expect("a Win32 window opens");
@@ -692,7 +723,7 @@ mod material_tests {
     fn below_the_gate_a_material_is_not_on_this_device() {
         let platform = crate::WindowsPlatform::at_build(WindowsBuild::from_number(22000), None)
             .expect("platform");
-        let (window, hwnd, _handler) = open(&platform);
+        let (window, hwnd, _handler) = open(&platform, WindowMaterial::System);
         assert_eq!(
             platform.window_capabilities().material().availability(),
             Availability::Unavailable
@@ -721,34 +752,32 @@ mod material_tests {
 
     /// On this machine's build, each material is the backdrop the desktop
     /// window manager holds for the window once the command applied, and the
-    /// window publishes the backdrop it left, the Mica it opens on and the
-    /// extension's included; a command admitted before the window closed
-    /// answers `Closed`.
+    /// window publishes the backdrop it left, the one it opens on and the
+    /// extension's included; a window that asked for none opens without; a
+    /// command admitted before the window closed answers `Closed`.
     fn from_the_gate_on_each_material_reaches_the_desktop_window_manager() {
         let platform = crate::WindowsPlatform::try_new().expect("platform");
         if super::super::material::gate(WindowsBuild::read()).is_err() {
             eprintln!("skipped: this machine's build is below the system backdrop's");
             return;
         }
-        let (window, hwnd, handler) = open(&platform);
+        let (window, hwnd, _handler) = open(&platform, WindowMaterial::Opaque);
+        assert_eq!(held(hwnd), DWMSBT_AUTO.0, "it asked for none");
+        assert!(!window.state().backdrop, "and has none");
+        window.close_now();
+
+        let (window, hwnd, handler) = open(&platform, WindowMaterial::System);
         let _opened = handler.take_calls();
         assert_eq!(
             window.state().capabilities.material(),
             flui_platform::WindowCapability::Native
         );
-        assert_eq!(
-            held(hwnd),
-            DWMSBT_MAINWINDOW.0,
-            "it opens with the system's"
-        );
-        assert!(
-            window.state().backdrop,
-            "the Mica it opens on is a backdrop"
-        );
+        assert_eq!(held(hwnd), DWMSBT_MAINWINDOW.0, "it opens on Mica");
+        assert!(window.state().backdrop, "which is a backdrop");
         for (material, backdrop) in [
-            (WindowMaterial::Opaque, DWMSBT_NONE),
+            (WindowMaterial::Opaque, DWMSBT_AUTO),
             (WindowMaterial::System, DWMSBT_MAINWINDOW),
-            (WindowMaterial::Opaque, DWMSBT_NONE),
+            (WindowMaterial::Opaque, DWMSBT_AUTO),
         ] {
             assert_eq!(
                 window.admit_and_apply(WindowCommand::SetMaterial(material)),

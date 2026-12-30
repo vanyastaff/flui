@@ -139,6 +139,7 @@ type ButtonBuilder = Rc<dyn Fn(&ToolbarItemsController, &dyn BuildContext) -> Bo
 pub struct ToolbarItems {
     items: Vec<BoxedView>,
     button: Option<ButtonBuilder>,
+    row_height: f64,
     controller: Option<ToolbarItemsController>,
     site: CreationSite,
 }
@@ -151,6 +152,7 @@ impl ToolbarItems {
         Self {
             items,
             button: None,
+            row_height: f64::INFINITY,
             controller: None,
             site: CreationSite::here(),
         }
@@ -171,6 +173,15 @@ impl ToolbarItems {
         self
     }
 
+    /// The most height the row gives its items and its button. The column gives them the room
+    /// there is, so a button that asks for 48 px stands 44 px tall in a row of 44 and 48 px tall
+    /// in the column. Without it, or where it is negative or not a number, the row has no cap.
+    #[must_use]
+    pub fn row_height(mut self, row_height: f64) -> Self {
+        self.row_height = row_height;
+        self
+    }
+
     /// Expands and reports through `controller` in place of the toolbar's
     /// own.
     #[must_use]
@@ -185,6 +196,7 @@ impl fmt::Debug for ToolbarItems {
         f.debug_struct("ToolbarItems")
             .field("items", &self.items.len())
             .field("button", &self.button.is_some())
+            .field("row_height", &self.row_height)
             .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
@@ -272,6 +284,7 @@ impl ViewState<ToolbarItems> for ToolbarItemsState {
         ExcludeFocus::new(ToolbarRow {
             expanded: controller.is_expanded(),
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
+            row_height: view.row_height,
             split: controller.inner.split.clone(),
             children,
         })
@@ -329,6 +342,7 @@ fn plain_button(controller: &ToolbarItemsController, ctx: &dyn BuildContext) -> 
 struct ToolbarRow {
     expanded: bool,
     direction: TextDirection,
+    row_height: f64,
     split: ToolbarItemsSplit,
     children: Vec<BoxedView>,
 }
@@ -338,6 +352,7 @@ impl fmt::Debug for ToolbarRow {
         f.debug_struct("ToolbarRow")
             .field("expanded", &self.expanded)
             .field("direction", &self.direction)
+            .field("row_height", &self.row_height)
             .field("children", &self.children.len())
             .finish_non_exhaustive()
     }
@@ -360,6 +375,7 @@ impl flui_view::RenderView for ToolbarRow {
         RenderToolbarItems::new(self.split.clone())
             .with_expanded(self.expanded)
             .with_text_direction(self.direction)
+            .with_row_height(self.row_height)
     }
 
     fn update_render_object(
@@ -371,6 +387,7 @@ impl flui_view::RenderView for ToolbarRow {
         impact |= render_object.set_split(self.split.clone());
         impact |= render_object.set_expanded(self.expanded);
         impact |= render_object.set_text_direction(self.direction);
+        impact |= render_object.set_row_height(self.row_height);
         impact
     }
 

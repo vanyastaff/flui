@@ -19,7 +19,7 @@ use super::trace::{printable, test_name, write_new};
 use crate::build::platform::BuildUnit;
 use crate::commands::mcp;
 use crate::commands::run::BuildOf;
-use crate::commands::run::built_app::BuiltApp;
+use crate::commands::run::built_app::{BuiltApp, Heap};
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::{interrupt, ui};
 
@@ -39,7 +39,7 @@ pub(super) struct Exploring {
     #[arg(long, value_name = "N", default_value_t = 300)]
     steps: u32,
     /// Take no step once this time went by, such as `90s` or `10m`. A failure found by then is still
-    /// shortened
+    /// shortened, and the ways to the defects are, for 30 seconds at most
     #[arg(long = "for", value_name = "TIME", value_parser = mcp::time)]
     lasting: Option<Duration>,
     /// Go on until this many different failures are found
@@ -119,6 +119,7 @@ pub(super) fn execute(asked: Exploring, session: Option<&Path>) -> CliResult<()>
     let app = BuiltApp::build(
         &unit,
         ui::policy().verbosity == ui::Verbosity::Verbose,
+        Heap::AsItIs,
         &BuildOf::Run,
     )?;
     let names_a_binary = asked.launch.is_none() && !matches!(unit, BuildUnit::Example(_));
@@ -171,6 +172,7 @@ fn explore(asked: &Exploring, app: &BuiltApp) -> CliResult<Exploration> {
         .steps(asked.steps)
         .failures(usize::try_from(asked.failures).unwrap_or(usize::MAX))
         .interruptible(stop)
+        .audits([])
         .watch(|progress| spinner.say(told(progress)));
     if let Some(lasting) = asked.lasting {
         explore = explore.lasting(lasting);
@@ -201,15 +203,14 @@ fn explore(asked: &Exploring, app: &BuiltApp) -> CliResult<Exploration> {
 
 /// `progress` as the line a person waits by.
 fn told(progress: &Progress) -> String {
-    progress.shortening.map_or_else(
-        || {
-            format!(
-                "Exploring: {} steps, {} screens, {} places of the code",
-                progress.steps, progress.screens, progress.places
-            )
-        },
-        |steps| format!("Shortening a failure: {steps} steps are left of it"),
-    )
+    match (progress.shortening, progress.ways) {
+        (Some(steps), _) => format!("Shortening a failure: {steps} steps are left of it"),
+        (None, Some(defects)) => format!("Shortening the ways to {defects} defects"),
+        (None, None) => format!(
+            "Exploring: {} steps, {} screens, {} places of the code",
+            progress.steps, progress.screens, progress.places
+        ),
+    }
 }
 
 /// Prints `explored` on standard output: a `drive.exploration` event with `--json`, else text.

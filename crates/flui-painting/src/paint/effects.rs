@@ -7,6 +7,7 @@ use std::{borrow::Cow, num::NonZeroU64, sync::Arc};
 
 use flui_foundation::AtomicIdMint;
 
+use super::digest::Digest;
 use super::{FilterAmount, FilterLength, NonFiniteParameter, UnitAmount};
 
 static COLOR_LUT_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -63,15 +64,16 @@ pub struct ColorLut {
 impl std::fmt::Debug for ColorLut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.kind {
-            ColorLutKind::Lut1d(_) => f
+            ColorLutKind::Lut1d(texels) => f
                 .debug_struct("ColorLut")
                 .field("dimension", &0_u8)
+                .field("texels", &Digest::of(&texels[..]))
                 .field("modifies_transparent", &self.modifies_transparent)
                 .finish_non_exhaustive(),
             ColorLutKind::Lut3d { dimension, texels } => f
                 .debug_struct("ColorLut")
                 .field("dimension", dimension)
-                .field("bytes", &texels.len())
+                .field("texels", &Digest::of(texels))
                 .field("modifies_transparent", &self.modifies_transparent)
                 .finish_non_exhaustive(),
         }
@@ -1270,7 +1272,7 @@ impl std::hash::Hash for CubicResampler {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ImageSampling {
-    /// The nearest source pixel.
+    /// The source pixel the point falls in; on the line between two, the right or the lower one.
     Nearest,
     /// Bilinear interpolation between the four nearest pixels.
     #[default]

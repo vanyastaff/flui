@@ -51,7 +51,10 @@ const CONTENT: f64 = 200.0;
 
 /// A decorated sliver labelled `decorated` painting `decoration` at `position`.
 fn decorated(decoration: BoxDecoration, position: DecorationPosition) -> TreeNode {
-    sliver_node(RenderDecoratedSliver::new(decoration).with_position(position)).label("decorated")
+    sliver_node(Mounted::new(
+        RenderDecoratedSliver::new(decoration).with_position(position),
+    ))
+    .label("decorated")
 }
 
 /// A plain blue decoration.
@@ -344,14 +347,16 @@ pub(super) fn harness_decorated_sliver_over_an_unbounded_list_is_finite() {
             viewport(
                 axis,
                 50.0,
-                [sliver_node(RenderDecoratedSliver::new(blue()))
-                    .label("decorated")
-                    .child(
-                        sliver_node(EndlessSliver {
-                            constraints: seen.clone(),
-                        })
-                        .label("endless"),
-                    )],
+                [
+                    sliver_node(Mounted::new(RenderDecoratedSliver::new(blue())))
+                        .label("decorated")
+                        .child(
+                            sliver_node(EndlessSliver {
+                                constraints: seen.clone(),
+                            })
+                            .label("endless"),
+                        ),
+                ],
             ),
         );
         let constraints = seen.borrow().expect("the child was laid out");
@@ -373,7 +378,7 @@ pub(super) fn harness_decorated_sliver_over_an_unbounded_list_is_finite() {
                 axis,
                 0.0,
                 [sliver_node(UnboundedCrossAxisSliver).child(
-                    sliver_node(RenderDecoratedSliver::new(blue()))
+                    sliver_node(Mounted::new(RenderDecoratedSliver::new(blue())))
                         .label("decorated")
                         .child(
                             sliver_node(PaintingSliver {
@@ -426,7 +431,7 @@ pub(super) fn harness_decorated_sliver_paints_nothing_when_its_child_is_invisibl
                 "of zero extent",
                 0.0,
                 vec![
-                    sliver_node(RenderDecoratedSliver::new(blue()))
+                    sliver_node(Mounted::new(RenderDecoratedSliver::new(blue())))
                         .label("decorated")
                         .child(content(axis, 0.0, CROSS)),
                     filler(axis, 400.0),
@@ -473,7 +478,7 @@ pub(super) fn harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slic
                     axis,
                     pixels,
                     [
-                        sliver_node(RenderDecoratedSliver::new(rounded(10.0)))
+                        sliver_node(Mounted::new(RenderDecoratedSliver::new(rounded(10.0))))
                             .label("decorated")
                             .child(content(axis, CONTENT, CROSS)),
                         filler(axis, 300.0),
@@ -649,20 +654,20 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
 
         let mut run = run(DecorationPosition::Background);
         let id = run.id("decorated");
-        let mut impacts = Vec::new();
-        run.update_paint::<RenderDecoratedSliver>(id, |sliver| {
-            impacts.push(sliver.set_position(DecorationPosition::Background));
-            impacts.push(sliver.set_decoration(blue()));
-            impacts.push(sliver.set_position(DecorationPosition::Foreground));
-        });
+        let configure = |run: &mut FrameRun, mut next: RenderDecoratedSliver| {
+            let mut impact = RenderUpdateImpact::NONE;
+            run.update_paint::<Mounted<RenderDecoratedSliver>>(id, |sliver| {
+                impact = sliver.update(&mut next);
+            });
+            impact
+        };
+        let same = RenderDecoratedSliver::new(blue());
+        let moved = same.clone().with_position(DecorationPosition::Foreground);
+        let impacts = [configure(&mut run, same), configure(&mut run, moved)];
         run.pump();
         assert_eq!(
             impacts,
-            vec![
-                RenderUpdateImpact::NONE,
-                RenderUpdateImpact::NONE,
-                RenderUpdateImpact::PAINT
-            ],
+            [RenderUpdateImpact::NONE, RenderUpdateImpact::PAINT],
             "{axis:?}: impacts of a position"
         );
         assert_eq!(
@@ -675,10 +680,9 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
             DecorationImage::new(Image::from_rgba8(2, 2, [0, 255, 0, 255].repeat(4)))
                 .with_fit(BoxFit::Fill),
         );
-        let mut impact = RenderUpdateImpact::NONE;
-        run.update_paint::<RenderDecoratedSliver>(id, |sliver| {
-            impact = sliver.set_decoration(image.clone());
-        });
+        let pictured =
+            RenderDecoratedSliver::new(image).with_position(DecorationPosition::Foreground);
+        let impact = configure(&mut run, pictured);
         run.pump();
         assert_eq!(
             impact,
@@ -822,7 +826,7 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
                 "{case}: no decoration over the stand-in"
             );
             let decorated_id = run.id("decorated");
-            run.update::<RenderDecoratedSliver>(decorated_id, |_| {});
+            run.update::<Mounted<RenderDecoratedSliver>>(decorated_id, |_| {});
             assert!(run.try_pump().is_ok(), "{case}: a later pass");
             assert_eq!(
                 blue_rects(&drawn(&run)),
@@ -836,9 +840,11 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
         // covers the painted content.
         for failure in [Failure::Unrecoverable, Failure::Panic] {
             let case = format!("{axis:?} {failure:?} served from another offset");
-            let run = served_from_another_offset::<RenderDecoratedSliver>(
+            let run = served_from_another_offset::<Mounted<RenderDecoratedSliver>>(
                 axis,
-                |failing| sliver_node(RenderDecoratedSliver::new(blue())).child(failing),
+                |failing| {
+                    sliver_node(Mounted::new(RenderDecoratedSliver::new(blue()))).child(failing)
+                },
                 failure,
                 |run| {
                     assert!(
@@ -871,7 +877,7 @@ pub(super) fn harness_decorated_sliver_follows_the_constraints_over_a_degraded_c
         for degraded in Degraded::ALL {
             let (run, expected) = degraded_child_run(
                 axis,
-                |child| sliver_node(RenderDecoratedSliver::new(blue())).child(child),
+                |child| sliver_node(Mounted::new(RenderDecoratedSliver::new(blue()))).child(child),
                 "decorated",
                 degraded,
             );
@@ -884,7 +890,7 @@ pub(super) fn harness_decorated_sliver_follows_the_constraints_over_a_degraded_c
         for flip in [Flip::Axis, Flip::Growth] {
             let (run, control) = flipped_child_runs(
                 axis,
-                |child| sliver_node(RenderDecoratedSliver::new(blue())).child(child),
+                |child| sliver_node(Mounted::new(RenderDecoratedSliver::new(blue()))).child(child),
                 "decorated",
                 flip,
             );

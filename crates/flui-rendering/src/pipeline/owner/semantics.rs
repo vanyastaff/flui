@@ -320,6 +320,9 @@ struct BuiltSemanticsNode<'f> {
     contained: bool,
     /// See [`PendingSemanticsNode::is_popup`].
     is_popup: bool,
+    /// The label is read in parts, which are the children: the first stands for the node where it is
+    /// a member of a set.
+    label_in_parts: bool,
     /// The node is a popup's page or has one below it.
     holds_popup: bool,
     /// A child, at any depth but not under a set of its own, declares its
@@ -336,7 +339,11 @@ impl BuiltSemanticsNode<'_> {
     /// Whether the node declares its place among the members of a set above it,
     /// itself or through a node below: see [`item_declares_position`].
     fn declares_position(&self) -> bool {
-        item_declares_position(&self.config, self.child_declares_position)
+        // A part is given the place after the node is formed too: see `fragment_config`.
+        let first_part = self.children.first().filter(|_| self.label_in_parts);
+        let below = self.child_declares_position
+            || first_part.is_some_and(SemanticsChild::declares_position);
+        item_declares_position(&self.config, below)
     }
 }
 
@@ -417,6 +424,9 @@ struct PendingSemanticsNode<'f> {
     /// The content merged into the node, which has no node of its own, lies
     /// inside its rect.
     absorbed_inside: bool,
+    /// What is read in place of the node's label where the node is formed; merged into an ancestor,
+    /// it gives the label and these are dropped.
+    label_parts: FrameVec<'f, SemanticsChild<'f>>,
     /// The node is the page of a popup, shown past whatever holds it (ADR-0536 §6): no node
     /// above clips its children, nor is hidden with it.
     is_popup: bool,
@@ -454,6 +464,18 @@ impl<'f> PendingSemanticsNode<'f> {
     /// counts a child with no area as outside its clipping parent and drops
     /// it unless a sibling next to it lies inside.
     fn form(mut self) -> SemanticsChild<'f> {
+        let label_in_parts = !self.label_parts.is_empty();
+        if label_in_parts {
+            debug_assert!(
+                self.children.is_empty(),
+                "BUG: an object with label parts has no children"
+            );
+            self.config.clear_label();
+            self.children = self.label_parts;
+            if let Some(SemanticsChild::Built(first)) = self.children.first_mut() {
+                self.config.move_position_in_set(&mut first.config);
+            }
+        }
         let holds_popup = self.is_popup || self.children.iter().any(SemanticsChild::holds_popup);
         // A reader leaves out a hidden node with all below it, and a popup below is shown.
         if self.hidden_by_clip && !holds_popup {
@@ -480,6 +502,7 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            label_in_parts,
             is_popup: self.is_popup,
             holds_popup,
             child_declares_position: self.children.iter().any(SemanticsChild::declares_position),
@@ -895,6 +918,7 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    label_in_parts: false,
                     is_popup: false,
                     holds_popup: false,
                     child_declares_position: false,
@@ -1198,6 +1222,32 @@ fn build_semantics_fragments_impl<'f>(
         }));
     }
 
+    // Of a node whose label goes nowhere else at all, or may yet: whether it is formed is known
+    // where it is met by what stands above it.
+    let mut label_parts = Vec::new_in(regions.built);
+    if !authored.label_parts.is_empty() && !decisions.children_merge_into_ancestor {
+        let mut parts = RankedFragments::new_in(arena);
+        append_region_fragments(
+            &mut parts,
+            authored.label_parts,
+            id,
+            RegionPlacement::LabelPart,
+            transform,
+            clips,
+            SemanticsAssemblyContext {
+                parent_requires_explicit_node: true,
+                names_a_control: false,
+                ..decisions.child_context
+            },
+            blocks_user_actions,
+            &mut reach,
+            regions,
+        );
+        label_parts.extend(parts.into_list().into_iter().filter_map(|part| match part {
+            SemanticsFragment::Formed(part) => Some(part),
+            SemanticsFragment::Pending(_) => None,
+        }));
+    }
     let (children, absorbed_inside) = merge_child_fragments(
         &mut config,
         &rect,
@@ -1222,13 +1272,20 @@ fn build_semantics_fragments_impl<'f>(
         reveal_rect,
         clip_inside,
         children,
+        label_parts,
         absorbed_inside,
         is_popup: node.is_popup_boundary(),
         hidden_by_clip: clipped.hidden,
     };
 
+    // Nodes formed beneath inherit a language only from a node, so one that states theirs is not
+    // merged away from above them, unless its words name the control it is in.
+    let speaks_for_children = pending.config.states_language()
+        && !pending.children.is_empty()
+        && !context.merge_into_ancestor
+        && (!context.names_a_control || !pending.config.says_words());
     let mut nodes = Vec::with_capacity_in(1, arena);
-    nodes.push(if decisions.forms_node {
+    nodes.push(if decisions.forms_node || speaks_for_children {
         SemanticsFragment::Formed(pending.form())
     } else {
         SemanticsFragment::Pending(Box::new_in(pending, arena))
@@ -1390,6 +1447,7 @@ fn append_region_fragments<'f>(
                 .paint
                 .is_some_and(|clip| lies_in(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
+            label_parts: Vec::new_in(regions.built),
             absorbed_inside: true,
             is_popup: false,
             hidden_by_clip: clipped.hidden,
@@ -1619,9 +1677,19 @@ fn mark_configuration_conflicts<'f>(
         SemanticsFragment::Pending(pending) => Some(&pending.config),
         SemanticsFragment::Formed(_) => None,
     };
+    // A label in several languages is in one other than that its parent states, and is read apart
+    // from it by its parts.
+    let speaks_over = |fragment: &SemanticsFragment<'_>| {
+        !names_a_control
+            && parent.only_states_language()
+            && matches!(fragment, SemanticsFragment::Pending(pending) if !pending.label_parts.is_empty())
+    };
+    let refuses = |index: usize, config: &SemanticsConfiguration| {
+        !parent.can_absorb(config, names_a_control) || speaks_over(&fragments[index])
+    };
     let mut places: FrameVec<'f, FragmentPlace> = Vec::with_capacity_in(fragments.len(), arena);
     places.extend((0..fragments.len()).map(|index| match pending(index) {
-        Some(config) if !parent.can_absorb(config, names_a_control) => FragmentPlace::Refused,
+        Some(config) if refuses(index, config) => FragmentPlace::Refused,
         _ => FragmentPlace::Absorbed,
     }));
 
@@ -1679,11 +1747,18 @@ fn describe_semantics_configuration(
     config
 }
 
-/// The configuration a fragment carries, formed or not.
+/// The configuration a fragment carries as a member of a set, formed or not: that of the first part
+/// where its label is read in parts, as a reader passes over the node itself.
 fn fragment_config<'a>(fragment: &'a mut SemanticsFragment<'_>) -> &'a mut SemanticsConfiguration {
     match fragment {
         SemanticsFragment::Pending(pending) => &mut pending.config,
-        SemanticsFragment::Formed(SemanticsChild::Built(formed)) => &mut formed.config,
+        SemanticsFragment::Formed(SemanticsChild::Built(formed)) => {
+            let formed = &mut **formed;
+            match formed.children.first_mut() {
+                Some(SemanticsChild::Built(first)) if formed.label_in_parts => &mut first.config,
+                _ => &mut formed.config,
+            }
+        }
         SemanticsFragment::Formed(SemanticsChild::Kept(_)) => unreachable!(
             "BUG: a subtree below a transparent lazy item is walked, never kept \
              (SemanticsAssemblyContext::may_be_completed_above)"
@@ -1813,20 +1888,48 @@ fn child_transform(
         .then_some(transform)
 }
 
+/// The bounds of what a viewer sees of `rect` under `transform`: of a box that goes on past the camera,
+/// what is in front of it. `None` for one that is all behind it, or of no finite bounds.
 fn transformed_rect(transform: Matrix4, rect: Rect<f64>) -> Option<Rect<f64>> {
-    // Validate each corner before min/max: floating-point min/max can conceal
-    // a NaN corner, and finite matrix entries can overflow during projection.
-    for point in [
+    /// How near the eye a box is cut, of the depth of its farthest corner.
+    const CUT: f64 = 1e-6;
+    let m = &transform.m;
+    let corners = [
         rect.min,
         Point::new(rect.max.x, rect.min.y),
         rect.max,
         Point::new(rect.min.x, rect.max.y),
-    ] {
-        let (x, y) = transform.transform_point(point.x, point.y);
-        if !x.is_finite() || !y.is_finite() {
+    ]
+    .map(|point| [0, 1, 3].map(|row| m[row] * point.x + m[4 + row] * point.y + m[12 + row]));
+    // Checked at each corner: a minimum of floats passes a NaN over.
+    if !corners.as_flattened().iter().all(|part| part.is_finite()) {
+        return None;
+    }
+    let deepest = corners
+        .iter()
+        .fold(0.0_f64, |most, corner| most.max(corner[2]));
+    let (cut, mut seen) = (deepest * CUT, None::<Rect<f64>>);
+    let mut add = |x: f64, y: f64| {
+        let point = Rect::from_ltrb(x, y, x, y);
+        seen = Some(seen.map_or(point, |seen| {
+            let (min, max) = (seen.min, seen.max);
+            Rect::from_ltrb(min.x.min(x), min.y.min(y), max.x.max(x), max.y.max(y))
+        }));
+        x.is_finite() && y.is_finite()
+    };
+    for (n, to) in corners.iter().enumerate() {
+        let from = &corners[(n + 3) % 4];
+        let (before, after) = (from[2] - cut, to[2] - cut);
+        if (before > 0.0) != (after > 0.0) {
+            let part = before / (before - after);
+            let [x, y] = [0, 1].map(|n| (from[n] + (to[n] - from[n]) * part) / cut);
+            if !add(x, y) {
+                return None;
+            }
+        }
+        if after > 0.0 && !add(to[0] / to[2], to[1] / to[2]) {
             return None;
         }
     }
-    let bounds = transform.transform_rect(&rect);
-    (bounds.width().is_finite() && bounds.height().is_finite()).then_some(bounds)
+    seen.filter(|seen| seen.width().is_finite() && seen.height().is_finite())
 }

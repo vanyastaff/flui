@@ -32,16 +32,19 @@ struct Run<W> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Weight {
+pub(super) enum Weight {
     Track(MotionTrack),
+    /// Evenly from the one end to the other, and again.
+    Round(RepeatTrack),
     /// There and back once a round, slowest at both ends.
     Sway(RepeatTrack),
 }
 
 impl Weight {
-    fn at(&self, at: TrackTime) -> f64 {
+    pub(super) fn at(&self, at: TrackTime) -> f64 {
         match self {
             Self::Track(track) => sample(track, at).value,
+            Self::Round(rounds) => rounds.evaluate(at).value,
             Self::Sway(rounds) => {
                 let share = rounds.evaluate(at).value.rem_euclid(1.0);
                 0.5 - 0.5 * (TAU * share).cos()
@@ -49,10 +52,10 @@ impl Weight {
         }
     }
 
-    fn settles_at(&self) -> TrackTime {
+    pub(super) fn settles_at(&self) -> TrackTime {
         match self {
             Self::Track(track) => track.settles_at(),
-            Self::Sway(rounds) => rounds.settles_at(),
+            Self::Round(rounds) | Self::Sway(rounds) => rounds.settles_at(),
         }
     }
 }
@@ -74,6 +77,21 @@ fn sample(track: &MotionTrack, at: TrackTime) -> TrackSample {
     }
 }
 
+/// Whether `fade` can take one value out as another is sent for at `at`: it goes from one to zero.
+///
+/// # Errors
+/// [`TrackError::Fade`] where it is elsewhere than at one at `at`, rests elsewhere than at zero, or
+/// never rests.
+pub(super) fn check_fade(fade: &MotionTrack, at: TrackTime) -> Result<(), TrackError> {
+    let first = fade.evaluate(at).value;
+    // The closed form of a spring rounds, at its start too.
+    let begins = (first - 1.0).abs() <= 1e-9;
+    if !begins || fade.rest() != 0.0 || fade.settles_at() == TrackTime::REST {
+        return Err(TrackError::Fade);
+    }
+    Ok(())
+}
+
 impl<W: RunWay> Runs<W> {
     pub(super) const NONE: Self = Self(Vec::new());
 
@@ -92,12 +110,7 @@ impl<W: RunWay> Runs<W> {
         at: TrackTime,
         fade: MotionTrack,
     ) -> Result<Self, TrackError> {
-        let first = fade.evaluate(at).value;
-        // The closed form of a spring rounds, at its start too.
-        let begins = (first - 1.0).abs() <= 1e-9;
-        if !begins || fade.rest() != 0.0 || fade.settles_at() == TrackTime::REST {
-            return Err(TrackError::Fade);
-        }
+        check_fade(&fade, at)?;
         let mut runs = self.left_at(at, fade.settles_at());
         runs.extend(ways.map(|ways| Run {
             ways,
@@ -165,7 +178,7 @@ impl<W: RunWay> Runs<W> {
     fn left_at(&self, at: TrackTime, by: TrackTime) -> Vec<Run<W>> {
         let (sways, sent): (Vec<_>, Vec<_>) = (self.0.iter())
             .filter(|run| run.weight.settles_at() > at)
-            .partition(|run| matches!(run.weight, Weight::Sway(_)));
+            .partition(|run| !matches!(run.weight, Weight::Track(_)));
         let folds_all = sent.len() >= Self::MOST_SENT;
         let (sent, kept): (Vec<_>, Vec<_>) =
             (sent.into_iter()).partition(|run| folds_all || run.weight.settles_at() > by);
@@ -173,7 +186,7 @@ impl<W: RunWay> Runs<W> {
         let samples: Vec<TrackSample> = (sent.iter())
             .map(|run| match &run.weight {
                 Weight::Track(track) => sample(track, at),
-                Weight::Sway(_) => TrackSample::default(),
+                Weight::Round(_) | Weight::Sway(_) => TrackSample::default(),
             })
             .collect();
         let ends = (sent.iter())

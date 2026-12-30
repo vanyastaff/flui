@@ -75,11 +75,12 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
 use flui_rendering::view::ScrollPosition;
-use flui_view::prelude::StatefulView;
+use flui_view::prelude::{StatefulView, StatelessView};
 use flui_view::{
     BoxedView, BuildContext, Child, EventContext, IntoView, LifecycleContext, ViewExt, ViewState,
 };
 
+use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
     FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
 };
@@ -98,7 +99,7 @@ use crate::scroll::{
     SharedScrollPhysics, SnapPolicy,
 };
 use crate::support::command_modifiers;
-use crate::{DragSlot, Focus, GestureDetector, Listener, Semantics};
+use crate::{DragSlot, Focus, FocusRing, GestureDetector, Listener, Semantics};
 use flui_interaction::focus::{FocusNode, FocusNodeRegistration, KeyEventResult};
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::{
@@ -1041,10 +1042,11 @@ impl ViewState<Scrollable> for ScrollableState {
             .focus_node(Rc::clone(&self.focus))
             .autofocus(view.config.autofocus)
             .can_request_focus(!view.part_of_control)
-            // No stop of traversal, and no semantics of its own: an
+            // No stop of traversal, but for a control such as a wheel, whose
+            // position publishes its focus. No semantics of its own: an
             // anchored drag's stop is the row of its gesture
             // alternatives, around it.
-            .skip_traversal(true)
+            .skip_traversal(!view.config.is_tab_stop)
             .include_semantics(false)
             .on_key_event(self.key_handler(view, &applied))
     }
@@ -1595,12 +1597,17 @@ impl ScrollableState {
             &view.config,
             applied.position_label.clone(),
         );
+        let position = if view.config.is_tab_stop {
+            PositionStop {
+                semantics: position_semantics,
+                content: listener,
+            }
+            .boxed()
+        } else {
+            position_semantics.child(listener).boxed()
+        };
         let reveal: SharedRevealTarget = Rc::clone(&self.reveal) as SharedRevealTarget;
-        FocusRevealScope::new(
-            reveal,
-            viewport_semantics.child(position_semantics.child(listener)),
-        )
-        .boxed()
+        FocusRevealScope::new(reveal, viewport_semantics.child(position)).boxed()
     }
 
     /// The keyboard handler of the scrollable's focus.
@@ -2227,6 +2234,31 @@ fn service_pending_command(
     }
 }
 
+/// The position of a scroll view that is a stop of Tab: its node takes the focus the scrollable
+/// has, and the ring marks it. A view of its own, so that a change of the focus builds this alone.
+#[derive(Clone, StatelessView)]
+struct PositionStop {
+    semantics: Semantics,
+    content: BoxedView,
+}
+
+impl StatelessView for PositionStop {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let ringed = FocusRing::new(self.content.clone());
+        let semantics = self.semantics.clone();
+        // The scrollable's own `Focus` is the nearest above.
+        match Focus::maybe_of(ctx).filter(|node| node.can_request_focus()) {
+            Some(node) => semantics
+                .focusable(true)
+                .stands_for(&node)
+                .focused(node.has_primary_focus())
+                .on_focus(move |_ctx| focus_as_asked(&node)),
+            None => semantics,
+        }
+        .child(ringed)
+    }
+}
+
 /// Native range adjustment and directional actions share the gesture activity and physics path.
 /// A page step moves [`A11Y_SCROLL_STEP`] of the viewport, an item step a unit of the wheel (its
 /// line distance vertically, its character distance horizontally), never more than a page.
@@ -2249,7 +2281,12 @@ fn scroll_semantics(
         .container(true)
         .role(flui_semantics::SemanticsRole::ScrollView)
         .scroll_source(controller.position(), direction);
-    if let Some(label) = config.semantic_label.clone() {
+    // A control is named where its value and its focus are, on the position.
+    let (view_label, position_label) = match (config.semantic_label.clone(), config.is_tab_stop) {
+        (Some(label), true) => (None, label),
+        (label, _) => (label, position_label.to_owned()),
+    };
+    if let Some(label) = view_label {
         semantics = semantics.label(label);
     }
     // AccessKit only admits native value writes on adjustable control roles.
@@ -2424,11 +2461,14 @@ fn scroll_semantics(
 /// A plain mouse wheel only reports vertical ticks. With Shift held, a tick
 /// that carries no horizontal component scrolls horizontally instead, the
 /// desktop convention on Windows and Linux; a vertical scrollable then takes
-/// nothing from it, so an enclosing horizontal one can. A device that already
-/// reports horizontal motion (a trackpad, a tilt wheel, or macOS, which swaps
+/// nothing from it, so an enclosing horizontal one can. Fingers on a trackpad
+/// choose the direction themselves: a step of their gesture, which has a phase,
+/// keeps its axis, or a straight one would jump to the other. A device that already
+/// reports horizontal motion (a tilt wheel, or macOS, which swaps
 /// the axes itself) is passed through unchanged.
 fn wheel_axis_part(axis: Axis, data: &ScrollEvent) -> f64 {
-    let shifted = data.modifiers.contains(Modifiers::SHIFT) && data.delta.x() == 0.0;
+    let shifted =
+        data.phase.is_none() && data.modifiers.contains(Modifiers::SHIFT) && data.delta.x() == 0.0;
     match axis {
         Axis::Vertical if shifted => 0.0,
         Axis::Vertical => data.delta.y(),

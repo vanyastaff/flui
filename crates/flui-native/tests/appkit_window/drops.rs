@@ -23,12 +23,12 @@ use flui_platform::transfer::data::{
 use flui_platform::{DragDropEvent, PlatformInput};
 use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSDragOperation, NSPasteboard, NSPasteboardWriting, NSView, NSWindow};
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSString, NSURL};
 
-use super::cases::{AppKitFixture, run_until};
+use super::cases::{AppKitFixture, ns_view_of, run_until};
 use super::popups::{Shown, on_page, panel_of, view_of};
 
 struct DragIvars {
@@ -62,6 +62,12 @@ define_class!(
         #[unsafe(method(draggingSourceOperationMask))]
         fn mask(&self) -> NSDragOperation {
             self.ivars().mask.get()
+        }
+
+        /// Another application's drag has no source here.
+        #[unsafe(method_id(draggingSource))]
+        fn source(&self) -> Option<Retained<AnyObject>> {
+            None
         }
 
         #[unsafe(method_id(draggingPasteboard))]
@@ -180,7 +186,7 @@ pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
     let shown = Shown::open();
     let fixture = &shown.0;
     let window = &fixture.ns_window;
-    let view = window.contentView().expect("a content view");
+    let view = ns_view_of(&*fixture.window);
     assert!(takes_files(&view));
     let height = view.bounds().size.height;
     let transport = data_transfer(&fixture.platform);
@@ -265,7 +271,7 @@ pub(super) fn a_drag_over_a_menu_is_its_windows() {
     let shown = Shown::open();
     let fixture = &shown.0;
     let window = &fixture.ns_window;
-    let content = window.contentView().expect("a content view");
+    let content = ns_view_of(&*fixture.window);
     let surface = shown.show(7);
     let menu = view_of(&surface);
     assert!(takes_files(&menu));

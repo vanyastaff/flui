@@ -1,11 +1,20 @@
 //! Immutable 3D triangle mesh (`Mesh3d`), PBR vertex format (`Vertex3d`), and
 //! procedural primitive generators (`quad`, `cube`, `uv_sphere`).
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{
+    hash::{Hash, Hasher},
+    num::NonZeroU64,
+    sync::Arc,
+};
 
 use flui_foundation::AtomicIdMint;
+use rustc_hash::FxHasher;
 
-use super::bvh::{MeshBvh, MeshHit, Ray3d};
+use super::{
+    bvh::{MeshBvh, MeshHit, Ray3d, Sides},
+    morph::{MorphTarget3d, MorphTargets},
+    skin::{MeshSkin, VertexJoints},
+};
 
 static MESH_3D_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
@@ -37,6 +46,25 @@ pub enum MeshError {
     /// At least one vertex position, normal, tangent, or UV contains NaN/Infinity.
     #[error("mesh contains non-finite vertex attributes")]
     NonFiniteAttribute,
+    /// The joints given are not one entry for each vertex.
+    #[error("{joints} entries of joints for {vertices} vertices")]
+    JointCount {
+        /// Entries given.
+        joints: usize,
+        /// The vertices of the mesh.
+        vertices: usize,
+    },
+    /// A vertex follows a joint by a share that is negative or no number.
+    #[error("a joint weight is negative or not finite")]
+    InvalidWeight,
+    /// A morph target moves a vertex the mesh does not have.
+    #[error("a morph target moves vertex {vertex} of a mesh of {vertex_count}")]
+    OffsetOutOfBounds {
+        /// The vertex.
+        vertex: u32,
+        /// The vertices of the mesh.
+        vertex_count: usize,
+    },
     /// Mesh identity counter exhausted.
     #[error("mesh 3D identity space exhausted")]
     IdExhausted,
@@ -91,12 +119,16 @@ impl Vertex3d {
 #[derive(Clone, Debug)]
 pub struct Mesh3d {
     id: NonZeroU64,
+    /// Of the vertices and the triangles alone.
+    geometry_hash: u64,
     content_hash: u64,
     vertices: Arc<[Vertex3d]>,
     indices: Arc<[u32]>,
     aabb_min: [f32; 3],
     aabb_max: [f32; 3],
     bvh: Arc<MeshBvh>,
+    skin: Option<Arc<MeshSkin>>,
+    morph: Option<Arc<MorphTargets>>,
 }
 
 impl PartialEq for Mesh3d {
@@ -104,7 +136,9 @@ impl PartialEq for Mesh3d {
         self.id == other.id
             || (self.content_hash == other.content_hash
                 && self.indices == other.indices
-                && self.vertices == other.vertices)
+                && self.vertices == other.vertices
+                && self.joints() == other.joints()
+                && self.morph_targets() == other.morph_targets())
     }
 }
 
@@ -149,17 +183,112 @@ impl Mesh3d {
             }
         }
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
-        let content_hash = hash_mesh_geometry(&vertices, &indices);
+        let geometry_hash = hash_mesh_geometry(&vertices, &indices);
         let bvh = Arc::new(MeshBvh::build(&vertices, &indices));
         Ok(Self {
             id,
-            content_hash,
+            geometry_hash,
+            content_hash: geometry_hash,
             vertices: Arc::from(vertices),
             indices: Arc::from(indices),
             aabb_min,
             aabb_max,
             bvh,
+            skin: None,
+            morph: None,
         })
+    }
+
+    /// This mesh with the joints each of its vertices follows, one entry for each: one that bends where an
+    /// instance [poses](super::MeshInstance3d::posed) it, and is drawn as it is where none does. The
+    /// weights of a vertex are taken to a sum of one, and a vertex of no weight follows its first joint.
+    ///
+    /// # Errors
+    /// [`MeshError::JointCount`] for another number of entries than vertices,
+    /// [`MeshError::InvalidWeight`] for a weight below zero or one that is not finite.
+    pub fn with_joints(self, joints: Vec<VertexJoints>) -> Result<Self, MeshError> {
+        let skin = Arc::new(MeshSkin::try_new(&self.vertices, joints)?);
+        let morph = self.morph.clone();
+        self.bending_by(Some(skin), morph)
+    }
+
+    /// This mesh with other shapes of it: one that an instance shows as much of as its
+    /// [weights](super::MeshInstance3d::morphed) say, and that is drawn as it is where one has none. The
+    /// targets come before the joints of the mesh, which may be stated before them or after.
+    ///
+    /// ```
+    /// use flui_painting::scene3d::{Mesh3d, MorphTarget3d, VertexOffset3d};
+    ///
+    /// // The upper edge of a page, lifted off the table.
+    /// let lifted = [2, 3].map(|vertex| VertexOffset3d {
+    ///     vertex,
+    ///     position: [0.0, 0.0, 0.5],
+    ///     ..VertexOffset3d::default()
+    /// });
+    /// let page = Mesh3d::quad(1.0, 1.0)
+    ///     .with_morph_targets(vec![MorphTarget3d::new(lifted).named("lifted")])?;
+    /// assert_eq!(page.morph_targets()[0].name(), Some("lifted"));
+    /// # Ok::<(), flui_painting::scene3d::MeshError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`MeshError::OffsetOutOfBounds`] for a vertex the mesh does not have,
+    /// [`MeshError::NonFiniteAttribute`] for an offset that is not finite.
+    pub fn with_morph_targets(self, targets: Vec<MorphTarget3d>) -> Result<Self, MeshError> {
+        let morph = if targets.is_empty() {
+            None
+        } else {
+            Some(Arc::new(MorphTargets::try_new(&self.vertices, targets)?))
+        };
+        let skin = self.skin.clone();
+        self.bending_by(skin, morph)
+    }
+
+    /// The mesh whose vertices `skin` and `morph` move, in place of those it has.
+    fn bending_by(
+        self,
+        skin: Option<Arc<MeshSkin>>,
+        morph: Option<Arc<MorphTargets>>,
+    ) -> Result<Self, MeshError> {
+        let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
+        let moved_by = (
+            skin.as_deref().map(MeshSkin::content_hash),
+            morph.as_deref().map(MorphTargets::content_hash),
+        );
+        let content_hash = if moved_by == (None, None) {
+            self.geometry_hash
+        } else {
+            let mut hasher = FxHasher::default();
+            (self.geometry_hash, moved_by).hash(&mut hasher);
+            hasher.finish()
+        };
+        Ok(Self {
+            id,
+            content_hash,
+            skin,
+            morph,
+            ..self
+        })
+    }
+
+    /// The joints each vertex follows, where the mesh has any.
+    #[must_use]
+    pub fn joints(&self) -> Option<&[VertexJoints]> {
+        self.skin.as_deref().map(MeshSkin::joints)
+    }
+
+    /// The other shapes of the mesh, in the order the weights of an instance go by.
+    #[must_use]
+    pub fn morph_targets(&self) -> &[MorphTarget3d] {
+        self.morph.as_deref().map_or(&[], MorphTargets::targets)
+    }
+
+    pub(super) fn skin(&self) -> Option<&MeshSkin> {
+        self.skin.as_deref()
+    }
+
+    pub(super) fn morph(&self) -> Option<&MorphTargets> {
+        self.morph.as_deref()
     }
 
     /// Unique process-scoped cache key for GPU vertex/index buffer caching.
@@ -169,7 +298,7 @@ impl Mesh3d {
         self.id
     }
 
-    /// Deterministic geometry hash across vertices and indices.
+    /// Deterministic hash of the vertices, the indices, the joints and the morph targets.
     #[inline]
     #[must_use]
     pub const fn content_hash(&self) -> u64 {
@@ -207,22 +336,12 @@ impl Mesh3d {
     /// Intersects `local_ray` against this mesh's SAH BVH.
     #[must_use]
     pub fn raycast(&self, local_ray: Ray3d, cull_backfaces: bool) -> Option<MeshHit> {
-        self.bvh
-            .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
-    }
-
-    pub(super) fn raycast_signed(
-        &self,
-        local_ray: Ray3d,
-        cull_backfaces: bool,
-        winding_sign: f64,
-    ) -> Option<MeshHit> {
-        self.bvh.intersect_signed(
-            &self.vertices,
+        self.bvh.intersect_shape(
+            &*self.vertices,
             &self.indices,
             local_ray,
-            cull_backfaces,
-            winding_sign,
+            Sides::unmirrored(cull_backfaces),
+            |_| true,
         )
     }
 

@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-objects`**: `RenderAnimatedTransform` with `TransformMotion::{Slide, Scale, Rotation}`:
+- **`flui-objects`**: `RenderAnimatedTransform` over a `Movement`, one of `Sliding`, `Scaling` and `Turning`:
   a transform that follows an animation without rebuilding the element tree.
 
 ### Changed

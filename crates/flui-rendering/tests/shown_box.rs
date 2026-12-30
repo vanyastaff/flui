@@ -4,13 +4,17 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_interaction::pointer::HitTestBehavior;
-use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, TrackTime};
+use flui_interaction::events::PointerKind;
+use flui_interaction::pointer::{HitTestBehavior, HitTestResult};
+use flui_layer::{
+    ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, TrackTime, TransformTrack,
+};
 use flui_objects::{RenderColoredBox, RenderFlex, RenderPadding, RenderTransform};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
@@ -18,8 +22,9 @@ use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, Mounted, One, Render, RenderConfig, Room, Stated,
+    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, Mounted, One, Pose, Render, RenderConfig, Room, Stated,
 };
+use flui_rendering::pipeline::HitQuery;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::{
@@ -36,6 +41,11 @@ struct Shows {
     through: Option<Matrix4>,
     #[affects(paint)]
     motion: Motion,
+    /// Drawn in place of the matrix.
+    #[affects(paint)]
+    track: Option<TransformTrack>,
+    #[affects(none)]
+    laid_out_hits: bool,
 }
 
 impl Inspect for Shows {
@@ -54,7 +64,14 @@ impl Render for Shows {
             ctx.canvas().draw_rect(own, &Paint::fill(Color::RED));
             ctx.paint_child();
         })
-        .transform(|shown| Some(PaintTransform::new(shown.node.through?, shown.node.motion)))
+        .transform(|shown| {
+            let resting = PaintTransform::new(shown.node.through?, shown.node.motion);
+            Some(
+                Pose::from(resting)
+                    .drawn_by(shown.node.track.map(Arc::new))
+                    .hits_follow(!shown.node.laid_out_hits),
+            )
+        })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
         .hit_self(|_, at| at.dx < 20.0)
         .hit_child(|shown, at| {
@@ -83,9 +100,14 @@ impl BoxLayout for Shows {
 
 /// `Shows` at (100, 50) over a child of 20 by 10.
 fn shown(through: Option<Matrix4>, motion: Motion) -> FrameRun {
-    let shows = box_node(Mounted::new(Shows { through, motion }))
-        .label("box")
-        .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
+    let shows = box_node(Mounted::new(Shows {
+        through,
+        motion,
+        track: None,
+        laid_out_hits: false,
+    }))
+    .label("box")
+    .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
     placed(shows)
 }
 
@@ -164,10 +186,12 @@ fn a_box_is_shown_as_one_under_a_transform_is() {
         let below = box_node(Mounted::new(Shows {
             through: None,
             motion: Motion::AtRest,
+            track: None,
+            laid_out_hits: false,
         }))
         .label("box")
         .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
-        let stacked = placed(box_node(RenderTransform::new(matrix)).child(below));
+        let stacked = placed(box_node(Mounted::new(RenderTransform::new(matrix))).child(below));
         assert_eq!(of(&hooked), of(&stacked), "{matrix:?}");
     }
 }
@@ -421,7 +445,7 @@ impl Render for Trips {
                 Answer::Whole => Matrix4::IDENTITY,
                 Answer::Collapsed => Matrix4::scaling(0.0, 0.0, 1.0),
             };
-            Some(PaintTransform::at_rest(matrix))
+            Some(PaintTransform::at_rest(matrix).into())
         })
         .hit(|_| Hit::behind_child(HitTestBehavior::Opaque));
 }
@@ -559,4 +583,97 @@ fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
     run.owner_mut().mark_needs_layout(trips);
     let presented = run.owner().presented_nodes(TrackTime::REST);
     assert!(presented.iter().all(|node| node.id != trips));
+}
+
+/// A track stands in place of the matrix, not over it: the picture, the hits at a time and the
+/// coordinates where it rests are those of the track alone, also of a matrix that shows nothing. A
+/// box whose hits do not follow is hit where it lies the whole way.
+///
+/// Red-check: carry the matrix beside the track.
+/// ```diff
+/// src/layout/pose.rs
+///             effects.track = Some(Arc::clone(track));
+/// -            effects
+/// +            effects.with_transform(self.transform)
+/// ```
+/// Red-check: hit the box under the matrix.
+/// ```diff
+/// src/layout/pose.rs
+/// -        self.hits_follow.then(|| self.matrix_at(at))
+/// +        self.hits_follow.then(|| *self.transform.matrix())
+/// ```
+/// Red-check: leave a box out of the picture by the matrix its track draws over.
+/// ```diff
+/// src/layout/pose.rs
+/// -        self.track.is_none() && self.transform.is_collapsed()
+/// +        self.transform.is_collapsed()
+/// ```
+#[test]
+fn a_track_is_drawn_and_hit_in_place_of_the_matrix() {
+    let start = TrackTime::from_nanos(1_000_000_000);
+    let across = CubicBezierTrack::try_new(
+        CubicBezier::LINEAR,
+        start,
+        Duration::from_millis(100),
+        0.0,
+        40.0,
+    )
+    .expect("a track");
+    let track = TransformTrack::translation(across.into(), MotionTrack::from(across));
+    let half = start.saturating_add(Duration::from_millis(50));
+    for matrix in [
+        Matrix4::scaling(2.0, 2.0, 1.0),
+        Matrix4::scaling(0.0, 1.0, 1.0),
+    ] {
+        for laid_out_hits in [false, true] {
+            let shows = box_node(Mounted::new(Shows {
+                through: Some(matrix),
+                motion: Motion::AtRest,
+                track: Some(track),
+                laid_out_hits,
+            }))
+            .label("box")
+            .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
+            let run = placed(shows);
+            assert_eq!(transforms(&run), 1, "{matrix:?}");
+            let drawn = |at: TrackTime| {
+                let tree = run.layer_tree().expect("a scene");
+                let layer = tree.iter().find_map(|(_, node)| match node.layer() {
+                    flui_layer::Layer::Transform(layer) => Some(layer.sample(at).0),
+                    _ => None,
+                });
+                let matrix = layer.expect("a transform layer");
+                (
+                    matrix.transform_point(0.0, 0.0),
+                    matrix.transform_point(1.0, 1.0),
+                )
+            };
+            let ((x, y), (right, bottom)) = drawn(half);
+            let (from, _) = drawn(start);
+            assert_eq!((x - from.0, y - from.1), (20.0, 20.0), "{matrix:?}");
+            assert_eq!((right - x, bottom - y), (1.0, 1.0), "{matrix:?}: no scale");
+            assert_eq!(corner(&run), (145.0, 95.0), "where the track rests");
+
+            let hit_at = |x: f64, y: f64, at| {
+                let mut path = HitTestResult::new();
+                let asked = HitQuery::at(PointerKind::Touch, at);
+                (run.owner()).hit_test(Offset::new(x, y), asked, &mut path);
+                (path.path().iter()).any(|entry| entry.target == run.id("box"))
+            };
+            let seen = [
+                hit_at(101.0, 51.0, half),
+                hit_at(121.0, 71.0, half),
+                hit_at(141.0, 91.0, TrackTime::REST),
+            ];
+            assert_eq!(
+                seen,
+                if laid_out_hits {
+                    [true, false, false]
+                } else {
+                    [false, true, true]
+                },
+                "{matrix:?}"
+            );
+        }
+    }
 }

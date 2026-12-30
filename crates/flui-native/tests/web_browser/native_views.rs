@@ -118,7 +118,7 @@ export function positions() {
     return ['flui-native-views', '#flui-canvas', 'flui-pointer']
         .map(element => getComputedStyle(document.querySelector(element)).position).join(' ');
 }
-export function growTheCanvas() { canvas().style.height = '400px'; }
+export function growTheCanvas() { canvas().style.height = '260px'; }
 export function canvasTakes() { return getComputedStyle(canvas()).pointerEvents; }
 // A view of the page's own elements, with a field at its end.
 export function fieldsInABox(name) {
@@ -127,6 +127,9 @@ export function fieldsInABox(name) {
     box.style.cssText = 'position:relative;width:100%;height:100%';
     box.innerHTML = '<input style="position:absolute;left:0;bottom:0;width:60px;height:16px">';
     return box;
+}
+export function isRead(name) {
+    return document.querySelector(`[name="${name}"]`).closest('[aria-hidden="true"]') === null;
 }
 const field = name => document.querySelector(`div[name="${name}"] input`);
 export function focusField(name) {
@@ -140,6 +143,8 @@ extern "C" {
     #[wasm_bindgen(js_name = isLoaded)]
     fn is_loaded(name: &str) -> bool;
     fn loads(name: &str) -> i32;
+    #[wasm_bindgen(js_name = isRead)]
+    fn is_read(name: &str) -> bool;
     #[wasm_bindgen(js_name = isSeen)]
     fn is_seen(name: &str) -> bool;
     #[wasm_bindgen(js_name = standsAt)]
@@ -417,6 +422,10 @@ async fn a_press_goes_to_the_view_in_its_parts_and_to_the_window_elsewhere() {
     ] {
         assert_eq!(pressed(60.0, y), whose, "at {y}");
     }
+    for does in [false, true] {
+        shown.ask(NativeViewCommand::ShowToReaders(map, does));
+        assert!(until(|| is_read("map") == does).await, "read: {does}");
+    }
 
     shown.canvas.handler.take_calls();
     press_and_lift(60.0, 50.0);
@@ -586,9 +595,9 @@ async fn the_pane_grows_with_the_canvas() {
     let shown = Shown::on(page_canvas);
     let _map = shown.mount("map", PAGE).await;
     shown.frame(&[]);
-    assert_ne!(pressed(60.0, 300.0), "flui-pointer");
+    assert_ne!(pressed(60.0, 230.0), "flui-pointer");
     grow_the_canvas();
-    assert!(until(|| pressed(60.0, 300.0) == "flui-pointer").await);
+    assert!(until(|| pressed(60.0, 230.0) == "flui-pointer").await);
 }
 
 /// A field the user goes to below what the frame shows of a view moves nothing: the page scrolls

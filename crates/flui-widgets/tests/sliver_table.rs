@@ -16,7 +16,7 @@ use flui_painting::DrawOp;
 use flui_painting::styling::{
     BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration, Color, TableBorder,
 };
-use flui_painting::typography::{TextBaseline, TextStyle};
+use flui_painting::typography::{TextBaseline, TextOverflow, TextStyle};
 use flui_platform::{Locale, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::context::{BoxIntrinsicsContext, BoxLayoutContext};
@@ -33,9 +33,9 @@ use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{RebuildHandle, RebuildReason, RenderObjectContext, RenderView, impl_render_view};
 use flui_widgets::{
-    ColoredBox, CustomScrollView, DefaultTextStyle, Directionality, Focus, GestureDetector,
-    Localizations, Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverSemantics,
-    SliverTable, SliverToBoxAdapter, TableCell, TableRow, Text,
+    ColoredBox, CustomScrollView, DefaultTextLimits, DefaultTextStyle, Directionality, Focus,
+    GestureDetector, Localizations, Padding, RowExtent, ScrollController, ScrollView, SizedBox,
+    SliverSemantics, SliverTable, SliverToBoxAdapter, TableCell, TableRow, Text,
 };
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
@@ -54,6 +54,8 @@ struct Page {
     /// The share of the second column.
     second: Cell<f64>,
     font_size: Cell<f64>,
+    overflow: Cell<TextOverflow>,
+    max_lines: Cell<u32>,
     /// What the user adds to the weight of every text.
     weight: Cell<i32>,
     locale: Cell<&'static str>,
@@ -75,6 +77,8 @@ impl Page {
             header: Cell::new(20.0),
             second: Cell::new(1.0),
             font_size: Cell::new(14.0),
+            overflow: Cell::new(TextOverflow::Visible),
+            max_lines: Cell::new(0),
             weight: Cell::new(0),
             locale: Cell::new("en"),
             direction: Cell::new(TextDirection::Ltr),
@@ -164,7 +168,13 @@ impl ViewState<Shown> for ShownState {
             locale,
             Directionality::new(
                 page.direction.get(),
-                MediaQuery::new(media, DefaultTextStyle::new(style, scroll)),
+                MediaQuery::new(
+                    media,
+                    DefaultTextStyle::new(
+                        style,
+                        DefaultTextLimits::new(page.max_lines.get(), page.overflow.get(), scroll),
+                    ),
+                ),
             ),
         )
     }
@@ -576,9 +586,15 @@ fn a_replaced_value_that_panics_leaves_no_column_open() {
 /// Each value the cells are laid out by opens the columns again, and nothing else does.
 #[test]
 fn what_the_cells_are_laid_out_by_measures_them_again() {
-    let changes: [Change; 6] = [
+    let changes: [Change; 8] = [
         ("nothing", |_| {}, false),
+        ("the line limit", |page| page.max_lines.set(1), false),
         ("the text style", |page| page.font_size.set(20.0), true),
+        (
+            "the text overflow",
+            |page| page.overflow.set(TextOverflow::Ellipsis),
+            true,
+        ),
         ("the text weight", |page| page.weight.set(300), true),
         ("the locale", |page| page.locale.set("de"), true),
         (

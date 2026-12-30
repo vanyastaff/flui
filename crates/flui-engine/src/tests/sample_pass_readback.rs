@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::{
-    Canvas,
     paint::{
         BlendMode, FilterQuality, Image, ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
@@ -31,7 +30,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 16] = [
+const KINDS: [DrawRun; 17] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Arc(0..0),
@@ -44,6 +43,7 @@ const KINDS: [DrawRun; 16] = [
     DrawRun::PathTiles(0..0),
     DrawRun::CachedImage(0..0),
     DrawRun::ExternalImage(0..0),
+    DrawRun::ReadingImage(0..0),
     DrawRun::ShaderFill(0..0),
     DrawRun::Glyph(0..0),
     DrawRun::PlacedGlyph(0..0),
@@ -165,6 +165,15 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             register_external(painter);
             painter.draw_texture(EXTERNAL, area, None, FilterQuality::None, 1.0);
             ("external_image", Compare::Whole)
+        }
+        DrawRun::ReadingImage(_) => {
+            let paint = Paint::fill(Color::BLACK).with_blend_mode(BlendMode::Overlay);
+            painter.draw_rect(area, &Paint::fill(Color::rgb(90, 160, 220)));
+            painter.save_layer(Some(area), &paint);
+            let half = Rect::from_xywh(area.left(), area.top(), area.width(), area.height() / 2.0);
+            painter.draw_rect(half, &Paint::fill(Color::rgb(220, 60, 130)));
+            painter.restore_layer();
+            ("reading_image", Compare::Whole)
         }
         // Its pass has one sample, so a path beside it takes another.
         DrawRun::ShaderFill(_) => {
@@ -315,29 +324,8 @@ fn filled_paragraph(
     Arc<flui_painting::ShapedParagraph>,
     flui_painting::GlyphFill,
 ) {
-    use flui_foundation::TextDirection;
-    use flui_painting::{TextPainter, typography::TextSpan};
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::new(text).with_style(style))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(
-        &mut flui_painting::TextContext::new(fonts),
-        0.0,
-        f64::INFINITY,
-    )
-    .expect("the fixture's text lays out");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            flui_painting::DrawOp::Paragraph {
-                paragraph, fill, ..
-            } => Some((Arc::clone(paragraph), fill.clone())),
-            _ => None,
-        })
-        .expect("laid out text records a paragraph")
+    let text = flui_painting::typography::TextSpan::styled(text, style);
+    crate::tests::support::shaped_and_filled(fonts, text)
 }
 
 struct Drawn {
@@ -490,9 +478,8 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         &mut ez_painter,
         |painter| {
             four_opaque_boxes(painter);
-            // A layer that is multiplied with the page is composited in a pass
-            // of its own, so it ends the Early-Z segment at one sample and the
-            // following path opens its own four-sample pass.
+            // A layer that reads what is under it ends the pass the boxes are in, and the path after it asks
+            // for four samples, in a pass of its own.
             painter.save_layer(
                 Some(Rect::from_xywh(104.0, 8.0, 16.0, 16.0)),
                 &Paint::fill(Color::rgba(255, 255, 255, 128)).with_blend_mode(BlendMode::Multiply),

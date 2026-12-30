@@ -386,6 +386,10 @@ where
     /// extrapolates with `t`; other fields clamp `t` to `0..=1`.
     /// Extrapolation retains a bounded endpoint for painting when the resolved
     /// geometry cannot be represented at the actual box size.
+    /// A gradient whose other side is filled with a color alone starts, or ends, in that color at
+    /// every stop, over what the gradient covers: a tiled-off or a cone gradient leaves the rest of the
+    /// box bare. One of another kind passes through a single color half way, or through nothing where
+    /// either may leave some of the box bare, as a radial one with an off-centre focal point may.
     /// A field set on only one side fades toward nothing: a lone
     /// color or gradient scales its alpha, a lone border, radius or shadow
     /// list scales its geometry (by `1 - t` for `a`'s, `t` for `b`'s). Images
@@ -461,11 +465,16 @@ where
             (None, Some(shadows)) => Some(scale_shadows(shadows, fade_b)),
             (None, None) => None,
         };
-        let mix_gradient = |a: Option<&Gradient>, b: Option<&Gradient>| match (a, b) {
+        let mix_gradient = |from: Option<&Gradient>, to: Option<&Gradient>| match (from, to) {
             (Some(a_grad), Some(b_grad)) => Gradient::lerp(a_grad, b_grad, gradient_t)
-                .or_else(|| Gradient::lerp(a_grad, b_grad, t)),
-            (Some(gradient), None) => Some(scale_gradient(gradient, fade_a)),
-            (None, Some(gradient)) => Some(scale_gradient(gradient, fade_b)),
+                .or_else(|| Gradient::lerp(a_grad, b_grad, t))
+                .or_else(|| Gradient::through_one_color(a_grad, b_grad, t)),
+            (Some(gradient), None) => (b.color)
+                .and_then(|color| Gradient::lerp(gradient, &gradient.in_one_color(color), t))
+                .or_else(|| Some(scale_gradient(gradient, fade_a))),
+            (None, Some(gradient)) => (a.color)
+                .and_then(|color| Gradient::lerp(&gradient.in_one_color(color), gradient, t))
+                .or_else(|| Some(scale_gradient(gradient, fade_b))),
             (None, None) => None,
         };
         let gradient = mix_gradient(a.gradient.as_deref(), b.gradient.as_deref());
@@ -505,6 +514,46 @@ where
             lerp_retained: LerpRetained::boxed(gradient_fallback, image_blend),
             shape,
         }
+    }
+
+    /// Whether a [`lerp`](Self::lerp) between the two moves every field evenly, with no switch on the
+    /// way: both have a color, a gradient and each side of a border or neither has, in the same shape,
+    /// with gradients of one kind, tiling and color space, sides of one style and place, and as many
+    /// shadows, on the same side of the edge. Corners and images may be on one side alone: they grow
+    /// evenly from nothing.
+    ///
+    /// Between such decorations a lerp may start from one that itself moves, as another lerp does.
+    ///
+    /// ```
+    /// use flui_painting::BoxShape;
+    /// use flui_painting::styling::{BoxDecoration, Color};
+    ///
+    /// let red = BoxDecoration::<f64>::with_color(Color::RED);
+    /// let blue = BoxDecoration::with_color(Color::BLUE);
+    /// assert!(red.blends_evenly_with(&blue));
+    /// assert!(!red.blends_evenly_with(&blue.set_shape(BoxShape::Circle)));
+    /// ```
+    #[must_use]
+    pub fn blends_evenly_with(&self, other: &Self) -> bool {
+        fn insets<T: CoordinateSpace>(of: &BoxDecoration<T>) -> impl Iterator<Item = bool> {
+            of.box_shadow.iter().flatten().map(|shadow| shadow.inset)
+        }
+        let sides = |of: &Self| {
+            let border = of.border?;
+            let drawn = |side: Option<crate::styling::BorderSide<T>>| {
+                side.map(|side| (side.style, side.stroke_align, side.width <= T::zero()))
+            };
+            Some([border.top, border.right, border.bottom, border.left].map(drawn))
+        };
+        self.shape == other.shape
+            && self.color.is_some() == other.color.is_some()
+            && match (&self.gradient, &other.gradient) {
+                (Some(own), Some(other)) => own.blends_evenly_with(other),
+                (None, None) => true,
+                _ => false,
+            }
+            && sides(self) == sides(other)
+            && insets(self).eq(insets(other))
     }
 
     /// The images this decoration paints, each with its share folded into its

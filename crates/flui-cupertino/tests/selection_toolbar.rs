@@ -5,14 +5,16 @@
 //! dividers between commands, and chevrons stepping between pages.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_cupertino::{CupertinoApp, CupertinoThemeData};
-use flui_objects::RenderParagraph;
+use flui_objects::{RenderClipRRect, RenderParagraph};
 use flui_painting::paint::{Path, PathCommand, StrokeCap};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::{DevicePixelRatio, Point, RRect, Rect};
 use flui_sdk::painting::styling::Color;
@@ -24,7 +26,7 @@ use flui_sdk::widgets::{
     SelectionArea, SelectionStyle, Text,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 /// The bar's colours in the light and the dark.
 const BAR_LIGHT: Color = Color::rgb(0xF6, 0xF6, 0xF6);
@@ -402,6 +404,60 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
         t.finish();
     }
 }
+/// A toolbar under the line that the window's end pushes up over the room kept for
+/// the handle still points its arrow at the line.
+///
+/// Red-check: tell the look the handle's foot in place of the line.
+/// ```diff
+/// /crates/flui-widgets/src/text/selection_menu/toolbar.rs
+/// -            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),
+/// +            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+/// ```
+pub fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
+    let shown = |height| {
+        let mut t = app(
+            Brightness::Light,
+            TextDirection::Ltr,
+            TargetPlatform::iOS,
+            400,
+            1.0,
+            height,
+            Align::new(Alignment::TOP_CENTER)
+                .child(SelectionArea::new(Text::new("alpha beta gamma")))
+                .boxed(),
+        );
+        long_press_middle(&mut t);
+        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let word = highlight(&mut t, 1.0);
+        let [(body, _)] = found.bars.as_slice() else {
+            panic!("the toolbar draws one bar: {found:?}");
+        };
+        let body = *body;
+        t.finish();
+        (body, word, found.arrows)
+    };
+    let (free, _, _) = shown(300);
+    // The window keeps 8 px under the box, which ends 7 px under the bar; fourteen
+    // pixels less than that push the box up by fourteen, over the handle's room.
+    let height = (free.bottom() + 7.0 + 8.0 - 14.0).ceil();
+    let (body, word, arrows) = shown(height as u32);
+    let pushed = free.top() - body.top();
+    assert!(
+        pushed > 12.0 && pushed < 18.0 && body.top() - 7.0 > word.bottom(),
+        "the bar moved up by {pushed} and covers no word: {body:?}, {word:?}"
+    );
+    let [arrow] = arrows.as_slice() else {
+        panic!("the toolbar draws one arrow: {arrows:?}");
+    };
+    let [_, tip, _] = arrow.as_slice() else {
+        panic!("the arrow is a triangle: {arrow:?}");
+    };
+    assert!(
+        near(tip.y, body.top() - 7.0) && near(tip.x, word.center().x),
+        "the arrow points up at the word {word:?}: {arrow:?}, bar {body:?}"
+    );
+}
+
 /// A window with room for the toolbar on neither side of the line, the
 /// toolbar placed over it and under it: the bar covers the selection and
 /// draws no arrow, which would point away from it.
@@ -552,4 +608,210 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
         );
         t.finish();
     }
+}
+
+/// A chevron turns the page over a fade of 125 ms out and 125 ms in: the page
+/// that leaves shows until it is faded out.
+///
+/// Red-check: turn the pages at once.
+/// ```diff
+/// src/selection_toolbar.rs
+/// -const PAGE_FADE: Duration = Duration::from_millis(125);
+/// +const PAGE_FADE: Duration = Duration::from_millis(1);
+/// ```
+pub fn a_page_fades_out_before_the_next_one_shows() {
+    let mut t = app(
+        Brightness::Light,
+        TextDirection::Ltr,
+        TargetPlatform::iOS,
+        150,
+        1.0,
+        300,
+        Align::new(Alignment::CENTER)
+            .child(
+                SelectionArea::new(Text::new("alpha beta"))
+                    .menu_command(GestureCommand::new("Go", Go)),
+            )
+            .boxed(),
+    );
+    long_press_middle(&mut t);
+    let next = t.rect(&find::button("More")).center();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, next);
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(64));
+    assert_eq!(buttons_named(&mut t, "Back"), 0, "the first page fades out");
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(buttons_named(&mut t, "Back"), 1, "the next page shows");
+    t.pump_for(Duration::from_millis(200));
+    t.finish();
+}
+
+/// A tap held on a button tints the whole of it, the page button too, and
+/// a finger that moves away clears it. The bar cuts the tint to its own corners.
+///
+/// Red-check: tint the buttons at rest; write the press of a command nowhere; follow it with no
+/// repaint; leave the corners uncut.
+/// ```diff
+/// src/selection_toolbar.rs
+/// -        if self.states.value().contains_state(WidgetState::Pressed) {
+/// +        if !self.states.value().contains_state(WidgetState::Pressed) {
+/// ```
+/// ```diff
+/// src/selection_toolbar.rs
+/// -                .states(self.states.clone()),
+/// +                ,
+/// ```
+/// ```diff
+/// src/selection_toolbar.rs
+/// -        Some(Rc::new(self.states.clone()))
+/// +        None
+/// ```
+/// ```diff
+/// src/selection_toolbar.rs
+/// -        .child(ClipRRect::circular(CORNER_RADIUS).child(pages));
+/// +        .child(pages);
+/// ```
+pub fn a_pressed_button_is_tinted_while_its_tap_is_held() {
+    for (brightness, tint) in [
+        (Brightness::Light, Color::rgba(0, 0, 0, 0x10)),
+        (Brightness::Dark, Color::rgba(0xFF, 0xFF, 0xFF, 0x10)),
+    ] {
+        let mut t = app(
+            brightness,
+            TextDirection::Ltr,
+            TargetPlatform::iOS,
+            150,
+            1.0,
+            300,
+            Align::new(Alignment::CENTER)
+                .child(
+                    SelectionArea::new(Text::new("alpha beta"))
+                        .menu_command(GestureCommand::new("Go", Go)),
+                )
+                .boxed(),
+        );
+        long_press_middle(&mut t);
+        let body = {
+            let (bar, divider) = match brightness {
+                Brightness::Dark => (BAR_DARK, DIVIDER_DARK),
+                Brightness::Light => (BAR_LIGHT, DIVIDER_LIGHT),
+            };
+            drawn(&mut t, bar, divider, 1.0).bars[0].0
+        };
+        assert!(
+            clips(&mut t).iter().any(|(rect, radius)| {
+                near(rect.left(), body.left())
+                    && near(rect.right(), body.right())
+                    && near(rect.top(), body.top())
+                    && near(rect.bottom(), body.bottom())
+                    && *radius == 8.0
+            }),
+            "{brightness:?}: the bar {body:?} cuts its buttons to its corners: {:?}",
+            clips(&mut t)
+        );
+        let tinted = |t: &mut Tester| {
+            t.frame()
+                .draw_commands(&find::role(Role::Toolbar))
+                .expect("the toolbar shows")
+                .rects_of(tint)
+        };
+        assert_eq!(tinted(&mut t), [], "{brightness:?}: nothing is pressed");
+        for label in ["Copy", "More"] {
+            let button = t.rect(&find::button(label));
+            let finger = HeldPointer::touch();
+            finger.press(&mut t, button.center());
+            t.pump_for(Duration::from_millis(150));
+            let rects = tinted(&mut t);
+            let [rect] = rects.as_slice() else {
+                panic!("{brightness:?}: {label} alone is tinted: {rects:?}");
+            };
+            assert!(
+                near(rect.left(), button.x)
+                    && near(rect.top(), button.y)
+                    && near(rect.width(), button.width)
+                    && near(rect.height(), button.height),
+                "{brightness:?}: the tint covers {label} {button:?}: {rect:?}"
+            );
+            let outside = LogicalPoint::new(button.center().x, button.y + 150.0);
+            finger.move_to(&mut t, outside);
+            assert_eq!(
+                tinted(&mut t),
+                [],
+                "{brightness:?}: a finger that moved off {label} presses nothing"
+            );
+            finger.release(&mut t);
+        }
+        t.finish();
+    }
+}
+
+/// A command wider than its page is cut with an ellipsis beside the page
+/// button, not painted past the bar.
+///
+/// Red-check: cut no label.
+/// ```diff
+/// src/selection_toolbar.rs
+/// -                            .overflow(TextOverflow::Ellipsis),
+/// +                            ,
+/// ```
+pub fn a_label_wider_than_its_page_ends_in_an_ellipsis() {
+    let label = "Look this up in the dictionary";
+    let mut t = app(
+        Brightness::Light,
+        TextDirection::Ltr,
+        TargetPlatform::iOS,
+        150,
+        1.0,
+        300,
+        Align::new(Alignment::CENTER)
+            .child(
+                SelectionArea::new(Text::new("alpha beta"))
+                    .menu_command(GestureCommand::new(label, Go)),
+            )
+            .boxed(),
+    );
+    long_press_middle(&mut t);
+    let mut steps = 0;
+    while buttons_named(&mut t, label) == 0 {
+        assert!(steps < 4, "the wide command shows on a later page");
+        t.tap(&find::button("More"));
+        settle(&mut t);
+        steps += 1;
+    }
+    let shown: Vec<String> = t
+        .frame()
+        .read_all::<RenderParagraph, _>(|paragraph| {
+            let painter = paragraph.painter();
+            let text = painter.text().expect("a paragraph has a text");
+            let mut text = text.to_plain_text().to_string();
+            let hidden: Vec<Range<usize>> = painter.hidden_text().collect();
+            for range in hidden.into_iter().rev() {
+                text.replace_range(range, "…");
+            }
+            text
+        })
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert!(
+        shown.iter().any(|text| {
+            text.strip_suffix('…')
+                .is_some_and(|start| !start.is_empty() && label.starts_with(start))
+        }),
+        "the label is cut with an ellipsis: {shown:?}"
+    );
+    t.finish();
+}
+
+/// The rounded rects the toolbar cuts its content to, with their corner radius.
+fn clips(t: &mut Tester) -> Vec<(Rect, f64)> {
+    t.frame()
+        .read_all::<Mounted<RenderClipRRect>, _>(|clip| clip.configuration().shape().0.top_left.x)
+        .into_iter()
+        .map(|(geometry, radius)| {
+            let rect = geometry.rect().expect("the clip is laid out");
+            (rect, radius)
+        })
+        .collect()
 }

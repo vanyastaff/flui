@@ -8,6 +8,7 @@ use super::FramePainter;
 mod among_occluders;
 mod band_route;
 mod blend_in_place;
+mod blur_sheets;
 mod box_parts;
 mod card_pictures;
 mod chunk_scope;
@@ -48,6 +49,7 @@ mod oversized_levels;
 mod packed_levels;
 mod path_shape;
 mod projective;
+mod reading_quads;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;
@@ -56,6 +58,7 @@ mod solid_parts;
 mod solid_shader;
 mod textured_vertices;
 mod thin_early_z;
+mod unclipped_fills;
 mod vertex_alpha;
 mod vertex_shaders;
 mod whole_paint;
@@ -126,18 +129,21 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
     );
     let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let _clear = encoder.begin_render_pass(
+            "Test Pass",
+            &wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     // A clip past the `f32` lattice holds the whole target: its draw needs no
@@ -2186,18 +2192,21 @@ fn segments_under_one_clip(
     );
     let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let _clear = encoder.begin_render_pass(
+            "Test Pass",
+            &wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame()?;

@@ -507,7 +507,8 @@ measured state.
 |-------|------------|------------------------------------------------------|
 | Behaviour | `Tester::expect(&find, matcher)` | `expect(finder, matcher)`, `matchers.dart:46`; the matcher is wire data with one evaluator, and it holds once the condition is first true (§2) |
 | Geometry | `Tester::rect` on every connection, `Frame::geometry::<R>` in process | `getRect`, `rectMoreOrLessEquals`; the protocol's `LogicalRect` gains `approx_eq` for the tolerance |
-| A place (off centre, a gap) and whose doing it is | `Tester::explain`, `Tester::explain_against` on every connection ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | none: `getCenter` and a subtraction |
+| A place (off centre, a gap) and whose doing it is | `Tester::expect_centred`, `Tester::expect_even_gaps`, `Tester::explain`, `Tester::explain_against` on every connection ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | none: `getCenter` and a subtraction |
+| A whole layout | `Settled::expect_layout`, the boxes of the semantics tree against a file ([ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md)) | none: a golden picture |
 | Paint | `Frame::draw_commands -> DrawList`; `FrameRun::paint()` at the render-object depth | `paints`, `mock_canvas.dart:54`; no pattern language: Rust over an owned list |
 | A render object's field | `Frame::read::<R, T>` | `renderObject<T>`, `controller.dart:987`; by `TypeId`, never a name, never on the wire |
 | Pixels | `Settled::golden` (§6) | `matchesGoldenFile`, `matchers.dart:589` |
@@ -563,7 +564,9 @@ software rasteriser the pull-request job installs for the readback suites (lavap
 crate's `goldens.toml` by adapter name, driver version, its compiler's version and the vector
 width it generates code for (`LP_NATIVE_VECTOR_WIDTH`, fixed for the run), and run with one
 rasteriser thread. On an adapter that differs in any of the four the outcome is
-`CannotVerify`, which fails a run that requires goldens and is never a pass. When the CI image
+`CannotVerify`, which fails a run that requires goldens and is never a pass; a record may ask more of
+such a frame, that it looks like its reference ([ADR-0598](ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)), which
+verifies it no more. When the CI image
 moves the rasteriser, the goldens job fails as `CannotVerify` on every pull request until one
 pull request that changes only `goldens.toml` and the images re-blesses them, so drift never
 lands beside a rendering change. If the experiment that precedes the golden target (30

@@ -236,7 +236,8 @@ impl<R: Routable> RouterHandle<R> {
     /// of the current one, the pages above it pop with their exit transitions.
     /// Otherwise the pages above the shared part are removed, the new pages
     /// beneath the new top are added without a transition, and only the new
-    /// top runs its entrance.
+    /// top runs its entrance. The popups that belong to a page that leaves go with it, and so do
+    /// those under the lowest of them.
     ///
     /// A handle of a run reads `location` as a child location (`/privacy`, not
     /// `/settings/privacy`) and reconciles the run's entries alone, under the
@@ -263,7 +264,8 @@ impl<R: Routable> RouterHandle<R> {
     /// it after a sign-out.
     ///
     /// The first entry the guard does not admit leaves with every entry above
-    /// it, whatever comes next, and their results resolve to `None`. If the
+    /// it, whatever comes next, and their results resolve to `None`. The popups
+    /// of the page that is then on top go too, as in [`go`](Self::go). If the
     /// guard redirects that entry, the router then goes to the target from what
     /// is left. If it is the bottom one, the router opens on its floor, the
     /// value [`Router::new`](super::Router::new) took as it mounted, or shows a blank page
@@ -275,6 +277,10 @@ impl<R: Routable> RouterHandle<R> {
     /// admit, or redirects, leaves it with those above it. The router goes
     /// nowhere for it, and answers [`Recheck::Cut`] when the stack itself was
     /// left as it is.
+    ///
+    /// No [`NavigationBlocker`](super::NavigationBlocker) is asked, not of a page
+    /// the guard still admits either when a redirect goes on from it: save what
+    /// must outlast a sign-out before this.
     ///
     /// A handle of a run asks about the router's whole stack too, and may do so
     /// while another entry is above the run.

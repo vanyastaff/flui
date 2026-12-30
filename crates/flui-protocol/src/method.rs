@@ -633,19 +633,34 @@ macro_rules! __method_table {
             /// What is running: the application's name and identifier, and the build of it.
             AppBuild = "app.build", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::AppDescription;
+            /// Say what is wrong with the application and where it is slow, in one report with a score: build
+            /// it as its sources are now, start it afresh and use it as somebody would who tries everything.
+            /// Answers with the failures, the steps to each and a Rust test that takes them; the steps whose
+            /// frames ran late and the views that cost most; the views that could be skipped; the defects of
+            /// the screens; the ways there and back that leave memory behind; and what is new since an earlier
+            /// check of this run asked for alike. The app that runs is left alone, but what the application writes to files
+            /// or sends is written and sent.
+            AppCheck = "app.check", Supervisor, Destructive, leaves nothing, Control,
+                $crate::check::CheckParams => $crate::check::CheckReport;
             /// What the application that runs was configured with.
             AppConfig = "app.config", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::app::AppConfigReading;
             /// Look for what goes wrong in the application where nobody tried: build it as its sources
             /// are now, start it afresh as often as that takes and use it as somebody would who tries
             /// everything, until a failure is found or the time is over. Answers with the failure, the
-            /// fewest steps to it and a Rust test that takes them. The app that runs is left alone, but
+            /// fewest steps to it and a Rust test that takes them, and with the defects of the screens it came by,
+            /// each with its element and the way to it. The app that runs is left alone, but
             /// what the application writes to files or sends is written and sent.
             AppExplore = "app.explore", Supervisor, Destructive, leaves nothing, Control,
                 $crate::explore::ExploreParams => $crate::explore::ExploreReport;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
+            /// How much memory the application holds now: the bytes its code asked for and did
+            /// not give back, or why nobody counts them. Read twice around something that should leave
+            /// nothing behind, it shows what was left.
+            AppMemory = "app.memory", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::app::AppMemoryReading;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
             AppProcess = "app.process", Supervisor, ReadOnly, leaves nothing, Control,
@@ -813,6 +828,10 @@ macro_rules! __method_table {
             /// what the application made of them, and the platform whose conventions its widgets follow.
             WindowEnvironment = "window.environment", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::session::WindowParams => $crate::window::Environment;
+            /// What moved in a window since the last reload, or since the layout `from`: each change of a
+            /// distance or a size once, with the elements it moved. Keeps the layout of now under a name.
+            WindowLayoutShifts = "window.layout_shifts", Driver, ReadOnly, leaves nothing, Layout,
+                $crate::layout::LayoutShiftsParams => $crate::layout::LayoutShiftsReading;
             /// The app's windows.
             WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;

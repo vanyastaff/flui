@@ -23,6 +23,7 @@ use super::editing_text::{
     EditingSnapshot, EditingText, InsertPlaceholderError, MARK_LEN, Orphans, Placeholder,
     PlaceholderContent, PlaceholderId,
 };
+use super::replaced::Replaced;
 
 // ============================================================================
 // ControllerInner
@@ -72,6 +73,7 @@ impl ControllerInner {
     /// replace of the value, so a placeholder of `range` whose character `with` hands back stays.
     fn write(&mut self, range: Range<usize>, with: &str) {
         let caret = range.start + with.len();
+        self.since.record(&range, with.len());
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
     }
@@ -175,6 +177,8 @@ pub(super) struct ControllerInner {
     pub(super) revision: u64,
     /// What undo and redo put back.
     history: EditHistory,
+    /// What was written since the history last heard of the value, over the value it knows.
+    pub(super) since: Replaced,
     /// What the write under way let go of, for the call that made it to drop.
     orphans: Orphans,
 }
@@ -183,14 +187,19 @@ impl ControllerInner {
     /// Runs `write`, which stores an edit, a move or a session's result, between what the history
     /// has to hear of it: what was selected before, and the committed text after. A composition
     /// is not told until it ends.
-    fn written<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R {
+    fn told<R>(&mut self, write: impl FnOnce(&mut Self) -> R) -> R {
         if self.composing.is_none() {
             self.history.selected(self.selection);
         }
         let result = write(self);
         if self.composing.is_none() {
-            self.history
-                .committed(&self.text, self.selection, &mut self.orphans);
+            self.history.committed(
+                &self.text,
+                self.selection,
+                self.since.whole(),
+                &mut self.orphans,
+            );
+            self.since.forget();
         }
         result
     }
@@ -216,6 +225,8 @@ pub(super) struct SessionWrite {
     pub(super) text: EditingSnapshot,
     pub(super) selection: Selection,
     pub(super) composing: Option<ComposingState>,
+    /// [`ControllerInner::since`] with what the session wrote.
+    pub(super) since: Replaced,
 }
 
 /// The in-progress IME composition: its byte range into
@@ -303,9 +314,6 @@ pub(super) struct ComposingState {
 ///
 /// # Not supported
 ///
-/// - **Shift-click extension and triple-tap line selection.** A tap, a drag,
-///   a double tap, the touch handles and Shift with a key make every other
-///   selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 ///
 /// # Left and right
@@ -356,9 +364,8 @@ pub(super) struct ComposingState {
 /// whitespace beyond it); backward returns to the **current** word's own
 /// start without skipping it — only a caret already sitting exactly at a
 /// word's start, or inside/after pure whitespace, continues back to the
-/// *previous* word's start. Word movement collapses an active selection
-/// to its edge without a further jump, the same rule
-/// [`Self::move_caret_left`] documents for character movement.
+/// *previous* word's start. With text selected a word move starts at the caret, not at the
+/// selection's edge: only [`Self::move_caret_left`] and its mirror stop there.
 ///
 /// The segments are the ones
 /// [`flui_painting::TextPainter::word_boundary`] picks from for a
@@ -487,6 +494,7 @@ impl TextEditingController {
                 composing: None,
                 generation: EditGeneration::FIRST,
                 revision: 0,
+                since: Replaced::default(),
                 orphans: Orphans::default(),
             })),
             notifier: Rc::new(ChangeNotifier::new()),
@@ -736,6 +744,7 @@ impl TextEditingController {
         self.app_edit(|guard| {
             let range = guard.selection.range();
             let at = range.start;
+            guard.since.record(&range, MARK_LEN);
             guard.text.replace(range, "", &mut guard.orphans);
             guard.text.insert(at, placeholder);
             guard.end_edit(at + MARK_LEN);
@@ -756,6 +765,7 @@ impl TextEditingController {
             let Some(at) = guard.text.placeholder(id).map(|held| held.offset()) else {
                 return false;
             };
+            guard.since.record(&(at..at + MARK_LEN), 0);
             guard
                 .text
                 .replace(at..at + MARK_LEN, "", &mut guard.orphans);
@@ -1070,27 +1080,22 @@ impl TextEditingController {
     /// Move the caret one WORD toward the text's start: Ctrl/Alt+Left in a
     /// left-to-right field.
     ///
-    /// With an active selection, collapses to its logical start without a
-    /// further jump — the same rule [`Self::move_caret_left`] documents for
-    /// character movement, kept here for consistency within this
-    /// controller's own API (see the type doc's `# Word unit` section). Also clears
+    /// An active selection collapses, and the word is counted from the caret, whichever of the
+    /// selection's ends it is. Also clears
     /// [`Self::caret_hidden_by_ime`], for the reason
     /// [`Self::move_caret_left`] documents.
     pub fn move_caret_word_left(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection.is_extended() {
-                guard.selection = Selection::collapsed(guard.selection.range().start);
-                true
+            let caret = guard.selection.caret;
+            let to = if caret == 0 {
+                caret
             } else {
-                let caret = guard.selection.caret;
-                if caret == 0 {
-                    false
-                } else {
-                    let prev = previous_word_start(guard.text.as_str(), caret);
-                    guard.selection = Selection::collapsed(prev);
-                    true
-                }
+                previous_word_start(guard.text.as_str(), caret)
             };
+            let moved = guard.selection.is_extended() || to != caret;
+            if moved {
+                guard.selection = Selection::collapsed(to);
+            }
             let unhid = clear_caret_hidden(guard);
             moved || unhid
         });
@@ -1101,19 +1106,16 @@ impl TextEditingController {
     /// of [`Self::move_caret_word_left`] — see its doc.
     pub fn move_caret_word_right(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection.is_extended() {
-                guard.selection = Selection::collapsed(guard.selection.range().end);
-                true
+            let caret = guard.selection.caret;
+            let to = if caret == guard.text.as_str().len() {
+                caret
             } else {
-                let caret = guard.selection.caret;
-                if caret == guard.text.as_str().len() {
-                    false
-                } else {
-                    let next = next_word_start(guard.text.as_str(), caret);
-                    guard.selection = Selection::collapsed(next);
-                    true
-                }
+                next_word_start(guard.text.as_str(), caret)
             };
+            let moved = guard.selection.is_extended() || to != caret;
+            if moved {
+                guard.selection = Selection::collapsed(to);
+            }
             let unhid = clear_caret_hidden(guard);
             moved || unhid
         });
@@ -1165,7 +1167,8 @@ impl TextEditingController {
     // Undo and redo
     // =========================================================================
 
-    /// Undo the newest step: letters typed one after another up to the next word, characters
+    /// Undo the newest step: letters typed one after another up to the next word, with what the
+    /// first of them was typed over, characters
     /// deleted one after another, or one paste, replacement, or text an input method committed.
     /// The selection goes back to what it was before the step. Whether anything was undone: not
     /// with nothing left to undo, and not while an input method composes.
@@ -1176,7 +1179,8 @@ impl TextEditingController {
     /// their text.
     ///
     /// A placeholder a step took out comes back with the id and the content it had. One that is
-    /// inserted or removed is a step of its own, joined to none of the letters beside it.
+    /// inserted or removed is a step of its own, joined to none of the letters beside it, but for
+    /// one a letter was typed over, which is in the step of that letter.
     pub fn undo(&self) -> bool {
         self.travel(EditHistory::undo)
     }
@@ -1294,16 +1298,18 @@ impl TextEditingController {
             text,
             selection,
             composing,
+            since,
         } = write;
         let mut inner = self.inner.borrow_mut();
         inner.revision = inner.revision.wrapping_add(1);
         if !inner.generation.admits(generation) {
             return None;
         }
-        inner.written(|inner| {
+        inner.told(|inner| {
             inner.hold(text);
             inner.selection = selection;
             inner.composing = composing;
+            inner.since = since;
         });
         Some(std::mem::take(&mut inner.orphans))
     }
@@ -1328,7 +1334,7 @@ impl TextEditingController {
     fn app_edit(&self, edit: impl FnOnce(&mut ControllerInner) -> bool) {
         let mut recovery = PanicRecovery::new();
         let changed = commit_into(&self.inner, &mut recovery, |inner, outbox| {
-            let changed = inner.written(edit);
+            let changed = inner.told(edit);
             if changed {
                 inner.generation.advance();
                 inner.revision = inner.revision.wrapping_add(1);
@@ -1455,15 +1461,27 @@ mod tests {
     // ------------------------------------------------------------------
     // Grapheme-cluster correctness: the unit is the user-perceived
     // character, not the Unicode scalar.
-    //
-    // Red-check: swap either helper back to `char_indices`/`chars` and the
-    // ZWJ cases below leave a dangling joiner.
     // ------------------------------------------------------------------
 
     /// A family emoji is one grapheme made of five scalars (three people
     /// joined by two Zero-Width-Joiners); one Backspace removes all of it.
     const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}";
 
+    /// One Backspace, and one Delete, take the whole cluster.
+    ///
+    /// Red-check: step one scalar in `previous_grapheme_boundary` or in `next_grapheme_boundary`;
+    /// a joiner is left dangling.
+    /// ```diff
+    /// /crates/flui-painting/src/text_boundaries.rs
+    /// +    return text.floor_char_boundary(offset - 1);
+    ///      let from = line_start(text, offset - 1);
+    /// ```
+    /// ```diff
+    /// /crates/flui-painting/src/text_boundaries.rs
+    /// +    return text.ceil_char_boundary(offset + 1);
+    ///      grapheme_boundaries_from(text, line_start(text, offset))
+    ///          .find(|&boundary| boundary > offset)
+    /// ```
     fn backspace_removes_a_whole_zwj_sequence_not_one_scalar() {
         let controller = TextEditingController::with_text(format!("a{FAMILY}"));
         controller.backspace();
@@ -1474,18 +1492,16 @@ mod tests {
              dangling joiner behind"
         );
         assert_eq!(controller.caret_byte_offset(), 1);
-    }
 
-    // ------------------------------------------------------------------
-    // Word-boundary correctness: UAX #29 word segmentation, not ASCII
-    // whitespace runs.
-    //
-    // See `TextEditingController`'s `# Word unit` doc section for the
-    // forward/backward tie-break.
-    // Red-check: swap `next_word_start`/`previous_word_start` back to an
-    // ASCII-whitespace scan and the CJK/Arabic/emoji cases below jump by
-    // scalar or byte instead of by word.
-    // ------------------------------------------------------------------
+        let controller = TextEditingController::with_text(format!("{FAMILY}a"));
+        controller.set_caret_byte_offset(0);
+        controller.delete_forward();
+        assert_eq!(
+            controller.text(),
+            "a",
+            "one Delete removes the whole family emoji"
+        );
+    }
 
     // ------------------------------------------------------------------
     // Change notification
@@ -1512,6 +1528,7 @@ mod tests {
                 caret_hidden,
                 origin: String::new(),
             }),
+            since: Replaced::default(),
         };
         assert!(controller.write_session(generation, write).is_some());
     }
@@ -1520,8 +1537,11 @@ mod tests {
     /// leaving its range describing text that moved: Backspace is never
     /// suppressed while composing (only `Key::Character` is, per ADR-0030).
     ///
-    /// Red-check: comment out the `guard.composing = None;` line in
-    /// `backspace` — the composition survives with a stale range.
+    /// Red-check: keep the composition through `end_edit`; it survives with a stale range.
+    /// ```diff
+    /// src/text/controller.rs
+    /// -        self.composing = None;
+    /// ```
     fn backspace_during_active_composition_clears_it() {
         let controller = TextEditingController::with_text("Hello nihao");
         compose(&controller, 6..11, false);

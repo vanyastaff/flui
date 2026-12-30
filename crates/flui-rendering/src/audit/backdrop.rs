@@ -140,6 +140,11 @@ pub(crate) struct Drawn {
     pub(crate) letters: Option<Rect<f64>>,
     /// Whether it paints over all that a clip leaves, whose bounds no command tells.
     pub(crate) floods: bool,
+    /// Which object began to draw before which: the lower one first, so what a later one draws lies over it.
+    pub(crate) place: usize,
+    /// How many window pixels a pixel of its text takes from top to bottom; `None` where the text is shown
+    /// turned or mirrored.
+    pub(crate) upright: Option<f64>,
 }
 
 impl Drawn {
@@ -167,6 +172,19 @@ pub(crate) fn drawn_by_each(
     let mut drawn = walk.drawn;
     drawn.retain(|_, drawn| drawn.floods || drawn.rect().is_some());
     Some(drawn)
+}
+
+/// How much taller `transform` shows what it leaves upright; `None` for one that turns, slants or mirrors.
+fn upright_height(transform: &Matrix4) -> Option<f64> {
+    let [across, slant_down, slant_across, down] = [
+        transform.m[0],
+        transform.m[1],
+        transform.m[4],
+        transform.m[5],
+    ];
+    let is_upright =
+        across > 0.0 && down > 0.0 && slant_down.abs() < 1e-6 && slant_across.abs() < 1e-6;
+    is_upright.then_some(down)
 }
 
 /// `rect` and `other` together, a missing one aside.
@@ -491,9 +509,18 @@ impl Walk<'_> {
             && rect.is_finite()
             && !rect.is_empty()
         {
-            let drawn = self.drawn.entry(owner).or_default();
+            let drawn = self.drawn_by(owner);
             drawn.shapes = joined(drawn.shapes, Some(rect));
         }
+    }
+
+    /// What `owner` draws so far, in its place among those that draw something.
+    fn drawn_by(&mut self, owner: RenderId) -> &mut Drawn {
+        let place = self.drawn.len();
+        self.drawn.entry(owner).or_insert_with(|| Drawn {
+            place,
+            ..Drawn::default()
+        })
     }
 
     /// Keeps the text `paragraph` as [`Self::drew`] keeps a shape; a blank one draws nothing.
@@ -519,7 +546,8 @@ impl Walk<'_> {
             let rect = transform.transform_rect(&rect);
             (rect.is_finite() && !rect.is_empty()).then_some(rect)
         };
-        let drawn = self.drawn.entry(owner).or_default();
+        let drawn = self.drawn_by(owner);
+        drawn.upright = upright_height(transform);
         drawn.lines = joined(drawn.lines, place(lines));
         drawn.letters = joined(drawn.letters, letters.and_then(place));
     }
@@ -639,6 +667,7 @@ impl Walk<'_> {
             | Layer::Transform(_)
             | Layer::Leader(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::Crossing(_)
             | Layer::MeshMotion(_)
             | Layer::OverPopups(_) => {}
             Layer::ClipRect(clip) => {
@@ -680,6 +709,16 @@ impl Walk<'_> {
                 inner.effect = inner.effect.unresolved();
             }
             Layer::ImageFilter(_) | Layer::Picture(_) => inner.effect = Effect::Spread,
+            Layer::DecorationMotion(decorated) => {
+                // It draws in place of its subtree, by the time.
+                let region = Region::of_bounds(&scope.transform, decorated.reach());
+                self.push(
+                    Some(region.may),
+                    Mark::Other(ContrastUnknown::UnresolvedEffect),
+                    scope,
+                );
+                return None;
+            }
             Layer::BackdropFilter(filter) => {
                 // It filters what is already behind its bounds; what it holds paints as recorded.
                 let region = Region::of_bounds(&scope.transform, filter.bounds());
@@ -997,7 +1036,7 @@ impl Walk<'_> {
         if self.reads == Reads::Drawings
             && let Some(owner) = self.owner
         {
-            self.drawn.entry(owner).or_default().floods = true;
+            self.drawn_by(owner).floods = true;
         }
         let mark = solid_mark(
             color,

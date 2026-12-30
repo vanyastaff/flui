@@ -4,13 +4,15 @@ use std::fmt;
 
 use flui_foundation::PopupId;
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::inspect::Fields;
 use flui_interaction::events::PointerKind;
-use flui_semantics::SemanticsConfiguration;
+use flui_interaction::pointer::CursorRequest;
+use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
-use super::{Children, Hit, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
+use super::{Children, Hit, Pose, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
-use crate::traits::{PaintClip, PaintEffects, PaintTransform, TextBaseline};
+use crate::traits::{PaintClip, PaintEffects, TextBaseline};
 
 /// A node's part in how the paint of its subtree is kept and measured. The answer belongs to the
 /// type: it is a constant of its hooks, not a function of the configuration.
@@ -55,10 +57,11 @@ type Paint<T> =
 /// Where the line of a box is, by [`Hooks::line`].
 type LineOf<T> = fn(&T, TextBaseline) -> Line;
 
-/// What cuts a box and its children, by [`Hooks::clip`] or [`Hooks::clip_in_paint`].
+/// What cuts a node with its child, by [`Hooks::clip`] or [`Hooks::clip_in_paint`], or the child
+/// alone, by [`Hooks::clip_child`].
 type ClipOf<T> = fn(&Shown<'_, T>) -> Option<PaintClip>;
 
-/// How a box is cut. One value, so that the later of the two hooks is the one that holds.
+/// How a node is cut. One value, so that the last of the three hooks is the one that holds.
 pub(super) enum Cut<T: Render> {
     /// It is not.
     Nothing,
@@ -66,6 +69,8 @@ pub(super) enum Cut<T: Render> {
     Layer(ClipOf<T>),
     /// By a scope of its own picture, by [`Hooks::clip_in_paint`].
     InPaint(ClipOf<T>),
+    /// Its child alone, in a scope its paint opens itself, by [`Hooks::clip_child`].
+    Child(ClipOf<T>),
 }
 
 impl<T: Render> Cut<T> {
@@ -73,7 +78,7 @@ impl<T: Render> Cut<T> {
     pub(super) fn shape(&self, shown: &Shown<'_, T>) -> Option<PaintClip> {
         match self {
             Self::Nothing => None,
-            Self::Layer(clip) | Self::InPaint(clip) => clip(shown),
+            Self::Layer(clip) | Self::InPaint(clip) | Self::Child(clip) => clip(shown),
         }
     }
 }
@@ -82,7 +87,17 @@ impl<T: Render> Cut<T> {
 type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
 
 /// What a box is shown through, by [`Hooks::transform`].
-type TransformOf<T> = fn(&Shown<'_, T>) -> Option<PaintTransform>;
+type TransformOf<T> = fn(&Shown<'_, T>) -> Option<Pose>;
+
+/// What the last layout of a node left that its geometry does not say, by [`Hooks::inspect`].
+type InspectOf<T> = fn(&Shown<'_, T>, &mut Fields<'_>);
+
+/// Whether a part of the node is hit at a position, and the cursor over it, by
+/// [`Hooks::hit_over_child`] and [`Hooks::hit_under_child`].
+pub(super) type HitAt<T> = fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>;
+
+/// The accessible parts of what a node draws, by [`Hooks::semantics_regions`].
+type RegionsOf<T> = fn(&Shown<'_, T>) -> SemanticsRegions;
 
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
@@ -107,7 +122,9 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 /// A hook is a function of its arguments alone: it is asked outside a paint too, and its answer
 /// is kept until an update of the configuration marks what the hook feeds. The hooks of a hit
 /// test ([`hit`](Self::hit), [`hit_shape`](Self::hit_shape), [`hit_self`](Self::hit_self),
-/// [`hit_child`](Self::hit_child), [`hit_area`](Self::hit_area), [`targets`](Self::targets)) are
+/// [`hit_child`](Self::hit_child), [`hit_over_child`](Self::hit_over_child),
+/// [`hit_under_child`](Self::hit_under_child), [`hit_area`](Self::hit_area),
+/// [`targets`](Self::targets)) are
 /// asked at every one instead, so a
 /// field that feeds them alone marks nothing.
 pub struct Hooks<T: Render> {
@@ -127,6 +144,8 @@ pub struct Hooks<T: Render> {
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_child: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) hit_over_child: Option<HitAt<T>>,
+    pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
@@ -136,9 +155,11 @@ pub struct Hooks<T: Render> {
     pub(super) visits: Option<fn(&Shown<'_, T>, usize) -> bool>,
     pub(super) only_drawn: Option<fn(&T, usize) -> bool>,
     pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
+    pub(super) semantics_regions: Option<RegionsOf<T>>,
     pub(super) excludes_semantics: Option<fn(&T) -> bool>,
     pub(super) reading_rank: Option<fn(&T) -> i32>,
     pub(super) identity: Option<fn(&T) -> Option<&SubtreeAnchor>>,
+    pub(super) inspect: Option<InspectOf<T>>,
 }
 
 impl<T: Render> Hooks<T> {
@@ -160,6 +181,8 @@ impl<T: Render> Hooks<T> {
         hit_shape: None,
         hit_self: None,
         hit_child: None,
+        hit_over_child: None,
+        hit_under_child: None,
         outside: Outside::Misses,
         hit_area: None,
         targets: None,
@@ -169,9 +192,11 @@ impl<T: Render> Hooks<T> {
         visits: None,
         only_drawn: None,
         semantics: None,
+        semantics_regions: None,
         excludes_semantics: None,
         reading_rank: None,
         identity: None,
+        inspect: None,
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
@@ -197,7 +222,9 @@ impl<T: Render> Hooks<T> {
     /// [`Clip::None`](flui_painting::paint::Clip::None) it cuts none of them and stays a layer, so
     /// that a change of the behaviour paints nothing again. `None` is no clip and no layer: the
     /// answer of a box that cuts only while something leaves it. A field that
-    /// changes the shape marks the layer and the semantics. Without the hook, nothing is cut.
+    /// changes the shape marks the layer and the semantics. A shape that
+    /// [holds nothing](PaintClip::is_empty) is hit nowhere, its edges included. Without the hook,
+    /// nothing is cut.
     ///
     /// ```
     /// # use flui_foundation::geometry::{Point, Rect};
@@ -229,8 +256,10 @@ impl<T: Render> Hooks<T> {
     /// }
     /// ```
     ///
-    /// A type with the hook serves a box tree alone. Mounted in a sliver tree it does not
-    /// compile: a sliver is cut to what its layout committed.
+    /// The type serves a box tree. In a sliver tree it does so with
+    /// [`Through<Kept>`](super::Through) alone, and does not compile with any other kind of children: a
+    /// sliver is cut to a shape that follows from what its layout was given and gave
+    /// ([`Shown::laid`]), stated in the coordinates it paints in.
     #[must_use]
     pub const fn clip(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
         self.cut = Cut::Layer(hook);
@@ -239,8 +268,10 @@ impl<T: Render> Hooks<T> {
 
     /// As [`clip`](Self::clip), but the clip is a part of the node's own picture and not a layer. A
     /// change of it paints the node, and a node out of view is known to draw nothing past it, whatever
-    /// its paint does inside: the clip of a box that always cuts to its size.
-    /// Of the two hooks the later one holds.
+    /// its paint does inside: the clip of a box that always cuts to its size, or of a sliver whose
+    /// shape moves as it scrolls. A sliver paints nothing under a shape that [holds nothing](PaintClip::is_empty); a box paints there, so
+    /// that a leader in it still leads.
+    /// Of the hooks that cut the last one holds.
     ///
     /// The clip is inside the node's [`effects`](Self::effects): a blur there spreads the cut picture
     /// past the edge. A type with a [`present`](Self::present) hook has none: the matrix would move the
@@ -248,6 +279,52 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn clip_in_paint(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
         self.cut = Cut::InPaint(hook);
+        self
+    }
+
+    /// The shape the child of a box is cut to while the node's own paint reaches past it: a surface
+    /// that casts a shadow around the outline it cuts its content by. The [`paint`](Self::paint)
+    /// hook, without which the type does not compile, draws what lies outside and opens the clip
+    /// itself, around the child ([`PaintContext::with_clip`]). This hook cuts the other two by the
+    /// same shape: a position outside it does not reach the child, though it may reach the node, and
+    /// assistive technology is told of the child what the shape's
+    /// [`approximate_bounds`](PaintClip::approximate_bounds) hold. Under
+    /// [`Clip::None`](flui_painting::paint::Clip::None) it cuts neither. A field that changes the
+    /// shape marks a paint and the semantics. Of the hooks that cut the last one holds.
+    ///
+    /// ```
+    /// # use flui_foundation::geometry::{Point, Rect, Size};
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_painting::paint::{Clip, Paint};
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// # use flui_rendering::traits::PaintClip;
+    /// /// Shows the top of its child alone, over a plate of its whole size.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderDrawer {}
+    ///
+    /// fn opening(size: Size) -> PaintClip {
+    ///     PaintClip::Rect {
+    ///         rect: Rect::from_xywh(0.0, 0.0, size.width, size.height / 2.0),
+    ///         behavior: Clip::HardEdge,
+    ///     }
+    /// }
+    ///
+    /// impl Render for RenderDrawer {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+    ///         .paint(|shown, ctx| {
+    ///             let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+    ///             ctx.canvas().draw_rect(plate, &Paint::default());
+    ///             ctx.with_clip(opening(shown.size), |ctx| ctx.paint_child());
+    ///         })
+    ///         .clip_child(|shown| Some(opening(shown.size)));
+    /// }
+    /// ```
+    ///
+    /// A sliver has no such clip, so a type with the hook does not compile in a sliver tree.
+    #[must_use]
+    pub const fn clip_child(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
+        self.cut = Cut::Child(hook);
         self
     }
 
@@ -320,7 +397,8 @@ impl<T: Render> Hooks<T> {
 
     /// Where the line of text of each kind is in a box, for a question before a layout and one
     /// after it. A field that changes the answer marks a layout. Without the hook, [`Line::Child`], and
-    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A sliver has no
+    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A box without
+    /// children (`()`) has no line, and the hook does not compile there. A sliver has no
     /// line, so there it says nothing.
     #[must_use]
     pub const fn line(mut self, hook: fn(&T, TextBaseline) -> Line) -> Self {
@@ -366,19 +444,25 @@ impl<T: Render> Hooks<T> {
         self
     }
 
-    /// What the whole box is shown through, its own paint included, or `None` where it is shown as
-    /// it lies. One answer moves the picture, the hits of the box and of its child, and the
-    /// coordinates that semantics and
+    /// How the whole box is shown, its own paint included, or `None` where it is shown as it lies.
+    /// One answer moves the picture, the hits of the box and of its child, and the coordinates that
+    /// semantics and
     /// [`PipelineOwner::transform_to`](crate::pipeline::PipelineOwner::transform_to) map through;
     /// the other hooks of the hit test are asked in the coordinates of the box, before the matrix.
-    /// Of a [collapsed](PaintTransform::is_collapsed) matrix nothing is painted and nothing is
-    /// hit. [`present`](Self::present) moves the child alone.
+    /// Of a [collapsed](crate::traits::PaintTransform::is_collapsed) matrix nothing is painted and
+    /// nothing is hit. The box is hit where it lies in place of where it is seen with
+    /// [`Pose::hits_follow`], and drawn on its way by a track with [`Pose::drawn_by`].
+    /// [`present`](Self::present) moves the child alone.
     ///
-    /// A plain move at rest is painted without a layer, and any other matrix by one, which is
+    /// A plain move at rest is painted without a layer unless [`Pose::keeps_layer`] asks for one, and any
+    /// other matrix by one, as a track is,
     /// inside those of [`effects`](Self::effects): the opacity and the filter are outside the
-    /// matrix. A field that changes the matrix or its motion marks the layer where one is there
-    /// before and after ([`PaintTransform::needs_layer`]) and a paint otherwise, and one that changes
-    /// the matrix marks the semantics too.
+    /// matrix. While the node has no child and no [`paint`](Self::paint) hook the pipeline leaves
+    /// that layer out too. A field that changes the matrix or its motion marks the layer where one is
+    /// there before and after
+    /// ([`Pose::needs_layer`]) and a paint
+    /// otherwise, and one that changes the matrix marks the semantics too. A field knows no size: an
+    /// update of a layer the node turns out not to have is served by a paint.
     ///
     /// ```
     /// # use flui_foundation::geometry::Matrix4;
@@ -394,19 +478,21 @@ impl<T: Render> Hooks<T> {
     ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.transform(|shown| {
     ///         let turned = Matrix4::scaling(-1.0, 1.0, 1.0);
     ///         let back = Matrix4::translation(shown.size.width, 0.0, 0.0);
-    ///         Some(PaintTransform::at_rest(back * turned))
+    ///         Some(PaintTransform::at_rest(back * turned).into())
     ///     });
     /// }
     /// ```
     ///
     /// The type has none of the hooks whose answer is read where the box lies and not where it is
     /// shown: [`present`](Self::present), [`clip`](Self::clip),
-    /// [`clip_in_paint`](Self::clip_in_paint), [`popup`](Self::popup), [`hit_area`](Self::hit_area),
-    /// [`semantics`](Self::semantics), [`adds_regions`](Self::adds_regions),
+    /// [`clip_in_paint`](Self::clip_in_paint), [`clip_child`](Self::clip_child),
+    /// [`popup`](Self::popup), [`hit_area`](Self::hit_area),
+    /// [`semantics`](Self::semantics), [`semantics_regions`](Self::semantics_regions),
+    /// [`adds_regions`](Self::adds_regions),
     /// [`claims_presses`](Self::claims_presses) and [`passes_presses`](Self::passes_presses). It
     /// serves a box tree alone. Anything else does not compile.
     #[must_use]
-    pub const fn transform(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintTransform>) -> Self {
+    pub const fn transform(mut self, hook: fn(&Shown<'_, T>) -> Option<Pose>) -> Self {
         self.transform = Some(hook);
         self
     }
@@ -430,7 +516,9 @@ impl<T: Render> Hooks<T> {
         self
     }
 
-    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`].
+    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`], and for a box with
+    /// no children (`()`) the node itself. A type with [`hit_over_child`](Self::hit_over_child) or
+    /// [`hit_under_child`](Self::hit_under_child) has no `hit`: beside them the child alone is asked.
     #[must_use]
     pub const fn hit(mut self, hook: fn(&T) -> Hit) -> Self {
         self.hit = Some(hook);
@@ -472,6 +560,53 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn hit_child(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
         self.hit_child = Some(hook);
+        self
+    }
+
+    /// Whether the node is hit at a position in its own coordinates before its child is asked, and the
+    /// cursor over it there: what the node draws over its child and takes the pointer by. `None`
+    /// goes on to the child. The answer is the node's entry alone, and what lies below is not
+    /// asked.
+    ///
+    /// ```
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_interaction::events::CursorIcon;
+    /// # use flui_interaction::pointer::CursorRequest;
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// /// Takes the pointer along its right edge, over the child.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderGrip {}
+    ///
+    /// impl Render for RenderGrip {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_over_child(|shown, at| {
+    ///         let cursor = CursorRequest::Show(CursorIcon::EwResize.into());
+    ///         (at.dx > shown.size.width - 4.0).then_some(cursor)
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// With this hook or with [`hit_under_child`](Self::hit_under_child) the two say all of where the
+    /// node itself is hit, so the type has neither [`hit`](Self::hit) nor
+    /// [`hit_self`](Self::hit_self). A sliver is hit in its hit test extent, so it has neither of the
+    /// two. Anything else does not compile.
+    #[must_use]
+    pub const fn hit_over_child(
+        mut self,
+        hook: fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>,
+    ) -> Self {
+        self.hit_over_child = Some(hook);
+        self
+    }
+
+    /// As [`hit_over_child`](Self::hit_over_child), but asked where the child is not hit: what the node
+    /// draws under its child. `None` lets the position through.
+    #[must_use]
+    pub const fn hit_under_child(
+        mut self,
+        hook: fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>,
+    ) -> Self {
+        self.hit_under_child = Some(hook);
         self
     }
 
@@ -577,6 +712,16 @@ impl<T: Render> Hooks<T> {
         self
     }
 
+    /// Describes the parts of what the node draws that assistive technology reaches one by one, in the
+    /// node's own coordinates, and where they are read against its child
+    /// ([`RenderObject::semantics_regions`](crate::traits::RenderObject::semantics_regions)).
+    /// A field that changes them marks the semantics. Without the hook, there are none.
+    #[must_use]
+    pub const fn semantics_regions(mut self, hook: fn(&Shown<'_, T>) -> SemanticsRegions) -> Self {
+        self.semantics_regions = Some(hook);
+        self
+    }
+
     /// Whether assistive technology loses the node's descendants, which stay presented
     /// otherwise. A field that changes the answer marks the semantics. Without the hook, it
     /// keeps them.
@@ -620,6 +765,17 @@ impl<T: Render> Hooks<T> {
         self.identity = Some(hook);
         self
     }
+
+    /// Writes what the last layout of the node left that its size or geometry does not say, for a
+    /// snapshot and a record of the frame
+    /// ([`RenderObject::inspect_layout`](crate::traits::RenderObject::inspect_layout)). What the
+    /// configuration holds is written by its [`Inspect`](flui_foundation::inspect::Inspect), and what
+    /// it remembers by the [`Memory`](super::Memory). Without the hook, nothing.
+    #[must_use]
+    pub const fn inspect(mut self, hook: InspectOf<T>) -> Self {
+        self.inspect = Some(hook);
+        self
+    }
 }
 
 impl<T: Render> fmt::Debug for Hooks<T> {
@@ -628,6 +784,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("effects", &self.effects.is_some())
             .field("clip", &matches!(self.cut, Cut::Layer(_)))
             .field("clip_in_paint", &matches!(self.cut, Cut::InPaint(_)))
+            .field("clip_child", &matches!(self.cut, Cut::Child(_)))
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
             .field("offstage", &self.offstage.is_some())
@@ -642,6 +799,8 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("hit_shape", &self.hit_shape.is_some())
             .field("hit_self", &self.hit_self.is_some())
             .field("hit_child", &self.hit_child.is_some())
+            .field("hit_over_child", &self.hit_over_child.is_some())
+            .field("hit_under_child", &self.hit_under_child.is_some())
             .field("outside", &self.outside)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
@@ -651,9 +810,11 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("visits", &self.visits.is_some())
             .field("only_drawn", &self.only_drawn.is_some())
             .field("semantics", &self.semantics.is_some())
+            .field("semantics_regions", &self.semantics_regions.is_some())
             .field("excludes_semantics", &self.excludes_semantics.is_some())
             .field("reading_rank", &self.reading_rank.is_some())
             .field("identity", &self.identity.is_some())
+            .field("inspect", &self.inspect.is_some())
             .finish()
     }
 }

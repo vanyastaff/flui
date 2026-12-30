@@ -10,7 +10,7 @@ use crate::{
     error::Result,
     record::{card_window::CardView, spatial::CardDraw},
     replay::{GpuReplay, ReplayContext},
-    resources::{GpuResources, texture_pool::PooledTexture},
+    resources::{GpuResources, texture_cache::TextureKey, texture_pool::PooledTexture},
 };
 
 use super::{
@@ -168,7 +168,9 @@ fn picture_of(
 ) -> CardPicture {
     let drawn = (draw.surface).and_then(|index| pictures.get(usize::from(index))?.as_ref());
     let image = match &card.content {
-        SurfaceContent::Image(image) if drawn.is_none() => load_color_texture(resources, image),
+        SurfaceContent::Image(image) if drawn.is_none() => {
+            load_color_texture(resources, TextureKey::standalone(image, true))
+        }
         _ => None,
     };
     let sdr_range = || resources.texture_cache().sdr_range().clone();

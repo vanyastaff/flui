@@ -176,8 +176,8 @@ line that answers them; a reviewer asks the same. Items 10, 13 and 14 are answer
    0- versus 1-based indexes.
 10. **A test that passes without the fix** or never reaches the path it names; the test a review fix
     adds is the usual case. The preflight's mutation run shows the lines no test pins: each surviving or
-    unreached mutant gets a test, or the reason it changes nothing. A regression's fix is also taken out
-    by hand to see its test fail.
+    unreached mutant gets a test, or the reason it changes nothing. It also tries each `Red-check:` diff
+    the change wrote. A regression's fix is taken out by hand to see its test fail, or named that way.
 11. **A record that says what the code does not,** the most frequent one: an ADR, a comment, a changelog
     line or a pull request body written for one round and left when the next changed the code, or a
     count or citation copied unchecked. Reread every sentence the diff adds or keeps beside changed code.

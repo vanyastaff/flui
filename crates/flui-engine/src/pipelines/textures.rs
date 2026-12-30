@@ -134,8 +134,32 @@ impl TextureCompositePipelines {
                 shader: crate::shaders::TEXTURE_LENS,
                 blend_state: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 entry_point: "fs_main",
+                constants: &[],
             },
             "Glass Lens Pipeline",
+            samples,
+            PassDepth::passthrough(depth_use),
+        )
+    }
+
+    /// The pipeline that mixes a quad with a copy of what is under it.
+    pub(crate) fn reading(
+        &self,
+        gpu: PipelineDevice<'_>,
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> wgpu::RenderPipeline {
+        create_instanced_texture_pipeline(
+            gpu,
+            self.surface_format,
+            &self.composite_layout,
+            &BlendAssembly {
+                shader: crate::shaders::TEXTURE_READING,
+                blend_state: None,
+                entry_point: "fs_main",
+                constants: crate::shaders::clamp_plus_constant(self.surface_format),
+            },
+            "Reading Quad Pipeline",
             samples,
             PassDepth::passthrough(depth_use),
         )
@@ -289,7 +313,7 @@ pub(crate) fn create_instanced_texture_pipeline(
             vertex_entry: "vs_main",
             fragment_entry: assembly.entry_point,
             instance_layout: crate::record::instancing::TextureInstance::layout(),
-            constants: &[],
+            constants: assembly.constants,
         },
         samples,
         depth.state(),

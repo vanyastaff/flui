@@ -5,12 +5,13 @@
 /// reads for a scenario tester's frames of the UI runtime.
 ///
 /// The `build`, `pipeline`, `probes` and `scene` sections are counts, each a
-/// deterministic function of the tree and the change applied: they are what
-/// [`counters`](Self::counters) lists and a perf scenario compares exactly
-/// against a checked-in baseline. `raster` holds counts too, but it is present
-/// only for a frame a raster backend settled, and its `inbox_wait_us` and
-/// `raster_cpu_us` are timings, as `gpu_time` is: no baseline holds them, and
-/// `counters` lists none of them. The derived `PartialEq` compares every
+/// deterministic function of the tree and the change applied, and so are the work
+/// counts of `raster`, which is present only for a frame a raster backend settled:
+/// they are what [`counters`](Self::counters) lists and a perf scenario holds to a
+/// checked-in baseline, exactly, or as a ceiling for a count of bytes. The rest of
+/// `raster` (its timings, the levels of the engine's memory and atlases, the content
+/// refused or drawn by a fallback) and `gpu_time` are in no baseline, and `counters`
+/// lists none of them. The derived `PartialEq` compares every
 /// field, timings included, so two reports of a GPU run are compared through
 /// `counters` or a section, not as wholes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,12 +36,18 @@ pub struct FrameReport {
 }
 
 impl FrameReport {
-    /// The report as a stable `(name, value)` list, in a fixed order. The
-    /// names are the perf baseline's keys, so renaming one is a baseline
-    /// change.
+    /// The report as a stable `(name, value)` list, in a fixed order: the work of the UI
+    /// thread, then, where a renderer drew the window ([`raster`](Self::raster) is present), what
+    /// it did. The names are the perf baseline's keys, so renaming one is a baseline
+    /// change, and a window with no renderer lists no raster key.
     #[must_use]
-    pub fn counters(&self) -> [(&'static str, u64); 21] {
-        COUNTERS.map(|counter| (counter.key, (counter.read)(self)))
+    pub fn counters(&self) -> Vec<(&'static str, u64)> {
+        let raster = self.raster.iter().flat_map(raster_counters);
+        COUNTERS
+            .iter()
+            .map(|counter| (counter.key, (counter.read)(self)))
+            .chain(raster)
+            .collect()
     }
 
     /// The section of the report whose type declares the baseline key
@@ -55,6 +62,12 @@ impl FrameReport {
                 PIPELINE_ONLY
                     .contains(&counter)
                     .then_some(ReportSection::Pipeline)
+            })
+            .or_else(|| {
+                RASTER_COUNTERS
+                    .iter()
+                    .any(|candidate| candidate.key == counter)
+                    .then_some(ReportSection::Raster)
             })
     }
 
@@ -98,6 +111,8 @@ pub(crate) enum ReportSection {
     Probes,
     /// The retained scene's work (`SceneReport`).
     Scene,
+    /// What the renderer did for the frame (`RasterCounters`).
+    Raster,
 }
 
 impl ReportSection {
@@ -108,6 +123,7 @@ impl ReportSection {
             Self::Pipeline => "pipeline (PipelineCounters)",
             Self::Probes => "probes (ProbeReport)",
             Self::Scene => "scene (SceneReport)",
+            Self::Raster => "raster (RasterCounters)",
         }
     }
 }
@@ -175,6 +191,59 @@ const COUNTERS: [Counter; 21] = {
         }),
     ]
 };
+
+/// One raster counter a baseline holds: its key and how it is read.
+#[derive(Clone, Copy)]
+struct RasterCounter {
+    key: &'static str,
+    read: fn(&flui_foundation::RasterCounters) -> u64,
+}
+
+impl RasterCounter {
+    const fn new(key: &'static str, read: fn(&flui_foundation::RasterCounters) -> u64) -> Self {
+        Self { key, read }
+    }
+}
+
+/// The raster counters a baseline holds: what the walk read, what was recorded and what was
+/// kept, then what the frame asked of the GPU.
+///
+/// Every one counts work, so a sum of frames is the work of them all. Left out are the
+/// timings, the levels (memory, atlas occupancy), which a sum keeps and does not add, and the
+/// counters of content refused or drawn by a fallback (`chunks_left_out`, `color_glyphs_unplaced`,
+/// `dashed_strokes_drawn_solid` and the like), which say what a scene holds that the engine
+/// cannot draw as asked, and not what a frame cost.
+const RASTER_COUNTERS: [RasterCounter; 21] = [
+    RasterCounter::new("nodes_entered", |r| r.nodes_entered),
+    RasterCounter::new("cull_tests", |r| r.cull_tests),
+    RasterCounter::new("chunks_recorded", |r| r.chunks_recorded),
+    RasterCounter::new("region_passes", |r| r.region_passes),
+    RasterCounter::new("recording_cache_hits", |r| r.recording_cache_hits),
+    RasterCounter::new("recording_cache_evictions", |r| r.recording_cache_evictions),
+    RasterCounter::new("pipeline_builds", |r| u64::from(r.pipeline_builds)),
+    RasterCounter::new("ktx2_levels_decoded", |r| r.ktx2_levels_decoded),
+    RasterCounter::new("render_passes", |r| r.gpu.render_passes),
+    RasterCounter::new("pipeline_binds", |r| r.gpu.pipeline_binds),
+    RasterCounter::new("bind_group_binds", |r| r.gpu.bind_group_binds),
+    RasterCounter::new("draws", |r| r.gpu.draws),
+    RasterCounter::new("texture_copies", |r| r.gpu.texture_copies),
+    RasterCounter::new("clip_masks", |r| r.gpu.clip_masks),
+    RasterCounter::new("multisample_passes", |r| r.gpu.multisample_passes),
+    RasterCounter::new("sample_downgrades", |r| r.gpu.sample_downgrades),
+    RasterCounter::new("texture_creations", |r| r.gpu.texture_creations),
+    RasterCounter::new("bind_group_creations", |r| r.gpu.bind_group_creations),
+    RasterCounter::new("uploaded_bytes", |r| r.gpu.uploaded_bytes),
+    RasterCounter::new("copied_bytes", |r| r.gpu.copied_bytes),
+    RasterCounter::new("resolved_bytes", |r| r.gpu.resolved_bytes),
+];
+
+/// The work counts of one frame's raster side as a stable `(name, value)` list, in a fixed
+/// order: the raster keys of [`FrameReport::counters`], for a scenario that draws a scene with
+/// no window over it.
+#[must_use]
+pub fn raster_counters(raster: &flui_foundation::RasterCounters) -> [(&'static str, u64); 21] {
+    RASTER_COUNTERS.map(|counter| (counter.key, (counter.read)(raster)))
+}
 
 impl std::ops::AddAssign<&FrameReport> for FrameReport {
     /// Sums two frames: every counter adds, and the per-reason split merges
@@ -439,6 +508,79 @@ mod tests {
                 ("scene_depth_updates", 20),
             ]
         );
+    }
+
+    /// Each raster key reads its own field, and is filed under the raster section; a report no
+    /// renderer drew lists none, so a file blessed without one keeps its keys.
+    ///
+    /// Fails if a raster key is misspelled, reads another field than the one it names or is one
+    /// of another section's, or if a report with no raster section lists it.
+    #[test]
+    fn each_raster_key_reads_the_field_it_names() {
+        use flui_foundation::{GpuWork, RasterCounters};
+
+        let mut raster = RasterCounters::default();
+        raster.nodes_entered = 1;
+        raster.cull_tests = 2;
+        raster.chunks_recorded = 3;
+        raster.region_passes = 4;
+        raster.recording_cache_hits = 5;
+        raster.recording_cache_evictions = 6;
+        raster.pipeline_builds = 7;
+        raster.gpu = GpuWork::default()
+            .render_passes(8)
+            .pipeline_binds(9)
+            .bind_group_binds(10)
+            .draws(11)
+            .texture_copies(12)
+            .clip_masks(13)
+            .multisample_passes(14)
+            .sample_downgrades(15)
+            .texture_creations(16)
+            .bind_group_creations(17)
+            .uploaded_bytes(18)
+            .copied_bytes(19)
+            .resolved_bytes(20);
+        raster.ktx2_levels_decoded = 21;
+        let keys = [
+            ("nodes_entered", 1),
+            ("cull_tests", 2),
+            ("chunks_recorded", 3),
+            ("region_passes", 4),
+            ("recording_cache_hits", 5),
+            ("recording_cache_evictions", 6),
+            ("pipeline_builds", 7),
+            ("ktx2_levels_decoded", 21),
+            ("render_passes", 8),
+            ("pipeline_binds", 9),
+            ("bind_group_binds", 10),
+            ("draws", 11),
+            ("texture_copies", 12),
+            ("clip_masks", 13),
+            ("multisample_passes", 14),
+            ("sample_downgrades", 15),
+            ("texture_creations", 16),
+            ("bind_group_creations", 17),
+            ("uploaded_bytes", 18),
+            ("copied_bytes", 19),
+            ("resolved_bytes", 20),
+        ];
+        assert_eq!(super::raster_counters(&raster), keys);
+        for (key, _) in keys {
+            assert_eq!(
+                FrameReport::section_of(key),
+                Some(ReportSection::Raster),
+                "{key}"
+            );
+        }
+
+        let undrawn = FrameReport::default().counters();
+        let drawn = FrameReport {
+            raster: Some(raster),
+            ..FrameReport::default()
+        };
+        assert_eq!(undrawn.len(), COUNTERS.len());
+        assert_eq!(drawn.counters(), [undrawn, keys.to_vec()].concat());
     }
 
     /// Each counter is filed under the section whose field it reads: a report with work in one

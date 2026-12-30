@@ -643,3 +643,31 @@ fn at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evic
         "A's frame sampled the glyphs it was recorded against"
     );
 }
+
+/// The renderer of a test's window draws a frame that left glyphs out once more, as the executor
+/// asks of a window's, and counts both draws: the scene is entered twice where a scene whose
+/// glyphs all have room is entered once.
+///
+/// Red-check: answer the first draw of `WindowRenderer::present` alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_test_s_window_draws_the_glyphs_left_out() {
+    use flui_layer::testing::{Present as _, WindowFrame};
+
+    let atlas = SharedAtlas::new(400);
+    let held: String = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
+    let every_third: String = held.chars().step_by(3).collect();
+    let scenes = [
+        atlas.glyphs(&held),
+        atlas.glyphs(&format!("{every_third}ÀÁÂÃÄÈÉÊËÌÍÎÏÒÓÔÕÖ")),
+    ];
+    let mut window = crate::testing::WindowRenderer::try_over(atlas.context, (SIDE, SIDE))
+        .expect("a window's renderer");
+    let entered = scenes.map(|scene| {
+        let textures = flui_layer::TextureUpdates::default();
+        let drawn = window.present(WindowFrame::new(scene.version(), full(), &textures));
+        drawn.expect("the frame draws").nodes_entered
+    });
+    assert_ne!(entered[0], 0);
+    assert_eq!(entered[1], 2 * entered[0]);
+}

@@ -141,7 +141,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderErrorBox::new("boom", None))
     }),
     ("RenderCustomPaint", || {
-        box_node(RenderCustomPaint::new(
+        box_node(super::custom_paint(
             Some(super::custom_painter(Color::RED)),
             Some(super::custom_painter(Color::GREEN)),
             Size::new(20.0, 20.0),
@@ -289,9 +289,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedTransform", || {
-        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-            scale: held(1.5),
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+            Rc::new(held(1.5)),
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedAlign", || {
@@ -329,6 +329,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         let place = RenderNativeView::new(SubtreeAnchor::new()).showing(view);
         box_node(Mounted::new(place)).child(leaf())
     }),
+    ("RenderVideo", || {
+        let view = flui_foundation::IdMint::new().next().ok();
+        let (fit, middle) = (BoxFit::Contain, Alignment::CENTER);
+        let video = RenderVideo::new(SubtreeAnchor::new(), fit, middle).showing(view);
+        box_node(Mounted::new(video)).child(leaf())
+    }),
     ("RenderOverPopups", || {
         box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),
@@ -339,11 +345,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderPopup::new(id))).child(leaf())
     }),
     ("RenderSkeleton", || {
-        box_node(RenderSkeleton::new(
+        box_node(Mounted::new(RenderSkeleton::new(
             Color::rgb(200, 200, 200),
             Some(ShimmerBand::new(Color::rgb(250, 250, 250))),
-            held(0.5),
-        ))
+            Rc::new(held(0.5)),
+        )))
     }),
     ("RenderShimmerMask", || {
         box_node(Mounted::new(RenderShimmerMask::new(Rc::new(held(Some(
@@ -355,7 +361,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderTransform", || {
-        box_node(RenderTransform::new(Matrix4::translation(5.0, 5.0, 0.0))).child(leaf())
+        box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+            5.0, 5.0, 0.0,
+        ))))
+        .child(leaf())
     }),
     ("RenderFittedBox", || {
         box_node(Mounted::new(RenderFittedBox::new(
@@ -444,7 +453,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderFollowerLayer", leader_and_follower),
     ("RenderPhysicalModel", || {
-        box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
+        box_node(Mounted::new(
+            RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0),
+        ))
+        .child(leaf())
     }),
     // Live values of one source: the configuration reads each value from it,
     // and attaching subscribes it once (ADR-0423 §3).
@@ -458,11 +470,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .record(),
             (),
         );
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
                 .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
                 .with_elevation(PaintValue::live(surface, ELEVATION)),
-        )
+        ))
         .child(leaf())
     }),
     ("RenderRepaintBoundary", || {
@@ -496,15 +508,15 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderSliverClipRect", || {
-        in_viewport(sliver_node(RenderSliverClipRect::new()).child(adapter()))
+        in_viewport(sliver_node(Mounted::new(RenderSliverClipRect::new())).child(adapter()))
     }),
     ("RenderSliverClipRRect", || {
-        in_viewport(sliver_node(RenderSliverClipRRect::new()).child(adapter()))
+        in_viewport(sliver_node(Mounted::new(RenderSliverClipRRect::new())).child(adapter()))
     }),
     ("RenderDecoratedSliver", || {
         in_viewport(
-            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
-                Color::BLUE,
+            sliver_node(Mounted::new(RenderDecoratedSliver::new(
+                BoxDecoration::with_color(Color::BLUE),
             )))
             .child(adapter()),
         )
@@ -554,6 +566,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         })))
         .child(leaf())
         .child(leaf())
+    }),
+    ("RenderSpace3d", || {
+        let places = [BackFace::Mirrored, BackFace::Hidden]
+            .map(|back| Placement3d::new(Matrix4::rotation_y(0.4), back));
+        box_node(RenderSpace3d::new(places.to_vec()).with_perspective(Some(600.0)))
+            .child(leaf())
+            .child(leaf())
     }),
     ("RenderTable", || {
         box_node(RenderTable::new(2))

@@ -9,5 +9,5 @@
   closed no longer adds the area it drew to every later move of the boundaries above it, and a slide
   that came to rest no longer makes such a move repaint the whole window. The parent of a child that drew
   back from a side it alone held, or that sits under a filter or a turn, is folded again over its own
-  effects and slots
+  effects and slots, a long list of slots over runs of 16 of them that it keeps from one fold to the next
   ([ADR-0304](/docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)).

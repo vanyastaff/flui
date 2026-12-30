@@ -30,6 +30,8 @@ name: Weekly
 #                 rarely, so a week is soon enough.
 #   random-trees: 20,000 random widget trees no run has seen, edited for ten frames
 #                each (docs/testing.md, "Random widget trees").
+#   random-scenes: 20,000 random pages no run has seen, drawn in part and whole and
+#                compared by their pixels (docs/testing.md, "Random scenes").
 # Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
 # "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
@@ -226,13 +228,17 @@ jobs:
 
   red-checks:
     name: the breaks that tests name (${{ matrix.part }})
-    runs-on: ubuntu-26.04
+    runs-on: ${{ matrix.os || 'ubuntu-26.04' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         # About a hundred breaks each: the disk holds the builds of a few packages.
-        part: ["1/7", "2/7", "3/7", "4/7", "5/7", "6/7", "7/7"]
+        part: ["1/15", "2/15", "3/15", "4/15", "5/15", "6/15", "7/15", "8/15", "9/15", "10/15", "11/15", "12/15", "13/15", "14/15", "15/15"]
+        # Those of code and tests that Linux does not build.
+        include:
+          - { part: windows, os: windows-latest, tried: --of-this-system }
+          - { part: macos, os: macos-latest, tried: --of-this-system }
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
@@ -248,8 +254,17 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
+      # A test that finds no display or adapter skips, and a break it was to notice goes unseen.
+      - name: Install what the window and GPU tests open
+        if: ${{ !matrix.os }}
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            xvfb openbox libxcb1 libxkbcommon-x11-0 libxkbcommon0 dbus at-spi2-core
+            mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri weston sway libwayland-client0
+
       - name: cargo run -p red-checks
-        run: cargo run -p red-checks --locked -- --part ${{ matrix.part }}
+        run: cargo run -p red-checks --locked -- ${{ matrix.tried || format('--part {0}', matrix.part) }}
 
   arena-proofs:
     name: proofs of the frame arena (Kani)
@@ -298,10 +313,37 @@ jobs:
           echo "$FLUI_RANDOM_TREES"
           cargo test --locked -p flui-widgets --all-features --test widgets_it a_tree_under_edits
 
+  random-scenes:
+    name: random scenes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      - name: Install Mesa's lavapipe
+        uses: ./.github/actions/apt-install
+        with:
+          packages: mesa-vulkan-drivers
+
+      # cargo test, not nextest, whose limit on one test is minutes.
+      - name: Pages of this run
+        env:
+          FLUI_REQUIRE_GPU: 1
+        run: |
+          first=$((GITHUB_RUN_NUMBER * 20000))
+          export FLUI_RANDOM_SCENES="$first..$((first + 20000))"
+          echo "$FLUI_RANDOM_SCENES"
+          cargo test --locked -p flui-engine --features testing,vulkan --lib a_page_under_edits
+
   report:
     name: report
     # The canary stays out: it fails on what a coming stable release changes.
-    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs, random-trees]
+    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs, random-trees, random-scenes]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}

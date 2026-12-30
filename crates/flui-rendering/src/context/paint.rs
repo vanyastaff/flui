@@ -52,8 +52,8 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack, MeshTrack, MotionTrack,
-    TransformTrack,
+    ColorTrack, CrossingLayer, DecorationMotionLayer, DecorationTrack, FollowerLayer, LayerFilter,
+    LeaderLayer, LensTrack, MeshTrack, MotionTrack, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -103,7 +103,7 @@ pub enum FragmentOp {
     Measured(DamageExtent),
 
     /// The painter of what was drawn since the operation before read what it had drawn, counted it
-    /// after a bounded drawing, or drew on another canvas than the one it was lent
+    /// after a draw a measure cannot count, or drew on another canvas than the one it was lent
     /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
     /// measure, so only a paint tells how far it reaches.
     Unmeasured,
@@ -189,8 +189,12 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Planes that go through each other, or one of them, drawn in parts (ADR-0591 §2).
+    Crossing(CrossingLayer),
     /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
     MoveMesh(MeshTrack),
+    /// Draws the moving decoration of a box in place of what is drawn inside (ADR-0439 §2).
+    MoveDecoration(DecorationMotionLayer),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),
     /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
@@ -222,8 +226,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
     },
     /// A leader (`RenderLeaderLayer`, and each place a text publishes): what its followers and
-    /// watches resolve against. Pushed whether or not anything is painted inside, since it is an
-    /// anchor and not an effect. Its offset is node-local.
+    /// watches resolve against. An anchor and not an effect, so nothing is painted inside. Its
+    /// offset is node-local.
     Leader(LeaderLayer),
     /// Follower-layer link tag (`RenderFollowerLayer`) — positions
     /// everything painted inside relative to whichever `Leader`
@@ -956,6 +960,16 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Draws the planes recorded inside `f` by the places of their parts, whatever the order they are
+    /// recorded in: `layer` is the [space](CrossingLayer::space) around calls of this for its
+    /// [planes](CrossingLayer::plane), which hold all that is recorded in it. The clips of the parts are in
+    /// the coordinates of this node (ADR-0591 §2).
+    pub fn with_crossing(&mut self, layer: CrossingLayer, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Crossing(layer));
+        f(self);
+        self.rec.pop_scope();
+    }
+
     /// Shows the mesh `track` has at each time in the box `rect`, cut to it, stated once and drawn by
     /// the raster side at each tick (ADR-0439 §2).
     pub fn draw_moving_mesh(&mut self, track: MeshTrack, rect: Rect<f64>) {
@@ -968,6 +982,19 @@ impl<'a, A: Arity> PaintContext<'a, A> {
             canvas.with_clip_rect(rect, |canvas| {
                 canvas.draw_mesh_gradient(&stand_in, rect, &Paint::fill(Color::WHITE));
             });
+        });
+        self.rec.pop_scope();
+    }
+
+    /// Paints the decoration `track` has at each time into `rect`, stated once and drawn by the raster
+    /// side at each tick (ADR-0439 §2).
+    pub fn draw_moving_decoration(&mut self, track: DecorationTrack, rect: Rect<f64>) {
+        let layer = DecorationMotionLayer::new(track, rect, self.device_pixel_ratio());
+        let reach = layer.reach();
+        self.rec.push_scope(FragmentScope::MoveDecoration(layer));
+        // The layer draws in place of this, which tells where.
+        self.draw_within(reach, |canvas: &mut Canvas| {
+            canvas.draw_rect(reach, &Paint::fill(Color::TRANSPARENT));
         });
         self.rec.pop_scope();
     }
@@ -1014,24 +1041,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
-    /// Wraps everything painted inside `f` in `leader`, whose offset is from this node's origin
-    /// (`RenderLeaderLayer`, and the places a text publishes).
+    /// Publishes `leader`, whose offset is from this node's origin (`RenderLeaderLayer`, and the
+    /// places a text publishes).
     ///
-    /// Pushed UNCONDITIONALLY, unlike [`Self::with_shader_mask`]/
-    /// [`Self::with_backdrop_filter`]: a leader is a coordinate anchor, not a visual effect, so one
-    /// with nothing inside still needs its own compositor layer.
-    pub fn with_leader(&mut self, leader: LeaderLayer, f: impl FnOnce(&mut Self)) {
+    /// A leader is a coordinate anchor and not an effect: it stands beside what the node paints
+    /// and holds none of it. Its layer moves what is inside it to its offset, where this node's
+    /// drawing already stands at its own place.
+    pub fn publish_leader(&mut self, leader: LeaderLayer) {
         self.rec.push_scope(FragmentScope::Leader(leader));
-        f(self);
         self.rec.pop_scope();
     }
 
     /// Wraps everything painted inside `f` in `follower`, publishing this
-    /// node's own paint-time size as the layer's `size` the same way
-    /// [`Self::with_leader`] does (`RenderFollowerLayer`).
+    /// node's own paint-time size as the layer's `size` (`RenderFollowerLayer`).
     ///
-    /// Also pushed UNCONDITIONALLY — the no-leader/hidden decision and the
-    /// resolved transform are both determined at composite time, not here.
+    /// Pushed unconditionally: whether it is hidden, and where it goes, are
+    /// decided at composite time, not here.
     pub fn with_follower(&mut self, follower: FollowerLayer, f: impl FnOnce(&mut Self)) {
         self.rec
             .push_scope(FragmentScope::Follower(follower.with_size(self.size)));

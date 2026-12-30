@@ -28,8 +28,9 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::SliverProtocol;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, inspect, seam, sliver_node};
-use flui_rendering::traits::RenderSliver;
+use flui_rendering::traits::RenderObject;
 use flui_rendering::view::ScrollPosition;
 
 use super::sliver_testing::{
@@ -78,17 +79,30 @@ fn adapted(axis: AxisDirection, main: f64) -> TreeNode {
 
 /// A rectangular clip labelled `clip` under `behavior`.
 fn rect_clip(behavior: ClipOverlapBehavior) -> TreeNode {
-    let mut clip = RenderSliverClipRect::new();
-    let _ = clip.set_overlap_behavior(behavior);
-    sliver_node(clip).label("clip")
+    sliver_node(Mounted::new(
+        RenderSliverClipRect::new().with_overlap_behavior(behavior),
+    ))
+    .label("clip")
 }
 
 /// A rounded clip labelled `clip` with `corners` under `behavior`.
 fn rrect_clip(corners: BorderRadius, behavior: ClipOverlapBehavior) -> TreeNode {
-    let mut clip = RenderSliverClipRRect::new();
-    let _ = clip.set_border_radius(corners);
-    let _ = clip.set_overlap_behavior(behavior);
-    sliver_node(clip).label("clip")
+    sliver_node(Mounted::new(
+        RenderSliverClipRRect::new()
+            .with_border_radius(corners)
+            .with_overlap_behavior(behavior),
+    ))
+    .label("clip")
+}
+
+/// Hands the clip labelled `clip` its next configuration, and answers what that marks.
+fn reconfigure<S: SliverClipGeometry>(
+    run: &mut FrameRun,
+    mut next: RenderSliverClip<S>,
+) -> Option<RenderUpdateImpact> {
+    let id = run.id("clip");
+    run.owner_mut()
+        .update_render_object::<Mounted<RenderSliverClip<S>>>(id, |clip| clip.update(&mut next))
 }
 
 /// Every corner `radius` along the main axis of `axis` and `cross_radius` across it.
@@ -111,10 +125,10 @@ fn reported<S: SliverClipGeometry>(run: &FrameRun) -> Option<Rect> {
     let id = run.id("clip");
     let clip = run
         .owner()
-        .render_object::<RenderSliverClip<S>>(id)
+        .render_object::<Mounted<RenderSliverClip<S>>>(id)
         .expect("the clip is of the shape asked for");
     let offset = run.offset(id);
-    clip.describe_approximate_paint_clip(0, Size::ZERO)
+    RenderObject::<SliverProtocol>::describe_approximate_paint_clip(clip, 0, Size::ZERO)
         .map(|rect| rect.translate_offset(offset))
 }
 
@@ -412,7 +426,14 @@ pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
 /// header, where the content is hit; with corners of different radii it keeps the longer one at
 /// each end, and it moves no further than minus what lies between them. A clip left empty pushes
 /// no layer and hits nothing, and a negative radius is a square corner. The overlap behaviour
-/// and the radii are set on a mounted clip as well, each a relayout.
+/// and the radii are changed on a mounted clip as well, which lays nothing out.
+///
+/// Red-check: a change of either lays the sliver out again.
+/// ```diff
+/// src/shown.rs
+/// -        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
+/// +        RenderUpdateImpact::LAYOUT
+/// ```
 pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
     const CONTENT: f64 = 60.0;
     for axis in AXES {
@@ -567,23 +588,19 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
             ),
         );
         let id = run.id("clip");
-        let same = run
-            .owner_mut()
-            .update_render_object::<RenderSliverClipRRect>(id, |clip| {
-                clip.set_overlap_behavior(ClipOverlapBehavior::FollowEdge)
-                    | clip.set_border_radius(radii)
-            });
-        assert_eq!(same, Some(RenderUpdateImpact::NONE), "{axis:?}: unchanged");
-        let impact = run
-            .owner_mut()
-            .update_render_object::<RenderSliverClipRRect>(id, |clip| {
-                clip.set_overlap_behavior(ClipOverlapBehavior::PreserveShape)
-            });
+        let clip = RenderSliverClipRRect::new().with_border_radius(radii);
         assert_eq!(
-            impact,
-            Some(RenderUpdateImpact::LAYOUT),
-            "{axis:?}: relayout"
+            reconfigure(&mut run, clip.clone()),
+            Some(RenderUpdateImpact::NONE),
+            "{axis:?}: unchanged"
         );
+        let clip = clip.with_overlap_behavior(ClipOverlapBehavior::PreserveShape);
+        assert_eq!(
+            reconfigure(&mut run, clip.clone()),
+            Some(RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS),
+            "{axis:?}: repainted and published again"
+        );
+        let laid_out = run.owner().counters().nodes_laid_out;
         run.pump();
         assert_eq!(
             reported::<RRect>(&run),
@@ -593,21 +610,22 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
         // Smaller corners leave less of the clip to keep under the overlap, so its leading edge
         // stops later.
         let smaller = corners(axis, 5.0, 5.0);
-        let impact = run
-            .owner_mut()
-            .update_render_object::<RenderSliverClipRRect>(id, |clip| {
-                clip.set_border_radius(smaller)
-            });
         assert_eq!(
-            impact,
-            Some(RenderUpdateImpact::LAYOUT),
-            "{axis:?}: relayout"
+            reconfigure(&mut run, clip.with_border_radius(smaller)),
+            Some(RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS),
+            "{axis:?}: repainted and published again"
         );
         run.pump();
+        assert_eq!(
+            run.owner().counters().nodes_laid_out,
+            laid_out,
+            "{axis:?}: neither lays anything out"
+        );
         let owner = run.owner();
         let clip = owner
-            .render_object::<RenderSliverClipRRect>(id)
-            .expect("a rounded clip");
+            .render_object::<Mounted<RenderSliverClipRRect>>(id)
+            .expect("a rounded clip")
+            .configuration();
         assert_eq!(clip.border_radius(), smaller, "{axis:?}");
         assert_eq!(
             layer_clip_rrects(&run),
@@ -671,6 +689,19 @@ pub(super) fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child(
 /// by the clip's rectangle. The rectangle clips hard by default and the rounded one with
 /// anti-aliasing, and the clip layer carries the behaviour; a change of behaviour repaints, and
 /// one that crosses `Clip::None` republishes semantics.
+///
+/// Red-check: keep the layout of the pass before while one that fails runs.
+/// ```diff
+/// /crates/flui-rendering/src/layout/node.rs
+/// -        self.begin_layout();
+///          if ctx.child_count() == 0 {
+/// ```
+/// Red-check: build the clip over the serving pass's constraints, not those the child kept.
+/// ```diff
+/// /crates/flui-rendering/src/layout/node.rs
+/// -                constraints: ctx.served_child_constraints(0).unwrap_or(constraints),
+/// +                constraints,
+/// ```
 pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
     const CONTENT: f64 = 60.0;
     assert_eq!(RenderSliverClipRect::new().clip_behavior(), Clip::HardEdge);
@@ -706,11 +737,12 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             Clip::AntiAlias,
             Clip::AntiAliasWithSaveLayer,
         ] {
-            let mut rect = RenderSliverClipRect::new();
-            let _ = rect.set_clip_behavior(behavior);
-            let mut rrect = RenderSliverClipRRect::new();
-            let _ = rrect.set_clip_behavior(behavior);
-            for clip in [sliver_node(rect), sliver_node(rrect)] {
+            let rect = RenderSliverClipRect::new().with_clip_behavior(behavior);
+            let rrect = RenderSliverClipRRect::new().with_clip_behavior(behavior);
+            for clip in [
+                sliver_node(Mounted::new(rect)),
+                sliver_node(Mounted::new(rrect)),
+            ] {
                 let run = frame(
                     axis,
                     viewport(axis, 0.0, [clip.child(adapted(axis, CONTENT))]),
@@ -749,12 +781,9 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             "{axis:?}: the semantics"
         );
 
-        let id = run.id("clip");
         let set = |run: &mut FrameRun, behavior: Clip| {
-            run.owner_mut()
-                .update_render_object::<RenderSliverClipRRect>(id, |clip| {
-                    clip.set_clip_behavior(behavior)
-                })
+            let rounded = RenderSliverClipRRect::new().with_border_radius(radii);
+            reconfigure(run, rounded.with_clip_behavior(behavior))
         };
         assert_eq!(
             set(&mut run, Clip::AntiAlias),
@@ -854,8 +883,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
         // leaves the clip empty along the main axis, a line where the header's edge meets the
         // child's end: no hit reaches the child there unless the clip is off.
         for clip in [Clip::HardEdge, Clip::None] {
-            let mut node = RenderSliverClipRect::new();
-            let _ = node.set_clip_behavior(clip);
+            let node = Mounted::new(RenderSliverClipRect::new().with_clip_behavior(clip));
             let run = frame(
                 axis,
                 viewport(
@@ -914,8 +942,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
         ] {
             let case = format!("{axis:?} {failure:?} at {clip:?}");
             let fails = Rc::new(Cell::new(Failure::None));
-            let mut node = RenderSliverClipRect::new();
-            let _ = node.set_clip_behavior(clip);
+            let node = Mounted::new(RenderSliverClipRect::new().with_clip_behavior(clip));
             let mut run = frame(
                 axis,
                 viewport(
@@ -946,7 +973,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             let clip_id = run.id("clip");
             let visits = |run: &FrameRun| {
                 run.owner()
-                    .render_object::<RenderSliverClipRect>(clip_id)
+                    .render_object::<Mounted<RenderSliverClipRect>>(clip_id)
                     .expect("a clip")
                     .visits_child_for_semantics(0, Size::ZERO)
             };
@@ -966,11 +993,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                 "{case}: published"
             );
             // Any relayout of the clip: the poisoned child is skipped and serves its last size.
-            let _ = run
-                .owner_mut()
-                .update_render_object::<RenderSliverClipRect>(clip_id, |clip| {
-                    clip.set_overlap_behavior(ClipOverlapBehavior::None)
-                });
+            run.update::<Mounted<RenderSliverClipRect>>(clip_id, |_| {});
             assert!(run.try_pump().is_ok(), "{case}: a later pass");
             assert!(hits(&run, "failing", middle), "{case}: hit as served");
             assert_eq!(
@@ -988,9 +1011,9 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             let case = format!("{axis:?} {failure:?} served from another offset");
             let inside = at(axis, 50.0, CROSS / 2.0);
             let past_serving_end = at(axis, SERVED_EXTENT - SERVED_AT + 10.0, CROSS / 2.0);
-            let run = served_from_another_offset::<RenderSliverClipRect>(
+            let run = served_from_another_offset::<Mounted<RenderSliverClipRect>>(
                 axis,
-                |failing| sliver_node(RenderSliverClipRect::new()).child(failing),
+                |failing| sliver_node(Mounted::new(RenderSliverClipRect::new())).child(failing),
                 failure,
                 |run| assert!(!hits(run, "failing", inside), "{case}: not hit as it fails"),
             );
@@ -1053,9 +1076,11 @@ pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
         for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for clip in [Clip::AntiAlias, Clip::None] {
                 let case = format!("{axis:?} radius {radius} at {clip:?}");
-                let mut node = RenderSliverClipRRect::new();
-                let _ = node.set_border_radius(corners(axis, radius, 10.0));
-                let _ = node.set_clip_behavior(clip);
+                let node = Mounted::new(
+                    RenderSliverClipRRect::new()
+                        .with_border_radius(corners(axis, radius, 10.0))
+                        .with_clip_behavior(clip),
+                );
                 let run = frame(
                     axis,
                     viewport(
@@ -1153,8 +1178,7 @@ pub(super) fn harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_e
 fn under_an_unbounded_cross_axis<S: SliverClipGeometry>(axis: AxisDirection, shape: &str) {
     for clip in [Clip::HardEdge, Clip::AntiAlias, Clip::None] {
         let case = format!("{axis:?} {shape} under an infinite cross axis at {clip:?}");
-        let mut node = RenderSliverClip::<S>::new();
-        let _ = node.set_clip_behavior(clip);
+        let node = Mounted::new(RenderSliverClip::<S>::new().with_clip_behavior(clip));
         let run = frame(
             axis,
             viewport(

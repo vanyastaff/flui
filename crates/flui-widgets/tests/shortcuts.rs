@@ -38,6 +38,12 @@ pub(crate) mod intent_tests {
     ///
     /// Red-check: drop the `resolve` call from `Shortcuts::build`'s handler —
     /// nothing runs and dispatch reports unhandled.
+    /// ```diff
+    /// src/interaction/shortcuts.rs
+    ///                      // the invocation.
+    /// -                    Some(action) => action.invoke_for_key(ctx, intent),
+    /// +                    Some(_) => KeyEventResult::Ignored,
+    /// ```
     pub(crate) fn a_shortcut_dispatches_its_intent_through_the_actions_chain() {
         let saves = Arc::new(AtomicUsize::new(0));
         let field = FocusNode::with_debug_label("intent-field");
@@ -522,6 +528,19 @@ pub(crate) mod activation_tests {
     ///
     /// Red-check: drop the three `ActivateIntent` bindings from
     /// `DefaultFocusTraversal` — every dispatch is ignored.
+    /// ```diff
+    /// src/interaction/shortcuts.rs
+    /// -            .shortcut(
+    /// -                once(SingleActivator::named(NamedKey::Enter)),
+    /// -                ActivateIntent,
+    /// -            )
+    /// -            .shortcut(once(SingleActivator::character(" ")), ActivationPressIntent)
+    /// -            .shortcut(SingleActivator::character(" ").on_release(), ActivateIntent)
+    /// -            .shortcut(
+    /// -                once(SingleActivator::named(NamedKey::Select)),
+    /// -                ActivateIntent,
+    /// -            )
+    /// ```
     pub(crate) fn enter_space_and_select_activate_the_focused_control() {
         let runs = Rc::new(Cell::new(0));
         let button = FocusNode::with_debug_label("button");
@@ -762,6 +781,11 @@ pub(crate) mod activator_tests {
     ///
     /// Red-check: drop `matches_latin_position` from `SingleActivator::matches`
     /// and the first row fails.
+    /// ```diff
+    /// src/interaction/shortcuts.rs
+    /// -            && (trigger_matches(&self.trigger, &event.key) || self.matches_latin_position(event))
+    /// +            && trigger_matches(&self.trigger, &event.key)
+    /// ```
     pub(crate) fn a_command_chord_on_a_non_latin_layout_matches_by_its_physical_key() {
         let on = |produced: &str, code: Code, modifiers: Modifiers| {
             KeyEvent::new(

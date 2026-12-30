@@ -150,6 +150,13 @@ fn rests(device: PointerDevice, from: f64, to: f64) -> f64 {
 }
 
 /// Red-check: the page snap rounding down on release leaves the long drag on page 0.
+/// ```diff
+/// src/scroll/nested/snap.rs
+/// -            nearest
+/// -        };
+/// +            page.floor()
+/// +        };
+/// ```
 #[test]
 fn a_release_settles_on_a_page() {
     for device in [PointerDevice::Touch, PointerDevice::Pen] {
@@ -359,6 +366,11 @@ fn an_arrow_across_the_axis_is_not_a_page_key() {
 }
 
 /// Red-check: a Left key stepping back in a right-to-left pager.
+/// ```diff
+/// src/scroll/scrollable.rs
+///      let page_reversed = axis == Axis::Vertical && reversed;
+/// +    let reversed = page_reversed;
+/// ```
 #[test]
 fn arrow_keys_follow_the_reading_direction_and_the_axis() {
     for (direction, forward) in [
@@ -1602,8 +1614,14 @@ impl ViewState<Reconfigured> for ReconfiguredState {
 /// A press that stopped a moving pager settles it on a page once it ends, whatever changed above
 /// the pager while the press was down.
 ///
-/// Red-check: build the hold anew on every dependency change, and the release after
-/// `Above::Settings` leaves the pager between two pages.
+/// Red-check: build the hold anew on every dependency change; after `Above::Settings` the press no
+/// longer holds the pager.
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -            && current.admits_like(&arena)
+/// +            && current.admits_like(&arena)
+/// +            && false
+/// ```
 #[test]
 fn a_held_pager_settles_whatever_changes_above_it() {
     for above in [Above::Same, Above::Settings, Above::Arena] {
@@ -1640,6 +1658,8 @@ fn a_held_pager_settles_whatever_changes_above_it() {
             let page = view.controller.page();
             assert_eq!(page, Some(0.0), "the replaced hold let it go");
         } else {
+            // Past the start of the motion a cancelled hold would begin.
+            t.pump_for(Duration::from_millis(200));
             let page = view.controller.page();
             assert_eq!(page, Some(held), "{above:?}: the press still holds it");
         }

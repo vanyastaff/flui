@@ -1201,6 +1201,10 @@
         {
           "const": "no_keyboard",
           "type": "string"
+        },
+        {
+          "const": "off_centre",
+          "type": "string"
         }
       ]
     },
@@ -11422,12 +11426,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"

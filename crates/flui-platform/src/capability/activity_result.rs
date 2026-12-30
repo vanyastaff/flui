@@ -921,7 +921,8 @@ impl fmt::Debug for Activity {
 
 /// What the host hands a UI runtime's providers beyond the window: the
 /// running Activity's bridge, while one runs (ADR-0154 §9), the application's
-/// id, when it has one (ADR-0351), and the way its own links open in it.
+/// id, when it has one (ADR-0351), the way its own links open in it, and the
+/// desktop's bell.
 ///
 /// Owner-local and shared: the composition root installs what each run's
 /// host offers, and a provider's context reads it at acquisition, scoped by
@@ -934,6 +935,7 @@ pub struct HostBridge {
     app_links: super::RunAppLinks,
     way_back: super::WayBack,
     dock_menu: super::DockMenu,
+    bell: Rc<std::cell::RefCell<Option<super::Bell>>>,
 }
 
 impl HostBridge {
@@ -996,6 +998,17 @@ impl HostBridge {
     #[must_use]
     pub fn dock_menu(&self) -> super::DockMenu {
         self.dock_menu.clone()
+    }
+
+    /// Ring the desktop through `bell` from now on, `None` where it has none to
+    /// ring through the host.
+    pub fn install_bell(&self, bell: Option<super::Bell>) {
+        drop(self.bell.replace(bell));
+    }
+
+    /// The bell the host installed.
+    pub(crate) fn bell(&self) -> Option<super::Bell> {
+        self.bell.borrow().clone()
     }
 
     /// Offer the Activity `activity` bridges from now on, `None` for none;

@@ -211,37 +211,37 @@ impl GpuReplay {
             f64::from(vp_w),
             f64::from(vp_h),
         );
-        for quad in layer.quads() {
-            // A layer that shares the target may miss the attachment that another meets.
-            let Some(bounds) = quad.bounds.intersect(&att_rect) else {
-                continue;
-            };
-            let across = |x: f64| ((x - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32;
-            let down = |y: f64| ((y - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32;
-            self.composite_group_texture(
-                &offscreen.view,
-                GroupCompositeSpec {
-                    bounds,
-                    uv: [
-                        across(bounds.left()),
-                        down(bounds.top()),
-                        across(bounds.right()),
-                        down(bounds.bottom()),
-                    ],
-                    foreground_sampling: wgpu::FilterMode::Nearest,
-                    opacity: quad.opacity,
-                    tint: [1.0; 3],
-                    mode: layer.blend,
-                    clip: quad.clip,
-                    scissor: None,
-                    foreground_is_coverage: false,
-                    never_clamps: layer.half.is_some(),
-                },
-                ctx,
-                main_target,
-            )?;
-        }
-        Ok(())
+        debug_assert!(
+            layer.coloring.is_none() && layer.shared.is_none(),
+            "BUG: a layer that shares its target, or whose quad applies a filter, is drawn by a segment"
+        );
+        let Some(bounds) = layer.bounds.intersect(&att_rect) else {
+            return Ok(());
+        };
+        let across = |x: f64| ((x - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32;
+        let down = |y: f64| ((y - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32;
+        self.composite_group_texture(
+            &offscreen.view,
+            GroupCompositeSpec {
+                bounds,
+                uv: [
+                    across(bounds.left()),
+                    down(bounds.top()),
+                    across(bounds.right()),
+                    down(bounds.bottom()),
+                ],
+                foreground_sampling: wgpu::FilterMode::Nearest,
+                opacity: layer.opacity,
+                tint: [1.0; 3],
+                mode: layer.blend,
+                clip: layer.composite_clip.as_ref(),
+                scissor: None,
+                foreground_is_coverage: false,
+                never_clamps: layer.half.is_some(),
+            },
+            ctx,
+            main_target,
+        )
     }
 }
 

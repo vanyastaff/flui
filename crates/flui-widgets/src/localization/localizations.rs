@@ -27,6 +27,7 @@ use flui_view::{BoxedView, InheritedView, impl_inherited_view};
 use super::directionality::Directionality;
 use super::messages::BoundPack;
 use super::messages::scope::ScopeState;
+use crate::Semantics;
 
 /// A factory for a set of localized resources of type
 /// [`Resources`](Self::Resources), loaded synchronously by a
@@ -156,6 +157,10 @@ pub(crate) fn scope_state_of(ctx: &dyn BuildContext) -> Option<Rc<ScopeState>> {
 /// Every text and field below is drawn in the locale's language, which picks the forms of its glyphs and
 /// the faces of its Han characters (ADR-0574); a locale the text cannot be told, such as a private-use
 /// tag, picks none.
+///
+/// A screen reader is told the locale too, and speaks all below in it but for the words that name a
+/// language of their own (ADR-0590). The subtree is under a semantics node that says so, which
+/// keeps it apart from what is around.
 #[derive(Clone, StatefulView)]
 pub struct Localizations {
     locale: Locale,
@@ -383,8 +388,11 @@ impl ViewState<Localizations> for LocalizationsState {
         };
         LocalizationsScope {
             snapshot,
-            child: Directionality::new(direction, view.child.clone())
-                .with_language(language)
+            child: Semantics::new()
+                .container(true)
+                .explicit_child_nodes(true)
+                .language(view.locale.to_language_tag())
+                .child(Directionality::new(direction, view.child.clone()).with_language(language))
                 .boxed(),
         }
     }

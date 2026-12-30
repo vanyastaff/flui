@@ -919,7 +919,9 @@ fn proxy_at(t: &mut Tester) -> Option<Offset> {
 fn lift_elevation(t: &mut Tester) -> f64 {
     let lifted = t
         .frame()
-        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation);
+        .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+            surface.configuration().elevation()
+        });
     let [(_, elevation)] = lifted[..] else {
         panic!("one lifted proxy, found {}", lifted.len());
     };
@@ -1156,7 +1158,9 @@ pub(crate) fn reduced_motion_moves_the_rows_at_once() {
     t.settle();
     assert_eq!(lift.value(), 1.0);
     assert!(
-        t.frame().render_all::<RenderPhysicalModel>().is_empty(),
+        t.frame()
+            .render_all::<Mounted<RenderPhysicalModel>>()
+            .is_empty(),
         "the app's decorator replaces the default"
     );
     mouse.release(&mut t);

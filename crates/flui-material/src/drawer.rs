@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use flui_sdk::animation::Animatable;
 use flui_sdk::animation::{Animation, AnimationController, DrivenController, Tween};
+use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::Radius;
 use flui_sdk::interaction::GestureEndReason;
@@ -47,6 +48,7 @@ use flui_sdk::widgets::{
     LayoutBuilder, SizedBox, SlideTransition, Stack,
 };
 
+use crate::drawer_focus::DrawerFocus;
 use crate::horizontal_side::HorizontalSide;
 use crate::material::Material;
 use crate::shape::MaterialShape;
@@ -170,6 +172,12 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// An empty or unusable extent ignores movement and settles by position without
 /// dividing velocity by that extent.
 ///
+/// ## The keyboard
+///
+/// An open drawer has the focus: Tab goes round its controls and not to the page it covers, and
+/// Escape, from other than a text field, closes it where a tap on the scrim does. As it closes, the
+/// focus goes back to what had it.
+///
 /// ## Start and end are reading edges
 ///
 /// `DrawerController::build` resolves its [`DrawerAlignment`] against the
@@ -187,8 +195,7 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, the
 /// semantics of an open drawer (the panel is not wrapped in a
 /// [`flui_sdk::widgets::BlockSemantics`], so the page under it stays
-/// published, and the scrim has no label), `FocusScope` (no focus trap inside an open drawer
-/// yet), and local-history back-dismissal (`LocalHistoryEntry` — this
+/// published, and the scrim has no label), and local-history back-dismissal (`LocalHistoryEntry`: this
 /// support has no `ModalRoute`-integrated history-entry mechanism to hang
 /// it on). `RepaintBoundary` is also skipped — a paint-layer optimization
 /// hint with no observable behavior difference for this crate's tests.
@@ -196,6 +203,7 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 pub struct Drawer {
     background_color: Option<Color>,
     elevation: f64,
+    shadow_color: Option<Color>,
     width: f64,
     child: Option<BoxedView>,
     #[view(site)]
@@ -210,6 +218,7 @@ impl Drawer {
         Self {
             background_color: None,
             elevation: ELEVATION,
+            shadow_color: None,
             width: DEFAULT_DRAWER_WIDTH,
             child: None,
             site: CreationSite::here(),
@@ -230,6 +239,14 @@ impl Drawer {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = elevation;
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 drawer casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
         self
     }
 
@@ -297,6 +314,7 @@ impl StatelessView for Drawer {
         let mut material = Material::new()
             .color(background_color)
             .elevation(self.elevation)
+            .shadow_color(self.shadow_color.unwrap_or(Color::TRANSPARENT))
             .shape(end_rounded_shape(side))
             .clip_behavior(Clip::AntiAlias);
         if let Some(child) = &self.child {
@@ -625,6 +643,8 @@ impl std::fmt::Debug for DrawerController {
 /// while [`DrawerControllerState`] itself stays the single `&self` the
 /// [`GlobalKey`] bridge and `ViewState` lifecycle both operate on.
 struct DrawerControllerCore {
+    /// Keeps the focus in the open panel.
+    focus: DrawerFocus,
     controller: AnimationController,
     /// The open state `on_open_changed` was last called with, recorded by
     /// every report. It starts `false` regardless of the controller's initial
@@ -645,10 +665,11 @@ struct DrawerControllerCore {
 
 impl DrawerControllerCore {
     /// Rebuild the drawer to drop the panel it still shows over a closed
-    /// position.
+    /// position, which has no focus to hold.
     fn rebuild_closed(&self) {
         self.rebuild
             .schedule(flui_sdk::view::RebuildReason::AnimationTick);
+        self.focus.follow(false);
     }
 
     fn replace_callback(&self, callback: Option<BoundDrawerCallback>) {
@@ -707,7 +728,7 @@ impl DrawerControllerCore {
         if width.is_finite() && width > 0.0 && primary_velocity.abs() >= MIN_FLING_VELOCITY {
             let directed_velocity = primary_velocity * self.direction_factor();
             let _ = self.controller.fling_across(directed_velocity, width);
-            self.notify_open_changed(directed_velocity > 0.0);
+            self.settled(directed_velocity > 0.0);
         } else if self.controller.value() < 0.5 {
             self.close();
         } else {
@@ -732,17 +753,28 @@ impl DrawerControllerCore {
         }
     }
 
+    /// Reports the end the drawer now goes to and moves the focus there. A drag that only
+    /// crosses the middle reports and leaves the focus: it may cross it again.
+    fn settled(&self, opened: bool) {
+        self.reported_open.set(opened);
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.notify_open_changed(opened));
+        // The callback may have sent the drawer the other way.
+        failure.contain(|| self.focus.follow(self.reported_open.get()));
+        failure.resume();
+    }
+
     /// Fires `on_open_changed` immediately — the first firing path,
     /// independent of the fling animation that follows.
     fn open(&self) {
         let _ = self.controller.fling(1.0);
-        self.notify_open_changed(true);
+        self.settled(true);
     }
 
     /// The mirror of [`Self::open`].
     fn close(&self) {
         let _ = self.controller.fling(-1.0);
-        self.notify_open_changed(false);
+        self.settled(false);
     }
 }
 
@@ -800,6 +832,7 @@ impl StatefulView for DrawerController {
                 panel_width: Cell::new(self.panel_width),
                 on_open_changed: RefCell::new(None),
                 rebuild: ctx.rebuild_handle(),
+                focus: DrawerFocus::new(ctx),
             }),
             controller,
         }
@@ -809,6 +842,9 @@ impl StatefulView for DrawerController {
 impl ViewState<DrawerController> for DrawerControllerState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.did_change_dependencies(ctx);
+        if self.core.controller.value() > 0.0 {
+            self.core.focus.follow(true);
+        }
 
         // Status changes rebuild the panel's admission as a run starts or
         // settles. Closed admission depends on position and run ownership;
@@ -841,6 +877,7 @@ impl ViewState<DrawerController> for DrawerControllerState {
                 .core
                 .controller
                 .set_value(if new_view.is_open { 1.0 } else { 0.0 });
+            self.core.focus.follow(new_view.is_open);
         }
     }
 
@@ -955,13 +992,19 @@ fn open_panel(
         FadeTransition::new(Rc::clone(&animation))
             .child(SizedBox::expand().child(ColoredBox::new(view.scrim_color.unwrap_or(BLACK54)))),
     );
+    let dismiss = view.barrier_dismissible.then(|| {
+        let close_core = Rc::clone(core);
+        move || close_core.close()
+    });
     let position = Tween::new(
         TranslationFraction::new(-side.inward(), 0.0),
         TranslationFraction::ZERO,
     )
     .animate(animation);
-    let panel = Align::new(side.center_alignment())
-        .child(SlideTransition::new(Rc::new(position)).child(view.child.clone()));
+    let panel = Align::new(side.center_alignment()).child(
+        SlideTransition::new(Rc::new(position))
+            .child(core.focus.host(view.child.clone().boxed(), dismiss)),
+    );
 
     DrawerSideScope {
         side,

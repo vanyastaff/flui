@@ -11,7 +11,7 @@ use crate::{
         command_ir::DrawItem,
     },
     resources::external_textures::{ExternalAlpha, ExternalSampling},
-    tests::support::{Numbers, path_around, renderer_or_skip, shaped_paragraph},
+    tests::support::{Numbers, path_around, renderer_or_skip, shaped_and_filled},
 };
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
@@ -50,7 +50,7 @@ pub(super) struct Contents {
     image: Image,
     program: FragmentProgram,
     line: Arc<ShapedParagraph>,
-    graded: Arc<ShapedParagraph>,
+    graded: (Arc<ShapedParagraph>, flui_painting::GlyphFill),
 }
 
 impl Contents {
@@ -70,7 +70,7 @@ impl Contents {
             .expect("an empty frame renders");
         let line = |style: TextStyle| {
             let span = TextSpan::styled("Held", style.with_font_size(15.0));
-            shaped_paragraph(&FontCollection::new(), span)
+            shaped_and_filled(&FontCollection::new(), span)
         };
         let across = LinearGradient::horizontal([Color::RED, Color::BLUE]);
         let shade = "fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { \
@@ -78,7 +78,7 @@ impl Contents {
         Self {
             image: Image::from_rgba8(4, 4, [200, 90, 10, 255, 10, 60, 220, 128].repeat(8)),
             program: FragmentProgram::try_new("held", shade, 0).expect("a valid program"),
-            line: line(TextStyle::new()),
+            line: line(TextStyle::new()).0,
             graded: line(TextStyle::new().with_gradient(across)),
         }
     }
@@ -88,6 +88,8 @@ impl Contents {
 pub(super) const KINDS: u32 = 21;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
+/// The kind that is a layer mixed with a copy of what is under it.
+pub(super) const READING_LAYER: u32 = 20;
 
 /// One draw at random of the first `kinds`, within the frame or across its clip.
 fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, contents: &Contents) {
@@ -166,13 +168,16 @@ pub(super) fn draw(
         15 => painter.draw_image(&contents.image, area, BlendMode::Src),
         16 => painter.draw_texture(TEXTURE, area, None, FilterQuality::Low, 0.8),
         17 => painter.draw_paragraph(&contents.line, area.min, color),
-        18 => painter.draw_paragraph(&contents.graded, area.min, color),
+        18 => {
+            let (text, gradient) = &contents.graded;
+            painter.draw_paragraph(text, area.min, gradient.clone());
+        }
         19 => {
             painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 200)));
             painter.draw_rect(area, &fill);
             painter.restore_layer();
         }
-        20 => {
+        READING_LAYER => {
             painter.save_layer(
                 None,
                 &Paint::fill(color).with_blend_mode(BlendMode::Overlay),

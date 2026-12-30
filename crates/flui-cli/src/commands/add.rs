@@ -72,7 +72,7 @@ impl Target {
     fn prefix(&self) -> String {
         match self {
             Self::Feature { key, feature, .. } => {
-                format!("{}::services::{feature}", key.replace('-', "_"))
+                format!("{key}::services::{feature}").replace('-', "_")
             }
             Self::Crate { key, .. } => key.replace('-', "_"),
         }
@@ -642,7 +642,25 @@ impl Snapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::enable_feature;
+    use super::{Target, enable_feature};
+
+    /// Red-check: replace the dash in the facade's own name alone.
+    /// ```diff
+    /// src/commands/add.rs
+    /// -                format!("{key}::services::{feature}").replace('-', "_")
+    /// +                format!("{}::services::{feature}", key.replace('-', "_"))
+    /// ```
+    #[test]
+    fn a_feature_of_two_words_is_a_module_of_one_name() {
+        let target = Target::Feature {
+            key: "my-flui".to_owned(),
+            feature: "web-page".to_owned(),
+            crate_key: "flui-webview".to_owned(),
+            crate_name: "flui-webview".to_owned(),
+            enabled: true,
+        };
+        assert_eq!(target.prefix(), "my_flui::services::web_page");
+    }
 
     /// The feature joins the dependency in whichever shape it is written,
     /// once, and the rest of the file is kept byte for byte.

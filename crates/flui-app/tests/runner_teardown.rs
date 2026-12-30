@@ -600,8 +600,17 @@ impl flui_view::View for ComposingField {
 /// composition, keeping its text, before the window's Detached observers
 /// run, so what they save holds the preedit as text (ADR-0142 item 4).
 ///
-/// Red-check: drop the commit from the owner's close — the observer sees the
-/// store still composing.
+/// Red-check: drop the commit from the owner's close, and the observer sees the store still
+/// composing.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/presentation_lifecycle.rs
+/// -        if let Some(presentation) = self.presentations.get(id) {
+/// -            presentation.text_input().complete_composition();
+/// -        }
+/// @@
+///                      self.contain_lifecycle_step(&mut first_panic, || {
+/// -                        presentation.text_input().complete_composition();
+/// ```
 pub(crate) fn closing_during_composition_commits_before_detached() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming, TextStore,
@@ -778,8 +787,12 @@ fn pending_reason(shared: &RefCell<Guarded>) -> Option<flui_view::CloseReason> {
 /// itself lets the session end, since the flush writes what it protects; a
 /// hold that waits for the user's decision blocks it and records the close.
 ///
-/// Red-check: answer the query from the notice alone — the decision hold's
-/// row proceeds and records nothing.
+/// Red-check: answer the query from the notice alone; the decision hold's row proceeds and records
+/// nothing.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -        self.refuse(host, &request);
+/// ```
 pub(crate) fn a_session_end_query_asks_each_window_guard() {
     for (hold_on, answer, recorded) in [
         (HoldOn::Nothing, SessionEndAnswer::Proceed, None),
@@ -843,8 +856,13 @@ pub(crate) fn a_cancelled_logoff_withdraws_only_the_session_entry() {
 /// counts as letting the session end, and its guard records nothing
 /// (ADR-0260 §1). Asked again once the frame is over, the same hold blocks.
 ///
-/// Red-check: ask a checked-out runtime as well — the query from inside the
-/// frame blocks and records the session end.
+/// Red-check: ask a checked-out runtime as well; the query from inside the frame blocks and records
+/// the session end.
+/// ```diff
+/// src/app/runner/host.rs
+/// -                    .is_ok_and(|status| !status.checked_out)
+/// +                    .is_ok()
+/// ```
 pub(crate) fn a_session_end_with_a_checked_out_runtime_calls_no_user_code() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     let inside = Rc::new(RefCell::new(None));
@@ -879,8 +897,13 @@ pub(crate) fn a_session_end_with_a_checked_out_runtime_calls_no_user_code() {
 /// (ADR-0260 §1), so a handler can start the save or put up the decision even
 /// while a decision hold refuses.
 ///
-/// Red-check: consult the guard first — a decision hold refuses before the
-/// handler is asked, and the handler hears nothing.
+/// Red-check: consult the guard first; a decision hold refuses before the handler is asked, and the
+/// handler hears nothing.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/close.rs
+/// -        if reason != CloseReason::SessionEnd && refused_by_guard(&guard) {
+/// +        if refused_by_guard(&guard) {
+/// ```
 pub(crate) fn a_session_end_asks_the_handler_before_the_guard() {
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&asked);
@@ -909,8 +932,12 @@ pub(crate) fn a_session_end_asks_the_handler_before_the_guard() {
 /// close out: then, with nothing else holding it, the platform is released
 /// (ADR-0260 §1, §6).
 ///
-/// Red-check: answer the refusal without a block on the session end's
-/// request — the platform is never released.
+/// Red-check: take no block on the session end's request for a refusal, and the query proceeds.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -                Ok(block) => self.book.borrow_mut().refusals.push((address, block)),
+/// +                Ok(block) => drop(block),
+/// ```
 pub(crate) fn a_refused_session_end_is_released_when_its_window_closes() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     assert_eq!(
@@ -948,8 +975,8 @@ pub(crate) fn a_refused_session_end_is_released_when_its_window_closes() {
 /// close out: the window is gone, whichever record the guard reports
 /// (ADR-0260 §1).
 ///
-/// Red-check: release a refusal only for a close reported as `SessionEnd` —
-/// the platform stays held after the window closed.
+/// The guard's settlement and the window's own close each release the refusal, whichever record
+/// was carried out.
 pub(crate) fn a_refused_session_end_is_released_when_an_earlier_close_carries_out() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     let windows = run.open_windows();
@@ -980,8 +1007,13 @@ pub(crate) fn a_refused_session_end_is_released_when_an_earlier_close_carries_ou
 /// observers before the flush writes, so what they publish holds the
 /// preedit as text (ADR-0260 §3).
 ///
-/// Red-check: skip the close delivery in the ending phase — the observer
-/// hears Detached only from the teardown its quit starts.
+/// Red-check: skip the close delivery in the ending phase, and the observer hears Detached only from
+/// the teardown its quit starts.
+/// ```diff
+/// src/app/runner/host.rs
+/// -        super::owner_dispatch::deliver_session_end_close(may_start);
+/// +        let _ = may_start;
+/// ```
 pub(crate) fn session_end_commits_composition_before_the_flush() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming, TextStore,
@@ -1039,8 +1071,16 @@ pub(crate) fn session_end_commits_composition_before_the_flush() {
 /// application up: the user may come back to the same windows, so they hear
 /// no Detached and the loop does not quit (ADR-0260 §3).
 ///
-/// Red-check: deliver the close and ask the loop to quit whatever the
-/// platform's support — the observer hears Detached and the loop ends.
+/// Red-check: deliver the close and ask the loop to quit whatever the platform's support, and the
+/// observer hears Detached.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -    let ends_application = matches!(
+/// -        support,
+/// -        Some(SessionEndSupport::Hold | SessionEndSupport::Delay { .. })
+/// -    );
+/// +    let ends_application = true;
+/// ```
 pub(crate) fn a_notify_only_session_end_leaves_the_application_running() {
     let seen: SeenAtDetached = Rc::new(RefCell::new(None));
     let field = ComposingField {
@@ -1088,8 +1128,13 @@ const SPENT_MARGIN: Duration = Duration::from_millis(2_500);
 /// keeps the close delivery from starting: the flush still has the rest of
 /// the budget (ADR-0260 §3).
 ///
-/// Red-check: check the margin only before the notice — the field's Detached
-/// observer runs while the loop still runs.
+/// Red-check: check the margin only before the notice, and the field's Detached observer runs while
+/// the loop still runs.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -        caught.contain(|| host.close_for_session_end(&margin_left));
+/// +        caught.contain(|| host.close_for_session_end(&|| true));
+/// ```
 pub(crate) fn session_end_skips_detached_once_the_notice_spent_the_margin() {
     let seen: SeenAtDetached = Rc::new(RefCell::new(None));
     let platform = flui_native::testing::HeadlessPlatform::new().with_text_store_host(|| {
@@ -1123,8 +1168,13 @@ pub(crate) fn session_end_skips_detached_once_the_notice_spent_the_margin() {
 /// displaced request's blocks drop, but the platform waits on the new one
 /// (ADR-0260 §1).
 ///
-/// Red-check: let the displaced request's release reach the platform — it
-/// counts one release while the window still refuses.
+/// Red-check: let the displaced request's release reach the platform, and it counts one release
+/// while the window still refuses.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -            if live.get() {
+/// +            if true || live.get() {
+/// ```
 pub(crate) fn a_repeated_session_end_query_does_not_release_the_session() {
     let (run, events, shared) = guarded_run(HoldOn::Decision);
     for _ in 0..2 {
@@ -1236,8 +1286,19 @@ impl flui_view::View for SlowDetached {
 /// and for the Detached delivery alike: the flush keeps the rest of the
 /// budget (ADR-0260 §3).
 ///
-/// Red-check: check the margin only once before each delivery — both
-/// windows' observers run while the loop still runs.
+/// Red-check: check the margin only once before each delivery, and both windows' observers run
+/// while the loop still runs.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -    let _delivery = deliver_contained(host, &HostNotice::SessionEnded, &margin_left);
+/// +    let once = margin_left();
+/// +    let _delivery = deliver_contained(host, &HostNotice::SessionEnded, &|| once);
+///      if ends_application {
+///          let mut caught = FirstPanic::new();
+/// -        caught.contain(|| host.close_for_session_end(&margin_left));
+/// +        let once = margin_left();
+/// +        caught.contain(|| host.close_for_session_end(&|| once));
+/// ```
 pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
     for slow_on in [SlowOn::SessionEnded, SlowOn::Detached] {
         let platform = flui_native::testing::HeadlessPlatform::new();
@@ -1286,8 +1347,12 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
 /// then closes itself, with `request_presentation_close` once its save is
 /// done, no longer holds the session (ADR-0260 §1).
 ///
-/// Red-check: release a refusal only from the guard's settlement — the
-/// platform stays held after the window closed.
+/// Red-check: release a refusal only from the guard's settlement, and the platform stays held after
+/// the window closed.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -    super::host::release_session_end_refusal(dispatcher.address);
+/// ```
 pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
     let refused = std::rc::Rc::new(std::cell::Cell::new(None));
     let seen = std::rc::Rc::clone(&refused);
@@ -1338,8 +1403,20 @@ pub(crate) fn a_session_end_handler_panic_refuses() {
 /// before the next window is asked, so the close releases it and the query
 /// proceeds (ADR-0260 §1).
 ///
-/// Red-check: record the refusals only after every window was asked — the
-/// closed window's refusal is installed afterwards and the query blocks.
+/// Red-check: record the refusals only after every window was asked; the closed window's refusal is
+/// installed afterwards and the query blocks.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// +        let mut late = Vec::new();
+///          for address in host.askable_presentations() {
+/// @@
+/// -                Ok(block) => self.book.borrow_mut().refusals.push((address, block)),
+/// +                Ok(block) => late.push((address, block)),
+/// @@
+/// +        self.book.borrow_mut().refusals.extend(late);
+///          if let Some(payload) = caught.into_payload() {
+///              report_contained(host, SessionEndStep::Query, payload);
+/// ```
 pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
     let refused = std::rc::Rc::new(std::cell::Cell::new(None));
     let seen = std::rc::Rc::clone(&refused);
@@ -1450,8 +1527,13 @@ impl flui_view::View for TornDown {
 /// their destructors can start within the budget; once the margin is spent
 /// they are left for the system to end with the process (ADR-0260 §5).
 ///
-/// Red-check: leave the teardown to the loop's exit — the window's state
-/// drops only after the loop stopped.
+/// Red-check: leave the teardown to the loop's exit, and the window's state drops only after the
+/// loop stopped.
+/// ```diff
+/// src/app/runner/host.rs
+/// -        super::owner_dispatch::end_session_teardown(tear_down);
+/// +        super::owner_dispatch::end_session_teardown(false && tear_down);
+/// ```
 pub(crate) fn session_end_tears_down_only_with_time_left() {
     for (notice_delay, inline) in [(Duration::ZERO, true), (SPENT_MARGIN, false)] {
         let platform = flui_native::testing::HeadlessPlatform::new();
@@ -2350,8 +2432,13 @@ const IO_BUSY: Duration = Duration::from_millis(200);
 /// stays within `SESSION_END_BUDGET` (ADR-0260), even when the write never
 /// finishes.
 ///
-/// Red-check: skip the flush in the `Ending` phase — the phase returns before
-/// the busy pool writes, and the file is not on disk.
+/// Red-check: skip the flush in the `Ending` phase, and the phase returns before the busy pool
+/// writes.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -    let unfinished = caught.contain(|| host.flush(deadline)).flatten();
+/// +    let unfinished = caught.contain(|| None).flatten();
+/// ```
 pub(crate) fn session_end_flushes_the_registry_within_the_framework_budget() {
     let note = NoteRun::start();
     note.notes()
@@ -2425,8 +2512,13 @@ fn turn_until_released(note: &NoteRun, releases: usize, within: Duration) -> boo
 /// stored, or once the platform's window passes with the value reported
 /// unstored. A flush that finished inline holds nothing.
 ///
-/// Red-check: answer `Proceed` whatever is in flight — the held rows see no
-/// `Block`, and the platform is never released.
+/// Red-check: answer `Proceed` whatever is in flight, and the held rows see no `Block`.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -            host.hold_background(writes, clock.now() + window)
+/// +            let _ = (writes, window);
+/// +            SessionEndAnswer::Proceed
+/// ```
 pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
     // Stored inline: nothing to hold.
     let note = NoteRun::start_on(phone(Duration::from_secs(4)));
@@ -2542,8 +2634,15 @@ pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
 /// to its frame still writes the published bytes, and runs none of the
 /// window's observers while the runtime is out (ADR-0260 §3).
 ///
-/// Red-check: skip the flush while a runtime is checked out — the bytes are
-/// not on disk when the phase returns.
+/// Red-check: skip the flush while a runtime is checked out, and the bytes are not on disk when
+/// the phase returns.
+/// ```diff
+/// /crates/flui-runtime/src/owner_turn/session_end.rs
+/// -    let unfinished = caught.contain(|| host.flush(deadline)).flatten();
+/// +    let unfinished = (!host.is_runtime_busy())
+/// +        .then(|| caught.contain(|| host.flush(deadline)).flatten())
+/// +        .flatten();
+/// ```
 pub(crate) fn session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code()
 {
     let note = NoteRun::start();
@@ -2624,8 +2723,13 @@ fn holds(stored: Option<Vec<u8>>, text: &str) -> bool {
 /// the latest one: the flush waits for the write in flight, then writes the
 /// bytes published after it (ADR-0259 §5).
 ///
-/// Red-check: let the flush skip a write in flight instead of waiting for it —
-/// the phase returns before the busy pool writes, and neither value is on disk.
+/// Red-check: let the flush give up on a write in flight instead of waiting for it, and the latest
+/// value is not on disk.
+/// ```diff
+/// /crates/flui-view/src/flush_registry.rs
+/// -                if self.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
+/// +                if true {
+/// ```
 pub(crate) fn session_end_during_a_write_writes_the_latest_registry_bytes() {
     let note = NoteRun::start();
     let notes = note.notes();
@@ -2650,8 +2754,12 @@ pub(crate) fn session_end_during_a_write_writes_the_latest_registry_bytes() {
 /// since the flush writes the published bytes; only a failed write, which
 /// waits for the user's decision, refuses it (ADR-0259 §2).
 ///
-/// Red-check: let the document's write hold refuse a session end — the query
-/// answers `Block`.
+/// Red-check: let the document's write hold refuse a session end, and the query answers `Block`.
+/// ```diff
+/// /crates/flui-view/src/persist/persisted.rs
+/// -                SaveStatus::Saving => Some(HoldKind::Work),
+/// +                SaveStatus::Saving => Some(HoldKind::Decision),
+/// ```
 pub(crate) fn session_end_never_blocks_for_work_in_progress() {
     let note = NoteRun::start();
     note.notes()
@@ -2679,9 +2787,14 @@ pub(crate) fn session_end_never_blocks_for_work_in_progress() {
 /// later one (ADR-0258 §7). The later value is published by a `Detached`
 /// observer, after the close was accepted, so no hold kept the window open.
 ///
-/// Red-check: let the exit's flush wait for a write in flight without its
-/// deadline — the run does not return, and the exit watchdog ends the process
-/// with the hung code.
+/// Red-check: let the exit's flush wait for a write in flight well past its deadline, and the exit
+/// outlasts its budget.
+/// ```diff
+/// /crates/flui-view/src/flush_registry.rs
+/// -                if self.write_ended.wait_until(&mut slots, deadline) == WaitEnd::TimedOut {
+/// +                let late = deadline + std::time::Duration::from_secs(10);
+/// +                if self.write_ended.wait_until(&mut slots, late) == WaitEnd::TimedOut {
+/// ```
 pub(crate) fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok() {
     let note = NoteRun::start();
     let notes = note.notes();
@@ -2734,8 +2847,8 @@ pub(crate) fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok() {
 /// frames and its taps reach the application while the document is
 /// `Saving`, and the write lands once the store runs.
 ///
-/// Red-check: write on the owner thread, blocking until the IO pool runs —
-/// the first owner turn after `set` never returns.
+/// A write made on the owner thread, blocking until the IO pool runs, would never let the first
+/// owner turn after `set` return.
 pub(crate) fn a_blocked_store_keeps_frames_and_input_live() {
     let note = NoteRun::start();
     let notes = note.notes();

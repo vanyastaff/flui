@@ -15,7 +15,8 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
 use crate::typography::{
-    Hyphens, InlineSpan, TextAlign, TextBaseline, TextLanguage, TextOverflow, TextStyle, TextWrap,
+    Hyphens, IndentedLines, InlineSpan, TextAlign, TextBaseline, TextIndent, TextLanguage,
+    TextOverflow, TextStyle, TextWrap,
 };
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
@@ -121,6 +122,11 @@ pub struct TextPainter {
 
     /// Whether a line that ends at a soft hyphen shows one.
     pub(super) hyphens: Hyphens,
+
+    /// Which lines stand in from the side they start at; how far is the field after it.
+    indented: IndentedLines,
+    /// In font sizes.
+    indent_em: f32,
 
     /// The layout every query reads, once the text is laid out as it stands.
     pub(super) layout_cache: Option<TextLayoutCache>,
@@ -240,6 +246,8 @@ impl TextPainter {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indented: IndentedLines::None,
+            indent_em: 0.0,
             layout_cache: None,
             next_shaping: NextShaping::default(),
         }
@@ -315,6 +323,13 @@ impl TextPainter {
     #[must_use]
     pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
         self.set_hyphens(hyphens);
+        self
+    }
+
+    /// Sets which lines stand in from the side they start at, and how far.
+    #[must_use]
+    pub fn with_indent(mut self, indent: TextIndent) -> Self {
+        self.set_indent(indent);
         self
     }
 
@@ -399,6 +414,13 @@ impl TextPainter {
     #[must_use]
     pub fn hyphens(&self) -> Hyphens {
         self.hyphens
+    }
+
+    /// Which lines stand in from the side they start at, and how far.
+    #[inline]
+    #[must_use]
+    pub fn indent(&self) -> TextIndent {
+        self.indented.by(self.indent_em)
     }
 
     // ===== Setters =====
@@ -561,6 +583,16 @@ impl TextPainter {
             return Invalidation::None;
         }
         self.hyphens = hyphens;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// Sets which lines stand in from the side they start at, and how far.
+    pub fn set_indent(&mut self, indent: TextIndent) -> Invalidation {
+        if self.indent() == indent {
+            return Invalidation::None;
+        }
+        (self.indented, self.indent_em) = IndentedLines::of(indent);
         self.mark_needs_layout();
         Invalidation::Layout
     }

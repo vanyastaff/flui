@@ -906,7 +906,7 @@ impl GestureSettings {
 
     /// Whether the next contact lies outside its candidate's double-tap tolerance.
     #[must_use]
-    pub fn exceeds_double_tap_slop(&self, kind: PointerKind, delta: Offset<f64>) -> bool {
+    pub(crate) fn exceeds_double_tap_slop(&self, kind: PointerKind, delta: Offset<f64>) -> bool {
         let rectangle = (kind == PointerKind::Mouse)
             .then_some(self.native.mouse_double_click)
             .flatten();
@@ -971,6 +971,25 @@ impl GestureSettings {
         } else {
             authored
         }
+    }
+
+    /// Whether a press of `kind` goes on with the run of taps the press before it left: a double
+    /// click, a triple one, and on. It landed `moved` from that press, `since_down` after it went
+    /// down and `since_up` after it was let go.
+    #[must_use]
+    pub fn continues_taps(
+        &self,
+        kind: PointerKind,
+        since_down: Duration,
+        since_up: Duration,
+        moved: Offset<f64>,
+    ) -> bool {
+        let since = if self.double_tap_uses_down_time(kind) {
+            since_down
+        } else {
+            since_up
+        };
+        since <= self.double_tap_timeout_for(kind) && !self.exceeds_double_tap_slop(kind, moved)
     }
 
     pub(crate) fn double_tap_uses_down_time(&self, kind: PointerKind) -> bool {
@@ -1525,7 +1544,7 @@ impl GestureSettings {
     /// composition error.
     #[inline]
     #[must_use]
-    pub const fn authored_long_press_timeout(&self) -> Duration {
+    pub(crate) const fn authored_long_press_timeout(&self) -> Duration {
         self.values.long_press_timeout
     }
 

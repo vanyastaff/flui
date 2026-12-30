@@ -63,8 +63,9 @@
 //!   (`docs/gaps.md`, "Accessibility bridge fidelity"). Under other
 //!   conventions a screen-reader user closes the route with Escape
 //!   (`DismissIntent`), and the barrier publishes nothing; nor does one that
-//!   is not dismissible, or one an opaque page covers. Such a barrier absorbs
-//!   pointers only.
+//!   is not dismissible, or one an opaque page covers.
+//! * **A barrier that is not dismissible answers a tap with the system's alert**
+//!   (`refused_tap`), unless an opaque page covers it.
 //! * **A dismissible barrier pops only its own route.** Its tap, and so its
 //!   node's click, pops through the route's `PageHandle`, which refuses while
 //!   another route is on top (a page pushed over a popup, still entering) and
@@ -113,6 +114,7 @@ use super::overlay_route::{
 use super::page_handle::{PageHandle, PageScope};
 use super::page_transitions::{AdoptedTransition, transitions_of};
 use super::pop_scope::{PopEntryRegistry, PopEntryScope, PopOutcome};
+use super::refused_tap::RefusedTap;
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 use super::route_keys::RouteKeys;
 use super::subtree::{RouteSubtreeAnchor, RouteSubtreeCell};
@@ -418,7 +420,16 @@ impl ModalInner {
         }
 
         if !dismissible {
-            return barrier.boxed();
+            let barrier = barrier.boxed();
+            return match self.transition.get() {
+                // A page that covers its barrier leaves nothing to refuse.
+                Some(route) if !route.is_opaque() => RefusedTap {
+                    route: route.clone(),
+                    barrier,
+                }
+                .boxed(),
+                _ => barrier,
+            };
         }
 
         // The tap pops this route through its own `PageHandle`, which refuses while another

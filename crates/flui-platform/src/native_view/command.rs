@@ -30,6 +30,9 @@ pub enum NativeViewCommand {
     Focus(NativeViewId, FocusSide),
     /// Take the keyboard back to the window's own content. Nothing where the view does not have it.
     Unfocus(NativeViewId),
+    /// Whether an assistive technology finds what is in the view: it does until told otherwise.
+    /// What stands under a modal barrier is still seen and is no longer read.
+    ShowToReaders(NativeViewId, bool),
 }
 
 /// One request to make a view.
@@ -62,7 +65,7 @@ pub enum NativeViewEvent {
     /// A presented frame shows the view.
     Placed,
     /// The presented frame shows a view no more that the one before it showed, or the surface can
-    /// show none.
+    /// show none. The keyboard, if the view had it, is with the window again.
     NotPlaced(NotPlaced),
     /// The view was not made, or went down by itself, and the window has none of this id any more.
     Gone(NativeViewError),

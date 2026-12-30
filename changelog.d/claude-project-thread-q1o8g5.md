@@ -82,15 +82,30 @@
   the picture, the hits, the coordinates and the semantics follow it. The hook `hit_child` narrows where
   the child of a box is asked, and `Laid::place_in` with `Shown::child_area` keeps the area a child is
   aligned in for it.
+- **`flui-rendering`**: `layout::Pose`, the answer of the hook `transform`: a `PaintTransform`, the
+  `TransformTrack` that draws it where there is one, and whether hits follow. `layout::InMotion`, a value in a
+  `Tracked` field with whether a run holds its animation, both one reading.
 - **`flui-rendering`**: `Cx::device_pixel_ratio`, the ratio in the body of a layout. A new ratio lays out
   the boxes whose body read it and no other.
 - **`flui-rendering`**: `layout::Stated`, a value in a field of a configuration with the motion track its
   view states for it, drawn until it settles. `layout::Settles` is what such a track says of itself.
+- **`flui-rendering`**: the kind of children `layout::Through<Kept>` for a sliver whose hooks compute
+  from its last layout, which `Shown::laid` answers as a `layout::SliverLaid`: the constraints and the
+  geometry. Such a sliver may have the hooks `clip` and `clip_in_paint`.
+- **`flui-rendering`**: the hook `clip_child`, the clip of the child of a box whose own paint reaches past
+  it, and the hook `inspect`, what the last layout left for a snapshot.
+- **`flui-rendering`**: `constraints::SliverFrame`, which reads a hit position of a sliver in the
+  coordinates it paints in, and `PaintClip::is_empty`.
+- **`flui-rendering`**: the hooks `hit_over_child` and `hit_under_child`, where a box that draws over its
+  child or under it is hit itself, with the cursor there, and `semantics_regions`, the parts of its picture
+  assistive technology is told of.
+- **`flui-rendering`**: `()` as a kind of children, for a box that has none: its `BoxLayout` says its size,
+  and it is hit in all of it until its hit hooks say otherwise.
 
 ### Changed
 
 - **`flui-objects`**: `RenderPhysicalModel` takes its outline as one value, a `SurfaceOutline` (a
-  rectangle with corner radii, a stadium or an oval), with `with_outline` and `set_outline` in place
+  rectangle with corner radii, a stadium or an oval), with `with_outline` in place
   of a shape and a radius set apart; its inspected field `shape` is `outline`. `PathClipConfiguration`
   and `RectangleClip` are gone.
 - **`flui-material`**: a `Material` draws and clips by its shape as a rounded rectangle and registers
@@ -149,7 +164,7 @@
 - **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
   setter and its `Default` are gone.
 - **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
-  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters. A
+  `with_refresh_sources`, `with_scroll_source` and `with_routed_actions` stand in place of its setters. A
   new refresh source describes the node again. The getters of its four switches are gone.
 - **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
   where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
@@ -163,8 +178,8 @@
   no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
-- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
-  `set_path_clip`, and reads it back by `path_clip`, in place of a target and a source token set apart
+- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip`,
+  and reads it back by `path_clip`, in place of a target and a source token set apart
   (`with_path_clip_target`, `with_path_clip_source_token`, their setters, `path_clip_target` and
   `has_custom_clipper`).
 - **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
@@ -200,11 +215,36 @@
   `Arc` of one held elsewhere too, `with_transform` a matrix in the same way, and the other builders a value
   or an `Option`. Asked how high it is at an open width, a container whose constraints bound its width
   answers for that width, and answered for one line before.
+- **`flui-objects`**: `RenderTransform` is a configuration, mounted as
+  `Mounted::new(RenderTransform::rotation(0.5))` and changed by `Mounted::update`. `new` takes a `Matrix4` or an
+  `Arc` of one, `with_alignment` and `with_origin` a value or an `Option`, and neither clears the other.
+- **`flui-objects`**: `RenderAnimatedTransform` is a configuration of one kind of movement, `Sliding`, `Scaling`,
+  `Turning` or `Shifting`: `RenderAnimatedTransform::<Scaling>::new(animation)` takes the
+  `Rc<dyn Animation<f64>>` itself, and a track of another shape than the movement's does not compile. A tick is
+  read by the next frame.
+- **`flui-widgets`**: `SlideTransition`, `ScaleTransition` and `RotationTransition` have no state.
 - **`flui-rendering`**: `skip_paint` of a render object is given its size.
 - **`flui-rendering`**: `presented_nodes` places the box of a `RenderTransform` that is moved at rest where it
   is shown, as it does while the move is under way.
 - **`flui-rendering`**: a `skip_paint` that panics is a paint of its node that panics: the box is filled and
   the frame goes on. The fill is hit where it lies, without the transform of its node.
+- **`flui-objects`**: `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
+  `RenderPhysicalShape` are configurations: one is mounted by `Mounted::new`, read by
+  `configuration()` and replaced whole by `Mounted::update`. A change of the corners or of the overlap
+  behaviour of a sliver clip repaints, where it laid the sliver out. A clip whose shape holds
+  nothing is not hit on its line.
+- **`flui-objects`**: `PhysicalClipShape` asks for `to_paint_clip` in place of `contains`, `bounds` and
+  `with_clip_scope`, and a `PhysicalClipSource` is `PartialEq`.
+- **`flui-rendering`**: `RenderObject::inspect_layout` is given the size of the node; that of `RenderBox`
+  and of `RenderSliver` is as it was. The bounds `PaintClip::approximate_bounds` gives of a path that is a
+  value are the path's, in place of the whole box.
+- **`flui-objects`**: `RenderCustomPaint` is a configuration, mounted as
+  `Mounted::new(RenderCustomPaint::new(painter, foreground_painter, preferred_size))` and changed by
+  `Mounted::update`.
+- **`flui-objects`**: `RenderSkeleton` is a configuration, mounted as
+  `Mounted::new(RenderSkeleton::new(base, band, phase))` with the animation in an `Rc`, and changed by
+  `Mounted::update`. Its builders `with_corner_radius`, `with_width_factor` and `with_sweep` stand in
+  place of the setters, and its getters but `phase` are gone.
 
 ### Fixed
 
@@ -256,9 +296,18 @@
   along an axis without an end, not an infinite one.
 - **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
   no baseline.
+- **`flui-rendering`**: an object a render object listens to that panics as it is listened to no longer
+  leaves the others of that node unheard, nor the node showing what it was before the update.
+- **`flui-rendering`**: a mark an animation or a subscription makes while the host is asked for a frame
+  rides that frame. An animation that changed at each such request asked for another without end.
 
 ### Removed
 
+- **`flui-objects`**: the setters `set_painter`, `set_foreground_painter` and `set_preferred_size` of
+  `RenderCustomPaint`.
+- **`flui-objects`**: the setters of `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
+  `RenderPhysicalShape`. The builders of the first are `with_clip_behavior`, `with_overlap_behavior` and
+  `with_border_radius`.
 - **`flui-objects`**: `RenderSliverOpacity`, in place of which `RenderOpacity` serves both trees; the
   setters `set_opacity` and `set_always_include_semantics` of `RenderOpacity`, and its `Clone`.
 - **`flui-objects`**: `RenderSliverIgnorePointer`, in place of which `RenderIgnorePointer` serves both
@@ -290,6 +339,11 @@
 - **`flui-objects`**: the switches that forced a layer: `set_always_needs_compositing` of
   `RenderOpacity`, its `needs_compositing` and
   `RenderTransform::set_needs_compositing`. No widget set them.
+- **`flui-objects`**: the setters of `RenderTransform` and of `RenderAnimatedTransform`, `without_alignment`, and
+  `RenderTransform::set_track` with its `track`: a motion is drawn by `RenderAnimatedTransform::with_track`.
+  `TransformMotion` and `ValueTrack`, in place of which stand the `Movement` of a `RenderAnimatedTransform` and
+  its `Track`.
+- **`flui-widgets`**: `SlideTransitionState`, `ScaleTransitionState` and `RotationTransitionState`.
 - **`flui-devtools`**: `Phase::Compositing`, which no span reports now.
 - **`flui-rendering`**: the layer of contexts below `LayoutContext` and `HitTestContext`:
   `RawBoxLayoutContext`, `RawSliverLayoutContext`, `RawBoxHitTestContext`, `RawSliverHitTestContext`,

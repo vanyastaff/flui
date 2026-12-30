@@ -602,7 +602,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     }
 
     /// Whether the node may draw something itself, beside its children. One that does not shows
-    /// nothing while it has no child, and the pipeline then leaves out the opacity and the filter
+    /// nothing while it has no child, and the pipeline then leaves out every layer but the clip
     /// of its [`paint_effects`](Self::paint_effects): a filter and some blend modes change pixels
     /// nothing is drawn on. Default: `true`.
     fn draws_itself(&self) -> bool {
@@ -982,7 +982,12 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// type of `flui-objects` to that by laying it out under two constraints.
     ///
     /// Default: nothing.
-    fn inspect_layout(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    fn inspect_layout(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        _out: &mut flui_foundation::inspect::Fields<'_>,
+    ) {
+    }
 
     /// Marks this render object for reprocessing after hot reload.
     ///

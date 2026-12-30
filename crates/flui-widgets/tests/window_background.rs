@@ -21,6 +21,14 @@ use flui_widgets::{AnimatedBuilder, SizedBox};
 /// Red-check: drop `init_state`'s apply and the first frame clears to white;
 /// drop the apply in `did_update_view` and the second colour never reaches
 /// the window.
+/// ```diff
+/// src/app/window_background.rs
+/// -        self.apply(self.first);
+/// ```
+/// ```diff
+/// src/app/window_background.rs
+/// -            self.apply(new.color);
+/// ```
 #[test]
 fn a_window_clears_to_the_colour_its_view_hands_it() {
     let dark = OpaqueColor::try_new(Color::rgb(0x1C, 0x1B, 0x1F)).expect("opaque");

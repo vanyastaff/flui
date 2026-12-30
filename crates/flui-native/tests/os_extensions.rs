@@ -286,6 +286,12 @@ mod cases {
             self.content_view().isKindOfClass(class)
         }
 
+        /// What lies under everything else in the window's content view.
+        fn lowest(&self) -> objc2::rc::Retained<objc2_app_kit::NSView> {
+            let views = self.content_view().subviews();
+            views.firstObject().expect("the content view holds FLUI's")
+        }
+
         /// Whether `view` is the FLUI view.
         fn is_flui_view(&self, view: &objc2_app_kit::NSView) -> bool {
             same_view(view, &self.flui_view)
@@ -334,11 +340,12 @@ mod cases {
     }
 
     /// A material goes behind an AppKit window's content: an
-    /// `NSVisualEffectView` becomes the content view with FLUI's view inside
-    /// it, still the first responder; setting another material changes that
-    /// view in place; Liquid Glass replaces it with an `NSGlassEffectView`
-    /// where AppKit has one and answers `NotOnThisDevice` where it has not;
-    /// clearing makes FLUI's view the content view again.
+    /// `NSVisualEffectView` comes under FLUI's view in the content view, and
+    /// FLUI's stays where it is, still the first responder; setting another
+    /// material changes the effect view in place; Liquid Glass replaces it
+    /// with an `NSGlassEffectView` around the content view where AppKit has
+    /// one and answers `NotOnThisDevice` where it has not; clearing leaves
+    /// FLUI's view alone in the content view it had at first.
     #[cfg(target_os = "macos")]
     fn an_appkit_backdrop_goes_behind_the_content_and_comes_away() {
         use flui_native::os::macos::{
@@ -359,26 +366,25 @@ mod cases {
             .expect("an AppKit window opens");
         let appkit = window.appkit().expect("an AppKit window has its view");
         let tree = AppKitTree::of(window.as_ref());
-        assert!(tree.is_flui_view(&tree.content_view()));
+        let root = tree.content_view();
+        assert!(tree.is_flui_view(&tree.lowest()));
 
         let material = |tree: &AppKitTree| {
-            tree.content_view()
+            tree.lowest()
                 .downcast::<NSVisualEffectView>()
-                .expect("the content view is an NSVisualEffectView")
+                .expect("an NSVisualEffectView is under FLUI's view")
                 .material()
         };
         assert_eq!(
             appkit.set_backdrop(MacOSBackdrop::Material(MacOSMaterial::Sidebar)),
             Ok(())
         );
-        assert!(tree.content_is(
-            AnyClass::get(c"NSVisualEffectView").expect("AppKit has NSVisualEffectView")
-        ));
-        let effect = tree.content_view();
+        let effect = tree.lowest();
+        assert!(same_view(&tree.content_view(), &root));
         assert!(
             tree.flui_view_superview()
-                .is_some_and(|superview| same_view(&superview, &effect)),
-            "FLUI's view is the effect view's subview"
+                .is_some_and(|superview| same_view(&superview, &root)),
+            "FLUI's view stays where it was"
         );
         assert!(tree.flui_view_is_first_responder());
         assert_eq!(material(&tree), NSVisualEffectMaterial::Sidebar);
@@ -388,7 +394,7 @@ mod cases {
             Ok(())
         );
         assert!(
-            same_view(&tree.content_view(), &effect),
+            same_view(&tree.lowest(), &effect),
             "the effect view changes in place"
         );
         assert_eq!(material(&tree), NSVisualEffectMaterial::HUDWindow);
@@ -399,7 +405,8 @@ mod cases {
             assert!(tree.content_is(glass_class));
             let (style, content) = glass_style_and_content(&tree.content_view());
             assert_eq!(style, 1, "NSGlassEffectViewStyleClear");
-            assert!(content.is_some_and(|content| tree.is_flui_view(&content)));
+            assert!(content.is_some_and(|content| same_view(&content, &root)));
+            assert_eq!(root.subviews().count(), 1, "the material is gone");
             assert!(tree.flui_view_is_first_responder());
         } else {
             assert_eq!(
@@ -409,7 +416,7 @@ mod cases {
                 )))
             );
             assert!(
-                same_view(&tree.content_view(), &effect),
+                same_view(&tree.lowest(), &effect),
                 "a refusal changes nothing"
             );
         }
@@ -421,9 +428,23 @@ mod cases {
         );
 
         assert_eq!(appkit.clear_backdrop(), Ok(()));
-        assert!(tree.is_flui_view(&tree.content_view()));
+        assert!(same_view(&tree.content_view(), &root));
+        assert!(tree.is_flui_view(&tree.lowest()));
         assert!(tree.flui_view_is_first_responder());
         assert_eq!(appkit.clear_backdrop(), Ok(()), "nothing to take away");
+        window.close_now();
+
+        let window = platform
+            .open_window(
+                hidden().material(flui_platform::WindowMaterial::System),
+                flui_testing::window_handler::RecordingWindowHandler::new(),
+            )
+            .expect("an AppKit window opens");
+        assert!(window.state().backdrop, "it opens on the material it asked");
+        assert_eq!(
+            material(&AppKitTree::of(window.as_ref())),
+            NSVisualEffectMaterial::WindowBackground
+        );
         window.close_now();
     }
 

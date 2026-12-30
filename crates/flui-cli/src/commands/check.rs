@@ -4,30 +4,38 @@
 //! scrolls through it, and after each step the app was waited for this command asks it what the step
 //! cost (`perf.stop`: the frames, the views that built) and what is wrong with the screen it led to
 //! (`audit.screen`). A step the exploration hurries past is measured together with the one after it.
+//! Then the ways that led back are gone again and again, and the heap is read after each (`app.memory`).
 //! What comes back is one [`Report`]: a score, the failures with the steps that reach them, the steps
 //! whose frames ran late, the views that build because their parent did and are never skipped, the
-//! defects of the screens.
+//! defects of the screens, the ways there and back that leave memory behind.
 
+mod against;
 mod report;
+mod served;
+
+pub(super) use served::checker;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write as _};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flui_driver::explore::Tried;
-use flui_driver::{Driver, Explore, Launch};
-use flui_protocol::audit::{AuditParams, AuditReport};
+use flui_driver::explore::{Exploration, Progress, Tried};
+use flui_driver::{Driver, Explore, Interrupt, Launch};
+use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
+use flui_protocol::locator::Locator;
 use flui_protocol::method::{AuditScreen, PerfStart, PerfStop};
 use flui_protocol::perf::{PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::{ElementRef, WindowId};
 
-use self::report::{Audits, Defect, Frames, Report, Shown, SlowStep, ViewAt};
+use self::against::{Earlier, Keep};
+use self::report::{Audits, Defect, DefectKind, Frames, Report, Shown, SlowStep, ViewAt};
 use crate::build::platform::BuildUnit;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::BuildOf;
-use crate::commands::run::built_app::BuiltApp;
+use crate::commands::run::built_app::{BuiltApp, Heap};
 use crate::error::{CliError, CliResult};
 use crate::{interrupt, ui};
 
@@ -37,6 +45,9 @@ const FRAMES_KEPT: u32 = 64;
 
 /// The views a step's span names, by the time their builds took.
 const VIEWS_KEPT: u32 = 16;
+
+/// How many failures a check looks for.
+const FAILURES: usize = 3;
 
 /// What `flui check` was asked for.
 #[derive(Debug)]
@@ -53,6 +64,10 @@ pub(crate) struct CheckArgs {
     pub(crate) lasting: Duration,
     /// The score below which the check fails.
     pub(crate) min_score: Option<u8>,
+    /// The report of an earlier check this one is held against.
+    pub(crate) against: Option<PathBuf>,
+    /// The file the report is kept in.
+    pub(crate) save: Option<PathBuf>,
     /// What the app is started with.
     pub(crate) args: Vec<String>,
 }
@@ -163,6 +178,8 @@ struct Seen {
     slow: Vec<SlowStep>,
     views: BTreeMap<(String, Option<String>), ViewCost>,
     defects: BTreeMap<(String, String), Defect>,
+    /// The kinds of defect, by their rule and their wording without its numbers.
+    defect_kinds: BTreeMap<(String, String), DefectKind>,
     audits: Audits,
 }
 
@@ -226,6 +243,23 @@ impl Seen {
                 .or_default()
                 .insert(finding.node);
         }
+        let mut kinds: BTreeMap<(String, String), (String, BTreeSet<ElementRef>)> = BTreeMap::new();
+        for ((rule, detail), elements) in &elements {
+            let kind = kinds
+                .entry((rule.clone(), without_measures(detail)))
+                .or_insert_with(|| (detail.clone(), BTreeSet::new()));
+            kind.1.extend(elements.iter().copied());
+        }
+        for (key, (detail, elements)) in kinds {
+            let elements = u32::try_from(elements.len()).unwrap_or(u32::MAX);
+            let rule = key.0.clone();
+            let kind = self.defect_kinds.entry(key).or_insert(DefectKind {
+                rule,
+                detail,
+                elements: 0,
+            });
+            kind.elements = kind.elements.max(elements);
+        }
         for ((rule, detail), elements) in elements {
             let elements = u32::try_from(elements.len()).unwrap_or(u32::MAX);
             let defect = self
@@ -283,13 +317,95 @@ impl Seen {
     }
 }
 
+/// What a check does with an application that was built for it.
+#[derive(Debug)]
+struct Search<'a> {
+    seed: u64,
+    /// The most steps taken.
+    steps: u32,
+    /// The time after which no step is taken, and as long again at most for the ways there and back.
+    lasting: Duration,
+    /// What is left alone, and all within it.
+    avoid: &'a [Locator],
+    /// What the app is started with.
+    args: &'a [String],
+    /// The time each failure found is shortened for at most.
+    shortening: Duration,
+    /// The most failures it goes on for: those the check it is held against had must not end it before
+    /// it comes upon a new one.
+    failures: usize,
+}
+
+/// What a [`Search`] came to.
+struct Checked {
+    explored: Exploration,
+    shown: Shown,
+    lasted: Duration,
+}
+
+impl Search<'_> {
+    /// Explores `app` and looks at it after each step, until `stop` is raised at the latest.
+    fn of(
+        &self,
+        app: &BuiltApp,
+        stop: &Interrupt,
+        watch: impl FnMut(&Progress),
+    ) -> flui_driver::Result<Checked> {
+        let started = Instant::now();
+        let seen = RefCell::new(Seen::default());
+        let launch = || {
+            let fresh = app.launch().quiet().interruptible(stop);
+            Driver::launch(self.args.iter().fold(fresh, Launch::arg))
+        };
+        let mut explore = Explore::new(launch)
+            .seed(self.seed)
+            .steps(self.steps)
+            .lasting(self.lasting)
+            .shortening_for(self.shortening)
+            .repeating_for(self.lasting)
+            .failures(self.failures)
+            .interruptible(stop)
+            .watch(watch)
+            .see_each_step(|sight, driver| {
+                let after = sight.after.as_ref().map(After::of);
+                seen.borrow_mut().look(sight.window, after, driver);
+            });
+        if !self.avoid.is_empty() {
+            explore =
+                explore.avoid(|node| self.avoid.iter().any(|locator| locator.describes(node)));
+        }
+        let explored = explore.run()?;
+        let seen = seen.into_inner();
+        Ok(Checked {
+            explored,
+            shown: Shown {
+                frames: seen.frames,
+                slow: seen.slow,
+                views: seen.views.into_values().collect(),
+                defects: seen.defects.into_values().collect(),
+                defect_kinds: seen.defect_kinds.into_values().collect(),
+                audits: seen.audits,
+            },
+            lasted: started.elapsed(),
+        })
+    }
+}
+
 /// Checks the application of the project in the working directory.
 ///
 /// # Errors
 ///
-/// [`CliError::BuildFailed`]; [`CliError::Refused`] when the app does not start, when the check found a
-/// failure, and when the score is under the one asked for.
+/// [`CliError::BuildFailed`]; [`CliError::Refused`] when the app does not start, when a file asked for
+/// cannot be read or kept, when the check found a
+/// failure (held against an earlier check, one that check had not, a new kind of defect or a way that keeps
+/// memory since), and when
+/// the score is under the one asked for.
 pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
+    // Before the build, which takes minutes.
+    let earlier = asked.against.as_deref().map(Earlier::read).transpose()?;
+    let keep = (asked.save.as_deref())
+        .map(|file| Keep::into(file, asked.against.as_deref()))
+        .transpose()?;
     let unit = match (&asked.example, &asked.package) {
         (Some(example), _) => BuildUnit::Example(example.clone()),
         (None, Some(package)) => BuildUnit::Package(package.clone()),
@@ -298,38 +414,36 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     let app = BuiltApp::build(
         &unit,
         ui::policy().verbosity == ui::Verbosity::Verbose,
+        Heap::Counted,
         &BuildOf::Run,
     )?;
-    let started = Instant::now();
-    let seen = RefCell::new(Seen::default());
+    if let Some(earlier) = &earlier {
+        earlier.is_of(app.package(), app.name())?;
+    }
     let spinner = ui::spinner();
     spinner.start("Checking");
-    let stop = interrupt::for_calls();
-    let launch = || {
-        let fresh = app.launch().quiet().interruptible(stop);
-        Driver::launch(asked.args.iter().fold(fresh, Launch::arg))
+    let search = Search {
+        seed: asked.seed,
+        steps: asked.steps,
+        lasting: asked.lasting,
+        avoid: &[],
+        args: &asked.args,
+        shortening: asked.lasting,
+        failures: FAILURES + earlier.as_ref().map_or(0, Earlier::failures),
     };
-    let explored = Explore::new(launch)
-        .seed(asked.seed)
-        .steps(asked.steps)
-        .lasting(asked.lasting)
-        .shortening_for(asked.lasting)
-        .failures(3)
-        .interruptible(stop)
-        .watch(|progress| {
-            spinner.say(match progress.shortening {
-                Some(steps) => format!("Shortening a failure: {steps} steps reach it"),
-                None => format!(
+    let checked = search
+        .of(&app, interrupt::for_calls(), |progress| {
+            spinner.say(match (progress.shortening, progress.rounds) {
+                (Some(steps), _) => format!("Shortening a failure: {steps} steps reach it"),
+                (None, rounds @ 1..) => {
+                    format!("Checking what stays in memory: {rounds} rounds there and back")
+                }
+                (None, 0) => format!(
                     "Checking: {} steps, {} screens",
                     progress.steps, progress.screens
                 ),
             });
         })
-        .see_each_step(|sight, driver| {
-            let after = sight.after.as_ref().map(After::of);
-            seen.borrow_mut().look(sight.window, after, driver);
-        })
-        .run()
         .map_err(|error| {
             if interrupt::is_ending() {
                 spinner.stop("Interrupted");
@@ -338,23 +452,19 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
             spinner.error("The app cannot be checked");
             CliError::Refused(printable(&error))
         })?;
-    let lasted = started.elapsed();
-    spinner.stop(format!("Checked in {:.0} s", lasted.as_secs_f64()));
-    let seen = seen.into_inner();
-    let report = Report::new(
+    spinner.stop(format!("Checked in {:.0} s", checked.lasted.as_secs_f64()));
+    let explored = checked.explored;
+    let mut report = Report::new(
         app.name(),
-        &[app.package(), app.name()],
+        app.package(),
         asked.repeated(),
-        lasted,
+        checked.lasted,
         &explored,
-        Shown {
-            frames: seen.frames,
-            slow: seen.slow,
-            views: seen.views.into_values().collect(),
-            defects: seen.defects.into_values().collect(),
-            audits: seen.audits,
-        },
+        checked.shown,
     );
+    if let Some(earlier) = &earlier {
+        report.hold_against(earlier);
+    }
     if ui::is_json() {
         ui::emit("check.report", &report);
     } else {
@@ -372,6 +482,13 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     }
     if interrupt::is_ending() {
         return Err(CliError::Interrupted);
+    }
+    if let Some(keep) = &keep {
+        keep.write(&report, &explored)?;
+    }
+    if let Some(against) = report.against() {
+        against.verdict()?;
+        return verdict(0, report.score.total, asked.min_score);
     }
     verdict(explored.found.len(), report.score.total, asked.min_score)
 }
@@ -407,6 +524,8 @@ mod tests {
             steps: 40,
             lasting: Duration::from_secs(90),
             min_score: None,
+            against: None,
+            save: None,
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
         }
     }
@@ -538,6 +657,20 @@ mod tests {
         assert_eq!(
             (unchecked.audits, unchecked.reason.as_str()),
             (1, "no frame")
+        );
+        let sized = [
+            finding(1, "9 px wide"),
+            finding(1, "7 px wide"),
+            finding(2, "8.5 px wide"),
+        ];
+        seen.audited(5, AuditReport::new(rules(), sized.to_vec()));
+        let kinds: Vec<_> = (seen.defect_kinds.values())
+            .map(|kind| (kind.detail.as_str(), kind.elements))
+            .collect();
+        assert_eq!(
+            kinds,
+            [("7 px wide", 2), (unnamed, 3)],
+            "three wordings of one kind, on two elements"
         );
         // The findings an audit left unread are those of one screen, however often it is audited.
         for left_unread in [12, 5, 12] {

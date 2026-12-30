@@ -56,16 +56,13 @@ const INSET_PADDING_VERTICAL: f64 = 24.0;
 /// | `alignment` | `Alignment.center` | `_DialogDefaultsM3` constructor |
 /// | `backgroundColor` | `ColorScheme.surfaceContainerHigh` | `_DialogDefaultsM3.backgroundColor` |
 /// | `shadowColor` | `Colors.transparent` | `_DialogDefaultsM3.shadowColor` |
-/// | `surfaceTintColor` | `Colors.transparent` | `_DialogDefaultsM3.surfaceTintColor` |
 /// | `elevation` | `6.0` | `_DialogDefaultsM3` constructor |
 /// | `shape` | `RoundedRectangleBorder(borderRadius: 28.0)` | `_DialogDefaultsM3` constructor |
 /// | `clipBehavior` | `Clip.none` | `_DialogDefaultsM3` constructor |
 /// | `insetPadding` | `EdgeInsets.symmetric(horizontal: 40.0, vertical: 24.0)` | `_defaultInsetPadding` |
 /// | `constraints` | `BoxConstraints(minWidth: 280.0)` | `Dialog.build` |
 ///
-/// `shadowColor`/`surfaceTintColor` are the same named [`Material`] gap
-/// [`Card`](crate::Card) already documents — no setter exists on [`Material`] to
-/// carry them. Not a new deferral.
+/// A dialog has no surface tint: see [`Material`]'s "No surface tint".
 ///
 /// `Dialog.build` also wraps its content in
 /// `MediaQuery.viewInsetsOf(context) + insetPadding` (so the dialog rides up
@@ -81,6 +78,7 @@ const INSET_PADDING_VERTICAL: f64 = 24.0;
 pub struct Dialog {
     color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
     shape: Option<MaterialShape>,
     clip_behavior: Option<Clip>,
     alignment: Option<Alignment>,
@@ -125,6 +123,7 @@ impl Dialog {
         Self {
             color: None,
             elevation: None,
+            shadow_color: None,
             shape: None,
             clip_behavior: None,
             alignment: None,
@@ -155,6 +154,14 @@ impl Dialog {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = Some(elevation);
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 dialog casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
         self
     }
 
@@ -203,6 +210,7 @@ impl Dialog {
 struct ResolvedDialogStyle {
     color: Color,
     elevation: f64,
+    shadow_color: Color,
     shape: MaterialShape,
 }
 
@@ -215,6 +223,7 @@ fn resolve_style(
     theme: &ThemeData,
     color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
     shape: Option<MaterialShape>,
 ) -> ResolvedDialogStyle {
     let dialog_theme = theme.dialog_theme.as_ref();
@@ -225,6 +234,9 @@ fn resolve_style(
     let elevation = elevation
         .or_else(|| dialog_theme.and_then(|t| t.elevation))
         .unwrap_or(DEFAULT_ELEVATION);
+    let shadow_color = shadow_color
+        .or_else(|| dialog_theme.and_then(|t| t.shadow_color))
+        .unwrap_or(Color::TRANSPARENT);
     let shape = shape
         .or_else(|| dialog_theme.and_then(|t| t.shape))
         .unwrap_or_else(|| {
@@ -234,6 +246,7 @@ fn resolve_style(
     ResolvedDialogStyle {
         color,
         elevation,
+        shadow_color,
         shape,
     }
 }
@@ -244,8 +257,15 @@ impl StatelessView for Dialog {
         let ResolvedDialogStyle {
             color,
             elevation,
+            shadow_color,
             shape,
-        } = resolve_style(&theme, self.color, self.elevation, self.shape);
+        } = resolve_style(
+            &theme,
+            self.color,
+            self.elevation,
+            self.shadow_color,
+            self.shape,
+        );
         let inset_padding = self.inset_padding.unwrap_or_else(|| {
             EdgeInsets::symmetric(INSET_PADDING_VERTICAL, INSET_PADDING_HORIZONTAL)
         });
@@ -266,6 +286,7 @@ impl StatelessView for Dialog {
         let mut material = Material::new()
             .color(color)
             .elevation(elevation)
+            .shadow_color(shadow_color)
             .shape(shape)
             .clip_behavior(self.clip_behavior.unwrap_or(Clip::None));
         if let Some(child) = &self.child {

@@ -10,14 +10,12 @@
 
 use rustc_hash::FxHashMap;
 
-use flui_painting::paint::BlendMode;
-
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::{GroupLayout, PipelineLayout};
 use crate::device::samples::{DepthUse, PassDepth, Samples};
 use crate::pipelines::unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline};
 use crate::pipelines::variants::{BlendAssembly, BlendKey};
-use crate::shaders::keys::{BlendSources, CoverageShaderSources, GRADIENT_STOP_ROW_BYTES};
+use crate::shaders::keys::{CoverageShaderSources, GRADIENT_STOP_ROW_BYTES};
 
 /// The rows `stops_bytes` takes in the gradient stop texture, or `None` when
 /// they exceed `max_rows`, the device's `max_texture_dimension_2d`.
@@ -94,8 +92,6 @@ impl GradientKind {
 pub(crate) struct GradientPipelines {
     layout: PipelineLayout,
     surface_format: wgpu::TextureFormat,
-    /// How many colours the device's blender takes, which says what modes share a pipeline.
-    sources: BlendSources,
     cache: FxHashMap<(GradientKind, BlendKey, Samples, PassDepth), wgpu::RenderPipeline>,
     isolation_cache: FxHashMap<(GradientKind, Samples, DepthUse), wgpu::RenderPipeline>,
     isolation_layout: PipelineLayout,
@@ -119,7 +115,6 @@ impl GradientPipelines {
                 &[viewport, gradient, clip_table].map(Some),
             ),
             surface_format,
-            sources: BlendSources::of(gpu.device()),
             cache: FxHashMap::default(),
             isolation_cache: FxHashMap::default(),
             isolation_layout: gpu.pipeline_layout(
@@ -140,21 +135,15 @@ impl GradientPipelines {
             .count()
     }
 
-    /// The pipeline for `(kind, mode)` at `samples` and `depth`.
+    /// The pipeline for `(kind, blend)` at `samples` and `depth`.
     pub(crate) fn find(
         &mut self,
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
-        mode: BlendMode,
+        blend: BlendKey,
         samples: Samples,
         depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
-        debug_assert!(
-            self.sources.draws_in_place(mode),
-            "{mode:?}, which this device does not draw in place, reached GradientPipelines; such \
-             gradients must divert to DrawItem::AdvancedShape in dispatch_shader",
-        );
-        let blend = BlendKey::of_mode(mode, self.sources);
         self.cache
             .entry((kind, blend, samples, depth))
             .or_insert_with(|| {
@@ -175,7 +164,7 @@ impl GradientPipelines {
                         vertex_entry: "vs_main",
                         fragment_entry: assembly.entry_point,
                         instance_layout: kind.instance_layout(),
-                        constants: &[],
+                        constants: assembly.constants,
                     },
                     samples,
                     depth.state(),
