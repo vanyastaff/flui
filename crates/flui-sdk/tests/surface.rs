@@ -205,9 +205,10 @@ mod measured {
     use flui_sdk::rendering::objects::{
         CarouselLayout as _, CrossAxisAlignment as _, FloatingHeaderSnapConfiguration as _,
         FocusRingStyle as _, HitShape as _, MainAxisAlignment as _, MainAxisSize as _,
-        StackFit as _, TrackSize as _, WheelDiameterRatio as _, WheelItemExtent as _,
-        WheelMagnification as _, WheelOffAxisFraction as _, WheelOpacity as _,
-        WheelParameterError as _, WheelPerspective as _, WheelShape as _, WheelSqueeze as _,
+        OverflowBarAlignment as _, StackFit as _, TrackSize as _, WheelDiameterRatio as _,
+        WheelItemExtent as _, WheelMagnification as _, WheelOffAxisFraction as _,
+        WheelOpacity as _, WheelParameterError as _, WheelPerspective as _, WheelShape as _,
+        WheelSqueeze as _,
     };
     use flui_sdk::rendering::{
         BoxConstraints as _, BoxProtocol as _, HitTestBehavior as _, RenderError as _,
@@ -737,6 +738,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::HitShape;",
         "pub use flui_objects::MainAxisAlignment;",
         "pub use flui_objects::MainAxisSize;",
+        "pub use flui_objects::OverflowBarAlignment;",
         "pub use flui_objects::StackFit;",
         "pub use flui_objects::TrackSize;",
         "pub use flui_objects::WheelDiameterRatio;",
