@@ -465,15 +465,17 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
         if (i >= scene_u.counts.y) {
             break;
         }
-        let light = scene_u.punctual[i];
-        let to_light = light.position.xyz - in.world_pos;
+        // By its members, as `clip_table.wgsl` says of Adreno.
+        let to_light = scene_u.punctual[i].position.xyz - in.world_pos;
         let distance_sq = max(dot(to_light, to_light), 1e-8);
         let l_dir = to_light * inverseSqrt(distance_sq);
         let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
-        let reach = distance_sq * light.position.w;
+        let reach = distance_sq * scene_u.punctual[i].position.w;
         let window = clamp(1.0 - reach * reach, 0.0, 1.0);
         let falloff = window * window / max(distance_sq, 1e-4);
-        let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
+        let cone = scene_u.punctual[i].cone;
+        let along = dot(scene_u.punctual[i].direction.xyz, -l_dir);
+        let ramp = clamp(along * cone.x + cone.y, 0.0, 1.0);
         let strength = nDotL * falloff * ramp * ramp;
         if (strength <= 0.0) {
             continue;
@@ -482,7 +484,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
             MAX_DIRECTIONAL_LIGHTS + i, in.world_pos, surface_n, nDotL, sqrt(distance_sq),
         );
         let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
-        radiance = radiance + brdf * light.color.xyz * (strength * shadow);
+        radiance = radiance + brdf * scene_u.punctual[i].color.xyz * (strength * shadow);
     }
 
     // Image-based light: diffuse from the irradiance at the normal, specular
@@ -577,22 +579,32 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
     return select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
 }
 
-// The part of a pixel's samples a cut-out covers. Devices turn an alpha into samples each in its own
-// way, by rounding it or by the place. Past the first level it is a whole number of the four samples,
-// which all of them read alike, the rest of the share given to that part of the pixels.
-fn cutoutCoverage(in: VertexOut, texel: CutoutTexel) -> f32 {
+// How many of a pixel's four samples a cut-out covers. Past the first level all of them read alike, and the
+// part of a sample left over is given to that part of the pixels.
+fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> f32 {
     let share = cutoutShare(in, texel);
-    let samples = floor(share * 4.0 + orderedShare(in.clip_pos.xy)) * 0.25;
-    return mix(share, samples, texel.past);
+    return floor(share * 4.0 + mix(0.5, orderedShare(in.clip_pos.xy), texel.past));
 }
 
+// The depth of a cut-out, at the samples it covers. Named here, they are the same on every device, and
+// two that cover as many cover the same ones.
 @fragment
-fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
-    let coverage = cutoutCoverage(in, cutoutTexel(in));
-    if (coverage <= 0.0) {
+fn fs_cutout_depth(in: VertexOut) -> @builtin(sample_mask) u32 {
+    let samples = cutoutSamples(in, cutoutTexel(in));
+    if (samples <= 0.0) {
         discard;
     }
-    return vec4<f32>(0.0, 0.0, 0.0, coverage);
+    return (1u << u32(samples)) - 1u;
+}
+
+// So where a shader names no samples (WebGL2): the device turns this alpha into them, in a way of its own.
+@fragment
+fn fs_cutout_depth_by_alpha(in: VertexOut) -> @location(0) vec4<f32> {
+    let samples = cutoutSamples(in, cutoutTexel(in));
+    if (samples <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, samples * 0.25);
 }
 
 // The light of a cut-out, where its depth stands. Another surface may lie at that depth in its
@@ -600,9 +612,9 @@ fn fs_cutout_coverage(in: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let texel = cutoutTexel(in);
-    let coverage = cutoutCoverage(in, texel);
+    let samples = cutoutSamples(in, texel);
     let shaded = shadePremultiplied(in, is_front, texel.base);
-    if (coverage <= 0.0) {
+    if (samples <= 0.0) {
         discard;
     }
     return shaded;

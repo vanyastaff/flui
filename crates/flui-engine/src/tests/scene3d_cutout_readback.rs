@@ -61,7 +61,7 @@ fn shares(pixels: &[u8], y: u32) -> Vec<f32> {
 /// Red-check: the alpha of the depth is not turned into samples
 /// ```diff
 /// src/replay/scene3d/cutouts.rs
-/// -                        alpha_to_coverage: entry_point == COVERAGE,
+/// -                        alpha_to_coverage: entry_point == BY_ALPHA,
 /// +                        alpha_to_coverage: false,
 /// ```
 #[test]
@@ -299,8 +299,8 @@ fn a_hole_shows_a_surface_at_the_same_depth() {
 /// Red-check: the light drawn wherever a leaf has a share
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let coverage = cutoutCoverage(in, texel);
-/// +    let coverage = cutoutShare(in, texel);
+/// -    let samples = cutoutSamples(in, texel);
+/// +    let samples = cutoutShare(in, texel);
 /// ```
 #[test]
 fn a_far_cut_out_shows_a_surface_at_the_same_depth() {
