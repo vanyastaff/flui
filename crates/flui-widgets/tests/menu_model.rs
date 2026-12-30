@@ -50,37 +50,41 @@ struct Shown {
 
 #[derive(Clone, Debug)]
 enum Of {
-    Item(usize, bool),
+    /// Its number, the digit of its key and whether it can run.
+    Item(usize, Option<char>, bool),
     Submenu(Vec<Shown>),
 }
 
-/// The lines numbered as they are written, three first letters among them.
+/// The lines numbered from `next` as they are written, three first letters among them. The first
+/// ten items have a key.
 fn numbered(lines: &[Line], next: &mut usize) -> Vec<Shown> {
-    let mut shown = Vec::with_capacity(lines.len());
-    for line in lines {
-        let number = *next;
-        *next += 1;
-        let letter = ["A", "B", "C"][number % 3];
-        let of = match line {
-            Line::Item(can_run) => Of::Item(number, *can_run),
-            Line::Submenu(lines) => Of::Submenu(numbered(lines, next)),
-        };
-        shown.push(Shown {
-            label: format!("{letter}{number}"),
-            of,
-        });
+    fn go(lines: &[Line], next: &mut usize, digits: &mut std::ops::RangeInclusive<char>) -> Vec<Shown> {
+        let mut shown = Vec::with_capacity(lines.len());
+        for line in lines {
+            let number = *next;
+            *next += 1;
+            let letter = ["A", "B", "C"][number % 3];
+            let of = match line {
+                Line::Item(can_run) => Of::Item(number, digits.next(), *can_run),
+                Line::Submenu(lines) => Of::Submenu(go(lines, next, digits)),
+            };
+            shown.push(Shown {
+                label: format!("{letter}{number}"),
+                of,
+            });
+        }
+        shown
     }
-    shown
+    go(lines, next, &mut ('0'..='9'))
 }
 
 fn entry(line: &Shown) -> MenuEntry {
     match &line.of {
-        Of::Item(number, _) => {
+        Of::Item(number, digit, _) => {
             let command = GestureCommand::new(line.label.clone(), Run(*number));
-            // The first ten have a key.
-            match u32::try_from(*number).ok().and_then(|number| char::from_digit(number, 10)) {
+            match digit {
                 Some(digit) => {
-                    let key = SingleActivator::character(digit).control();
+                    let key = SingleActivator::character(*digit).control();
                     command.key(key).into()
                 }
                 None => command.into(),
@@ -90,16 +94,27 @@ fn entry(line: &Shown) -> MenuEntry {
     }
 }
 
+/// The numbers of the items that can run.
+fn able(lines: &[Shown], into: &mut Vec<usize>) {
+    for line in lines {
+        match &line.of {
+            Of::Item(number, _, true) => into.push(*number),
+            Of::Item(..) => {}
+            Of::Submenu(lines) => able(lines, into),
+        }
+    }
+}
+
 /// Performs what can run.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Runs {
-    able: Rc<[usize]>,
+    able: Rc<RefCell<Vec<usize>>>,
     ran: Rc<RefCell<Vec<usize>>>,
 }
 
 impl Action<Run> for Runs {
     fn is_enabled(&self, run: &Run) -> bool {
-        self.able.contains(&run.0)
+        self.able.borrow().contains(&run.0)
     }
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, run: &Run) -> ActionOutcome {
@@ -120,7 +135,7 @@ fn app(menu: &[Shown], direction: TextDirection, runs: Runs) -> impl IntoView {
     Actions::new(WidgetsApp::new(Directionality::new(direction, content))).action(runs)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Step {
     /// The button, by a key or by a finger.
     Open(bool),
@@ -137,13 +152,21 @@ enum Step {
     Key(usize),
     /// A tap on the line with this share of those in sight.
     Tap(f64),
+    /// A click of the mouse on a line.
+    Click(f64),
     TapOutside,
     /// The mouse comes to a line and rests there.
     Point(f64),
+    /// The mouse comes to a line, and an arrow goes on from the focus before its submenu opens.
+    Overtaken(f64),
     /// The mouse leaves the menu.
     Leave,
     /// What a reader does with a line: runs it, or opens or closes its submenu.
-    Click(f64),
+    Read(f64),
+    /// A reader closes the submenu with this share of those open.
+    ReadShut(f64),
+    /// The application gives the button another menu; an open one stays as it is.
+    Replace(Vec<Line>),
 }
 
 struct Reached {
@@ -155,13 +178,19 @@ struct Reached {
     escaped_one: Goal,
     from_afar: Goal,
     collapsed: Goal,
+    overtaken: Goal,
 }
 
 struct Menu<'a> {
     tester: Tester,
+    /// The menu that is open.
     lines: Vec<Shown>,
+    /// The menu the button opens.
+    offered: Vec<Shown>,
+    /// The number of the next line.
+    next: usize,
     direction: TextDirection,
-    ran: Rc<RefCell<Vec<usize>>>,
+    performs: Runs,
     mouse: HeldPointer,
     /// Where the mouse is, and whether it has come over the window.
     mouse_at: Option<LogicalPoint>,
@@ -182,31 +211,25 @@ fn center(of: LogicalRect) -> LogicalPoint {
     LogicalPoint::new(of.x + of.width / 2.0, of.y + of.height / 2.0)
 }
 
+fn click(pointer: &HeldPointer, tester: &mut Tester, at: LogicalPoint) {
+    pointer.press(tester, at);
+    pointer.release(tester);
+}
+
 impl<'a> Menu<'a> {
     fn mount(lines: &[Line], direction: TextDirection, reached: &'a Reached) -> Self {
-        let lines = numbered(lines, &mut 0);
-        fn able(lines: &[Shown], into: &mut Vec<usize>) {
-            for line in lines {
-                match &line.of {
-                    Of::Item(number, true) => into.push(*number),
-                    Of::Item(_, false) => {}
-                    Of::Submenu(lines) => able(lines, into),
-                }
-            }
-        }
-        let mut can_run = Vec::new();
-        able(&lines, &mut can_run);
-        let ran = Rc::new(RefCell::new(Vec::new()));
-        let runs = Runs {
-            able: can_run.into(),
-            ran: Rc::clone(&ran),
-        };
+        let mut next = 0;
+        let lines = numbered(lines, &mut next);
+        let runs = Runs::default();
+        able(&lines, &mut runs.able.borrow_mut());
         let window = TestWindow::new(WindowSpec::new(WIDTH as u32, HEIGHT as u32));
         let mut menu = Self {
-            tester: Tester::mount_in(app(&lines, direction, runs), window),
+            tester: Tester::mount_in(app(&lines, direction, runs.clone()), window),
+            offered: lines.clone(),
             lines,
+            next,
             direction,
-            ran,
+            performs: runs,
             mouse: HeldPointer::mouse(),
             mouse_at: None,
             way: None,
@@ -250,7 +273,7 @@ impl<'a> Menu<'a> {
     /// A line is chosen: by the keyboard, which goes into its submenu, or by a tap.
     fn choose(&mut self, depth: usize, line: usize, enters: bool) {
         match self.at(depth)[line].of {
-            Of::Item(number, can_run) => self.run(number, can_run),
+            Of::Item(number, _, can_run) => self.run(number, can_run),
             Of::Submenu(_) => {
                 let is_open = self.way.as_deref().expect("open").get(depth) == Some(&line);
                 if !is_open {
@@ -295,7 +318,7 @@ impl<'a> Menu<'a> {
         self.tester.press_keys(&[name]);
     }
 
-    fn step(&mut self, step: Step) {
+    fn step(&mut self, step: &Step) {
         if self.way.is_none() {
             self.step_closed(step);
         } else {
@@ -305,37 +328,52 @@ impl<'a> Menu<'a> {
         self.compare(step);
     }
 
-    fn step_closed(&mut self, step: Step) {
-        match step {
+    fn step_closed(&mut self, step: &Step) {
+        match *step {
             Step::Open(by_key) => {
                 if by_key {
                     self.key("Enter");
                 } else {
-                    self.tester.tap(&find::text("Menu"));
+                    let button = center(self.tester.rect(&find::text("Menu")));
+                    click(&HeldPointer::touch(), &mut self.tester, button);
                 }
+                self.lines = self.offered.clone();
                 self.way = Some(Vec::new());
                 self.focus = (0, 0);
             }
             Step::Key(digit) => self.item_key(digit),
+            Step::Replace(ref lines) => self.replace(lines),
             _ => {}
         }
     }
 
-    fn item_key(&mut self, digit: usize) {
-        fn find(lines: &[Shown], sought: usize) -> Option<bool> {
+    fn item_key(&mut self, sought: usize) {
+        fn find(lines: &[Shown], sought: &str) -> Option<(usize, bool)> {
             lines.iter().find_map(|line| match &line.of {
-                Of::Item(number, can_run) => (*number == sought).then_some(*can_run),
+                Of::Item(number, digit, can_run) => digit
+                    .is_some_and(|digit| digit.to_string() == sought)
+                    .then_some((*number, *can_run)),
                 Of::Submenu(lines) => find(lines, sought),
             })
         }
-        self.key(&format!("Control+{digit}"));
-        if let Some(can_run) = find(&self.lines, digit) {
-            self.reached.from_afar.reach_if(can_run && self.way.is_some());
-            self.run(digit, can_run);
+        self.key(&format!("Control+{sought}"));
+        let is_open = self.way.is_some();
+        let lines = if is_open { &self.lines } else { &self.offered };
+        if let Some((number, can_run)) = find(lines, &sought.to_string()) {
+            self.reached.from_afar.reach_if(can_run && is_open);
+            self.run(number, can_run);
         }
     }
 
-    fn step_open(&mut self, step: Step) {
+    fn replace(&mut self, lines: &[Line]) {
+        let lines = numbered(lines, &mut self.next);
+        able(&lines, &mut self.performs.able.borrow_mut());
+        let app = app(&lines, self.direction, self.performs.clone());
+        self.tester.replace_root(app);
+        self.offered = lines;
+    }
+
+    fn step_open(&mut self, step: &Step) {
         let (depth, line) = self.focus;
         let count = self.at(depth).len();
         let (into, out) = match self.direction {
@@ -348,8 +386,16 @@ impl<'a> Menu<'a> {
             menu.close_from(depth);
             menu.focus = (depth, to);
         };
-        match step {
+        match *step {
             Step::Open(_) => {}
+            Step::ReadShut(share) => {
+                let open = self.way.as_ref().map_or(0, Vec::len);
+                if open > 0 {
+                    let depth = ((open as f64 * share) as usize).min(open - 1);
+                    let line = self.way.as_ref().expect("open")[depth];
+                    self.read(depth, line);
+                }
+            }
             Step::Down => go(self, "ArrowDown", (line + 1) % count),
             Step::Up => go(self, "ArrowUp", (line + count - 1) % count),
             Step::Home => go(self, "Home", 0),
@@ -391,30 +437,28 @@ impl<'a> Menu<'a> {
                 self.choose(depth, line, true);
             }
             Step::Key(digit) => self.item_key(digit),
+            Step::Replace(ref lines) => self.replace(lines),
             Step::Tap(share) => {
-                let (depth, line) = self.in_sight(share);
-                let label = self.at(depth)[line].label.clone();
-                self.tester.tap(&Find::from_locator(item(&label)));
-                self.choose(depth, line, false);
+                let place = self.in_sight(share);
+                let at = self.place(place);
+                click(&HeldPointer::touch(), &mut self.tester, at);
+                self.choose(place.0, place.1, false);
             }
             Step::Click(share) => {
                 let (depth, line) = self.in_sight(share);
-                let label = self.at(depth)[line].label.clone();
-                let is_open = self.way.as_ref().and_then(|way| way.get(depth)) == Some(&line);
-                let action = match self.at(depth)[line].of {
-                    Of::Item(_, false) => return,
-                    Of::Item(_, true) => ActionName::Invoke,
-                    Of::Submenu(_) if is_open => ActionName::Collapse,
-                    Of::Submenu(_) => ActionName::Expand,
-                };
-                self.tester
-                    .semantics_action(&Find::from_locator(item(&label)), action);
-                if is_open {
-                    self.close_from(depth);
-                    self.reached.collapsed.reach();
+                let at = self.place((depth, line));
+                if matches!(self.at(depth)[line].of, Of::Item(_, _, false)) {
+                    self.point(depth, line);
                 } else {
-                    self.choose(depth, line, false);
+                    self.mouse.move_to(&mut self.tester, at);
+                    self.mouse_at = Some(at);
                 }
+                click(&self.mouse, &mut self.tester, at);
+                self.choose(depth, line, false);
+            }
+            Step::Read(share) => {
+                let (depth, line) = self.in_sight(share);
+                self.read(depth, line);
             }
             Step::TapOutside => {
                 let finger = HeldPointer::touch();
@@ -427,25 +471,66 @@ impl<'a> Menu<'a> {
                 self.mouse.move_to(&mut self.tester, away);
                 self.mouse_at = Some(away);
             }
-            Step::Point(share) => {
-                let (depth, line) = self.in_sight(share);
-                let at = self.place((depth, line));
-                if self.mouse_at.replace(at) == Some(at) {
+            Step::Overtaken(share) => {
+                let place = self.in_sight(share);
+                let open = self.way.as_ref().map_or(0, Vec::len);
+                // Before an open submenu the pointer may be on its way there, which takes a rest.
+                if place.0 < open {
                     return;
                 }
+                let at = self.place(place);
+                let is_submenu = matches!(self.at(place.0)[place.1].of, Of::Submenu(_));
+                let is_new = self.mouse_at.replace(at) != Some(at);
                 self.mouse.move_to(&mut self.tester, at);
                 self.tester.pump_for(MOMENT);
+                go(self, "ArrowDown", (line + 1) % count);
+                self.tester.pump_for(MOMENT);
                 self.tester.pump_for(REST);
-                let is_open = self.way.as_ref().and_then(|way| way.get(depth)) == Some(&line);
-                match self.at(depth)[line].of {
-                    _ if is_open => {}
-                    Of::Submenu(_) => {
-                        self.choose(depth, line, false);
-                        self.reached.by_mouse.reach();
-                    }
-                    Of::Item(..) => self.close_from(depth),
-                }
+                self.reached.overtaken.reach_if(is_new && is_submenu);
             }
+            Step::Point(share) => {
+                let (depth, line) = self.in_sight(share);
+                self.point(depth, line);
+            }
+        }
+    }
+
+    fn read(&mut self, depth: usize, line: usize) {
+        let label = self.at(depth)[line].label.clone();
+        let is_open = self.way.as_ref().and_then(|way| way.get(depth)) == Some(&line);
+        let action = match self.at(depth)[line].of {
+            Of::Item(_, _, false) => return,
+            Of::Item(_, _, true) => ActionName::Invoke,
+            Of::Submenu(_) if is_open => ActionName::Collapse,
+            Of::Submenu(_) => ActionName::Expand,
+        };
+        self.tester
+            .semantics_action(&Find::from_locator(item(&label)), action);
+        if is_open {
+            self.close_from(depth);
+            self.reached.collapsed.reach();
+        } else {
+            self.choose(depth, line, false);
+        }
+    }
+
+    /// The mouse comes to a line and rests there.
+    fn point(&mut self, depth: usize, line: usize) {
+        let at = self.place((depth, line));
+        if self.mouse_at.replace(at) == Some(at) {
+            return;
+        }
+        self.mouse.move_to(&mut self.tester, at);
+        self.tester.pump_for(MOMENT);
+        self.tester.pump_for(REST);
+        let is_open = self.way.as_ref().and_then(|way| way.get(depth)) == Some(&line);
+        match self.at(depth)[line].of {
+            _ if is_open => {}
+            Of::Submenu(_) => {
+                self.choose(depth, line, false);
+                self.reached.by_mouse.reach();
+            }
+            Of::Item(..) => self.close_from(depth),
         }
     }
 
@@ -453,8 +538,8 @@ impl<'a> Menu<'a> {
         !self.tester.find_all(&Find::from_locator(at).all()).is_empty()
     }
 
-    fn compare(&mut self, step: Step) {
-        assert_eq!(*self.ran.borrow(), self.runs, "{step:?}: what ran");
+    fn compare(&mut self, step: &Step) {
+        assert_eq!(*self.performs.ran.borrow(), self.runs, "{step:?}: what ran");
         let depths = self.way.as_ref().map_or(0, |way| way.len() + 1);
         let menus = self
             .tester
@@ -491,11 +576,19 @@ impl<'a> Menu<'a> {
 }
 
 fn lines() -> impl Strategy<Value = Vec<Line>> {
-    let item = prop_oneof![4 => Just(true), 1 => Just(false)].prop_map(Line::Item);
-    let line = item.prop_recursive(2, 24, 4, |line| {
-        vec(line, 1..=4).prop_map(Line::Submenu)
-    });
-    vec(line, 1..=4)
+    fn lines(depth: u32) -> BoxedStrategy<Vec<Line>> {
+        let item = prop_oneof![4 => Just(true), 1 => Just(false)].prop_map(Line::Item);
+        let line = match depth.checked_sub(1) {
+            Some(inside) => prop_oneof![
+                3 => item,
+                2 => lines(inside).prop_map(Line::Submenu),
+            ]
+            .boxed(),
+            None => item.boxed(),
+        };
+        vec(line, 1..=4).boxed()
+    }
+    lines(2)
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -508,16 +601,27 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::End),
         6 => Just(Step::Into),
         2 => Just(Step::Out),
-        2 => Just(Step::Escape),
+        3 => Just(Step::Escape),
         2 => Just(Step::Enter),
         2 => (0..3_usize).prop_map(Step::Letter),
-        1 => (0..10_usize).prop_map(Step::Key),
+        2 => (0..5_usize).prop_map(Step::Key),
         4 => share.clone().prop_map(Step::Tap),
         2 => share.clone().prop_map(Step::Click),
+        2 => share.clone().prop_map(Step::Read),
+        3 => share.clone().prop_map(Step::ReadShut),
+        1 => lines().prop_map(Step::Replace),
+        2 => share.clone().prop_map(Step::Overtaken),
         1 => Just(Step::TapOutside),
         6 => share.prop_map(Step::Point),
         1 => Just(Step::Leave),
     ]
+}
+
+/// Steps, some of which are Escape after the mouse opened a submenu beside the focus.
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let escaped = (0.0..1.0_f64).prop_map(|share| vec![Step::Point(share), Step::Escape]);
+    let steps = prop_oneof![12 => step().prop_map(|step| vec![step]), 1 => escaped];
+    vec(steps, 1..24).prop_map(|steps| steps.concat())
 }
 
 /// After each step the menus in sight, their focus and what ran are those of the model.
@@ -533,15 +637,17 @@ fn a_menu_is_open_as_far_as_the_model_says() {
         escaped_one: goals.must_times(15, "Escape closed a submenu around which the focus is"),
         from_afar: goals.must_times(15, "a key performed an item of a menu"),
         collapsed: goals.must_times(15, "a reader closed a submenu"),
+        overtaken: goals.must_times(15, "a key came before the submenu under the mouse opened"),
     };
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         lines in lines(),
         is_ltr in any::<bool>(),
-        steps in vec(step(), 1..24),
+        steps in steps(),
     )| {
         let direction = if is_ltr { TextDirection::Ltr } else { TextDirection::Rtl };
         let mut menu = Menu::mount(&lines, direction, &reached);
-        for &step in &steps {
+        menu.step(&Step::Open(is_ltr));
+        for step in &steps {
             menu.step(step);
         }
         menu.tester.finish();
