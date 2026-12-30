@@ -203,7 +203,7 @@ impl MeshBvh {
         self.nodes.len()
     }
 
-    /// Where `ray` first meets a triangle of `shape` on one of `sides`, past every point whose UV
+    /// Where `ray` first meets a triangle of `shape` on one of `sides`, past every hit
     /// `is_there` refuses. `shape` is the mesh the tree was built over, as it is or bent.
     #[must_use]
     pub(super) fn intersect_shape(
@@ -212,7 +212,7 @@ impl MeshBvh {
         indices: &[u32],
         ray: Ray3d,
         sides: Sides,
-        is_there: impl Fn([f32; 2]) -> bool,
+        is_there: impl Fn(&MeshHit) -> bool,
     ) -> Option<MeshHit> {
         let inverse = ray.direction.map(|along| 1.0 / along);
         let enters = |node: u32, before: f64| {
@@ -331,7 +331,7 @@ fn meet(
     ray: Ray3d,
     sides: Sides,
     nearest: Option<&MeshHit>,
-    is_there: &impl Fn([f32; 2]) -> bool,
+    is_there: &impl Fn(&MeshHit) -> bool,
 ) -> Option<MeshHit> {
     let first = triangle as usize * 3;
     let corners = [0, 1, 2].map(|corner| indices[first + corner]);
@@ -343,19 +343,17 @@ fn meet(
     let corners = corners.map(|at| shape.vertex(at));
     let mix = |of: [f32; 3]| (1.0 - along_b - along_c) * of[0] + along_b * of[1] + along_c * of[2];
     let uv = [0, 1].map(|axis| mix(corners.map(|vertex| vertex.uv[axis])));
-    if !is_there(uv) {
-        return None;
-    }
     let normal = [0, 1, 2].map(|axis| mix(corners.map(|vertex| vertex.normal[axis])));
     let length = normal.iter().map(|part| part * part).sum::<f32>();
     let length = length.sqrt().max(1e-8);
-    Some(MeshHit {
+    let hit = MeshHit {
         distance,
         triangle_index: triangle,
         barycentric: [along_b, along_c],
         uv,
         normal: normal.map(|part| part / length),
-    })
+    };
+    is_there(&hit).then_some(hit)
 }
 
 #[derive(Clone, Copy)]

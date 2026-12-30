@@ -83,3 +83,19 @@ impl ShapedBox {
         max_height: None,
     };
 }
+
+/// How wide a text is whose lines reach `reach`, laid out at least `min_width` wide.
+///
+/// The shaper takes the least width as an `f32`, so lines that fill it reach that rounding, which
+/// may be past the width itself: the text is as wide as the width asked.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the rounding `shaping_widths` gave the shaper, to know its reach by"
+)]
+pub(super) fn text_width(reach: f64, min_width: f64) -> f64 {
+    if reach == f64::from(min_width as f32) {
+        min_width
+    } else {
+        reach.max(min_width)
+    }
+}

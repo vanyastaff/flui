@@ -20,7 +20,7 @@ pub use query::LineLayouts;
 
 use blocks::{Block, Blocks};
 
-use super::constraints::shaping_widths;
+use super::constraints::{shaping_widths, text_width};
 use super::measurement::prepare;
 use super::placeholders::{Boxes, boxes_at};
 use super::sizing::{Policy, leased};
@@ -392,7 +392,7 @@ impl LongTextPainter {
 
         laid_as.max_width = most;
         let size = Size::new(
-            f64::from(box_width).max(min_width),
+            text_width(f64::from(box_width), min_width),
             self.blocks.all()[last].bottom(),
         );
         self.laid = Laid::Whole(laid_as, size);
@@ -523,7 +523,7 @@ impl LongTextPainter {
                 heights += layout.metrics().height;
             },
         )?;
-        Ok(Size::new(f64::from(reach).max(min_width), heights))
+        Ok(Size::new(text_width(f64::from(reach), min_width), heights))
     }
 
     /// The first baseline a [`layout`](Self::layout) at these constraints would

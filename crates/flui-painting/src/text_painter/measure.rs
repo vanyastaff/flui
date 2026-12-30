@@ -9,7 +9,7 @@ use crate::typography::{InlineSpan, PlaceholderSpan, SharedText, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::constraints::ShapedBox;
+use super::constraints::{ShapedBox, text_width};
 use super::decor::SpanDecor;
 use super::placeholders::{Boxes, PlaceholderRects};
 use super::probe::NextShaping;
@@ -130,9 +130,8 @@ impl TextPainter {
 
     /// The box metrics a shaped result gives under the width constraints.
     pub(super) fn metrics_from(result: &TextLayoutResult, min_width: f64) -> LayoutMetrics {
-        let width = result.width.max(min_width);
         LayoutMetrics {
-            size: Size::new(width, result.height),
+            size: Size::new(text_width(result.width, min_width), result.height),
             alphabetic_baseline: result.alphabetic_baseline,
             // Shaper-derived (descent edge of the first line).
             ideographic_baseline: result.ideographic_baseline,

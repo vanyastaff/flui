@@ -1009,9 +1009,9 @@ impl Delivering {
                 if layout_moved {
                     self.note_layout(seat);
                 }
-                if self.keyboards.focused(seat).is_some() {
-                    self.send_modifiers(seat, time);
-                }
+                // With no window under the keyboard too: they hold for the pointer
+                // of the seat until the next `wl_keyboard.modifiers`.
+                self.send_modifiers(seat, time);
                 Vec::new()
             }
             Wire::RepeatInfo { seat, settings } => {
