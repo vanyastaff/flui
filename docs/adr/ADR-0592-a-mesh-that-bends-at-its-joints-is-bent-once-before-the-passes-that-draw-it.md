@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30: the front of a mirrored mesh is its outside.
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (batches of instances and the frame buffer),
   [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
@@ -74,11 +75,18 @@ drawn, as a transform past one does.
 
 A normal goes by the cofactors of the blended map, so it stays square to a surface that a joint stretches.
 
+The front of a triangle is the side its corners go around counterclockwise in the mesh, and it stays the
+outside where the mesh is mirrored, as glTF has it for a node of a negative determinant
+(`Specification.adoc:2201-2207`). `MeshInstance3d::is_mirrored` says so of an instance, by the sign of its
+transform and by that of most joints the mesh follows; glTF takes the sign of the joints' common ancestor
+(`:2250-2253`), which is the same where the joints below it mirror nothing.
+
 ### §3 The engine draws a bent mesh as a mesh
 
 `BentVertices` bends the instances of a scene before its passes are prepared, into a buffer the scenes of a
 frame share and later frames use again. An instance so drawn is a batch of its own with the triangles of
-its mesh. No shader, pipeline, bind group or pass knows of joints. What does not fit a buffer of the device is
+its mesh; those of a mirrored instance have their corners the other way around, in an index buffer of their
+own, so no pipeline has a twin for them. No shader, pipeline, bind group or pass knows of joints. What does not fit a buffer of the device is
 not drawn, and the image of such a scene is not kept. The room goes after eight draws that bend nothing.
 
 The seam is the buffer: whatever fills it, by a compute pass where a device has one or with the offsets of
@@ -106,9 +114,6 @@ bent indices in all, what the largest mesh has, since a small file may place one
   looks at every triangle once it meets the box: the tree of the mesh is that of its rest. A mesh of a size
   that this shows on asks for a tree refitted to the pose.
 - Bad, because instances of one mesh in one pose are bent each on its own.
-- Bad, because a skeleton whose root mirrors shows its triangles from inside. glTF gives such a mesh the
-  other front (`Specification.adoc:2250-2253`). A transform that mirrors has the same defect
-  ([#5127](https://github.com/vanyastaff/flui/issues/5127)).
 
 ### Confirmation
 
@@ -119,7 +124,7 @@ bent indices in all, what the largest mesh has, since a small file may place one
   `a_mesh_with_a_skin_follows_its_joints`, `a_joint_past_the_numbers_of_a_shader_draws_nothing`,
   `a_pose_past_the_numbers_of_a_shader_is_not_finite`, `a_child_is_hidden_and_sharp_by_the_pose`,
   `a_file_bends_no_more_than_the_largest_mesh_has`, `joints_of_either_width_are_read`,
-  `a_skin_gltf_does_not_allow_refuses_the_file`.
+  `a_skin_gltf_does_not_allow_refuses_the_file`, `the_front_of_a_mirrored_mesh_is_its_outside`.
 - `flui-engine`'s `a_bent_mesh_is_drawn_as_one_made_so`: to the bit, against meshes made of the bent
   vertices, for what is opaque, blended and cut out, with its shadow;
   `the_scenes_of_one_frame_each_draw_their_own_bent_meshes`, `what_a_buffer_does_not_hold_is_left_out` and

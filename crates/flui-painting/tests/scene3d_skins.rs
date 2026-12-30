@@ -255,6 +255,49 @@ fn a_ray_meets_a_mesh_where_it_is_bent() {
     );
 }
 
+/// The front of a mesh is the outside of it also where it is mirrored, by its transform or by its pose. A mirror
+/// of a mirror is none, and neither is one joint of two. A ray meets the front and not the back.
+///
+/// Red-check: a pose mirrors no mesh
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose))
+/// +        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose) && false)
+/// ```
+///
+/// Red-check: a transform mirrors none
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        self.is_mirrored_by_pose() != (self.transform.determinant() < 0.0)
+/// +        self.is_mirrored_by_pose()
+/// ```
+#[test]
+fn the_front_of_a_mirrored_mesh_is_its_outside() {
+    let still = Matrix4::IDENTITY;
+    let mirror = Matrix4::scaling(-1.0, 1.0, 1.0);
+    let around = Matrix4::rotation_y(std::f64::consts::PI);
+    for (case, joints, transform, is_mirrored) in [
+        ("as it was made", [still; 2], still, false),
+        ("by its transform", [still; 2], mirror, true),
+        ("by its pose", [mirror; 2], still, true),
+        ("by both", [mirror; 2], mirror, false),
+    ] {
+        let mut instance = posed(joints);
+        instance.transform = transform;
+        assert_eq!(instance.is_mirrored(), is_mirrored, "{case}");
+        // A place of the strip's foot, which every case leaves on the axis.
+        let hit = |instance: MeshInstance3d| seen(instance).raycast(Point::new(48.0, 62.0), VIEW);
+        let front = hit(instance.clone()).expect(case);
+        assert!(front.world_normal[2] > 0.99, "{case}: {front:?}");
+        instance.transform = around * transform;
+        assert!(hit(instance.clone()).is_none(), "{case}: from behind");
+        instance.material.double_sided = true;
+        let back = hit(instance).expect(case);
+        assert!(back.world_normal[2] < -0.99, "{case}: {back:?}");
+    }
+    assert!(!posed([mirror, still]).is_mirrored());
+}
+
 /// What a scene shows is another where a joint is elsewhere, and the same where the joints are equal.
 ///
 /// Red-check: a pose is not a part of the content

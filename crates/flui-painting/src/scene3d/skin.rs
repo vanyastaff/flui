@@ -193,6 +193,16 @@ impl MeshSkin {
         self.content_hash
     }
 
+    /// Whether `pose` mirrors the mesh: most of the joints it follows do.
+    pub(super) fn is_mirrored(&self, pose: &SkinPose3d) -> bool {
+        let mirrors = |reach: &&Reach| {
+            let [across, down, deep] = *pose.joint(reach.joint);
+            let over = cross(down, deep);
+            (0..3).map(|at| across[at] * over[at]).sum::<f32>() < 0.0
+        };
+        2 * self.reaches.iter().filter(mirrors).count() > self.reaches.len()
+    }
+
     /// How many joints a pose has to place for each followed one to have a place.
     pub(super) fn joint_count(&self) -> usize {
         let last = self.reaches.last();

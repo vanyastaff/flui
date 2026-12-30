@@ -157,6 +157,7 @@ impl MeshInstance3d {
         let vertices = self.vertices();
         let to_clip = *camera * self.transform;
         let culls = self.material.culls_backs();
+        let is_mirrored = self.is_mirrored();
         // The sides of the view that every corner so far stands beyond.
         let mut beyond = [true; 4];
         let mut faces = false;
@@ -175,7 +176,7 @@ impl MeshInstance3d {
                     *beyond &= is_beyond;
                 }
             }
-            faces |= !culls || !is_behind(corners);
+            faces |= !culls || !is_behind(corners, is_mirrored);
             if faces && beyond == [false; 4] {
                 return true;
             }
@@ -193,6 +194,7 @@ impl MeshInstance3d {
     /// a little more of its own plane than it covers. Coordinates past the surface show it again.
     fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
         let culls = self.material.culls_backs();
+        let is_mirrored = self.is_mirrored();
         let shown = Shown::of(self);
         let triangles = shown.triangles;
         let mut most = [0.0_f64; 2];
@@ -204,10 +206,13 @@ impl MeshInstance3d {
             let index = sample * run + sample * over / samples + sample * 31 % run;
             let corners = triangles[index].map(|vertex| &shown.vertices[vertex as usize]);
             let is_culled = culls
-                && is_behind(corners.map(|vertex| {
-                    let [x, y, z] = vertex.position.map(f64::from);
-                    transform(to_clip, [x, y, z, 1.0])
-                }));
+                && is_behind(
+                    corners.map(|vertex| {
+                        let [x, y, z] = vertex.position.map(f64::from);
+                        transform(to_clip, [x, y, z, 1.0])
+                    }),
+                    is_mirrored,
+                );
             let Some(plane) = shown.plane_of(index, size).filter(|_| !is_culled) else {
                 continue;
             };
@@ -229,15 +234,17 @@ impl MeshInstance3d {
 }
 
 /// Whether the camera sees the back of a triangle whose corners the projection takes to `corners`,
-/// given counterclockwise from the front.
+/// given counterclockwise from the front, or clockwise where `is_mirrored`.
 ///
 /// The sign of the determinant of their `[x, y, w]` is the side it shows: of a triangle partly
 /// behind the camera as well, and under a projection that keeps parallels.
-fn is_behind(corners: [[f64; 4]; 3]) -> bool {
+fn is_behind(corners: [[f64; 4]; 3], is_mirrored: bool) -> bool {
     let [a, b, c] = corners.map(|[x, y, _, w]| [x, y, w]);
     let (ab, ac) = (sub(b, a), sub(c, a));
     let lengths = (dot(a, a) * dot(ab, ab) * dot(ac, ac)).sqrt();
-    dot(cross(ab, ac), a) < TURNED_AWAY * lengths
+    let side = dot(cross(ab, ac), a);
+    let side = if is_mirrored { -side } else { side };
+    side < TURNED_AWAY * lengths
 }
 
 /// The map from the camera's clip space to the points of `viewport`, whose `y` goes down.
@@ -415,7 +422,7 @@ mod tests {
     /// Red-check: answer `false` from `is_behind`, or leave `beyond` false.
     /// ```diff
     /// src/scene3d/placement.rs
-    /// -    dot(cross(ab, ac), a) < TURNED_AWAY * lengths
+    /// -    side < TURNED_AWAY * lengths
     /// +    false
     /// ```
     /// ```diff
@@ -434,9 +441,9 @@ mod tests {
             (plain(), away, false),
             (plain().double_sided(true), away, true),
             (plain().alpha_mode(AlphaMode::Blend), away, true),
-            // A mirror turns the winding, so the face that is drawn is the other one.
-            (plain(), away * Matrix4::scaling(-1.0, 1.0, 1.0), true),
-            (plain(), Matrix4::scaling(-1.0, 1.0, 1.0), false),
+            // A mirror turns the winding and not the front, which stays the outside.
+            (plain(), away * Matrix4::scaling(-1.0, 1.0, 1.0), false),
+            (plain(), Matrix4::scaling(-1.0, 1.0, 1.0), true),
             (plain(), beside(5.0, 0.0), false),
             (plain(), beside(-5.0, 0.0), false),
             (plain(), beside(0.0, 5.0), false),
@@ -460,7 +467,7 @@ mod tests {
 
     /// The side a face shows is judged where it stands: turned most of the way about its middle, it
     /// shows its front to a camera that looks along parallels and its back to one it stands beside.
-    /// A transform with a perspective of its own may turn it over.
+    /// A transform with a perspective of its own that turns the corners over is a mirror, and the front stays.
     #[test]
     fn a_face_beside_the_axis_is_judged_by_its_projection() {
         let plain = || PbrMaterial::from_color(Color::WHITE, 0.5);
@@ -475,7 +482,7 @@ mod tests {
             (plain(), perspective * Matrix4::rotation_y(PI)),
         ];
         let parallel = Camera3d::orthographic([0.0, 0.0, 3.0], [0.0; 3], 4.0);
-        assert_eq!(seen(parallel, &faces), [true, false, true]);
+        assert_eq!(seen(parallel, &faces), [true, true, false]);
         let converging = Camera3d::perspective([0.0, 0.0, 3.0], [0.0; 3], 1.5);
         assert_eq!(seen(converging, &faces[..1]), [false]);
     }

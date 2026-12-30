@@ -584,7 +584,7 @@ pub(crate) enum Sides {
     Both,
     /// The front alone: the side its corners go around counter-clockwise.
     Front,
-    /// The side its corners go around clockwise, which is the front under a transform that mirrors.
+    /// The side its corners go around clockwise, which is the front of a mesh its pose has mirrored.
     MirroredFront,
 }
 

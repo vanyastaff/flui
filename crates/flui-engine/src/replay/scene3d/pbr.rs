@@ -159,7 +159,7 @@ impl GpuReplay {
             );
         }
         for inst in drawn {
-            scenes.ensure_mesh(device, &inst.mesh);
+            scenes.ensure_mesh(device, &inst.mesh, inst.is_mirrored());
         }
         complete &= scenes.bent.bend(drawn, device, queue);
         let fallbacks = scenes.ensure_fallbacks(device, queue).clone();

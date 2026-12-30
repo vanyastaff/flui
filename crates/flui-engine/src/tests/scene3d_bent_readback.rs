@@ -123,6 +123,65 @@ fn a_bent_mesh_is_drawn_as_one_made_so() {
     }
 }
 
+/// A mesh that its transform or its pose mirrors draws what a mesh made in its mirror does: its
+/// outside, the shading of it and its shadow, whatever the way a surface is drawn, also beside one that is not
+/// mirrored.
+///
+/// Red-check: the triangles of a mirrored mesh are those of the mesh
+/// ```diff
+/// src/replay/scene3d/bent.rs
+/// -            is_mirrored: instance.is_mirrored(),
+/// +            is_mirrored: instance.is_mirrored() && false,
+/// ```
+#[test]
+fn a_mirrored_mesh_is_drawn_as_one_made_so() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let turned = Matrix4::rotation_y(0.5) * Matrix4::rotation_x(0.4);
+    let mirrored =
+        |x: f64| Matrix4::translation(x, 0.0, 0.0) * Matrix4::scaling(-1.0, 1.0, 1.0) * turned;
+    for (case, mode, alpha) in [
+        ("opaque", AlphaMode::Opaque, 255),
+        ("blended", AlphaMode::Blend, 128),
+        ("cut out", AlphaMode::Cutout { cutoff: 0.5 }, 255),
+    ] {
+        let material = PbrMaterial::from_color(Color::rgba(220, 120, 40, alpha), 0.6);
+        let material = material.alpha_mode(mode);
+        let mesh = cube();
+        let of = |mesh: &Mesh3d, transform| {
+            MeshInstance3d::new(mesh.clone(), material.clone(), transform)
+        };
+        let made = |transform: Matrix4| {
+            let pose = SkinPose3d::new([transform; 2]);
+            let vertices = of(&mesh, Matrix4::IDENTITY).posed(pose);
+            let vertices = vertices.bent_vertices().expect("a pose").collect();
+            let around = mesh.indices().as_chunks().0.iter();
+            let around = around.flat_map(|&[a, b, c]| [a, c, b]).collect();
+            let mesh = Mesh3d::try_new(vertices, around).expect("the mirror of a cube");
+            of(&mesh, Matrix4::IDENTITY)
+        };
+        let beside = of(&mesh, turned);
+        let is = [
+            of(&mesh, mirrored(-1.0)),
+            beside.clone(),
+            of(&mesh, Matrix4::IDENTITY).posed(SkinPose3d::new([mirrored(1.0); 2])),
+        ];
+        let expected = [made(mirrored(-1.0)), beside, made(mirrored(1.0))];
+        let is = render_160x100(&renderer, scene(is));
+        let expected = render_160x100(&renderer, scene(expected));
+        let apart = is
+            .iter()
+            .zip(&expected)
+            .filter(|(a, b)| a.abs_diff(**b) > 1);
+        assert_eq!(apart.count(), 0, "{case}: bytes that are not alike");
+        let wall = pixel_at(&is, 160, 80, 95);
+        for x in [30, 80, 130] {
+            assert_ne!(pixel_at(&is, 160, x, 50), wall, "{case}: {x}");
+        }
+    }
+}
+
 /// The scenes of one frame share the buffer of bent vertices, and each draws its own: what one alone draws, at
 /// a place further in, and in a buffer that has grown while the others name the one before.
 ///
