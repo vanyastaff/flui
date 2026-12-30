@@ -63,9 +63,9 @@ impl Likeness {
         self.beyond.by
     }
 
-    /// The most the mean of a channel differs in any square of sixteen pixels: what moved, faded,
-    /// grew or lost its weight, by less than a neighbour's range shows. An edge rounded the other way
-    /// here and there evens out in it.
+    /// The most a channel differs on average over any square of sixteen pixels: what moved, faded,
+    /// grew, or lost its smooth edge, which a neighbour's range does not show. An edge rounded the
+    /// other way here and there is a few pixels of 256.
     #[must_use]
     pub const fn drift(&self) -> f32 {
         self.drift.by
@@ -78,12 +78,21 @@ impl Likeness {
     }
 }
 
+impl Room {
+    /// Why it is no limit, if it is none: nothing is within a drift that is not a number, and
+    /// everything within one without an end.
+    pub(super) fn refusal(self) -> Option<String> {
+        (!(0.0..=255.0).contains(&self.drift))
+            .then(|| format!("[likeness] drift is {}, not 0 to 255", self.drift))
+    }
+}
+
 impl std::fmt::Display for Likeness {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { beyond, drift } = self;
         write!(
             f,
-            "{} beyond its neighbours at {:?}, {:.1} of drift in the {WINDOW} pixels from {:?}",
+            "{} beyond its neighbours at {:?}, {:.2} of drift in the {WINDOW} pixels from {:?}",
             beyond.by, beyond.at, drift.by, drift.at
         )
     }
@@ -135,7 +144,8 @@ fn beyond_neighbours(
     }
 }
 
-/// The largest mean difference of a channel over a window, among all the places a window has.
+/// The largest mean of a channel's absolute difference over a window, among all the places a window
+/// has.
 fn drift(one: &[[u8; 4]], other: &[[u8; 4]], width: usize, height: usize) -> Farthest<f32> {
     let mut farthest = Farthest::default();
     let (wide, tall) = (width.min(WINDOW), height.min(WINDOW));
@@ -144,10 +154,10 @@ fn drift(one: &[[u8; 4]], other: &[[u8; 4]], width: usize, height: usize) -> Far
     }
     let apart = |x: usize, y: usize, channel: usize| {
         let at = y * width + x;
-        i32::from(one[at][channel]) - i32::from(other[at][channel])
+        u32::from(one[at][channel].abs_diff(other[at][channel]))
     };
     // The differences of each column over the rows of the window, moved down a row at a time.
-    let mut columns = vec![[0_i32; 4]; width];
+    let mut columns = vec![[0_u32; 4]; width];
     for y in 0..height {
         for (x, column) in columns.iter_mut().enumerate() {
             for (channel, sum) in column.iter_mut().enumerate() {
@@ -160,7 +170,7 @@ fn drift(one: &[[u8; 4]], other: &[[u8; 4]], width: usize, height: usize) -> Far
         if y + 1 < tall {
             continue;
         }
-        let mut sums = [0_i32; 4];
+        let mut sums = [0_u32; 4];
         for x in 0..width {
             for channel in 0..4 {
                 sums[channel] += columns[x][channel];
@@ -169,7 +179,7 @@ fn drift(one: &[[u8; 4]], other: &[[u8; 4]], width: usize, height: usize) -> Far
                 }
             }
             if x + 1 >= wide {
-                let most = sums.iter().map(|sum| sum.unsigned_abs()).max().unwrap_or(0);
+                let most = sums.into_iter().max().unwrap_or(0);
                 // At most 255 * 16 * 16, which an f32 holds exactly.
                 let mean = most as f32 / (wide * tall) as f32;
                 farthest.meet(mean, (x + 1 - wide, y + 1 - tall));
@@ -225,8 +235,12 @@ mod tests {
         assert_eq!((same.beyond(), same.drift()), (0, 0.0));
     }
 
-    /// Red-check: compare each pixel with its own place alone in `beyond_neighbours`, and the pixels
-    /// on the edge are 255 apart.
+    /// Red-check: compare each pixel with its own row alone.
+    /// ```diff
+    /// src/pixels/likeness.rs
+    /// -            let columns = x.saturating_sub(1)..(x + 2).min(width);
+    /// +            let columns = x..x + 1;
+    /// ```
     #[test]
     fn an_edge_rounded_the_other_way_is_alike() {
         let one = frame(square);
@@ -243,8 +257,11 @@ mod tests {
         assert!(alike.is_within(ROOM), "{alike}");
     }
 
-    /// Red-check: leave out either call of `beyond_neighbours`, and one of the two directions
-    /// answers 0.
+    /// Red-check: ask in one direction alone.
+    /// ```diff
+    /// src/pixels/likeness.rs
+    /// -        beyond_neighbours(other, one, width, height, &mut beyond);
+    /// ```
     #[test]
     fn a_line_that_is_gone_is_not() {
         let one = frame(|x, _| if x == 20 { 200 } else { 0 });
@@ -257,9 +274,42 @@ mod tests {
     fn what_moved_by_a_pixel_drifts() {
         let moved = between(&frame(square), &frame(|x, y| square(x + 1, y)));
         assert_eq!(moved.beyond(), 0, "each pixel is a neighbour's");
-        // One column of sixteen.
+        // A column of sixteen on each side; the square is wider than the window.
         assert!((moved.drift() - 255.0 / 16.0).abs() < 1e-3, "{moved}");
         assert!(!moved.is_within(ROOM));
+    }
+
+    /// Red-check: let what one pixel gains pay for what another loses.
+    /// ```diff
+    /// src/pixels/likeness.rs
+    /// -        u32::from(one[at][channel].abs_diff(other[at][channel]))
+    /// +        u32::from(one[at][channel].saturating_sub(other[at][channel]))
+    /// ```
+    #[test]
+    fn a_dot_that_moved_and_a_disc_without_its_smooth_edge_drift() {
+        let dot = |left: u32| {
+            frame(move |x, y| {
+                if (left..left + 4).contains(&x) && (18..22).contains(&y) {
+                    255
+                } else {
+                    0
+                }
+            })
+        };
+        let moved = between(&dot(18), &dot(19));
+        assert_eq!(moved.beyond(), 0);
+        assert!(!moved.is_within(ROOM), "{moved}");
+
+        let disc = |smooth: bool| {
+            frame(move |x, y| {
+                let from = f32::hypot(x as f32 - 19.5, y as f32 - 19.5);
+                let covered = (15.5 - from).clamp(0.0, 1.0);
+                let covered = if smooth { covered } else { covered.round() };
+                (covered * 255.0).round() as u8
+            })
+        };
+        let jagged = between(&disc(true), &disc(false));
+        assert!(!jagged.is_within(ROOM), "{jagged}");
     }
 
     #[test]

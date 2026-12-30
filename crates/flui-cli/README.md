@@ -894,6 +894,8 @@ names, so a picture taken on one machine holds on another with the same drivers,
 
 The failure of the test names the frame, the picture and their difference as files. A machine
 without the named adapter verifies nothing and says so: the tests pass, or fail with `--goldens`.
+Where `goldens.toml` has a `[likeness]` table (`beyond = 4`, `drift = 4.0`), a picture drawn there still has to
+look like its reference, or its test fails.
 `--json` tells `test.goldens`.
 
 ### Lines no test runs

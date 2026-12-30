@@ -84,7 +84,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
 | GPU readback | Real pixels off a local device (adapter required) | `flui-engine`'s readback suite | `flui-engine/testing` |
 | Presented frame | What a window shows after the engine presents to it, read back from an X server the test starts (Linux; needs `Xvfb` and an adapter) | `flui-engine`'s `window_present::`, on `flui_platform::testing::xvfb` | `flui-engine/testing` |
-| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the one adapter `goldens.toml` names ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
+| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the adapter `goldens.toml` names, and on another held to look alike where that file says how ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
 
 Two structural rules hold across the stack:
 
@@ -2035,9 +2035,9 @@ reads the run's variables below for every holder. A frame drawn on any other ada
 A `goldens.toml` with a `[likeness]` table, as the engine's is, holds such a frame too, to look alike
 ([ADR-0598](adr/ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)).
 `beyond` is the most a channel may lie outside the range the other image has in that pixel and the eight
-around it, and `drift` the most the mean of a channel may differ in any square of sixteen pixels. An edge
-that falls to the other side of a pixel moves neither by much; a lost line moves the first, and a shift, a
-fade or a wrong blend the second. So a card's own defect fails the test on the machine that has the card,
+around it, and `drift` the most a channel may differ on average over any square of sixteen pixels. A few pixels of
+an edge that fall to its other side move neither by much; a lost line moves the first, and a shift, a
+fade or an edge that lost its smoothness the second. So a card's own defect fails the test on the machine that has the card,
 and the nightly run holds the engine's goldens on Metal and Direct3D 12. Such a frame still verifies
 nothing: under `FLUI_REQUIRE_GOLDENS` it is `CannotVerify` as before, and it is never blessed.
 

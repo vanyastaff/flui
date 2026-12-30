@@ -8,7 +8,8 @@
 //! - `FLUI_BLESS` set: a frame becomes its reference, on the named adapter
 //!   only; a frame that differs writes nothing when it is unset;
 //! - `FLUI_REQUIRE_GOLDENS` set: a frame drawn on another adapter, or no
-//!   renderer at all, fails instead of skipping;
+//!   renderer at all, fails, whatever it looks like; unset, the frame is held to
+//!   look alike where the record says how (ADR-0598), and skipped otherwise;
 //! - `FLUI_READBACK_DUMP_DIR`: where a frame that differs writes its actual,
 //!   expected and diff images, and a frame that cannot be verified its
 //!   actual;
@@ -205,7 +206,8 @@ fn told(outcome: &GoldenOutcome) -> HoldOutcome {
         GoldenOutcome::Unchanged => HoldOutcome::Unchanged,
         GoldenOutcome::Blessed { .. } => HoldOutcome::Blessed,
         GoldenOutcome::Differs(_) => HoldOutcome::Differs,
-        GoldenOutcome::Alike { .. } | GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
+        GoldenOutcome::Alike { .. } => HoldOutcome::Alike,
+        GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
     }
 }
 
@@ -367,8 +369,12 @@ mod tests {
         );
     }
 
-    /// Red-check: compare the frame whatever the run requires, and the failure names no adapter to
-    /// put into the record.
+    /// Red-check: compare the frame whatever the run requires.
+    /// ```diff
+    /// src/pixels/run.rs
+    /// -        } else if self.run.require && adapter != store.adapter() {
+    /// +        } else if false && adapter != store.adapter() {
+    /// ```
     #[test]
     fn a_frame_alike_on_another_adapter_verifies_nothing_where_goldens_are_required() {
         let dir = tempfile::tempdir().expect("scratch directory");
@@ -387,6 +393,8 @@ mod tests {
 
         let alike = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
         assert!(matches!(alike, Ok(Held::Alike(_))), "{alike:?}");
+        let unlike = run(&[], dir.path()).hold(&store, &other, &frame(&BLUE));
+        assert!(unlike.is_err(), "{unlike:?}");
         let failed = run(&[REQUIRE], dir.path())
             .hold(&store, &other, &frame(&RED))
             .expect_err("the run requires a verified frame");

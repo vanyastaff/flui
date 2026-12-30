@@ -398,7 +398,7 @@ impl std::fmt::Display for Mismatch {
             Difference::Unlike(_, likeness, room) => write!(
                 f,
                 "{} is not like {reference}, drawn on another adapter: {likeness}, where the \
-                 record leaves {} and {:.1}",
+                 record leaves {} and {:.2}",
                 self.name, room.beyond, room.drift
             ),
         }
@@ -419,7 +419,8 @@ impl GoldenStore {
     ///
     /// # Errors
     /// [`GoldenError::Record`] when the record is missing, unreadable, or not
-    /// an `[adapter]` table and a `[tolerance]` table with the fields above.
+    /// an `[adapter]` table and a `[tolerance]` table with the fields above, and at most a
+    /// `[likeness]` table whose drift is a number from 0 to 255.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, GoldenError> {
         let dir = dir.into();
         let path = dir.join(RECORD_FILE);
@@ -437,6 +438,9 @@ impl GoldenStore {
         })?;
         let record =
             toml::from_str::<Record>(&text).map_err(|error| record_error(error.to_string()))?;
+        if let Some(refusal) = record.likeness.and_then(Room::refusal) {
+            return Err(record_error(refusal));
+        }
         Ok(Self {
             dir,
             adapter: record.adapter,

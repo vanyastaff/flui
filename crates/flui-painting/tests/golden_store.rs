@@ -257,8 +257,12 @@ pub(crate) fn another_adapter_cannot_verify_and_blesses_nothing() {
     }
 }
 
-/// Red-check: answer `CannotVerify` for every other adapter again, and the frame that lost half
-/// its light passes as one nobody could judge.
+/// Red-check: skip the frame of every other adapter.
+/// ```diff
+/// src/pixels/golden.rs
+/// -            self.likeness
+/// +            return Ok(self.cannot_verify(run));
+/// ```
 pub(crate) fn another_adapter_is_held_to_look_alike_where_the_record_says_how() {
     let dir = tempfile::tempdir().expect("scratch directory");
     blessed(&store_in(dir.path(), 0), "cards", &pixels());
@@ -287,6 +291,9 @@ pub(crate) fn another_adapter_is_held_to_look_alike_where_the_record_says_how() 
         .write_images(&dir.path().join("failures"))
         .expect("the images are written");
     assert_eq!(written.len(), 3, "{written:?}");
+    let small = GoldenFrame::try_new("cards", 1, 1, &[0; 4]).expect("a valid frame");
+    let small = store.compare(&card, &small).expect("compares");
+    assert!(matches!(small, GoldenOutcome::Differs(_)), "{small:?}");
     let unknown = held("no_such_card", &pixels());
     assert!(
         matches!(unknown, GoldenOutcome::CannotVerify { .. }),
@@ -305,6 +312,15 @@ pub(crate) fn another_adapter_is_held_to_look_alike_where_the_record_says_how() 
         matches!(blessing, GoldenOutcome::CannotVerify { .. }),
         "{blessing:?}"
     );
+    for drift in ["nan", "inf", "-1.0"] {
+        std::fs::write(
+            &record,
+            format!("{text}\n[likeness]\nbeyond = 4\ndrift = {drift}\n"),
+        )
+        .expect("the scratch record is written");
+        let refused = GoldenStore::open(dir.path()).expect_err("no limit at all");
+        assert!(refused.to_string().contains("drift"), "{refused}");
+    }
 }
 
 pub(crate) fn a_bless_rewrites_only_a_changed_reference() {
