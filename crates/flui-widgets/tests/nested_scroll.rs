@@ -2143,6 +2143,50 @@ pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
     t.finish();
 }
 
+/// A list far down its content is not reported for the rounding of its offset, which
+/// is all that its answers differ from the offers by.
+///
+/// Red-check: report every difference.
+/// ```diff
+/// src/scroll/nested/chain.rs
+/// -        |clamped: f64, taken: f64| taken.is_nan() || (clamped - taken).abs() > ANSWER_ROUNDING;
+/// +        |clamped: f64, taken: f64| taken.is_nan() || clamped != taken;
+/// ```
+pub(crate) fn the_rounding_of_an_offset_is_not_a_wrong_answer() {
+    for device in DEVICES {
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(
+                probe.connection(),
+                ListView::builder(1_000_000, 40.0, |_| {
+                    Some(SizedBox::new(300.0, 40.0).boxed())
+                })
+                .controller(controller.clone()),
+            ),
+        );
+        controller
+            .jump_to(12_345_678.9)
+            .expect("no build is running");
+        t.pump();
+        let ((), log) = flui_testing::log_capture::capture(|| {
+            t.perform(&seq::slow(device, at(150.0, 250.3), at(150.0, 100.7)));
+            t.settle();
+        });
+        assert!(
+            controller.pixels() > 12_345_778.9,
+            "{device:?}: the list moved, to {}",
+            controller.pixels()
+        );
+        assert!(
+            !log.contains("consumed outside what it was offered"),
+            "{device:?}: {log}"
+        );
+        t.finish();
+    }
+}
+
 /// A participant's answer outside what it was offered is clamped: wrong
 /// signs and NaN take nothing, a larger or infinite answer takes all
 /// (ADR-0209 §7).
