@@ -1660,6 +1660,7 @@ selection and composition. The input method's copy, kept from its own edits and 
 that document, and the text the owner got from `on_changed` is the committed one. Of the breaks the input method
 writes the field takes what its lines allow, and keeps every break of the application that no write covered. At the
 end every step is undone and made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
+
 ### A deep run of the models
 
 A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
