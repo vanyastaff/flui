@@ -980,7 +980,9 @@ impl DraggableState {
         let built_for = BuiltFor {
             policy,
             trigger,
-            enclosing_hold: self.enclosing_hold.clone(),
+            // A drag that starts at once hands nothing over.
+            enclosing_hold: (self.enclosing_hold.clone())
+                .filter(|_| trigger == DragTrigger::LongPress),
             own_menu: self.own_menu,
             devices: self.devices,
             axis: self.axis,

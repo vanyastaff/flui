@@ -46,6 +46,7 @@ struct Page {
     /// Whether the application moves what it is asked to.
     obeys: bool,
     asked: Rc<RefCell<Vec<Move>>>,
+    made: Rc<RefCell<Vec<u32>>>,
 }
 
 struct PageState {
@@ -98,12 +99,14 @@ impl ViewState<Rows> for RowsState {
         let rows = Rc::new(self.rows.get(ctx));
         let (keys, model) = (Rc::clone(&rows), self.rows);
         let (obeys, asked) = (view.0.obeys, Rc::clone(&view.0.asked));
+        let made = Rc::clone(&view.0.made);
         ReorderableList::builder(
             rows.len(),
             move |index| keys[index],
             move |item| {
                 let name = format!("row {}", rows[item.index()]);
-                SizedBox::new(200.0, ROW).child(Text::new(name))
+                let row = Content { name, row: rows[item.index()], made: Rc::clone(&made) };
+                SizedBox::new(200.0, ROW).child(row)
             },
             move |ctx, change| {
                 assert_eq!(change.cause, ReorderCause::Drag);
@@ -115,6 +118,30 @@ impl ViewState<Rows> for RowsState {
             },
         )
         .item_extent_estimate(ROW)
+    }
+}
+
+/// What a row shows; its state is made once, wherever the row goes.
+#[derive(Clone, StatefulView)]
+struct Content {
+    name: String,
+    row: u32,
+    made: Rc<RefCell<Vec<u32>>>,
+}
+
+struct ContentState;
+
+impl StatefulView for Content {
+    type State = ContentState;
+    fn create_state(&self, _: &dyn LifecycleContext) -> ContentState {
+        self.made.borrow_mut().push(self.row);
+        ContentState
+    }
+}
+
+impl ViewState<Content> for ContentState {
+    fn build(&self, view: &Content, _: &dyn BuildContext) -> impl IntoView {
+        Text::new(view.name.clone())
     }
 }
 
@@ -185,6 +212,7 @@ struct Run<'a> {
     tester: Tester,
     signal: SharedSignal<Vec<u32>>,
     asked: Rc<RefCell<Vec<Move>>>,
+    made: Rc<RefCell<Vec<u32>>>,
     read: usize,
     obeys: bool,
     rows: Vec<u32>,
@@ -223,10 +251,12 @@ impl<'a> Run<'a> {
         let rows: Vec<u32> = (0..count).collect();
         let signal = SharedSignal::new(rows.clone());
         let asked = Rc::<RefCell<Vec<Move>>>::default();
+        let made = Rc::<RefCell<Vec<u32>>>::default();
         let page = Page {
             rows: signal.clone(),
             obeys,
             asked: Rc::clone(&asked),
+            made: Rc::clone(&made),
         };
         let mut tester = Tester::mount_in(page, TestWindow::new(WindowSpec::new(400, 400)));
         tester.settle();
@@ -234,6 +264,7 @@ impl<'a> Run<'a> {
             tester,
             signal,
             asked,
+            made,
             read: 0,
             obeys,
             rows,
@@ -253,10 +284,10 @@ impl<'a> Run<'a> {
     fn shown(&self) -> Vec<u32> {
         let mut rows = self.rows.clone();
         if let Some(lead) = self.drags.first()
-            && let Some(over) = lead.over.filter(|&over| over < rows.len())
+            && let Some(over) = lead.over
         {
             let from = self.index(lead.row);
-            moved(&mut rows, from, over);
+            moved(&mut rows, from, over.min(self.rows.len() - 1));
         }
         rows
     }
@@ -350,7 +381,7 @@ impl<'a> Run<'a> {
                 self.reached.second.reach_if(drag > 0 && self.drags[drag].over.is_some());
                 let Drag { row, over, .. } = self.drags[drag];
                 let from = self.index(row);
-                let asked = over.filter(|&to| to != from).map(|to| (from, to));
+                let asked = over.map(|over| over.min(self.rows.len() - 1)).filter(|&to| to != from).map(|to| (from, to));
                 if let Some((from, to)) = asked {
                     self.reached.dropped.reach();
                     self.reached.declined.reach_if(!self.obeys);
@@ -412,6 +443,8 @@ impl<'a> Run<'a> {
         let asked = self.asked.borrow()[self.read..].to_vec();
         self.read += asked.len();
         assert_eq!(asked, expected, "the moves asked for at {step:?}");
+        let made: Vec<u32> = (0..self.next).collect();
+        assert_eq!(*self.made.borrow(), made, "a row's state is made once, at {step:?}");
         // The first dragged row is a gap, which nothing shows.
         let gap = self.drags.first().map(|lead| lead.row);
         let expected: Vec<_> = (self.shown().into_iter())

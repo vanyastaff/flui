@@ -20,6 +20,7 @@ use flui_foundation::TextDirection;
 use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::transfer::data::TransferActions;
+use flui_view::GlobalKey;
 use flui_view::element::ElementKind;
 use flui_view::environment::GestureArenaScope;
 use flui_view::prelude::*;
@@ -222,6 +223,8 @@ pub(super) struct ReorderRow {
     pub(super) hidden: bool,
     /// Where the row's content is published, kept for the item.
     pub(super) anchor: SubtreeAnchor,
+    /// The content's identity, kept for the item.
+    pub(super) content: GlobalKey<()>,
 }
 
 impl StatelessView for ReorderRow {
@@ -322,6 +325,13 @@ impl StatelessView for ReorderRow {
             }
         });
 
+        // The wrappers below differ with the moves the row offers now, and the
+        // content keeps its state across them.
+        let target = RowContent {
+            key: self.content.clone(),
+            child: target.boxed(),
+        };
+
         let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
         let strings: &dyn WidgetsLocalizations = localizations
             .as_deref()
@@ -386,6 +396,21 @@ impl StatelessView for ReorderRow {
         // Always the same wrapper, so the row keeps its state when it becomes
         // the gap and when it lands.
         Opacity::new(if self.hidden { 0.0 } else { 1.0 }).child(row)
+    }
+}
+
+/// A row's content under a key of its own, so it is the same element whatever
+/// is around it.
+#[derive(Clone, StatelessView)]
+struct RowContent {
+    #[view(key)]
+    key: GlobalKey<()>,
+    child: BoxedView,
+}
+
+impl StatelessView for RowContent {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
     }
 }
 

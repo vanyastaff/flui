@@ -31,7 +31,7 @@ use flui_platform::transfer::data::TransferActions;
 use flui_semantics::{Announcer, Urgency};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_view::{EventContext, RebuildHandle, WriterSource};
+use flui_view::{EventContext, GlobalKey, RebuildHandle, WriterSource};
 
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
@@ -124,6 +124,9 @@ pub(super) struct ItemRecord {
     pub(super) key: Rc<dyn ViewKey>,
     pub(super) slot: Rc<PlacementSlot>,
     pub(super) anchor: SubtreeAnchor,
+    /// Keeps the content's state where the wrappers around it change: a row
+    /// alone in its list has no moves to offer.
+    pub(super) content: GlobalKey<()>,
 }
 
 /// The items' records by the hash of their keys.
@@ -226,7 +229,9 @@ impl Shared {
             (Rc::clone(&lead.key), lead.over?)
         };
         let from = view.index_of(&*key)?;
-        (over < view.item_count).then_some(Gap { from, over })
+        // The item rests last when rows after it left.
+        let over = over.min(view.item_count.checked_sub(1)?);
+        Some(Gap { from, over })
     }
 
     /// Whether `key` is the lead drag's item, which its row shows as a gap.
@@ -531,7 +536,9 @@ impl Shared {
         let Some(from) = view.index_of(key) else {
             return false;
         };
-        if from == to || to >= view.item_count {
+        // Rows after the item may have left since the drag was over them.
+        let to = to.min(view.item_count.saturating_sub(1));
+        if from == to {
             return false;
         }
         // Named before the app's model moves the item.
@@ -627,6 +634,7 @@ impl Shared {
                     key: Rc::clone(&key),
                     slot: Rc::new(PlacementSlot::new()),
                     anchor: SubtreeAnchor::new(),
+                    content: GlobalKey::new(),
                 });
                 let placement = Rc::clone(&record.slot);
                 records.entry(key.key_hash()).or_default().push(record);
@@ -661,11 +669,15 @@ impl Shared {
             (slot < rows.item_count).then(|| {
                 let index = Gap::item_at(gap, slot);
                 let key = (rows.key_of)(index);
-                let record = shared.record(&*key);
+                let (anchor, content) = shared.record(&*key).map_or_else(
+                    || (SubtreeAnchor::new(), GlobalKey::new()),
+                    |record| (record.anchor, record.content),
+                );
                 ReorderRow {
                     index,
                     hidden: shared.is_gap(&*key),
-                    anchor: record.map_or_else(SubtreeAnchor::new, |record| record.anchor),
+                    anchor,
+                    content,
                     key,
                     list: Rc::clone(&shared),
                 }
