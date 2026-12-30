@@ -8,19 +8,15 @@
 
 use bytemuck::cast_slice;
 use flui_painting::paint::{BlurAxis, LineStep, TileMode};
-use smallvec::SmallVec;
 
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
-    filters::pass::{
-        SingleSourceFilterPass, encode_single_source_filter, single_source_bind_group,
+    filters::{
+        pass::{SingleSourceFilterPass, encode_single_source_filter},
+        sheet::{Between, TileDraw},
     },
-    graph::{
-        FrameGraph, PassTarget,
-        frame::{BlurStage, StageId},
-    },
-    pixel_space::TexelRect,
+    graph::PassTarget,
     record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, Texels, line_taps},
     resources::uniform_pool::UniformPool,
 };
@@ -224,23 +220,13 @@ pub(crate) struct BlurEncoder<'a> {
     pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
 
-/// Where a pass reads and writes in textures that other blurs share.
-#[derive(Clone, Copy)]
-struct Shared {
-    /// Where its source begins, and the size of the texture around it.
-    source_at: [u32; 2],
-    source_size: (u32, u32),
-    /// Where its target begins.
-    target_at: [u32; 2],
-}
-
 /// What the shader reads for pass `index` of `plan`, drawn as `drawn`. Where it is `shared`, no read
 /// leaves its own part of the source.
 fn uniforms(
     plan: &BlurPlan,
     index: usize,
     drawn: &Drawn<'_>,
-    shared: Option<Shared>,
+    shared: Option<Between>,
 ) -> blur::BlurUniforms {
     let pass = &plan.passes()[index];
     let (scale, mut origin) = pass.target.onto(pass.source);
@@ -341,93 +327,23 @@ pub(crate) fn apply_blur(
     plan.result()
 }
 
-/// Encodes the passes of the blurs `graph` lowered as `stage`, each into its texture with a tile for
-/// every blur that has a part in it.
-pub(crate) fn apply_blurs(graph: &FrameGraph, stage: Option<StageId>, gpu: BlurEncoder<'_>) {
-    let BlurEncoder {
-        pipeline,
-        uniform_pool,
-        device,
-        encoder,
-    } = gpu;
-    let BlurStage {
-        inputs,
-        tiles,
-        sheets,
-    } = graph.blurs(stage);
-    uniform_pool.begin_batch();
-    let first_of = |pass: u32| sheets.partition_point(|sheet| sheet.pass < pass);
-    for (at, sheet) in sheets.iter().enumerate() {
-        let index = sheet.pass as usize;
-        let number = (at - first_of(sheet.pass)) as u32;
-        let mut draws = SmallVec::<[_; 4]>::new();
-        for tile in tiles
-            .iter()
-            .filter(|tile| (tile.places.get(index)).is_some_and(|place| place.sheet == number))
-        {
-            let (source, source_at) = match sheet.pass.checked_sub(1) {
-                None => (inputs[tile.input as usize], tile.input_at),
-                Some(before) => {
-                    let place = tile.places[index - 1];
-                    let sheet = &sheets[first_of(before) + place.sheet as usize];
-                    (sheet.step(), place.at)
-                }
-            };
-            let source = graph.target(source);
-            let pass = &tile.plan.passes()[index];
-            let drawn = Drawn::of(pass, &tile.plan, pipeline);
-            let size = source.texture.size();
-            let shared = Shared {
-                source_at,
-                source_size: (size.width, size.height),
-                target_at: tile.places[index].at,
-            };
-            let uniform = uniforms(&tile.plan, index, &drawn, Some(shared));
-            let bind_group = single_source_bind_group(
-                device,
-                drawn.label,
-                &pipeline.bind_group_layout,
-                &uniform_pool.alloc(cast_slice(&[uniform])),
-                &source.view,
-                &pipeline.sampler,
-            );
-            let [left, top] = shared.target_at;
-            let (width, height) = pass.target.size();
-            let written = TexelRect::try_new(left, top, width, height)
-                .expect("BUG: a pass of a blur writes a texel at least");
-            draws.push((drawn.label, drawn.pipeline, bind_group, written));
-        }
-        let Some(&(label, ..)) = draws.first() else {
-            continue;
-        };
-        encoder.count_bind_group_creations(draws.len() as u64);
-        let target = graph.target(sheet.step());
-        let mut pass = encoder.begin_render_pass(
-            label,
-            &wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: target.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            },
-        );
-        // The triangle over all of clip space covers its tile and no more.
-        for (_, pipeline, bind_group, written) in &draws {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.set_viewport_rect(*written);
-            pass.set_scissor(*written);
-            pass.draw(0..3, 0..1);
-        }
+/// Pass `index` of `plan` as a tile of a sheet, where its textures are shared `between` tiles.
+pub(super) fn tile<'a>(
+    plan: &BlurPlan,
+    index: usize,
+    between: Between,
+    pipeline: &'a BlurPipeline,
+    uniform_pool: &mut UniformPool,
+) -> TileDraw<'a> {
+    let drawn = Drawn::of(&plan.passes()[index], plan, pipeline);
+    let uniforms = uniforms(plan, index, &drawn, Some(between));
+    TileDraw {
+        label: drawn.label,
+        pipeline: drawn.pipeline,
+        layout: &pipeline.bind_group_layout,
+        sampler: &pipeline.sampler,
+        uniforms: uniform_pool.alloc(cast_slice(&[uniforms])),
     }
-    uniform_pool.end_batch();
 }
 
 #[cfg(test)]

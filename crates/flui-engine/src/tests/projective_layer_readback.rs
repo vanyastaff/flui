@@ -465,11 +465,14 @@ fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
         let mut encoder =
             crate::device::encoder::FrameEncoder::new(&device, Some("horizon pixel test"));
         resample::apply_resample(
-            map,
-            resample::ResampleFilter::Mean,
+            &resample::ResamplePlan {
+                map,
+                filter: resample::ResampleFilter::Mean,
+                decal: content,
+                source_size: (width, height),
+                size: (1, 1),
+            },
             white.view(),
-            (width, height),
-            content,
             &crate::graph::PassTarget::pooled(&shown),
             &pipeline,
             resources.uniform_pool_mut(),

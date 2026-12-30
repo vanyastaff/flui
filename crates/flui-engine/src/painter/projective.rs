@@ -10,7 +10,7 @@
 //! refuses an op recorded under a matrix with a perspective row (ADR-0465 §2),
 //! so no command of a display list carries one.
 
-use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_layer::Motion;
 use glam::{DMat3, DVec2};
 
@@ -128,7 +128,7 @@ impl FramePainter {
 
     /// Open the image-filter group a layer whose plane map `plane` has a
     /// perspective row lowers to, and draw its subtree under the transform
-    /// outside the layer, supersampled about the layer's origin.
+    /// outside the layer, supersampled and moved to about where the layer shows.
     fn open_projection(&mut self, plane: DMat3) -> TransformScope {
         let ctm = glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m);
         let parent = match ValidatedAffine::try_new(ctm) {
@@ -153,7 +153,8 @@ impl FramePainter {
         };
         let pivot = device.transform_point2(DVec2::ZERO);
         // Judged over the whole viewport: a scale that followed the clip would redraw a damaged part
-        // of the layer at another one than the pixels beside it.
+        // of the layer at another one than the pixels beside it. Nor does it follow what the layer holds, whose
+        // change damages its own pixels alone.
         let viewport = match self.whole_demand() {
             Ok(viewport) => viewport,
             Err(error) => {
@@ -161,24 +162,36 @@ impl FramePainter {
                 return TransformScope::Saved;
             }
         };
+        // Half a filter frame of the device's texture limit at most, with room for the frame's grid
+        // alignment.
+        let half = f64::from(self.device.limits().max_texture_dimension_2d) / 2.0 - 8.0;
         let scale = projection
             .largest_scale(viewport)
             .clamp(1.0, MAX_SUPERSAMPLE);
-        let supersample = DMat3::from_translation(pivot)
+        // The input lies about where the layer shows, all the window magnified by the scale, an even number of
+        // pixels off where its parent draws it, so that the derivatives of a shader are taken over the same
+        // quads of pixels. The inputs of cards that lie apart on the screen lie apart too, though a matrix
+        // alone puts the cards there, and share a texture (`record::filter_sheet`).
+        let shown = (projection.map_to_output(pivot))
+            .filter(|shown| {
+                viewport
+                    .inflate(half, half)
+                    .contains(Point::new(shown.x, shown.y))
+            })
+            .map_or(pivot, |shown| shown * scale);
+        let origin = pivot + 2.0 * ((shown - pivot) / 2.0).round();
+        let supersample = DMat3::from_translation(origin)
             * DMat3::from_scale(DVec2::splat(scale))
             * DMat3::from_translation(-pivot);
         let Some(map) = Homography::try_new(projection.to_output() * supersample.inverse()) else {
             self.state.concat(&collapse(), Motion::AtRest);
             return TransformScope::Saved;
         };
-        // A filter frame of the device's texture limit at most, about the
-        // layer's origin, with room for the frame's grid alignment.
-        let half = f64::from(self.device.limits().max_texture_dimension_2d) / 2.0 - 8.0;
         let input_limit = Rect::from_ltrb(
-            pivot.x - half,
-            pivot.y - half,
-            pivot.x + half,
-            pivot.y + half,
+            origin.x - half,
+            origin.y - half,
+            origin.x + half,
+            origin.y + half,
         );
         self.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
             ImageFilterPass::Projective(Box::new(ProjectivePass {
@@ -187,9 +200,9 @@ impl FramePainter {
                 input_limit,
             }))
         ]));
-        if scale > 1.0 {
+        if scale > 1.0 || origin != pivot {
             // The subtree draws under `supersample · parent`, the parent's
-            // transform followed by the scale about the pivot.
+            // transform followed by the scale and the move.
             self.state.concat(
                 &spatial(device.inverse() * supersample * device),
                 Motion::AtRest,

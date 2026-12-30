@@ -11,11 +11,11 @@ use smallvec::SmallVec;
 
 use super::{
     batches::SegmentPool,
-    blur_sheet::OpenBlurs,
     command_ir::{
         BackdropOp, DrawItem, DrawSegment, FilterOp, Onto, PathShadowOp, PendingOpacityLayer,
         PlacedQuads, SealedSegment, SharedTarget, ShownContent, ShownQuads, ShownShadow,
     },
+    filter_sheet::OpenSheet,
     layer_share::pixels_of,
     shadow_sheet::{self, SheetTile},
     stage_geometry::ShadowTile,
@@ -69,7 +69,7 @@ pub(crate) fn place_contents(
         pool,
         next,
         sheet: None,
-        blurs: None,
+        filters: None,
     };
     for (at, item) in (held.start..).zip(part.drain(..)) {
         match item {
@@ -144,8 +144,8 @@ struct Order<'a> {
     next: &'a mut u32,
     /// The content of the first path shadow among what the open segment, or the next, draws.
     sheet: Option<ShownContent>,
-    /// The blurs among them whose passes the next may share.
-    blurs: Option<OpenBlurs>,
+    /// The filters among them whose passes the next may share.
+    filters: Option<OpenSheet>,
 }
 
 impl Order<'_> {
@@ -230,7 +230,7 @@ impl Order<'_> {
         }
     }
 
-    /// The blurs whose pictures are held together share their passes: the
+    /// The filters whose pictures are held together share their passes: the
     /// first of them stands before all that show one.
     fn filter(&mut self, mut filter: Box<FilterOp>) {
         let Some(mut quads) = filter.placed_quads(self.on) else {
@@ -242,7 +242,7 @@ impl Order<'_> {
         filter.shown_as = Some(content);
         let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);
         let texels = area(filter.makes().size());
-        if quads.is_empty() || !filter.only_blurs() {
+        if quads.is_empty() || !filter.takes_a_sheet() {
             self.content(DrawItem::Filter(filter), content, quads, texels);
             return;
         }
@@ -250,17 +250,17 @@ impl Order<'_> {
         let pixels = self.on.pixels;
         let sides = (pixels.right - pixels.left, pixels.bottom - pixels.top);
         let attachment = (sides.0 as u32, sides.1 as u32);
-        let joins = (self.blurs.as_mut())
+        let joins = (self.filters.as_mut())
             .is_some_and(|open| open.join(&mut filter, self.items, attachment));
-        let begun = (!joins).then(|| OpenBlurs::begin(&mut filter, content));
+        let begun = (!joins).then(|| OpenSheet::begin(&mut filter, content));
         if begun.is_some() {
-            self.blurs = None;
+            self.filters = None;
         }
         let at = self.content(DrawItem::Filter(filter), content, quads, texels);
         if begun.is_some() {
-            self.blurs = begun;
+            self.filters = begun;
         }
-        if let Some(open) = &mut self.blurs {
+        if let Some(open) = &mut self.filters {
             open.placed(at, &self.items[at]);
         }
     }
@@ -329,7 +329,7 @@ impl Order<'_> {
     fn hold_none(&mut self) {
         self.count_afresh(0.0);
         self.sheet = None;
-        self.blurs = None;
+        self.filters = None;
         self.pool.shadow_tiles.clear();
     }
 
@@ -379,7 +379,7 @@ impl Order<'_> {
             }
             self.open = None;
             // A sheet that goes on holds all its tiles until its last content is shown.
-            if self.sheet.is_none() && self.blurs.is_none() {
+            if self.sheet.is_none() && self.filters.is_none() {
                 self.count_afresh(texels);
             }
         }

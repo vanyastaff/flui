@@ -14,3 +14,4 @@ pub(crate) mod pass;
 pub(crate) mod pass_set;
 pub(crate) mod program;
 pub(crate) mod resample;
+pub(crate) mod sheet;
