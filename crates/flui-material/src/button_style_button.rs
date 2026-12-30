@@ -938,7 +938,12 @@ mod tests {
     /// rebuilds.
     ///
     /// Red-check: end the walk at a constant `None` as at a constant value,
-    /// and the press asks for no rebuild.
+    /// and the theme's varying padding behind it is not kept.
+    /// ```diff
+    /// src/button_style_button.rs
+    /// -            WidgetStateProperty::All(None) => {}
+    /// +            WidgetStateProperty::All(None) => return false,
+    /// ```
     #[test]
     fn the_layout_is_kept_only_where_a_consulted_tier_varies() {
         let narrow = EdgeInsets::all(4.0);
@@ -1012,6 +1017,18 @@ mod tests {
     /// Red-check: drop a field's arm from `StyleTiers::layout_varies`, or
     /// the constraints' or the shape's comparison from `Built::differs`, and
     /// its row's press asks for no rebuild.
+    /// ```diff
+    /// src/button_style_button.rs
+    /// -            || field_varies!(maximum_size)
+    /// ```
+    /// ```diff
+    /// src/button_style_button.rs
+    /// -                        || *constraints != build.constraints
+    /// ```
+    /// ```diff
+    /// src/button_style_button.rs
+    /// -                        || *shape != build.shape
+    /// ```
     #[test]
     fn each_layout_field_that_varies_with_the_press_rebuilds() {
         use flui_sdk::geometry::Size;
@@ -1135,6 +1152,19 @@ mod tests {
     ///
     /// Red-check: resume the reader's panic before scheduling the rebuild,
     /// or let it unwind out of the commit, and the press asks for no rebuild.
+    /// ```diff
+    /// src/state_source.rs
+    /// +        failure.resume();
+    ///          if differs || controller.value() != resolved.states {
+    ///              rebuild();
+    ///          }
+    /// -        failure.resume();
+    /// ```
+    /// ```diff
+    /// src/state_source.rs
+    /// -            failure.contain(|| self.notify());
+    /// +            self.notify();
+    /// ```
     /// The decision reads only the last build's fields, which the commit
     /// does not touch, so its order against the commit is not what this pins.
     #[test]
@@ -1192,8 +1222,13 @@ mod tests {
     /// the first call then resolves again rather than committing the colours
     /// of the states the controller no longer holds.
     ///
-    /// Red-check: resolve once and commit, and the hover's colour overwrites
-    /// the press's.
+    /// Red-check: resolve once and commit, and the colour of the states before
+    /// the resolver's write stays.
+    /// ```diff
+    /// src/state_source.rs
+    /// -            if now == states {
+    /// +            if true {
+    /// ```
     #[test]
     fn a_resolver_that_writes_the_states_commits_the_newest() {
         let idle = Color::rgb(1, 1, 1);
@@ -1296,6 +1331,13 @@ mod tests {
     ///
     /// Red-check: let a nested call resolve (drop the `begin` check), and
     /// each one resolves and writes again until the stack overflows.
+    /// ```diff
+    /// src/state_source.rs
+    /// -        let Some(_resolving) = self.begin() else {
+    /// -            return Followed::Busy;
+    /// -        };
+    /// +        let _resolving = self.begin();
+    /// ```
     #[test]
     fn a_resolver_that_flips_the_states_ends_in_one_rebuild() {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
@@ -1344,6 +1386,13 @@ mod tests {
     /// Red-check: delete the `!settled` branch, and the listener commits the
     /// colour of the last states it resolved, which the controller no longer
     /// holds.
+    /// ```diff
+    /// src/state_source.rs
+    /// -        if !settled {
+    /// -            rebuild();
+    /// -            return Followed::Resolved;
+    /// -        }
+    /// ```
     #[test]
     fn a_resolve_that_never_settles_commits_nothing_and_rebuilds() {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
@@ -1372,8 +1421,19 @@ mod tests {
     /// reader wrote.
     ///
     /// Red-check: end the resolving mark before the commit, and each reader
-    /// call resolves and commits again until the stack overflows; drop the
-    /// check of the states after the commit, and no rebuild is asked.
+    /// call resolves and commits again; drop the check of the states after the
+    /// commit, and no rebuild is asked.
+    /// ```diff
+    /// src/state_source.rs
+    /// +        drop(_resolving);
+    ///          self.commit(resolved.painted, &mut failure);
+    ///          if differs || controller.value() != resolved.states {
+    /// ```
+    /// ```diff
+    /// src/state_source.rs
+    /// -        if differs || controller.value() != resolved.states {
+    /// +        if differs {
+    /// ```
     #[test]
     fn a_record_reader_that_writes_the_states_ends_in_one_rebuild() {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
@@ -1421,8 +1481,14 @@ mod tests {
     /// fields recorded: the next change of the states, a colour-only one
     /// included, rebuilds the button, so its error view goes.
     ///
-    /// Red-check: record the build fields before resuming the reader's
-    /// panic, and the hover asks for no rebuild.
+    /// Red-check: record the build fields whether or not a reader panicked in
+    /// the commit, and the hover asks for no rebuild.
+    /// ```diff
+    /// src/state_source.rs
+    /// -        if !failure.is_held() {
+    ///              *self.built.borrow_mut() = Some(self.style.record_build(previous, &resolved.build));
+    /// -        }
+    /// ```
     #[test]
     fn a_build_whose_record_reader_panics_rebuilds_on_the_next_change() {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
@@ -1470,8 +1536,14 @@ mod tests {
     /// the scene cost, is outside it, as is the drain of the marks between
     /// cycles.
     ///
-    /// Red-check: allocate in `follow_states` (a `Box::new(0)` before the
+    /// Red-check: allocate in `follow_states` (a boxed value before the
     /// commit), and the cycle counts one allocation per state change.
+    /// ```diff
+    /// src/state_source.rs
+    /// +        let _ = std::hint::black_box(Box::new(0_u64));
+    ///          self.commit(resolved.painted, &mut failure);
+    ///          if differs || controller.value() != resolved.states {
+    /// ```
     #[test]
     fn a_hover_and_press_after_the_first_allocate_nothing() {
         use flui_rendering::layout::Mounted;
@@ -1543,6 +1615,11 @@ mod tests {
     ///
     /// Red-check: return after the first commit, and the record keeps the
     /// colours of the states the reader moved away from.
+    /// ```diff
+    /// src/state_source.rs
+    /// -            if !settled || !moved || failure.is_held() || commits == RESOLVE_ROUNDS {
+    /// +            if true {
+    /// ```
     #[test]
     fn a_record_reader_that_writes_the_states_during_the_build_commits_the_newest() {
         let controller = WidgetStatesController::new(WidgetStates::NONE);

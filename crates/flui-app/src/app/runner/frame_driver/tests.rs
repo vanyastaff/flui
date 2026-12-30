@@ -1433,8 +1433,15 @@ use super::super::raster_host::tests::LoopRasterHost;
 /// wake reporting it would hand the platform a past instant that no wake
 /// moves. Its frames back on, the loop wakes for it again.
 ///
-/// Red-check: let `AppRuntime::raster_wake` count every window's raster work
-/// (`wake_deadline(|_| true)`) and the hidden window's deadline is reported.
+/// Red-check: let `AppRuntime::raster_wake` count every window's raster work, and the hidden
+/// window's deadline is reported.
+/// ```diff
+/// src/app/runtime.rs
+/// -                host.wake_deadline(|address, at| {
+/// -                    (logical.frame_due_for(address.ui_runtime_id, at).ok()).flatten()
+/// -                })
+/// +                host.wake_deadline(|_, at| Some(at))
+/// ```
 #[cfg(all(feature = "testing", not(target_os = "ios")))]
 fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
     use super::super::{
@@ -1525,9 +1532,22 @@ fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
 /// runtime is built as a runner builds one (`host::build_ui_runtime`), so the
 /// rule each reads is the one `build_lending_ui_runtime` installs.
 ///
-/// Red-check: leave `with_floor_owed` out of `build_lending_ui_runtime`, or
-/// let `OwnerStatus::next_wake` owe every floor, and the settled window's
+/// Red-check: leave `with_floor_owed` out of `build_lending_ui_runtime`, and the settled window's
 /// floor is reported.
+/// ```diff
+/// src/app/runner/host.rs
+/// -        host = host
+/// -            .with_floor_owed(move |address| raster_host.floor_owed(address))
+/// -            .with_window_snapshot(move |address, region, on_answer| {
+/// +        let _ = raster_host;
+/// +        host = host.with_window_snapshot(move |address, region, on_answer| {
+/// ```
+/// Red-check: owe every floor whatever the host says, and the settled window's floor is reported.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+/// -            .is_none_or(|floor_owed| floor_owed(address))
+/// +            .is_none_or(|_| true)
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -1670,15 +1690,43 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// open through `Windows` the window's first frame waits for; a wake whose
 /// frames are off answers nothing.
 ///
-/// Red-check: take the `ScenePlugin::own_frame` call out of
-/// `DesktopFrameDriver::turn` and the drawing hook is never asked, nothing is
-/// lent and the widget frame renders; drop the `PluginFrame` instead of
-/// finishing it and the frame request stays scheduled; skip its
-/// `after_presented` and the window is never revealed; take the
-/// `frames_run` check out of `own_frame` and the
-/// hidden window asks the hook; take the
-/// first frame's answer out of the plugin's branch of `turn` and the window it
-/// draws never answers its open.
+/// Red-check: take the `ScenePlugin::own_frame` call out of `DesktopFrameDriver::turn`, and the
+/// drawing hook is never asked.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -            if let Some(owned) = scene_plugin.own_frame(ui_runtime, raster) {
+/// +            if let Some(owned) = false
+/// +                .then(|| scene_plugin.own_frame(ui_runtime, raster))
+/// +                .flatten()
+/// +            {
+/// ```
+/// Red-check: drop the `PluginFrame` instead of finishing it, and the frame request stays
+/// scheduled.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -            let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
+/// +            let _served = caught.contain(|| drop(owned));
+/// ```
+/// Red-check: skip the plugin frame's `after_presented`, and the window is never revealed.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -            let _paced =
+/// -                caught.contain(|| self.after_presented(crate::app::runner::run_now(), None));
+/// ```
+/// Red-check: take the `frames_run` check out of `own_frame`, and the hidden window asks the hook.
+/// ```diff
+/// src/app/hot_reload/scene.rs
+/// -        if !ui_runtime.scheduler().frames_run() {
+/// -            return None;
+/// -        }
+/// ```
+/// Red-check: take the first frame's answer out of the plugin's branch of `turn`, and the window
+/// the plugin draws never answers its open.
+/// ```diff
+/// src/app/runner/desktop.rs
+///              // `Windows` is answered at the plugin's first scene on it.
+/// -            caught.contain(|| first_frame_ran(&mut self.first_mount));
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -1999,10 +2047,21 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
 /// (`SurfaceTarget::frames_settled_notify`): a Wayland window holds a
 /// configure back for the frame under way until one or the other.
 ///
-/// Red-check: take the `notify_if_settled` call out of
-/// `DesktopFrameDriver::wake` and the window is never told; let
-/// `RasterHost::settled_target` ignore the frames the thread holds and it is
-/// told while the thread renders.
+/// Red-check: take the `notify_if_settled` call out of `DesktopFrameDriver::wake`, and the window is
+/// never told.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -        let _told = caught.contain(|| raster.notify_if_settled());
+/// ```
+/// Red-check: let `RasterHost::settled_target` ignore the frames the thread holds, and the window
+/// is told while the thread renders.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -        slot.pending
+/// -            .is_empty()
+/// -            .then(|| std::sync::Arc::clone(&slot.surface_target))
+/// +        Some(std::sync::Arc::clone(&slot.surface_target))
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -2240,8 +2299,18 @@ impl ScriptedDesktopWindow {
 /// hands the request's grant to the window's source. A surface that granted
 /// `Mailbox` for a `Tearing` request is read as such.
 ///
-/// Red-check: drop the stamp from `dispatch_platform_frame`, or the hand-off
-/// from `UiRuntime::note_frame_request`, and the handle reads `None`.
+/// Red-check: drop the stamp from `dispatch_platform_frame`, and the handle reads `None`.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -            request = request.present_grant(grant);
+/// +            let _ = grant;
+/// ```
+/// Red-check: drop the hand-off from `UiRuntime::note_frame_request`, and the handle reads `None`.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// -                    window.note_present_grant(grant);
+/// +                    let _ = (window, grant);
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -2308,6 +2377,10 @@ fn a_window_shows_the_colour_of_its_frames_where_they_do_not_reach() {
 ///
 /// Red-check: drop `follow_text_stripes` from `RasterHost::before_frame`, and no
 /// `SlotCall::Subpixels` reaches the backend.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -            | self.follow_text_stripes(address, wanted.stripes)
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -2382,8 +2455,20 @@ fn a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish() {
 /// `WindowHandle::present_grant` once the frame presents, ignores repeated
 /// identical values, and answers `WindowClosed` after the window closes.
 ///
-/// Red-check: drop `follow_swap_mode` or `follow_frame_latency` from
-/// `RasterHost::before_frame` and neither `SlotCall` reaches the backend.
+/// Red-check: drop `follow_swap_mode` from `RasterHost::before_frame`, and no `SlotCall::SwapMode`
+/// reaches the backend.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -            | self.follow_swap_mode(address, wanted.swap_mode)
+/// ```
+/// Red-check: drop `follow_frame_latency` from `RasterHost::before_frame`, and no
+/// `SlotCall::FrameLatency` reaches the backend.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -            | self.follow_swap_mode(address, wanted.swap_mode)
+/// -            | self.follow_frame_latency(address, wanted.frame_latency);
+/// +            | self.follow_swap_mode(address, wanted.swap_mode);
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -2498,8 +2583,14 @@ fn a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime() {
 /// (ADR-0472 §2): the frame its host then asks for draws the held scene in
 /// full into the retained image, and the request is sent again after it.
 ///
-/// Red-check: drop `owes_kept_image` from `dispatch_platform_frame`, and no
-/// frame is drawn and the snapshot is never answered.
+/// Red-check: drop `owes_kept_image` from `dispatch_platform_frame`, and no frame is drawn and the
+/// snapshot is never answered.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        if raster_host.owes_kept_image(dispatcher.address) {
+/// -            request = request.content_lost();
+/// -        }
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -2570,10 +2661,33 @@ fn an_idle_window_draws_the_frame_its_snapshot_waits_for() {
 /// frame that takes longer than the bound holds the platform no longer, and the
 /// thread draws on. A frame that is no step waits for nothing.
 ///
-/// Red-check: answer without the wait after the turn, and the step returns
-/// before its frame may be drawn; leave out the wait before it, and the step
-/// draws none; wait without the bound, and the last step waits for the release
-/// that comes after it; wait for every frame, and those before a step return at
+/// Red-check: answer without the wait after the turn, and the step returns before its frame may
+/// be drawn.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -    if let Some(raster_host) = step {
+/// -        raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND);
+/// -    }
+/// ```
+/// Red-check: leave out the wait before the turn, and a step behind other frames draws none.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        request.resize_step && raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND)
+/// +        request.resize_step
+/// ```
+/// Red-check: wait far past the bound, and the last step waits for the release that does not come
+/// before it answers.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND);
+/// +        raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND * 40);
+/// ```
+/// Red-check: wait for every frame, and those before a step return at the bound.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        request.resize_step && raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND)
+/// +        raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND)
+/// ```
 /// the bound.
 #[cfg(all(
     feature = "testing",
@@ -2654,10 +2768,27 @@ fn a_resize_step_returns_with_its_frame_drawn() {
 /// deadline; and it arms it before the first frame's reveal, so a reveal
 /// that panics leaves the next frame paced.
 ///
-/// Red-check: arm in `DesktopFrameDriver::pace_unblocked_present` whatever
-/// the gate, and the still window is armed; pace after the reveal in
-/// `DesktopFrameDriver::after_presented`, and the reveal's panic leaves the
-/// window unarmed.
+/// Red-check: arm in `DesktopFrameDriver::pace_unblocked_present` whatever the gate, and the still
+/// window is armed.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -        if wants_frame && self.raster.paces_by_refresh() {
+/// +        if self.raster.paces_by_refresh() {
+/// ```
+/// Red-check: pace after the reveal in `DesktopFrameDriver::after_presented`, and the reveal's
+/// panic leaves the window unarmed.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -        if let Some((ui_runtime, presentation)) = paced {
+/// -            self.pace_unblocked_present(ui_runtime, presentation, at);
+/// -        }
+///          if self.deadlines.first_reveal.after_frame(true, at) {
+///              self.reveal();
+///          }
+/// +        if let Some((ui_runtime, presentation)) = paced {
+/// +            self.pace_unblocked_present(ui_runtime, presentation, at);
+/// +        }
+/// ```
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))

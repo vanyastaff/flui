@@ -237,6 +237,15 @@ impl Menu {
 ///
 /// Red-check: leave `draw_popups_held` out of `change_popup_held`, and a surface that comes late
 /// stays blank; compare no page in `PopupSlot::owed`, and every frame draws it.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -                self.draw_popups_held(address, crate::app::runner::run_now(), caught);
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        (lost || self.sent != Some(page)).then_some((page, lost))
+/// +        Some((page, lost))
+/// ```
 #[test]
 fn a_page_is_drawn_for_its_own_changes_and_for_its_surface() {
     let mut menu = Menu::open();
@@ -273,7 +282,12 @@ fn a_page_is_drawn_for_its_own_changes_and_for_its_surface() {
 
 /// A page of a surface of another scale is drawn again though the scene did not change.
 ///
-/// Red-check: leave the view out of what `PopupSlot::sent` holds.
+/// Red-check: leave the view out of what `PopupSlot::sent` is compared by.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        (lost || self.sent != Some(page)).then_some((page, lost))
+/// +        (lost || self.sent.map(|sent| sent.0) != Some(page.0)).then_some((page, lost))
+/// ```
 #[test]
 fn a_page_is_drawn_again_at_another_scale() {
     let mut menu = Menu::open();
@@ -293,6 +307,15 @@ fn a_page_is_drawn_again_at_another_scale() {
 ///
 /// Red-check: leave `popup_retry_at` out of `RasterHost::window_deadline`, or `not_shown` out of
 /// the settlement.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -                self.popup_retry_at(address),
+/// +                None,
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -                popup.not_shown(now);
+/// ```
 #[test]
 fn a_page_that_was_not_shown_is_drawn_again_at_its_deadline() {
     let mut menu = Menu::open();
@@ -320,7 +343,12 @@ fn a_page_that_was_not_shown_is_drawn_again_at_its_deadline() {
 /// A page whose drawing panics is drawn again when it changes and not before, and the panic
 /// reaches the report of the window's frame.
 ///
-/// Red-check: keep `sent` empty after a panic, and the window wakes for it for good.
+/// Red-check: keep no record of the page that panicked, and the window wakes for it for good.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -                popup.panicked = drawn;
+/// +                let _ = drawn;
+/// ```
 #[test]
 fn a_page_that_panics_waits_for_its_next_change() {
     let mut menu = Menu::open();
@@ -343,6 +371,15 @@ fn a_page_that_panics_waits_for_its_next_change() {
 ///
 /// Red-check: leave `renew_popups` out of `submit`, or `new_image` out of the damage a page is sent
 /// with.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            Self::renew_popups(&mut placed.popups, address, &publication.scene, &updates);
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        let damage = if popup.new_image {
+/// +        let damage = if popup.new_image && false {
+/// ```
 #[test]
 fn a_new_image_on_a_page_draws_it_again() {
     let (mut menu, texture) = Menu::with_texture();
@@ -376,6 +413,10 @@ fn a_new_image_on_a_page_draws_it_again() {
 /// A page that panicked waits for its next change, and another image on it is one.
 ///
 /// Red-check: leave `panicked` as it is in `PopupSlot::take_new_image`.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        self.panicked = None;
+/// ```
 #[test]
 fn a_page_that_panicked_is_drawn_with_its_next_image() {
     let (mut menu, texture) = Menu::with_texture();
@@ -396,6 +437,10 @@ fn a_page_that_panicked_is_drawn_with_its_next_image() {
 /// after that draws the window alone.
 ///
 /// Red-check: leave `detach_popups_of` out of the window's detach.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -        self.detach_popups_of(address, caught);
+/// ```
 #[test]
 fn a_released_surface_is_let_go_of_before_the_windows() {
     let mut menu = Menu::open();
@@ -418,6 +463,10 @@ fn a_released_surface_is_let_go_of_before_the_windows() {
 /// let go of when the turn ends, before the surface that follows it is drawn on.
 ///
 /// Red-check: leave the deferred change of the popup in place at a release.
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -                deferred.retain(|(of, id, _)| (*of, *id) != (address, popup));
+/// ```
 #[test]
 fn a_surface_changed_in_a_turn_of_the_host_is_followed_when_it_ends() {
     let mut menu = Menu::open();
@@ -447,6 +496,11 @@ fn a_surface_changed_in_a_turn_of_the_host_is_followed_when_it_ends() {
 /// waited for, whether or not the host is turning.
 ///
 /// Red-check: answer no wait from `ThreadLink::leave_popup`.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        let at = popups.position(|(of, id, ..)| (*of, *id) == (address, popup))?;
+/// +        let at = popups.position(|(of, id, ..)| (*of, *id) == (address, popup)).filter(|_| false)?;
+/// ```
 #[test]
 fn a_release_waits_for_the_raster_thread() {
     for busy in [false, true] {
@@ -490,6 +544,11 @@ fn a_release_waits_for_the_raster_thread() {
 /// another is there, though it did not change.
 ///
 /// Red-check: leave the pages sent as they are in `redraw_popups`.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -            .for_each(PopupSlot::redraw);
+/// +            .for_each(|_| {});
+/// ```
 #[test]
 fn a_page_is_drawn_again_on_a_new_device() {
     let mut menu = Menu::open();
@@ -504,7 +563,12 @@ fn a_page_is_drawn_again_on_a_new_device() {
 
 /// A page shown short of glyphs the next draw has is drawn once more, by a deadline of its own.
 ///
-/// Red-check: take `redraw_owed` with no time to draw at.
+/// Red-check: give the owed redraw no time to draw at.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -                popup.pace = RestorePace::at_once(now);
+/// +                popup.pace = RestorePace::default();
+/// ```
 #[test]
 fn a_page_shown_without_its_glyphs_is_drawn_once_more() {
     let mut menu = Menu::open();
@@ -524,6 +588,11 @@ fn a_page_shown_without_its_glyphs_is_drawn_once_more() {
 /// It names where it was raised.
 ///
 /// Red-check: leave `take_popups_left_out` out of `RasterHost::take_frame_panics`.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+/// -        let popups = self.take_popups_left_out(address);
+/// +        let popups = None;
+/// ```
 #[test]
 fn a_panic_a_page_was_shown_without_reaches_the_windows_report() {
     flui_foundation::panic::location::install_hook();
@@ -550,6 +619,11 @@ fn a_panic_a_page_was_shown_without_reaches_the_windows_report() {
 /// slides on from there.
 ///
 /// Red-check: take no `tracks_cut` of a popup's slot.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -            if sender.take_tracks_cut(slot) || missed {
+/// +            if missed {
+/// ```
 #[test]
 fn a_page_whose_tick_was_cut_slides_on() {
     let mut menu = Menu::open();
@@ -577,6 +651,15 @@ fn a_page_whose_tick_was_cut_slides_on() {
 /// seen again; its slot follows the colour of the window's display, on which it is drawn anew.
 ///
 /// Red-check: leave `follow_window` out of the frames, or the visibility out of `PopupSlot::owed`.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        Self::follow_window(placed, address, caught);
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        if self.refused || !window.visibility.is_shown() {
+/// +        if self.refused {
+/// ```
 #[test]
 fn a_popup_follows_its_window() {
     let mut menu = Menu::open();
@@ -609,6 +692,10 @@ fn a_popup_follows_its_window() {
 /// once it is seen.
 ///
 /// Red-check: leave `follow_window` out of `set_visibility_held`.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -        Self::follow_window(placed, address, caught);
+/// ```
 #[test]
 fn a_sliding_page_of_a_hidden_window_rests() {
     let mut menu = Menu::open();
@@ -634,6 +721,11 @@ fn a_sliding_page_of_a_hidden_window_rests() {
 /// it again.
 ///
 /// Red-check: read no phase of a popup's slot, and each change of the page is refused in turn.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -            if phase == Some(SlotPhase::Refused) {
+/// +            if phase == Some(SlotPhase::Refused) && false {
+/// ```
 #[test]
 fn a_refused_surface_waits_for_its_host() {
     let mut menu = Menu::open();
@@ -654,6 +746,11 @@ fn a_refused_surface_waits_for_its_host() {
 /// has another.
 ///
 /// Red-check: leave `SlotSize::Refused` out of `PopupSlot::owed`.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        if surface.size == SlotSize::Refused(self.size()) {
+/// +        if surface.size == SlotSize::Refused(self.size()) && false {
+/// ```
 #[test]
 fn a_page_at_a_refused_size_waits_for_another() {
     let mut menu = Menu::open();
@@ -713,6 +810,11 @@ impl flui_platform::SurfaceTarget for PanicsAsItGoes {
 /// nor the window from being let go of, and the panic is raised after them.
 ///
 /// Red-check: drop the popup outside the containment of `detach_popup`.
+/// ```diff
+/// src/app/runner/raster_host/popup_slots.rs
+/// -        caught.contain(|| drop(popup));
+/// +        drop(popup);
+/// ```
 #[test]
 fn a_target_that_panics_as_it_goes_keeps_no_slot() {
     let mut menu = Menu::open();
