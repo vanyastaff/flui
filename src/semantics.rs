@@ -23,7 +23,7 @@ pub use flui_semantics::{
 pub use flui_semantics::{DocumentPosition, DocumentSelection};
 pub use flui_semantics::{HeadingLevel, LiveSetting, SemanticsRole, Urgency};
 pub use flui_semantics::{
-    MAX_RUN_CHARACTERS, TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition,
-    TextRunSelection,
+    MAX_RUN_CHARACTERS, PlacedTextBlock, PlacedTextRun, TextBlock, TextContent, TextRun,
+    TextRunError, TextRunParts, TextRunPosition, TextRunSelection,
 };
 pub use flui_semantics::{SemanticsAnchor, SemanticsRelation};

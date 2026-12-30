@@ -914,6 +914,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     {
         node.set_text_selection(accesskit::TextSelection { anchor, focus });
     }
+    // A document's selection lies in the runs of the texts beneath it; its
     // own runs, if it had any, would already have set one.
     if node.text_selection().is_none()
         && let Some(selection) = data.text_selection

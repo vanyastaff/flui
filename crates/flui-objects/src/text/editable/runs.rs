@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_painting::LinesMemo;
 use flui_painting::typography::TextPosition;
 use flui_semantics::{TextBlock, TextContent, TextRunError, TextRunSelection};
 
@@ -53,7 +54,7 @@ impl RenderEditable {
     /// the caret has changed.
     fn describe_lines(&self, laid: &LaidLines<'_>) -> Result<TextBlock, TextRunError> {
         let caret = (self.caret_width, self.caret_height);
-        if let Some(kept) = laid.memo.and_then(|memo| memo.get::<Described>())
+        if let Some(kept) = laid.memo.and_then(LinesMemo::get::<Described>)
             && kept.caret == caret
         {
             return Ok(kept.block.clone());

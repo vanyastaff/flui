@@ -92,7 +92,7 @@ impl TextRunIdentities {
         self.fields.retain(|&field, blocks| {
             let keep = stands(field);
             if !keep {
-                give_back(source, runs_of(&blocks).map(|run| run.id));
+                give_back(source, runs_of(blocks).map(|run| run.id));
             }
             keep
         });

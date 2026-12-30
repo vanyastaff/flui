@@ -13,7 +13,7 @@
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md) (a recolour shapes nothing),
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (one layout measures and paints),
   [ADR-0204](ADR-0204-synthetic-semantics-nodes.md) (the runs a field publishes)
-- **Revised:** 2026-12-24: the consequences count blocks whose buffers fit them. 2026-12-23: §2 says how a
+- **Revised:** 2026-12-30: the consequences say what a reader is told of an edit. 2026-12-24: the consequences count blocks whose buffers fit them. 2026-12-23: §2 says how a
   block's lines follow a new width (ADR-0491)
 
 ## Context and problem statement
@@ -172,9 +172,10 @@ structure of shared pieces replaces the string: every reader of a field's text, 
 - Bad, because there are two painters of text. `TextPainter` keeps what a field does not need (spans of
   several styles, a line limit, an ellipsis, placeholders) and `LongTextPainter` what a label does not.
   They share the layout, the resolution of styles and the painting of decorations.
-- Neutral, because the semantics of a field still describe every line on every change
-  ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)). The block is the
-  unit in which they can stop.
+- Good, because the semantics of a field stop at a block too: a key publishes the runs of the block it
+  falls in, 0.6 ms in 1 000 lines and 2.9 ms in 10 000 where every line said again took 2.7 and 27. What
+  still grows is the field's list of its runs, and a line added moves those after it
+  ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
 
 ### Confirmation
 
