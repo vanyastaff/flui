@@ -1018,6 +1018,13 @@ pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_metho
 /// Shift+Delete cuts, Control+Insert copies and Shift+Insert pastes outside Apple, whose fields
 /// have no such chords: Shift+Delete there deletes the next character. With nothing selected
 /// Shift+Delete takes nothing.
+///
+/// Red-check: let the field answer Shift+Delete.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -            && modifiers.contains(Modifiers::SHIFT)
+/// +            && modifiers.is_empty()
+/// ```
 pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
     use flui_interaction::events::NamedKey;
     use flui_platform::TargetPlatform;

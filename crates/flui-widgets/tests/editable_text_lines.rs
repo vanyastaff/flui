@@ -1242,6 +1242,13 @@ pub(crate) fn the_input_method_finds_an_empty_line() {
 
 /// Outside Apple, Control with an arrow goes on from the caret whatever is selected: a word to
 /// the side, or a paragraph up or down, to the start of the one it reaches.
+///
+/// Red-check: go to the paragraph's end, as on Apple platforms.
+/// ```diff
+/// src/text/editable_text/line_keys.rs
+/// -                    next_paragraph_start(controller, forward)
+/// +                    next_paragraph_end(controller, forward, extend)
+/// ```
 pub(crate) fn control_and_an_arrow_go_by_word_and_by_paragraph() {
     let text = "one two\nthree\n\nfour";
     for platform in [

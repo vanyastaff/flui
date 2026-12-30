@@ -61,6 +61,13 @@ pub(crate) fn a_field_of_one_line_goes_to_its_ends() {
 /// Option+Right stops at the end of a word and Option+Left at the start of one, past the space and
 /// the punctuation between them, and from a selection each goes on from its near end. With Shift
 /// a selection the key takes back stops where it began.
+///
+/// Red-check: go on past the anchor.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -    move_by_unit(controller, TextPosition::downstream(to), extend, true);
+/// +    move_by_unit(controller, TextPosition::downstream(to), extend, false);
+/// ```
 pub(crate) fn option_and_an_arrow_pass_over_punctuation() {
     assert_selects(
         FieldLines::ONE,
@@ -169,6 +176,12 @@ fn after(
 }
 
 /// The keys that delete, take out and put back, swap and open a line.
+///
+/// Red-check: leave Cmd+Delete to what encloses the field.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -                self.line_keys.delete_to_line_end(controller);
+/// ```
 pub(crate) fn the_editing_chords_of_an_apple_field() {
     let many = FieldLines::many(..);
     for (text, selected, keys, expected, caret) in [
