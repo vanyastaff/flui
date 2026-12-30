@@ -1141,11 +1141,9 @@ impl PipelineOwner {
     ) -> Walked {
         let PaintSite { around, .. } = site;
         let spot = Spot::from(site);
-        let left = (composer.work.reach.stretches)
-            .left_in(around, child_id)
-            .map(|(before, left)| (before, *left));
-        if let Some((before, left)) = &left
-            && left.spot == Some(spot)
+        let left = composer.work.reach.stretches.left_in(around, child_id);
+        if let Some((before, left, Some(stood))) = &left
+            && *stood == spot
             && !child_node.owes_paint_work()
             && composer.take_over(self, child_id, left, before.at, around.now)
         {
@@ -1155,7 +1153,7 @@ impl PipelineOwner {
         let site = PaintSite {
             around: Around {
                 of: Some(child_id),
-                before: left.map(|(before, _)| before),
+                before: left.map(|(before, ..)| before),
                 now: begins.0,
             },
             ..site

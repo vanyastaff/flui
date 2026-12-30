@@ -26,6 +26,7 @@ use std::ops::Range;
 use flui_foundation::geometry::Offset;
 use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
+use slab::Slab;
 
 use super::super::eviction::evict_records;
 use super::reach::{Cull, Walked};
@@ -113,6 +114,13 @@ impl PaintSerials {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Spot {
     origin: Offset,
+    surroundings: Surroundings,
+}
+
+/// What a [`Spot`] says besides the origin. The children of one parent mostly have the same, so the
+/// stretches kept of them share it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Surroundings {
     space: Offset,
     anchor: Option<AnchorFrame>,
     cull: Cull,
@@ -133,9 +141,11 @@ impl From<PaintSite> for Spot {
         } = site;
         Self {
             origin,
-            space,
-            anchor,
-            cull,
+            surroundings: Surroundings {
+                space,
+                anchor,
+                cull,
+            },
         }
     }
 }
@@ -180,9 +190,6 @@ pub(super) struct Stretch {
     /// Where it begins in the stretch around it.
     pub(super) start: Place,
     pub(super) len: Place,
-    /// Where the child was painted. `None` once something below the child may have changed without a
-    /// mark that reaches it: the stretch is unsettled.
-    pub(super) spot: Option<Spot>,
     /// What the walk learned of the child.
     pub(super) walked: Walked,
     /// The paint that put it where it is, by a walk of the child or a copy.
@@ -191,34 +198,159 @@ pub(super) struct Stretch {
     pub(super) walked_in: PaintSerial,
 }
 
+/// A [`Stretch`] as kept.
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    stretch: Stretch,
+    /// The origin of its spot.
+    origin: Offset,
+    /// The key of the rest of its spot in [`Stretches::surroundings`]. `None` once something below
+    /// the child may have changed without a mark that reaches it: the stretch is unsettled.
+    surroundings: Option<u32>,
+}
+
 // One for each child in a content that has siblings there.
-const _: () = assert!(size_of::<Stretch>() == 256);
+const _: () = assert!(size_of::<Kept>() == 168);
 
 /// The stretches of the children painted beside others, by child.
+///
+/// A child that shows nothing is forgotten, and what was kept of the children inside it is out of
+/// use with it, but nobody comes to each of them. They go when the room runs out
+/// ([`Self::drop_out_of_use`]), so a page scrolled from end to end keeps the stretches of about
+/// what shows and not of all it showed.
 #[derive(Debug, Default)]
-pub(super) struct Stretches(FxHashMap<RenderId, Stretch>);
+pub(super) struct Stretches {
+    at: FxHashMap<RenderId, u32>,
+    kept: Slab<Kept>,
+    /// What the spots of the stretches share, each with the number of stretches that name it.
+    surroundings: Slab<(Surroundings, u32)>,
+    /// The surroundings of the stretch kept last, which the next one mostly has too.
+    last: Option<u32>,
+    /// Emptied room for the children [`Self::drop_out_of_use`] finds.
+    out_of_use: Vec<RenderId>,
+}
 
 impl Stretches {
     /// What `child` left in the stretch around it that `around` last walked, with where that lies
-    /// in its content.
-    pub(super) fn left_in(&self, around: Around, child: RenderId) -> Option<(Before, &Stretch)> {
+    /// in its content and where the child was painted: `None` while the stretch is unsettled.
+    pub(super) fn left_in(
+        &self,
+        around: Around,
+        child: RenderId,
+    ) -> Option<(Before, Stretch, Option<Spot>)> {
         let before = around.before?;
-        let stretch = (self.0.get(&child))
-            .filter(|stretch| stretch.within == around.of && stretch.left_by == before.walked_in)?;
+        let kept = self.of(child)?;
+        let stretch = kept.stretch;
+        if stretch.within != around.of || stretch.left_by != before.walked_in {
+            return None;
+        }
         let before = Before {
             at: before.at.past(stretch.start),
             walked_in: stretch.walked_in,
         };
-        Some((before, stretch))
+        let spot = kept.surroundings.map(|at| Spot {
+            origin: kept.origin,
+            surroundings: self.surroundings[at as usize].0,
+        });
+        Some((before, stretch, spot))
     }
 
-    pub(super) fn keep(&mut self, child: RenderId, stretch: Stretch) {
-        self.0.insert(child, stretch);
+    fn of(&self, child: RenderId) -> Option<&Kept> {
+        self.at.get(&child).map(|&at| &self.kept[at as usize])
+    }
+
+    /// Keeps `stretch` of `child`, painted at `spot`, in place of the one before. `is_open` tells the
+    /// paints whose content is not finished: a stretch one of them left is in use, though the one
+    /// around it does not name that paint yet.
+    pub(super) fn keep(
+        &mut self,
+        child: RenderId,
+        stretch: Stretch,
+        spot: Spot,
+        is_open: impl Fn(PaintSerial) -> bool,
+    ) {
+        let kept = Kept {
+            stretch,
+            origin: spot.origin,
+            surroundings: Some(self.share(spot.surroundings)),
+        };
+        if let Some(&at) = self.at.get(&child) {
+            let replaced = std::mem::replace(&mut self.kept[at as usize], kept);
+            self.release(replaced.surroundings);
+            return;
+        }
+        if self.kept.len() == self.kept.capacity() {
+            self.drop_out_of_use(is_open);
+        }
+        let at = key(self.kept.insert(kept));
+        self.at.insert(child, at);
+    }
+
+    /// The key of `surroundings` as kept, named once more.
+    fn share(&mut self, surroundings: Surroundings) -> u32 {
+        let last = self
+            .last
+            .filter(|&last| self.surroundings[last as usize].0 == surroundings);
+        let at = last.unwrap_or_else(|| key(self.surroundings.insert((surroundings, 0))));
+        self.surroundings[at as usize].1 += 1;
+        self.last = Some(at);
+        at
+    }
+
+    /// Notes that a stretch no longer names the surroundings kept as `at`.
+    fn release(&mut self, at: Option<u32>) {
+        let Some(at) = at else {
+            return;
+        };
+        let users = &mut self.surroundings[at as usize].1;
+        *users -= 1;
+        if *users == 0 {
+            self.surroundings.remove(at as usize);
+            if self.last == Some(at) {
+                self.last = None;
+            }
+        }
+    }
+
+    /// Drops the stretches no lookup answers with: the one around was dropped, or walked since by a
+    /// paint that did not come to the child. Gives the rest as much room again where they take most of
+    /// what there is, so that the walk over them is made once for as many new ones.
+    fn drop_out_of_use(&mut self, is_open: impl Fn(PaintSerial) -> bool) {
+        let mut out_of_use = std::mem::take(&mut self.out_of_use);
+        loop {
+            let of_no_use = |at: u32| {
+                let stretch = &self.kept[at as usize].stretch;
+                stretch.within.is_some_and(|around| {
+                    !is_open(stretch.left_by)
+                        && self
+                            .of(around)
+                            .is_none_or(|around| around.stretch.walked_in != stretch.left_by)
+                })
+            };
+            out_of_use.extend(
+                (self.at.iter())
+                    .filter(|&(_, &at)| of_no_use(at))
+                    .map(|(&child, _)| child),
+            );
+            if out_of_use.is_empty() {
+                break;
+            }
+            // What was inside one of them is found by the next round.
+            for child in out_of_use.drain(..) {
+                self.forget(child);
+            }
+        }
+        self.out_of_use = out_of_use;
+        let len = self.kept.len();
+        if len > self.kept.capacity() / 2 {
+            self.kept.reserve(len);
+        }
     }
 
     /// Notes that the paint `by` copied the stretch of `child` to `start` of the one around it.
     pub(super) fn copied(&mut self, child: RenderId, start: Place, by: PaintSerial) {
-        if let Some(stretch) = self.0.get_mut(&child) {
+        if let Some(&at) = self.at.get(&child) {
+            let stretch = &mut self.kept[at as usize].stretch;
             stretch.start = start;
             stretch.left_by = by;
         }
@@ -226,26 +358,43 @@ impl Stretches {
 
     /// Drops the stretch of `child`, which the content holds no more or holds twice.
     pub(super) fn forget(&mut self, child: RenderId) {
-        if !self.0.is_empty() {
-            self.0.remove(&child);
+        if !self.at.is_empty()
+            && let Some(at) = self.at.remove(&child)
+        {
+            let dropped = self.kept.remove(at as usize);
+            self.release(dropped.surroundings);
         }
     }
 
     /// Notes that something below `child` may have changed without a mark that reaches it.
     pub(super) fn unsettle(&mut self, child: RenderId) {
-        if !self.0.is_empty()
-            && let Some(stretch) = self.0.get_mut(&child)
+        if !self.at.is_empty()
+            && let Some(&at) = self.at.get(&child)
         {
-            stretch.spot = None;
+            let surroundings = self.kept[at as usize].surroundings.take();
+            self.release(surroundings);
         }
     }
 
     /// Drops the stretches of the nodes in `removed`, which left the tree.
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
-        evict_records(&mut self.0, removed, |_, _| {});
+        let mut at = std::mem::take(&mut self.at);
+        evict_records(&mut at, removed, |_, at| {
+            let dropped = self.kept.remove(at as usize);
+            self.release(dropped.surroundings);
+        });
+        self.at = at;
     }
 
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        self.at.clear();
+        self.kept.clear();
+        self.surroundings.clear();
+        self.last = None;
     }
+}
+
+/// The key of a slab as kept.
+fn key(at: usize) -> u32 {
+    u32::try_from(at).expect("BUG: an owner holds fewer than 2^32 nodes")
 }

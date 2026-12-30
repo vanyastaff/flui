@@ -101,6 +101,7 @@ bitflags = { workspace = true }
 smallvec = { workspace = true }
 crossbeam-channel = { workspace = true } # Private bounded render-invalidation channel
 rustc-hash = { workspace = true }        # FxHashSet for layout cycle guard
+slab = { workspace = true }
 
 # Segmented-stack growth for the recursive pipeline walks (layout /
 # paint / hit-test / intrinsics). A ~1000-level chain overflows the
