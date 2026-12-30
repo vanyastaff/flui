@@ -512,3 +512,18 @@ fn an_opened_call_is_open_when_a_person_comes_back() {
     t.pump_for(Duration::from_millis(100));
     assert_eq!(painted(&calls(&mut t)), painted(&opened));
 }
+
+/// What a person does to the app while it records comes to the time line with the work.
+#[test]
+fn the_inputs_of_a_recording_are_on_its_time_line() {
+    let (mut app, mut t) = recording();
+    work_until_charted(&mut app, &mut t);
+    let counted = find::text_containing(" inputs").all().first();
+    assert!(t.try_expect(&counted, exists()).is_err(), "none was given");
+
+    // The time line was made by the machine's clock, and an input before it is not on it.
+    app.press_a_key(Duration::from_mins(1));
+    eventually(&mut t, &counted, exists);
+    let told = t.read(&counted).name.unwrap_or_default();
+    assert!(told.ends_with(" events, 2 inputs"), "{told}");
+}
