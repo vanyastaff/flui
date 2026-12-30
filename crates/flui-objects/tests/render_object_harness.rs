@@ -23968,6 +23968,10 @@ fn family_space_3d() {
                 "space_3d_stands_a_plane_with_no_place_in_the_middle",
                 space_3d::harness_space_3d_stands_a_plane_with_no_place_in_the_middle,
             ),
+            (
+                "space_3d_shows_each_of_two_that_cross_where_it_is_nearer",
+                space_3d::harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer,
+            ),
         ],
     );
 }
