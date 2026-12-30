@@ -369,8 +369,11 @@ impl PageController {
         }
         if position.has_applied_viewport_dimension() {
             let metrics = ScrollMetrics::from(&position);
+            let last = self.page_count().map(|count| count.saturating_sub(1));
+            let page_f = last.map_or(page_f, |last| page_f.min(last as f64));
+            // The page's own offset, which an unpadded pager may be short of until it has more pages.
             let pixels = metrics.pixels_from_page(self.viewport_fraction(), page_f);
-            self.scroll.animate_to(pixels, duration, curve)
+            self.scroll.animate_toward(pixels, duration, curve)
         } else {
             position.set_dimension_policy(DimensionChangePolicy::KeepFractionalPage {
                 viewport_fraction: self.viewport_fraction(),

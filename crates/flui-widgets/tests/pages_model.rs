@@ -125,12 +125,24 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// Steps, and whether the pager comes to rest after each. Pages that come while the pager is on its
+/// way to its last one are rare among steps drawn alone.
+fn steps() -> impl Strategy<Value = Vec<(Step, bool)>> {
+    let to_the_last = select(vec![Step::Animate(MOST), Step::Key(KeyName::Last)]);
+    let one = (step(), prop::bool::weighted(0.7)).prop_map(|step| vec![step]);
+    let grown = to_the_last.prop_map(|step| vec![(step, false), (Step::Pages(MOST), true)]);
+    vec(prop_oneof![9 => one, 1 => grown], 1..12).prop_map(|steps| steps.concat())
+}
+
 /// What the listener heard.
 type Told = Rc<RefCell<Vec<usize>>>;
 
 struct Reached {
     turned: Goal,
     under_way: Goal,
+    grew: Goal,
+    grew_under_way: Goal,
+    squeezed: Goal,
 }
 
 struct Run<'a> {
@@ -146,6 +158,8 @@ struct Run<'a> {
     is_open: bool,
     /// The page the pager is on or on its way to.
     page: usize,
+    /// The page last asked for, which an unpadded pager may be too short to show at its place yet.
+    asked: usize,
     is_moving: bool,
     reached: &'a Reached,
 }
@@ -183,6 +197,7 @@ impl<'a> Run<'a> {
             size: WINDOW,
             is_open: true,
             page,
+            asked: page,
             is_moving: false,
             reached,
         };
@@ -228,6 +243,7 @@ impl<'a> Run<'a> {
 
     /// Asks for `page`.
     fn go_to(&mut self, page: usize) {
+        self.asked = page.min(self.pages - 1);
         self.page = self.page_at(self.offset(page));
     }
 
@@ -293,7 +309,9 @@ impl<'a> Run<'a> {
 
     /// A finger goes by `tenths` of a page toward the next one.
     fn drag(&mut self, tenths: i32, flings: bool) {
-        let distance = self.page_length() * f64::from(tenths) / 10.0;
+        // Farther than a tap goes.
+        let distance = f64::from(tenths.signum())
+            * (self.page_length() * f64::from(tenths.abs()) / 10.0).max(2.0 * SLOP);
         let along = if self.shape.is_mirrored() {
             distance
         } else {
@@ -328,15 +346,18 @@ impl<'a> Run<'a> {
         }
         finger.release(&mut self.tester);
         let length = self.page_length();
-        self.page = if !flings {
-            self.page_at(self.offset(self.page_at(at)))
+        let page = if !flings {
+            if self.is_end(at) {
+                self.pages as f64 - 1.0
+            } else {
+                (at / length).round()
+            }
         } else if tenths > 0 {
-            let page = ((at + 0.5) / length).floor() + 1.0;
-            self.page_at((page * length).min(self.end()))
+            ((at + 0.5) / length).floor() + 1.0
         } else {
-            let page = ((at - 0.5) / length).ceil() - 1.0;
-            self.page_at((page * length).clamp(0.0, self.end()))
+            ((at - 0.5) / length).ceil() - 1.0
         };
+        self.go_to(page.max(0.0) as usize);
     }
 
     fn follow(&mut self, step: &Step) {
@@ -384,8 +405,20 @@ impl<'a> Run<'a> {
             // between two: a page put after it then says nothing of which it is on.
             Step::Pages(pages) if is_open => {
                 let offset = self.offset(self.page);
+                let is_short = offset < self.page as f64 * self.page_length() - 0.5;
+                let grew = is_short && pages > self.pages;
+                // One on its way goes on to the page asked for, and one at rest goes to the page
+                // nearest to where it is.
+                let is_under_way = self.is_moving && (self.pixels() - offset).abs() > 0.5;
+                self.reached.grew.reach_if(grew && !is_under_way);
+                self.reached.grew_under_way.reach_if(grew && is_under_way);
                 self.pages = pages;
-                self.page = self.page_at(offset.min(self.end()));
+                if is_under_way {
+                    self.page = self.page_at(self.offset(self.asked.min(pages - 1)));
+                } else {
+                    self.page = self.page_at(offset.min(self.end()));
+                    self.asked = self.page;
+                }
                 self.replace();
             }
             Step::Pages(_) => {}
@@ -397,6 +430,9 @@ impl<'a> Run<'a> {
         }
         self.reached.turned.reach_if(self.page != before);
         self.reached.under_way.reach_if(self.is_moving && self.page != before);
+        self.reached
+            .squeezed
+            .reach_if(!is_open && !self.is_open && self.page != before);
     }
 
     fn step(&mut self, step: &Step, rests: bool) {
@@ -514,12 +550,15 @@ fn a_pager_is_on_the_page_the_model_says() {
     let reached = Reached {
         turned: goals.must("a step turned the page"),
         under_way: goals.must("a step under way to a page turned to another"),
+        grew: goals.must("pages came after the last of an unpadded pager at its end"),
+        grew_under_way: goals.must("they came as it was on its way there"),
+        squeezed: goals.must("a pager squeezed to nothing was turned"),
     };
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         shape in shape(),
         pages in 1..=MOST,
         page in 0..MOST,
-        steps in vec((step(), prop::bool::weighted(0.7)), 1..12),
+        steps in steps(),
     )| {
         let mut run = Run::open(shape, pages, page.min(pages - 1), &reached);
         run.tester.settle();
@@ -527,35 +566,16 @@ fn a_pager_is_on_the_page_the_model_says() {
         for (step, rests) in &steps {
             run.step(step, *rests);
         }
+        if !run.is_open {
+            run.step(&Step::Resize(WINDOW), true);
+        }
         run.tester.settle();
         run.is_moving = false;
         run.at_rest(&Step::Pages(run.pages));
-        if run.pages == 1 && run.is_open {
+        if run.pages == 1 {
             let reason = "the menu of a pager's only page has no page to turn to";
             run.tester.expect_finding(AuditRule::NoAlternative, reason);
         }
         run.tester.finish();
     });
-}
-
-#[test]
-fn tmp_written() {
-    let goals = Goals::new();
-    let reached = Reached {
-        turned: goals.must_times(0, "a"),
-        under_way: goals.must_times(0, "b"),
-    };
-    let shape = |fraction| Shape { axis: Axis::Horizontal, direction: TextDirection::Ltr, fraction, pads: false };
-    let mut run = Run::open(shape(0.25), 1, 0, &reached);
-    run.step(&Step::Collapse, false);
-    run.step(&Step::Animate(1), false);
-    println!("T page {:?} pixels {}", run.controller.page(), run.pixels());
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.step(&Step::Resize(200.0), false)));
-    println!("T {} page {:?} pixels {} max {}", r.is_ok(), run.controller.page(), run.pixels(), run.controller.position().max_scroll_extent());
-    std::mem::forget(run);
-    println!("T --");
-    let mut run = Run::open(shape(0.8), 2, 1, &reached);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.step(&Step::Pages(3), false)));
-    println!("T {} page {:?} pixels {}", r.is_ok(), run.controller.page(), run.pixels());
-    std::mem::forget(run);
 }

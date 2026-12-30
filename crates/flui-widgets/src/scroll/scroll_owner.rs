@@ -1494,15 +1494,16 @@ impl ScrollOwner {
         })
     }
 
-    /// The course of a run from the offset shown to `target`.
-    fn course_to(&self, target: f64) -> Course {
+    /// The course of a run from the offset shown, whose values end with `target`, to `asked`: the same
+    /// offset, or one past the end the content has now.
+    fn course_to(&self, target: f64, asked: f64) -> Course {
         let shown = self.controller.position();
         let extents = (shown.min_scroll_extent(), shown.max_scroll_extent());
         Course::To(Aimed {
             last: target,
             way: Cell::new((
                 Way::new(
-                    target,
+                    asked,
                     self.controller.pixels(),
                     extents,
                     shown.corrected_by_layout(),
@@ -1697,7 +1698,9 @@ impl ScrollOwner {
                     // the end that stands in for one out of range.
                     planned = (velocity != 0.0 && target == aim).then_some((snap, target));
                     ReleaseMode::Snap {
-                        target,
+                        // Past the end the content has, the run stops there and goes on to it
+                        // where the content grows.
+                        target: if aim.is_finite() { aim } else { target },
                         viewport: metrics.viewport_dimension,
                         travel: SnapTravel::Spring,
                     }
@@ -2069,7 +2072,7 @@ impl ScrollOwner {
             0,
             ScrollCause::UserInput,
             self.fling.value(),
-            self.course_to(target),
+            self.course_to(target, target),
             &mut failure,
         );
         let started = self.fling.animate_to_curved(
@@ -2274,11 +2277,16 @@ impl ScrollOwner {
             }
             return;
         }
-        let PendingScrollCommand::AnimateTo { target_pixels, .. } = &command else {
+        let PendingScrollCommand::AnimateTo {
+            target_pixels,
+            asked_pixels,
+            ..
+        } = &command
+        else {
             let _ = self.serve_controller_command(command, failure);
             return;
         };
-        let target = *target_pixels;
+        let (target, asked) = (*target_pixels, *asked_pixels);
         let Some(id) = self.mint() else {
             let _ = self.serve_controller_command(command, failure);
             return;
@@ -2290,7 +2298,7 @@ impl ScrollOwner {
             0,
             ScrollCause::Programmatic,
             self.controller.pixels(),
-            self.course_to(target),
+            self.course_to(target, asked),
             failure,
         );
         match self.serve_controller_command(command, failure) {
@@ -2392,7 +2400,8 @@ impl ScrollOwner {
         }
         let (target, viewport) = run.aim()?;
         let position = self.controller.position();
-        Some(position.offset_from_viewport(target, viewport))
+        let target = position.offset_from_viewport(target, viewport);
+        Some(target.clamp(position.min_scroll_extent(), position.max_scroll_extent()))
     }
 
     /// Where this leaf comes to rest if nothing else moves it: on the target it settles to, or where a release
