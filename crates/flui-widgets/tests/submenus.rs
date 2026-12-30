@@ -495,22 +495,16 @@ fn a_menu_longer_than_the_window_scrolls() {
 #[test]
 fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
     let mut menu = open_long();
-    let (_, bottom) = menu.span(item("Line 5"));
     let (top, _) = menu.span(Locator::role(Role::Menu));
-    // A part of the line is left at the top of the menu. A keyboard opens the submenu, so the
-    // line takes a focus that is shown.
+    let (_, bottom) = menu.span(item("Line 5"));
+    // 20 px of the line are left at the top of the menu, which a key opened: the pointer that
+    // rests on them gives the line a focus that is shown.
     menu.wheel(bottom - top - 20.0);
-    let (first, last) = menu.span(item("Line 5"));
-    assert!(last - top < 40.0 && first < last, "{first} to {last}");
-    menu.press(&["L", "L", "L", "L", "L"]);
-    let at = menu.center("Line 5");
-    menu.wheel(30.0);
-    let at = LogicalPoint::new(at.x, menu.center("Line 5").y);
-    menu.move_to(at);
-    menu.mouse.press(&mut menu.t, at);
-    menu.mouse.release(&mut menu.t);
-    menu.settle();
+    let (cut, last) = menu.span(item("Line 5"));
+    menu.move_to(LogicalPoint::new(400.0, last - 10.0));
+    menu.rest();
     let (line, _) = menu.span(item("Line 5"));
+    assert!(line > cut, "the line came into view: {cut}, then {line}");
     let (submenu, _) = menu.span(item("Fifth"));
     assert!((line - submenu).abs() < 1.0, "{line} and {submenu}");
 
