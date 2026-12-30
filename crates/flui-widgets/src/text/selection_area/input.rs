@@ -1129,6 +1129,7 @@ impl ViewState<SelectionGestures> for SelectionGesturesState {
         // start in a margin.
         let listener = Listener::new()
             .behavior(HitTestBehavior::Translucent)
+            .gestures_offered_by("the keys that select and copy, and the text a reader is given")
             .on_pointer_down(move |_ctx, dispatch| {
                 if let (Some(model), PointerEvent::Down(press)) = (shift.upgrade(), dispatch.local)
                 {

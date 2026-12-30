@@ -18,7 +18,8 @@ use flui_widgets::{
     AbsorbPointer, Center, ColoredBox, Column, Disclosure, DragSlot, EditableText, ExpansionState,
     FieldLines, GestureDetector, GestureRecognizerFactory, IgnorePointer, InteractiveViewer,
     ListView, Listener, Offstage, RawGestureDetector, RecognizerContext, ReorderableList,
-    Scrollbar, Semantics, SizedBox, Stack, Text, TextEditingController, TransformSlot,
+    Scrollbar, SelectionArea, Semantics, SizedBox, Stack, Text, TextEditingController,
+    TransformSlot,
 };
 
 /// What a detector that drags along `axis` and does nothing of it is.
@@ -128,7 +129,7 @@ fn listening(told: fn(Listener) -> Listener) -> BoxedView {
 #[test]
 fn a_gesture_without_another_way_is_found_and_one_with_it_is_not() {
     type Mount = fn() -> BoxedView;
-    let rows: [(&str, Mount, Option<&str>); 34] = [
+    let rows: [(&str, Mount, Option<&str>); 35] = [
         ("a bare drag", card, Some("horizontal drag")),
         (
             "a row swiped to the side in a list that scrolls down",
@@ -397,6 +398,20 @@ fn a_gesture_without_another_way_is_found_and_one_with_it_is_not() {
                     .recognizer(Holds)
                     .gestures_offered_by("the menu button")
                     .child(Text::new("Photo"))
+                    .boxed()
+            },
+            None,
+        ),
+        (
+            "an area whose text is selected, over what stands apart",
+            || {
+                Semantics::new()
+                    .container(true)
+                    .role(SemanticsRole::Pane)
+                    .child(SelectionArea::new(Column::new((
+                        Semantics::new().container(true).child(Text::new("One")),
+                        Semantics::new().container(true).child(Text::new("Two")),
+                    ))))
                     .boxed()
             },
             None,
