@@ -23,7 +23,8 @@
 pub(crate) use flui_foundation::panic::ContainedIvars;
 #[cfg(any(
     target_os = "windows",
-    apple_host,
+    target_os = "macos",
+    all(apple_host, system_http_host),
     target_os = "android",
     all(test, not(target_arch = "wasm32"))
 ))]
