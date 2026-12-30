@@ -654,7 +654,7 @@ impl<S: Sink> Fingerprint<S> {
         self.tag(&payload);
         let Some(payload) = payload else { return };
         self.tag(payload);
-        match payload.recorded() {
+        match payload.of_recorded_kind() {
             StoredPayload::Path(path) => path.fingerprint(self),
             StoredPayload::RRect(rrect) => self.rrect(rrect),
             StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse),

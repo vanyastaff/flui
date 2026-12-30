@@ -274,6 +274,8 @@ impl Payload for SpatialPlacement {}
 pub(crate) use private::StoredPayload;
 
 mod private {
+    use flui_foundation::reached::Reached;
+
     use super::{
         BorderBand, ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, MeshGradient,
         NestedRRects, Path, RRect, RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement,
@@ -303,7 +305,7 @@ mod private {
         /// without any work that allocates, so an op can name the entry
         /// already stored instead of storing a copy.
         pub fn known_equal(&self, other: &Self) -> bool {
-            match (self, other) {
+            match (self.of_recorded_kind(), other) {
                 (Self::Path(mine), Self::Path(theirs)) => mine.known_equal(theirs),
                 (Self::RRect(mine), Self::RRect(theirs)) => mine == theirs,
                 (Self::RSuperellipse(mine), Self::RSuperellipse(theirs)) => mine == theirs,
@@ -321,48 +323,63 @@ mod private {
     }
 
     /// Moves a payload into and reads it out of a buffer entry.
+    ///
+    /// `into_stored` is the only maker of an entry, and it marks the kind
+    /// (ADR-0594); an entry read is one whose kind is marked.
     pub trait Sealed: Sized {
-        fn reached() -> &'static flui_foundation::reached::Reached;
+        /// Whether this program ever records a payload of the kind.
+        fn recorded() -> &'static Reached;
         fn into_stored(self) -> StoredPayload;
         fn from_stored(stored: &StoredPayload) -> Option<&Self>;
     }
 
-    /// Keeps a kind of payload in its entry. An entry of a kind this program never records is of no
-    /// use to it, and `RECORDED`, which only `into_stored` writes, says so.
-    macro_rules! kept_as {
+    macro_rules! payload_kinds {
         ($($kind:ident => $entry:ident),* $(,)?) => {
             $(impl Sealed for $kind {
-                #[inline(always)]
-                fn reached() -> &'static flui_foundation::reached::Reached {
-                    static RECORDED: flui_foundation::reached::Reached = flui_foundation::reached::Reached::new();
+                #[inline]
+                fn recorded() -> &'static Reached {
+                    static RECORDED: Reached = Reached::new();
                     &RECORDED
                 }
+
                 fn into_stored(self) -> StoredPayload {
-                    <$kind as Sealed>::reached().note();
+                    Self::recorded().mark();
                     StoredPayload::$entry(self)
                 }
+
                 #[inline]
                 fn from_stored(stored: &StoredPayload) -> Option<&Self> {
                     match stored {
-                        StoredPayload::$entry(payload) if <$kind as Sealed>::reached().is_noted() => Some(payload),
+                        StoredPayload::$entry(payload) => {
+                            Self::recorded().expect_marked();
+                            Some(payload)
+                        }
                         _ => None,
                     }
                 }
             })*
+
             impl StoredPayload {
-                /// `self`, for a look at every kind.
-                #[inline(always)]
-                pub fn recorded(&self) -> &Self {
+                /// The entry, for a match over every kind: what such a match
+                /// does with a kind this program never records is left out of
+                /// its binary (ADR-0594).
+                #[inline]
+                pub fn of_recorded_kind(&self) -> &Self {
                     match self {
-                        $(Self::$entry(_) if !<$kind as Sealed>::reached().is_noted() => unreachable!("BUG: an entry is made where its kind is noted"),)*
-                        _ => self,
+                        $(Self::$entry(_) => <$kind as Sealed>::recorded().expect_marked(),)*
                     }
+                    self
+                }
+
+                /// Marks every kind as recorded.
+                pub fn mark_every_kind() {
+                    $(<$kind as Sealed>::recorded().mark();)*
                 }
             }
         };
     }
 
-    kept_as! {
+    payload_kinds! {
         Path => Path,
         RRect => RRect,
         RSuperellipse => RSuperellipse,

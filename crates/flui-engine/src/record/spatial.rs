@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flui_foundation::reached::Reached;
 use flui_painting::{
     scene3d::{CardScene3d, Scene3d},
     styling::Color,
@@ -94,13 +95,27 @@ pub(crate) struct SpatialOp {
     pub(crate) clip: Option<GroupClip>,
 }
 
-pub(crate) static DRAWN: flui_foundation::reached::Reached =
-    flui_foundation::reached::Reached::new();
+/// Whether this program ever records a spatial operation: replay asks before it
+/// draws one, so a program that records none carries no 3D replay (ADR-0594).
+static RECORDED: Reached = Reached::new();
+
 impl SpatialOp {
+    /// Marks that this program records spatial operations, as each is recorded.
+    pub(crate) fn mark_recorded() {
+        RECORDED.mark();
+    }
+
+    /// Asks for the mark before code that serves a recorded operation only.
+    #[inline]
+    pub(crate) fn expect_recorded() {
+        RECORDED.expect_marked();
+    }
+
     /// Whether replay draws the op: a viewport of some extent.
     pub(crate) fn draws_anything(&self) -> bool {
+        Self::expect_recorded();
         let (vp_w, vp_h) = self.viewport_px;
-        DRAWN.is_noted() && vp_w != 0 && vp_h != 0
+        vp_w != 0 && vp_h != 0
     }
 }
 

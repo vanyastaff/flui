@@ -419,7 +419,7 @@ fn point_finite(point: &Point<f64>) -> bool {
 
 /// Whether every value of a payload an op names is finite.
 pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
-    match payload.recorded() {
+    match payload.of_recorded_kind() {
         StoredPayload::Path(path) => path.is_finite(),
         StoredPayload::RRect(rrect) => rrect.is_finite(),
         StoredPayload::RSuperellipse(rse) => rse.is_finite(),

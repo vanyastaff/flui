@@ -402,6 +402,17 @@ impl DisplayList {
         self.volatile
     }
 
+    /// Lets this program read display lists that another image recorded: a
+    /// library it loaded, with a copy of the framework of its own.
+    ///
+    /// A payload is read only where its kind is marked as recorded (ADR-0594),
+    /// and the image that recorded it holds its own marks, so a host that reads
+    /// the lists of another image calls this before the first of them. Its
+    /// binary then holds the drawing of every kind.
+    pub fn accept_from_other_images() {
+        StoredPayload::mark_every_kind();
+    }
+
     /// Maximum transitive 2D-in-3D surface nesting depth carried by commands
     /// in this list (`0` when no `DrawOp::Spatial` holds a live 2D surface).
     ///
@@ -411,7 +422,7 @@ impl DisplayList {
     pub fn surface_depth(&self) -> u8 {
         self.payloads
             .iter()
-            .map(|entry| match entry {
+            .map(|entry| match entry.of_recorded_kind() {
                 StoredPayload::Spatial(payload::SpatialPlacement::Scene3d(scene)) => {
                     scene.max_surface_depth()
                 }

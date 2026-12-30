@@ -24,7 +24,7 @@ use crate::{
     replay::{GpuReplay, ReplayContext},
 };
 
-use super::{ResolvedImage, SpatialPayload};
+use super::{ResolvedImage, SpatialOp, SpatialPayload};
 
 /// The scenes of one submit whose recordings went to the encode worker,
 /// and where their buffers go in the frame.
@@ -119,12 +119,11 @@ pub(crate) fn join_scenes_ahead(
 ) {
     // The scenes a walk that failed never reached give their textures back.
     drop(ahead.prepared);
-    if !crate::record::spatial::DRAWN.is_noted() {
-        return;
-    }
     let Some(mut position) = ahead.position else {
         return;
     };
+    // A buffer was split for a dispatched scene alone.
+    SpatialOp::expect_recorded();
     let _walk_end = encoder.split();
     let mut caught = FirstPanic::new();
     let s3d = replay_resources.scene3d_mut();
