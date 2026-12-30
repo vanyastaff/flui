@@ -2574,7 +2574,7 @@ pub(crate) fn a_notch_of_a_wheel_moves_the_page_in_the_next_frame() {
 ///
 /// Red-check:
 /// ```diff
-/// ../flui-runtime/src/presentation/motion.rs
+/// /crates/flui-runtime/src/presentation/motion.rs
 /// -        clock.set_frame_interval(self.pace.interval().unwrap_or(DEFAULT_REFRESH_PERIOD));
 /// +        clock.set_frame_interval(DEFAULT_REFRESH_PERIOD);
 /// ```
