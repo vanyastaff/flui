@@ -1490,6 +1490,15 @@ go to the ends, Enter, Space and a click choose. Choosing closes the menu
 before the command runs, so a panicking command leaves no menu open; the
 panic reaches the caller. Unmounting the area removes its route.
 
+A menu longer than its room scrolls inside its surface (`SingleChildScrollView::part_of_menu`). The
+scroll view takes neither the focus nor a key, so the arrows go from line to line and Space chooses,
+and while the lines fit it is no scroll view to a finger or a screen reader. A scroll that starts
+closes the submenus of that menu, whose lines go away from them; a key that opens the submenu of a
+line out of view brings the line back first. Pinned by `a_menu_longer_than_the_window_scrolls`,
+`a_submenu_of_a_menu_that_scrolls_stands_beside_its_line`, `a_dragged_menu_keeps_its_keys`,
+`a_key_opens_the_submenu_of_a_line_scrolled_out_of_view` and `a_submenu_that_scrolls_stays_open` in
+`tests/submenus.rs`.
+
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
 and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
