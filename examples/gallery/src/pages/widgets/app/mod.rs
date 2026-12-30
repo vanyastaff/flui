@@ -7,6 +7,7 @@ mod hold_orientation;
 mod inherited_theme_capture;
 mod keep_screen_on;
 mod native_view;
+mod web_view;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -20,4 +21,5 @@ const PAGES: &[&Page] = &[
     &hold_orientation::PAGE,
     &inherited_theme_capture::PAGE,
     &native_view::PAGE,
+    &web_view::PAGE,
 ];

@@ -328,6 +328,10 @@ fn ordinary_facade_graph_excludes_test_support() {
             "system capability in default={defaults} normal graph:\n{graph}"
         );
         assert!(
+            !graph.lines().any(|line| line.starts_with("flui-webview ")),
+            "web pages in default={defaults} normal graph:\n{graph}"
+        );
+        assert!(
             !graph
                 .lines()
                 .any(|line| line.starts_with("flui-hot-reload ")),

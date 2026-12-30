@@ -1811,6 +1811,7 @@ jobs:
             "--no-default-features --features animation-diagnostics" \
             "--no-default-features --features native" \
             "--no-default-features --features system" \
+            "--no-default-features --features web-page" \
             "--no-default-features --features http" \
             "--all-features" \
             ""; do

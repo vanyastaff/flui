@@ -263,7 +263,7 @@ fn a_hidden_window_does_not_set_the_shared_frame_period() {
 
 fn frame_aligned_resampling_window_follows_the_display_period() {
     let rig = rig();
-    let window_of = |rig: &Rig| rig.read(|runtime, _| runtime.gestures().sampling_clock().period());
+    let window_of = |rig: &Rig| rig.read(|runtime, _| runtime.gestures().sample_period());
     assert_eq!(
         window_of(&rig),
         DEFAULT_SAMPLE_PERIOD,
@@ -292,7 +292,7 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
     let paces = |rig: &Rig| {
         rig.read(|runtime, address| {
             let interval = runtime.frame_interval(address.presentation_id);
-            (interval, runtime.gestures().sampling_clock().period())
+            (interval, runtime.gestures().sample_period())
         })
     };
     rig.deliver(Some(rig.display(1, Some(FAST_US))));
