@@ -32,7 +32,7 @@ use crate::TickerMode;
 /// - in `build` hands its painter how the motion [shows](Self::shown): by the [`track`](Self::track),
 ///   by the [`phase`](Self::phase) to repaint by where there is none, or still.
 ///
-/// Under a [`TickerMode`](crate::TickerMode) that is off and reduced motion a widget shows
+/// Under a [`TickerMode`] that is off and reduced motion a widget shows
 /// something that stands still, as the phase would stay where it is.
 ///
 /// ```

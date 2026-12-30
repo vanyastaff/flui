@@ -49,7 +49,7 @@ pub(super) const STILL_SPAN: (f64, f64) = (0.375, 0.625);
 /// the active bar, a 4 dp gap, the rest of the track, and a stop dot at the
 /// track's end. Without one it is indeterminate and moves, drawn by the raster side: it goes on while the UI
 /// thread is busy, and the tree makes no frame for it. It needs an ambient
-/// [`VsyncScope`](flui_sdk::view::environment::VsyncScope). Without a bound scope, under a disabled
+/// [`VsyncScope`]. Without a bound scope, under a disabled
 /// `TickerMode`, or with reduced motion, a static centered segment denotes
 /// unknown-total work; it never denotes a percentage. Reduced motion parks the
 /// repeating run without continuation frames. Needs a [`Theme`] ancestor for

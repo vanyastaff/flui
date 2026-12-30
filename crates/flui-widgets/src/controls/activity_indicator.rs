@@ -49,7 +49,7 @@ const DEFAULT_COLOR: Color = Color::rgb(38, 102, 192);
 /// UI thread is busy and the tree makes no frame for it. Under a clock slowed or paused, or with no UI
 /// runtime, the arc is painted anew each frame. Its repaint boundary keeps that to its own region.
 ///
-/// Without an ambient [`VsyncScope`](flui_view::environment::VsyncScope), under a disabled
+/// Without an ambient [`VsyncScope`], under a disabled
 /// [`TickerMode`](crate::TickerMode) or with reduced motion the indicator paints a visible static arc. It is
 /// exposed to assistive technology as a
 /// [`SemanticsRole::ProgressBar`] with its [`label`](Self::label).
