@@ -790,16 +790,17 @@ fn foreground_filter_viewport_crop_contract() {
             let large = render_direct(&mut painter, c, 32.0, 96, true);
             let replay_small = render_recorded(&renderer, c, 0.0, 32);
             let replay_large = render_recorded(&renderer, c, 32.0, 96);
-            // The noise of a gradient belongs to its pixel, and the crop lies 32 pixels further on.
+            // The noise of a gradient belongs to its pixel, and the crop lies 32 pixels further on. With two
+            // cards in a computer the renderer draws on the other one, whose blur rounds that noise apart.
             let is_gradient = matches!(
                 c.primitive,
                 Primitive::Gradient | Primitive::RadialGradient | Primitive::SweepGradient
             );
-            let cut = 1 + u8::from(is_gradient);
-            assert_pixels_close(c.name, &small, &crop(&large), cut);
-            assert_pixels_close(c.name, &replay_small, &crop(&replay_large), cut);
-            assert_pixels_close(c.name, &small, &replay_small, 1);
-            assert_pixels_close(c.name, &large, &replay_large, 1);
+            let most = 1 + u8::from(is_gradient);
+            assert_pixels_close(c.name, &small, &crop(&large), most);
+            assert_pixels_close(c.name, &replay_small, &crop(&replay_large), most);
+            assert_pixels_close(c.name, &small, &replay_small, most);
+            assert_pixels_close(c.name, &large, &replay_large, most);
             if c.visible {
                 assert!(
                     small.as_chunks::<4>().0.iter().any(|p| p[0] < 254),

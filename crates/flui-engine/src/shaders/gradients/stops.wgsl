@@ -142,17 +142,17 @@ fn mixGradientPoints(t: f32, count: u32, first_stop: u32) -> vec4<f32> {
     return mix(gradientStopTexel(texel), gradientStopTexel(texel + 1u), place - before);
 }
 
-// `color` with noise added to its encoded channels: less than half a step of eight bits, so an even
-// colour is written as it is on every card. It is that of the pixel
-// that `world_pos` lies in (ADR-0525 §4), the same in each channel: interleaved gradient noise (J. Jimenez,
-// "Next Generation Post Processing in Call of Duty: Advanced Warfare", 2014), whose neighbours
-// are far apart. The pixel is the page's and not the attachment's, so a layer drawn in part, whose texture
-// begins elsewhere, keeps its noise. It does not depend on the target's format. No channel crosses zero, and none
-// is clamped above, so an extended stop keeps its range.
+// `color` with noise of at most 0.4 of a step of eight bits on its encoded channels (ADR-0525 §4), the
+// same on each. An opaque colour of eight bits is written as it is, since a card may round a value
+// 0.6 of a step away. The noise is interleaved gradient noise (J. Jimenez, "Next Generation Post
+// Processing in Call of Duty: Advanced Warfare", 2014), whose neighbours are far apart, in the pixel
+// `world_pos` lies in: that of the page and not of the attachment, so a layer drawn in part, whose
+// texture begins elsewhere, keeps it. It does not depend on the target's format. No channel crosses
+// zero, and none is clamped above, so an extended stop keeps its range.
 fn ditherGradientColor(color: vec4<f32>, world_pos: vec2<f32>) -> vec4<f32> {
     let pixel = floor(world_pos) + 0.5;
     let along = dot(pixel, vec2<f32>(0.06711056, 0.00583715));
-    let noise = (fract(52.9829189 * fract(along)) - 0.5) / 256.0;
+    let noise = 0.8 * (fract(52.9829189 * fract(along)) - 0.5) / 255.0;
     let kept = max(abs(color.rgb) + vec3<f32>(noise), vec3<f32>(0.0));
     return vec4<f32>(select(-kept, kept, color.rgb >= vec3<f32>(0.0)), color.a);
 }

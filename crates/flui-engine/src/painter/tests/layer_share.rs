@@ -951,19 +951,24 @@ fn a_gradient_in_a_layer_keeps_its_noise() {
             layered.work.render_passes > direct.work.render_passes,
             "{kind}: the layer has a target of its own"
         );
+        let pairs = layered.pixels.as_chunks::<4>().0.iter();
+        let pairs = pairs.zip(direct.pixels.as_chunks::<4>().0);
+        let count = pairs.filter(|(a, b)| a != b).count();
         let worst = farthest(&layered.pixels, &direct.pixels);
-        if worst.0 > 0 {
-            moved.push((kind, worst));
+        // The colour of a mesh is interpolated, and a tie may fall the other way in another target.
+        let ties = if kind == "mesh" { 4 } else { 0 };
+        if worst.0 > 1 || count > ties {
+            moved.push((kind, count, worst));
         }
     }
-    assert!(moved.is_empty(), "levels off, x, y: {moved:?}");
+    assert!(moved.is_empty(), "pixels, (levels off, x, y): {moved:?}");
 }
 
-/// The noise of a gradient leaves room for a card that rounds half a step its own way: one of two equal
-/// colours is written as that colour.
+/// The noise of a gradient leaves room for a card that rounds its own way: one of two equal colours is
+/// written as that colour.
 ///
-/// Some forty pixels of the stage have a noise within 0.003 of the lowest one. A noise of up to half a step
-/// gave 254 for 255 at (38, 45) on an RTX 3070 Ti; lavapipe rounds it up.
+/// Red-check, on a real card, since lavapipe rounds exactly: make the noise one of half a step in
+/// `ditherGradientColor`. An RTX 3070 Ti and a UHD 770 then write some pixels a level lower.
 #[test]
 fn an_even_gradient_keeps_its_colour() {
     let mut stage = Stage::new(SIZE);
