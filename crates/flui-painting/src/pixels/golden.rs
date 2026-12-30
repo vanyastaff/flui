@@ -26,7 +26,7 @@
 //! `goldens.toml` away or edits it, and blesses every image. The first bless writes
 //! that file ([`GoldenStore::open_or_begin`]).
 
-use std::io::ErrorKind;
+use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -297,6 +297,13 @@ pub enum GoldenOutcome {
     },
 }
 
+/// A reference as its file is, and decoded.
+#[derive(Debug)]
+struct Reference {
+    file: Vec<u8>,
+    image: image::RgbaImage,
+}
+
 /// How a frame differs from its reference.
 #[derive(Debug)]
 enum Difference {
@@ -319,7 +326,7 @@ pub struct Mismatch {
     width: u32,
     height: u32,
     actual: Vec<u8>,
-    expected: Option<image::RgbaImage>,
+    expected: Option<Reference>,
     difference: Difference,
     tolerance: u8,
 }
@@ -340,6 +347,29 @@ impl Mismatch {
         }
     }
 
+    /// Where the reference is or would be.
+    pub(super) fn reference(&self) -> &Path {
+        &self.reference
+    }
+
+    /// The reference's file as it was compared, `None` where there is none.
+    pub(super) fn before(&self) -> Option<&[u8]> {
+        self.expected.as_ref().map(|reference| &reference.file[..])
+    }
+
+    /// The bytes [`GoldenStore::bless`] writes of the frame, and the PNG that marks what differs.
+    ///
+    /// # Errors
+    ///
+    /// Why one of them has no PNG.
+    pub(super) fn as_pngs(&self) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+        let difference = self
+            .diff()
+            .map(|diff| encoded(diff.diff_rgba8(), diff.width(), diff.height()))
+            .transpose()?;
+        Ok((encoded(&self.actual, self.width, self.height)?, difference))
+    }
+
     /// Writes `<name>.actual.png`, and where a reference exists
     /// `<name>.expected.png`, and where both have one size `<name>.diff.png`
     /// (mismatched pixels magenta over the reference's dimmed luma) into
@@ -356,14 +386,9 @@ impl Mismatch {
             self.width,
             self.height,
         )?);
-        if let Some(expected) = &self.expected {
+        if let Some(Reference { image, .. }) = &self.expected {
             let path = dir.join(format!("{}.expected.png", self.name));
-            write_png(
-                &path,
-                expected.as_raw(),
-                expected.width(),
-                expected.height(),
-            )?;
+            write_png(&path, image.as_raw(), image.width(), image.height())?;
             written.push(path);
         }
         if let Some(diff) = self.diff() {
@@ -409,6 +434,8 @@ impl std::fmt::Display for Mismatch {
 #[derive(Debug)]
 pub struct GoldenStore {
     dir: PathBuf,
+    /// `goldens.toml` as it was read.
+    record: String,
     adapter: AdapterIdentity,
     max_channel_diff: u8,
     likeness: Option<Room>,
@@ -443,6 +470,7 @@ impl GoldenStore {
         }
         Ok(Self {
             dir,
+            record: text,
             adapter: record.adapter,
             max_channel_diff: record.tolerance.max_channel_diff,
             likeness: record.likeness,
@@ -506,6 +534,11 @@ impl GoldenStore {
         self.dir.join(RECORD_FILE)
     }
 
+    /// The record's text as this store was opened with it.
+    pub(super) fn record_text(&self) -> &str {
+        &self.record
+    }
+
     /// Where the reference of the frame named `name` lives.
     #[must_use]
     pub fn reference_path(&self, name: &str) -> PathBuf {
@@ -551,8 +584,8 @@ impl GoldenStore {
                 mismatch(None, Difference::Missing)
             });
         };
-        if expected.dimensions() != (frame.width, frame.height) {
-            let (width, height) = expected.dimensions();
+        if expected.image.dimensions() != (frame.width, frame.height) {
+            let (width, height) = expected.image.dimensions();
             return Ok(mismatch(Some(expected), Difference::Size { width, height }));
         }
         #[expect(
@@ -561,7 +594,7 @@ impl GoldenStore {
         )]
         let diff = try_compare_rgba8(
             frame.rgba,
-            expected.as_raw(),
+            expected.image.as_raw(),
             frame.width,
             frame.height,
             room.map_or(self.max_channel_diff, |room| room.beyond),
@@ -572,9 +605,13 @@ impl GoldenStore {
                 clippy::expect_used,
                 reason = "the comparison above took the same buffers"
             )]
-            let likeness =
-                Likeness::try_of(frame.rgba, expected.as_raw(), frame.width, frame.height)
-                    .expect("BUG: the comparison above took the same buffers");
+            let likeness = Likeness::try_of(
+                frame.rgba,
+                expected.image.as_raw(),
+                frame.width,
+                frame.height,
+            )
+            .expect("BUG: the comparison above took the same buffers");
             return Ok(if likeness.is_within(room) {
                 GoldenOutcome::Alike { likeness }
             } else {
@@ -608,7 +645,8 @@ impl GoldenStore {
         }
         let (path, expected) = self.read_reference(frame.name)?;
         let unchanged = expected.is_some_and(|expected| {
-            expected.dimensions() == (frame.width, frame.height) && expected.as_raw() == frame.rgba
+            expected.image.dimensions() == (frame.width, frame.height)
+                && expected.image.as_raw() == frame.rgba
         });
         if unchanged {
             return Ok(GoldenOutcome::Unchanged);
@@ -630,32 +668,47 @@ impl GoldenStore {
         }
     }
 
-    /// The reference's path and its pixels, `None` when it does not exist.
-    fn read_reference(
-        &self,
-        name: &str,
-    ) -> Result<(PathBuf, Option<image::RgbaImage>), GoldenError> {
+    /// The reference's path and what is there, `None` when it does not exist.
+    fn read_reference(&self, name: &str) -> Result<(PathBuf, Option<Reference>), GoldenError> {
         let path = self.reference_path(name);
         let reference_error = |reason: String| GoldenError::Reference {
             path: path.clone(),
             reason,
         };
-        let mut reader = match image::ImageReader::open(&path) {
-            Ok(reader) => reader,
+        let file = match std::fs::read(&path) {
+            Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok((path, None)),
             Err(error) => return Err(reference_error(error.to_string())),
         };
+        let mut reader = image::ImageReader::new(Cursor::new(&file));
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(MAX_SIDE);
         limits.max_image_height = Some(MAX_SIDE);
         reader.limits(limits);
-        let decoded = reader
+        let image = reader
             .with_guessed_format()
             .map_err(|error| reference_error(error.to_string()))?
             .decode()
-            .map_err(|error| reference_error(error.to_string()))?;
-        Ok((path, Some(decoded.into_rgba8())))
+            .map_err(|error| reference_error(error.to_string()))?
+            .into_rgba8();
+        Ok((path, Some(Reference { file, image })))
     }
+}
+
+/// `rgba`, `width` x `height` pixels as [`write_png`] takes them, as the bytes of a PNG: those of
+/// every reference, blessed or taken by a reader.
+fn encoded(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut png = Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut png,
+        rgba,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(png.into_inner())
 }
 
 /// Writes `rgba`, `width` x `height` tightly packed RGBA8 pixels with the top
@@ -676,18 +729,12 @@ pub fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<()
             len: rgba.len(),
         });
     }
-    image::save_buffer_with_format(
-        path,
-        rgba,
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-        image::ImageFormat::Png,
-    )
-    .map_err(|error| GoldenError::Write {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
-    })
+    encoded(rgba, width, height)
+        .and_then(|png| std::fs::write(path, png).map_err(|error| error.to_string()))
+        .map_err(|reason| GoldenError::Write {
+            path: path.to_path_buf(),
+            reason,
+        })
 }
 
 /// Creates `dir` and writes `rgba` as `<name>.actual.png` in it.

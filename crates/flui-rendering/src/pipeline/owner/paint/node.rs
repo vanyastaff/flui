@@ -4,6 +4,7 @@
 //! only measures it take every node through both, so the two agree on what it draws.
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::{Offset, Point, Rect};
 
 use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
@@ -313,7 +314,10 @@ impl PipelineOwner {
             recorder.move_to(inside.origin, anchor);
             render_node.paint_raw(recorder, text, children);
             let start = recorder.end();
-            own_effect_layers(render_node.paint_effects(), site.origin, own_effects);
+            if let Some(effects) = render_node.paint_effects() {
+                let size = render_node.laid_out_size();
+                own_effect_layers(effects, site.origin, size, own_effects);
+            }
             (start, OwnReach::of(own_effects), inside)
         });
         drop(work);
@@ -368,6 +372,20 @@ impl PipelineOwner {
             read_anchor,
             inside,
         })
+    }
+
+    /// Where `parent` shows the child in a slot, painted at the offset given with it or at its own:
+    /// its box in the space of `parent`.
+    pub(super) fn box_of_child(
+        &self,
+        parent_id: RenderId,
+        parent: &RenderNode,
+        (slot, offset): (usize, Option<Offset>),
+    ) -> Option<Rect> {
+        let (_, child) = self.shown_child(parent_id, parent, slot)?;
+        let at = offset.unwrap_or_else(|| child.offset());
+        let there = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
+        Some(there.translate_offset(at))
     }
 
     /// The child in `slot` of `parent` as a paint of it shows it, or `None` when there is

@@ -49,8 +49,8 @@ split, both layouts, dry layout, intrinsics, paint, hits and semantics, and
 ### A wrap stops after a number of runs
 
 `RenderWrap` with `max_runs` lays every child out and keeps at most that many
-runs. The children after the last run are hidden: not painted, not hit-tested,
-not visited for semantics, and they keep the offset they had. With an indicator
+runs. The children after the last run are hidden: placed nowhere, so not painted, not hit-tested,
+and not visited for semantics. With an indicator
 (`with_indicator`, its last child) the last run kept is split again by
 `leading_run`: the longest leading run that leaves room for the indicator and
 the spacing before it, which may be empty. The indicator ends that run; with
@@ -60,13 +60,13 @@ taken as 0 (`layout/gap.rs`, the rule `RenderOverflowBar` follows for its gaps),
 no child overlaps another out of the extent its run is measured by and no offset
 is non-finite.
 
-The room held for the indicator is a reserve kept with its key: the
-constraints, the direction, the spacing, `max_runs`, the number of children and
+The room held for the indicator is a reserve kept with its key: the most a run
+may take, the direction, the spacing, `max_runs`, the number of children and
 the main-axis sizes of the children the runs read, up to the first one past the
 runs kept. The indicator's own size is not in the key, and a layout whose runs
 leave nothing out keeps no reserve. Under one key the reserve is the wider of
 the indicator now and the reserve kept. The widget tells the wrap the hidden
-count it built the indicator with (`set_indicator_count`, which lays the wrap
+count it built the indicator with (`with_indicator_count`, which lays the wrap
 out again when the count changes), and the wrap keeps instead the indicator's
 size last measured for each count and holds the widest of the indicator now and
 the other counts' sizes, so a replaced indicator gives up the old one's room as
@@ -79,24 +79,16 @@ size a count held when the split moved past it keeps the split there, so the
 split settles once the indicator does. A change of the key starts the reserve
 again from the indicator's size.
 
-What a layout shows is cleared when it starts and written once the walk accepts
-its size, so a layout that fails or whose size is refused shows nothing. The
-overflow answer, the reserve and the split (`WrapSplit`: the shown and the
-hidden count) are written only by a layout whose runs read no stand-in. The
-runs read the children up to the first one past the last run kept, and the
-indicator, which the layout lays out right after that child; the hidden
-children after it come last, and the stand-in report is read after each
-child, so one of them that stays poisoned holds nothing back. A child the runs
-read that stays poisoned keeps the split and the reserve of the last measured
-layout and leaves the wrap clipping, while what the wrap shows follows each
-layout, until the child recovers and the wrap lays out again. The split is
-written first and runs its wake when either count changed, with no borrow of
-the split held, before the wrap writes what it shows, the overflow answer and
-the reserve, so a wake that panics fails the layout with the wrap showing
-nothing and clipping, the split holding the new counts and the reserve of the
-last measured layout; a change written while no wake is installed, or whose
-wake panicked, is delivered by the next measured layout, which a wrap poisoned
-by the panic gets once it or a node below it is marked. `Wrap::overflow_indicator` makes the widget stateful: its state installs
+The room is a memory of the node (`#[remembers(..)]`, ADR-0521 §4) and the split (`WrapSplit`: the
+shown and the hidden count) a proposal: both are taken over once a frame, after its last layout, and a
+question about a size leaves neither. A layout that fails keeps them, and what it showed. A layout whose
+runs read a stand-in leaves them too: the runs read the children up to the first one past the last run
+kept, and the indicator, so a hidden child after those that stays poisoned holds nothing back. While a
+child the runs read stays poisoned, what the wrap shows follows each layout, and the wrap clips. The wake
+of the split runs when either count changed, with the new counts written and no borrow of the split held.
+One that panics takes nothing from the layout, whose children stay shown: the counts stand, the room stays
+as it was, and the next frame lays the wrap out and delivers the change again, as it does a change written
+while no wake is installed. `Wrap::overflow_indicator` makes the widget stateful: its state installs
 the wake in `create_state`, the wake schedules a post-frame callback that
 rebuilds the wrap, and the rebuild labels the indicator with the new count, one
 frame after the layout, and builds the hidden children under `ExcludeFocus` and
@@ -432,10 +424,10 @@ their size on purpose or test their child first (`RenderTransform`, `RenderHitSl
 `RenderContainer`, which may hold a transform). Those must not declare it.
 `RenderTable::hit_test` binary-searches its `row_tops` and calls
 `try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
-stayed inside its row interval, falling back to scanning otherwise. `RenderWrap::hit_test` tests
-any shown overflow indicator first, then binary-searches its committed cross-axis run intervals
-and calls `try_hit_test_children_in_sequence` on each candidate run's leading children along its
-main axis. `RenderGrid::hit_test` binary-searches its committed row intervals and calls
+stayed inside its row interval, falling back to scanning otherwise. `RenderWrap` names its runs by the
+hook `in_runs`: a binary search over where the children start across the runs ends beside the run under
+the position, whose ends are read off the rects, so the wrap keeps no list of runs.
+`RenderGrid::hit_test` binary-searches its committed row intervals and calls
 `try_hit_test_children_in_sequence` on each candidate row's horizontal range when every child has
 a single-row span, stays inside its cell, and appears in row-major order, falling back to scanning
 otherwise. The slivers still test every child. The rows of
@@ -443,7 +435,7 @@ otherwise. The slivers still test every child. The rows of
 axes and directions, all six main and three cross alignments, two spacings, whole and fractional
 sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
 
-### An overflow bar decides its form once, and its intrinsic heights estimate it
+### An overflow bar decides its form once
 
 `RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
 wider than the bar may be, and takes a row when the children and their spacing fit the maximum
@@ -456,29 +448,22 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
 
 - **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
   `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
-  measured to fill stays a row; Flutter compares with a strict `>`. A fitting row up to that
-  tolerance wider than the bar leaves a negative free width, which `End`, `Center` and the
-  spread alignments share out as given.
-- **The intrinsic heights decide the form by the children's maximum intrinsic widths**, each
-  bounded by the queried width as the loosened constraints bound it; Flutter decides by the
-  minimum intrinsic widths, which answers a row's height for a bar that lays out as a column.
-  An intrinsics query cannot ask a child for its dry layout, so this is an estimate: it is the
-  layout's form wherever each child takes that bounded width, and differs where a child takes
-  another, as a line of words that breaks narrower than its maximum intrinsic width does (the
-  layout's row, the intrinsics' column). The dry layout and the dry baseline measure the
-  children as a layout does and take its form.
+  measured to fill stays a row; Flutter compares with a strict `>`. What such a row lacks is not
+  shared out: its children stand from the near edge.
+- **The content is as high as the layout.** One body answers both (ADR-0521 §2), so the children are
+  measured alike and the bar takes the same form. Flutter decides by the minimum intrinsic widths,
+  which answers a row's height for a bar that lays out as a column.
 - **The minimum intrinsic width is the widest child's**, as `RenderWrap`'s is, so the bar
   leaves each child room for its own minimum in either form; Flutter sums the children and
   their spacing, which is the maximum here.
 - **Spread alignments keep the spacing.** `SpaceBetween`, `SpaceAround` and `SpaceEvenly` share
-  out the width left after the spacing, so no gap is narrower than the spacing, except in a
-  row the tolerance lets be wider than the bar, whose gaps share out that excess; Flutter uses
+  out the width left after the spacing, so no gap is narrower than the spacing; Flutter uses
   the spacing only to decide the fit.
 - **An aligned row under an unbounded width keeps its own width** rather than an infinite one.
 - **A negative or non-finite gap is taken as 0**, in both forms and every build profile, so no
   two children overlap and no non-finite offset is published; Flutter uses the value as given.
 - **The baseline is its layout's, dry or not.** Both report the highest child baseline where the
-  child is placed, as Flutter's actual baseline does, and leave a non-finite one out. Flutter's
+  child is placed, as Flutter's actual baseline does. Flutter's
   dry baseline takes, in a column, the first child from the top that has one, which differs
   when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
@@ -489,13 +474,11 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
 (`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-`harness_overflow_bar_mirrors_its_row_in_rtl`), the intrinsics and the breaking child
-(`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`), the column's order
+`harness_overflow_bar_mirrors_its_row_in_rtl`), the height of its content and the breaking child
+(`harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout`), the column's order
 (`harness_overflow_bar_orders_its_column_by_direction`), the baseline
-(`harness_overflow_bar_reports_its_highest_baseline`,
-`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`), an update that relays
-out only when the configuration changes and drops the recorded baselines
-(`harness_overflow_bar_relays_out_only_for_a_changed_configuration`) and the inspector's fields
+(`harness_overflow_bar_reports_its_highest_baseline`)
+and the inspector's fields
 (`harness_overflow_bar_describes_its_configuration`);
 `an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
 
@@ -584,8 +567,7 @@ child edges. Stack takes the highest natural line of the children it shows, alig
 positioned alike, and reads none in its layout (`Line::Highest`);
 `harness_stack_baselines_include_positioned_and_aligned_children`
 checks the live and the dry line and subsequent loss of every natural line.
-Wrap selects the highest positioned child baseline, sharing
-`visit_offsets` between committed positioning and dry-baseline queries;
+Wrap takes the highest one the same way, over the children of its runs and the indicator.
 Theater considers only onstage children and clears its recorded lines when
 none remain. LayoutBuilder's live forwarding does not enable speculative dry
 layout. [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md) records
@@ -696,7 +678,7 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderWrap`, `RenderGrid` and
+`RenderGrid` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
@@ -706,10 +688,7 @@ line. A layout that returns `Err`, or panics and is caught by the pipeline,
 leaves what `begin` wrote: the box clips to the size it keeps, because the
 failed pass already moved children. A box that keeps more records of the pass
 clears beside `begin` the ones paint, hit testing and the semantics visit read,
-and its own decision says what a failure leaves in the others: a `RenderWrap`
-shows nothing, and
-[A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
-says what its split and its room keep.
+and its own decision says what a failure leaves in the others.
 `paint` pushes the clip, and
 `describe_approximate_paint_clip` returns the same rectangle, so the semantics
 walk and the input-region walk cut a child where paint does, as they do under a

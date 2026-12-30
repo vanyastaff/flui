@@ -71,7 +71,7 @@ pub use children::{
 pub use config::OptionalPart;
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
-pub use hooks::{Boundary, Hooks, Line};
+pub use hooks::{Boundary, Hooks, Line, Runs};
 pub(crate) use memory::Rerun;
 pub use memory::{Cx, Decides, Memory, Verdict};
 #[doc(hidden)]

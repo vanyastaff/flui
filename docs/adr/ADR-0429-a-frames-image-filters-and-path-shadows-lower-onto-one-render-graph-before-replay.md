@@ -245,14 +245,15 @@ matrix, and reads up to a texel past what its picture holds (four for a cubic): 
 What a picture of no other filter blurs has a texture without the
 margin a kernel reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs,
 and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The inputs of a sheet
-hold no more pixels together than the attachment, the empty ones between pictures counted, or are one: the picture
+hold no more pixels together than the attachment, the empty ones between pictures counted, or are one, and each may
+be a quarter longer than it up to 2048 texels, which every device holds, since what comes near a camera is spread past the edges of the window: the picture
 past that begins another sheet, which the same segment shows.
 
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
 place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 cards blurred by a
 sigma of 6 is five, in place of 145: one for what they hold, three for the blur, which leaves the enlargement to the page's
-draw (ADR-0506 §3). One of 24 cards turned under a camera is 13, in place of 49:
-three sheets, since each is drawn up to twice as large as it is.
+draw (ADR-0506 §3). One of 24 cards turned under a camera is three, in place of 49, one sheet for them all,
+since each is drawn as large as it shows (ADR-0437 §2).
 
 Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds
 the arenas of every segment, where one segment has its runs joined

@@ -94,6 +94,16 @@ pub(super) fn install_host_storage(config: &crate::app::AppConfig) {
     // Always installed, a refusal included: a run without storage must not
     // inherit the previous run's on this thread.
     APP_RUNTIME.with(|slot| slot.borrow_mut().install_host_storage(store));
+    // An application without a name shares its folders with every other one,
+    // so it keeps no answers there.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    {
+        let folder = storage_dir(config)
+            .and_then(|dir| with_owner_platform(|owner| owner.cache_folder(&dir)).flatten());
+        let kept = folder
+            .map(|folder| crate::app::http_host::kept_answers(folder, config.kept_answers_limit));
+        APP_RUNTIME.with(|slot| slot.borrow().install_kept_answers(kept));
+    }
     // The run's receivers and GPU memory ceiling replace the last run's, for
     // the same reason.
     let memory = APP_RUNTIME.with(|slot| Rc::clone(&slot.borrow().host_memory));
@@ -985,6 +995,13 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                     });
                     #[cfg(not(target_arch = "wasm32"))]
                     if current() {
+                        // A turn of a UI runtime ticks the placements once it
+                        // returns (`HostState::after_turn`); a loop with no window
+                        // open has only this tick. A storage job runs inside no
+                        // runtime, and its panic is held apart like a command's.
+                        if !host.logical().is_executing().unwrap_or(true) {
+                            commands.contain(super::placement::tick);
+                        }
                         let recovery = if first.is_held() {
                             flui_runtime::owner::RecoveryState::PreservingFailure
                         } else {

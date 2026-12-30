@@ -380,6 +380,8 @@ fn a_close_that_finds_the_state_busy_is_carried_over() {
 struct PostedStore {
     inner: MemoryStorage,
     poster: flui_platform::capability::OwnerPoster,
+    /// A write posts its job once this is free.
+    held: Arc<flui_foundation::sync::CrossThreadMutex<()>>,
 }
 
 /// A write's answer and the waker of whoever waits for it.
@@ -427,7 +429,9 @@ impl Storage for PostedStore {
         let slot: WriteSlot = Arc::default();
         let mut job = Some((self.inner.clone(), *name, bytes, Arc::clone(&slot)));
         let poster = self.poster.clone();
+        let held = Arc::clone(&self.held);
         std::thread::spawn(move || {
+            drop(held.lock());
             let _ = poster.post(move || {
                 let Some((inner, name, bytes, answer)) = job.take() else {
                     return;
@@ -469,6 +473,7 @@ fn the_final_flush_takes_answers_posted_to_the_owner() {
             Ok(StorageHandle::new(Arc::new(PostedStore {
                 inner: provided.clone(),
                 poster: ctx.owner().clone(),
+                held: Arc::default(),
             }) as Arc<dyn Storage>))
         });
     let (run, _clock) = start_on_manual_clock(application);
@@ -631,4 +636,258 @@ impl Storage for OrderedStore {
     ) -> flui_platform::StorageFuture<flui_platform::CopiedAside> {
         self.inner.copy_aside(name)
     }
+}
+
+/// An open through `Windows` whose window waits for its placement read, with
+/// the loop that runs it.
+fn held_open(storage: &MemoryStorage) -> (HeadlessRunHandle, ManualClock, flui_view::OpenWindow) {
+    let capability: Rc<std::cell::RefCell<Option<flui_view::Windows>>> = Rc::default();
+    let ready = Rc::clone(&capability);
+    // A resident run whose window is still to open, which no exit policy ends.
+    let kept = AppConfig::new()
+        .restore_placement(NAME)
+        .exit_policy(crate::ExitPolicy::ExplicitQuit);
+    let application = remembering(storage)
+        .config(kept)
+        .on_ready(move |_, windows| {
+            ready.replace(windows);
+        });
+    let clock = ManualClock::new();
+    let run = HeadlessRun::start_resident_on_clock(
+        application,
+        |_| flui_widgets::SizedBox::shrink(),
+        clock.clone(),
+    );
+    run.run_owner_turn();
+    let windows = capability
+        .borrow_mut()
+        .take()
+        .expect("the desktop runner hands on_ready the capability");
+    let opened = windows
+        .open(
+            flui_view::NewWindow::new(),
+            flui_widgets::SizedBox::new(10.0, 10.0),
+        )
+        .expect("the runner admits the open");
+    super::super::window_host::waiting_opens_remember(&NAME);
+    run.run_owner_turn();
+    let state = opened.state();
+    assert!(
+        matches!(state, flui_view::OpenState::Opening) && run.open_windows().is_empty(),
+        "the open waits for its read: {state:?}"
+    );
+    assert_eq!(waited_for(), 1, "and the loop waits for its window");
+    (run, clock, opened)
+}
+
+/// How many windows the loop waits for that are not installed yet.
+fn waited_for() -> usize {
+    APP_RUNTIME.with(|slot| {
+        slot.borrow()
+            .pending_window_reservations
+            .load(std::sync::atomic::Ordering::Acquire)
+    })
+}
+
+/// An open its placement read holds is answered as any other: open, where
+/// storage says, once the read answers; open at its default at the read's
+/// bound; and failed when the loop ends first.
+#[test]
+fn an_open_held_by_its_placement_read_is_answered_once_the_read_settles() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Settled {
+        Answered,
+        AtItsBound,
+        LoopEnded,
+    }
+    for settled in [Settled::Answered, Settled::AtItsBound, Settled::LoopEnded] {
+        let storage = MemoryStorage::new();
+        storage.put(&NAME, stored().to_bytes());
+        let held = storage.hold_reads();
+        let (run, clock, opened) = held_open(&storage);
+        match settled {
+            Settled::Answered => {
+                drop(held);
+                run.run_owner_turn();
+            }
+            Settled::AtItsBound => {
+                clock.advance(RECALL_BOUND);
+                turn_at(&run, &clock);
+            }
+            Settled::LoopEnded => {
+                run.join().expect("the run ends");
+                let state = opened.state();
+                assert!(
+                    matches!(
+                        state,
+                        flui_view::OpenState::Failed(flui_view::OpenError::LoopGone)
+                    ),
+                    "the loop's end fails the open: {state:?}"
+                );
+                continue;
+            }
+        }
+        for _ in 0..3 {
+            run.run_owner_turn();
+        }
+        let state = opened.state();
+        assert!(state.is_open(), "{settled:?}: {state:?}");
+        assert_eq!(waited_for(), 0, "{settled:?}: nothing is waited for");
+        assert_eq!(
+            content_size(&run) == Size::new(640.0, 480.0),
+            settled == Settled::Answered,
+            "{settled:?}: only a read that answered in time places the window"
+        );
+        run.join().expect("the run ends");
+    }
+}
+
+/// An open let go while its placement read holds it opens no window that
+/// stays: its root is gone when the read answers, and the loop stops waiting.
+#[test]
+fn an_open_let_go_while_its_placement_read_holds_it_leaves_no_window() {
+    let storage = MemoryStorage::new();
+    storage.put(&NAME, stored().to_bytes());
+    let held = storage.hold_reads();
+    let (run, _clock, opened) = held_open(&storage);
+    drop::<flui_view::OpenWindow>(opened);
+    drop(held);
+    for _ in 0..3 {
+        run.run_owner_turn();
+    }
+    assert!(run.open_windows().is_empty(), "no window is left");
+    assert_eq!(waited_for(), 0, "the loop waits for none");
+    run.join().expect("the run ends");
+}
+
+/// What a window leaves as it closes is stored while the application runs on
+/// with no window: the owner's wake takes the answers its storage posts, with
+/// no UI runtime left to give a turn.
+///
+/// Fails if only a UI runtime's turn takes them: the placement then waits for
+/// the next window or the end of the loop.
+#[test]
+fn the_last_windows_placement_is_stored_while_no_window_is_open() {
+    let inner = MemoryStorage::new();
+    let provided = inner.clone();
+    let writes: Arc<flui_foundation::sync::CrossThreadMutex<()>> = Arc::default();
+    let held = Arc::clone(&writes);
+    let application = Application::new()
+        .config(
+            AppConfig::new()
+                .restore_placement(NAME)
+                .exit_policy(crate::ExitPolicy::ExplicitQuit),
+        )
+        .capability::<StorageCapability>(move |ctx: &ProviderContext<'_>| {
+            Ok(StorageHandle::new(Arc::new(PostedStore {
+                inner: provided.clone(),
+                poster: ctx.owner().clone(),
+                held: Arc::clone(&writes),
+            }) as Arc<dyn Storage>))
+        });
+    let (run, _clock) = start_on_manual_clock(application);
+    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let turns_until = |stored: &dyn Fn() -> bool| {
+        while !stored() && std::time::Instant::now() < given_up {
+            run.run_owner_turn();
+            std::thread::yield_now();
+        }
+        stored()
+    };
+    assert!(
+        turns_until(&|| inner.contents(&NAME).is_some()),
+        "the window stores where it opened"
+    );
+    let opened_at = inner.contents(&NAME);
+    let held = held.lock();
+    let window = run.open_windows().remove(0);
+    window.simulate_move(Point::new(321.0, 123.0));
+    assert!(window.simulate_close(), "the user closes the window");
+    drop(window);
+    assert!(run.open_windows().is_empty(), "no window is open");
+    // The last window's own turn is over before its storage answers.
+    for _ in 0..3 {
+        run.run_owner_turn();
+    }
+    drop(held);
+
+    assert!(
+        turns_until(&|| inner.contents(&NAME) != opened_at),
+        "where the user left it is stored"
+    );
+    let stored = inner
+        .contents(&NAME)
+        .and_then(|bytes| WindowPlacement::from_bytes(&bytes).ok())
+        .and_then(|placement| placement.offset);
+    assert_eq!(
+        stored,
+        PlacementOffset::try_new(Point::new(321.0, 123.0)).ok(),
+        "at the place the user left it"
+    );
+    run.join().expect("the run ends");
+}
+
+/// A storage provider's job that panics at an owner turn costs the turn none
+/// of its work: a quit accepted before it is carried out in the same turn.
+///
+/// Fails if the job's panic is held with those of the turn's own steps, which
+/// a held failure stops: the quit then waits for a wake nobody owes it.
+#[test]
+fn a_storage_job_that_panics_leaves_the_turn_its_quit() {
+    type Handles = (
+        Option<flui_platform::capability::OwnerPoster>,
+        Option<crate::AppHandle>,
+    );
+    let kept: Rc<std::cell::RefCell<Handles>> = Rc::default();
+    let provided = Rc::clone(&kept);
+    let ready = Rc::clone(&kept);
+    let application = Application::new()
+        .config(
+            AppConfig::new()
+                .restore_placement(NAME)
+                .exit_policy(crate::ExitPolicy::ExplicitQuit),
+        )
+        .on_ready(move |handle, _| ready.borrow_mut().1 = Some(handle.clone()))
+        .capability::<StorageCapability>(move |ctx: &ProviderContext<'_>| {
+            provided.borrow_mut().0 = Some(ctx.owner().clone());
+            Ok(StorageHandle::new(
+                Arc::new(MemoryStorage::new()) as Arc<dyn Storage>
+            ))
+        });
+    let (run, _clock) = start_on_manual_clock(application);
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    let (poster, handle) = kept.take();
+    let (poster, handle) = (
+        poster.expect("the provider was asked"),
+        handle.expect("the application is ready"),
+    );
+    // No window is left, so only the owner's wake runs the job.
+    let window = run.open_windows().remove(0);
+    assert!(window.simulate_close(), "the user closes the window");
+    drop(window);
+    run.run_owner_turn();
+    assert!(run.is_running(), "the application stays with no window");
+
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let job_ran = Arc::clone(&ran);
+    poster
+        .post(move || {
+            job_ran.store(true, std::sync::atomic::Ordering::Relaxed);
+            panic!("a storage job fails");
+        })
+        .expect("the owner takes the job");
+    handle.request_quit().expect("the quit is accepted");
+    for _ in 0..3 {
+        let _panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.run_owner_turn();
+        }));
+    }
+    assert!(
+        ran.load(std::sync::atomic::Ordering::Relaxed),
+        "the job ran"
+    );
+    assert!(!run.is_running(), "the application quit");
+    drop(run);
 }

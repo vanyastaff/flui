@@ -199,6 +199,15 @@ pub struct AppConfig {
     /// with [`Self::storage_dir`].
     pub(crate) storage_dir: Option<flui_platform::AppDataDir>,
 
+    /// The most bytes the kept answers of servers take, set with
+    /// [`Self::kept_answers_limit`].
+    #[cfg(feature = "http")]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a browser keeps answers in a cache of its own")
+    )]
+    pub(crate) kept_answers_limit: u64,
+
     /// The storage name a window's placement is kept under, set with
     /// [`Self::restore_placement`].
     pub(crate) placement: Option<flui_platform::StorageName>,
@@ -284,6 +293,8 @@ impl Default for AppConfig {
             #[cfg(not(target_arch = "wasm32"))]
             services: Vec::new(),
             storage_dir: None,
+            #[cfg(feature = "http")]
+            kept_answers_limit: 256 * 1024 * 1024,
             placement: None,
             memory_reclaimers: MemoryReceivers::default(),
             fragment_programs: Vec::new(),
@@ -1000,6 +1011,27 @@ impl AppConfig {
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn storage_dir(mut self, dir: flui_platform::AppDataDir) -> Self {
         self.storage_dir = Some(dir);
+        self
+    }
+
+    /// Bound at `bytes` what the answers of servers take on the disk, 256 MiB
+    /// unless said; 0 keeps none (ADR-0612).
+    ///
+    /// Kept are the answers to requests that ask for it
+    /// ([`HttpRequest::keep`](flui_platform::http::HttpRequest::keep)), as the
+    /// pictures of `NetworkImage` do, so that the next start shows them without
+    /// the network. They lie in the system's folder for what may be lost, under
+    /// the name of [`Self::storage_dir`] or the application's identifier; a
+    /// desktop application with neither keeps none. Past the bound those used
+    /// longest ago go, and one answer takes an eighth of it at most. With 0
+    /// those of an earlier run go too, once a widget asks for the HTTP client.
+    /// [`Http::forget_kept`](flui_platform::http::Http::forget_kept)
+    /// removes them all. A browser keeps answers in a cache of its own, by its
+    /// own bound.
+    #[cfg(feature = "http")]
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn kept_answers_limit(mut self, bytes: u64) -> Self {
+        self.kept_answers_limit = bytes;
         self
     }
 

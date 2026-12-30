@@ -4,7 +4,7 @@
 //!
 //! The expected numbers follow Flutter 3.50.1's algorithm for the same render
 //! object (`RenderPositionedBox`, `RenderFlex`, `RenderStack`, `RenderWrap`,
-//! `RenderFittedBox` with `applyBoxFit`, `RenderListBody`, `RenderFlow`,
+//! `RenderFittedBox` with `applyBoxFit`, `RenderFlow`,
 //! `RenderTable`, `RenderOverflowBar`, the intrinsic, overflow and custom
 //! layout boxes, …), and each case's comment gives the formula it comes from.
 //! A table collects every mismatching case before it fails, so one broken
@@ -35,10 +35,10 @@ use flui_objects::{
     RenderConstraintsTransformBox, RenderCustomMultiChildLayoutBox,
     RenderCustomSingleChildLayoutBox, RenderFittedBox, RenderFlex, RenderFlow,
     RenderFractionalTranslation, RenderFractionallySizedBox, RenderIndexedStack,
-    RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox, RenderListBody,
-    RenderOverflowBar, RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, RenderStack,
-    RenderTable, RenderTransform, RenderWrap, StackFit, TrackSize, TranslationFraction,
-    VerticalDirection, WrapAlignment, WrapCrossAlignment,
+    RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox, RenderOverflowBar,
+    RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
+    RenderTransform, RenderWrap, StackFit, TrackSize, TranslationFraction, VerticalDirection,
+    WrapAlignment, WrapCrossAlignment,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -1004,8 +1004,11 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
         })
     };
     let mut run = frame(
-        box_node(Mounted::new(RenderIntrinsicHeight::new()))
-            .child(box_node(RenderWrap::new()).label("wrap").child(wide())),
+        box_node(Mounted::new(RenderIntrinsicHeight::new())).child(
+            box_node(Mounted::new(RenderWrap::new()))
+                .label("wrap")
+                .child(wide()),
+        ),
         BoxConstraints::new(0.0, 100.0, 0.0, 1000.0),
     );
     let wrap = run.id("wrap");
@@ -1016,9 +1019,11 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
 
     let mut run = frame(
         box_node(Mounted::new(RenderIntrinsicWidth::new(None, None))).child(
-            box_node(RenderWrap::new().with_direction(Axis::Vertical))
-                .label("wrap")
-                .child(box_node(Mounted::new(RenderRotatedBox::new(1))).child(wide())),
+            box_node(Mounted::new(
+                RenderWrap::new().with_direction(Axis::Vertical),
+            ))
+            .label("wrap")
+            .child(box_node(Mounted::new(RenderRotatedBox::new(1))).child(wide())),
         ),
         BoxConstraints::new(0.0, 1000.0, 0.0, 100.0),
     );
@@ -1029,7 +1034,7 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
 
     for direction in [Axis::Horizontal, Axis::Vertical] {
         let mut run = frame(
-            box_node(RenderWrap::new().with_direction(direction)).label("wrap"),
+            box_node(Mounted::new(RenderWrap::new().with_direction(direction))).label("wrap"),
             BoxConstraints::UNCONSTRAINED,
         );
         let wrap = run.id("wrap");
@@ -1647,7 +1652,7 @@ fn wrap_run(wrap: RenderWrap, vertical: bool) -> FrameRun {
         wrap.with_direction(Axis::Horizontal)
     };
     frame(
-        over(box_node(wrap), children),
+        over(box_node(Mounted::new(wrap)), children),
         BoxConstraints::tight(Size::new(200.0, 200.0)),
     )
 }
@@ -2616,16 +2621,27 @@ pub(super) fn harness_transform_and_fractional_translation_move_only_paint() {
 }
 
 // ============================================================================
-// RenderListBody
+// RenderFlex as `ListBody` sets it up
 // ============================================================================
 
-/// `RenderListBody.performLayout`: each child is laid out tight to the cross
-/// axis's maximum and unbounded along the main axis; the main extent is the
-/// sum of the children's, and the box is `constraints.constrain(main, cross
-/// max)`. A forward direction places child `i` at the sum of the extents
-/// before it; a reversed one at `sum − (extents up to and including i)`,
-/// measured from the sum, not from the constrained size.
-pub(super) fn harness_list_body_stacks_its_children_along_each_direction() {
+/// The flex of a `ListBody` widget: as long as its children, each stretched across it, begun at the
+/// edge `direction` comes from.
+fn list(direction: AxisDirection) -> RenderFlex {
+    match direction {
+        AxisDirection::TopToBottom => RenderFlex::column(),
+        AxisDirection::BottomToTop => {
+            RenderFlex::column().with_vertical_direction(VerticalDirection::Up)
+        }
+        AxisDirection::LeftToRight => RenderFlex::row(),
+        AxisDirection::RightToLeft => RenderFlex::row().with_text_direction(TextDirection::Rtl),
+    }
+    .with_main_axis_size(MainAxisSize::Min)
+    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+}
+
+/// Each child is as wide as the list may be and takes what it needs along it. A list held longer than
+/// its children keeps them at the edge it begins at.
+pub(super) fn harness_flex_as_a_list_stacks_its_children_along_each_direction() {
     let mut mismatches = Mismatches::default();
     let vertical = BoxConstraints::new(0.0, 100.0, 0.0, INF);
     let horizontal = BoxConstraints::new(0.0, INF, 0.0, 50.0);
@@ -2685,23 +2701,23 @@ pub(super) fn harness_list_body_stacks_its_children_along_each_direction() {
             ],
         ),
         (
-            // the box grows to the minimum height 100, and the reversed
-            // children still count from the sum 60: y = 40, 30, 0
+            // the box grows to the minimum height 100, and the list begins at its
+            // bottom edge: y = 80, 70, 40
             "bottom to top under a minimum height",
             AxisDirection::BottomToTop,
             BoxConstraints::new(0.0, 100.0, 100.0, INF),
             Size::new(100.0, 100.0),
             [
-                placed(0.0, 40.0, 100.0, 20.0),
-                placed(0.0, 30.0, 100.0, 10.0),
-                placed(0.0, 0.0, 100.0, 30.0),
+                placed(0.0, 80.0, 100.0, 20.0),
+                placed(0.0, 70.0, 100.0, 10.0),
+                placed(0.0, 40.0, 100.0, 30.0),
             ],
         ),
     ];
     for (name, direction, constraints, size, expected) in cases {
         let run = frame(
             over(
-                box_node(RenderListBody::with_axis_direction(direction)),
+                box_node(Mounted::new(list(direction))),
                 vec![leaf(30.0, 20.0), leaf(50.0, 10.0), leaf(40.0, 30.0)],
             ),
             constraints,
@@ -2709,13 +2725,13 @@ pub(super) fn harness_list_body_stacks_its_children_along_each_direction() {
         mismatches.check(name, "box size", run.box_geometry(run.root()), size);
         mismatches.check(name, "children", placements(&run, 3), expected.to_vec());
     }
-    mismatches.assert_none("list body directions");
+    mismatches.assert_none("list directions");
 }
 
-/// `RenderListBody` intrinsics sum along the main axis and take the maximum
+/// The content sizes of such a flex sum along the main axis and take the maximum
 /// along the cross axis, in both forward and reversed directions.
 #[test]
-fn harness_list_body_intrinsics_sum_main_axis_and_max_cross_axis() {
+fn harness_flex_as_a_list_sums_its_content_along_itself_and_takes_the_widest_across() {
     let mut mismatches = Mismatches::default();
     let vertical = BoxConstraints::new(0.0, 100.0, 0.0, INF);
     let horizontal = BoxConstraints::new(0.0, INF, 0.0, 50.0);
@@ -2754,7 +2770,7 @@ fn harness_list_body_intrinsics_sum_main_axis_and_max_cross_axis() {
     for (name, direction, constraints, expected_w, expected_h) in cases {
         let mut run = frame(
             over(
-                box_node(RenderListBody::with_axis_direction(direction)),
+                box_node(Mounted::new(list(direction))),
                 vec![leaf(30.0, 20.0), leaf(50.0, 10.0), leaf(40.0, 30.0)],
             ),
             constraints,
@@ -2785,7 +2801,7 @@ fn harness_list_body_intrinsics_sum_main_axis_and_max_cross_axis() {
             expected_h,
         );
     }
-    mismatches.assert_none("list body intrinsics");
+    mismatches.assert_none("list intrinsics");
 }
 
 // ============================================================================
@@ -3935,14 +3951,14 @@ pub(super) fn harness_overflow_bar_places_its_column_for_each_alignment_and_dire
     for (name, direction, alignment, text_direction, xs, ys) in cases {
         let run = frame(
             over(
-                box_node(
+                box_node(Mounted::new(
                     RenderOverflowBar::new()
                         .with_spacing(8.0)
                         .with_overflow_spacing(5.0)
                         .with_overflow_direction(direction)
                         .with_overflow_alignment(alignment)
                         .with_text_direction(text_direction),
-                ),
+                )),
                 vec![leaf(30.0, 20.0), leaf(40.0, 10.0), leaf(20.0, 30.0)],
             ),
             BoxConstraints::new(0.0, 50.0, 0.0, 200.0),

@@ -662,20 +662,13 @@ impl RenderNode {
     /// clip alone is left: an opacity, its fade and a filter may colour or clear pixels nothing is
     /// drawn on, and a transform would be a layer around nothing.
     #[inline]
-    pub fn paint_effects(&self) -> crate::traits::PaintEffects {
+    pub fn paint_effects(&self) -> Option<crate::traits::PaintEffects> {
         let size = self.committed_size();
-        // Written once, where the caller reads it: every painted node answers, and the answer is
-        // some hundreds of bytes.
         if !self.children().is_empty() || self.draws_itself() {
             return with_entry!(self, entry => entry.render_object().paint_effects(size));
         }
-        let mut effects = with_entry!(self, entry => entry.render_object().paint_effects(size));
-        effects.filter = None;
-        effects.opacity = None;
-        effects.fade = None;
-        effects.transform = None;
-        effects.track = None;
-        effects
+        let clip = with_entry!(self, entry => entry.render_object().paint_effects(size))?.clip?;
+        Some(crate::traits::PaintEffects::NONE.with_clip(clip))
     }
 
     /// How far this node's whole drawing is shown from where it lies, at its committed size
@@ -881,7 +874,7 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
     }
 
-    /// Records whether every child of this node was laid out by the layout
+    /// Records whether every child of this node that the layout did not leave out was laid out by the layout
     /// being committed and is hit only inside its own size
     /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`). The box walk alone reads it; a child a sliver placed
     /// under a transform is hit where the transform puts it.
@@ -901,7 +894,7 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().targets())
     }
 
-    /// Whether this node's last committed layout laid out every child and
+    /// Whether this node's last committed layout laid out every child that it did not leave out, and
     /// each is hit only inside its own size. It describes that layout, so a
     /// reader checks [`Self::needs_layout`] too.
     #[inline]

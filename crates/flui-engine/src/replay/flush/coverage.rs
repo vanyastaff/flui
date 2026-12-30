@@ -59,13 +59,12 @@ pub(super) fn run_needs_portable(
         // (`PipelineKey::for_tiles`).
         DrawRun::PathTiles(_) => false,
         DrawRun::ShaderFill(_) => segment.fill_pass(&run.kind) == Some(FillPass::Own),
-        // All gradient shaders apply SDF edge AA, including zero-radius
-        // rectangles. Neither corner radii nor the clip chain can rule out
-        // partial coverage; Paint::anti_alias is not carried by gradient
-        // instances.
+        // The shader smooths the edge of every other box, one with square corners too: neither corner
+        // radii nor the clip chain rules out partial coverage, and `Paint::anti_alias` is not carried
+        // by gradient instances.
         gradient => segment
             .gradient_spans(gradient)
-            .any(|(_, span)| needs_portable(device, span.blend)),
+            .any(|(_, span)| span.covers_in_part(run) && needs_portable(device, span.blend)),
     }
 }
 
@@ -654,7 +653,7 @@ impl GpuReplay {
                     target,
                     &crop,
                     run.blend,
-                    TessellatedEdges::from_present(run.mesh.is_some()),
+                    TessellatedEdges::from_present(run.mesh().is_some()),
                     run.single_coverage,
                     |device, pipelines, pass| {
                         let (samples, depth) = (pass.samples(), pass.depth_use());
@@ -682,12 +681,12 @@ impl GpuReplay {
         run: &GradientRun,
         mesh: Option<&MeshBuffers>,
     ) -> std::ops::Range<u32> {
-        if let Some(range) = &run.mesh {
+        if let Some(range) = run.mesh() {
             mesh.expect("BUG: a segment with a mesh run uploads its gradient mesh")
                 .bind(pass);
             return range.clone();
         }
         self.quads.bind(pass);
-        self.quads.of_box()
+        self.quads.of_gradient(&run.form)
     }
 }

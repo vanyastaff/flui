@@ -367,6 +367,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 # instead, so neither is there.
 dirs = { workspace = true }
 tempfile = { workspace = true }
+# The names of the kept answers' files, and whether each is whole (`http::blocking`).
+sha2 = { workspace = true, optional = true }
 
 # The `http` feature's client on the native hosts without a system HTTP stack
 # (`http::UreqClient`). rustls is named here for its provider, aws-lc-rs,
@@ -766,9 +768,10 @@ x11 = [
 # The built-in HTTP client of the native hosts without a system stack (Linux
 # and the BSDs): ureq over rustls with the platform's verifier
 # (`http::UreqClient`, ADR-0280 §3). Every other target
-# sends through its system's stack, and there the feature adds nothing.
+# sends through its system's stack, and there the feature adds the hash of the
+# kept answers' names alone (none on the Web, whose page keeps them).
 # flui-app's `http` feature turns it on.
-http = ["dep:ureq", "dep:rustls", "dep:flate2"]
+http = ["dep:ureq", "dep:rustls", "dep:flate2", "dep:sha2"]
 
 # One instance of an application per user session (`CurrentHost::start_single`,
 # ADR-0254 §4): on Wayland and X11 the first process owns its app id on the

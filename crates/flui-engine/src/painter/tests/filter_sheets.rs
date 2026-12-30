@@ -452,10 +452,12 @@ fn mapped_pictures_in_one_sheet_look_as_in_their_own() {
     );
 }
 
-/// Cards turned under a camera share the textures that hold what they show and the passes that turn them: those
-/// drawn twice as large as they are, as many of these here, fill more than one sheet of the size of the window.
+/// Cards turned under a camera share the textures that hold what they show and the passes that turn them. Those
+/// that state their boxes are drawn no larger than they show, and all of these fit one sheet; those that
+/// state none are drawn twice as large, and as many fill more than one of the size of the window.
 ///
-/// Red-check: leave the input where its parent draws it in `FramePainter::open_projection`.
+/// Red-check: leave the input where its parent draws it in `FramePainter::open_projection`, or leave the
+/// extent out there.
 ///
 /// ```diff
 /// src/painter/projective.rs
@@ -463,26 +465,37 @@ fn mapped_pictures_in_one_sheet_look_as_in_their_own() {
 /// +let _ = shown;
 /// +let origin = pivot;
 /// ```
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -PlaneMap::Projective(plane) => self.open_projection(plane, layer.extent()),
+/// +PlaneMap::Projective(plane) => self.open_projection(plane, None),
+/// ```
 #[test]
 fn turned_cards_share_their_textures_and_passes() {
     let mut stage = Stage::new(WINDOW);
-    let page = |painter: &mut FramePainter| {
-        for at in 0..24 {
-            let angle = 0.1 + f64::from(at) / 40.0;
-            turned(painter, card(at), [angle, 0.0], |painter| {
-                fill(
-                    painter,
-                    Rect::from_xywh(0.0, 0.0, 80.0, 80.0),
-                    Color::rgb(200, 90, 40),
-                );
-            });
+    let page = |states_boxes: bool| {
+        move |painter: &mut FramePainter| {
+            for at in 0..24 {
+                let angle = 0.1 + f64::from(at) / 40.0;
+                let own = Rect::from_xywh(0.0, 0.0, 80.0, 80.0);
+                let mut layer = TransformLayer::at_rest(turn(card(at), [angle, 0.0]));
+                if states_boxes {
+                    layer = layer.holding(own);
+                }
+                let scope = painter.open_transform_layer(&layer);
+                fill(painter, own, Color::rgb(200, 90, 40));
+                painter.close_transform_layer(scope);
+            }
         }
     };
-    let (own, shared) = (
-        frame(&mut stage, true, page),
-        frame(&mut stage, false, page),
-    );
-    assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
-    assert_eq!(own.work.render_passes, 73);
-    assert_eq!(shared.work.render_passes, 13);
+    for (states_boxes, passes) in [(false, 12), (true, 3)] {
+        let (own, shared) = (
+            frame(&mut stage, true, page(states_boxes)),
+            frame(&mut stage, false, page(states_boxes)),
+        );
+        assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
+        assert_eq!(own.work.render_passes, 73);
+        assert_eq!(shared.work.render_passes, passes, "boxes: {states_boxes}");
+    }
 }

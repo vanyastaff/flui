@@ -587,17 +587,13 @@ impl DrawSegment {
             ),
         ] {
             for run in captured {
-                let mesh = run
-                    .mesh
-                    .as_ref()
-                    .map(|mesh| mesh.start + index_base..mesh.end + index_base);
                 Self::push_gradient_span(
                     budget,
                     runs,
                     scissor,
                     run.blend,
                     run.count,
-                    mesh,
+                    run.form.after_indices(index_base),
                     run.single_coverage,
                 );
             }

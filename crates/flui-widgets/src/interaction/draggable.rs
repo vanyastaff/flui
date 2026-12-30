@@ -25,6 +25,7 @@ use flui_interaction::drag::{
     AllowedActions, DragAndDrop, DragItem, DragObserver, DragOutcome, DragPoint, DragReach,
     DragSession, DragStage, DragTrigger, MoveOutcome,
 };
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
     events::PointerEvent,
@@ -54,7 +55,6 @@ use super::gesture_alternatives::{
 };
 use super::over_popups::OverPopups;
 use super::recognizer_attachment::RecognizerAttachment;
-use crate::interaction::told_gestures::ToldGestures;
 use crate::overlay::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
 use crate::surface_point::surface_point_in_window;
 use crate::{IgnorePointer, Listener, MouseRegion, Positioned, Stack};
@@ -166,7 +166,7 @@ pub struct Draggable {
     reach: Option<DragReach>,
     frame: Option<FeedbackFrame>,
     /// What it tells an audit in place of all it takes.
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     #[view(site)]
     site: CreationSite,
 }
@@ -215,7 +215,7 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         })
     }
@@ -239,7 +239,7 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         }
     }
@@ -273,8 +273,8 @@ impl Draggable {
     }
 
     /// Answer an audit as `told` says, while the drag may have nothing to do.
-    pub(crate) fn told_gestures(mut self, told: ToldGestures) -> Self {
-        self.told_gestures = Some(told);
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -1153,7 +1153,7 @@ impl ViewState<Draggable> for DraggableState {
                 let source = Rc::downgrade(&self.source);
                 move |_ctx, dispatch| forget_contact(&source, dispatch.local)
             })
-            .told_gestures(view.told_gestures.clone())
+            .told_gestures(view.told_gestures)
             .recognizer(&self.drag_attachment);
         if view.trigger == DragTrigger::LongPress {
             listener = listener.recognizer(&self.hold_attachment);

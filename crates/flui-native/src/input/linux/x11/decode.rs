@@ -677,6 +677,7 @@ impl X11Pointers {
 
     /// No more than one master pointer is there, so no more than one master
     /// keyboard, which comes with it.
+    #[cfg(x11_host)]
     pub(crate) fn has_one_master(&self) -> bool {
         self.masters.len() <= 1
     }
