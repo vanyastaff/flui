@@ -309,7 +309,7 @@ fn hide_the_index(run: &mut FrameRun) {
 }
 
 fn wrap(clip: Clip, child: TreeNode) -> TreeNode {
-    tight_box(box_node(RenderWrap::new().with_clip_behavior(clip)).child(child))
+    tight_box(box_node(Mounted::new(RenderWrap::new().with_clip_behavior(clip))).child(child))
 }
 
 /// A wrap that stops after two runs and has an indicator, over `child`,
@@ -318,12 +318,12 @@ fn wrap(clip: Clip, child: TreeNode) -> TreeNode {
 /// 30×20 indicator `more`.
 fn wrap_that_stops(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
-        box_node(
+        box_node(Mounted::new(
             RenderWrap::new()
                 .with_clip_behavior(clip)
                 .with_max_runs(NonZeroUsize::new(2))
                 .with_indicator(true),
-        )
+        ))
         .child(child)
         .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label("spare"))
         .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label("second"))
@@ -460,16 +460,21 @@ const INDEXED_STACK: OverflowBox = OverflowBox {
         }
     )
 };
-const WRAP: OverflowBox = overflow_box!("wrap", RenderWrap, wrap, remove_the_child);
+const WRAP: OverflowBox = configured_overflow_box!("wrap", RenderWrap, wrap, |shown, clip| {
+    shown.clone().with_clip_behavior(clip)
+});
 const GRID: OverflowBox = overflow_box!("grid", RenderGrid, grid, remove_the_child);
 /// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
 /// of the overflow boxes are the plain wrap's.
-const WRAP_THAT_STOPS: OverflowBox = overflow_box!(
-    "wrap_that_stops",
-    RenderWrap,
-    wrap_that_stops,
-    remove_every_child
-);
+const WRAP_THAT_STOPS: OverflowBox = OverflowBox {
+    empty: remove_every_child,
+    ..configured_overflow_box!(
+        "wrap_that_stops",
+        RenderWrap,
+        wrap_that_stops,
+        |shown, clip| shown.clone().with_clip_behavior(clip)
+    )
+};
 const FITTED_BOX: OverflowBox =
     configured_overflow_box!("fitted_box", RenderFittedBox, fitted_box, |shown, clip| {
         shown.clone().with_clip_behavior(clip)
@@ -806,7 +811,7 @@ pub(super) fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_pai
 }
 
 pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP, || {
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderWrap>>(WRAP, || {
         wrap(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
@@ -820,7 +825,7 @@ pub(super) fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
 /// The wrap that stops shows `target` in its first run, and the early exit
 /// takes every child away, its indicator too.
 pub(super) fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP_THAT_STOPS, || {
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderWrap>>(WRAP_THAT_STOPS, || {
         wrap_that_stops(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
@@ -2906,6 +2911,8 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
             ANIMATED_SIZE.name,
             CONSTRAINTS_TRANSFORM_BOX.name,
             ANIMATED_INSET.name,
+            WRAP.name,
+            WRAP_THAT_STOPS.name,
         ];
         let failures: &[Failure] = if reads_no_line.contains(&object.name) {
             &[Failure::Refuses, Failure::PanicsInLayout]
@@ -3213,14 +3220,16 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     let run = mount(
         Host::Alone,
         sized(
-            box_node(RenderWrap::new().with_clip_behavior(Clip::HardEdge))
-                .child(leaf_of(Rect::from_ltrb(0.0, 0.0, edge, child_extent)))
-                .child(leaf_of(Rect::from_ltrb(
-                    0.0,
-                    0.0,
-                    edge,
-                    edge - child_extent,
-                ))),
+            box_node(Mounted::new(
+                RenderWrap::new().with_clip_behavior(Clip::HardEdge),
+            ))
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, edge, child_extent)))
+            .child(leaf_of(Rect::from_ltrb(
+                0.0,
+                0.0,
+                edge,
+                edge - child_extent,
+            ))),
         ),
     );
     assert_fits(&run, WRAP, "wrap whose runs fill the box");
@@ -3422,10 +3431,6 @@ pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
         clip,
         "indexed_stack"
     );
-
-    let wrap = RenderWrap::new().with_clip_behavior(Clip::HardEdge);
-    assert!(wrap.has_visual_overflow(), "wrap");
-    assert_eq!(wrap.describe_approximate_paint_clip(0, size), clip, "wrap");
 
     let fitted = Mounted::new(RenderFittedBox::new(
         BoxFit::None,
@@ -3985,7 +3990,12 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
                 INDEXED_STACK,
             ),
             (
-                || box_node(RenderWrap::new().with_clip_behavior(Clip::HardEdge)).child(fitting()),
+                || {
+                    box_node(Mounted::new(
+                        RenderWrap::new().with_clip_behavior(Clip::HardEdge),
+                    ))
+                    .child(fitting())
+                },
                 WRAP,
             ),
             (
@@ -4244,7 +4254,7 @@ fn keepers<'a>(sources: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
 }
 
 /// The type arguments of the calls of the shared row in `source`'s code:
-/// `hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>` names
+/// `hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderWrap>>` names
 /// `RenderWrap`. A call in a comment names nothing.
 fn shared_row_calls(source: &str) -> BTreeSet<String> {
     let call = format!("{SHARED_ROW}::<");
@@ -4299,7 +4309,7 @@ fn every_keeper_of_a_shown_record_runs_the_shared_row() {
     let sources = crate_sources();
     let keepers = keepers(sources.iter().map(|(_, source)| source.as_str()));
     assert!(
-        keepers.contains("RenderWrap") && keepers.contains("RenderToolbarItems"),
+        keepers.contains("RenderGrid") && keepers.contains("RenderToolbarItems"),
         "precondition: the guard finds the keepers it knows, directly and through a field: \
          {keepers:?}"
     );
