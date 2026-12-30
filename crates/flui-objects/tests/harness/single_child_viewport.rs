@@ -589,7 +589,8 @@ pub(super) fn harness_single_child_viewport_wraps_its_child_before_it_scrolls() 
         for (what, room, size, content, left_to_scroll) in cases {
             let what = format!("{direction:?}: {what}");
             let axis = direction.axis();
-            let mut runs = box_node(RenderWrap::new().with_direction(axis)).label("content");
+            let mut runs =
+                box_node(Mounted::new(RenderWrap::new().with_direction(axis))).label("content");
             for _ in 0..4 {
                 let one = sized(direction, 40.0, 10.0);
                 runs = runs.child(box_node(RenderColoredBox::red(one.width, one.height)));
