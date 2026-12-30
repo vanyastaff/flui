@@ -529,8 +529,8 @@ fn a_target_goes_along_the_map_of_the_normals() {
 /// Red-check: the sampler of the last map counts
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
-/// +        self.sampling = Some(sampling.copied().unwrap_or_default());
+/// -        self.sampling.get_or_insert(sampling);
+/// +        self.sampling = Some(sampling);
 /// ```
 ///
 /// Red-check: an axis a file says nothing of overrides what an interface needs
