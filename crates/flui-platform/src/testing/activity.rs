@@ -25,7 +25,8 @@ use crate::capability::{
 /// [`ResultRefused::Cancelled`]; past [`MAX_OPEN_REQUESTS_PER_CAPABILITY`]
 /// activities a capability has started, or [`MAX_OPEN_REQUESTS`] in all, a
 /// request is accepted and then ends as [`ResultRefused::TooManyOpen`], and no
-/// activity starts; the answer to a request of an Activity that ended waits
+/// activity starts, while with as many answered `Intent`s not taken it is refused
+/// at once; the answer to a request of an Activity that ended waits
 /// for a reattachment under its key.
 ///
 /// There is no Java behind it. The frames it lends point at nothing, so a

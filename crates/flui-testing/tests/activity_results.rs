@@ -12,7 +12,12 @@ use flui_platform::capability::{
     ResultOutcome, ResultRefused, ResultTicket,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
-use flui_testing::host::{HeadlessHost, HeadlessWindow, ScriptedActivity, ScriptedAnswer};
+use flui_testing::host::{
+    HeadlessHost, HeadlessWindow, HeadlessWindowId, ScriptedActivity, ScriptedAnswer,
+};
+
+use flui_view::prelude::*;
+use flui_view::{CloseReason, LifecycleContextExt};
 
 use crate::capability_seam::{acquire_capability, acquire_capability_in};
 
@@ -271,6 +276,83 @@ pub(crate) fn an_answer_that_outlives_its_activity_reaches_the_next_run() {
     }
 }
 
+/// Picks as it mounts and keeps the ticket while it is mounted.
+#[derive(Clone, StatefulView)]
+struct Picking;
+
+struct PickingState {
+    _ticket: ResultTicket,
+}
+
+impl StatefulView for Picking {
+    type State = PickingState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let picker = ctx.capability::<Picker>().expect("provided");
+        PickingState {
+            _ticket: picker.pick().expect("admitted"),
+        }
+    }
+}
+
+impl ViewState<Picking> for PickingState {
+    fn build(&self, _view: &Picking, _ctx: &dyn BuildContext) -> impl IntoView {
+        flui_widgets::SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// The Activity ends before the widget that holds the ticket goes, on every
+/// way a run ends, so the request is not cancelled and the next run hears its
+/// answer.
+pub(crate) fn a_ticket_its_widget_holds_outlives_the_run() {
+    use flui_platform::{SessionEndPhase, TargetPlatform};
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+
+    /// Ends the run of a host whose first window picks and whose second is
+    /// still open.
+    type End = fn(HeadlessHost, HeadlessWindowId);
+    let ends: [(&str, End); 4] = [
+        ("each window closed", |mut host, second| {
+            assert!(host.request_close(second, CloseReason::User));
+            assert!(host.request_close(host.primary_window(), CloseReason::User));
+        }),
+        ("quit", |mut host, _| {
+            host.request_quit();
+            turn(&mut host);
+            assert!(host.is_retired());
+        }),
+        ("session end", |mut host, _| {
+            let _ = host.end_session(SessionEndPhase::Ending);
+            assert!(host.is_retired());
+        }),
+        ("dropped", |host, _| drop(host)),
+    ];
+    for (name, end) in ends {
+        let activity = ScriptedActivity::new();
+        let window = HeadlessWindow::new(10, 10)
+            .with_platform(TargetPlatform::Windows)
+            .with_activity(&activity);
+        let mut host = HeadlessHost::with_plugin(window, &Services);
+        host.attach(&Picking).expect("the root attaches");
+        let second =
+            host.open_window(HeadlessWindow::new(10, 10).with_platform(TargetPlatform::Windows));
+        host.attach_to(second, &flui_widgets::SizedBox::new(10.0, 10.0))
+            .expect("the second root attaches");
+        turn(&mut host);
+        end(host, second);
+        assert!(!activity.is_cancelled(0), "{name}");
+        activity.answer(0, ResultCode::Ok);
+    }
+
+    let activity = ScriptedActivity::new();
+    let window = TestWindow::new(WindowSpec::new(10, 10))
+        .plugin(Services)
+        .activity(&activity);
+    Tester::mount_in(Picking, window).finish();
+    assert!(!activity.is_cancelled(0), "a finished test's run");
+    activity.answer(0, ResultCode::Ok);
+}
+
 /// The closure that fills an `Intent` is the provider's own code: an Activity
 /// it ends starts nothing.
 pub(crate) fn an_activity_that_ends_while_its_intent_is_made_starts_nothing() {
@@ -308,6 +390,10 @@ fn activity_results() {
             (
                 "an_activity_that_ends_while_its_intent_is_made_starts_nothing",
                 an_activity_that_ends_while_its_intent_is_made_starts_nothing,
+            ),
+            (
+                "a_ticket_its_widget_holds_outlives_the_run",
+                a_ticket_its_widget_holds_outlives_the_run,
             ),
         ],
     );

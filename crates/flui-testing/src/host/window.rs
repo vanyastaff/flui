@@ -448,8 +448,9 @@ impl HeadlessWindow {
     /// and what the test answers there reaches the provider at the next turn.
     /// Without it a provider sees no Activity, as on every other system.
     ///
-    /// The Activity starts with the host and ends as its last window closes or
-    /// it is dropped, before its widgets go. A second host over the same
+    /// The Activity starts with the host and ends, before any widget goes, as the
+    /// last window closes, the application quits or the host is dropped. A second
+    /// host over the same
     /// `activity` offers the one Android starts next: an answer still to come
     /// reaches the provider that reattaches there. Of a window the host opens
     /// later `activity` is not read.

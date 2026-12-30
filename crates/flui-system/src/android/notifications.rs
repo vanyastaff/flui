@@ -191,7 +191,7 @@ mod tests {
 
     use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::capability::{
-        ActivityBridge, IntentFrame, REQUEST_PERMISSIONS_NOT_ASKED, ResultCode, ResultRefused,
+        IntentFrame, REQUEST_PERMISSIONS_NOT_ASKED, ResultCode, ResultRefused,
     };
     use flui_platform::{Unsupported, UnsupportedReason};
 

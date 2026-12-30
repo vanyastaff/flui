@@ -910,9 +910,7 @@ impl HeadlessHost {
         let address = self.address(id);
         let mut first = FirstPanic::new();
         if self.open.len() == 1 && self.is_open(HeadlessWindowId(id)) {
-            // An Activity ends before what its widgets hold is let go.
-            let ending = self.activity.take();
-            first.contain(move || drop(ending));
+            self.end_activity(&mut first);
         }
         if self.is_open(HeadlessWindowId(id)) {
             self.close_native_views(HeadlessWindowId(id), &mut first);

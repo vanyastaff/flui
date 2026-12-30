@@ -334,7 +334,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use flui_platform::capability::{ActivityBridge, MainThreadRefused};
+        use flui_platform::capability::MainThreadRefused;
 
         use crate::testing::android::{ScriptedActivity, TestOwner, reach_activity};
 
