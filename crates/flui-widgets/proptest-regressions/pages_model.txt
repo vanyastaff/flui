@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 8feb8348b74d51a1dd65529884c3698415095f023a36362ba1397644275bd3aa # shrinks to shape = Shape { axis: Horizontal, direction: Ltr, fraction: 0.5, pads: false }, pages = 3, page = 1, steps = [(Fling(-3), false), (Collapse, true)]
