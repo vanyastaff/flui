@@ -1,5 +1,5 @@
-//! A frame's phase clock (ADR-0459 §2): the CPU time of each step of one
-//! frame, and the `info` spans on `flui.raster` that mark the same steps for
+//! A frame's phase clock (ADR-0459 §2): when each step of one frame ran on
+//! the CPU, and the `info` spans on `flui.raster` that mark the same steps for
 //! a subscriber.
 //!
 //! The clock belongs to one draw of one slot: [`crate::GpuContext`] makes one
@@ -9,126 +9,112 @@
 
 use std::time::Duration;
 
-use flui_foundation::{PhaseTime, RasterPhases};
+use flui_foundation::{PhaseTime, RasterPhases, RasterStep, StepSpan};
+use smallvec::SmallVec;
+use web_time::Instant;
 
-/// One step of a frame, in the order a window frame runs them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
-    Plan,
-    Record,
-    Lower,
-    Replay,
-    Blit,
-    Overlay,
-    Submit,
-    Present,
-}
-
-impl Phase {
-    const fn index(self) -> usize {
-        match self {
-            Self::Plan => 0,
-            Self::Record => 1,
-            Self::Lower => 2,
-            Self::Replay => 3,
-            Self::Blit => 4,
-            Self::Overlay => 5,
-            Self::Submit => 6,
-            Self::Present => 7,
-        }
-    }
-
-    /// An `info` span on `flui.raster` for the step, entered by the code that
-    /// runs it: a release build keeps it (`release-max-level-info`), and a
-    /// subscriber that does not enable the target pays the callsite's cached
-    /// interest check.
-    pub(crate) fn span(self) -> tracing::Span {
-        match self {
-            Self::Plan => tracing::info_span!(target: "flui.raster", "plan"),
-            Self::Record => tracing::info_span!(target: "flui.raster", "record"),
-            Self::Lower => tracing::info_span!(target: "flui.raster", "lower"),
-            Self::Replay => tracing::info_span!(target: "flui.raster", "replay"),
-            Self::Blit => tracing::info_span!(target: "flui.raster", "blit"),
-            Self::Overlay => tracing::info_span!(target: "flui.raster", "overlay"),
-            Self::Submit => tracing::info_span!(target: "flui.raster", "submit"),
-            Self::Present => tracing::info_span!(target: "flui.raster", "present"),
-        }
+/// An `info` span on `flui.raster` for `step`, entered by the code that runs
+/// it: a release build keeps it (`release-max-level-info`), and a subscriber
+/// that does not enable the target pays the callsite's cached interest check.
+pub(crate) fn trace_span(step: RasterStep) -> tracing::Span {
+    match step {
+        RasterStep::Plan => tracing::info_span!(target: "flui.raster", "plan"),
+        RasterStep::Record => tracing::info_span!(target: "flui.raster", "record"),
+        RasterStep::Lower => tracing::info_span!(target: "flui.raster", "lower"),
+        RasterStep::Replay => tracing::info_span!(target: "flui.raster", "replay"),
+        RasterStep::Blit => tracing::info_span!(target: "flui.raster", "blit"),
+        RasterStep::Overlay => tracing::info_span!(target: "flui.raster", "overlay"),
+        RasterStep::Submit => tracing::info_span!(target: "flui.raster", "submit"),
+        RasterStep::Present => tracing::info_span!(target: "flui.raster", "present"),
+        _ => tracing::info_span!(target: "flui.raster", "step"),
     }
 }
 
-/// The time each step of one draw spent, summed over the passes of the draw.
+/// The spans of one draw, in the order they were run: a window frame has ten,
+/// and one encoded again after a suboptimal present as many again.
 #[derive(Debug, Default)]
 pub(crate) struct PhaseClock {
-    spent: [Option<Duration>; 8],
+    spans: SmallVec<[StepSpan; 20]>,
 }
 
 impl PhaseClock {
-    /// Adds `spent` to `phase`, which now ran.
-    pub(crate) fn add(&mut self, phase: Phase, spent: Duration) {
-        let total = self.spent[phase.index()].get_or_insert(Duration::ZERO);
-        *total = total.saturating_add(spent);
+    /// `step` ran from `began` to now.
+    pub(crate) fn since(&mut self, step: RasterStep, began: Instant) {
+        self.add(StepSpan::new(step, began, began.elapsed()));
     }
 
-    /// Adds the time since `started` to `phase`.
-    pub(crate) fn since(&mut self, phase: Phase, started: web_time::Instant) {
-        self.add(phase, started.elapsed());
+    fn add(&mut self, span: StepSpan) {
+        self.spans.push(span);
+    }
+
+    /// When each step ran.
+    pub(crate) fn spans(&self) -> &[StepSpan] {
+        &self.spans
     }
 
     /// The steps in whole microseconds, each rounded down, so they never add
     /// up to more than the time they were measured in.
     pub(crate) fn phases(&self) -> RasterPhases {
-        let time = |phase: Phase| {
-            self.spent[phase.index()].map_or(PhaseTime::NotRun, |spent| {
+        let time = |step: RasterStep| {
+            let mut spans = self.spans.iter().filter(|span| span.step == step);
+            let first = spans.next().map(|span| span.spent);
+            first.map_or(PhaseTime::NotRun, |first| {
+                let spent = spans.fold(first, |sum, span| sum.saturating_add(span.spent));
                 PhaseTime::Micros(u64::try_from(spent.as_micros()).unwrap_or(u64::MAX))
             })
         };
         let mut phases = RasterPhases::default();
-        phases.plan = time(Phase::Plan);
-        phases.record = time(Phase::Record);
-        phases.lower = time(Phase::Lower);
-        phases.replay = time(Phase::Replay);
-        phases.blit = time(Phase::Blit);
-        phases.overlay = time(Phase::Overlay);
-        phases.submit = time(Phase::Submit);
-        phases.present = time(Phase::Present);
+        phases.plan = time(RasterStep::Plan);
+        phases.record = time(RasterStep::Record);
+        phases.lower = time(RasterStep::Lower);
+        phases.replay = time(RasterStep::Replay);
+        phases.blit = time(RasterStep::Blit);
+        phases.overlay = time(RasterStep::Overlay);
+        phases.submit = time(RasterStep::Submit);
+        phases.present = time(RasterStep::Present);
         phases
     }
 }
 
-/// What a frame's content step spent recording and lowering, measured where
-/// the painter runs them; the rest of the content step is its replay.
-#[derive(Debug, Default, Clone, Copy)]
+/// When a frame's content step recorded and lowered, measured where the
+/// painter runs them; the rest of the content step is its replay.
+#[derive(Debug, Default, Clone)]
 pub(crate) struct ContentPhases {
-    record: Option<Duration>,
-    lower: Option<Duration>,
+    inner: SmallVec<[StepSpan; 2]>,
 }
 
 impl ContentPhases {
-    /// The walk and recording ran for `spent`.
-    pub(crate) fn record(&mut self, spent: Duration) {
-        let total = self.record.get_or_insert(Duration::ZERO);
-        *total = total.saturating_add(spent);
+    /// `step`, a part of the content step, ran from `began` to now.
+    pub(crate) fn since(&mut self, step: RasterStep, began: Instant) {
+        self.inner.push(StepSpan::new(step, began, began.elapsed()));
     }
 
-    /// The frame graph's lowering ran for `spent`.
-    pub(crate) fn lower(&mut self, spent: Duration) {
-        let total = self.lower.get_or_insert(Duration::ZERO);
-        *total = total.saturating_add(spent);
-    }
-
-    /// Adds a content step of `content` to `clock`: its recording, its
-    /// lowering, and the rest as its replay. Leaves the record empty.
-    pub(crate) fn settle_into(&mut self, clock: &mut PhaseClock, content: Duration) {
-        let Self { record, lower } = std::mem::take(self);
-        let mut rest = content;
-        for (phase, spent) in [(Phase::Record, record), (Phase::Lower, lower)] {
-            if let Some(spent) = spent {
-                let spent = spent.min(rest);
-                rest = rest.saturating_sub(spent);
-                clock.add(phase, spent);
+    /// Adds a content step that ran for `spent` from `began` to `clock`: the
+    /// parts measured inside it, and what is between them as its replay.
+    /// Leaves the record empty.
+    pub(crate) fn settle_into(&mut self, clock: &mut PhaseClock, began: Instant, spent: Duration) {
+        let mut at = Duration::ZERO;
+        let replay = |from: Duration, to: Duration, clock: &mut PhaseClock| {
+            clock.add(StepSpan::new(
+                RasterStep::Replay,
+                began + from,
+                to.saturating_sub(from),
+            ));
+        };
+        for part in self.inner.drain(..) {
+            let from = part.began.saturating_duration_since(began).clamp(at, spent);
+            let to = from.saturating_add(part.spent).min(spent);
+            if from > at {
+                replay(at, from, clock);
             }
+            clock.add(StepSpan::new(
+                part.step,
+                began + from,
+                to.saturating_sub(from),
+            ));
+            at = to;
         }
-        clock.add(Phase::Replay, rest);
+        replay(at, spent, clock);
     }
 }
 
@@ -136,20 +122,50 @@ impl ContentPhases {
 mod tests {
     use std::time::Duration;
 
-    use flui_foundation::PhaseTime;
+    use flui_foundation::{PhaseTime, RasterStep, StepSpan};
+    use web_time::Instant;
 
-    use super::{ContentPhases, Phase, PhaseClock};
+    use super::{ContentPhases, PhaseClock};
 
-    /// A content step splits into its recording, its lowering and the rest
-    /// as replay, never past the step's own time, and the steps it did not
-    /// run stay not run.
+    const fn us(micros: u64) -> Duration {
+        Duration::from_micros(micros)
+    }
+
+    /// The spans of a content step of 1000 µs with `parts` measured inside it, each from its start for
+    /// its time.
+    fn settled(parts: &[(RasterStep, u64, u64)]) -> (PhaseClock, Vec<(RasterStep, u128, u128)>) {
+        let began = Instant::now();
+        let mut content = ContentPhases::default();
+        for &(step, from, spent) in parts {
+            content
+                .inner
+                .push(StepSpan::new(step, began + us(from), us(spent)));
+        }
+        let mut clock = PhaseClock::default();
+        content.settle_into(&mut clock, began, us(1_000));
+        let spans = clock.spans().iter().map(|span| {
+            let from = span.began.duration_since(began);
+            (span.step, from.as_micros(), span.spent.as_micros())
+        });
+        let spans = spans.collect();
+        (clock, spans)
+    }
+
+    /// A content step splits into its recording, its lowering and the rest as replay, none over another
+    /// and none past the step's own time, and the steps it did not run stay not run.
+    ///
+    /// Red-check: leave out the replay before a part in `ContentPhases::settle_into`.
     #[test]
     fn a_content_step_splits_into_record_lower_and_replay() {
-        let mut clock = PhaseClock::default();
-        let mut content = ContentPhases::default();
-        content.record(Duration::from_micros(300));
-        content.lower(Duration::from_micros(200));
-        content.settle_into(&mut clock, Duration::from_micros(1_000));
+        let (clock, spans) =
+            settled(&[(RasterStep::Record, 0, 300), (RasterStep::Lower, 400, 200)]);
+        let expected = [
+            (RasterStep::Record, 0, 300),
+            (RasterStep::Replay, 300, 100),
+            (RasterStep::Lower, 400, 200),
+            (RasterStep::Replay, 600, 400),
+        ];
+        assert_eq!(spans, expected);
         let phases = clock.phases();
         assert_eq!(phases.record, PhaseTime::Micros(300));
         assert_eq!(phases.lower, PhaseTime::Micros(200));
@@ -158,19 +174,17 @@ mod tests {
         assert_eq!(phases.blit, PhaseTime::NotRun);
         assert_eq!(phases.present, PhaseTime::NotRun);
 
-        // Measured apart, record and lower may round past the step: they
-        // are clamped to it.
-        let mut clock = PhaseClock::default();
-        content.record(Duration::from_micros(900));
-        content.lower(Duration::from_micros(900));
-        content.settle_into(&mut clock, Duration::from_micros(1_000));
+        // Measured apart, the parts may round over each other and past the step: they are clamped to it.
+        let (clock, _) = settled(&[(RasterStep::Record, 0, 900), (RasterStep::Lower, 850, 900)]);
         assert_eq!(clock.phases().total_micros(), 1_000);
+    }
 
-        clock.add(Phase::Present, Duration::from_nanos(999));
-        assert_eq!(
-            clock.phases().present,
-            PhaseTime::Micros(0),
-            "a step that ran under a microsecond ran"
-        );
+    /// A step that ran under a microsecond ran.
+    #[test]
+    fn a_step_under_a_microsecond_is_no_step_that_did_not_run() {
+        let mut clock = PhaseClock::default();
+        let spent = Duration::from_nanos(999);
+        clock.add(StepSpan::new(RasterStep::Present, Instant::now(), spent));
+        assert_eq!(clock.phases().present, PhaseTime::Micros(0));
     }
 }

@@ -335,7 +335,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** iOS, Android, Web · **Who it hurts:** Every mobile app · **Parity:** [System UI](platform-parity.md#system-ui)
 
-- The status bar's icon style ran on an Android phone. The navigation bar's, fullscreen and the held orientation ([ADR-0567](adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md)) are type-checked on Android and iOS and ran on no device: a camera cutout, three-button navigation, Android 10 and below, split screen, an iPhone, an iPad, an iPhone Duo, and Chrome on Android, which alone turns a screen for a page.
+- The status bar's icon style ran on an Android phone. The navigation bar's, the icons of the window's colour that both bars have until a page names others, fullscreen and the held orientation ([ADR-0567](adr/ADR-0567-a-page-asks-for-the-phones-screen-while-it-is-shown-and-fullscreen-is-one-word-everywhere.md)) are type-checked on Android and iOS and ran on no device: a camera cutout, three-button navigation, Android 10 and below, split screen, an iPhone, an iPad, an iPhone Duo, and Chrome on Android, which alone turns a screen for a page.
 - A page cannot hide the status bar alone, nor ask for one side of landscape. On iOS 15 a page that asks for landscape turns once the user turns the phone: there is no public request.
 - The Web reads `env(safe-area-inset-*)` (run against a fake page on Node, not in a mobile browser).
 - A macOS window's safe area is the part of its content under its screen's camera housing (`NSScreen.safeAreaInsets`, macOS 12 and later): the screen's top inset for a window that covers the screen, nothing for one the system keeps below the housing, and never more than the band for a window that reaches past the screen's edge. The rule runs on Linux against stand-in insets (`a_window_under_the_camera_housing_has_its_band_as_a_safe_area`); the AppKit read is type-checked only. Not run on a Mac with a housing: whether a window in AppKit's full screen covers the band or is kept below it there was not observed, and the code publishes what the two rectangles say either way. `auxiliaryTopLeftArea` and `auxiliaryTopRightArea`, the usable strips beside the housing, are not read, and a change of the screen's insets that comes with no resize, move, screen change or full-screen transition of the window is not published until the next of those.
@@ -1127,7 +1127,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Users who edit more than a few lines and expect the keys and gestures of the platform's text view · **Parity:** none (text editing has no row)
 
 - A selection dragged past the field's edge scrolls it as the pointer moves, and stops with the pointer; the platforms go on scrolling while it is held there.
-- Alt+Up and Alt+Down (macOS) and Ctrl+Up and Ctrl+Down (Windows, Linux) do not move by paragraph, Shift with a click does not extend the selection, and a third click does not select the paragraph.
+- Shift with a click does not extend the selection, and a third click does not select the paragraph.
 - A caret that moves scrolls the field, never the scroll view around it, so a tall field's caret can stand below the edge of the page or under the on-screen keyboard.
 - A finger that scrolls the page from inside a field focuses the field, since `RawTextField` and the Material fields ask for focus as the finger goes down.
 - The field publishes no scroll position or scroll action, so assistive technology reads all of its text and cannot scroll it.
@@ -1393,6 +1393,9 @@ The entry closes when each line is built, measured, or stated as the rule in an 
 The limits of `flui-engine`, each stated where the code holds it:
 
 - a clip mask is reused by a later draw only where its contours are the same in the pixels of the mask (ADR-0499 §6): a clip that moved by a part of a pixel, or of which the damage takes another part, is cut and drawn again. Each takes a texture of its own, and no atlas packs them. The memory ledger counts it as pinned while the frame that draws it is open and as a cache after, and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
+- no presentation asks for the time line of its frames (ADR-0459 §5): the engine hands it over through
+  `RasterSender::drain_timings`, and `FrameSink` carries neither the request nor the answer, so the inspector's time line
+  still shows build, layout and paint alone. The profiler inside `flui inspect` is its first reader;
 - the masks of a frame share 2^26 units of work and hold at most 2^22 edges at once
   ([ADR-0499](adr/ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §4): a frame
   that needs more, some 9300 small circles in one path clip, is refused whole, and one just under
