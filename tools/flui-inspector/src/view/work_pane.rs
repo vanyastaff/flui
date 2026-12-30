@@ -2,13 +2,14 @@
 //! and over them what the raster and the GPU did of each frame.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use flui::foundation::TextDirection;
 use flui::geometry::{Offset, Point, Rect, Size};
 use flui::interaction::{
     FocusNode, Key, KeyEvent, KeyEventResult, KeyState, NamedKey, PointerDispatch, PointerEvent,
-    PointerEventExt, TapUpDetails,
+    PointerEventExt, ScrollUnit, TapUpDetails,
 };
 use flui::painting::paint::Paint;
 use flui::painting::typography::{TextOverflow, TextSpan, TextStyle};
@@ -22,14 +23,17 @@ use flui_driver::time_line::Lane;
 use super::Notice;
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
-use crate::tree::Stage;
+
 use crate::work::{
-    AXIS, LANES, Mark, OWNERS_TOP, ROW, Sheet, Shown, row_of, short, told_time, top_of,
+    AXIS, LANES, Mark, OWNERS_TOP, ROW, Sheet, Shown, Take, row_of, short, told_time, top_of,
 };
 
 /// How much longer or shorter a pixel stands for after one notch of a wheel or one press of a
 /// key.
 const ZOOM: f64 = 1.25;
+
+/// How far a touchpad scrolls for one notch of a wheel, in logical pixels.
+const NOTCH: f64 = 53.0;
 
 /// How far an arrow key moves the chart.
 const STEP: f64 = 80.0;
@@ -48,6 +52,8 @@ pub(super) struct WorkPaneState {
     shown: Signal<Kept>,
     pointed: Signal<Option<Mark>>,
     chosen: Signal<Option<Mark>>,
+    /// How wide the chart was laid out last, for a control that is no part of it.
+    width: Rc<Cell<f64>>,
     /// Has the keys move the chart.
     focus: Rc<FocusNode>,
 }
@@ -60,6 +66,7 @@ impl StatefulView for WorkPane {
             shown: ctx.signal(None),
             pointed: ctx.signal(None),
             chosen: ctx.signal(None),
+            width: Rc::new(Cell::new(1000.0)),
             focus: FocusNode::with_debug_label("Time line"),
         }
     }
@@ -92,13 +99,13 @@ impl ViewState<WorkPane> for WorkPaneState {
     }
 }
 
-/// What a person chose to see of the time line of one window and run: the times of another start
-/// anew. `None` follows the end of the time line.
-type Kept = Option<(Stage, Shown)>;
+/// What a person chose to see of one recording: the times of another start anew. `None` follows
+/// the end of the time line.
+type Kept = Option<(Take, Shown)>;
 
-/// What `kept` says to show of the time line of `stage`.
-fn of_stage(kept: Kept, stage: Stage) -> Option<Shown> {
-    kept.filter(|(of, _)| *of == stage).map(|(_, shown)| shown)
+/// What `kept` says to show of the recording `take`.
+fn of_take(kept: Kept, take: Take) -> Option<Shown> {
+    kept.filter(|(of, _)| *of == take).map(|(_, shown)| shown)
 }
 
 /// What the chart is told to show by a key or a control.
@@ -117,6 +124,8 @@ struct Hands {
     shown: Signal<Kept>,
     pointed: Signal<Option<Mark>>,
     chosen: Signal<Option<Mark>>,
+    /// How wide the chart was laid out last.
+    width: Rc<Cell<f64>>,
 }
 
 impl Hands {
@@ -132,7 +141,7 @@ impl Hands {
         let Some(span) = sheet.span_us() else {
             return Ok(None);
         };
-        let shown = self.shown.peek(ctx, |kept| of_stage(*kept, sheet.stage))?;
+        let shown = self.shown.peek(ctx, |kept| of_take(*kept, sheet.take))?;
         let shown = shown
             .or_else(|| sheet.followed(width))
             .unwrap_or_else(|| Shown::whole_of(span, width));
@@ -156,8 +165,11 @@ impl Hands {
             Move::Whole => sheet.span_us().map(|span| Shown::whole_of(span, width)),
             Move::Follow => None,
         };
-        let kept = next.map(|next| (sheet.stage, next));
-        self.shown.set_if_changed(ctx, kept)?;
+        let kept = next.map(|next| (sheet.take, next));
+        if self.shown.set_if_changed(ctx, kept)? {
+            // What was under the pointer moved from under it; the next move of it points anew.
+            self.pointed.set_if_changed(ctx, None)?;
+        }
         Ok(())
     }
 
@@ -173,7 +185,7 @@ impl Hands {
         };
         self.chosen.set(ctx, Some(next))?;
         if let Some(shown) = sheet.segment_shown(next, width) {
-            self.shown.set(ctx, Some((sheet.stage, shown)))?;
+            self.shown.set(ctx, Some((sheet.take, shown)))?;
         }
         Ok(())
     }
@@ -198,6 +210,7 @@ impl WorkPaneState {
             shown: self.shown,
             pointed: self.pointed,
             chosen: self.chosen,
+            width: Rc::clone(&self.width),
         }
     }
 
@@ -210,7 +223,7 @@ impl WorkPaneState {
         let kept = self.shown.get(ctx);
         let follows = sheet
             .as_ref()
-            .is_none_or(|sheet| of_stage(kept, sheet.stage).is_none());
+            .is_none_or(|sheet| of_take(kept, sheet.take).is_none());
         let (state, color) = match (desk.no_sheet.get(ctx), &sheet) {
             (Some(why), _) => (why.to_string(), colors.error),
             (None, Some(sheet)) => {
@@ -246,8 +259,9 @@ impl WorkPaneState {
                     } else {
                         Move::By(0.0, 0.0)
                     };
-                    // The width only places what a move is around, and these two are around nothing.
-                    hands.show(ctx, to, 0.0, 1000.0)
+                    // What is followed is fitted to the chart's width, so holding it where it is
+                    // takes the same width.
+                    hands.show(ctx, to, 0.0, hands.width.get())
                 })
         };
         Padding::symmetric(12.0, 6.0).child(
@@ -270,7 +284,7 @@ impl WorkPaneState {
     fn chart(&self, desk: &Desk, sheet: &Sheet, ctx: &dyn BuildContext) -> LayoutBuilder {
         // Read here and not as the chart is laid out: this pane is built again when one changes.
         let (shown, pointed, chosen) = (
-            of_stage(self.shown.get(ctx), sheet.stage),
+            of_take(self.shown.get(ctx), sheet.take),
             self.pointed.get(ctx),
             self.chosen.get(ctx),
         );
@@ -279,6 +293,7 @@ impl WorkPaneState {
         let sheet = sheet.clone();
         LayoutBuilder::new(move |ctx, room| {
             let (width, height) = (room.max_width, room.max_height);
+            hands.width.set(width);
             let inks = Inks::of(&Theme::of(ctx).color_scheme);
             let text = Theme::of(ctx).color_scheme.on_surface;
             let span = sheet.span_us().unwrap_or_default();
@@ -320,8 +335,9 @@ impl WorkPaneState {
     /// What the chosen bar is, or the one under the pointer.
     fn told(&self, sheet: &Sheet, ctx: &dyn BuildContext) -> Padding {
         let colors = Theme::of(ctx).color_scheme;
-        let mark = self.pointed.get(ctx).or_else(|| self.chosen.get(ctx));
-        let told = mark.and_then(|mark| sheet.told_of(mark));
+        // A bar that was pointed at in a segment that is kept no longer hides nothing.
+        let told_of = |mark: Option<Mark>| mark.and_then(|mark| sheet.told_of(mark));
+        let told = told_of(self.pointed.get(ctx)).or_else(|| told_of(self.chosen.get(ctx)));
         let line = match told {
             Some(told) => {
                 let at = told
@@ -378,13 +394,18 @@ fn under_a_pointer<D: IntoView>(
             let PointerEvent::Scroll(scroll) = dispatch.local else {
                 return Ok(());
             };
-            let notches = scroll.delta.y();
-            if notches == 0.0 {
+            // A notch of a wheel is a key's step; a touchpad sends many small distances, which
+            // add up to the same over the same travel.
+            let notches = match scroll.delta.unit() {
+                ScrollUnit::Pixels => scroll.delta.y() / NOTCH,
+                _ => scroll.delta.y(),
+            };
+            if notches == 0.0 || !notches.is_finite() {
                 return Ok(());
             }
             let x = dispatch.local.position().map_or(width / 2.0, |at| at.dx);
-            // Away from the person shows more, as in a map.
-            let times = if notches > 0.0 { ZOOM } else { 1.0 / ZOOM };
+            // Scrolling down shows more, as in a map.
+            let times = ZOOM.powf(notches.clamp(-4.0, 4.0));
             hands.show(ctx, Move::Zoom(times), x, width)
         }
     };
@@ -471,6 +492,11 @@ impl CustomPainter for Bars {
         let segments = self.sheet.between(from, to);
         let rows = ((size.height - OWNERS_TOP) / ROW).ceil().max(0.0) as usize + 1;
         let first_row = (shown.top / ROW) as usize;
+
+        // A row or a mark that is moved past the chart's edge is not drawn over what is beside it.
+        ctx.canvas().save();
+        ctx.canvas()
+            .clip_rect(Rect::from_ltwh(0.0, 0.0, size.width, size.height));
 
         // The owners' rows, under the lanes that stay.
         ctx.canvas().save();
@@ -585,6 +611,7 @@ impl CustomPainter for Bars {
                 ctx.canvas().draw_rect(at, &Paint::stroke(ink, 1.5));
             }
         }
+        ctx.canvas().restore();
     }
 
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {

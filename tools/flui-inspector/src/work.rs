@@ -1,5 +1,6 @@
 //! The time line of a window's work, as the app records it while the inspector asks (ADR-0603).
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use flui_driver::protocol::timeline::{WorkKind, WorkSubject};
@@ -7,12 +8,27 @@ use flui_driver::time_line::{Bar, Lane, Segment, TimeLine, subject_of};
 
 use crate::tree::Stage;
 
+/// One recording of a window: what the app wrote from one asking to the end of that span. The
+/// app numbers the segments of each from 1 and its times from 0, so a bar or a place in time
+/// that was kept of one says nothing of the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Take {
+    pub(crate) stage: Stage,
+    /// Which of this inspector's recordings it is.
+    pub(crate) nth: u64,
+}
+
 /// The time line of a window at one moment, as the pane draws it.
 #[derive(Debug, Clone)]
 pub(crate) struct Sheet {
-    pub(crate) stage: Stage,
+    pub(crate) take: Take,
     /// Oldest first.
     pub(crate) segments: Arc<[Arc<Segment>]>,
+    /// For each segment, when its work began (or the one's before it, while it has none) and the
+    /// latest end of it and of all before it. Both rise along the segments, which a segment's own
+    /// end does not: the engine's steps of a frame whose tracks redraw at every tick go on for as
+    /// long as they do, past the segments that follow.
+    reach: Arc<[(f64, f64)]>,
     subjects: Arc<Vec<Arc<WorkSubject>>>,
     /// Entries the app dropped before they were read.
     pub(crate) dropped: u64,
@@ -21,7 +37,7 @@ pub(crate) struct Sheet {
 /// Two sheets are equal when they hold the same segments with nothing more learned of any.
 impl PartialEq for Sheet {
     fn eq(&self, other: &Self) -> bool {
-        self.stage == other.stage
+        self.take == other.take
             && self.dropped == other.dropped
             && Arc::ptr_eq(&self.subjects, &other.subjects)
             && self.segments.len() == other.segments.len()
@@ -34,11 +50,23 @@ impl PartialEq for Sheet {
 }
 
 impl Sheet {
-    /// What `read` holds of the window of `stage`.
-    pub(crate) fn of(stage: Stage, read: &TimeLine) -> Self {
+    /// What `read` holds of the recording `take`.
+    pub(crate) fn of(take: Take, read: &TimeLine) -> Self {
+        let segments: Arc<[Arc<Segment>]> = read.segments().cloned().collect();
+        let mut reached = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let reach = segments
+            .iter()
+            .map(|segment| {
+                if let Some((began, ended)) = segment.span_us() {
+                    reached = (reached.0.max(began), reached.1.max(ended));
+                }
+                reached
+            })
+            .collect();
         Self {
-            stage,
-            segments: read.segments().cloned().collect(),
+            take,
+            segments,
+            reach,
             subjects: Arc::clone(read.subjects()),
             dropped: read.dropped(),
         }
@@ -47,13 +75,9 @@ impl Sheet {
     /// From the first work it holds to the last, in microseconds from the making of the app's
     /// time line.
     pub(crate) fn span_us(&self) -> Option<(f64, f64)> {
-        let first = self.segments.iter().find_map(|segment| segment.span_us())?;
-        let last = self
-            .segments
-            .iter()
-            .rev()
-            .find_map(|segment| segment.span_us())?;
-        Some((first.0, last.1.max(first.1)))
+        let (began, _) = self.segments.iter().find_map(|segment| segment.span_us())?;
+        let (_, ended) = *self.reach.last()?;
+        Some((began, ended))
     }
 
     /// The name of subject `number`.
@@ -140,9 +164,8 @@ pub(crate) const LANES: [Lane; 2] = [Lane::Raster, Lane::Gpu];
 /// One bar of a chart: a piece of an owner's work, or a step of the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mark {
-    /// The window and the run of the app whose time line it is of: an app that is started again
-    /// numbers its segments from 1 again.
-    pub(crate) stage: Stage,
+    /// The recording it is of.
+    pub(crate) take: Take,
     /// The number of its segment.
     pub(crate) segment: u64,
     /// The engine's set it is of; `None` for a piece of an owner's work.
@@ -171,7 +194,27 @@ fn did_work(segment: &Segment) -> bool {
 /// All that `segment` did and the engine did of its frame, on a chart `width` wide with a little
 /// room at each side.
 fn fit(segment: &Segment, width: f64) -> Option<Shown> {
-    let (began, ended) = segment.span_us()?;
+    let (began, mut ended) = segment.span_us()?;
+    // A frame whose tracks redraw at every tick has a set of steps for each, seconds after its
+    // work: its first set ends where the name of its first step of the raster comes again.
+    let mut raster = segment
+        .steps
+        .iter()
+        .filter(|step| step.lane == Lane::Raster);
+    let again = raster.next().and_then(|first| {
+        raster
+            .find(|step| step.name == first.name)
+            .map(|step| step.began_us)
+    });
+    if let Some(again) = again {
+        let bars = segment.bars.iter().map(Bar::ended_us);
+        let steps = segment
+            .steps
+            .iter()
+            .filter(|step| step.began_us < again)
+            .map(|step| (step.began_us + step.spent_us) as f64);
+        ended = bars.chain(steps).fold(began, f64::max);
+    }
     let room = ((ended - began) * 0.05).max(1.0);
     Some(Shown::whole_of((began - room, ended + room), width))
 }
@@ -237,17 +280,12 @@ impl Sheet {
         deepest.map_or(1, |deepest| deepest + 1)
     }
 
-    /// The segments with something between `from_us` and `to_us`. A segment's work begins after
-    /// the one before it began, the engine's steps of a frame may end after the next began.
+    /// The segments that may have something between `from_us` and `to_us`: from the first that
+    /// ends in the range or after it, which may be one whose steps go on past those that follow
+    /// it, to the last that begins before the range ends.
     pub(crate) fn between(&self, from_us: f64, to_us: f64) -> &[Arc<Segment>] {
-        let ends_before =
-            |segment: &Arc<Segment>| segment.span_us().is_none_or(|(_, ended)| ended < from_us);
-        let begins_before =
-            |segment: &Arc<Segment>| segment.span_us().is_none_or(|(began, _)| began <= to_us);
-        // The steps of the raster run beside the next segment's work, so a segment that ended
-        // before the range may come after one that did not: the search starts a few earlier.
-        let first = self.segments.partition_point(ends_before).saturating_sub(4);
-        let last = self.segments.partition_point(begins_before);
+        let first = self.reach.partition_point(|&(_, ended)| ended < from_us);
+        let last = self.reach.partition_point(|&(began, _)| began <= to_us);
         &self.segments[first.min(last)..last]
     }
 
@@ -277,7 +315,7 @@ impl Sheet {
                             offer(
                                 spent,
                                 Mark {
-                                    stage: self.stage,
+                                    take: self.take,
                                     segment: segment.number,
                                     lane: Some(lane),
                                     index,
@@ -296,7 +334,7 @@ impl Sheet {
                             offer(
                                 bar.spent_us,
                                 Mark {
-                                    stage: self.stage,
+                                    take: self.take,
                                     segment: segment.number,
                                     lane: None,
                                     index,
@@ -314,7 +352,7 @@ impl Sheet {
     /// window or run.
     fn segment_of(&self, mark: Mark) -> Option<&Arc<Segment>> {
         self.segment(mark.segment)
-            .filter(|_| mark.stage == self.stage)
+            .filter(|_| mark.take == self.take)
     }
 
     /// The segment numbered `number`.
@@ -346,10 +384,14 @@ impl Sheet {
     /// What `mark` is; `None` once its segment is kept no longer.
     pub(crate) fn told_of(&self, mark: Mark) -> Option<Told> {
         let segment = self.segment_of(mark)?;
-        let of = match segment.frame {
+        let mut of = match segment.frame {
             Some(frame) => format!("segment {}, frame {frame}", segment.number),
             None => format!("segment {}", segment.number),
         };
+        if segment.lost > 0 {
+            // The app's ring was full: the segment is drawn without them.
+            let _ = write!(of, ", {} of its events lost", segment.lost);
+        }
         if let Some(lane) = mark.lane {
             let step = segment.steps.get(mark.index)?;
             let lane = match lane {
@@ -382,7 +424,7 @@ impl Sheet {
     /// are passed over.
     pub(crate) fn frame_beside(&self, mark: Option<Mark>, on: bool) -> Option<Mark> {
         let with_work = |segment: &&Arc<Segment>| did_work(segment);
-        let mark = mark.filter(|mark| mark.stage == self.stage);
+        let mark = mark.filter(|mark| mark.take == self.take);
         let beside = match mark {
             None => self.segments.iter().rev().find(with_work),
             Some(mark) if on => self
@@ -403,7 +445,7 @@ impl Sheet {
             .rposition(|bar| bar.kind == WorkKind::Phase)
             .unwrap_or(beside.bars.len() - 1);
         Some(Mark {
-            stage: self.stage,
+            take: self.take,
             segment: beside.number,
             lane: None,
             index,
@@ -470,14 +512,80 @@ mod tests {
         let mut frames = Timeline::new(0);
         frames.frames = vec![submitted, settled, steps];
         assert!(read.take(TimelineJournal::Frames, frames));
-        Sheet::of(stage(), &read)
+        Sheet::of(take(), &read)
     }
 
-    fn stage() -> Stage {
-        Stage {
-            run: None,
-            window: WindowId::nth(1).expect("a window"),
+    fn take() -> Take {
+        Take {
+            stage: Stage {
+                run: None,
+                window: WindowId::nth(1).expect("a window"),
+            },
+            nth: 1,
         }
+    }
+
+    /// A segment whose frame is redrawn at every tick from 2000 to 100 000, as its tracks move,
+    /// while ten segments that only turn follow it from 10 000 on, a thousand apart.
+    fn redrawn() -> Sheet {
+        let mut read = TimeLine::of(take().stage.window);
+        let mut first = WorkEntry::new(1, 1, true);
+        first.push(1100, 200.0, WorkKind::Layout, 0, 2);
+        first.push(1000, 400.0, WorkKind::Phase, 0, 3);
+        let mut work = Timeline::new(0);
+        work.work = vec![first];
+        for number in 2..=11 {
+            let mut turned = WorkEntry::new(number, number, true);
+            turned.push(number * 1000 + 8000, 50.0, WorkKind::Phase, 0, 3);
+            work.work.push(turned);
+        }
+        assert!(read.take(TimelineJournal::Work, work));
+        let mut submitted = FrameFact::new(1, FrameFactKind::Submitted, 7);
+        submitted.segment = Some(1);
+        let mut frames = Timeline::new(0);
+        frames.frames = vec![submitted];
+        for tick in 0..50 {
+            let mut steps = FrameFact::new(tick + 2, FrameFactKind::Steps, 7);
+            let began = 2000 + tick * 2000;
+            steps.spans = vec![
+                TimedSpan::new("submit", began, 100),
+                TimedSpan::new("present", began + 100, 100),
+            ];
+            frames.frames.push(steps);
+        }
+        assert!(read.take(TimelineJournal::Frames, frames));
+        Sheet::of(take(), &read)
+    }
+
+    /// The steps of a frame that is redrawn at every tick are found long after the segments that
+    /// followed its own ended, and the frame is shown by its work and its first set of steps.
+    #[test]
+    fn a_frame_redrawn_at_every_tick_keeps_its_late_steps_in_reach() {
+        let sheet = redrawn();
+        let numbers = |from, to| -> Vec<u64> {
+            let between = sheet.between(from, to);
+            between.iter().map(|segment| segment.number).collect()
+        };
+        assert_eq!(numbers(50_000.0, 50_500.0)[0], 1);
+        assert_eq!(sheet.span_us(), Some((1000.0, 100_200.0)));
+
+        let shown = Shown {
+            from_us: 50_000.0,
+            us_per_px: 1.0,
+            top: 0.0,
+        };
+        let step = sheet.mark_at(&shown, 50.0, AXIS + 2.0).expect("a step");
+        assert_eq!((step.segment, step.lane), (1, Some(Lane::Raster)));
+
+        let whole = Mark {
+            take: take(),
+            segment: 1,
+            lane: None,
+            index: 1,
+        };
+        let fitted = sheet.segment_shown(whole, 1000.0).expect("the segment");
+        // From 1000 to the end of the first present at 2200, with a twentieth of room each side.
+        assert!((fitted.us_per_px - 1.32).abs() < 1e-9, "{fitted:?}");
     }
 
     /// One pixel for ten microseconds from 1000 on.
@@ -493,7 +601,7 @@ mod tests {
     )]
     fn owner(segment: u64, index: usize) -> Option<Mark> {
         Some(Mark {
-            stage: stage(),
+            take: take(),
             segment,
             lane: None,
             index,
@@ -525,7 +633,7 @@ mod tests {
         assert_eq!(
             found,
             Some(Mark {
-                stage: stage(),
+                take: take(),
                 segment: 1,
                 lane: Some(Lane::Raster),
                 index: 0
@@ -614,7 +722,7 @@ mod tests {
         assert_eq!(numbers(0.0, 500.0), [] as [u64; 0]);
         assert_eq!(numbers(1200.0, 1300.0), [1]);
         assert_eq!(numbers(1550.0, 1560.0), [1], "the raster's step");
-        assert_eq!(numbers(8000.0, 9050.0), [1, 2]);
+        assert_eq!(numbers(8000.0, 9050.0), [2]);
         assert_eq!(numbers(0.0, 15_000.0), [1, 2]);
         assert_eq!(numbers(0.0, 30_000.0), [1, 2, 3]);
     }

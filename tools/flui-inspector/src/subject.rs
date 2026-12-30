@@ -27,7 +27,7 @@ use tokio::sync::watch;
 use crate::facts::{Facts, Property, announced, properties};
 use crate::timeline::{ChosenFrame, Timeline};
 use crate::tree::{Cure, Forest, Handle, Pick, Refusal, Stage, Tree, TreeKind};
-use crate::work::Sheet;
+use crate::work::{Sheet, Take};
 
 /// How long the app has for an answer.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -239,7 +239,9 @@ pub struct Subject {
     /// The last scene read.
     last: Option<Scene>,
     /// The time line the app records for this conversation, and the window it is of.
-    recorded: Option<(Stage, TimeLine)>,
+    recorded: Option<(Take, TimeLine)>,
+    /// How many recordings this conversation began.
+    takes: u64,
 }
 
 /// What the app was asked to tell unasked of one window.
@@ -292,6 +294,7 @@ impl Subject {
             followed: None,
             last: None,
             recorded: None,
+            takes: 0,
         })
     }
 
@@ -423,35 +426,44 @@ impl Subject {
         let wanted = window
             .filter(|_| wanted)
             .map(|window| Stage { run, window });
-        if let Some((stage, _)) = &self.recorded
-            && wanted != Some(*stage)
+        if let Some((take, _)) = &self.recorded
+            && wanted != Some(take.stage)
         {
             // The window may have closed, and its span with it.
             let _ = self
                 .driver
-                .call::<PerfStop>(WindowParams::new(stage.window));
+                .call::<PerfStop>(WindowParams::new(take.stage.window));
             self.recorded = None;
         }
         let Some(stage) = wanted else {
             return Ok(None);
         };
-        let mut line = if let Some((_, line)) = self.recorded.take() {
-            line
+        let (take, mut line) = if let Some(recorded) = self.recorded.take() {
+            recorded
         } else {
             let mut start = PerfStartParams::new(stage.window);
             start.timeline = Some(true);
             let started = self.driver.call::<PerfStart>(start);
             match self.or_why(started) {
-                Ok(Ok(_)) => TimeLine::of(stage.window),
+                Ok(Ok(_)) => {
+                    self.takes += 1;
+                    let take = Take {
+                        stage,
+                        nth: self.takes,
+                    };
+                    (take, TimeLine::of(stage.window))
+                }
                 Ok(Err(refusal)) => return Ok(Some(Err(refusal))),
                 Err(error) => return Err(self.failed(error)),
             }
         };
         let read = line.read(&mut self.driver);
-        let sheet = Sheet::of(stage, &line);
-        self.recorded = Some((stage, line));
+        let sheet = Sheet::of(take, &line);
+        self.recorded = Some((take, line));
         match self.or_why(read) {
             Ok(Ok(_)) => Ok(Some(Ok(sheet))),
+            // The app was busy: what was read stays, and the next reading goes on from it.
+            Ok(Err(refusal)) if refusal.cure == Some(Cure::AMoment) => Ok(Some(Err(refusal))),
             Ok(Err(refusal)) => {
                 // The span may have gone with its window: the next reading asks for one anew.
                 let _ = self

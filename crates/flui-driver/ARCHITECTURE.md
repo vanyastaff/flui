@@ -808,7 +808,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   down to the logical size and to what a model reads whole, encoded once, and announced with the
   size, scale and length of what is sent.
 - **A client's time line is bounded and never changes what was read** (`time_line`, ADR-0603 §3). A
-  `TimeLine` keeps as many events as the app's own ring, a fact of the journal of frames waits for
-  its segment among 4096 at most, and one read asks each journal for 64 answers at most. A segment
+  `TimeLine` keeps as many bars and steps as the app's own ring has events, and 4096 steps a
+  segment; a fact of the journal of frames waits for its segment among 4096 at most, and one read
+  asks each journal for 64 answers at most. A segment
   is behind an `Arc` that is replaced when more is learned of it, so a reader that kept the
   segments of an earlier moment still holds them as they were.

@@ -6,7 +6,7 @@ use flui_driver::protocol::timeline::{
 use flui_driver::protocol::tree::WindowId;
 use std::sync::Arc;
 
-use flui_driver::time_line::{KEPT_EVENTS, Lane, Segment, TimeLine};
+use flui_driver::time_line::{KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine};
 
 fn window() -> WindowId {
     WindowId::nth(1).expect("a window")
@@ -171,12 +171,40 @@ fn a_fact_of_a_segment_that_is_gone_does_not_wait() {
     let mut settled = fact(2, FrameFactKind::Settled, 40);
     settled.frame = Some(7);
     assert!(work.take(TimelineJournal::Frames, of_frames(vec![gone, settled])));
-    // The epoch of the segment that is gone is given to the next one by a later run of the app's
-    // counter: what waited for the old one must not land on it.
-    let mut submitted = fact(3, FrameFactKind::Submitted, 41);
+    // No app gives one epoch to two segments. This one does so that a fact that had waited for
+    // the segment that is gone would show: it would land on the segment that is given its epoch.
+    let mut submitted = fact(3, FrameFactKind::Submitted, 40);
     submitted.segment = Some(5);
     assert!(work.take(TimelineJournal::Frames, of_frames(vec![submitted])));
+    // What waits is tried again when more work is read.
+    assert!(work.take(
+        TimelineJournal::Work,
+        of_work(vec![entry(6, 6, true, &events)])
+    ));
 
     let kept = segments(&work);
-    assert_eq!((kept[0].epoch, kept[0].frame), (Some(41), None));
+    assert_eq!((kept[0].epoch, kept[0].frame), (Some(40), None));
+}
+
+/// A frame whose tracks redraw at every tick gets a set of steps at each with no segment between
+/// them, and its segment keeps a bounded number of them.
+#[test]
+fn a_segment_keeps_a_bounded_number_of_steps() {
+    let mut work = TimeLine::of(window());
+    let events = [(10, 5.0, WorkKind::Build, 0)];
+    assert!(work.take(
+        TimelineJournal::Work,
+        of_work(vec![entry(1, 1, true, &events)])
+    ));
+    let mut submitted = fact(1, FrameFactKind::Submitted, 3);
+    submitted.segment = Some(1);
+    let mut facts = vec![submitted];
+    for tick in 0..=(SEGMENT_STEPS as u64) {
+        let mut steps = fact(tick + 2, FrameFactKind::Steps, 3);
+        steps.spans = vec![TimedSpan::new("present", 100 + tick * 16_000, 400)];
+        facts.push(steps);
+    }
+    assert!(work.take(TimelineJournal::Frames, of_frames(facts)));
+
+    assert_eq!(segments(&work)[0].steps.len(), SEGMENT_STEPS);
 }

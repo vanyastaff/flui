@@ -19,9 +19,12 @@ use flui_protocol::tree::WindowId;
 
 use crate::{Driver, Result};
 
-/// How many events a [`TimeLine`] keeps: what the app's own ring holds, so that a time line read
-/// as it is written loses nothing the app still had.
+/// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events, so
+/// that a time line read as it is written loses none of the work the app still had.
 pub const KEPT_EVENTS: usize = 262_144;
+
+/// How many steps of the engine one segment keeps.
+pub const SEGMENT_STEPS: usize = 4096;
 
 /// How many facts wait for a segment that was not read yet.
 const EARLY_FACTS: usize = 4096;
@@ -133,7 +136,11 @@ pub struct TimeLine {
     early: VecDeque<FrameFact>,
     /// The last entry read of the journals of work, frames and subjects.
     read: [Option<u64>; 3],
+    /// The bars and the steps of the segments that are kept.
     events: usize,
+    /// The newest epoch of a segment that is kept no longer: epochs rise along the segments, so a
+    /// fact of that epoch or an earlier one that no kept segment has is about nothing here.
+    forgotten: Option<u64>,
     dropped: u64,
 }
 
@@ -170,6 +177,7 @@ impl TimeLine {
             early: VecDeque::new(),
             read: [None; 3],
             events: 0,
+            forgotten: None,
             dropped: 0,
         }
     }
@@ -351,14 +359,20 @@ impl TimeLine {
             }),
         );
         self.events += segment.bars.len() - before;
-        // The newest stays whatever its length.
+        self.forget_the_oldest();
+    }
+
+    /// Lets the oldest segments go while more than [`KEPT_EVENTS`] bars and steps are kept. The
+    /// newest stays whatever its length.
+    fn forget_the_oldest(&mut self) {
         while self.events > KEPT_EVENTS && self.segments.len() > 1 {
             let Some(gone) = self.segments.pop_front() else {
                 break;
             };
-            self.events -= gone.bars.len();
+            self.events -= gone.bars.len() + gone.steps.len();
             if let Some(epoch) = gone.epoch {
                 self.epochs.remove(&epoch);
+                self.forgotten = self.forgotten.max(Some(epoch));
             }
         }
     }
@@ -376,14 +390,15 @@ impl TimeLine {
     }
 
     /// Writes `fact` on its segment and answers `true`, or `false` where the segment may still
-    /// come. A fact of a segment that is kept no longer is about nothing here, and is done with.
+    /// come. A fact of a segment that is kept no longer is about nothing here, and is done with:
+    /// its number is behind the oldest kept, or its epoch is no later than the newest forgotten.
     fn apply(&mut self, fact: &FrameFact) -> bool {
         let number = match (fact.kind, fact.segment) {
             (FrameFactKind::Submitted, Some(segment)) => segment,
             (FrameFactKind::Submitted, None) => return true,
             _ => match self.epochs.get(&fact.epoch) {
                 Some(&segment) => segment,
-                None => return false,
+                None => return self.forgotten >= Some(fact.epoch),
             },
         };
         let newest = self.segments.back().map_or(0, |segment| segment.number);
@@ -395,6 +410,8 @@ impl TimeLine {
             .segments
             .binary_search_by_key(&number, |segment| segment.number)
         else {
+            // The only fact that names a segment by its number is the one that gives its epoch.
+            self.forgotten = self.forgotten.max(Some(fact.epoch));
             return true;
         };
         let segment = Arc::make_mut(&mut self.segments[at]);
@@ -410,12 +427,20 @@ impl TimeLine {
                 } else {
                     Lane::Gpu
                 };
-                segment.steps.extend(fact.spans.iter().map(|span| Step {
-                    lane,
-                    name: span.name.as_str().into(),
-                    began_us: span.began_us,
-                    spent_us: span.spent_us,
-                }));
+                // A frame that tracks redraw at every tick gets a set at each, with no segment
+                // between them: past its room the later ones are not kept.
+                let room = SEGMENT_STEPS.saturating_sub(segment.steps.len());
+                let before = segment.steps.len();
+                segment
+                    .steps
+                    .extend(fact.spans.iter().take(room).map(|span| Step {
+                        lane,
+                        name: span.name.as_str().into(),
+                        began_us: span.began_us,
+                        spent_us: span.spent_us,
+                    }));
+                self.events += segment.steps.len() - before;
+                self.forget_the_oldest();
             }
             // A fact this build does not know says nothing it can hold.
             _ => {}
