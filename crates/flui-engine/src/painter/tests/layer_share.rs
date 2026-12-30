@@ -958,3 +958,36 @@ fn a_gradient_in_a_layer_keeps_its_noise() {
     }
     assert!(moved.is_empty(), "levels off, x, y: {moved:?}");
 }
+
+/// The noise of a gradient is less than half a step of eight bits: one of two equal colours is written
+/// as that colour, at every level. A noise of a whole half step passes on lavapipe, and an RTX 3070 Ti wrote 254
+/// for 255.
+#[test]
+fn an_even_gradient_keeps_its_colour() {
+    let mut stage = Stage::new(SIZE);
+    let cell = |level: u8| {
+        let (column, row) = (f64::from(level % 16), f64::from(level / 16));
+        Rect::from_xywh(column * 10.0, row * 7.0, 10.0, 7.0)
+    };
+    let frame = stage
+        .frame(|painter| {
+            for level in 0..=u8::MAX {
+                let area = cell(level);
+                let color = Color::rgb(level, level, level);
+                let even = Shader::simple_linear(
+                    Offset::new(area.left(), 0.0),
+                    Offset::new(area.right(), 0.0),
+                    ColorRamp::from([color, color]),
+                );
+                painter.draw_rect(area, &Paint::fill(Color::BLACK).with_shader(even));
+            }
+        })
+        .expect("the gradients render");
+    for (index, pixel) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (index % SIZE.0 as usize, index / SIZE.0 as usize);
+        if y < 112 {
+            let level = (y / 7 * 16 + x / 10) as u8;
+            assert_eq!(pixel[..3], [level; 3], "at {x}, {y}");
+        }
+    }
+}
