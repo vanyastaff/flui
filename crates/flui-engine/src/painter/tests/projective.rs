@@ -108,8 +108,8 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
 ///
 /// ```diff
 /// src/painter/projective.rs
-/// -.largest_scale(viewport)
-/// +.largest_scale(self.clip_bounds())
+/// -let shows = (boxed.map(|(_, part)| part)).or_else(|| projection.shown_part(viewport, None));
+/// +let shows = (boxed.map(|(_, part)| part)).or_else(|| projection.shown_part(self.clip_bounds(), None));
 /// ```
 #[test]
 fn a_projective_layers_scale_does_not_follow_its_clip() {
