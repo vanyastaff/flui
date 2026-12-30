@@ -11,7 +11,8 @@ failed=0
 
 # The check of a commit reads the commit's own file `state`: `broken` leaves no record, a name is a
 # scenario that misses there, `~name` one that leaves no record there, and each other scenario of `a`,
-# `b` and `c` passes. Each run adds a line to "$tmp/runs".
+# `b` and `c` passes. `+name` writes the baseline file of a scenario there. Each run adds a line to
+# "$tmp/runs".
 cat > "$tmp/check" <<'CHECK'
 #!/usr/bin/env bash
 echo run >> "$RUNS"
@@ -31,13 +32,17 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 # history <state>...: a repository whose commit N, from 0, has the Nth state (`a,b` is two scenarios, `-`
 # none) and the subject `cN`. Commit 0 is the good one.
 history() {
-  local state number=0
+  local state name number=0
   rm -rf "$tmp/repo"
   git init -q -b main "$tmp/repo"
   for state in "$@"; do
     if [ "$state" = - ]; then state=; fi
     printf '%s' "$state" | tr , '\n' | sed '$a\' > "$tmp/repo/state"
-    git -C "$tmp/repo" add state
+    for name in $(sed -n "s/^+//p" "$tmp/repo/state"); do
+      mkdir -p "$tmp/repo/crates/x/perf/baseline"
+      echo "$number" > "$tmp/repo/crates/x/perf/baseline/$name.toml"
+    done
+    git -C "$tmp/repo" add .
     git -C "$tmp/repo" commit -q --allow-empty -m "c$number"
     number=$((number + 1))
   done
@@ -147,6 +152,25 @@ PERF_CULPRIT_MAX_RUNS=4 expect "out of runs, each scenario keeps the range known
 
 history -
 expect "no commit after the good one" '- with no commit since H: `a`' 0 -- a
+
+# A baseline file written inside the range is what its scenario is held to from there on.
+history - a a +a - a
+expect "a miss is sought from the commit that wrote the file last" '- H c5: `a`' 2 -- a
+
+history - b b,+a b a,b
+expect "scenarios whose files were written apart are sought apart" '- H c4: `a`
+- H c1: `b`' -- a b
+
+history - - a,+a a
+expect "a file written with a value that did not hold" '- at H already: `a`' 1 -- a
+
+history - a,+a
+expect "a file the missing commit wrote itself" '- with no commit since H: `a`' 0 -- a
+
+history broken - b,+a,b a,b
+expect "a file written after a good commit that leaves no record" \
+  '- H c3: `a`
+- not searched, the check left no record at H: `b`' -- a b
 
 got=$(cd "$tmp/repo" && "$culprit" HEAD HEAD 2>&1) && {
   printf '::error file=tools/perf-culprit.test.sh::no scenario named: expected a failure, got [%s]\n' "$got"

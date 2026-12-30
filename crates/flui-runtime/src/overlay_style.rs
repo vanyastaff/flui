@@ -63,7 +63,7 @@ impl OverlayStyleCoalescer {
         };
         let styles = OverlayStyles {
             status: probe(0.0),
-            // Inside the last pixel: a region ends before the edge it reaches.
+            // Half a pixel inside, for a page that ends a hair short of its window.
             navigation: probe((size.height - 0.5).max(0.0)),
         };
         self.staged.set(Some(styles));
@@ -167,7 +167,7 @@ mod tests {
         use SystemUiOverlayStyle::{Dark, Light};
         for (region, status, navigation) in [
             (Rect::from_xywh(100.0, 0.0, 100.0, 10.0), Some(Light), None),
-            (Rect::from_xywh(100.0, 90.0, 100.0, 10.0), None, Some(Light)),
+            (Rect::from_xywh(100.0, 90.0, 100.0, 9.8), None, Some(Light)),
             (
                 Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
                 Some(Light),

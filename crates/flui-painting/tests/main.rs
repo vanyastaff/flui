@@ -406,6 +406,8 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_animations.rs"]
 mod scene3d_animations;
+#[path = "scene3d_bent_rays.rs"]
+mod scene3d_bent_rays;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
 #[path = "scene3d_cutout_rays.rs"]

@@ -57,6 +57,15 @@ fn the_web_page_plugin_is_available_through_the_facade() {
     assert_plugin::<flui::services::web_page::WebPagePlugin>();
 }
 
+/// The player of videos is registered through the facade as the engine of web pages is.
+#[cfg(feature = "video")]
+#[test]
+fn the_video_plugin_is_available_through_the_facade() {
+    fn assert_plugin<P: flui::platform::capability::Plugin + Default>() {}
+
+    assert_plugin::<flui::services::video::VideoPlugin>();
+}
+
 /// Nothing is presented at an address no runtime issued, so `with_window`
 /// answers `None` and does not run the closure.
 #[cfg(feature = "native")]

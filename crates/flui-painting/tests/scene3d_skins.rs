@@ -235,9 +235,9 @@ fn seen(instance: MeshInstance3d) -> Scene3d {
 ///
 /// Red-check: a ray goes to the mesh as it was made
 /// ```diff
-/// src/scene3d/scene.rs
-/// -        let local_hit = if self.is_bent() {
-/// +        let local_hit = if self.is_bent() && index > 0 {
+/// src/scene3d/bent_rays.rs
+/// -        if let Some(shape) = BentShape::of(self) {
+/// +        if let Some(shape) = BentShape::of(self).filter(|shape| shape.bends.is_none()) {
 /// ```
 #[test]
 fn a_ray_meets_a_mesh_where_it_is_bent() {

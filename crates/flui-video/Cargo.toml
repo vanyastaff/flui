@@ -1,0 +1,69 @@
+[package]
+publish = ["crates-io"]
+name = "flui-video"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The system's player of videos behind FLUI's `Video` and `VideoView`"
+repository.workspace = true
+keywords = ["ui", "flui", "video", "player", "media"]
+categories = ["gui", "multimedia::video"]
+autotests = false
+
+# A capability crate (ADR-0154 §1, ADR-0604 §8): the contract crate and
+# external crates only, and its own OS code. Nothing but the facade names it.
+[dependencies]
+flui-platform = { workspace = true }
+
+# A `<video>` element.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = { workspace = true }
+web-sys = { version = "0.3", features = [
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlElement",
+    "HtmlMediaElement",
+    "HtmlVideoElement",
+    "MediaError",
+    "Node",
+    "TimeRanges",
+    "Window",
+] }
+
+[dev-dependencies]
+# Reads the crate's own `[package.metadata.flui.capability]`.
+toml = { workspace = true }
+
+# The player of the browser, in a browser (`web::tests`).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+flui-foundation = { workspace = true }
+wasm-bindgen-test = { workspace = true }
+web-time = { workspace = true }
+web-sys = { version = "0.3", features = ["Blob", "HtmlCollection", "Url"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "video_it"
+path = "tests/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[package.metadata.flui]
+tier = "pkg"
+tier-kind = "capability"
+order = 6
+
+# How an application registers the crate (ADR-0307 §5): `flui add video`
+# prints `.plugin(flui::services::video::VideoPlugin::default())`.
+[package.metadata.flui.capability]
+plugin = "VideoPlugin"

@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-30: a registered face no style names ends the order, where it was in none
 - **Supersedes:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §7's "One family rule" only: Parley is handed every held family of a style, not one
 - **Related:** [ADR-0270](ADR-0270-the-emoji-generic-starts-with-the-platforms-colour-face.md) (the emoji
@@ -16,8 +17,8 @@ them: the first the collection holds. A character that family lacks goes to the 
 the platform's and FLUI's, and never to the families the style lists next. So `Inter` with a fallback of
 `Noto Sans SC`, both registered by the application, draws Chinese in whatever face the host has for it, and on the
 web, where the browser gives no answer and no host face, as `.notdef`. An icon whose `IconData` lists a second icon
-family draws `.notdef` for a glyph only the second has. Naming the families in the style is the one means an
-application has to decide which face draws what its first one lacks, and it did nothing.
+family draws `.notdef` for a glyph only the second has. Naming the families in the style was then the one means an
+application had to decide which face draws what its first one lacks, and it did nothing.
 
 Which face draws each character of a text whose style lists several families?
 
@@ -78,8 +79,35 @@ of an em too high on a line of CupertinoIcons. `RenderIcon` moves it by that dis
 the face or the platform's order brings it. Its alphabetic baseline goes with the glyph; the ideographic one is the
 foot of the line and stays.
 
-A face an application registers and no style names is still in no order: only the host's answer and FLUI's tables
-fill those (`docs/gaps.md`, "A registered face draws only the text that names it").
+**A face an application registers and no style names is walked last** (`RegisteredFaces`): after the host's answer,
+FLUI's tables and the sans-serif family, in the order of registration and, within a file, of its faces. So a face
+shipped for a script draws it in every text, and a cluster of characters another face has all of keeps that face. A
+family FLUI's tables name is the exception: it takes its place there when the order is next written
+(`docs/gaps.md`, "A registered family the tables name moves with the next order").
+
+A face with colour glyph tables leads the emoji generic, behind the host's colour faces and ahead of the common
+list. It also ends the text order, after the other registered faces: ❤ and ✈ are text without a selector, and a
+colour face may have the digits.
+
+A registered face is not chosen for a private character of a text that does not name its family. Such a character
+means something in the face that defines it alone, and icon faces keep their icons there: an icon whose face is
+absent stays `.notdef` (ADR-0397) and does not turn into another font's picture. So a registration adds the faces
+twice, under their family and under one no style names, whose `unicode_range` leaves the private areas out. Telling
+icon fonts from text fonts instead was tried: Material Symbols and Font Awesome have the Latin letters, and a music
+font has more private characters than others. The limits:
+
+- The range chooses a face and does not hold back what the chosen one draws. A private character joined by a mark
+  only a registered face has, or a text where no other face exists at all (no bundled one, none of a host), is drawn
+  with whatever that face has for it.
+- A few icon fonts (Cupertino Icons, Tabler) run past U+F8FF into characters Unicode names, and there an icon can
+  stand for a rare Han or Arabic form no other face has.
+- A family FLUI's tables name is walked there under its own name, private characters too.
+- So is a file of several families: under one name, a family without the weight a text asks for would give way to one
+  that has it.
+
+The collection's lists are one a script, some 170, and only that of Han characters is written: fontique walks it
+after the list of any other script. That is its workaround for punctuation (`linebender/parley#597`) and no promise,
+so a test holds it. A lock joins a registration and an install of the order; no text takes it.
 
 ### Consequences
 
@@ -105,6 +133,11 @@ fill those (`docs/gaps.md`, "A registered face draws only the text that names it
 - `families_that_add_no_face_ask_the_heap_for_nothing` (the same file): repeated families and a generic bound to a
   listed one.
 - `harness_icon_of_a_listed_family_stands_as_one_of_its_own` (`crates/flui-objects/tests/harness/icon.rs`).
+- `a_registered_face_draws_what_no_other_has` (`crates/flui-painting/src/text_layout/collection/tests.rs`): Han, Thai,
+  Arabic and two emoji in a text that names no family, in four languages, before and after a feed and a change of
+  locale, and a private character only for a text that names its face. In the same file: `a_registered_face_is_walked_after_the_hosts`,
+  `a_registered_colour_face_leads_for_emoji_alone`, `a_registered_colour_face_is_walked_between_the_hosts_lists` and
+  `a_file_of_several_families_is_walked_in_its_order`.
 
 ## Pros and cons of the options
 

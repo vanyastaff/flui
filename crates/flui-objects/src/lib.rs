@@ -126,7 +126,7 @@ pub use text::{
 };
 
 // --- flat re-exports (image) ---
-pub use image::{DisplayDemand, RenderImage, RenderTexture};
+pub use image::{DisplayDemand, RenderImage, RenderTexture, RenderVideo};
 
 // --- flat re-exports (scene3d) ---
 pub use scene3d::{RenderScene3dView, SurfaceBinding};
