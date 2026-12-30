@@ -9,8 +9,7 @@ use flui_interaction::focus::FocusNode;
 use flui_objects::RenderEditable;
 use flui_platform::{InsetCurve, KeyboardPlacement};
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::PointerButton;
-use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
+use flui_testing::scenario::gesture::{Gesture, Wheel, tap_at};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
@@ -201,8 +200,8 @@ fn the_keyboard_that_comes_up_leaves_the_caret_in_view() {
 /// Red-check: a press that rested is no press.
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
-/// -        self.contact.get().is_some() || self.answers_a_press.get() || self.handles.are_held()
-/// +        self.contact.get().is_some() || self.answers_a_press.get()
+/// -        self.contact.get().is_some() || self.handles.are_held()
+/// +        self.contact.get().is_some()
 /// ```
 /// What the keyboard took under the finger is forgotten.
 /// ```diff
@@ -447,43 +446,6 @@ fn a_press_beside_the_text_moves_no_page() {
         t.pump_for(Duration::from_millis(16));
     }
     assert!(focus.has_primary_focus(), "the padding is the field's");
-    assert_eq!(scroll.pixels(), before);
-    t.finish();
-}
-
-/// A secondary click moves the caret under the pointer, where its menu opens, and no page.
-///
-/// Red-check: the caret comes into view.
-/// ```diff
-/// src/text/editable_text/page_reveal.rs
-/// -        self.answers_a_press.set(true);
-/// ```
-#[test]
-fn a_secondary_click_moves_no_page() {
-    let focus = FocusNode::with_debug_label("field");
-    let text = TextEditingController::with_text("Oslo, the capital of Norway");
-    let field = EditableText::new(text.clone(), Rc::clone(&focus));
-    let (mut t, scroll) = cut_by_the_edge(field, &focus);
-    let before = scroll.pixels();
-    // The field has the focus already, so the click is not what brings it.
-    let _ = focus.request_focus();
-    for _ in 0..30 {
-        t.pump_for(Duration::from_millis(16));
-    }
-    assert!(scroll.pixels() > before);
-    scroll.jump_to(before).expect("no build is running");
-    t.pump();
-    let click = Pointer::mouse(LogicalPoint::new(5.0, 595.0))
-        .press(PointerButton::Secondary)
-        .release(PointerButton::Secondary);
-    t.perform(&Gesture::new().pointer(click).build());
-    for _ in 0..30 {
-        t.pump_for(Duration::from_millis(16));
-    }
-    assert!(
-        text.selection().start < 5,
-        "the caret is where the click was"
-    );
     assert_eq!(scroll.pixels(), before);
     t.finish();
 }

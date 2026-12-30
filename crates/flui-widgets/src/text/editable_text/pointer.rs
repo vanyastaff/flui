@@ -685,14 +685,8 @@ impl EditableTextState {
         if gestures && self.touch_handles.menu().look().is_some() {
             let field = (Rc::clone(&self.controller), Rc::clone(&self.focus_node));
             let menu = Rc::clone(self.touch_handles.menu());
-            let page = Rc::clone(&self.page_reveal);
-            detector = super::menu::with_secondary_tap(
-                detector,
-                menu,
-                page,
-                field,
-                self.composition_commit(),
-            );
+            detector =
+                super::menu::with_secondary_tap(detector, menu, field, self.composition_commit());
         }
         detector.child(child).boxed()
     }

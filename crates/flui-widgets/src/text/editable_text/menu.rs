@@ -18,7 +18,6 @@ use flui_view::prelude::*;
 use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_platform::text::store::OwnerCalls;
 
-use super::page_reveal::PageReveal;
 use super::{CompositionCommit, EditableText};
 use crate::interaction::{GestureCommand, GestureDetector, MenuCause};
 #[cfg(doc)]
@@ -110,15 +109,12 @@ pub(super) fn secondary_press(
 pub(super) fn with_secondary_tap(
     detector: GestureDetector,
     menu: Rc<MenuHost>,
-    page: Rc<PageReveal>,
     field: (Rc<RefCell<TextEditingController>>, Rc<FocusNode>),
     commit: CompositionCommit,
 ) -> GestureDetector {
     detector.on_secondary_tap(move |ctx| {
         if let Some((position, at)) = menu.take_secondary() {
-            page.answer_a_press(|| {
-                secondary_press(ctx, &menu, position, at, (&field.0, &field.1), &commit);
-            });
+            secondary_press(ctx, &menu, position, at, (&field.0, &field.1), &commit);
         }
     })
 }
