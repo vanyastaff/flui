@@ -58,9 +58,11 @@ pub(super) enum Shape {
     Slice,
     /// A rounded rectangle blurred by its paint.
     Soft,
+    /// An area with a hole, of triangles kept on the GPU.
+    Land,
 }
 
-const SHAPES: [Shape; 16] = [
+const SHAPES: [Shape; 17] = [
     Shape::Rect,
     Shape::Rounded,
     Shape::Oval,
@@ -77,6 +79,7 @@ const SHAPES: [Shape; 16] = [
     Shape::Hollow,
     Shape::Slice,
     Shape::Soft,
+    Shape::Land,
 ];
 
 #[derive(Clone, Copy, Debug)]

@@ -486,7 +486,6 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
         let lifted = controller.pixels();
         finger.release(&mut t);
         t.pump();
-        t.pump();
         let coast = controller.pixels() - lifted;
         if attempt == 1 {
             assert_eq!(
@@ -930,6 +929,119 @@ pub(crate) fn scrollable_fling_advances_offset_past_release() {
         controller.pixels()
     );
     t.finish();
+}
+
+/// A page the finger throws goes on in the first frame after the finger lifts: no frame of the
+/// fling shows the page where the one before it did.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -                self.fling.animate_with_at_once(simulation)
+/// +                self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
+    let controller = ScrollController::new();
+    let mut t = show(300.0, 300.0, long_list(&controller));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    let mut shown = vec![controller.pixels()];
+    for to in even(150.0, 250.0, 150.0, 4) {
+        finger.sweep(&mut t, &[to]);
+        shown.push(controller.pixels());
+    }
+    let lifted = shown.len();
+    finger.release(&mut t);
+    shown.push(controller.pixels());
+    for _ in 0..4 {
+        t.pump();
+        shown.push(controller.pixels());
+    }
+    let steps: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let flung = &steps[lifted - 1..];
+    assert!(flung.iter().all(|step| *step > 0.0), "{steps:?}");
+    // It slows down from the start and never catches up a frame that was lost.
+    assert!(flung.is_sorted_by(|one, next| one >= next), "{steps:?}");
+    t.finish();
+}
+
+/// A finger that moves and lifts between two frames, as a fast touch panel tells it: the next frame
+/// shows the move alone, and the fling goes on from there without a leap.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            if is_moved {
+/// +            if false && is_moved {
+///                  self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_finger_that_moves_and_lifts_in_one_frame_adds_no_step() {
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_testing::replay::TouchScript;
+
+    let controller = ScrollController::new();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
+    host.attach(&long_list(&controller)).expect("a fresh host");
+    let _ = host.pump(FRAME);
+    let height = |step: u32| at(150.0, 250.0 - 20.0 * f64::from(step));
+    let mut drag = TouchScript::new("a drag").down(1, height(0));
+    for step in 1..=5 {
+        drag = drag.wait(FRAME).move_to(1, height(step)).frame();
+    }
+    let lift = drag.wait(FRAME).move_to(1, height(6)).up(1);
+    host.run_script(&lift.build().expect("a script"));
+    let dragged = controller.pixels();
+    let mut shown = Vec::new();
+    for passed in [Duration::ZERO, FRAME, FRAME, FRAME] {
+        let _ = host.pump(passed);
+        shown.push(controller.pixels());
+    }
+    assert_eq!(shown[0], dragged, "the finger's own step alone");
+    let steps: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // The finger went 20 a frame.
+    assert!(
+        steps.iter().all(|step| *step > 10.0 && *step < 21.0),
+        "{steps:?}"
+    );
+}
+
+/// A fling whose list measures itself anew under it goes on at its speed: a run rebuilt for other
+/// extents neither stands for a frame nor runs ahead.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -                self.fling.animate_with_at_once(simulation)
+/// +                self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_fling_rebuilt_every_frame_keeps_its_speed() {
+    use crate::nested_scroll::framed;
+    let flung = |growth: f64| {
+        let controller = ScrollController::new();
+        let list = |extent: f64| {
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(SizedBox::new(300.0, extent))
+        };
+        let mut t = show(300.0, 300.0, list(5000.0));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(150.0, 250.0));
+        finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 5));
+        finger.release(&mut t);
+        let mut shown = vec![controller.pixels()];
+        for frame in 1..=6 {
+            let extent = 5000.0 + growth * f64::from(frame);
+            t.replace_root(framed(300.0, 300.0, list(extent)));
+            t.pump();
+            shown.push(controller.pixels());
+        }
+        t.finish();
+        shown
+    };
+    let (kept, rebuilt) = (flung(0.0), flung(10.0));
+    for (kept, rebuilt) in kept.iter().zip(&rebuilt) {
+        assert!((kept - rebuilt).abs() < 1.0, "{kept} and {rebuilt}");
+    }
 }
 
 /// A fling whose scrollable moves to another frame registry goes on under it, and stops
@@ -2505,10 +2617,10 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
     let mut t = show(300.0, 300.0, long_list(&scroll));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
-    assert_eq!(
-        scroll.pixels(),
-        0.0,
-        "notches start a trajectory without jumping"
+    let begun = scroll.pixels();
+    assert!(
+        begun > 0.0 && begun < 50.0,
+        "notches start a trajectory and do not jump: {begun}"
     );
     t.pump_for(Duration::from_millis(75));
     assert!(
@@ -2536,6 +2648,96 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
         "a healthy next wheel trajectory completes"
     );
     t.finish();
+}
+
+/// Each notch of a wheel is answered by the first frame after it, whether the page stood or was
+/// still on its way.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        let started = self.fling.animate_to_at_once(
+/// +        let started = self.fling.animate_to_curved(
+/// ```
+pub(crate) fn a_notch_of_a_wheel_moves_the_page_in_the_next_frame() {
+    let notches = |count: u32| {
+        let scroll = ScrollController::new();
+        let mut t = show(300.0, 300.0, long_list(&scroll));
+        // A frame goes by after each notch before the next one comes.
+        let mut wheel = Wheel::at(pt(150.0, 100.0)).notched();
+        for _ in 0..count {
+            wheel = wheel.scroll(0.0, 50.0).hold(FRAME);
+        }
+        t.perform(&Gesture::new().wheel(wheel).build());
+        let moved = scroll.pixels();
+        t.pump_for(Duration::from_millis(150));
+        assert_eq!(scroll.pixels(), 50.0 * f64::from(count));
+        t.finish();
+        moved
+    };
+    // A run of 150 ms that eases out is more than a ninth of its way after one frame.
+    let (one, four) = (notches(1), notches(4));
+    assert!(one > 50.0 / 9.0, "{one}");
+    assert!(four > 4.0 * one, "{four} after four, {one} after one");
+}
+
+/// The first step after a notch is one frame of the display the window is on, so the page goes at
+/// one speed from the first frame on: two frames at 120 Hz bring it where one at 60 Hz does.
+///
+/// Red-check:
+/// ```diff
+/// /crates/flui-runtime/src/presentation/motion.rs
+/// -        clock.set_frame_interval(self.pace.interval().unwrap_or(DEFAULT_REFRESH_PERIOD));
+/// +        clock.set_frame_interval(DEFAULT_REFRESH_PERIOD);
+/// ```
+pub(crate) fn a_wheels_first_step_is_one_frame_of_the_windows_display() {
+    use flui_platform::input::pointer::{
+        PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
+        ScrollEvent, ScrollUnit,
+    };
+    use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+
+    let shown = |period: Duration| {
+        let scroll = ScrollController::new();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
+        host.attach(&long_list(&scroll)).expect("a fresh host");
+        let id = (DisplayRegistry::new().mint(&DisplayKey::Injected(1))).expect("a fresh registry");
+        let period_known = RefreshPeriod::try_from(period).expect("a refresh period");
+        host.set_window_display(
+            host.primary_window(),
+            Some(WindowDisplay::new(id, Some(period_known))),
+        );
+        let _ = host.pump(period);
+        // Nothing moves for a second, and so no frame is drawn.
+        host.advance(Duration::from_secs(1));
+        let mouse = PointerSource::new(
+            PointerId::try_from(1_u64).expect("nonzero mouse"),
+            PointerKind::Mouse,
+        );
+        let notch = ScrollEvent::new(
+            mouse,
+            flui_platform::EventTime::from_nanos(0),
+            PointerPosition::try_new(flui_foundation::geometry::Point::new(150.0, 100.0))
+                .expect("finite"),
+            ScrollDelta::try_new(ScrollUnit::Pixels, 0.0, 50.0).expect("finite"),
+        );
+        let notch = PointerEvent::Scroll(
+            notch.with_precision(flui_platform::input::pointer::ScrollPrecision::Notched),
+        );
+        host.dispatch(flui_platform::PlatformInput::Pointer(notch));
+        [(); 2].map(|()| {
+            let _ = host.pump(period);
+            scroll.pixels()
+        })
+    };
+    let [slow, _] = shown(Duration::from_nanos(16_666_666));
+    let [half, fast] = shown(Duration::from_nanos(8_333_333));
+    assert!(half > 0.0 && half < slow, "{half} after one frame, {slow}");
+    assert!(
+        (fast - slow).abs() < 1e-3,
+        "{fast} after two, {slow} after one"
+    );
 }
 
 /// A click while a notched wheel's easing runs reaches the content as a tap
@@ -2761,10 +2963,11 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
     let mut independent = show(300.0, 300.0, long_list(&other));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
     independent.perform(&typed_wheel(ScrollPrecision::Notched, 200.0));
+    let begun = other.pixels();
     t.pump_for(Duration::from_millis(60));
     assert_eq!(
         other.pixels(),
-        0.0,
+        begun,
         "another owner's clock has not advanced"
     );
     let grabbed = scroll.pixels();

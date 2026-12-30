@@ -17,7 +17,6 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::command_ir::{
         DrawItem, DrawSegment, GroupClip, Hides, LayerFilterChain, PendingOpacityLayer,
-        ShownContent,
     },
     record::{layer_share::pixels_of, stage_geometry::tight_attachment_bounds},
 };

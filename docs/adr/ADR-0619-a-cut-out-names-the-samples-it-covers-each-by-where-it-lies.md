@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30: §1 asks for the derivatives of each pixel and lets a cut-out reach past its edge, for two
+  gaps an Adreno showed
 - **Supersedes:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   §2 only for how the depth of a cut-out becomes samples, and
   [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §3 only for the same
@@ -49,7 +51,8 @@ reaches the threshold of the sample.
 let edge = vec4<f32>(0.5) - along;
 let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
 let threshold = mix(edge, spread, texel.past);
-let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
+let share = there.share + CUTOUT_REACH * (1.0 - texel.past);
+let reached = vec4<f32>(share) >= select(threshold, 1.0 - threshold, is_other);
 ```
 
 At the first level of the texture the threshold is `edge`: `along` is how far a sample lies from the middle of the
@@ -57,6 +60,16 @@ pixel the way the alpha grows. The share grows by one over a pixel that way, so 
 cutoff at the place of the sample. Where the ramp ends early, since the alpha jumps to nothing or to a full texel
 (ADR-0583 §2), the alpha is taken to change by no more than the ramp: no sample lies further than 0.4 of a pixel
 from the middle, so an empty texel covers none and a full one all.
+
+The way the alpha grows is asked for with `dpdxFine` and `dpdyFine`. A plain `dpdx` may answer one row of the four
+pixels a device shades together for both of them, and where the edge crosses only the other row that answer is
+nothing: neither of two surfaces that part the pixel knows its side, and both take the same samples. WebGL2 has only
+the plain ones.
+
+At the first level a cut-out takes a sample up to `CUTOUT_REACH`, 1/32 of a pixel, past its edge. The place of a
+mesh's side and that of a texel are each rounded to about 1/256, by rules of their own, so a sample that lies closer
+to the line than that could be missed by both. Where both take it the nearer surface is seen, or the one whose light
+is drawn last.
 
 Past the first level the alpha is a share and has no edge (ADR-0585), so the threshold is `spread`: as many samples as
 the share is, the rest given to that part of the pixels. Between the two levels the thresholds go from the one to the

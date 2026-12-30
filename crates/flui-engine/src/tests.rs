@@ -8,6 +8,8 @@ pub(crate) mod retained_capture;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+#[cfg(feature = "testing")]
+mod area_mesh_readback;
 mod background_readback;
 mod camera_damage_readback;
 mod card_batching;

@@ -573,11 +573,14 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     // That of a full texel.
     let whole = in.base_color.a * in.color.a;
     let alpha = whole * texel.base.a;
-    let toward = vec2<f32>(dpdx(alpha), dpdy(alpha));
+    // Of this very pixel. A plain derivative may be that of one row and one column of the four pixels a
+    // device shades together (Adreno), and says nothing where the edge crosses only the other row: then
+    // neither of two surfaces that part a pixel knows its side.
+    let toward = vec2<f32>(dpdxFine(alpha), dpdyFine(alpha));
     let change = length(toward);
     let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
     // The vertices may take a full texel past the cutoff within a pixel, and the ramp is as wide as that.
-    let vertex_change = length(vec2<f32>(dpdx(whole), dpdy(whole)));
+    let vertex_change = length(vec2<f32>(dpdxFine(whole), dpdyFine(whole)));
     let narrow = 2.0 * min(cutoff, max(whole - cutoff, 0.0)) + vertex_change;
     let ramp = mix(min(change, narrow), whole, texel.past);
     let there = select(0.0, 1.0, alpha >= cutoff);
@@ -590,6 +593,11 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
     return CutoutShare(shown, select(vec2<f32>(0.0), toward / change, change > 1e-6 * whole));
 }
+
+// How far past its edge a cut-out near by takes a sample, in pixels. Its place on the screen and that of a
+// solid mesh along the same line are rounded in ways of their own, each to about 1/256 of a pixel or a
+// texel, and a sample both miss shows what is behind them. One both take shows the nearer.
+const CUTOUT_REACH: f32 = 0.03125;
 
 // Which of a pixel's four samples a cut-out covers, one for each: those whose threshold its share
 // reaches. The thresholds of an edge and of the same edge from its other side add up to one, at every
@@ -607,7 +615,8 @@ fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> vec4<f32> {
     // part of the pixels.
     let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
     let threshold = mix(edge, spread, texel.past);
-    let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
+    let share = there.share + CUTOUT_REACH * (1.0 - texel.past);
+    let reached = vec4<f32>(share) >= select(threshold, 1.0 - threshold, is_other);
     return select(vec4<f32>(0.0), vec4<f32>(1.0), reached);
 }
 

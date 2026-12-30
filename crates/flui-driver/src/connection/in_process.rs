@@ -330,8 +330,10 @@ fn serve(
         frame: period,
         attach,
     } = launch;
-    let service =
-        HeadlessAgentService::new(token, AppDescription::new(name, "headless"), reply_timeout);
+    // The app is built with the program that drives it.
+    let app = AppDescription::new(name, "headless")
+        .with_build(std::env::consts::ARCH, cfg!(debug_assertions));
+    let service = HeadlessAgentService::new(token, app, reply_timeout);
     let mut agent = service.dev_agent();
     // A native window offers text input, so a focused field takes a composition's commit here as
     // it does there.

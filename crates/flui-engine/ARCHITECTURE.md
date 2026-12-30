@@ -393,6 +393,7 @@ box they fill is fitted.
 | A blend tiles are not drawn in: `Plus`, one that clears outside the path on a device with one blend source, and for a gradient one mixed with a copy | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
 | A `LineMesh` | an instance a segment over points that stay on the GPU (`record/line_cache.rs`), its width and colour in the draw's block ([ADR-0621]) |
+| An `AreaMesh` | the triangles between the points of its outline, which stay on the GPU with them, and then the outline, which smooths the half pixel past the edge ([ADR-0623]) |
 | An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
 | A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
@@ -623,7 +624,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Device grid | [ADR-0425] |
 | Clips | [ADR-0489], [ADR-0499] |
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
-| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555], [ADR-0621] |
+| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555], [ADR-0621], [ADR-0623] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525], [ADR-0571] |
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
 | Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
@@ -732,3 +733,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md
 [ADR-0573]: ../../docs/adr/ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md
 [ADR-0621]: ../../docs/adr/ADR-0621-lines-made-ahead-lie-on-the-gpu-as-points-and-their-width-is-a-number-of-the-draw.md
+[ADR-0623]: ../../docs/adr/ADR-0623-an-area-is-cut-into-triangles-where-it-is-made-and-its-outline-smooths-its-edge.md

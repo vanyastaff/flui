@@ -1,5 +1,7 @@
 //! A map over a scripted server whose tiles say in their colour which they are.
 
+pub mod tile_writer;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;

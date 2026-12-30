@@ -15,6 +15,7 @@ use flui::widgets::{
     ExcludeSemantics, FocusableSliver, MergeSemantics, ScrollController, SliverFixedExtentList,
     TreeRow, TreeRowExtent, TreeSliver, TreeSliverController,
 };
+use flui_driver::protocol::perf::short_type_name;
 use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Breakdown, Lane};
 
@@ -26,7 +27,7 @@ use crate::ledger::{
     About, Calls, Column as By, Did, Event, Extent, Heavy, Way, Ways, heaviest, sort_events,
 };
 use crate::outline::Chain;
-use crate::work::{Mark, Sheet, short, told_time};
+use crate::work::{Mark, Sheet, told_time};
 
 /// How high a row is.
 const ROW: f64 = 22.0;
@@ -229,7 +230,7 @@ impl ViewState<Ledger> for LedgerState {
                     let (_, longest) = *most.iter().find(|(lane, _)| *lane == heavy.did.lane())?;
                     let (name, note) = match &heavy.about {
                         About::Subject(subject) => (
-                            short(view.sheet.name_of(*subject)),
+                            short_type_name(view.sheet.name_of(*subject)),
                             view.sheet.created_at(*subject).map(str::to_owned),
                         ),
                         About::Step(name) => (name.to_string(), None),
@@ -262,7 +263,7 @@ impl ViewState<Ledger> for LedgerState {
                         did: Did::Work(bar.kind),
                         name: match (bar.kind, segment.frame) {
                             (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
-                            _ => short(view.sheet.name_of(bar.subject)),
+                            _ => short_type_name(view.sheet.name_of(bar.subject)),
                         },
                         note: segment
                             .frame
@@ -342,7 +343,7 @@ impl Ledger {
             };
             let line = Line {
                 did: Did::Work(node.kind),
-                name: short(view.sheet.name_of(node.subject)),
+                name: short_type_name(view.sheet.name_of(node.subject)),
                 note: view.sheet.created_at(node.subject).map(str::to_owned),
                 numbers: vec![
                     node.times.to_string(),
@@ -373,7 +374,7 @@ impl Ledger {
             })
             .row_label(move |way| {
                 of_name.node(*way).map_or_default(|node| {
-                    let name = short(named.name_of(node.subject));
+                    let name = short_type_name(named.name_of(node.subject));
                     format!("{} {name}, {}", node.kind.name(), told_time(node.spent_us))
                 })
             });

@@ -160,8 +160,8 @@ fn layers_in_one_target_look_as_in_their_own() {
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
         // A layer that reads what is under it is cut by a mask where it is composited apart, which
-        // tells its coverage in steps of 1/64.
-        let most = if reads { 4 } else { 1 };
+        // tells its coverage in steps of 1/64, some 4 levels, and the colour under it rounds by one more.
+        let most = if reads { 5 } else { 1 };
         assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
@@ -1201,8 +1201,9 @@ fn layers_in_layers_look_as_in_targets_of_their_own() {
     }
 
     // With one blend source a rounded clip is told in steps of 1/64 where a layer is composited apart, and
-    // two clips lie on each other here. The reading layers take such a mask on both.
-    let stages = [(true, 4), (false, 8)];
+    // two clips lie on each other here. The reading layers take such a mask on both, and the colour under
+    // one rounds by a level more.
+    let stages = [(true, 5), (false, 8)];
     let stages = stages.map(|(two, most)| Some((Stage::with_two_blend_sources(two, SIZE)?, most)));
     for (mut stage, most) in stages.into_iter().flatten() {
         let contents = Contents::new(&mut stage);

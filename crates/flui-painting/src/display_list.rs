@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
+mod area_mesh;
 mod blur;
 mod border_band;
 mod box_shadow;
@@ -31,6 +32,7 @@ mod line_mesh;
 mod paragraph;
 mod payload;
 
+pub use area_mesh::{AreaMesh, AreaMeshBuilder, AreaMeshError};
 pub use blur::BlurSigma;
 pub use border_band::BorderBand;
 pub use box_shadow::{BoxShadowSide, EdgePlacement};

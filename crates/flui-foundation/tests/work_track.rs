@@ -200,3 +200,20 @@ fn an_event_open_at_a_panic_is_written() {
         .collect();
     assert_eq!(kinds, [(WorkKind::Layout, 0), (WorkKind::Paint, 0)]);
 }
+
+/// The oldest segment is the first a read answers, and the next one while there is none.
+#[test]
+fn the_oldest_segment_is_the_first_that_is_read() {
+    let track = WorkTrack::new(0);
+    assert_eq!(track.oldest_segment(), 1);
+    let subject = phase(&track, "layout");
+    for _ in 0..5 {
+        for _ in 0..ENTRY_EVENTS {
+            drop(track.open(WorkKind::Layout, subject));
+        }
+        track.end_segment(None);
+    }
+    let read = track.read_work(0, 1, usize::MAX);
+    assert_eq!(read.entries[0].segment, 4);
+    assert_eq!(track.oldest_segment(), 4);
+}

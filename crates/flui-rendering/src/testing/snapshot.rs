@@ -417,6 +417,18 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             }
         }
 
+        DrawOp::AreaMesh { areas, color } => {
+            let areas = cmd.payload(*areas);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawAreaMesh triangles={} bounds={} color={}",
+                    areas.outline().triangles().len() / 3,
+                    fmt_rect(areas.bounds()),
+                    hex_color(*color),
+                ),
+            }
+        }
+
         DrawOp::Vertices {
             mesh,
             blend_mode,
