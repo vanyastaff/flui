@@ -2,9 +2,9 @@
 # counts, not timings.
 
 [scrolled_page_steps]
-column_delivered = 10
+column_delivered = 12
 column_described = 81
-feed_delivered = 34
+feed_delivered = 43
 feed_described = 172
 list_beside_a_pane_delivered = 14
 list_beside_a_pane_described = 110
