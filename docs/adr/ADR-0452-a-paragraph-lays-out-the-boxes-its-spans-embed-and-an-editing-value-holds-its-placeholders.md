@@ -1004,8 +1004,8 @@ pub(super) struct ScopeData {
   From an end in a text that is not presented the step goes on in the same way, to the next text
   presented at that placeholder or to the side of it.
   Crossing between two texts with no host is the step
-  of `main` (`:745`, `:756`). Home, End and the line steps (`line_edge`, `:796`, `line_step`,
-  `:818`) read the lines of the text with no host: a moving end in a nested text is taken
+  of `main` (`:745`, `:756`). A key to an end of the line and the line steps (`line_edge`, `line_step`)
+  read the lines of the text with no host: a moving end in a nested text is taken
   from its placeholder there.
 - **A text that leaves.** A nested text that leaves while it holds an end hands the end on
   as any text does (`settle_selection`, `selection_area/mod.rs`): to the edge of what stays

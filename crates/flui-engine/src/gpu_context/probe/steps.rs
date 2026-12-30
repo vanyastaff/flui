@@ -217,7 +217,7 @@ impl ProbeWorker {
         Ok(Self { worker, run })
     }
 
-    /// [`Self::start`] with an answer a test gives when it likes.
+    /// `start` with an answer a test gives when it likes.
     ///
     /// # Errors
     /// As [`DriverStep::run_on_worker`].

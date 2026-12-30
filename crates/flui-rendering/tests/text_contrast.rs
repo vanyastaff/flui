@@ -1432,11 +1432,11 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             Expect::Meets(4.5),
         ),
         (
-            "a text under a leader is read where the scene draws it: shifted by the leader's offset",
+            "a text in a leader is drawn where the padding moves it, and read there",
             around(
                 |ctx| {
                     ctx.canvas().draw_rect(
-                        Rect::from_ltrb(200.0, 0.0, 300.0, 80.0),
+                        Rect::from_ltrb(100.0, 0.0, 200.0, 80.0),
                         &Paint::fill(Color::WHITE),
                     );
                 },

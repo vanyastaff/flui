@@ -356,6 +356,10 @@ fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a
 ///
 /// Red-check: drop `refuse_overdue_snapshots` from `poll_and_drain_snapshots`,
 /// and four such snapshots have every later one refused `Busy` for good.
+/// ```diff
+/// src/app/runner/raster_host/snapshot.rs
+/// -                slot.refuse_overdue_snapshots(now, &mut self.snapshot_deliveries);
+/// ```
 #[test]
 fn a_snapshot_whose_window_draws_no_frame_is_refused_at_the_end_of_its_wait() {
     let (mut ui_runtime, mut slot, slots) = window_shown();
@@ -425,6 +429,13 @@ fn a_snapshot_whose_window_draws_no_frame_is_refused_at_the_end_of_its_wait() {
 ///
 /// Red-check: have `after_presented_for_snapshots` send again after any
 /// presented frame, and the one retry is spent on the earlier frame.
+/// ```diff
+/// src/app/runner/raster_host/snapshot.rs
+/// -            KeptImageFrame::Submitted(epoch) if presented >= epoch => {}
+/// -            KeptImageFrame::NotOwed | KeptImageFrame::Owed | KeptImageFrame::Submitted(_) => {
+/// +            KeptImageFrame::Submitted(_) | KeptImageFrame::Owed => {}
+/// +            KeptImageFrame::NotOwed => {
+/// ```
 #[test]
 fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
     fn snapshots(slots: &ScriptedSlots) -> usize {

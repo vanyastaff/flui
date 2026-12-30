@@ -815,10 +815,15 @@ pub(crate) fn a_quit_nothing_refuses_ends_the_loop() {
 /// the platform asked for it; once the record is carried out the quit goes
 /// ahead without asking again.
 ///
-/// Red-check: let the platform's quit close the windows at once, past their
-/// handlers, as AppKit's loop did — the platform row disposes the tree. The
-/// handler counts in a `Cell` it shares by `Rc`: a handler stays on the
-/// owner thread, so it takes owner-thread state.
+/// Red-check: let the platform's quit close the windows at once, past their handlers, and the
+/// platform row disposes the tree.
+/// ```diff
+/// src/app/application_control.rs
+/// -        match self.handle().request_quit() {
+/// +        match self.quit_now() {
+/// ```
+/// The handler counts in a `Cell` it shares by `Rc`: a handler stays on the owner thread, so it
+/// takes owner-thread state.
 pub(crate) fn a_refused_quit_waits_for_the_record_then_exits() {
     let cases = [Veto::Handler, Veto::Hold]
         .into_iter()
@@ -930,9 +935,14 @@ fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
 /// record; keeping the window open for its owner neither cancels nor carries
 /// out the quit, which goes ahead once its own record is carried out.
 ///
-/// Red-check: ask the handle's close as `CloseReason::Program` in the
-/// window queue; the record reads `Program`, and staying open for it
-/// abandons the quit.
+/// Red-check: ask the handle's close as `CloseReason::Program` in the window queue; the record
+/// reads `Program`.
+/// ```diff
+/// src/app/window_control.rs
+/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
+/// +        let _ = asker;
+/// +        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
+/// ```
 pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
     for veto in [Veto::Handler, Veto::Hold] {
         let observed = Observed::default();
@@ -1012,8 +1022,14 @@ pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
 /// put to the close-request handler as `CloseReason::User` by the runner's
 /// window queue, and a refusal is recorded as the user's close.
 ///
-/// Red-check: consult every queued close as `CloseReason::Owner` in the
-/// window queue; the handler hears `Owner`.
+/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the handler
+/// hears `Owner`.
+/// ```diff
+/// src/app/window_control.rs
+/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
+/// +        let _ = asker;
+/// +        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
+/// ```
 pub(crate) fn a_handle_close_the_user_pressed_is_the_users() {
     let observed = Observed::default();
     let asked = Rc::new(RefCell::new(Vec::new()));

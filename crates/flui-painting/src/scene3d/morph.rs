@@ -237,39 +237,65 @@ impl MorphTargets {
     /// `vertices`, those of the mesh, where the targets take them. It costs the vertices and the offsets of
     /// the targets shown.
     pub(super) fn moved(&self, vertices: &[Vertex3d], weights: &MorphWeights3d) -> Vec<Vertex3d> {
-        let made = |vertex: &Vertex3d| {
-            let [x, y, z, _] = vertex.tangent;
-            [vertex.position, vertex.normal, [x, y, z]].map(|of| of.map(f64::from))
-        };
-        // No sum of offsets, each an `f32` times an `f32`, is past an `f64`.
-        let mut sums: Vec<[[f64; 3]; 3]> = vertices.iter().map(made).collect();
+        let mut sums: Vec<_> = vertices.iter().map(VertexSum::made).collect();
         for (target, weight) in self.shown(weights) {
-            let weight = f64::from(weight);
             for offset in &*target.offsets {
-                let [position, normal, tangent] = &mut sums[offset.vertex as usize];
-                for axis in 0..3 {
-                    position[axis] += weight * f64::from(offset.position[axis]);
-                    normal[axis] += weight * f64::from(offset.normal[axis]);
-                    tangent[axis] += weight * f64::from(offset.tangent[axis]);
-                }
+                sums[offset.vertex as usize].add(offset, weight);
             }
         }
-        let moved = |(vertex, sum): (&Vertex3d, [[f64; 3]; 3])| {
-            // One that no target moves stays as it was made, whatever the length of its normal.
-            if sum == made(vertex) {
-                return *vertex;
-            }
-            let [position, normal, tangent] = sum;
-            let [x, y, z, hand] = vertex.tangent;
-            let [x, y, z] = unit(tangent, [x, y, z]);
-            Vertex3d {
-                position: position.map(|part| part as f32),
-                normal: unit(normal, vertex.normal),
-                tangent: [x, y, z, hand],
-                ..*vertex
-            }
-        };
+        let moved = |(vertex, sum): (&Vertex3d, VertexSum)| sum.of(vertex);
         vertices.iter().zip(sums).map(moved).collect()
+    }
+
+    /// `vertex`, that of the mesh at `at`, where [`Self::moved`] has it. It costs a look in each target
+    /// shown.
+    pub(super) fn moved_one(
+        &self,
+        at: u32,
+        vertex: &Vertex3d,
+        weights: &MorphWeights3d,
+    ) -> Vertex3d {
+        let mut sum = VertexSum::made(vertex);
+        for (offset, weight) in self.offsets_of(at, weights) {
+            sum.add(offset, weight);
+        }
+        sum.of(vertex)
+    }
+
+    /// The position of [`Self::moved_one`] alone, for a vertex the mesh has at `position`.
+    pub(super) fn place_one(
+        &self,
+        at: u32,
+        position: [f32; 3],
+        weights: &MorphWeights3d,
+    ) -> [f32; 3] {
+        let mut sum = position.map(f64::from);
+        for (offset, weight) in self.offsets_of(at, weights) {
+            for (sum, by) in sum.iter_mut().zip(offset.position) {
+                *sum += f64::from(weight) * f64::from(by);
+            }
+        }
+        sum.map(|part| part as f32)
+    }
+
+    /// What the targets that `weights` show add to the vertex `at`, and how much of it.
+    fn offsets_of<'a>(
+        &'a self,
+        at: u32,
+        weights: &'a MorphWeights3d,
+    ) -> impl Iterator<Item = (&'a VertexOffset3d, f32)> {
+        self.shown(weights).filter_map(move |(target, weight)| {
+            let offsets = &*target.offsets;
+            // One that moves every vertex has each at its own number.
+            let offset = match offsets.get(at as usize) {
+                Some(offset) if offset.vertex == at => offset,
+                _ => {
+                    let found = offsets.binary_search_by_key(&at, |offset| offset.vertex);
+                    &offsets[found.ok()?]
+                }
+            };
+            Some((offset, weight))
+        })
     }
 
     /// The targets that `weights` show, and the weight of each.
@@ -279,6 +305,44 @@ impl MorphTargets {
     ) -> impl Iterator<Item = (&'a MorphTarget3d, f32)> {
         let weighted = self.targets.iter().zip(weights.weights().iter().copied());
         weighted.filter(|(target, weight)| *weight != 0.0 && !target.offsets.is_empty())
+    }
+}
+
+/// The position, the normal and the tangent of a vertex as offsets are added to them. No sum of offsets,
+/// each an `f32` times an `f32`, is past an `f64`.
+#[derive(Clone, Copy, PartialEq)]
+struct VertexSum([[f64; 3]; 3]);
+
+impl VertexSum {
+    fn made(vertex: &Vertex3d) -> Self {
+        let [x, y, z, _] = vertex.tangent;
+        Self([vertex.position, vertex.normal, [x, y, z]].map(|of| of.map(f64::from)))
+    }
+
+    fn add(&mut self, offset: &VertexOffset3d, weight: f32) {
+        let weight = f64::from(weight);
+        for (sum, by) in (self.0.iter_mut()).zip([offset.position, offset.normal, offset.tangent]) {
+            for (sum, by) in sum.iter_mut().zip(by) {
+                *sum += weight * f64::from(by);
+            }
+        }
+    }
+
+    /// `vertex` with these. One that no target moves stays as it was made, whatever the length of its
+    /// normal.
+    fn of(self, vertex: &Vertex3d) -> Vertex3d {
+        if self == Self::made(vertex) {
+            return *vertex;
+        }
+        let Self([position, normal, tangent]) = self;
+        let [x, y, z, hand] = vertex.tangent;
+        let [x, y, z] = unit(tangent, [x, y, z]);
+        Vertex3d {
+            position: position.map(|part| part as f32),
+            normal: unit(normal, vertex.normal),
+            tangent: [x, y, z, hand],
+            ..*vertex
+        }
     }
 }
 

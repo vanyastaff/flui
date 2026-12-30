@@ -171,7 +171,7 @@ impl TextLeaders {
             let leader =
                 LeaderLayer::with_offset(measured.leader.link, place.size, place.origin + scroll)
                     .with_parts(Arc::clone(&place.parts));
-            ctx.with_leader(leader, |_| {});
+            ctx.publish_leader(leader);
         }
     }
 }

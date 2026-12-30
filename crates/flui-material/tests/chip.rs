@@ -387,12 +387,19 @@ pub fn a_chip_that_gains_or_loses_its_handler_keeps_its_subtree() {
 /// deletes it. A contact at the chip's top-left corner, which the test places in the window
 /// itself, presses it as the click does.
 ///
-/// Red-check: on `main` before the chip described itself on its well, a chip
-/// without `on_pressed` folded into the toolbar, which then carried its
-/// label and, when the chip was off, its `disabled`, and lost its
-/// identifier. With the delete button's well left without a description, an
-/// enabled chip with `on_deleted` and no `on_pressed` offers a click and
-/// focus, and the click deletes it.
+/// Red-check: leave the chip's well without its description (a chip folds
+/// into the toolbar and loses its identifier), or the delete button's (the
+/// chip offers the delete's click).
+/// ```diff
+/// src/chip.rs
+/// -            .description(Description::container(role).identifier(self.identifier.clone()))
+/// ```
+/// ```diff
+/// src/chip.rs
+/// -        .enabled(enabled)
+/// -        .description(Description::container(SemanticsRole::Button));
+/// +        .enabled(enabled);
+/// ```
 pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;

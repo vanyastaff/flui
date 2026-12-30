@@ -27,14 +27,14 @@ use flui_objects::{
     RenderMergeSemantics, RenderMetadata, RenderMouseRegion, RenderNativeView, RenderPaintAnchor,
     RenderPopup, RenderPressPassThrough, RenderRepaintBoundary, RenderSemanticsAnnotations,
     RenderShaderMask, RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion,
-    RenderTapRegionScope, RenderVisibility, RoutedActions, ScrollItems, ScrolledItem,
+    RenderTapRegionScope, RenderVideo, RenderVisibility, RoutedActions, ScrollItems, ScrolledItem,
     SemanticsActionRoute, SubtreeAnchor,
 };
-use flui_painting::Alignment;
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, FilterLength, GlassLens, ImageFilter, Path, Shader,
 };
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+use flui_painting::{Alignment, BoxFit};
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render, Targets};
@@ -49,6 +49,10 @@ impl ScrollItems for NoItems {
     fn item_at(&self, _offset: f64) -> Option<ScrolledItem> {
         None
     }
+}
+
+fn video() -> RenderVideo {
+    RenderVideo::new(SubtreeAnchor::new(), BoxFit::Contain, Alignment::CENTER)
 }
 
 /// What going from `shown` to `next` asks for.
@@ -187,7 +191,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 79] = [
+    let table: [(&str, [Impact; 4], Impact); 82] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -445,6 +449,29 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
                 true
             ),
             PAINT | SEM,
+        ),
+        (
+            "RenderVideo",
+            marks!(|view| video().showing(view), None, Some(view)),
+            PAINT | SEM,
+        ),
+        (
+            "RenderVideo seen",
+            marks!(
+                |is_seen| video().showing(Some(view)).seen(is_seen),
+                false,
+                true
+            ),
+            SEM,
+        ),
+        (
+            "RenderVideo picture",
+            marks!(
+                |size| video().picture(size),
+                None,
+                Some(Size::new(4.0, 3.0))
+            ),
+            Impact::LAYOUT,
         ),
         (
             "RenderFollowerLayer link",

@@ -100,9 +100,19 @@ fn track_time(at: Instant) -> TrackTime {
 /// window asks for the next frame at once, as a running animation of the tree does, so the host
 /// gives it one at every refresh of the display; at rest it asks for none.
 ///
-/// Red-check: draw the ticks due in the turn before a frame or in `Placed::turn_executor`, and
-/// the tracks run ahead of the frames; ask for no frame while a track moves in
-/// `UiRuntime::render_frame`, and nothing wakes the window.
+/// Red-check: draw the ticks due in the turn before a frame, and the tracks run ahead of the
+/// frames; ask for no frame while a track moves in `UiRuntime::render_frame`, and nothing wakes
+/// the window.
+/// ```diff
+/// src/app/runner/raster_host.rs
+/// -        let _none = self.turn_with(Ticks::None);
+/// +        let _none = self.turn_with(Ticks::Due);
+/// ```
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame.rs
+/// -            let tracks = tracks_move && presentation.id() == producer.id();
+/// +            let tracks = tracks_move && presentation.id() == producer.id() && false;
+/// ```
 #[test]
 fn a_moving_track_is_drawn_once_in_each_frame_of_the_window() {
     let (mut ui_runtime, mut slot, slots) = window_sliding();
@@ -143,8 +153,22 @@ fn a_moving_track_is_drawn_once_in_each_frame_of_the_window() {
 /// window gets on a new graphics context.
 ///
 /// Red-check: leave `with_track_ticks` out of the services a runner builds its runtimes with, and
-/// the report has no ticks; leave the ticks out of the `CarriedSlot`, and it has those of the last
-/// slot alone; answer another window's record in `RasterHost::track_ticks`, and it has none.
+/// the report has no ticks; leave the ticks out of the `CarriedSlot`, and they are not there
+/// either; answer another window's record in `RasterHost::track_ticks`, and it has none.
+/// ```diff
+/// src/app/runner/host.rs
+/// -    host = host.with_track_ticks(move |address| raster_host.track_ticks(address));
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -                    ticks: slot.track_ticks(&placed.sender),
+/// +                    ticks: flui_layer::TrackTicks::default(),
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -        let slot = placed.and_then(|placed| Some((placed.slots.get(&address)?, &placed.sender)));
+/// +        let slot = placed.and_then(|placed| Some((placed.slots.iter().find(|(of, _)| **of != address)?.1, &placed.sender)));
+/// ```
 #[cfg(not(target_os = "android"))]
 #[test]
 fn a_perf_span_reads_the_ticks_of_the_windows_slot() {
@@ -236,6 +260,11 @@ fn a_perf_span_reads_the_ticks_of_the_windows_slot() {
 ///
 /// Red-check: drop the word that the tracks were cut in `RasterSlot::settle_picture`, and the
 /// window asks for no frame while its box stands on its way.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -        if cut {
+/// +        if cut && false {
+/// ```
 #[test]
 fn tracks_that_could_not_be_drawn_move_on_with_the_next_frame() {
     for (what, answer) in [
@@ -276,6 +305,18 @@ fn tracks_that_could_not_be_drawn_move_on_with_the_next_frame() {
 ///
 /// Red-check: hide the slot with no word to the runtime in `RasterSlot::show`, or end the ticks
 /// of a hidden slot with none in the executor, and the box stands on its way.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            let mut first = self.settle_picture(ui_runtime);
+/// +            let mut first = flui_foundation::panic::FirstPanic::new();
+/// ```
+/// ```diff
+/// /crates/flui-engine/src/executor/tracks.rs
+///          if !slot.visibility.is_shown() || tracked.frame.stamp.surface_generation != slot.applied {
+///              slot.owe_full(RESET);
+/// -            return Self::cut_tracks(slot, tracked, None, first);
+/// +            return Ticked::default();
+/// ```
 #[test]
 fn a_slide_in_a_window_that_hid_goes_on_once_it_is_seen() {
     let (mut ui_runtime, mut slot, slots) = window_sliding();
@@ -300,6 +341,16 @@ fn a_slide_in_a_window_that_hid_goes_on_once_it_is_seen() {
 /// draw no frame, and its slide goes on; one nobody sees hides in the same wake.
 ///
 /// Red-check: hide the slot in each wake without a frame, or in none.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            let shown = action == WakeAction::Render || ui_runtime.scheduler().frames_enabled();
+/// +            let shown = action == WakeAction::Render;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            let shown = action == WakeAction::Render || ui_runtime.scheduler().frames_enabled();
+/// +            let shown = true;
+/// ```
 #[test]
 fn a_window_whose_frames_do_not_come_keeps_its_slot_shown() {
     let (mut ui_runtime, mut slot, _slots) = window_sliding();
@@ -327,6 +378,10 @@ fn a_window_whose_frames_do_not_come_keeps_its_slot_shown() {
 /// could not be drawn brings the window a wake that asks for one.
 ///
 /// Red-check: settle no tracks in the wakes of a raster thread, and the window never asks.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -        caught.absorb(self.settle_picture(ui_runtime));
+/// ```
 #[test]
 fn a_tick_cut_on_a_raster_thread_asks_its_window_for_a_frame() {
     let root = Slid::at_rest();

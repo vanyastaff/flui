@@ -507,7 +507,7 @@ impl TextStyle {
     /// The families a character [`font_family`](Self::font_family) lacks is looked for in, in
     /// order. Each is a family the collection holds, spelled as its font names it, or a generic
     /// such as `sans-serif`; one it does not hold is passed over. What none of them has comes from
-    /// the platform's own fallback faces. A style that names no `font_family` is set in sans-serif
+    /// the platform's own fallback faces, then those the application registered. A style that names no `font_family` is set in sans-serif
     /// first.
     #[inline]
     #[must_use]
