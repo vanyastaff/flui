@@ -549,8 +549,8 @@ fn text_field_directions() {
                 crate::editable_text_directions::an_edit_leaves_the_caret_beside_the_text_before_it,
             ),
             (
-                "editable_text_directions::a_delete_ahead_of_a_caret_keeps_its_line",
-                crate::editable_text_directions::a_delete_ahead_of_a_caret_keeps_its_line,
+                "editable_text_directions::a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it",
+                crate::editable_text_directions::a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it,
             ),
         ],
     );

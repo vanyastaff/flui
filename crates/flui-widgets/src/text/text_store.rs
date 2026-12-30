@@ -692,6 +692,7 @@ impl EditableTextStore {
                     replaced: Replaced::default(),
                     since: Replaced::default(),
                     breaks: false,
+                    wrote_to: None,
                 };
                 body(&session);
                 self.orphans.borrow_mut().let_go(session.doc.text);
@@ -706,6 +707,7 @@ impl EditableTextStore {
                     replaced: Replaced::default(),
                     since,
                     breaks: false,
+                    wrote_to: None,
                 };
                 body(&mut session);
                 let Session {
@@ -714,6 +716,7 @@ impl EditableTextStore {
                     replaced,
                     since,
                     breaks,
+                    wrote_to,
                     ..
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
@@ -728,6 +731,7 @@ impl EditableTextStore {
                         doc,
                         since,
                         breaks.then_some(&replaced),
+                        wrote_to,
                         &original,
                     )
                 };
@@ -749,7 +753,8 @@ impl EditableTextStore {
     /// item 3). A controller whose edit count ran out drops every session.
     ///
     /// `breaks` is what a session wrote that holds a line break, which the field may
-    /// not take.
+    /// not take, and `wrote_to` where the text it wrote last ends in `doc`: a caret there stands
+    /// beside that text.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
     /// [`Self::settle`], after the lock is released. `None` for a session that changed nothing or
@@ -761,6 +766,7 @@ impl EditableTextStore {
         mut doc: Doc,
         mut since: Replaced,
         breaks: Option<&Replaced>,
+        wrote_to: Option<usize>,
         original: &Doc,
     ) -> Option<Written> {
         // A grant that unmounted the field (its owner code detached the
@@ -768,6 +774,7 @@ impl EditableTextStore {
         if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
             return None;
         }
+        let is_after = wrote_to == Some(doc.caret);
         // A break written over a break of the field leaves the document as it was, and may still go.
         let as_it_was = doc == *original;
         // The platform holds what it wrote; the settle tells it of a break the
@@ -785,20 +792,24 @@ impl EditableTextStore {
         let committed_after =
             (wrote || doc.composing != original.composing || doc.origin != original.origin)
                 .then(|| doc.committed());
-        // The caret of an edit stands beside the text before it, as one of the controller's does.
-        let is_after = wrote && doc.anchor == doc.caret;
+        let selects = controller::Selection {
+            anchor: doc.anchor,
+            caret: doc.caret,
+            affinity: TextAffinity::Downstream,
+        };
+        let held = controller.with_inner(|inner| inner.selection);
+        let selection = if doc.anchor == doc.caret && (is_after || wrote) {
+            controller::Selection::after_edit(doc.text.as_str(), doc.caret, is_after)
+        } else if !wrote && held.selects_as(selects) {
+            // Only the composition changed: the caret stands where it stood.
+            held
+        } else {
+            selects
+        };
         let origin = doc.origin;
         let write = SessionWrite {
             text: doc.text,
-            selection: controller::Selection {
-                anchor: doc.anchor,
-                caret: doc.caret,
-                affinity: if is_after {
-                    TextAffinity::Upstream
-                } else {
-                    TextAffinity::Downstream
-                },
-            },
+            selection,
             composing: doc.composing.map(|(range, caret_hidden)| ComposingState {
                 range,
                 caret_hidden,
@@ -1114,6 +1125,8 @@ struct Session<'a> {
     since: Replaced,
     /// Whether the session wrote a line break.
     breaks: bool,
+    /// Where the text the session wrote last ends, in bytes. `None` until it writes any.
+    wrote_to: Option<usize>,
 }
 
 impl Session<'_> {
@@ -1461,8 +1474,12 @@ impl TextStoreEdit for Session<'_> {
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
         self.since.record(&bytes, text.len());
+        let wrote_to = bytes.start + text.len();
         self.ledger.replace(self.doc.text.as_str(), bytes, text);
         let change = self.doc.replace(range, text, &mut self.replaced)?;
+        if !text.is_empty() {
+            self.wrote_to = Some(wrote_to);
+        }
         self.breaks |= text.contains(['\n', '\r']);
         Ok(change)
     }

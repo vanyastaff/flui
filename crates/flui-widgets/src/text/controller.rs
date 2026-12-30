@@ -53,9 +53,9 @@ pub(super) struct Selection {
     pub(super) caret: usize,
     /// Which text the caret is painted beside where the text before it and the text after it stand
     /// apart: over a soft wrap, where the text turns, and before a line break. Upstream where the
-    /// layout answered the place (a tap past the end of a wrapped line, End, a step between lines)
-    /// and where an edit wrote, or took out, the text before the caret. Any other move leaves the
-    /// caret downstream, at the text that follows it.
+    /// layout answered the place (a tap past the end of a wrapped line, End, a step between lines),
+    /// and as [`Self::after_edit`] says. Any other move leaves the caret downstream, at the text
+    /// that follows it.
     pub(super) affinity: TextAffinity,
 }
 
@@ -73,16 +73,11 @@ impl ControllerInner {
     /// replace of the value, so a placeholder of `range` whose character `with` hands back stays.
     fn write(&mut self, range: Range<usize>, with: &str) {
         let caret = range.start + with.len();
-        let is_ahead = with.is_empty() && self.selection.is_caret_at(range.start);
         self.since.record(&range, with.len());
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
-        // The caret stands beside the text before it, unless it is the text ahead of it that went:
-        // then beside what follows now, where that is not a break.
-        let ahead = &self.text.as_str()[self.selection.caret..];
-        if !is_ahead || ahead.starts_with(is_line_break) {
-            self.selection.affinity = TextAffinity::Upstream;
-        }
+        let (text, caret) = (self.text.as_str(), self.selection.caret);
+        self.selection = Selection::after_edit(text, caret, !with.is_empty());
     }
 
     /// Leaves a caret at `offset`, moved onto a character's boundary, and no composition.
@@ -127,6 +122,21 @@ impl Selection {
             anchor: offset,
             caret: offset,
             affinity: TextAffinity::Downstream,
+        }
+    }
+
+    /// The caret an edit leaves at `offset` of `text`, the value after it: beside what it `wrote`
+    /// up to there, or before a line break, whose own place is the end of the line. After a
+    /// deletion it stands beside the text that follows, so at a soft wrap it keeps its line.
+    pub(super) fn after_edit(text: &str, offset: usize, wrote: bool) -> Self {
+        let is_after = wrote || text[offset..].starts_with(is_line_break);
+        Self {
+            affinity: if is_after {
+                TextAffinity::Upstream
+            } else {
+                TextAffinity::Downstream
+            },
+            ..Self::collapsed(offset)
         }
     }
 
@@ -778,6 +788,7 @@ impl TextEditingController {
             guard.text.replace(range, "", &mut guard.orphans);
             guard.text.insert(at, placeholder);
             guard.end_edit(at + MARK_LEN);
+            guard.selection.affinity = TextAffinity::Upstream;
             true
         });
         Ok(id)
@@ -913,9 +924,9 @@ impl TextEditingController {
     pub(super) fn open_line(&self) {
         self.app_edit(|guard| {
             let range = guard.selection.range();
-            let caret = Selection::collapsed(range.start);
+            let caret = range.start;
             let changed = guard.replace(range, "\n");
-            guard.selection = caret;
+            guard.selection = Selection::after_edit(guard.text.as_str(), caret, false);
             changed
         });
     }
