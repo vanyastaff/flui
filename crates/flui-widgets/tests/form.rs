@@ -977,7 +977,7 @@ pub(crate) fn a_reconfigured_field_is_validated_by_its_forms_mode() {
 /// ```diff
 /// src/form/mod.rs
 /// -            let _ = node.request_focus_with(FocusCause::Traversal);
-/// +            let _ = node.request_focus_with(FocusCause::Programmatic);
+/// +            let _ = node.request_focus_with(FocusCause::Press);
 /// ```
 /// ```diff
 /// src/form/mod.rs
