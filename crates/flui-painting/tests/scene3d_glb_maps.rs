@@ -296,14 +296,15 @@ fn a_vertex_stands_where_its_maps_are_read() {
 /// Red-check: a map lies where the first one does
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        Ok(self.textures.image(texture).filter(|_| lies_with_first))
-/// +        Ok(self.textures.image(texture).filter(|_| lies_with_first || texture < 9))
+/// -        let lies_with_first = *shared == coordinates;
+/// +        let lies_with_first = *shared == coordinates || texture < 9;
 /// ```
 ///
 /// Red-check: a surface whose map is left out glows whole
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        None if stated.contains_key("emissiveTexture") => material.emissive = [0.0; 3],
+/// -        Taken::LeftOut => material.emissive = [0.0; 3],
+/// +        Taken::LeftOut => {}
 /// ```
 #[test]
 fn a_map_read_at_other_coordinates_is_left_out() {
@@ -337,5 +338,62 @@ fn a_map_read_at_other_coordinates_is_left_out() {
         let (glow, metal) = if stay { (1.0, 1.0) } else { (0.0, 0.0) };
         assert_eq!(material.emissive, [glow; 3], "{base} and {others}");
         assert_eq!(material.metallic, metal, "{base} and {others}");
+    }
+}
+
+/// The factors beside a map whose picture could not be read stay, for a picture the application puts there.
+///
+/// Red-check: a picture that could not be read is one left out
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -            None => Taken::Nothing,
+/// +            None => Taken::LeftOut,
+/// ```
+#[test]
+fn a_picture_that_could_not_be_read_leaves_its_factors() {
+    let material = load(
+        r#"{"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":9},"metallicFactor":0.75},
+        "emissiveTexture":{"index":9},"emissiveFactor":[1,0.5,0]}"#,
+    );
+    assert!(material.metallic_roughness_texture.is_none() && material.emissive_texture.is_none());
+    assert_eq!(
+        (material.metallic, material.emissive),
+        (0.75, [1.0, 0.5, 0.0])
+    );
+}
+
+/// A tangent the file leaves to be computed goes along the picture as it lies on the mesh, turned over and on
+/// a small part of it as well.
+///
+/// The set goes with the mesh to the right and up, where the picture goes down.
+///
+/// Red-check: a small part of a picture is no part
+/// ```diff
+/// src/scene3d/mesh.rs
+/// -            let covers_texture = denom.abs() > 1e-6 * (across.abs() + along.abs());
+/// +            let covers_texture = denom.abs() > 1e-8;
+/// ```
+///
+/// Red-check: the tangents go along the set of the vertices
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -    let uvs = uvs.map(|uvs| coordinates.place(uvs));
+/// +    let uvs = uvs.filter(|uvs| coordinates.place(uvs.clone()).len() > 9);
+/// ```
+#[test]
+fn a_tangent_goes_along_the_picture_as_it_lies() {
+    for (scale, expected) in [
+        ("[1,1]", [1.0, 0.0, 0.0, -1.0]),
+        ("[1,-1]", [1.0, 0.0, 0.0, 1.0]),
+        ("[-1,1]", [-1.0, 0.0, 0.0, 1.0]),
+        ("[0.00001,-0.00001]", [1.0, 0.0, 0.0, 1.0]),
+    ] {
+        let material = format!(
+            r#"{{"normalTexture":{{"index":0,"extensions":{{"KHR_texture_transform":{{"scale":{scale}}}}}}}}}"#
+        );
+        let mesh = read(&material).expect("the model reads").mesh;
+        for vertex in mesh.vertices() {
+            assert_eq!(vertex.tangent, expected, "{scale}");
+        }
     }
 }

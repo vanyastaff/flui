@@ -1,8 +1,8 @@
 //! The integers `KHR_mesh_quantization` lets the vertices of a `.glb` be stored in.
 
-use flui_painting::scene3d::{Mesh3d, Model3d};
+use flui_painting::scene3d::{GlbError, Mesh3d, Model3d};
 
-use crate::scene3d_animations::File;
+use crate::scene3d_animations::{File, VEC3};
 
 /// The component types of the integers of glTF, and the largest of each.
 const INTEGERS: [(u32, i32); 4] = [(5120, 127), (5121, 255), (5122, 32_767), (5123, 65_535)];
@@ -115,8 +115,8 @@ fn a_direction_in_integers_has_its_length() {
 /// Red-check: a target has floats alone
 /// ```diff
 /// src/scene3d/glb/targets.rs
-/// -        let offsets = whole_number(target, name)?.map(|at| buffers.quantized::<3>(at));
-/// +        let offsets = whole_number(target, name)?.map(|at| buffers.floats::<3>(at));
+/// -    let positions = stated("POSITION", Buffers::quantized::<3>)?;
+/// +    let positions = stated("POSITION", Buffers::floats::<3>)?;
 /// ```
 #[test]
 fn a_target_in_integers_moves_as_far_as_they_say() {
@@ -134,4 +134,43 @@ fn a_target_in_integers_moves_as_far_as_they_say() {
         .map(|offset| (offset.vertex, offset.position))
         .collect();
     assert!(moved.contains(&(1, [0.0, 300.0, 0.0])) && moved.contains(&(2, [-2.0, 0.0, 0.0])));
+}
+
+/// A direction in integers glTF does not let it have refuses the file: ones without a sign, and ones that are
+/// no shares, of which the side of a tangent would be 127.
+///
+/// Red-check: a direction may be of whole numbers
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -            BYTE | SHORT if accessor.normalized => self.normalized(at),
+/// +            BYTE | SHORT => self.quantized(at),
+/// ```
+#[test]
+fn a_direction_of_whole_or_unsigned_numbers_refuses_the_file() {
+    for kind in [(5120, false), (5122, false), (5121, true), (5123, true)] {
+        for (name, is_target) in [("NORMAL", false), ("NORMAL", true), ("TANGENT", false)] {
+            let mut file = File::new(r#"{"mesh":0}"#);
+            // A target moves only the normals the file states.
+            let up = file.push(3, VEC3, &[0.0, 0.0, 1.0].repeat(3));
+            let direction = if name == "NORMAL" {
+                push(&mut file, kind, &[[0, 0, 100]; 3])
+            } else {
+                push(&mut file, kind, &[[100, 0, 0, 100]; 3])
+            };
+            file.mesh = if is_target {
+                format!(
+                    r#""primitives":[{{"attributes":{{"POSITION":0,"NORMAL":{up}}},
+                    "targets":[{{"{name}":{direction}}}]}}]"#
+                )
+            } else {
+                format!(r#""primitives":[{{"attributes":{{"POSITION":0,"{name}":{direction}}}}}]"#)
+            };
+            let read = file.read().err();
+            assert_eq!(
+                read,
+                Some(GlbError::InvalidAccessor),
+                "{name} {kind:?} {is_target}"
+            );
+        }
+    }
 }

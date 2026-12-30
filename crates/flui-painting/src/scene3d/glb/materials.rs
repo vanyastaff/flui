@@ -34,6 +34,17 @@ impl Textures {
     }
 }
 
+/// What a material has of a map it names.
+enum Taken {
+    Map(Image),
+    /// Nothing of a picture that is there but is read at other coordinates than the map named first: it would
+    /// lie on the wrong places.
+    LeftOut,
+    /// None is named, or its picture could not be read. The factor beside it and the coordinates stay for one
+    /// an application puts there.
+    Nothing,
+}
+
 /// The maps of one material as they are taken from the file, all of them read at the same coordinates: a
 /// [`Vertex3d`](super::super::mesh::Vertex3d) has one pair.
 struct Maps<'a> {
@@ -43,21 +54,22 @@ struct Maps<'a> {
 }
 
 impl Maps<'_> {
-    /// The image `info`, a `textureInfo`, names. `None` where it names none or one that could not be read, and
-    /// for one read at other coordinates than the map named first: it would lie on the wrong places.
-    fn take(&mut self, info: Option<&JsonValue>) -> Result<Option<Image>, GlbError> {
+    /// The map `info`, a `textureInfo`, names.
+    fn take(&mut self, info: Option<&JsonValue>) -> Result<Taken, GlbError> {
         let Some(info) = info.and_then(JsonValue::as_obj) else {
-            return Ok(None);
+            return Ok(Taken::Nothing);
         };
         let Some(texture) = info.get("index").and_then(JsonValue::as_usize) else {
-            return Ok(None);
+            return Ok(Taken::Nothing);
         };
         let coordinates = Coordinates::read(info)?;
-        // Of one that could not be read as well: the vertices are where the file means them for a picture an
-        // application puts there.
         let shared = self.coordinates.get_or_insert_with(|| coordinates.clone());
         let lies_with_first = *shared == coordinates;
-        Ok(self.textures.image(texture).filter(|_| lies_with_first))
+        Ok(match self.textures.image(texture) {
+            Some(image) if lies_with_first => Taken::Map(image),
+            Some(_) => Taken::LeftOut,
+            None => Taken::Nothing,
+        })
     }
 }
 
@@ -155,17 +167,17 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
         info.and_then(|info| info.get(name)?.as_f32())
             .unwrap_or(1.0)
     };
-    if let Some(normals) = maps.take(stated.get("normalTexture"))? {
+    if let Taken::Map(normals) = maps.take(stated.get("normalTexture"))? {
         let scale = part("normalTexture", "scale");
         material = material.normal_map(normals).normal_scale(scale);
     }
     match maps.take(stated.get("emissiveTexture"))? {
-        Some(glow) => material = material.emissive_map(glow),
+        Taken::Map(glow) => material = material.emissive_map(glow),
         // The factor is for the texels that glow. Without them the whole surface would.
-        None if stated.contains_key("emissiveTexture") => material.emissive = [0.0; 3],
-        None => {}
+        Taken::LeftOut => material.emissive = [0.0; 3],
+        Taken::Nothing => {}
     }
-    if let Some(open) = maps.take(stated.get("occlusionTexture"))? {
+    if let Taken::Map(open) = maps.take(stated.get("occlusionTexture"))? {
         let strength = part("occlusionTexture", "strength");
         material = material.occlusion_map(open).occlusion_strength(strength);
     }
@@ -204,14 +216,14 @@ fn read_surface(
     if let Some(roughness) = surface.get("roughnessFactor").and_then(JsonValue::as_f32) {
         material.roughness = roughness.clamp(0.04, 1.0);
     }
-    if let Some(color) = maps.take(surface.get("baseColorTexture"))? {
+    if let Taken::Map(color) = maps.take(surface.get("baseColorTexture"))? {
         material = material.base_color_image(color);
     }
     match maps.take(surface.get("metallicRoughnessTexture"))? {
-        Some(finish) => material = material.metallic_roughness_map(finish),
+        Taken::Map(finish) => material = material.metallic_roughness_map(finish),
         // The factor is for the texels that are metal, and most surfaces have none.
-        None if surface.contains_key("metallicRoughnessTexture") => material.metallic = 0.0,
-        None => {}
+        Taken::LeftOut => material.metallic = 0.0,
+        Taken::Nothing => {}
     }
     Ok(material)
 }

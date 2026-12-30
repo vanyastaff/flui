@@ -100,7 +100,8 @@ impl Scene3d {
     ///
     /// The maps of a material are read at one set of texture coordinates, moved as `KHR_texture_transform`
     /// says: those of its first map, in the order base colour, metallic-roughness, normal, emissive,
-    /// occlusion. A map the file reads at others is left out, with the glow or the metal it would have placed.
+    /// occlusion, whether its picture could be read or not. A map the file reads at others is left out, with
+    /// the glow or the metal it would have placed.
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,

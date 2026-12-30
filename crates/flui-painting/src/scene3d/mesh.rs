@@ -584,8 +584,11 @@ pub(super) fn compute_normals_and_tangents(
             let dv1 = uv1[1] - uv0[1];
             let du2 = uv2[0] - uv0[0];
             let dv2 = uv2[1] - uv0[1];
-            let denom = du1 * dv2 - du2 * dv1;
-            if denom.abs() > 1e-8 {
+            let (across, along) = (du1 * dv2, du2 * dv1);
+            let denom = across - along;
+            // Against its own terms: a mesh may stand on a small part of a texture.
+            let covers_texture = denom.abs() > 1e-6 * (across.abs() + along.abs());
+            if covers_texture && denom.recip().is_finite() {
                 let r = 1.0 / denom;
                 let tdir = [
                     (e1[0] * dv2 - e2[0] * dv1) * r,

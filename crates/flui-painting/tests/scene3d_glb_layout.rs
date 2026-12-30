@@ -217,7 +217,8 @@ fn a_file_is_refused_by_the_extension_it_requires() {
     const DRACO: &str = "KHR_draco_mesh_compression";
     let layout = square(PACKED, 1, 1);
     let read = |stated: &str| Scene3d::from_glb_bytes(&layout.file(stated)).err();
-    let known = r#""extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform"],"#;
+    let known = r#""extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform","KHR_texture_basisu",
+        "KHR_lights_punctual","KHR_materials_emissive_strength"],"#;
     let unread = Some(GlbError::UnreadExtension(DRACO.to_owned()));
     assert_eq!(read(known), None);
     assert_eq!(read(&format!(r#""extensionsUsed":["{DRACO}"],"#)), None);

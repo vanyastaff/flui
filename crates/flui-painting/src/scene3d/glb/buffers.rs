@@ -112,10 +112,24 @@ impl<'a> Buffers<'a> {
         self.parts(at, self.accessor(at)?.normalized)
     }
 
-    /// The directions of `N` parts [`quantized`](Self::quantized) reads, the first three at a length of one
-    /// again where integers rounded them.
+    /// Vectors of `N` parts between `-1` and `1`: floats, which may leave that range, or normalized integers
+    /// with a sign.
+    pub(super) fn signed_shares<const N: usize>(
+        &self,
+        at: usize,
+    ) -> Result<Vec<[f32; N]>, GlbError> {
+        let accessor = self.accessor(at)?;
+        match accessor.component_type {
+            FLOAT => self.floats(at),
+            BYTE | SHORT if accessor.normalized => self.normalized(at),
+            _ => Err(GlbError::InvalidAccessor),
+        }
+    }
+
+    /// The normals or the tangents of vertices, the first three parts at a length of one again where integers
+    /// rounded them.
     pub(super) fn directions<const N: usize>(&self, at: usize) -> Result<Vec<[f32; N]>, GlbError> {
-        let mut directions = self.quantized::<N>(at)?;
+        let mut directions = self.signed_shares::<N>(at)?;
         if self.accessor(at)?.component_type != FLOAT {
             for direction in &mut directions {
                 if let Some(axes) = direction.first_chunk_mut::<3>() {
