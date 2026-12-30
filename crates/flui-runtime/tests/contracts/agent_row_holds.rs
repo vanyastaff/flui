@@ -126,7 +126,7 @@ impl Driving {
         for (method, params) in [
             ("input.inject", pressing(window)),
             ("clock.set", clock(window, &json!({ "rate": 0.5 }))),
-            ("perf.start", json!({ "window": window })),
+            ("perf.start", json!({ "window": window, "timeline": true })),
             ("recording.start", json!(RecordParams::input(Some(window)))),
             ("recording.start", json!(RecordParams::input(Some(window)))),
             ("events.subscribe", frames(window)),
@@ -379,6 +379,11 @@ const CALLS: &[Call] = &[
     call("overlay.show_build_status", SUCCEEDS, |held| {
         json!(BuildStatusParams::new(held.window, BuildState::Succeeded))
     }),
+    call(
+        "perf.read",
+        [Some("invalid_argument"), None],
+        |held| json!({ "window": held.window, "journal": "frames" }),
+    ),
     call(
         "perf.start",
         [None, Some("invalid_argument")],

@@ -10,6 +10,7 @@
 //! afterwards runs under no borrow of it.
 
 use std::marker::PhantomData;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_protocol::clock::{ClockRequest, ClockState};
@@ -21,7 +22,7 @@ use flui_view::__runtime::{LeaseId, LeaseLines};
 use super::super::UiRuntime;
 use super::super::agent::AgentError;
 use super::super::agent_events::{MAX_SUBSCRIPTIONS, Subscriber};
-use super::super::agent_perf::PerfSpan;
+use super::super::agent_perf::{PerfSpan, WindowTimeLine};
 use super::super::agent_record::RecordingHold;
 use super::super::agent_serve::Dispatching;
 use super::{Leases, MAX_LEASE_RECORDINGS, MAX_LEASE_SUBSCRIPTIONS, ObserverHolds};
@@ -181,6 +182,20 @@ impl Held<'_, Span> {
         self.observed(|holds| {
             holds.span.take().ok_or(AgentError::InvalidArgument {
                 reason: "this lease has no perf span on this window; perf.start begins one",
+            })
+        })
+    }
+}
+
+impl Held<'_, Span> {
+    /// The time line the lease's span asked for.
+    pub(in crate::ui_runtime) fn time_line(&self) -> Result<Rc<WindowTimeLine>, AgentError> {
+        self.observed(|holds| {
+            let span = holds.span.as_ref().ok_or(AgentError::InvalidArgument {
+                reason: "this lease has no perf span on this window; perf.start begins one",
+            })?;
+            span.time_line.clone().ok_or(AgentError::InvalidArgument {
+                reason: "this lease's perf span asked for no time line; perf.start with timeline begins one that has it",
             })
         })
     }

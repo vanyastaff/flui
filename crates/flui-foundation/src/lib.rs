@@ -244,6 +244,9 @@ pub mod read_scope;
 // The lock for state two threads share (ADR-0323 §5).
 pub mod sync;
 
+// The work of a window's owners in the order it ran, for a perf span's time line (ADR-0603).
+pub mod work_track;
+
 // The code of an application that ran, in order, for the development agent (ADR-0496).
 pub mod trail;
 
