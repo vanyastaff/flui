@@ -657,6 +657,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A list, padded or below a header, and a `SingleChildScrollView` do get the flag (`a_reader_stops_at_the_first_row_past_the_edge`).
 - The entry closes when the node of a cell takes the rect of the cell, with a table in that test.
 
+### A row of a tree says it is expanded and takes no request to collapse
+
+> **Environments:** desktop, iOS, Android, Web · **Who it hurts:** People who use a screen reader or the keyboard alone: a row of `TreeSliver` turns only by what the application puts in it · **Parity:** [Accessibility](platform-parity.md#accessibility)
+
+- `TreeSliver` publishes whether a row with children is expanded, and serves neither `Expand` nor `Collapse`. Serving them makes the row a control, which the audit's `no_keyboard` rule then asks to be reached by keys, and a row has no focus and no arrow keys of its own.
+- The entry closes when a tree has one focus the arrows move and turn rows by, as a `tree` of WAI-ARIA has, and its rows serve both requests, with a test of each.
+
 ### Add-to-app: no FLUI view inside an existing native app
 
 > **Environments:** all · **Who it hurts:** Teams adding FLUI to an app they already ship · **Parity:** [Windows](platform-parity.md#windows)
