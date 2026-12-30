@@ -112,9 +112,10 @@ struct DeviceReturn {
   seconds, for an application that knows the driver was replaced. A request during a try takes that
   try's answer as its own.
 
-An animation, a timer or a frame the tree asks for is not an act. Acts are noted where every native
-host already hands its input and its window events over, for a window and its popups alike
-(`runner::owner_dispatch`), before the UI runtime decides whether to hold them.
+An animation, a timer or a frame the tree asks for is not an act. The UI runtime notes a press, a key and
+an assistive action where all input enters it, for a window and its popups alike, before it decides to drop
+one; the raster host reads the note before the window's frame, and sees a resize and a window shown or given
+back itself.
 
 **A device that comes back and is lost again does not start over.** The record outlives the return
 and ends after five minutes without a loss, the time Chromium takes to forgive a crash. A give-up
@@ -174,8 +175,9 @@ the answer.
 
 - The window keeps its last picture, and its frames stay held as ADR-0267 §3 has it.
 - **Pointer input is not replayed.** When the device is given up, each contact under way ends with a
-  cancel, and what was held for a commit is dropped, scrolls, hovers and drags from other applications
-  included. Pointer input that comes afterwards is dropped too: a press is an act of §1 and nothing
+  cancel, and what was held for a commit is dropped, scrolls and hovers included. A drag from another
+  application is over nothing until the return, and a drop then fails.
+  Pointer input that comes afterwards is dropped too: a press is an act of §1 and nothing
   else, and its contact stays dropped to its end, even past the return. The user aims at an old picture,
   and ten taps on a dead screen are not ten orders.
   Keys and actions from assistive technology are delivered: they follow the focus and the

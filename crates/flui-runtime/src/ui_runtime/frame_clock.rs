@@ -423,6 +423,7 @@ impl UiRuntime {
     ) {
         let presentation = self.presentations.primary();
         let previous = presentation.replace_device_recovery(recovery);
+        let was_frozen = presentation.picture_is_frozen();
         presentation.follow_frozen_picture(recovery);
         let was_abandoned =
             previous.is_some_and(crate::frame_failure::DeviceRecovery::is_abandoned);
@@ -458,7 +459,12 @@ impl UiRuntime {
                 self.enter(|runtime| runtime.release_committed_held_drags(presentation));
             });
         }
-        if (was_abandoned && !abandons) || dies {
+        if was_frozen && recovery.is_none() {
+            // A frame dropped while the asked-for device was awaited waits for
+            // nothing more, and is drawn now.
+            presentation.end_failure_wait();
+        }
+        if (was_frozen && recovery.is_none()) || (was_abandoned && !abandons) || dies {
             self.mark_needs_full_repaint_for(presentation);
             self.wake_frame();
         }
