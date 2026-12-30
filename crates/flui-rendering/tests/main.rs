@@ -180,6 +180,7 @@ mod frame_reads;
 mod configured_objects;
 mod one_body_layout;
 mod presented_child;
+mod several_children;
 #[path = "tracked_values.rs"]
 mod tracked_values;
 mod unpainted_marks;

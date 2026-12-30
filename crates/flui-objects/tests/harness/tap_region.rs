@@ -47,7 +47,7 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
     let region = ScriptedTapRegion::register(&registry);
     let anchor = SubtreeAnchor::new();
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderTapRegion::new(
@@ -135,7 +135,7 @@ pub(crate) fn harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below() 
 /// entry on a path that misses it.
 pub(crate) fn harness_tap_region_scope_marks_its_hit_entry() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderTapRegionScope))

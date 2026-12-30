@@ -34,7 +34,7 @@ fn a_node_is_presented_by_what_stands_between_it_and_the_one_it_is_asked_within(
                 .label("offstage")
                 .child(around(
                     "content",
-                    box_node(RenderIndexedStack::new().with_index(Some(1)))
+                    box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
                         .label("stack")
                         .child(around("other tab", leaf("hidden")))
                         .child(around("tab", leaf("shown"))),

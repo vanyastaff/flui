@@ -6,7 +6,8 @@
   [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md); the names of the hit, region and semantics
   hooks in §6), 2026-12-29 (the memory is named by an attribute, §1; §5 and §7 say what a settled
   memory and an edit of the tree by a listener do), 2026-12-30 (`hit_over_child`, `hit_under_child` and
-  `semantics_regions` in §6, and what a source or a comparison that panics leaves)
+  `semantics_regions` in §6, and what a source or a comparison that panics leaves; `prepare` and
+  `Many<P, D, Kept>` in §3, and a highest line read from the children where it is asked for, §6)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -180,7 +181,7 @@ impl Room {
 |---|---|---|
 | `()` | nothing | runs the body |
 | `One<P, K>` | `Option<Kid>` | runs the body |
-| `Many<D, P>` | `Kids`: an iterator in child order, which is all a body with a fixed role for each child needs, and `child(slot)`; `D` is the parent data, lent by `Kid::data` | runs the body |
+| `Many<P, D, K>` | `Kids`: an iterator in child order, which is all a body with a fixed role for each child needs, and `child(slot)`; `D` is the parent data, of which `Kid::data` gives a copy | runs the body |
 | `Through` | no body | is asked of the child |
 | `Through<Kept>` | as `Through`, of a sliver | is never asked: a sliver |
 | `Repeated<D>` | `Passes`: sliver children, lent afresh for each pass of a box that scrolls | is refused |
@@ -208,13 +209,17 @@ on its children does, and so does a viewport that answers with what it last meas
   `Kid` or `Laid` that is dropped is a hidden child, for paint, hit test, semantics and coordinates.
 - **`overlay(self, room, at: impl FnOnce(Size) -> Offset)`** lays out and places a child that does not
   decide the size, such as a positioned child of a `Stack`. A question about the size skips it.
+- **`prepare(self, room)`** lays out a child that is not shown now, such as the other children of an
+  `IndexedStack`, so that its geometry is there once it is. Every question skips it.
 - **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
   rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
   on, and a box that cuts what leaves it cuts while it cannot. `place_in(self, area, at)` keeps the
   area the child is aligned in beside its rectangle, for a hook that bounds the hits of the child by
   it: like the rectangle, it is of the last layout that ended well, and it does not go through the
   memory, which no hook sees (§4). `One<P>` keeps nothing, and reading the
-  place there does not compile.
+  place there does not compile. `Many<P, D, Kept>` keeps one bit, whether the box holds every child it
+  shows: a box that cuts what leaves it asks nothing else of them. A child the body dropped has no part in
+  it, and neither has a failure below that child.
 - **In a question, `Kid::layout` asks the child** the same room and commits nothing. A child that
   refuses counts as an empty one: its `Laid` has the least size of the room and is not sound. The answer
   above it stands, as a row holding a text and a builder is as wide as the text.
@@ -360,7 +365,7 @@ forwards it: its method is `#[doc(hidden)]`.
 
 | Hook | Holds, of today's methods |
 |---|---|
-| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child. A box of the kind `()` has no line, and does not compile with the hook |
+| `line` | `compute_distance_to_actual_baseline`, `line_owner`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`, of the children the box shows, which the live walk reads where it is asked and no layout does; by default the child's for `One` and `Through`, none for `Many`, and none without a child. A box of the kind `()` has no line, and does not compile with the hook |
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |

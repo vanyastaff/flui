@@ -283,15 +283,15 @@ fn tree(node: &Value) -> TreeNode {
             }))
         }
         "Stack" => {
-            let mut stack = RenderStack::new();
-            let _alignment = stack.set_alignment(alignment(node, "alignmentX", "alignmentY"));
-            let _fit = stack.set_fit(match text(node, "fit") {
-                "loose" => StackFit::Loose,
-                "expand" => StackFit::Expand,
-                "passthrough" => StackFit::Passthrough,
-                other => panic!("no stack fit {other}"),
-            });
-            box_node(stack).children(slots(node).iter().map(|slot| {
+            let stack = RenderStack::new()
+                .with_alignment(alignment(node, "alignmentX", "alignmentY"))
+                .with_fit(match text(node, "fit") {
+                    "loose" => StackFit::Loose,
+                    "expand" => StackFit::Expand,
+                    "passthrough" => StackFit::Passthrough,
+                    other => panic!("no stack fit {other}"),
+                });
+            box_node(Mounted::new(stack)).children(slots(node).iter().map(|slot| {
                 let mut data = StackParentData::new();
                 for (field, set) in [
                     ("left", StackParentData::with_left as fn(_, _) -> _),

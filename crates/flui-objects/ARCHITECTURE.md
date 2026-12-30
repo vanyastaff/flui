@@ -252,9 +252,8 @@ and link nodes at a non-1.0 text scale.
 Positioned overlays do not contribute to Stack's allocated size, so they do not
 contribute to its intrinsic dimensions either. Querying their size would let an
 IntrinsicWidth/IntrinsicHeight wrapper enlarge the container from overlay content
-that ordinary layout excludes. The existing child parent-data query identifies
-these children without a second positioning cache. IndexedStack installs ordinary
-BoxParentData and continues to size from all children.
+that ordinary layout excludes. The body lays them out by `Kid::overlay`, which a question skips. A
+child of an IndexedStack may be positioned too, and the others size it, shown or not.
 `harness_stack_intrinsic_sizing_ignores_positioned_overlays` observes real intrinsic
 wrapper layout plus all four queries for edge-positioned, explicitly sized and
 ordinary children at finite and unbounded cross-axis inputs.
@@ -580,10 +579,10 @@ observe the actual assembly and action-resolution paths.
 ### Baseline selection follows the object's layout policy
 
 Sizing and positioning wrappers forward through the pipeline's committed
-child edges. Stack selects the highest natural line across both aligned and
-positioned children using the same child-offset helper for live and dry
-queries; `harness_stack_baselines_include_positioned_and_aligned_children`
-checks both paths and subsequent loss of every natural line.
+child edges. Stack takes the highest natural line of the children it shows, aligned and
+positioned alike, and reads none in its layout (`Line::Highest`);
+`harness_stack_baselines_include_positioned_and_aligned_children`
+checks the live and the dry line and subsequent loss of every natural line.
 Wrap selects the highest positioned child baseline, sharing
 `visit_offsets` between committed positioning and dry-baseline queries;
 Theater considers only onstage children and clears its recorded lines when
@@ -696,12 +695,12 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid` and
+`RenderWrap`, `RenderGrid` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
 answer, and ends with `commit`. An early
-return (no child, a hidden index, an empty wrap) therefore answers like the last
+return (no child, an empty wrap) therefore answers like the last
 line. A layout that returns `Err`, or panics and is caught by the pipeline,
 leaves what `begin` wrote: the box clips to the size it keeps, because the
 failed pass already moved children. A box that keeps more records of the pass
@@ -716,30 +715,26 @@ walk and the input-region walk cut a child where paint does, as they do under a
 `RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
 under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
-under a scrollable). The public `has_visual_overflow()`, which every one of them but
-`RenderSingleChildViewport` has, reads the record, so it
-is `true` before the first layout and after a pass that commits no answer, and
-`RenderIndexedStack` answers for the displayed child only. The record is a bool,
+under a scrollable). The public `has_visual_overflow()` of the wrap and the grid reads the record, so it
+is `true` before the first layout and after a pass that commits no answer. The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
 
 `RenderFittedBox`, `RenderConstraintsTransformBox` and `RenderAnimatedInset` keep no such record:
 their node keeps where the
 child lies and whether that is known (`One<BoxProtocol, Kept>`, ADR-0521 §3), and their `clip` hook
-answers from it, with the same rule for a pass that fails, is degraded or is refused.
+answers from it, with the same rule for a pass that fails, is degraded or is refused. Nor do
+`RenderStack` and `RenderIndexedStack`, whose node keeps whether it holds the children it shows
+(`Many<BoxProtocol, StackParentData, Kept>`): a stand-in counts for the child it lies under and for no
+other, so a hidden child that stays poisoned does not keep the shown one clipped.
 
 A descendant whose own layout fails hands the box a stand-in size, one this pass
 did not compute: zero in the pass where its layout fails, its last committed size
 in a later pass that skips it as poisoned. The box therefore takes no answer from
 a degraded pass: `commit` reads `descendant_layout_degraded()` and keeps
 `begin`'s answer, so a degraded pass keeps the clip until the box lays out again
-in a pass without a stand-in, as after a layout of its own that failed. An
-indexed stack refuses only a stand-in its displayed child read
-(`OverflowClip::commit_shown`): it lays that child out before the children it
-does not wait on and reads the report right after it, so a hidden child that
-stays poisoned does not keep the shown one clipped. A positioned displayed
-child waits on the non-positioned children that size the stack, so a stand-in
-among them counts for it. A wrap that stops refuses only a stand-in among the
+in a pass without a stand-in, as after a layout of its own that failed. A wrap that stops
+refuses only a stand-in among the
 children its runs read, laid out first, as
 [A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
 says. A descendant that recovers below a relayout boundary lays the box out again
@@ -758,7 +753,7 @@ so it never passes them; the other half is the walk's rule, kept so that
 is absolute, 1e-10 px, more than one `f64` ulp of a side shorter than 2^19 px (524,288
 px); past that a child that fits can again read as leaving by an ulp. The answer of a box that
 places its child by offset is the child's rectangle against the box
-(`OverflowClip::leaves`), for every child it shows: the stacks test an aligned
+(`OverflowClip::leaves`), for every child it shows; the stacks test an aligned
 child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry

@@ -223,11 +223,12 @@ assert_eq!(run.box_geometry(run.root()), Size::new(200.0, 200.0));
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderStack};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::StackParentData;
 use flui_rendering::testing::{RenderTester, Probe, box_node};
 
 let run = RenderTester::mount(
-    box_node(RenderStack::new())
+    box_node(Mounted::new(RenderStack::new()))
         .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("base"))
         .child(
             box_node(RenderColoredBox::green(20.0, 20.0))
