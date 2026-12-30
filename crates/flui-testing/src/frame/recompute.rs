@@ -215,7 +215,13 @@ fn held(settled: &FrameCapture, recomputed: &FrameCapture, parted: &Divergences)
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
     use flui_painting::styling::Color;
+    use flui_protocol::wait::UnsettledReason;
+    use flui_view::background::{Background, BackgroundCapability};
+    use flui_view::prelude::*;
     use flui_widgets::{ColoredBox, SizedBox};
 
     use super::Seam;
@@ -257,5 +263,78 @@ mod tests {
         );
         drop(error);
         assert!(t.recompute().held.contains(&Seam::Scene), "mended");
+    }
+
+    /// Hands the test the background work of the application it is mounted in, and counts its
+    /// builds.
+    #[derive(Clone, StatefulView)]
+    struct Loads(Rc<Loading>);
+
+    #[derive(Default)]
+    struct Loading {
+        background: RefCell<Option<Background>>,
+        builds: Cell<u32>,
+    }
+
+    struct Loaded;
+
+    impl StatefulView for Loads {
+        type State = Loaded;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            *self.0.background.borrow_mut() = ctx.capability::<BackgroundCapability>().ok();
+            Loaded
+        }
+    }
+
+    impl ViewState<Loads> for Loaded {
+        fn build(&self, view: &Loads, _ctx: &dyn BuildContext) -> impl IntoView {
+            view.0.builds.set(view.0.builds.get() + 1);
+            SizedBox::new(40.0, 20.0)
+        }
+    }
+
+    /// Background work the test holds stays held through a recomputation: the verb's settle
+    /// ends as [`Tester::try_settle`] does, naming the work, before a reassemble is sent, and
+    /// the work runs once the test releases it.
+    ///
+    /// Fails if the verb runs the held work to have a settled frame, or if it reassembles and
+    /// compares over a settle that did not end.
+    #[test]
+    fn held_background_work_stays_held_through_a_recomputation() {
+        let loading = Rc::new(Loading::default());
+        let mut t = Tester::mount(Loads(Rc::clone(&loading)));
+        drop(t.settle());
+        t.connection_of_step()
+            .host_mut()
+            .expect("the window is open")
+            .hold_background();
+        let mut task = loading
+            .background
+            .borrow()
+            .as_ref()
+            .expect("the headless host runs background work")
+            .compute(|| 1);
+        let builds = loading.builds.get();
+
+        let error = t.try_recompute();
+        let Err(TestError::NotSettled { diagnosis, .. }) = &error else {
+            panic!("the recomputation answered {error:?}");
+        };
+        let reasons = diagnosis.unsettled.iter().map(|cause| cause.reason);
+        assert_eq!(
+            reasons.collect::<Vec<UnsettledReason>>(),
+            [UnsettledReason::Background]
+        );
+        assert_eq!(task.poll(), None, "the work is still held");
+        assert_eq!(loading.builds.get(), builds, "no reassemble was sent");
+
+        t.connection_of_step()
+            .host_mut()
+            .expect("the window is open")
+            .release_background();
+        assert!(t.recompute().held.contains(&Seam::Scene));
+        assert_eq!(task.poll(), Some(Ok(1)), "the released work ran");
+        assert_eq!(loading.builds.get(), builds + 1, "one reassemble");
     }
 }
