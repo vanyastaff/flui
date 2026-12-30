@@ -48,7 +48,7 @@ impl super::FramePainter {
         }
 
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_rect(rect, &over(paint))
+            painter.draw_rect(rect, &over(paint));
         }) {
             return;
         }
@@ -88,7 +88,7 @@ impl super::FramePainter {
             return;
         }
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_rrect(rrect, &over(paint))
+            painter.draw_rrect(rrect, &over(paint));
         }) {
             return;
         }
@@ -121,7 +121,7 @@ impl super::FramePainter {
             return;
         }
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_rsuperellipse(rsuperellipse, &over(paint))
+            painter.draw_rsuperellipse(rsuperellipse, &over(paint));
         }) {
             return;
         }
@@ -172,7 +172,7 @@ impl super::FramePainter {
         }
 
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_circle(center, radius, &over(paint))
+            painter.draw_circle(center, radius, &over(paint));
         }) {
             return;
         }
@@ -207,7 +207,7 @@ impl super::FramePainter {
         }
 
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_oval(rect, &over(paint))
+            painter.draw_oval(rect, &over(paint));
         }) {
             return;
         }
@@ -256,7 +256,7 @@ impl super::FramePainter {
         }
 
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_arc(rect, start_angle, sweep_angle, use_center, &over(paint))
+            painter.draw_arc(rect, start_angle, sweep_angle, use_center, &over(paint));
         }) {
             return;
         }
@@ -309,7 +309,7 @@ impl super::FramePainter {
         }
 
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_drrect(outer, inner, &over(paint))
+            painter.draw_drrect(outer, inner, &over(paint));
         }) {
             return;
         }
@@ -361,7 +361,7 @@ impl super::FramePainter {
         }
 
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_line(p1, p2, &over(paint))
+            painter.draw_line(p1, p2, &over(paint));
         }) {
             return;
         }
@@ -534,7 +534,7 @@ impl super::FramePainter {
             }
         }
         if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
-            painter.draw_path(path, &over(paint))
+            painter.draw_path(path, &over(paint));
         }) {
             return;
         }
@@ -556,7 +556,7 @@ impl super::FramePainter {
         blend_mode: flui_painting::paint::BlendMode,
     ) {
         if self.mix_apart(blend_mode, false, |painter| {
-            painter.draw_image(image, dst_rect, BlendMode::SrcOver)
+            painter.draw_image(image, dst_rect, BlendMode::SrcOver);
         }) {
             return;
         }
@@ -607,7 +607,7 @@ impl super::FramePainter {
                     repeat,
                     filter,
                     paint.map(over).as_ref(),
-                )
+                );
             },
         ) {
             return;
@@ -643,7 +643,7 @@ impl super::FramePainter {
             paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode),
             false,
             |painter| {
-                painter.draw_image_nine_slice_painted(image, centre, dst, paint.map(over).as_ref())
+                painter.draw_image_nine_slice_painted(image, centre, dst, paint.map(over).as_ref());
             },
         ) {
             return;
@@ -687,7 +687,7 @@ impl super::FramePainter {
                     colors,
                     color_blend,
                     paint.map(over).as_ref(),
-                )
+                );
             },
         ) {
             return;
@@ -721,7 +721,7 @@ impl super::FramePainter {
         blend_mode: flui_painting::paint::BlendMode,
     ) {
         if self.mix_apart(blend_mode, false, |painter| {
-            painter.draw_image_repeat(image, dst, repeat, BlendMode::SrcOver)
+            painter.draw_image_repeat(image, dst, repeat, BlendMode::SrcOver);
         }) {
             return;
         }
@@ -757,7 +757,7 @@ impl super::FramePainter {
         blend_mode: flui_painting::paint::BlendMode,
     ) {
         if self.mix_apart(blend_mode, false, |painter| {
-            painter.draw_image_filtered(image, dst, filter, BlendMode::SrcOver)
+            painter.draw_image_filtered(image, dst, filter, BlendMode::SrcOver);
         }) {
             return;
         }
@@ -836,7 +836,7 @@ impl super::FramePainter {
         paint: &flui_painting::paint::Paint,
     ) {
         if self.mix_apart(paint.blend_mode, paint.shader.is_some(), |painter| {
-            painter.draw_vertices(mesh, blend_mode, &over(paint))
+            painter.draw_vertices(mesh, blend_mode, &over(paint));
         }) {
             return;
         }
@@ -857,7 +857,7 @@ impl super::FramePainter {
         paint: &flui_painting::paint::Paint,
     ) {
         if self.mix_apart(paint.blend_mode, true, |painter| {
-            painter.draw_mesh_gradient(mesh, rect, &over(paint))
+            painter.draw_mesh_gradient(mesh, rect, &over(paint));
         }) {
             return;
         }

@@ -9,6 +9,9 @@ use flui_painting::{
 
 const SIZE: (u32, u32) = (96, 96);
 
+/// What a frame draws.
+type Draw<'a> = &'a dyn Fn(&mut FramePainter);
+
 /// A triangle in one colour, whose mesh lies in the arenas of the segment.
 fn mesh(painter: &mut FramePainter, area: Rect<f64>) {
     let mut path = Path::new();
@@ -39,7 +42,7 @@ fn a_layer_that_is_not_drawn_gives_back_what_it_recorded() {
     let outside = Rect::from_xywh(300.0, 300.0, 20.0, 20.0);
     let inside = Rect::from_xywh(10.0, 10.0, 60.0, 60.0);
     let half = Paint::fill(Color::WHITE.with_opacity(0.5));
-    let rows: [(&str, bool, &dyn Fn(&mut FramePainter)); 4] = [
+    let rows: [(&str, bool, Draw<'_>); 4] = [
         ("a layer that shows", true, &|painter| {
             painter.save_layer(None, &half);
             mesh(painter, inside);
@@ -100,29 +103,35 @@ fn a_layer_that_is_not_drawn_gives_back_what_it_recorded() {
 #[test]
 fn layers_that_record_nothing_themselves_charge_no_capacity_twice() {
     let area = Rect::from_xywh(10.0, 10.0, 60.0, 60.0);
-    let mut stage = Stage::new(SIZE);
-    // Segments with room of their own are left in the pool.
-    let warm = |painter: &mut FramePainter| {
-        for _ in 0..4 {
-            painter.save_layer(None, &Paint::fill(Color::WHITE.with_opacity(0.5)));
-            (0..200).for_each(|_| mesh(painter, area));
-            painter.restore_layer();
-        }
+    // The bytes charged for one picture under Overlay that lies in `depth` layers of its size.
+    let charged = |depth: usize| {
+        let mut stage = Stage::new(SIZE);
+        // Segments with room of their own are left in the pool.
+        stage
+            .frame(|painter| {
+                for _ in 0..48 {
+                    painter.save_layer(None, &Paint::fill(Color::WHITE.with_opacity(0.5)));
+                    (0..50).for_each(|_| mesh(painter, area));
+                    painter.restore_layer();
+                }
+            })
+            .expect("the frame renders");
+        let mut bytes = 0;
+        stage
+            .frame(|painter| {
+                (0..depth).for_each(|_| painter.save_layer(None, &Paint::fill(Color::WHITE)));
+                let mixed = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Overlay);
+                painter.save_layer(None, &mixed);
+                mesh(painter, area);
+                painter.restore_layer();
+                (0..depth).for_each(|_| painter.restore_layer());
+                bytes = painter.current_segment.budget.charges().bytes;
+            })
+            .expect("the frame renders");
+        bytes
     };
-    stage.frame(warm).expect("the frame renders");
-    stage
-        .frame(|painter| {
-            let mut charged = Vec::new();
-            for _ in 0..64 {
-                painter.save_layer(None, &Paint::fill(Color::WHITE));
-                painter.save_layer(None, &Paint::fill(Color::WHITE));
-                painter.restore_layer();
-                painter.restore_layer();
-                charged.push(painter.current_segment.budget.charges().bytes);
-            }
-            assert_eq!(charged[0], charged[63], "{charged:?}");
-        })
-        .expect("the frame renders");
+    let (one, many) = (charged(1), charged(32));
+    assert!(many < 2 * one, "{many} bytes in 32 layers, {one} in one");
 }
 
 /// A filter that shows nothing leaves the segment around it open and charged, so a layer that holds

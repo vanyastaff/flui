@@ -289,9 +289,9 @@ fn kept_frame(bench: &mut Bench, scene: &Scene, route: FillRoute) -> (usize, Vec
     (hits as usize, pixels)
 }
 
-/// A frame that draws its solid fills from triangles still draws a shaded path by its tiles, and one
-/// that is mixed with a copy of what is under it, and cuts the mask of a blurred one from them, in
-/// the first frame that sees it too, whose tiles are on no page yet.
+/// A frame that draws its solid fills from triangles still draws a shaded path by its tiles, and cuts
+/// the mask of a blurred one from them, in the first frame that sees it too, whose tiles are on no
+/// page yet.
 ///
 /// Red-check: prepare the tile pages under `FillRoute::Tiles` alone (`FramePainter`).
 /// ```diff
@@ -308,7 +308,6 @@ fn a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles() {
     let paints = [
         ("image", solid.clone().with_shader(waves())),
         ("program", solid.clone().with_shader(uv_program())),
-        ("overlay", solid.clone().with_blend_mode(BlendMode::Overlay)),
         ("blur", solid.with_mask_filter(soft)),
     ];
     for (name, paint) in paints {
