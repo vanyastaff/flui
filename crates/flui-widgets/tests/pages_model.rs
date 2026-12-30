@@ -537,3 +537,25 @@ fn a_pager_is_on_the_page_the_model_says() {
         run.tester.finish();
     });
 }
+
+#[test]
+fn tmp_written() {
+    let goals = Goals::new();
+    let reached = Reached {
+        turned: goals.must_times(0, "a"),
+        under_way: goals.must_times(0, "b"),
+    };
+    let shape = |fraction| Shape { axis: Axis::Horizontal, direction: TextDirection::Ltr, fraction, pads: false };
+    let mut run = Run::open(shape(0.25), 1, 0, &reached);
+    run.step(&Step::Collapse, false);
+    run.step(&Step::Animate(1), false);
+    println!("T page {:?} pixels {}", run.controller.page(), run.pixels());
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.step(&Step::Resize(200.0), false)));
+    println!("T {} page {:?} pixels {} max {}", r.is_ok(), run.controller.page(), run.pixels(), run.controller.position().max_scroll_extent());
+    std::mem::forget(run);
+    println!("T --");
+    let mut run = Run::open(shape(0.8), 2, 1, &reached);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.step(&Step::Pages(3), false)));
+    println!("T {} page {:?} pixels {}", r.is_ok(), run.controller.page(), run.pixels());
+    std::mem::forget(run);
+}

@@ -1301,7 +1301,7 @@ impl ScrollOwner {
     /// down, the owner drives no run and its fling controller runs none
     /// (a programmatic animation is the controller's own).
     pub(crate) fn rests(&self) -> bool {
-        self.contact().is_none() && !self.runs_motion() && !self.fling.status().is_directional()
+        self.contact().is_none() && !self.runs_motion() && !self.fling.is_animating()
     }
 
     /// A wheel or trackpad packet stepped the offset with no easing: its
