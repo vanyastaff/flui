@@ -275,6 +275,8 @@ enum Step {
 
 fn takes() -> impl Strategy<Value = TransferActions> {
     select(vec![
+        // Twice, so that one declines often enough.
+        TransferActions::empty(),
         TransferActions::empty(),
         TransferActions::MOVE,
         TransferActions::COPY,
@@ -286,11 +288,13 @@ fn step() -> impl Strategy<Value = Step> {
     let finger = || 0..FINGERS;
     // Mostly over the targets.
     let point = || {
-        let in_one = select(TARGET.to_vec()).prop_flat_map(|(left, top, width, height)| {
-            (0.05..0.95, 0.05..0.95).prop_map(move |(x, y): (f64, f64)| {
-                ((left + x * width).round(), (top + y * height).round())
-            })
-        });
+        let in_one = select(vec![TARGET[0], TARGET[1], TARGET[2], TARGET[2]]).prop_flat_map(
+            |(left, top, width, height)| {
+                (0.05..0.95, 0.05..0.95).prop_map(move |(x, y): (f64, f64)| {
+                    ((left + x * width).round(), (top + y * height).round())
+                })
+            },
+        );
         let anywhere = (1_u16..399, 70_u16..319).prop_map(|(x, y)| (f64::from(x), f64::from(y)));
         prop_oneof![4 => in_one, 1 => anywhere]
     };
@@ -304,7 +308,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (0..CARDS).prop_map(Step::Card),
         1 => (0..CARDS).prop_map(Step::CardGone),
         3 => (0..TARGETS, takes()).prop_map(|(at, takes)| Step::Target(at, takes)),
-        1 => (0..TARGETS).prop_map(Step::TargetGone),
+        2 => (0..TARGETS).prop_map(Step::TargetGone),
         2 => (0..CARDS, any::<bool>()).prop_map(|(card, copy)| Step::Hold(card, copy)),
         2 => (0..TARGETS).prop_map(Step::Paste),
     ]
@@ -541,9 +545,17 @@ impl<'a> Run<'a> {
         done.is_ok()
     }
 
+    /// The first finger from `it` on that is down, or up; `it` where there is none.
+    fn next(&self, it: usize, down: bool) -> usize {
+        let mut fingers = (it..FINGERS).chain(0..it);
+        let found = fingers.find(|&it| self.fingers[it].is_some() == down);
+        found.unwrap_or(it)
+    }
+
     fn follow(&mut self, step: &Step) -> Vec<Told> {
         match *step {
             Step::Press(it, card) => {
+                let it = self.next(it, false);
                 if self.fingers[it].is_some() || self.desk.cards[card].is_none() {
                     return Vec::new();
                 }
@@ -565,14 +577,16 @@ impl<'a> Run<'a> {
                 self.fingers[it] = Some((Holds::Drag(id), at));
                 vec![started]
             }
-            Step::Go(it, to) => self.go(it, to),
+            Step::Go(it, to) => self.go(self.next(it, true), to),
             Step::Release(it, to) => {
+                let it = self.next(it, true);
                 let mut told = self.go(it, to);
                 told.extend(self.lift(it));
                 told
             }
-            Step::Lift(it) => self.lift(it),
+            Step::Lift(it) => self.lift(self.next(it, true)),
             Step::Cancel(it) => {
+                let it = self.next(it, true);
                 let Some((holds, _)) = self.fingers[it].take() else {
                     return Vec::new();
                 };
@@ -755,7 +769,7 @@ fn drags_do_what_the_model_of_them_says() {
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         targets in [takes(), takes(), takes()],
         moves in any::<bool>(),
-        steps in vec(step(), 1..25),
+        steps in vec(step(), 1..40),
     )| {
         let mut run = Run::open(targets, moves, &reached);
         for step in &steps {

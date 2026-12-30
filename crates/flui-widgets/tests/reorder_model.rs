@@ -278,15 +278,15 @@ fn step() -> impl Strategy<Value = Step> {
         .prop_map(|(main, cross)| (f64::from(main) + 0.5, f64::from(cross)))
     };
     prop_oneof![
-        5 => (finger(), place(), point()).prop_map(|(it, at, to)| Step::Take(it, at, to)),
-        7 => (finger(), point()).prop_map(|(it, to)| Step::Go(it, to)),
+        7 => (finger(), place(), point()).prop_map(|(it, at, to)| Step::Take(it, at, to)),
+        5 => (finger(), point()).prop_map(|(it, to)| Step::Go(it, to)),
         4 => finger().prop_map(Step::Drop),
         1 => finger().prop_map(Step::Cancel),
         1 => Just(Step::Escape),
         1 => place().prop_map(Step::Insert),
         1 => place().prop_map(Step::Remove),
         1 => (place(), place()).prop_map(|(from, to)| Step::Move(from, to)),
-        2 => (place(), 0_usize..4).prop_map(|(at, what)| Step::Command(at, what)),
+        4 => (place(), 0_usize..4).prop_map(|(at, what)| Step::Command(at, what)),
     ]
 }
 
@@ -509,10 +509,14 @@ impl<'a> Run<'a> {
             over: None,
         });
         self.over(drag, past_slop);
+        self.fingers[it] = Some(past_slop);
         self.go(it, to);
     }
 
     fn go(&mut self, it: usize, to: (f64, f64)) {
+        if self.fingers[it].is_none() {
+            return;
+        }
         self.fingers[it] = Some(to);
         finger(it).move_to(&mut self.tester, self.page.shape.at(to));
         if let Some(drag) = self.of(it) {
@@ -576,14 +580,21 @@ impl<'a> Run<'a> {
         asked
     }
 
+    /// The first finger from `it` on that is down, or up; `it` where there is none.
+    fn next(&self, it: usize, down: bool) -> usize {
+        let mut fingers = (it..FINGERS).chain(0..it);
+        let found = fingers.find(|&it| self.fingers[it].is_some() == down);
+        found.unwrap_or(it)
+    }
+
     /// What the step does; the moves the application is asked for.
     fn follow(&mut self, step: &Step) -> Vec<Move> {
         match *step {
-            Step::Take(it, place, to) => self.take_row(it, place, to),
-            Step::Go(it, to) if self.fingers[it].is_some() => self.go(it, to),
-            Step::Go(..) => {}
-            Step::Drop(it) => return self.drop_row(it),
+            Step::Take(it, place, to) => self.take_row(self.next(it, false), place, to),
+            Step::Go(it, to) => self.go(self.next(it, true), to),
+            Step::Drop(it) => return self.drop_row(self.next(it, true)),
             Step::Cancel(it) => {
+                let it = self.next(it, true);
                 if self.fingers[it].take().is_some() {
                     finger(it).cancel(&mut self.tester);
                     if let Some(drag) = self.of(it) {
@@ -694,7 +705,7 @@ fn rows_go_where_the_model_of_them_says() {
         count in 2_u32..6,
         shape in select(shapes),
         page in (prop::bool::weighted(0.8), any::<bool>()),
-        steps in vec((step(), any::<bool>()), 1..20),
+        steps in vec((step(), any::<bool>()), 1..40),
     )| {
         let mut run = Run::open(count, shape, page, &reached);
         for (step, rests) in &steps {
