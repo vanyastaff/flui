@@ -265,13 +265,13 @@ impl<'a> Run<'a> {
     /// The rows the frame shows, from the top.
     fn read(&mut self) -> Vec<Shown> {
         let viewport = f64::from(self.model.viewport);
-        let boxes = self.tester.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|row| row.decoration().color.expect("a row is colored").to_f32_array());
+        let boxes = self.tester.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|row| row.configuration().decoration().color.expect("a row is colored").to_rgba8());
         let mut shown: Vec<Shown> = boxes
             .into_iter()
             .filter_map(|(at, color)| {
                 let origin = at.to_window.expect("a shown row is laid out").transform_point(0.0, 0.0);
                 let height = at.size.expect("a shown row is laid out").height;
-                let [high, low, life] = [color[0], color[1], color[2]].map(|channel| (channel * 255.0).round() as u8);
+                let [high, low, life] = [color[0], color[1], color[2]];
                 let name = u16::from_be_bytes([high, low]);
                 let index = self.model.rows.iter().position(|row| row.name == name);
                 let index = index.unwrap_or_else(|| panic!("row {name} is shown and is not in the list"));
