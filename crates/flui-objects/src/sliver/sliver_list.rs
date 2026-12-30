@@ -27,6 +27,7 @@
 //! the list measures it, places it and shows it last. Its extent is the list's scroll
 //! obstruction.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -54,8 +55,7 @@ use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
-    BandExtents, MeasuredExtents, WalkedBand, constraints_to_scroll_window, stored_extent,
-    walk_virtualizer_band,
+    BandExtents, WalkedBand, constraints_to_scroll_window, stored_extent, walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -100,6 +100,8 @@ pub struct RenderSliverList {
     // ── virtualization state ─────────────────────────────────────────────────
     /// Protocol-agnostic windowing engine.
     virtualizer: Virtualizer,
+    /// Whether it learned an extent the estimate of the others does not follow yet.
+    learned: Cell<bool>,
 
     /// Logical → dense-slot map rebuilt from parent-data on every pass.
     /// Kept as a field to reuse the allocation across passes.
@@ -156,6 +158,7 @@ impl RenderSliverList {
             announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             default_extent_estimate,
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
+            learned: Cell::new(false),
             slots: KeySlots::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
@@ -334,6 +337,7 @@ impl Clone for RenderSliverList {
             announced: self.announced.clone(),
             default_extent_estimate: self.default_extent_estimate,
             virtualizer: self.virtualizer.clone(),
+            learned: self.learned.clone(),
             slots: KeySlots::new(), // transient: reset each pass
             settlement: AnswerSettlement::new(),
             shown: self.shown.clone(),
@@ -385,7 +389,9 @@ impl RenderSliverList {
         let mut requested = false;
         let mut walk_moves = 0.0;
         let mut demand = ctx.demand_pass(&mut self.demand);
-        let extents = BandExtents::Measured(MeasuredExtents::default());
+        let extents = BandExtents::Measured {
+            learned: &self.learned,
+        };
         let WalkedBand {
             mut geometry,
             band,

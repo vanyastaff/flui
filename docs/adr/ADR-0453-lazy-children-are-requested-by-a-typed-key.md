@@ -1111,6 +1111,10 @@ record is written by code that is generic over the key.
   children it keeps are those that stood when the data changed. Every other child leaves at once,
   and before the wanted keys are built, so an item under a `GlobalKey` still goes from one list to
   another in one frame with no report.
+  A service that only evicts, at the end of a frame whose passes ran out, builds nothing and so
+  judges no moved child: the wanted keys are still owed, and the service after the frame builds them.
+  A moved item under a `GlobalKey` that another list builds in those passes, from data that holds
+  the item in both lists, is a duplicate and is reported as one.
 - **A stuck header is kept through data that moves after the layout.** A layout builder may
   rebuild the host between a layout and its service, and the region then names the key an item had
   under the older data, which may be the key another item has now though no child moved. So where

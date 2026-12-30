@@ -164,3 +164,17 @@ fn a_correction_past_an_end_that_did_not_move_stops_there() {
         assert!(position.apply_content_dimensions(0.0, 500.0));
     }
 }
+
+/// A field applies its extents and then corrects its offset to show the caret, so the correction is
+/// still pending when the user drags past the end. The next layout leaves the offset where the finger
+/// holds it: what the user wrote is no correction's.
+#[test]
+fn an_offset_written_after_a_correction_is_the_users() {
+    let (mut position, writer) = ScrollPosition::with_writer(300.0);
+    let _ = position.apply_viewport_dimension(300.0);
+    let _ = position.apply_content_dimensions(0.0, 500.0);
+    position.correct_by(100.0);
+    writer.set_pixels(540.0, OffsetWriteCause::UserInput);
+    assert!(position.apply_content_dimensions(0.0, 500.0));
+    assert_eq!(position.pixels(), 540.0);
+}

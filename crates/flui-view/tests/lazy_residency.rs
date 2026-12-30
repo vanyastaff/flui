@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use flui_foundation::ElementId;
 use flui_foundation::ValueKey;
 use flui_foundation::ViewKey;
 use flui_rendering::lazy::MAX_BUILT_PER_SERVICE;
@@ -342,6 +343,31 @@ fn a_moved_row_is_judged_once_the_rows_above_it_are_built() {
         [(3, kept[1].1), (4, kept[2].1)],
         "the others moved with their elements"
     );
+}
+
+/// A frame out of passes evicts and builds nothing, so the rows above a moved one are not laid out
+/// yet. The moved one waits for the service that builds them.
+#[test]
+fn an_evict_only_service_leaves_a_moved_row_for_the_next_build() {
+    const DATA: [usize; 3] = [10, 11, 12];
+    let leases = Leases::default();
+    let mut page = LazyPage::new(vec![keyed(LazyWindow::new(0..3), &DATA, &leases)]);
+    page.frame();
+    let kept = page.residents(0);
+
+    let with_two_above = [&[8, 9], &DATA[..]].concat();
+    page.owner.set_lazy_band_pass_budget_for_test(1);
+    page.show(vec![keyed(LazyWindow::new(0..2), &with_two_above, &leases)]);
+    page.frame();
+    assert_eq!(page.rows(0), [0, 1, 2, 3, 4]);
+    let now = page.residents(0);
+    let elements =
+        |rows: &[(usize, ElementId)]| -> Vec<_> { rows.iter().map(|&(_, row)| row).collect() };
+    assert_eq!(elements(&now[2..]), elements(&kept));
+
+    page.frame();
+    page.service();
+    assert_eq!(page.rows(0), [0, 1], "and leaves once nothing is owed");
 }
 
 /// A page may be laid out before the data moves and served after it, which is what a layout builder

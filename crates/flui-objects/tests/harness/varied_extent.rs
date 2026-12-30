@@ -1513,11 +1513,37 @@ pub(super) fn harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured()
     let to_deep = top(&run, deep);
     scroll_to(&mut run, to_deep);
     let learned = extent(&run);
-    assert_ne!(first, learned, "precondition: the deep rows set another mean");
+    assert_ne!(
+        first, learned,
+        "precondition: the deep rows set another mean"
+    );
     for pixels in [0.0, top(&run, deep), 0.0] {
         scroll_to(&mut run, pixels);
         assert_eq!(extent(&run), learned, "at {pixels}");
     }
+}
+
+/// A row first laid out after the estimate shrank, in the pass that widened the band, counts in the
+/// mean the next layout takes: the list learned its height though that pass had read the estimate.
+pub(super) fn harness_sliver_list_counts_a_row_the_widened_band_measured() {
+    const ROWS: usize = 1_000;
+    let seeded: Vec<(usize, f64)> = (0..4)
+        .map(|index| (index, 10.0))
+        .chain([(4, 100.0), (5, 100.0)])
+        .collect();
+    let node = with_seeds(
+        sliver_node(RenderSliverList::new(ROWS, 200.0)).label("list"),
+        &seeded,
+    );
+    let mut run = frame(scrolled(0.0, node));
+    let list = run.id("list");
+    run.update::<RenderSliverList>(list, |_| {});
+    run.pump();
+    let measured = 4.0 * 10.0 + 2.0 * 100.0;
+    assert_eq!(
+        run.sliver_geometry(list).scroll_extent,
+        measured + (ROWS - 6) as f64 * measured / 6.0
+    );
 }
 
 /// A change of answers keeps the point of the list the viewport showed when it began, through

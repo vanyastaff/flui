@@ -92,9 +92,9 @@ struct State {
     owes_content_extents: bool,
     /// All that layout has corrected `pixels` by ([`ScrollPosition::corrected_by_layout`]).
     corrected: f64,
-    /// What `corrected` was when the extents were last applied: what layout has moved `pixels` by
-    /// since then is the difference.
-    corrected_at_extents: f64,
+    /// Where `pixels` stood before the corrections of layout that no extents were applied after;
+    /// `None` where there are none. A write starts anew from what it writes.
+    before_corrections: Option<f64>,
 }
 
 impl State {
@@ -146,13 +146,14 @@ impl State {
             is_page_asked_for: false,
             owes_content_extents: false,
             corrected: 0.0,
-            corrected_at_extents: 0.0,
+            before_corrections: None,
         }
     }
 }
 
 impl State {
     fn correct_by(&mut self, correction: f64) {
+        self.before_corrections.get_or_insert(self.pixels);
         self.pixels += correction;
         self.corrected += correction;
     }
@@ -185,6 +186,8 @@ impl State {
                     viewport_fraction.is_finite() && viewport_fraction > 0.0,
                     "BUG: set_dimension_policy admitted an unusable viewport_fraction"
                 );
+                // The offset below is a page's, not one layout corrected.
+                self.before_corrections = None;
                 // The three-way branch on the *old* dimension:
                 // never established (null) is handled entirely by this
                 // `if`'s absence below (see the comment after it); `0.0`
@@ -268,19 +271,19 @@ impl State {
             return (false, true);
         }
         self.owes_content_extents = false;
-        let by_layout =
-            self.corrected - std::mem::replace(&mut self.corrected_at_extents, self.corrected);
+        let before_corrections = self.before_corrections.take();
         if self.has_applied_content_dimensions
             && (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
             && (self.max_scroll_extent - max_scroll_extent).abs() < f64::EPSILON
         {
             // The user may stand past an end, where a bounce or a drag put them, and the same
             // extents leave them there. A correction does not carry the offset past one.
-            let asked = self.pixels - by_layout;
-            let (first, last) = (min_scroll_extent.min(asked), max_scroll_extent.max(asked));
-            if by_layout != 0.0 && !(first..=last).contains(&self.pixels) {
-                self.pixels = self.pixels.max(first).min(last);
-                return (true, false);
+            if let Some(stood) = before_corrections {
+                let (first, last) = (min_scroll_extent.min(stood), max_scroll_extent.max(stood));
+                if !(first..=last).contains(&self.pixels) {
+                    self.pixels = self.pixels.max(first).min(last);
+                    return (true, false);
+                }
             }
             (false, true)
         } else {
@@ -1071,6 +1074,7 @@ impl ScrollOffsetWriter {
                 return;
             }
             state.pixels = pixels;
+            state.before_corrections = None;
         }
         self.inner.notify();
         // After the listeners: a subscriber is user code, and the state it
@@ -1097,6 +1101,7 @@ impl ScrollOffsetWriter {
             // Before the offset, which may stand past them, pulled there by a finger.
             let (changed, _) = state.apply_content_dimensions(0.0, max_scroll_extent);
             state.pixels = pixels;
+            state.before_corrections = None;
             changed
         };
         let mut recovery = flui_foundation::panic::PanicRecovery::new();

@@ -21,6 +21,7 @@ use flui_foundation::{ElementId, SaltedKey, ViewKey};
 use flui_rendering::lazy::LazySlot;
 use flui_rendering::lazy::{KeyRegion, LazyKey, MAX_BUILT_PER_SERVICE};
 
+use crate::element::child_manager::ServicePass;
 use crate::key::hash_index::KeyHashIndex;
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic};
 use crate::tree::id_reconcile::can_update_by_id;
@@ -47,9 +48,9 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     /// for the residents, whose content it cannot compare. It is cleared once every resident was
     /// refreshed, so a service that panicked on the way owes the reconcile again.
     stale: bool,
-    /// The children a reconcile moved to another key, ascending by id, until a later service builds
-    /// nothing. Extents are kept by key, so a region stated before the children at the new keys were
-    /// laid out may leave out one the viewport shows.
+    /// The children a reconcile moved to another key, ascending by id, until a later `Build` finds
+    /// nothing to build. Extents are kept by key, so a region stated before the children at the
+    /// new keys were laid out may leave out one the viewport shows.
     moved: Vec<ElementId>,
     /// The keys taken from the demand, ascending.
     wanted: Vec<K>,
@@ -220,6 +221,7 @@ impl<K: LazyKey> LazyChildren<K> {
     /// answers for the keys.
     pub(crate) fn serve(
         &mut self,
+        pass: ServicePass,
         region: K::Region,
         source: &ChildSource<'_, K>,
         scope: &mut ServiceScope<'_, '_>,
@@ -249,7 +251,7 @@ impl<K: LazyKey> LazyChildren<K> {
         }
         let built = self.build_wanted(region, source, scope);
         worked |= built;
-        if !reconciles && !built && !self.moved.is_empty() {
+        if pass == ServicePass::Build && !reconciles && !built && !self.moved.is_empty() {
             self.moved.clear();
             worked |= self.evict(region, scope);
         }
@@ -640,9 +642,9 @@ impl<K: LazyKey> LazyChildren<K> {
             if old.key == key {
                 tree.stamp_lazy_child(old.child, slot);
             } else {
+                moved.push(old.child);
                 tree.relocate_lazy_child(old.child, slot);
                 tracing::trace!(from = ?old.key, to = ?key, child = ?old.child, "moved a lazy child");
-                moved.push(old.child);
                 worked = true;
             }
         }
