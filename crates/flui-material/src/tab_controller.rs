@@ -327,26 +327,26 @@ impl Shared {
 
     /// The pager moved, started or stopped. Where it stands still now, whether it rests is known at
     /// the end of the frame: a key that turns the next page stops the turn before, and a move of
-    /// this controller stops whatever ran.
+    /// this controller stops whatever ran. Without an end of a frame to wait for it is read now.
     fn pager_changed(self: &Rc<Self>, pixels: &Rc<dyn Listenable>) {
         let look = self.with_link(pixels, |link| {
-            if !link.rests() || link.is_look_due.replace(true) {
-                return None;
-            }
-            link.post_frame.clone()
+            let is_new = link.rests() && !link.is_look_due.replace(true);
+            is_new.then(|| link.post_frame.clone())
         });
         let Some(post_frame) = look.flatten() else {
             return;
         };
         let (shared, looked) = (Rc::downgrade(self), Rc::clone(pixels));
-        // Without a frame to come nothing moves the pager, and nothing brings it to rest.
         let look = move |_: &_| {
             if let Some(shared) = shared.upgrade() {
                 shared.pager_rests(&looked);
             }
         };
-        if post_frame.schedule(look).is_ok() {
-            let _ = post_frame.schedule_frame();
+        match post_frame {
+            Some(post_frame) if post_frame.schedule(look).is_ok() => {
+                let _ = post_frame.schedule_frame();
+            }
+            _ => self.pager_rests(pixels),
         }
     }
 

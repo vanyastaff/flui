@@ -1,7 +1,7 @@
 ### Added
 
 - **`ScrollPosition::is_held`**: whether a finger that stopped a scroll view holds it still. A position that neither
-  scrolls nor is held is at rest.
+  scrolls nor is held is at rest. A `ScrollOffsetWriter` states it with `hold` and `release_hold`.
 
 ### Fixed
 

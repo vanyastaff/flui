@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, curves};
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Axis, Size};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
@@ -14,8 +14,8 @@ use flui_testing::scenario::{HeldPointer, Role, Tester, find, matcher::exists};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    AnchorSnap, Center, ColoredBox, PageController, PageView, ScrollController, ScrollView,
-    SingleChildScrollView, SizedBox, Stack, ViewportFraction,
+    AnchorSnap, Center, ColoredBox, OverscrollBehavior, PageController, PageView, ScrollController,
+    ScrollView, SingleChildScrollView, SizedBox, Stack, ViewportFraction,
 };
 
 use crate::common::{LaidOut, lay_out, pager_alternatives, tight};
@@ -460,5 +460,96 @@ fn a_finger_that_catches_a_pager_is_told_to_hold_it() {
         assert!(!position.is_scrolling() && !position.is_held(), "it let go");
         assert!(!states.borrow()[1..].contains(&(false, true)));
     }
+    t.finish();
+}
+
+/// A finger that catches a list goes on holding it as a rebuild gives the list another owner.
+///
+/// Red-check: let go of the hold with the owner that is replaced.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            self.close(Holding::GoesOn);
+/// +            self.close(Holding::Ends);
+/// ```
+#[test]
+fn a_rebuild_leaves_a_list_in_the_hand_that_caught_it() {
+    let controller = ScrollController::new();
+    let list = |overscroll| {
+        let list = SingleChildScrollView::new()
+            .controller(controller.clone())
+            .overscroll_behavior(overscroll)
+            .child(SizedBox::new(WINDOW, 4.0 * WINDOW));
+        Constrain::tight(Size::new(WINDOW, WINDOW)).child(list)
+    };
+    let mut t = Tester::mount(list(OverscrollBehavior::Auto));
+    t.settle();
+    let position = controller.position();
+    controller
+        .animate_to(3.0 * WINDOW, TURN, ease())
+        .expect("no build runs");
+    t.pump_for(Duration::from_millis(64));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(200.0, 200.0));
+    assert!(position.is_held(), "premise: caught");
+    t.replace_root(list(OverscrollBehavior::Contain));
+    t.pump();
+    assert!(position.is_held(), "the finger is still down");
+
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let _listening = position.add_activity_listener(Rc::new({
+        let (states, position) = (Rc::clone(&states), position.clone());
+        move || {
+            let state = (position.is_scrolling(), position.is_held());
+            states.borrow_mut().push(state);
+        }
+    }));
+    let at = |y| LogicalPoint::new(200.0, y);
+    finger.sweep(&mut t, &[at(170.0), at(130.0), at(90.0)]);
+    assert_eq!(
+        states.borrow().first(),
+        Some(&(true, false)),
+        "it goes on as a drag with no rest between"
+    );
+    finger.release(&mut t);
+    t.settle();
+    assert!(!position.is_held() && !position.is_scrolling(), "it let go");
+    t.finish();
+}
+
+/// A finger that catches a list and goes on along the other axis, as a list inside takes it, holds
+/// the outer one no more.
+///
+/// Red-check: wait for the drag of a list whose drag lost.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        let is_open = end == HoldEnd::Yielded && !sequence.is_drag_lost();
+/// +        let is_open = end == HoldEnd::Yielded;
+/// ```
+#[test]
+fn a_list_inside_that_takes_the_finger_ends_the_hold_of_the_outer_one() {
+    let (outer, inner) = (ScrollController::new(), ScrollController::new());
+    let rows = SingleChildScrollView::new()
+        .controller(inner.clone())
+        .child(SizedBox::new(4.0 * WINDOW, 4.0 * WINDOW));
+    let row = SingleChildScrollView::new()
+        .controller(outer.clone())
+        .scroll_direction(Axis::Horizontal)
+        .child(SizedBox::new(4.0 * WINDOW, WINDOW).child(rows));
+    let mut t = Tester::mount(Constrain::tight(Size::new(WINDOW, WINDOW)).child(row));
+    t.settle();
+    let position = outer.position();
+    outer
+        .animate_to(3.0 * WINDOW, TURN, ease())
+        .expect("no build runs");
+    t.pump_for(Duration::from_millis(64));
+    let at = |y| LogicalPoint::new(200.0, y);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(300.0));
+    assert!(position.is_held(), "premise: caught");
+    finger.sweep(&mut t, &[at(270.0), at(220.0), at(160.0)]);
+    assert!(inner.position().is_scrolling(), "premise: the rows took it");
+    assert!(!position.is_held() && !position.is_scrolling());
+    finger.release(&mut t);
+    t.settle();
     t.finish();
 }

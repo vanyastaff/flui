@@ -82,7 +82,6 @@ fn steps() -> impl Strategy<Value = Vec<(Step, bool)>> {
 }
 
 /// The controller the tabs have now, what listens to it, and what it heard.
-
 struct Seen {
     /// What each page holds the focus with.
     focus: [Rc<FocusNode>; MOST],
@@ -281,7 +280,7 @@ impl<'a> Run<'a> {
         match step {
             Step::Beside(_) | Step::Turn(_) => self.by_keys |= takes_keys,
             Step::Tap(_) | Step::Return | Step::Drag(_) | Step::Fling(_) | Step::Hold => {
-                self.by_keys = false
+                self.by_keys = false;
             }
             _ => {}
         }
