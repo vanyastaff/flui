@@ -255,6 +255,18 @@ fn reorderable_list_focus_and_commands() {
                 crate::reorderable::a_dropped_row_lands_from_where_it_was_let_go,
             ),
             (
+                "reorderable::a_dragged_row_keeps_its_place_as_rows_leave",
+                crate::reorderable::a_dragged_row_keeps_its_place_as_rows_leave,
+            ),
+            (
+                "reorderable::a_row_left_alone_keeps_its_state_and_its_drag",
+                crate::reorderable::a_row_left_alone_keeps_its_state_and_its_drag,
+            ),
+            (
+                "reorderable::a_drag_goes_back_to_the_row_that_made_room",
+                crate::reorderable::a_drag_goes_back_to_the_row_that_made_room,
+            ),
+            (
                 "reorderable::a_cancelled_drag_returns_the_row_to_its_place",
                 crate::reorderable::a_cancelled_drag_returns_the_row_to_its_place,
             ),

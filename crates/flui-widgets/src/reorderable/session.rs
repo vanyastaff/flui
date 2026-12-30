@@ -372,7 +372,11 @@ impl Shared {
         let Some(item) = view.index_of(&**row) else {
             return;
         };
-        let came_back = self.came_back(key, row, Gap::slot_of(gap, item), at, rtl);
+        let made_room = self.with_drag(&**key, |drag, _| {
+            (drag.shifted.as_ref()).is_some_and(|shifted| shifted.key_eq(&**row))
+        });
+        let ignored =
+            made_room == Some(true) && !self.came_back(key, row, Gap::slot_of(gap, item), at, rtl);
         let Some((report, cleared)) = self.with_drag(&**key, |drag, lead| {
             drag.row_reported = true;
             if !lead {
@@ -382,12 +386,7 @@ impl Shared {
                 let cleared = drag.shifted.take();
                 return (Some((Some(Gap::slot_of(gap, item)), None)), cleared);
             }
-            if drag
-                .shifted
-                .as_ref()
-                .is_some_and(|shifted| shifted.key_eq(&**row))
-                && !came_back
-            {
+            if ignored {
                 return (None, None);
             }
             (

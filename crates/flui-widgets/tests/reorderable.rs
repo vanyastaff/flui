@@ -88,6 +88,8 @@ struct Log {
     lifts: RefCell<Vec<(usize, Lift)>>,
     /// Whether the rows have no label.
     unlabelled: std::cell::Cell<bool>,
+    /// How many times the state of a row was made.
+    made: std::cell::Cell<usize>,
 }
 
 /// The shelf: its model, what it recorded and whether the list is shown.
@@ -259,7 +261,7 @@ impl ViewState<ShelfList> for ShelfListState {
             move |item| {
                 selecting.built.borrow_mut().push(item.index());
                 let name = rows[item.index()].clone();
-                let text = Text::new(name);
+                let text = Kept(name, Rc::clone(&selecting));
                 if !selecting.selectable.get() {
                     return SizedBox::new(width, height).child(text).into_view().boxed();
                 }
@@ -317,6 +319,27 @@ impl ViewState<ShelfList> for ShelfListState {
             list.item_label(move |index| labels[index].clone())
         };
         list.into_view().boxed()
+    }
+}
+
+/// A row's text, which counts the times its state is made.
+#[derive(Clone, StatefulView)]
+struct Kept(String, Rc<Log>);
+
+struct KeptState;
+
+impl StatefulView for Kept {
+    type State = KeptState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeptState {
+        self.1.made.set(self.1.made.get() + 1);
+        KeptState
+    }
+}
+
+impl ViewState<Kept> for KeptState {
+    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(view.0.clone())
     }
 }
 
@@ -1001,6 +1024,67 @@ pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
     assert_eq!(shelf.moves(), [], "nothing moves before the drop");
     mouse.release(&mut t);
     t.settle();
+    t.finish();
+}
+
+/// A drag that goes straight back to the row that made room for it puts its row back: that row
+/// answers again once the rows rest.
+pub(crate) fn a_drag_goes_back_to_the_row_that_made_room() {
+    let shelf = Shelf::new(&["a", "b", "c"]);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
+    t.settle();
+    assert_eq!(text_at(&mut t, "b").dy, 0.0, "b made room");
+    mouse.move_to(&mut t, point(row_at(0, HANDLE_X)));
+    t.settle();
+    assert_eq!(text_at(&mut t, "b").dy, ROW, "b is back");
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.moves(), [], "the row was let go where it was taken");
+    t.finish();
+}
+
+/// The one row of a list has no moves to offer, and what was around it for them goes; its state
+/// and the drag it is under stay, both ways.
+pub(crate) fn a_row_left_alone_keeps_its_state_and_its_drag() {
+    let shelf = Shelf::new(&["a", "b"]);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(0, HANDLE_X));
+    shelf.items.set(strings(&["a"]));
+    t.settle();
+    shelf.items.set(strings(&["a", "c", "d"]));
+    t.settle();
+    assert_eq!(shelf.log.made.get(), 4, "a, b, c and d, each made once");
+    mouse.move_to(&mut t, point(row_at(2, HANDLE_X)));
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.moves(), [(0, 2, ReorderCause::Drag)]);
+    t.finish();
+}
+
+/// Rows that leave under a drag leave its row where it is shown: last where it was last, and first
+/// once the drag has moved over it there.
+pub(crate) fn a_dragged_row_keeps_its_place_as_rows_leave() {
+    let shelf = Shelf::new(&["a", "b", "c"]);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    shelf.items.set(strings(&["a", "c"]));
+    t.settle();
+    assert_eq!(text_at(&mut t, "a").dy, ROW, "still last");
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
+
+    let mouse = mouse_drag(&mut t, row_at(1, HANDLE_X), row_at(1, HANDLE_X));
+    shelf.items.set(strings(&["a"]));
+    t.settle();
+    mouse.move_to(&mut t, point(row_at(0, HANDLE_X)));
+    shelf.items.set(strings(&["b", "a"]));
+    t.settle();
+    assert_eq!(text_at(&mut t, "a").dy, 0.0, "still first");
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(shelf.items(), strings(&["a", "b"]));
     t.finish();
 }
 

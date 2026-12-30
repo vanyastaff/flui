@@ -39,7 +39,6 @@ const MOUSE: usize = 2;
 const CARDS: usize = 2;
 const TARGETS: usize = 3;
 
-
 /// Where in a card it is pressed.
 const GRAB: (f64, f64) = (40.0, 30.0);
 
@@ -211,7 +210,7 @@ fn card(item: Item, desk: Signal<Desk>, seen: &Rc<Seen>) -> Draggable {
     .on_drag_end(move |ctx, outcome: DragOutcome| {
         let action = match outcome {
             DragOutcome::Dropped { action } => Some(action.bits()),
-            _ => None,
+            DragOutcome::Cancelled => None,
         };
         ended.told.borrow_mut().push(Told::Ended(item, action));
         // A card that was moved is gone from here, as an application would have it.
@@ -288,10 +287,12 @@ fn step() -> impl Strategy<Value = Step> {
     // Mostly over the targets.
     let point = || {
         let in_one = select(TARGET.to_vec()).prop_flat_map(|(left, top, width, height)| {
-            (0.05..0.95, 0.05..0.95)
-                .prop_map(move |(x, y): (f64, f64)| ((left + x * width).round(), (top + y * height).round()))
+            (0.05..0.95, 0.05..0.95).prop_map(move |(x, y): (f64, f64)| {
+                ((left + x * width).round(), (top + y * height).round())
+            })
         });
-        prop_oneof![4 => in_one, 1 => (1_u16..399, 70_u16..319).prop_map(|(x, y)| (f64::from(x), f64::from(y)))]
+        let anywhere = (1_u16..399, 70_u16..319).prop_map(|(x, y)| (f64::from(x), f64::from(y)));
+        prop_oneof![4 => in_one, 1 => anywhere]
     };
     prop_oneof![
         5 => (finger(), 0..CARDS).prop_map(|(it, card)| Step::Press(it, card)),
@@ -413,7 +414,13 @@ impl<'a> Run<'a> {
     fn start(&mut self, card: usize) -> (u64, Told) {
         let item = (card, self.desk.cards[card].expect("the card is there"));
         self.next += 1;
-        self.drags.insert(self.next, Drag { item, over: Vec::new() });
+        self.drags.insert(
+            self.next,
+            Drag {
+                item,
+                over: Vec::new(),
+            },
+        );
         let lifted = self.drags.values().filter(|drag| drag.item.0 == card);
         self.reached.twice.reach_if(lifted.count() > 1);
         (self.next, Told::Started(item))
@@ -474,7 +481,10 @@ impl<'a> Run<'a> {
         let of = |(&id, drag): (&u64, &Drag)| (drag.item.0 == at).then_some(id);
         let drags: Vec<_> = self.drags.iter().filter_map(of).collect();
         self.reached.source_left.reach_if(!drags.is_empty());
-        drags.into_iter().flat_map(|id| self.end(id, None)).collect()
+        drags
+            .into_iter()
+            .flat_map(|id| self.end(id, None))
+            .collect()
     }
 
     fn go(&mut self, it: usize, to: (f64, f64)) -> Vec<Told> {
@@ -506,7 +516,9 @@ impl<'a> Run<'a> {
         // The targets are asked once more as it is let go.
         self.over(id, self.desk.under(at).collect());
         let over = &self.drags[&id].over;
-        let taken = over.iter().find_map(|&(at, takes)| Some((at, one_of(takes)?)));
+        let taken = over
+            .iter()
+            .find_map(|&(at, takes)| Some((at, one_of(takes)?)));
         self.reached.dropped.reach_if(taken.is_some());
         let in_two = over.len() == 2;
         self.reached
@@ -539,8 +551,8 @@ impl<'a> Run<'a> {
                 let at = (left + GRAB.0, top + GRAB.1);
                 self.fingers[it] = Some((Holds::Card(card), at));
                 finger(it).press(&mut self.tester, LogicalPoint::new(at.0, at.1));
-                // A press is the drag at once where no long press waits for the finger too: a mouse, and
-                // a finger beside another one that waits.
+                // A press is the drag at once where no long press waits for the finger too: a
+                // mouse, and a finger beside another one that waits.
                 let told = self.seen.told.borrow().len() > self.read;
                 assert!(told || it != MOUSE, "a mouse waits for nothing");
                 self.waited[it] = 0;
@@ -571,8 +583,11 @@ impl<'a> Run<'a> {
             Step::Escape => {
                 self.tester.press_keys(&["Escape"]);
                 self.reached.escaped.reach_if(!self.drags.is_empty());
-                let drags: Vec<_> = self.drags.keys().copied().collect();
-                drags.into_iter().flat_map(|id| self.end(id, None)).collect()
+                let mut told = Vec::new();
+                while let Some(&id) = self.drags.keys().next() {
+                    told.extend(self.end(id, None));
+                }
+                told
             }
             Step::Card(at) => {
                 self.items += 1;
@@ -694,7 +709,8 @@ impl<'a> Run<'a> {
             let shown = self.tester.find_all(&shown).len();
             assert_eq!(shown, usize::from(lifted), "card {card} lifted at {step:?}");
         }
-        // The feedback keeps the place in the card it was grabbed at; the window cuts it at its side.
+        // The feedback keeps the place in the card it was grabbed at; the window cuts it at
+        // its side.
         let mut expected: Vec<_> = (self.fingers.iter().flatten())
             .filter(|(holds, _)| matches!(holds, Holds::Drag(_)))
             .map(|(_, at)| ((at.0 - GRAB.0).max(0.0), at.1 - GRAB.1))

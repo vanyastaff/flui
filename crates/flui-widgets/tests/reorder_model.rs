@@ -110,11 +110,17 @@ impl ViewState<Rows> for RowsState {
             move |index| keys[index],
             move |item| {
                 let name = format!("row {}", rows[item.index()]);
-                let row = Content { name, row: rows[item.index()], made: Rc::clone(&made) };
+                let row = Content {
+                    name,
+                    row: rows[item.index()],
+                    made: Rc::clone(&made),
+                };
                 SizedBox::new(200.0, height(rows[item.index()], uneven)).child(row)
             },
             move |ctx, change| {
-                asked.borrow_mut().push((change.from, change.to, change.cause));
+                asked
+                    .borrow_mut()
+                    .push((change.from, change.to, change.cause));
                 if obeys {
                     let moved = model.update(ctx, |rows| moved(rows, change.from, change.to));
                     moved.expect("the rows are there while their list is");
@@ -319,16 +325,23 @@ impl<'a> Run<'a> {
         let shown = self.shown();
         let inside = (0.0..WIDTH).contains(&x) && (TOP..TOP + HEIGHT).contains(&y);
         let lead = drag == 0;
-        let Drag { row, over, shifted, .. } = self.drags[drag];
+        let Drag {
+            row, over, shifted, ..
+        } = self.drags[drag];
         let (over, shifted) = match self.place_of(&shown, y).filter(|_| inside) {
             // The first goes where the finger is; another, to the row the finger is over.
             Some((place, _)) if lead && shown[place] == row => (Some(place), None),
             Some((place, into)) if lead => {
                 let under = shown[place];
-                // Over the row that made room for it, only where its gap would come under the finger.
+                // Over the row that made room for it, only where its gap would come under
+                // the finger.
                 let gap = height(row, self.uneven);
                 let left = height(under, self.uneven) - into;
-                let there = if over.is_some_and(|over| place < over) { into < gap } else { left <= gap };
+                let there = if over.is_some_and(|over| place < over) {
+                    into < gap
+                } else {
+                    left <= gap
+                };
                 let known = shifted == Some(under);
                 self.reached.came_back.reach_if(known && there);
                 self.reached.stayed.reach_if(known && !there);
@@ -379,7 +392,10 @@ impl<'a> Run<'a> {
                     return Vec::new();
                 }
                 let above = shown[..place].iter().map(|&row| height(row, self.uneven));
-                let middle = (HANDLE, TOP + above.sum::<f64>() + height(row, self.uneven) / 2.0);
+                let middle = (
+                    HANDLE,
+                    TOP + above.sum::<f64>() + height(row, self.uneven) / 2.0,
+                );
                 let past_slop = (middle.0, middle.1 + 20.0);
                 finger(it).press(&mut self.tester, at(middle));
                 finger(it).move_to(&mut self.tester, at(past_slop));
@@ -417,12 +433,18 @@ impl<'a> Run<'a> {
                     return Vec::new();
                 };
                 self.over(drag, to);
-                self.reached.outside.reach_if(self.drags[drag].over.is_none());
-                self.reached.second.reach_if(drag > 0 && self.drags[drag].over.is_some());
+                self.reached
+                    .outside
+                    .reach_if(self.drags[drag].over.is_none());
+                self.reached
+                    .second
+                    .reach_if(drag > 0 && self.drags[drag].over.is_some());
                 let Drag { row, over, .. } = self.drags[drag];
                 let from = self.index(row);
                 let to = over.map(|over| over.min(self.rows.len() - 1));
-                let asked = to.filter(|&to| to != from).map(|to| (from, to, ReorderCause::Drag));
+                let asked = to
+                    .filter(|&to| to != from)
+                    .map(|to| (from, to, ReorderCause::Drag));
                 if let Some((from, to, _)) = asked {
                     self.reached.dropped.reach();
                     self.reached.declined.reach_if(!self.obeys);
@@ -492,8 +514,14 @@ impl<'a> Run<'a> {
                     ("Move to the end", Some(last)),
                 ][what];
                 let to = to.filter(|&to| to != from);
-                let done = self.tester.try_command(&find::text(format!("row {row}")), label);
-                assert_eq!(done.is_ok(), to.is_some(), "whether a row is offered {label}");
+                let done = self
+                    .tester
+                    .try_command(&find::text(format!("row {row}")), label);
+                assert_eq!(
+                    done.is_ok(),
+                    to.is_some(),
+                    "whether a row is offered {label}"
+                );
                 let Some(to) = to else {
                     return Vec::new();
                 };
@@ -513,7 +541,11 @@ impl<'a> Run<'a> {
         self.read += asked.len();
         assert_eq!(asked, expected, "the moves asked for at {step:?}");
         let made: Vec<u32> = (0..self.next).collect();
-        assert_eq!(*self.made.borrow(), made, "a row's state is made once, at {step:?}");
+        assert_eq!(
+            *self.made.borrow(),
+            made,
+            "a row's state is made once, at {step:?}"
+        );
         // The first dragged row is a gap, which nothing shows.
         let gap = self.drags.first().map(|lead| lead.row);
         let expected: Vec<_> = (self.shown().into_iter())
@@ -527,7 +559,11 @@ impl<'a> Run<'a> {
                 let rect = found.node.surface_rect.expect("it is laid out");
                 let middle = f64::from(rect.y) + f64::from(rect.height) / 2.0;
                 let (place, _) = self.place_of(&order, middle).expect("it is in the list");
-                assert_eq!(shown[place].replace(row), None, "one row to a place at {step:?}");
+                assert_eq!(
+                    shown[place].replace(row),
+                    None,
+                    "one row to a place at {step:?}"
+                );
             }
         }
         assert_eq!(shown, expected, "the rows as shown at {step:?}");

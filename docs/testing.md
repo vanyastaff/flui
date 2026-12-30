@@ -1668,7 +1668,7 @@ listener last read of it is still so. A new way to move the focus is a `Step` of
 
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
