@@ -15,10 +15,15 @@ use super::scene3d_readback::{front_orthographic, pixel_at, render_160x100, unli
 /// A wall over the whole of the view, all of which reads the left texel of an image of two at its first coordinates
 /// and the place `second` along it at its second, where it has any.
 fn wall(second: Option<f32>) -> Mesh3d {
+    wall_from(0.25, second)
+}
+
+/// The same wall, which reads the place `first` at its first coordinates.
+fn wall_from(first: f32, second: Option<f32>) -> Mesh3d {
     let quad = Mesh3d::quad(3.2, 2.0);
     let at = |x: f32| [x, 0.5];
     let moved = (quad.vertices().iter())
-        .map(|vertex| Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, at(0.25)));
+        .map(|vertex| Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, at(first)));
     let mesh = Mesh3d::try_new(moved.collect(), quad.indices().to_vec()).expect("a quad");
     if let Some(second) = second {
         let second = mesh.with_second_uvs(vec![at(second); 4]);
@@ -41,8 +46,8 @@ fn wall(second: Option<f32>) -> Mesh3d {
 /// Red-check: the maps take the place of one another
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -    let second = |(at, &map)| u8::from(material.second.maps.contains(map)) << (at + 2);
-/// +    let second = |(at, &map)| u8::from(material.second.maps.contains(map)) << (5 - at);
+/// -    let second = |(at, &map)| u8::from(material.second_maps.maps.contains(map)) << (at + 2);
+/// +    let second = |(at, &map)| u8::from(material.second_maps.maps.contains(map)) << (5 - at);
 /// ```
 ///
 /// Red-check: a mesh without a second set reads the corner of its maps
@@ -55,8 +60,15 @@ fn wall(second: Option<f32>) -> Mesh3d {
 /// Red-check: a map at the second coordinates is read as the others are
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -        Some(_) if material.second.maps.contains(map) => second,
+/// -        Some(_) if has_second && material.second_maps.maps.contains(map) => second,
 /// +        Some(_) if false => second,
+/// ```
+///
+/// Red-check: a mesh without a second set reads its maps as one that has it
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -    let has_second = inst.mesh.second_uvs().is_some();
+/// +    let has_second = true;
 /// ```
 ///
 /// Red-check: two maps take the way of reading of one another
@@ -138,11 +150,14 @@ fn a_map_is_read_at_the_coordinates_its_material_names() {
         );
         // Past the last texel the picture is there again, or that texel goes on.
         let past = |material| shown(wall(Some(1.25)), material, None);
-        let clamped = second.clone().wrap(TextureWrap::Clamp, TextureWrap::Clamp);
-        assert_eq!(past(clamped), first, "{of:?} repeats");
+        let clamped_first = (second.clone()).wrap(TextureWrap::Clamp, TextureWrap::Clamp);
+        assert_eq!(past(clamped_first.clone()), first, "{of:?} repeats");
         let clamped = SecondMaps::new([of]).wrap(TextureWrap::Clamp, TextureWrap::Clamp);
         let clamped = second.clone().at_second_uvs(clamped);
         assert_eq!(past(clamped), at_right, "{of:?} ends");
+        // A mesh without a second set reads it as it does the others.
+        let alone = shown(wall_from(1.25, None), clamped_first, None);
+        assert_eq!(alone, at_right, "{of:?} ends on one set");
         // Near the middle of the picture its texels are mixed, or stay apart.
         let between = |material| shown(wall(Some(0.45)), material, None);
         assert_ne!(between(second.clone().pixelated(true)), first, "{of:?}");

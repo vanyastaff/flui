@@ -8,7 +8,7 @@
   [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   (a ray and a shadow read the base colour),
   [ADR-0609](ADR-0609-a-texture-ends-as-its-material-says-and-an-interface-ends-at-its-sides.md)
-  (one sampler for the maps of a material)
+  (what a map shows past its sides and from near)
 - **Sources:** glTF, `KhronosGroup/glTF@748284ce8a88a147e7369ac404963d561a80b44f`
   `specification/2.0/Specification.adoc:1700`, `:2661`; WebGPU,
   `gpuweb/gpuweb@375fd01398683db48c8b2fadab482d0abce0a9d9` `spec/index.bs:10121`; Bevy,
@@ -69,14 +69,14 @@ pub enum MaterialMap { MetallicRoughness, Normal, Emissive, Occlusion }
 #[non_exhaustive]
 pub struct SecondMaps { pub maps: MaterialMaps, pub wrap: [TextureWrap; 2], pub pixelated: bool }
 impl SecondMaps { pub fn new(maps: impl IntoIterator<Item = MaterialMap>) -> Self; /* `wrap`, `pixelated` */ }
-impl<const N: usize> From<[MaterialMap; N]> for SecondMaps;
-pub struct PbrMaterial { /* … */ pub second: SecondMaps }
+impl<const N: usize> From<[MaterialMap; N]> for SecondMaps;  // and from `MaterialMaps`
+pub struct PbrMaterial { /* … */ pub second_maps: SecondMaps }
 impl PbrMaterial { pub fn at_second_uvs(self, maps: impl Into<SecondMaps>) -> Self; }
 ```
 
 The base colour is no `MaterialMap`: it is read at the first set, always. So what is transparent, where an interface
 lies on a surface and where a ray meets it depend on one set, and no code that asks for them changes. A map named on a
-mesh without a second set is read at the first.
+mesh without a second set is read at the first, as the others there are.
 
 What the maps show past their sides and from near goes with the coordinates (ADR-0609): `wrap` and `pixelated` of the
 material are for the first, those of `SecondMaps` for the second. Bricks that repeat lie under shade that ends, and an
@@ -99,8 +99,9 @@ flow. Instances whose maps lie at different sets draw in one batch where they sh
 What a map is read at is its set and its transform together. The first map of a material, in the order base colour,
 metallic-roughness, normal, emissive, occlusion, gives the first pair, and the first that differs gives the second; the
 reader applies the transforms, so a file that moves two maps of one set apart is shown right too. A map at a third pair
-is left out, and the glow it would have placed with it. Each pair has the sampler of its first map. Tangents the file does not state go along the pair the normal
-map is read at. A primitive without the set a map names reads the corner of its picture there, at either pair.
+is left out, and the glow it would have placed with it. Each pair has the sampler of its first map. Tangents the file
+does not state go along the pair the normal map is read at. A primitive without the set a map names reads the corner
+of its picture there, at either pair.
 
 ### Consequences
 
@@ -114,7 +115,8 @@ map is read at. A primitive without the set a map names reads the corner of its 
 ### Confirmation
 
 - `scene3d_second_uvs` of `flui-painting`, `the_maps_of_a_file_lie_at_two_pairs_of_coordinates`,
-  `a_map_without_coordinates_shows_its_corner`, `a_target_goes_along_the_map_of_the_normals`, the row
+  `a_map_without_coordinates_shows_its_corner`, `a_target_goes_along_the_map_of_the_normals`,
+  `a_file_states_how_its_maps_are_read`, the row
   "second coordinates" of `seam_records`.
 - `flui-engine`: `a_map_is_read_at_the_coordinates_its_material_names`, on Vulkan and GL, for a mesh at rest and one that
   bends; `a_normal_keeps_its_direction`; the assertion that a vertex has 48 bytes.

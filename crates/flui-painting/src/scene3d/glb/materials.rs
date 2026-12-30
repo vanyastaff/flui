@@ -298,7 +298,7 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
     }
     if let Some((_, sampling)) = &maps.second {
         let Sampling { wrap, pixelated } = *sampling;
-        material.second = SecondMaps {
+        material.second_maps = SecondMaps {
             maps: maps.at_second,
             wrap,
             pixelated,

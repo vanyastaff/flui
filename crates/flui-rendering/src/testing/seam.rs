@@ -255,7 +255,7 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                     depth,
                     format_args!(
                         "mesh {:016x} {:?} base_color: {:?} metallic: {} roughness: {} emissive: {:?} \
-                         normal_scale: {} occlusion: {} {:?} wrap: {:?} pixelated: {} second: {:?} unlit: {} double_sided: {} surface_size: {:?}",
+                         normal_scale: {} occlusion: {} {:?} wrap: {:?} pixelated: {} second_maps: {:?} unlit: {} double_sided: {} surface_size: {:?}",
                         instance.mesh.content_hash(),
                         instance.transform,
                         material.base_color,
@@ -267,7 +267,7 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                         material.alpha_mode,
                         material.wrap,
                         material.pixelated,
-                        material.second,
+                        material.second_maps,
                         material.unlit,
                         material.double_sided,
                         material.surface_size

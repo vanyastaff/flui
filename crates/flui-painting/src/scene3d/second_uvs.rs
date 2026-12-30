@@ -53,7 +53,7 @@ impl FromIterator<MaterialMap> for MaterialMaps {
 
 /// The maps a material reads at the [second set](super::Mesh3d::with_second_uvs) of texture coordinates of a mesh, and
 /// what they show past their sides and from near. The two are theirs alone: those of the material are for the maps at
-/// the first set.
+/// the first set, which these are too on a mesh without a second.
 ///
 /// ```
 /// use flui_painting::scene3d::{MaterialMap, PbrMaterial, SecondMaps, TextureWrap};
@@ -61,7 +61,7 @@ impl FromIterator<MaterialMap> for MaterialMaps {
 /// // Bricks that repeat, under a shade that lies over the wall once.
 /// let shade = SecondMaps::new([MaterialMap::Occlusion]).wrap(TextureWrap::Clamp, TextureWrap::Clamp);
 /// let wall = PbrMaterial::default().at_second_uvs(shade);
-/// assert_eq!(wall.second.wrap, [TextureWrap::Clamp; 2]);
+/// assert_eq!(wall.second_maps.wrap, [TextureWrap::Clamp; 2]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -105,6 +105,15 @@ impl Default for SecondMaps {
             maps: MaterialMaps::default(),
             wrap: [TextureWrap::Repeat; 2],
             pixelated: false,
+        }
+    }
+}
+
+impl From<MaterialMaps> for SecondMaps {
+    fn from(maps: MaterialMaps) -> Self {
+        Self {
+            maps,
+            ..Self::default()
         }
     }
 }

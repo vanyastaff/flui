@@ -30,7 +30,7 @@ the side of its texture and past it, and between two texels from near?
 - A file is shown as it says. glTF: "Client implementations **MUST** follow the specified wrapping modes."
 - An interface needs no setting to look right at its sides.
 - A tap goes through the holes the picture has (ADR-0583), past the sides as well.
-- No binding more in the shader, whose textures are at the bound of WebGL 2.
+- No texture more in the shader, whose textures are at the bound of WebGL 2.
 - The defects others live with: Bevy leaves the filters of a file out, without a word, once a reader asks for
   anisotropic textures (`texture.rs:19-21`); three.js repeats a texture of a file and clamps one an application makes,
   so the same picture on the same mesh differs by where it came from.
@@ -69,14 +69,16 @@ is linear, so a pixelated surface that turns from the camera is softer than anot
 it is drawn as large as it is shown (ADR-0568), and a file that asks for squares means its own image.
 
 The engine makes a sampler when the first material asks for it and keeps it: 18 at most. A material's bind group names
-the sampler beside its textures, so two that differ in it are two batches, and two that do not are one, as they were.
+a sampler beside each of its textures, so two that read one in another way are two batches, and two that do not are
+one, as they were.
 
 A ray finds the alpha of a cut-out by the same rule on the CPU, and a tap past the side of an interface lands on the
 part that shows there (`PbrMaterial::surface_point`). A drag goes on over the copy it began on, the other way round on
 one that is turned: `Scene3d::surface_transform_at` maps that copy.
 
-A `.glb` brings the sampler of the first map of a material, and that of the first at the second coordinates, in the order the reader takes the coordinates of its maps
-from (base colour, metal and roughness, normals, glow, occlusion). A number that names no wrap mode or no filter from
+A `.glb` brings the sampler of the first map of a material, and that of the first at the second coordinates, in the
+order the reader takes the coordinates of its maps from (base colour, metal and roughness, normals, glow, occlusion).
+A number that names no wrap mode or no filter from
 near refuses the file, and so does a texture that names a sampler the file does not have. The filter a file asks for
 from afar is neither taken nor checked: the choice above holds for it too. An axis the file repeats is left unsaid, so
 that an interface put on the model ends at its sides along it.
@@ -111,7 +113,7 @@ that an interface put on the model ends at its sides along it.
 ### Option 2: each map
 
 - Good, because it is all glTF can say. three.js and Bevy do so.
-- Bad, because five samplers are bound for a material, and an application states five times what it means once.
+- Bad, because an application states five times what it means once or twice.
 
 ### Option 3: the image
 

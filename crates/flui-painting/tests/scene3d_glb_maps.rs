@@ -364,7 +364,7 @@ fn the_maps_of_a_file_lie_at_two_pairs_of_coordinates() {
             "{stated:?}"
         );
         assert_eq!(
-            material.second.maps,
+            material.second_maps.maps,
             at_second.iter().copied().collect(),
             "{stated:?}"
         );
@@ -565,7 +565,7 @@ fn a_file_states_how_its_maps_are_read() {
             "normalTexture":{{"index":{second},{at}}},"occlusionTexture":{{"index":{first},{at}}}}}"#
         ));
         assert!(material.occlusion_texture.is_some());
-        (material.wrap, material.second)
+        (material.wrap, material.second_maps)
     };
     let both = SecondMaps::new([MaterialMap::Normal, MaterialMap::Occlusion]);
     let ends = both

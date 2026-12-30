@@ -1,7 +1,7 @@
 //! The second set of texture coordinates of a mesh, and the maps a material reads there (ADR-0611).
 
 use flui_painting::scene3d::{
-    MaterialMap, MaterialMaps, Mesh3d, MeshError, PbrMaterial, VertexColor3d,
+    MaterialMap, MaterialMaps, Mesh3d, MeshError, PbrMaterial, SecondMaps, VertexColor3d,
 };
 
 /// A mesh with a second set is another mesh than without, or with another one, and keeps it as it takes on more.
@@ -57,18 +57,22 @@ fn a_material_names_the_maps_read_at_the_second_coordinates() {
         MaterialMap::Emissive,
         MaterialMap::Occlusion,
     ];
-    assert_eq!(PbrMaterial::default().second.maps, MaterialMaps::default());
+    assert_eq!(
+        PbrMaterial::default().second_maps.maps,
+        MaterialMaps::default()
+    );
     for map in all {
-        let named = PbrMaterial::default().at_second_uvs([map]).second.maps;
+        let named = PbrMaterial::default().at_second_uvs([map]).second_maps.maps;
         assert_eq!(
             all.map(|other| named.contains(other)),
             all.map(|other| other == map)
         );
         assert_eq!(named, MaterialMaps::default().with(map));
+        assert_eq!(SecondMaps::from(named), [map].into());
     }
     let two = PbrMaterial::default()
         .at_second_uvs([all[1], all[3], all[1]])
-        .second
+        .second_maps
         .maps;
     assert_eq!(all.map(|map| two.contains(map)), [false, true, false, true]);
 }

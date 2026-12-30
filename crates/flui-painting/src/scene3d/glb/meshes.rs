@@ -133,7 +133,7 @@ pub(super) fn read_meshes(
             let uvs = Uvs {
                 first: &coordinates,
                 second: second.as_ref(),
-                along_second: material.second.maps.contains(MaterialMap::Normal),
+                along_second: material.second_maps.maps.contains(MaterialMap::Normal),
             };
             let triangles = read_triangles(primitive, names, &uvs, buffers, &mut allowance)?;
             parts.push((triangles, material));

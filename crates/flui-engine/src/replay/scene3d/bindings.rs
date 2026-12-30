@@ -21,7 +21,7 @@ const MAX_IDLE_FRAMES: u64 = 60;
 /// end drops every group that frame did not bind.
 const MAX_CACHED_GROUPS: usize = 256;
 
-/// What a material binds; instances that bind the same views, sampler and image
+/// What a material binds; instances that bind the same views, samplers and image
 /// range share one bind group, and their batches one material index.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct MaterialBinding {
@@ -287,7 +287,7 @@ impl BindGroupCache {
         group
     }
 
-    /// The group of what `material` binds and the material sampler,
+    /// The group of what `material` binds,
     /// marked used in `frame`.
     pub(super) fn material(
         &mut self,
