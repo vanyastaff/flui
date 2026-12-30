@@ -24,7 +24,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use flui_foundation::Listenable as _;
-use flui_foundation::testing::goals::{Goal, Goals};
+use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_painting::text_boundaries::{graphemes, word_starts};
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
@@ -641,7 +641,7 @@ fn a_controller_does_what_the_model_of_editing_says() {
         redone: goals.must("a step was made again"),
         whole_history: goals.must("three steps and more were undone and made again"),
     };
-    proptest!(ProptestConfig::with_cases(4096), |(steps in vec(step(), 1..48))| {
+    proptest!(ProptestConfig::with_cases(cases(4096)), |(steps in vec(step(), 1..48))| {
         follow(&steps, &reached);
     });
 }

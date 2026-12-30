@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::testing::goals::{Goal, Goals};
+use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_testing::scenario::Tester;
 use flui_widgets::prelude::*;
 use flui_widgets::{
@@ -608,7 +608,7 @@ fn the_tabs_keep_what_the_model_of_their_stacks_keeps() {
         all_kept: goals.must("two tabs were kept"),
         kept_answer: goals.must("a tab not shown kept a page that owes an answer"),
     };
-    proptest!(ProptestConfig::with_cases(1024), |(steps in vec(step(), 1..24))| {
+    proptest!(ProptestConfig::with_cases(cases(1024)), |(steps in vec(step(), 1..24))| {
         follow(&steps, &reached);
     });
 }
