@@ -72,7 +72,7 @@ impl BentVertices {
                 complete = false;
                 continue;
             }
-            self.vertices.extend(bent.map(GpuVertex3d::from));
+            self.vertices.extend(GpuVertex3d::all(&instance.mesh, bent));
             let index = DrawnMesh::of(index, instance).bent;
             self.runs
                 .extend(index.map(|index| (index, start..self.vertices.len())));

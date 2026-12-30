@@ -28,6 +28,7 @@ mod scene;
 mod shown;
 mod skin;
 mod surface;
+mod vertex_color;
 
 pub use alpha::AlphaMode;
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
@@ -46,3 +47,4 @@ pub use scene::{
 pub use shown::ShownPart;
 pub use skin::{SkinPose3d, VertexJoints};
 pub use surface::{LayerSurface, MeshSurfaceId};
+pub use vertex_color::VertexColor3d;

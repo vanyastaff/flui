@@ -13,13 +13,13 @@ use super::{
 };
 
 impl MeshInstance3d {
-    /// Where `local_ray` first meets a triangle on one of `sides`, past every point whose UV `is_there`
+    /// Where `local_ray` first meets a triangle on one of `sides`, past every hit `is_there`
     /// refuses, before `transform`.
     pub(super) fn meet(
         &self,
         local_ray: Ray3d,
         sides: Sides,
-        is_there: impl Fn([f32; 2]) -> bool,
+        is_there: impl Fn(&MeshHit) -> bool,
     ) -> Option<MeshHit> {
         let (tree, indices) = (self.mesh.bvh(), self.mesh.indices());
         if let Some(shape) = BentShape::of(self) {

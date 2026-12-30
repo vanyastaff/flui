@@ -866,7 +866,7 @@ impl<S: Sink> Fingerprint<S> {
                 pose,
                 weights,
             } = inst;
-            // A mesh never changes once built: its id names it, its joints and its targets, as an image's
+            // A mesh never changes once built: its id names it, its joints, its targets and its colours, as an image's
             // allocation names the image.
             self.0.write_u64(if S::COMPARES {
                 mesh.id().get()
