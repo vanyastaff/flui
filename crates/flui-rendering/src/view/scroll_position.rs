@@ -92,6 +92,9 @@ struct State {
     owes_content_extents: bool,
     /// All that layout has corrected `pixels` by ([`ScrollPosition::corrected_by_layout`]).
     corrected: f64,
+    /// What `corrected` was when the extents were last applied: what layout has moved `pixels` by
+    /// since then is the difference.
+    corrected_at_extents: f64,
 }
 
 impl State {
@@ -143,6 +146,7 @@ impl State {
             is_page_asked_for: false,
             owes_content_extents: false,
             corrected: 0.0,
+            corrected_at_extents: 0.0,
         }
     }
 }
@@ -264,10 +268,20 @@ impl State {
             return (false, true);
         }
         self.owes_content_extents = false;
+        let by_layout =
+            self.corrected - std::mem::replace(&mut self.corrected_at_extents, self.corrected);
         if self.has_applied_content_dimensions
             && (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
             && (self.max_scroll_extent - max_scroll_extent).abs() < f64::EPSILON
         {
+            // The user may stand past an end, where a bounce or a drag put them, and the same
+            // extents leave them there. A correction does not carry the offset past one.
+            let asked = self.pixels - by_layout;
+            let (first, last) = (min_scroll_extent.min(asked), max_scroll_extent.max(asked));
+            if by_layout != 0.0 && !(first..=last).contains(&self.pixels) {
+                self.pixels = self.pixels.max(first).min(last);
+                return (true, false);
+            }
             (false, true)
         } else {
             self.has_applied_content_dimensions = true;
