@@ -2,7 +2,7 @@
 
 use flui_foundation::TextDirection::{self, Ltr, Rtl};
 use flui_platform::TargetPlatform::{self, Linux, MacOS};
-use flui_testing::a11y::Role;
+use flui_protocol::wire::Role;
 use flui_testing::scenario::{TypeMode, find};
 use flui_view::ViewExt;
 use flui_widgets::{Directionality, FieldLines};
@@ -210,8 +210,8 @@ pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
 /// Red-check: leave the caret of an edit at the text after it.
 /// ```diff
 /// src/text/controller.rs
-/// -affinity: TextAffinity::Upstream,
-/// +affinity: TextAffinity::Downstream,
+/// -if !is_ahead || ahead.starts_with(is_line_break) {
+/// +if false {
 /// ```
 /// Red-check: leave the caret of the platform's edit at the text after it.
 /// ```diff
@@ -222,8 +222,8 @@ pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
 /// Red-check: keep the side of the caret when what was ahead of it is gone.
 /// ```diff
 /// src/text/controller.rs
-/// -self.selection = if is_ahead && !ahead.starts_with(is_line_break) {
-/// +self.selection = if is_ahead {
+/// -if !is_ahead || ahead.starts_with(is_line_break) {
+/// +if !is_ahead {
 /// ```
 pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
     let hebrew = "\n\u{5D0}\u{5D1}";
@@ -272,8 +272,8 @@ pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
 /// Red-check: put the caret of a delete beside the text before it.
 /// ```diff
 /// src/text/controller.rs
-/// -self.selection = if is_ahead && !ahead.starts_with(is_line_break) {
-/// +self.selection = if false {
+/// -if !is_ahead || ahead.starts_with(is_line_break) {
+/// +if true {
 /// ```
 pub(crate) fn a_delete_ahead_of_a_caret_keeps_its_line() {
     let text = "word ".repeat(30);

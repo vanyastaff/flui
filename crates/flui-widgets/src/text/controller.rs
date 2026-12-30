@@ -54,7 +54,7 @@ pub(super) struct Selection {
     /// Which text the caret is painted beside where the text before it and the text after it stand
     /// apart: over a soft wrap, where the text turns, and before a line break. Upstream where the
     /// layout answered the place (a tap past the end of a wrapped line, End, a step between lines)
-    /// and where an edit wrote or took out the text before the caret. Any other move leaves the
+    /// and where an edit wrote, or took out, the text before the caret. Any other move leaves the
     /// caret downstream, at the text that follows it.
     pub(super) affinity: TextAffinity,
 }
@@ -72,20 +72,17 @@ impl ControllerInner {
     /// Puts `with` where `range` stands and leaves the caret after it, with no composition: one
     /// replace of the value, so a placeholder of `range` whose character `with` hands back stays.
     fn write(&mut self, range: Range<usize>, with: &str) {
-        let before = self.selection;
         let caret = range.start + with.len();
-        let is_ahead = with.is_empty() && before.is_collapsed() && range.start == before.caret;
+        let is_ahead = with.is_empty() && self.selection.is_caret_at(range.start);
         self.since.record(&range, with.len());
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
-        // Text taken out ahead of a caret leaves the caret where it stands, at the start of a line
-        // that wraps too. Before a break it has only the text before it to stand beside.
+        // The caret stands beside the text before it, unless it is the text ahead of it that went:
+        // then beside what follows now, where that is not a break.
         let ahead = &self.text.as_str()[self.selection.caret..];
-        self.selection = if is_ahead && !ahead.starts_with(is_line_break) {
-            self.caret_at(TextPosition::new(caret, before.affinity))
-        } else {
-            Selection::after(self.selection.caret)
-        };
+        if !is_ahead || ahead.starts_with(is_line_break) {
+            self.selection.affinity = TextAffinity::Upstream;
+        }
     }
 
     /// Leaves a caret at `offset`, moved onto a character's boundary, and no composition.
@@ -133,12 +130,9 @@ impl Selection {
         }
     }
 
-    /// The caret an edit leaves at `offset`, beside the text before it.
-    pub(super) const fn after(offset: usize) -> Self {
-        Self {
-            affinity: TextAffinity::Upstream,
-            ..Self::collapsed(offset)
-        }
+    /// Whether both have the same ends, whichever text the caret stands beside.
+    pub(super) const fn selects_as(self, other: Self) -> bool {
+        self.anchor == other.anchor && self.caret == other.caret
     }
 
     /// Whether this is a caret at `offset`, beside either text.
@@ -674,7 +668,20 @@ impl TextEditingController {
     /// offset — which a pointer-move stream does constantly — does not
     /// rebuild the field on every event.
     pub fn set_selection(&self, anchor: usize, extent: usize) {
-        self.select_to(anchor, TextPosition::downstream(extent));
+        self.app_edit(|guard| {
+            let anchor = clamp_to_grapheme_boundary(guard.text.as_str(), anchor);
+            let next = Selection {
+                anchor,
+                ..guard.caret_at(TextPosition::downstream(extent))
+            };
+            // The offsets it has already say nothing of the text the caret is painted beside.
+            let moved = !guard.selection.selects_as(next);
+            if moved {
+                guard.selection = next;
+            }
+            let unhid = clear_caret_hidden(guard);
+            moved || unhid
+        });
     }
 
     /// [`Self::set_selection`] to a place the field's layout answered, whose
