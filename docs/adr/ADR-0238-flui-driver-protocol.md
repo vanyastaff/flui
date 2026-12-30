@@ -8,7 +8,8 @@
   serves it as `app.explore`), 2026-12-28 (§10:
   one method, `audit.screen`, runs every rule over a window, those of layout among them, and the app
   answers it), 2026-12-29 (§10: what a target is judged by; an exploration audits each screen it comes by),
-  2026-12-30 (§10: `app.check`)
+  2026-12-30 (§10: a gesture without another way is a rule of a screen, and no method compares the two, ADR-0596;
+  `app.check`)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -187,13 +188,12 @@ API, a CLI and MCP.
       for a border or an indicator is found, and a test names it. A label further off than four stands there on
       purpose, at the top of a tall tile; and left and right are not judged, since a button keeps more room
       beside its icon on purpose.
-      The end of every test runs seven of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
-      `text_cut`, `unreachable`, `no_keyboard`, `focus_order` and `off_centre`. Not rules, since each reports what screens do on purpose:
+      The end of every test runs eight of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
+      `text_cut`, `unreachable`, `no_keyboard`, `focus_order`, `off_centre` and `no_alternative` (ADR-0596). Not rules, since each reports what screens do on purpose:
       siblings that overlap (a floating button over a list); one gap unlike the others, which 138 lines of
       the gallery's 110 pages have, a heading over its text among them; and an ellipsis, which says itself that
       the text goes on. Whether gaps are alike a test asks (`Tester::expect_even_gaps`). A test that breaks a rule on purpose names it (`Tester::expect_finding`), and fails
       once the rule finds nothing.
-    - `audit.alternatives`: performs each gesture's alternative and compares the effects.
     - Exploration (`flui_driver::Explore`): steps nobody wrote with what must hold after each, and the
       failing ones shortened to those the failure needs. It starts the app for each of its runs, so it is
       a type over the methods and no method of a running app; the steps reproduce what it found, not the

@@ -230,7 +230,7 @@ pub mod platform {
 ///
 /// A third-party recognizer implements `GestureArenaMember` and
 /// `GestureRecognizer` (whose `takes_down` answers a `DownTake` for the
-/// Down its `add_pointer` would admit), joins the arena through `ArenaMembership` (with a
+/// Down its `add_pointer` would admit, and `gestures` the `PointerGestures` it takes), joins the arena through `ArenaMembership` (with a
 /// `MotionRole` when it moves) or `PrimaryContact`, composes with
 /// `GestureComposition` or a `SequencedBranch`, admits device kinds through
 /// `PointerKindSet`, and is mounted by `widgets::RawGestureDetector` through a
@@ -281,6 +281,7 @@ pub mod interaction {
     pub use flui_interaction::gesture::ObserverHandle;
     pub use flui_interaction::gesture::PanClaim;
     pub use flui_interaction::gesture::PhysicalEdge;
+    pub use flui_interaction::gesture::PointerGestures;
     pub use flui_interaction::gesture::PrimaryContact;
     pub use flui_interaction::gesture::RejectionReason;
     pub use flui_interaction::gesture::SequencedBranch;

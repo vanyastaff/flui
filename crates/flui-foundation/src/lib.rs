@@ -197,6 +197,7 @@ mod id;
 mod key;
 pub mod memory;
 // What an application asks of a window's presentation and what it was granted (ADR-0462).
+mod pointer_gestures;
 mod present;
 mod text;
 // Values that left a tree and wait to be destroyed (ADR-0541 §2).
@@ -283,6 +284,7 @@ pub use notifier::{
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
 pub use paged::{PagedSlab, PagedVec};
+pub use pointer_gestures::PointerGestures;
 pub use present::{FrameLatency, PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,

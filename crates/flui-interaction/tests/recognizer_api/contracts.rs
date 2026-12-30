@@ -108,6 +108,9 @@ impl GestureRecognizer for Extension {
         Some(flui_interaction::gesture::DownTake::Press)
     }
 
+    fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+        flui_interaction::gesture::PointerGestures::NONE
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         self.log.borrow_mut().push(self.name);
         let _ = self.contact.begin(down, &GestureSettings::default());
@@ -301,6 +304,9 @@ impl GestureRecognizer for RefusesEveryDown {
         None
     }
 
+    fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+        flui_interaction::gesture::PointerGestures::NONE
+    }
     fn add_pointer(&self, _: PointerDispatch<'_>) {
         self.added.set(self.added.get() + 1);
     }

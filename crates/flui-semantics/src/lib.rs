@@ -93,7 +93,7 @@ pub use agent::{
 pub use announce::{AnnounceError, Announcements, Announcer};
 pub use applicability::RoleAttribute;
 pub use assistive_focus::{AssistiveFocus, AssistiveFocusChange};
-pub use audit::MinimumTarget;
+pub use audit::{GestureClaim, MinimumTarget};
 pub use collection::{
     CellPosition, SemanticsCollection, SemanticsCollectionKind, SemanticsCollectionOrigin,
     SemanticsIndexOrigin, SetSize, SortDirection, TableShape,

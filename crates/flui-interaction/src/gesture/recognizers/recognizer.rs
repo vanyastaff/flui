@@ -6,6 +6,7 @@ use crate::{
     gesture::arena::GestureArenaMember,
     pointer::PointerDispatch,
 };
+use flui_foundation::PointerGestures;
 use flui_foundation::geometry::Offset;
 use flui_platform::input::capabilities::PointerKindSet;
 use web_time::{Duration, Instant};
@@ -15,7 +16,7 @@ use web_time::{Duration, Instant};
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a gesture recognizer",
     label = "missing `impl GestureRecognizer for {Self}`",
-    note = "a recognizer implements `GestureRecognizer` (`takes_down`, `add_pointer`, `handle_event`, `cancel`) and its supertrait `GestureArenaMember` (`accept_gesture`, `reject_gesture`), and joins the arena through `ArenaMembership` or `PrimaryContact`"
+    note = "a recognizer implements `GestureRecognizer` (`takes_down`, `gestures`, `add_pointer`, `handle_event`, `cancel`) and its supertrait `GestureArenaMember` (`accept_gesture`, `reject_gesture`), and joins the arena through `ArenaMembership` or `PrimaryContact`"
 )]
 pub trait GestureRecognizer: GestureArenaMember {
     /// How this recognizer takes the Down `down` carries, judged from the
@@ -43,6 +44,12 @@ pub trait GestureRecognizer: GestureArenaMember {
     /// same: a platform's gesture then stands back from a touch that nobody
     /// takes, the cautious side of the question.
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<DownTake>;
+    /// The gestures this recognizer takes that ask more of a pointer than a press, as it is configured, never its
+    /// in-flight state: [`PointerGestures::NONE`] where a tap is all of it. An audit of the screen asks it
+    /// (`audit.screen`'s `no_alternative`) to find a gesture nothing else does the same as; delivery does not.
+    ///
+    /// No default, as for [`Self::takes_down`]: a recognizer that left it out would hide its gesture from the audit.
+    fn gestures(&self) -> PointerGestures;
     /// Admit a Down, committing membership before invoking user callbacks. A
     /// [`RecognizerSet`](super::RecognizerSet) offers only a Down
     /// [`Self::takes_down`] takes; whether a call made directly is checked

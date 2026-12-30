@@ -159,6 +159,18 @@ impl RecognizerSet {
             })
         })
     }
+    /// The gestures the live recognizers here take ([`GestureRecognizer::gestures`]), whatever their
+    /// admission predicates would say of a Down.
+    #[must_use]
+    pub fn gestures(&self) -> flui_foundation::PointerGestures {
+        let live = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.recognizer.upgrade());
+        live.fold(flui_foundation::PointerGestures::NONE, |all, recognizer| {
+            all | recognizer.gestures()
+        })
+    }
     /// Whether no recognizers have been attached.
     #[must_use]
     pub fn is_empty(&self) -> bool {

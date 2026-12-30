@@ -23,10 +23,8 @@ vocabulary! {
         FocusOrder => "focus_order",
         /// An interactive element is smaller than the platform's minimum target.
         TargetSize => "target_size",
-        /// A gesture has no semantics action that does the same.
+        /// A gesture nothing else does the same as: no action of the element it is made on, or of one around it.
         NoAlternative => "no_alternative",
-        /// A gesture's semantics alternative has a different effect.
-        AlternativeDiffers => "alternative_differs",
         /// Text whose colour contrasts too little with what is painted behind it.
         TextContrast => "text_contrast",
         /// Content past the edge of the box meant to hold it, or text painted past its box.
