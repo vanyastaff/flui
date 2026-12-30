@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::explore::{DEFAULT_SECONDS, FoundFailure, MAX_AVOIDED, MAX_SECONDS};
+use crate::explore::{DEFAULT_SECONDS, FoundFailure};
 use crate::locator::Locator;
 
 /// The most failures a check looks for.
@@ -34,7 +34,7 @@ pub struct CheckParams {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = MAX_SECONDS)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = crate::explore::MAX_SECONDS)))]
     pub seconds: Option<u32>,
     /// What to choose the steps from: an application that does the same for the same input is checked the
     /// same way again, and another way from another seed.
@@ -60,7 +60,7 @@ pub struct CheckParams {
             deserialize_with = "crate::explore::avoided"
         )
     )]
-    #[cfg_attr(feature = "schemars", schemars(length(max = MAX_AVOIDED)))]
+    #[cfg_attr(feature = "schemars", schemars(length(max = crate::explore::MAX_AVOIDED)))]
     pub avoid: Vec<Locator>,
 }
 
