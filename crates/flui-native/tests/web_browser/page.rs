@@ -488,13 +488,6 @@ fn a_move_holds_its_samples_and_low_latency_hears_raw_updates() {
 /// raises the context menu for it: the page hears the secondary button from
 /// its press to its release, whenever Control is let go. Elsewhere it is a
 /// primary press with Control held.
-///
-/// Red-check:
-/// ```diff
-/// src/input/web/events.rs
-/// -            control_click: on_apple.then(RefCell::default),
-/// +            control_click: (!on_apple).then(RefCell::default),
-/// ```
 #[wasm_bindgen_test]
 fn a_control_click_on_a_mac_is_a_secondary_click() {
     let heard = |platform: &str| {

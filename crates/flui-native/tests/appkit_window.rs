@@ -1573,6 +1573,13 @@ mod cases {
     /// The window makes the cursor it is asked for the application's: a
     /// system one, one that shows nothing, and an image at its size and
     /// hotspot.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/owner/apple/macos/content_view.rs
+    /// -            self.content().show_cursor_again();
+    /// +            drop(self.content());
+    /// ```
     fn the_window_sets_the_cursor_it_is_asked_for() {
         use flui_platform::{Cursor, CursorIcon, CursorImage};
         use objc2_app_kit::{NSCursor, NSEventType};
@@ -1597,12 +1604,6 @@ mod cases {
 
         // A menu that closed over the window left the arrow, and AppKit asks the view which cursor
         // is its own.
-        // Red-check:
-        // ```diff
-        // src/owner/apple/macos/content_view.rs
-        // -            self.content().show_cursor_again();
-        // +            drop(self.content());
-        // ```
         assert_eq!(shown(CursorIcon::Text.into()), NSCursor::IBeamCursor());
         NSCursor::arrowCursor().set();
         let event = popups::crossing(NSEventType::CursorUpdate, &fixture.ns_window);
