@@ -162,6 +162,8 @@ pub(super) enum Shown {
 enum Press {
     /// The word it selected, which the touch extends from.
     Word(Range<usize>),
+    /// The word a double tap selected, which its drag extends from.
+    TappedWord(Range<usize>),
     /// The caret it placed, which the touch moves.
     Caret,
 }
@@ -834,7 +836,7 @@ impl FieldHandles {
         };
         let mut failure = FirstPanic::new();
         self.hide(&mut failure);
-        *self.press.borrow_mut() = Some(Press::Word(word));
+        *self.press.borrow_mut() = Some(Press::TappedWord(word));
         failure.contain(|| self.magnify_press(HandleSide::End, global));
         failure.contain(|| self.press_moved(pointer));
         failure.resume();
@@ -859,7 +861,7 @@ impl FieldHandles {
                 }
                 HandleSide::Collapsed
             }
-            Press::Word(pressed) => {
+            Press::Word(pressed) | Press::TappedWord(pressed) => {
                 let Some(word) = self.word_at(global) else {
                     return;
                 };
@@ -936,6 +938,14 @@ impl FieldHandles {
             } else {
                 self.refresh(failure);
             }
+        }
+    }
+
+    /// The long-press recognizer let its contact go. It does so for a contact that moved before
+    /// its deadline too, whose drag of a double tap's word goes on.
+    fn long_press_cancelled(self: &Rc<Self>, failure: &mut FirstPanic) {
+        if !matches!(*self.press.borrow(), Some(Press::TappedWord(_))) {
+            self.press_ended(failure);
         }
     }
 
@@ -1313,7 +1323,7 @@ impl FieldLongPress {
             .on_long_press_cancel(move |_details| {
                 if let Some(handles) = cancelled.upgrade() {
                     let mut failure = FirstPanic::new();
-                    handles.press_ended(&mut failure);
+                    handles.long_press_cancelled(&mut failure);
                     failure.resume();
                 }
             })

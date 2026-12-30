@@ -19,6 +19,19 @@ pub(super) struct SelectionDrag {
     pub(super) motion: ContactMotion,
 }
 
+impl SelectionDrag {
+    /// Whether the contact is the field's once it leaves a tap's reach: it selects, and what is
+    /// around the field gets none of it. A finger that did not tap twice is not: it scrolls the
+    /// page, or the field.
+    pub(super) fn takes_its_contact(&self) -> bool {
+        match self.motion {
+            ContactMotion::Selects { held_at, .. } => !self.touch && held_at.is_none(),
+            ContactMotion::DragsWord { held_at, .. } => held_at.is_none(),
+            ContactMotion::Scrolls { .. } => false,
+        }
+    }
+}
+
 /// What a contact in the field does as it moves.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ContactMotion {

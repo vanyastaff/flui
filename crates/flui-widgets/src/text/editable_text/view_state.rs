@@ -707,6 +707,7 @@ impl ViewState<EditableText> for EditableTextState {
             .recognizer_when(&self.long_press.attachment, move |down| {
                 gestures && placeholders.is_the_fields(down)
             })
+            .recognizer_when(&self.drag_claim.attachment, move |_| gestures)
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(
@@ -771,6 +772,7 @@ impl ViewState<EditableText> for EditableTextState {
         self.reports_edits.set(false);
         // The touch handles leave the overlay, and the long press its arena.
         self.long_press.dispose();
+        self.drag_claim.dispose();
         let handles = Rc::clone(&self.touch_handles);
         calls.run(|| {
             let mut failure = FirstPanic::new();
