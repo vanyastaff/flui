@@ -873,6 +873,22 @@ impl super::FramePainter {
         );
     }
 
+    /// Draw the lines of `mesh` as wide as `width` in `color`.
+    pub(crate) fn draw_line_mesh(
+        &mut self,
+        mesh: &flui_painting::LineMesh,
+        width: &flui_painting::LineWidth,
+        color: flui_painting::styling::Color,
+    ) {
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_line_mesh(&mut target, state, mesh, width, color);
+    }
+
     /// Draw a registered external texture with explicit per-draw sampling.
     ///
     /// `FilterQuality::None` uses nearest; Low, Medium and High currently use

@@ -22,6 +22,7 @@ use flui_foundation::RenderId;
 use flui_foundation::ShortSort as _;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{Chunk, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion};
+use flui_painting::DrawnLines;
 use flui_painting::paint::{BlendMode, ClipOp, Paint, PaintStyle};
 use flui_painting::styling::Color;
 use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, GlyphFill, ShapedParagraph, ShapedRun};
@@ -978,6 +979,12 @@ impl Walk<'_> {
                     if let Some(local) = local {
                         self.paint_other(Some(transform.transform_rect(&local)), &current);
                     }
+                }
+                DrawOp::LineMesh { lines, .. } => {
+                    let DrawnLines { mesh, width, .. } = command.payload(*lines);
+                    let local = mesh.bounds().expand(width.local_reach());
+                    let shown = transform.transform_rect(&local);
+                    self.paint_other(Some(shown.expand(width.physical_reach())), &current);
                 }
                 DrawOp::MeshGradient { rect, mesh, .. } => {
                     let unit = command.payload(*mesh).bounds();

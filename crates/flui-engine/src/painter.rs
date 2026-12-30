@@ -999,7 +999,11 @@ impl FramePainter {
                 uploaded
             }
         };
-        let result = tiles_uploaded.and_then(|uploaded| {
+        let lines_uploaded = tiles_uploaded.and_then(|tiles| {
+            let lines = self.batcher.line_cache.prepare(&mut uploads)?;
+            Ok(tiles + lines)
+        });
+        let result = lines_uploaded.and_then(|uploaded| {
             encoder.count_uploaded_bytes(uploaded);
             encoder.with_debug_group("FLUI Frame", |encoder| {
                 self.replay.submit(
@@ -1014,6 +1018,7 @@ impl FramePainter {
                     &mut self.replay_resources,
                     &self.glyph_atlas,
                     &self.batcher.path_cache,
+                    &self.batcher.line_cache,
                     encoder,
                     target,
                     initial_load,

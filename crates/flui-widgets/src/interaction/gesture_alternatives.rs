@@ -1769,9 +1769,9 @@ fn control_button(
     ))
     .child(
         RawButton::new(
-            Semantics::new()
-                .label(label)
-                .child(ExcludeSemantics::new().child(Center::new().child(content))),
+            Semantics::new().label(label).child(
+                ExcludeSemantics::new().child(Center::new().height_factor(1.0).child(content)),
+            ),
         )
         .on_pressed(on_pressed),
     )
@@ -1905,7 +1905,9 @@ impl ViewState<FocusDecorations> for FocusDecorationsState {
             let control = Listener::new()
                 .on_pointer_down(move |_ctx, _dispatch| pressed.set(true))
                 .child(control);
-            let trailing = Positioned::directional(control)
+            // As tall as its target and no taller: over a tall row, a pager say, it would take the
+            // row's own gesture along the whole trailing edge.
+            let trailing = Positioned::directional(Center::new().child(control))
                 .top(0.0)
                 .bottom(0.0)
                 .end(0.0);

@@ -16,13 +16,15 @@ use flui::widgets::{
     TreeRow, TreeRowExtent, TreeSliver, TreeSliverController,
 };
 use flui_driver::protocol::timeline::WorkKind;
-use flui_driver::time_line::Breakdown;
+use flui_driver::time_line::{Breakdown, Lane};
 
 use super::skin::{self, line};
 use super::timeline_pane::Inks;
 use super::tree_pane::Marker;
 use super::work_pane::{Hands, split_of};
-use crate::ledger::{Calls, Column as By, Event, Extent, Way, Ways, sort_events, sort_shares};
+use crate::ledger::{
+    About, Calls, Column as By, Did, Event, Extent, Heavy, Way, Ways, heaviest, sort_events,
+};
 use crate::outline::Chain;
 use crate::work::{Mark, Sheet, short, told_time};
 
@@ -148,7 +150,7 @@ impl PartialEq for Ledger {
 /// What the rows of a table are made of, for as long as the segments on the chart are the same.
 #[derive(Clone)]
 enum Rows {
-    Heaviest(Rc<Breakdown>),
+    Heaviest(Rc<Breakdown>, Rc<[Heavy]>),
     Calls(Rc<Calls>),
     Events(Rc<[Event]>),
 }
@@ -182,9 +184,9 @@ impl LedgerState {
         let segments = view.extent.segments.iter().map(|segment| &**segment);
         let rows = match view.table.value() {
             Table::Frame | Table::Heaviest => {
-                let mut spent = Breakdown::of(segments);
-                sort_shares(&mut spent.shares, by);
-                Rows::Heaviest(Rc::new(spent))
+                let spent = Breakdown::of(segments);
+                let heaviest = heaviest(&spent, &view.extent, by);
+                Rows::Heaviest(Rc::new(spent), heaviest.into())
             }
             Table::Calls => {
                 let calls = Rc::new(Calls::of(&view.extent, &mut view.kept.ways.borrow_mut()));
@@ -210,27 +212,40 @@ impl ViewState<Ledger> for LedgerState {
         let by = sorted.map_or(By::Total, |sorted| sorted.get(ctx));
         let mut split = None;
         let list = match self.rows(view, by) {
-            Rows::Heaviest(spent) => {
+            Rows::Heaviest(spent, heaviest) => {
                 split = Some(split_of(&spent, &colors));
-                let shares = &spent.shares;
-                let own = shares.iter().map(|share| share.own_us);
-                let most_us = own.fold(0.0, f64::max);
+                // The owners, the raster and the GPU work beside one another: each has a longest of
+                // its own, or a slow GPU would leave no bar of a widget to be seen.
+                let most = |lane: Option<Lane>| {
+                    let of_lane = heaviest.iter().filter(|heavy| heavy.did.lane() == lane);
+                    of_lane.map(|heavy| heavy.own_us).fold(0.0, f64::max)
+                };
+                let lanes = [None, Some(Lane::Raster), Some(Lane::Gpu)];
+                let most = lanes.map(|lane| (lane, most(lane)));
                 let view = view.clone();
-                let count = shares.len();
+                let count = heaviest.len();
                 let row = move |at: usize| {
-                    let share = spent.shares.get(at)?;
-                    let line = Line {
-                        kind: share.kind,
-                        name: short(view.sheet.name_of(share.subject)),
-                        note: view.sheet.created_at(share.subject).map(str::to_owned),
-                        numbers: vec![
-                            share.times.to_string(),
-                            told_time(share.own_us),
-                            told_time(share.spent_us),
-                        ],
-                        part: share.own_us / most_us,
+                    let heavy = heaviest.get(at)?;
+                    let (_, longest) = *most.iter().find(|(lane, _)| *lane == heavy.did.lane())?;
+                    let (name, note) = match &heavy.about {
+                        About::Subject(subject) => (
+                            short(view.sheet.name_of(*subject)),
+                            view.sheet.created_at(*subject).map(str::to_owned),
+                        ),
+                        About::Step(name) => (name.to_string(), None),
                     };
-                    Some(view.pressed(at, line, view.extent.mark_of(share.longest)))
+                    let line = Line {
+                        did: heavy.did,
+                        name,
+                        note,
+                        numbers: vec![
+                            heavy.times.to_string(),
+                            told_time(heavy.own_us),
+                            told_time(heavy.spent_us),
+                        ],
+                        part: heavy.own_us / longest,
+                    };
+                    Some(view.pressed(at, line, heavy.longest))
                 };
                 FocusableSliver::new(SliverFixedExtentList::builder(ROW, count, row)).boxed()
             }
@@ -244,7 +259,7 @@ impl ViewState<Ledger> for LedgerState {
                     let (segment, bar) = view.extent.bar_of(event)?;
                     let mark = view.extent.mark_of_event(event)?;
                     let line = Line {
-                        kind: bar.kind,
+                        did: Did::Work(bar.kind),
                         name: match (bar.kind, segment.frame) {
                             (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
                             _ => short(view.sheet.name_of(bar.subject)),
@@ -326,7 +341,7 @@ impl Ledger {
                 return SizedBox::shrink().boxed();
             };
             let line = Line {
-                kind: node.kind,
+                did: Did::Work(node.kind),
                 name: short(view.sheet.name_of(node.subject)),
                 note: view.sheet.created_at(node.subject).map(str::to_owned),
                 numbers: vec![
@@ -383,7 +398,7 @@ impl Ledger {
 /// What a row says.
 #[derive(Debug, Clone, PartialEq)]
 struct Line {
-    kind: WorkKind,
+    did: Did,
     name: String,
     /// What is written after the name: where the view was created, or the frame.
     note: Option<String>,
@@ -408,7 +423,7 @@ struct LedgerRow {
 impl StatelessView for LedgerRow {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let colors = Theme::of(ctx).color_scheme;
-        let ink = Inks::of(&colors).of_kind(self.line.kind);
+        let ink = Inks::of(&colors).of_did(self.line.did);
         let (ground, text) = if self.is_chosen {
             (colors.secondary_container, colors.on_secondary_container)
         } else {
@@ -441,7 +456,7 @@ impl StatelessView for LedgerRow {
             ColoredBox::new(ink).child(SizedBox::square(8.0)).boxed(),
             SizedBox::width(8.0).boxed(),
             SizedBox::width(KIND)
-                .child(line(self.line.kind.name(), colors.on_surface_variant))
+                .child(line(self.line.did.name(), colors.on_surface_variant))
                 .boxed(),
             Expanded::new(name).boxed(),
             SizedBox::width(PART).child(part).boxed(),

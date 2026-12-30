@@ -57,6 +57,7 @@ pub(crate) struct ReplayContext<'a> {
     pub resources: &'a mut GpuResources,
     pub replay_resources: &'a mut ReplayResources,
     pub path_cache: Option<&'a crate::record::path_cache::PathCache>,
+    pub line_cache: Option<&'a crate::record::line_cache::LineCache>,
     pub encoder: &'a mut crate::device::encoder::FrameEncoder,
     /// The damage rect of the retained image a partial frame redraws
     /// (ADR-0454 §3, ADR-0464 §4); `None` in a whole frame and in every other
@@ -77,6 +78,7 @@ impl ReplayContext<'_> {
             resources: self.resources,
             replay_resources: self.replay_resources,
             path_cache: self.path_cache,
+            line_cache: self.line_cache,
             encoder: self.encoder,
             partial_rect: self.partial_rect.as_deref_mut(),
         }
@@ -454,6 +456,7 @@ impl GpuReplay {
         replay_resources: &mut ReplayResources,
         glyphs: &TextAtlas,
         path_cache: &crate::record::path_cache::PathCache,
+        line_cache: &crate::record::line_cache::LineCache,
         encoder: &mut crate::device::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
@@ -517,6 +520,7 @@ impl GpuReplay {
                 resources,
                 replay_resources,
                 path_cache: Some(path_cache),
+                line_cache: Some(line_cache),
                 partial_rect: None,
                 encoder,
             },
@@ -540,6 +544,7 @@ impl GpuReplay {
                 resources,
                 replay_resources,
                 path_cache: Some(path_cache),
+                line_cache: Some(line_cache),
                 partial_rect: None,
                 encoder,
             };

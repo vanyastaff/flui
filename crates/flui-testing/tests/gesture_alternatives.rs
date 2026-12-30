@@ -60,7 +60,7 @@ enum Subject {
     /// A companion whose button is wide enough and too short.
     CompanionTooShort,
     /// The menu of `SilentMenu` in a window whose touch minimum is 24 px, so
-    /// the control focus reveals is drawn narrower than the check's minimum.
+    /// the control focus reveals is drawn smaller than the check's minimum.
     SmallRevealedControl,
     /// The menu of `SilentMenu` in a 30 px row of a window whose touch minimum
     /// is 48 px, so the control focus reveals is wide enough and too short.
@@ -434,7 +434,7 @@ fn the_check_passes_a_conforming_row_and_names_each_broken_path() {
         "the control focus reveals meets the minimum at the default settings:\n{silent}"
     );
     for (subject, size) in [
-        (Subject::SmallRevealedControl, "26×100"),
+        (Subject::SmallRevealedControl, "26×24"),
         (Subject::ShortRowRevealedControl, "48×30"),
     ] {
         let small = failure(subject);
@@ -442,7 +442,7 @@ fn the_check_passes_a_conforming_row_and_names_each_broken_path() {
             small.contains(&format!(
                 "the control focus reveals is {size}, under the 44 minimum target"
             )),
-            "a revealed control under the minimum on one axis is caught:\n{small}"
+            "a revealed control under the minimum is caught:\n{small}"
         );
     }
 

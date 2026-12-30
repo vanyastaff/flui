@@ -763,6 +763,14 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
+    /// The segments of a line mesh (`pipelines::fragment_program`).
+    LINE_MESH = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        wgsl_source!("line_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).

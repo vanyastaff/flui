@@ -243,8 +243,9 @@ jobs:
             drag_model::drags_do_what_the_model_of_them_says \
             reorder_model::rows_go_where_the_model_of_them_says \
             selection_model::a_selection_is_what_the_model_of_its_ends_says \
+            pages_model::a_pager_is_on_the_page_the_model_says \
             2>&1 | tee "$RUNNER_TEMP/models.log"
-          grep -q "test result: ok. 9 passed" "$RUNNER_TEMP/models.log" \
+          grep -q "test result: ok. 10 passed" "$RUNNER_TEMP/models.log" \
             || { echo "::error::a model named here is no test of widgets_it"; exit 1; }
 
       # After a red step above too: a finding in one model does not hide this one.

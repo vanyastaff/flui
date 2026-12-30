@@ -329,6 +329,7 @@ impl PrintedIr {
             ShaderFillPaint::Patches(patches) => {
                 self.line(depth, format_args!("{patches:?}"));
             }
+            ShaderFillPaint::Pen(pen) => self.line(depth, format_args!("{pen:?}")),
         }
         match &fill.geometry {
             geometry @ (ShaderFillGeometry::Box | ShaderFillGeometry::Patches) => {
@@ -350,6 +351,8 @@ impl PrintedIr {
                     format_args!("over a mesh {blend:?} indices={} {drawn}", indices.len()),
                 );
             }
+            // The place is the cache's own and tells two recordings of one scene apart.
+            ShaderFillGeometry::Lines(_) => self.line(depth, format_args!("over a line mesh")),
             ShaderFillGeometry::Tiles(place) => {
                 self.line(
                     depth,
