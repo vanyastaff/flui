@@ -2,6 +2,8 @@
 
 use flui_foundation::TextDirection::{self, Ltr, Rtl};
 use flui_platform::TargetPlatform::{self, Linux, MacOS};
+use flui_protocol::wire::Role;
+use flui_testing::scenario::{TypeMode, find};
 use flui_view::ViewExt;
 use flui_widgets::{Directionality, FieldLines};
 
@@ -197,6 +199,132 @@ pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
             selected,
             "{key} from {anchor}..{caret} of {text:?} on {platform:?}"
         );
+        scene.t.finish();
+    }
+}
+
+/// The caret after an edit stands beside the text it wrote, and before the break that ends its line,
+/// which is painted at the other end of that text: after English at the start of a right-to-left
+/// field it stands at the right of the English.
+///
+/// Red-check: leave the caret at the text after what was written.
+/// ```diff
+/// src/text/controller.rs
+/// -let is_after = wrote || text[offset..].starts_with(is_line_break);
+/// +let is_after = text[offset..].starts_with(is_line_break);
+/// ```
+/// Red-check: leave the caret of a deletion at the break after it.
+/// ```diff
+/// src/text/controller.rs
+/// -let is_after = wrote || text[offset..].starts_with(is_line_break);
+/// +let is_after = wrote;
+/// ```
+/// Red-check: leave the caret before an opened line at the break.
+/// ```diff
+/// src/text/controller.rs
+/// -guard.selection = Selection::after_edit(guard.text.as_str(), caret, false);
+/// +guard.selection = Selection::collapsed(caret);
+/// ```
+pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
+    let (line, lines) = ("\u{5D0}\u{5D1}", "\n\u{5D0}\u{5D1}");
+    type Edit = fn(&mut Scene);
+    let edits: [(&str, &str, Edit); 5] = [
+        ("inserted", line, |scene| scene.controller.insert_str("abc")),
+        ("committed", line, |scene| {
+            let field = find::role(Role::TextInput);
+            scene.t.type_text_with(&field, "abc", TypeMode::Insert);
+        }),
+        ("deleted back", lines, |scene| {
+            scene.controller.insert_str("abcd");
+            scene.controller.backspace();
+        }),
+        ("deleted on", lines, |scene| {
+            scene.controller.insert_str("abcd");
+            scene.controller.set_caret_byte_offset(3);
+            scene.controller.delete_forward();
+        }),
+        ("opened", line, |scene| {
+            scene.controller.insert_str("abc");
+            scene.t.press_keys(&["Control+o"]);
+        }),
+    ];
+    for (what, after, edit) in edits {
+        let mut scene = Scene::with(
+            after,
+            Some(MacOS),
+            |field| field.lines(FieldLines::many(..)),
+            |field| Directionality::new(Rtl, field).boxed(),
+        )
+        .focused()
+        .caret_at(0);
+        edit(&mut scene);
+        scene.t.pump();
+        let text = scene.controller.text();
+        assert!(text.starts_with("abc") && text.ends_with(line), "{what}");
+        assert_eq!(
+            text.contains('\n'),
+            what != "inserted" && what != "committed"
+        );
+        assert_eq!(scene.controller.selection(), 3..3, "{what}");
+        let left_there = caret_x(&mut scene);
+        // Between `b` and `c`.
+        scene.controller.set_caret_byte_offset(2);
+        scene.t.pump();
+        let inside = caret_x(&mut scene);
+        assert!(left_there > inside, "{what}: {left_there}, {inside}");
+        scene.t.finish();
+    }
+}
+
+/// A deletion that leaves the caret at the start of a line that wraps leaves it on that line, so a
+/// second Cmd+Backspace takes nothing of the line before.
+///
+/// Red-check: put the caret of a deletion beside the text before it.
+/// ```diff
+/// src/text/controller.rs
+/// -let is_after = wrote || text[offset..].starts_with(is_line_break);
+/// +let is_after = true;
+/// ```
+pub(crate) fn a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it() {
+    let text = "wonderful ".repeat(15);
+    type Deletion = fn(&mut Scene, usize);
+    let deletions: [(&str, Deletion); 4] = [
+        ("Delete", |scene, wrap| {
+            scene.controller.set_caret_byte_offset(wrap);
+            scene.controller.delete_forward();
+        }),
+        ("Backspace", |scene, wrap| {
+            scene.controller.set_caret_byte_offset(wrap + 1);
+            scene.controller.backspace();
+        }),
+        ("a selection", |scene, wrap| {
+            scene.controller.set_selection(wrap, wrap + 1);
+            scene.controller.backspace();
+        }),
+        ("Cmd+Backspace", |scene, wrap| {
+            scene.controller.set_caret_byte_offset(wrap + 1);
+            scene.t.pump();
+            scene.t.press_keys(&["Meta+Backspace"]);
+            scene.t.press_keys(&["Meta+Backspace"]);
+        }),
+    ];
+    for (what, delete) in deletions {
+        let mut scene = Scene::on(MacOS, &text, FieldLines::many(..)).focused();
+        let top = |scene: &mut Scene, offset| {
+            scene.controller.set_caret_byte_offset(offset);
+            scene.t.pump();
+            scene.read(|editable| editable.caret_offset().dy)
+        };
+        let first = top(&mut scene, 0);
+        let wrap = (0..text.len()).find(|&offset| top(&mut scene, offset) > first);
+        let wrap = wrap.expect("the text wraps");
+        let second = top(&mut scene, wrap);
+        delete(&mut scene, wrap);
+        scene.t.pump();
+        assert_eq!(scene.controller.text().len(), text.len() - 1, "{what}");
+        let after = scene.read(|editable| editable.caret_offset().dy);
+        let caret = scene.controller.selection();
+        assert_eq!((caret, after), (wrap..wrap, second), "{what}");
         scene.t.finish();
     }
 }

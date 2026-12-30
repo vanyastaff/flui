@@ -1794,9 +1794,8 @@ impl DrawItem {
             Self::OpacityLayer(layer) => !layer.shown_as.is_empty(),
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
-            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
-                false
-            }
+            Self::Spatial(op) => op.shown_as.is_some(),
+            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) => false,
         }
     }
 }

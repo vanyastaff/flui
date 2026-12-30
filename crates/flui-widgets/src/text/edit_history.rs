@@ -259,7 +259,7 @@ impl Step {
     /// deleted one after another. `None` leaves `next`
     /// a step of its own.
     fn join(&mut self, next: &Self) -> Option<()> {
-        if !(self.grows && next.grows) || self.after != next.before {
+        if !(self.grows && next.grows && self.after.selects_as(next.before)) {
             return None;
         }
         let is_space = |text: &str, last: bool| {
