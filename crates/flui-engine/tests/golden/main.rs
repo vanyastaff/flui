@@ -26,8 +26,8 @@ use flui_painting::{
         ImageRepeat, MaskFilter, Paint, Path, PointMode, Shader, StrokeCap, StrokeJoin, TileMode,
     },
     scene3d::{
-        Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
-        Scene3d,
+        AlphaMode, Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d,
+        PbrMaterial, Scene3d,
     },
     styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace, Shadow},
     testing::{EVERY_BLEND_MODE, colrv1_gradient_font},
@@ -305,7 +305,8 @@ fn text_colrv1() {
 }
 
 fn scene3d_pbr_wboit_scene() -> Scene {
-    let mut glass = PbrMaterial::from_color(Color::rgb(40, 110, 255), 0.3).alpha_blend(true);
+    let mut glass =
+        PbrMaterial::from_color(Color::rgb(40, 110, 255), 0.3).alpha_mode(AlphaMode::Blend);
     glass.base_color[3] = 0.45;
     let scene = Scene3d::new(Camera3d::perspective(
         [0.0, 1.3, 3.4],
@@ -1391,7 +1392,7 @@ variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
 variant_names!(Layer, LAYERS, layer_tag:
     Picture, ClipRect, ClipRRect, ClipPath, ClipSuperellipse, Offset, Transform, Opacity,
     ColorFilter, ImageFilter, ShaderMask, BackdropFilter, Leader, Follower, AnnotatedRegion,
-    MeshSurface, Popup, OverPopups, MeshMotion,
+    MeshSurface, Popup, OverPopups, MeshMotion, DecorationMotion,
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
@@ -1399,9 +1400,15 @@ variant_names!(Layer, LAYERS, layer_tag:
 /// `a_view_shows_as_a_picture_would_wherever_it_stands`, a `Border` is held pixel by pixel to the definition of its band by
 /// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, a `MeshGradient` to a model of its patches
 /// by `mesh_gradient_readback.rs`, and a `MeshSurface` diverts its subtree into a 3D mesh material and a `Popup` its own onto another surface, over which an `OverPopups` draws
-/// its own again. A `MeshMotion` is held tick by tick to a full frame by `track_damage_readback.rs`.
+/// its own again. A `MeshMotion` and a `DecorationMotion` are held tick by tick to a full frame by `track_damage_readback.rs`.
 const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "NativeView", "Border", "MeshGradient"];
-const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup", "OverPopups", "MeshMotion"];
+const UNCOVERED_LAYERS: &[&str] = &[
+    "MeshSurface",
+    "Popup",
+    "OverPopups",
+    "MeshMotion",
+    "DecorationMotion",
+];
 
 /// The golden scenes together draw every variant of `DrawOp` and `Layer`
 /// that `variant_names!` lists, except the ones named as uncovered.

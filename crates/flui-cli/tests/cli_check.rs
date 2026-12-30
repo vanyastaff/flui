@@ -36,6 +36,14 @@ fn what_cannot_be_checked_is_refused_before_the_build() {
         assert_eq!(refused.status.code(), Some(2), "{args:?}: {said}");
         assert!(said.contains(why), "{args:?}: {said}");
     }
+    let file = dir.path().join("none.json");
+    let file = file.to_str().expect("a path in words");
+    for args in [["--against", file], ["--save", "no/such/check.json"]] {
+        let refused = check(dir.path(), dir.path(), &args);
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains(args[1]), "{args:?}: {said}");
+    }
     let nothing = check(dir.path(), dir.path(), &[]);
     let said = String::from_utf8_lossy(&nothing.stderr);
     assert_ne!(nothing.status.code(), Some(0), "{said}");
@@ -72,7 +80,10 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     assert_ne!(slow, failing, "the counter's build reads its count");
     std::fs::write(&lib, slow).expect("save the counter");
 
-    let checked = check(&project, target.dir(), &["--json", "--for", "20s"]);
+    let kept = workdir.path().join("check.json");
+    let kept = kept.to_str().expect("a path in words");
+    let args = ["--json", "--for", "20s", "--save", kept];
+    let checked = check(&project, target.dir(), &args);
     let said = String::from_utf8_lossy(&checked.stderr);
     assert_eq!(checked.status.code(), Some(1), "{said}");
     let report = String::from_utf8_lossy(&checked.stdout)
@@ -116,4 +127,84 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     assert!(rules.any(|rule| rule == "target_size"), "{report}");
     let repeat = report["repeat"].as_str().expect("the command");
     assert_eq!(repeat, "flui check --seed 0 --steps 200 --for 20s");
+
+    // Held against itself, the app has nothing new: the failure it had fails no check.
+    let again = check(&project, target.dir(), &["--for", "20s", "--against", kept]);
+    let said = String::from_utf8_lossy(&again.stderr);
+    let told = String::from_utf8_lossy(&again.stdout);
+    assert_eq!(again.status.code(), Some(0), "{told}\n{said}");
+    assert!(told.contains("SINCE THE EARLIER CHECK"), "{told}");
+    assert!(
+        told.contains("no new failure and no new kind of defect"),
+        "{told}"
+    );
+
+    // Held against a report without that failure, it is new.
+    let mut clean: Value = std::fs::read_to_string(kept)
+        .map(|report| serde_json::from_str(&report).expect("the report"))
+        .expect("the kept report");
+    clean["exploration"]["found"] = Value::Array(Vec::new());
+    std::fs::write(kept, clean.to_string()).expect("the report of a clean app");
+    let worse = check(&project, target.dir(), &["--for", "20s", "--against", kept]);
+    let told = String::from_utf8_lossy(&worse.stdout);
+    assert_eq!(worse.status.code(), Some(1), "{told}");
+    assert!(told.contains("  new failure: "), "{told}");
+}
+
+/// What the button of an application keeps each time it is pressed is told with the way there and back and its
+/// size, by the count the check builds in. An application with an allocator of its own is built without it, and
+/// the report says that nobody counts.
+#[test]
+fn a_check_tells_what_stays_in_memory() {
+    const TEST: &str = "a_check_tells_what_stays_in_memory";
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    let target = CounterTarget::hold();
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_leaking");
+    let lib = project.join("src/lib.rs");
+    let counter = std::fs::read_to_string(&lib).expect("read the counter's library");
+    let leaking = counter.replacen(
+        "count.update(ctx, |n| *n += 1)",
+        "count.update(ctx, |n| { *n ^= 1; std::mem::forget(vec![1_u8; 20_000]) })",
+        1,
+    );
+    assert_ne!(leaking, counter, "the counter counts");
+    let memory = |app: String| {
+        std::fs::write(&lib, app).expect("save the counter");
+        let checked = check(&project, target.dir(), &["--json", "--for", "15s"]);
+        let said = String::from_utf8_lossy(&checked.stderr);
+        let report = String::from_utf8_lossy(&checked.stdout)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("each line is an event"))
+            .find(|event| event["event"] == "check.report")
+            .unwrap_or_else(|| panic!("no check.report: {said}"));
+        (
+            report["score"]["memory"].clone(),
+            report["exploration"]["repeated"].clone(),
+        )
+    };
+
+    let (part, repeated) = memory(leaking.clone());
+    assert_eq!(
+        (&part["earned"], &part["of"]),
+        (&10.into(), &20.into()),
+        "{part}"
+    );
+    let grown = repeated
+        .as_array()
+        .expect("the ways gone again")
+        .iter()
+        .find_map(|way| way["growth"]["bytes_per_round"].as_u64())
+        .unwrap_or_else(|| panic!("one keeps something: {repeated}"));
+    // A round presses it twice.
+    assert!((40_000..50_000).contains(&grown), "{repeated}");
+
+    let own = "\n#[global_allocator]\nstatic HEAP: std::alloc::System = std::alloc::System;\n";
+    let (part, repeated) = memory(leaking + own);
+    assert_eq!(part["of"], 0, "{part}");
+    let says = part["says"].as_str().expect("why");
+    assert!(says.contains("`heap-count` feature"), "{part}");
+    assert!(repeated.is_null(), "{repeated}");
 }

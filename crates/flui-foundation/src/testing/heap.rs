@@ -1,8 +1,8 @@
 //! What a test thread asks of the heap, counted by the one counting global allocator.
 //!
 //! A test target that counts allocations installs [`CountingAllocator`] as its global
-//! allocator. No library can install it, because a `#[global_allocator]` belongs to the
-//! binary:
+//! allocator. No library installs it, because a binary has one `#[global_allocator]` and the choice is
+//! its own:
 //!
 //! ```ignore
 //! #[global_allocator]

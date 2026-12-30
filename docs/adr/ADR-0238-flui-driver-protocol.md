@@ -7,7 +7,7 @@
   exploration is a type of the driver over its methods, what it finds is kept as steps, and a run
   serves it as `app.explore`), 2026-12-28 (§10:
   one method, `audit.screen`, runs every rule over a window, those of layout among them, and the app
-  answers it), 2026-12-29 (§10: what a target is judged by)
+  answers it), 2026-12-29 (§10: what a target is judged by; an exploration audits each screen it comes by)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -175,10 +175,22 @@ API, a CLI and MCP.
       leaves (ADR-0575), judged in the scope Tab moves in by its policies; a link of
       `FocusTraversalOverrides`, a step out to the control that holds the one it leaves,
       and one inside a selectable text are no steps back.
-      The end of every test runs six of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
-      `text_cut`, `unreachable`, `no_keyboard` and `focus_order`. Not rules, since each reports what screens do on purpose:
-      siblings that overlap (a floating button over a list) and an ellipsis, which says itself that
-      the text goes on. A test that breaks one on purpose names it (`Tester::expect_finding`), and fails
+      The label of a control is off its centre where the control shows one text, upright, in a box drawn by
+      the control or by what it fills, and both its lines and its letters stand more than a pixel to the
+      same side of the middle of that box, up or down, by no more than four
+      (`PipelineOwner::labels_off_centre`, over what ADR-0582 measures): a fixed height that does not centre
+      its text. The pixels are the label's own, so a control shown scaled is judged as at rest. Words with no
+      such box, a link on a card or a tab whose room for a finger is larger below, have no middle a person
+      sees and are not judged, and neither the page around a button nor its focus ring is that box; nor is a
+      control judged that is off, which publishes no action. A box that keeps more than two pixels at one edge
+      for a border or an indicator is found, and a test names it. A label further off than four stands there on
+      purpose, at the top of a tall tile; and left and right are not judged, since a button keeps more room
+      beside its icon on purpose.
+      The end of every test runs seven of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
+      `text_cut`, `unreachable`, `no_keyboard`, `focus_order` and `off_centre`. Not rules, since each reports what screens do on purpose:
+      siblings that overlap (a floating button over a list); one gap unlike the others, which 138 lines of
+      the gallery's 110 pages have, a heading over its text among them; and an ellipsis, which says itself that
+      the text goes on. Whether gaps are alike a test asks (`Tester::expect_even_gaps`). A test that breaks a rule on purpose names it (`Tester::expect_finding`), and fails
       once the rule finds nothing.
     - `audit.alternatives`: performs each gesture's alternative and compares the effects.
     - Exploration (`flui_driver::Explore`): steps nobody wrote with what must hold after each, and the
@@ -186,11 +198,11 @@ API, a CLI and MCP.
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
-    - `layout.*`: exact geometry facts from the render tree and text layout
-      (boxes, clips, ink bounds, baselines, colours), assertions such as `to_be_centered_in`, a lint
-      for off-centre text, near-miss alignment, uneven gaps, a
-      layout-snapshot golden diffed in numbers, and annotated captures as evidence. Findings come
-      from facts, never from looking at an image.
+      Both audit every screen the search comes by (`Explore::audits`) and tell each kind of defect once, with
+      its element and the shortest way there. A defect is no failure: it ends no search and changes no verdict.
+    - `layout.*`: exact facts of what a frame draws and by whose doing it stands there (ADR-0582); a
+      whole layout is kept and compared from the semantics tree (ADR-0589). Findings come from facts,
+      never from looking at an image.
     - Scenarios declare the parity rows they prove, and `cargo xtask parity` refuses a ✅ cell in
       `docs/platform-parity.md` that cites no scenario run.
 11. **OS-lane determinism is a rule.**

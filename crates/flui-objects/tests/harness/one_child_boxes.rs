@@ -7,12 +7,12 @@ use std::rc::Rc;
 use super::{annotated, announced_labels, labelled};
 use flui_animation::ConstantAnimation;
 use flui_foundation::Leaf;
-use flui_foundation::geometry::{Axis, Offset, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
-    OverflowBoxFit, RenderAnimatedAlign, RenderAnimatedSizeFactor, RenderBaseline,
-    RenderColoredBox, RenderConstrainedOverflowBox, RenderFittedBox, RenderRotatedBox,
-    RenderSemanticsAnnotations,
+    BackFace, OverflowBoxFit, Placement3d, RenderAnimatedAlign, RenderAnimatedSizeFactor,
+    RenderBaseline, RenderColoredBox, RenderConstrainedOverflowBox, RenderFittedBox,
+    RenderRotatedBox, RenderSemanticsAnnotations, RenderSpace3d,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -158,6 +158,20 @@ fn only_an_even_turn_has_the_line_of_the_child() {
         let turned = box_node(Mounted::new(RenderRotatedBox::new(turns))).child(box_node(Lined));
         assert_eq!(line_of(turned), (expected, expected), "{turns} turns");
     }
+}
+
+/// A space keeps the highest line of its planes, as they lie in it before any turn.
+#[test]
+fn a_space_has_the_highest_line_of_its_planes() {
+    let turn = Placement3d::new(Matrix4::rotation_x(0.7), BackFace::Hidden);
+    let space = || box_node(RenderSpace3d::new(vec![turn; 3])).child(box_node(Lined));
+    assert_eq!(line_of(space()), (Some(12.0), Some(12.0)));
+    // Beside a plate 60 tall the text lies 20 lower.
+    let plate = || box_node(RenderColoredBox::red(10.0, 60.0));
+    let with_plate = space().child(plate());
+    assert_eq!(line_of(with_plate), (Some(32.0), Some(32.0)));
+    let plates = box_node(RenderSpace3d::new(Vec::new())).child(plate());
+    assert_eq!(line_of(plates), (None, None));
 }
 
 /// A box that places a line has it where it says, over a child without one too, and none without a

@@ -123,8 +123,8 @@ pub struct PaintEffects {
     /// The track the node's transform follows: a motion in the node's own space,
     /// applied over [`Self::transform`] or, without one, alone (ADR-0439 §2). The scene
     /// carries it on the node's transform layer, which the raster side samples at each tick;
-    /// the node answers the same track from `hit_test_transform`. Shared, so stating it
-    /// again on a repaint allocates nothing.
+    /// the node answers the same track from `hit_test_transform`. Shared by the version of the
+    /// scene that carries it.
     pub track: Option<std::sync::Arc<flui_layer::TransformTrack>>,
 }
 

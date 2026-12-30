@@ -40,7 +40,7 @@
 //! evicted texture alive.
 
 use flui_foundation::ShortSort as _;
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, num::NonZeroU8, sync::Arc};
 
 use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{
@@ -84,7 +84,7 @@ const MAX_ATLAS_PAGES: usize = 4;
 /// The texture of an image a draw reads: the image's identity, whether its mip chain
 /// is read, whether its texels are premultiplied, whether it holds no texel past the image's,
 /// and which tile of a tiled image ([`TileGrid`]), `None` for the image's one texture. The
-/// cache keeps one entry per image, chain, alpha and place, and one for all its tiles, under tile
+/// cache keeps one entry per image, chain, alpha, cutoff and place, and one for all its tiles, under tile
 /// `0`, so the tiles of an image are charged and evicted together; a draw's key names its tile, so
 /// each tile binds and batches as a texture of its own.
 #[derive(Debug, Clone)]
@@ -97,6 +97,9 @@ pub(crate) struct TextureKey {
     /// Whether the texture holds the image's texels and nothing past them, where a draw's
     /// ([`Self::drawn`]) lies in the atlas or in whole cells.
     own: bool,
+    /// The least alpha of a texel that is there, for a cut-out, whose levels after the first hold how
+    /// much of it is there ([`Self::cutout`]).
+    cutoff: Option<NonZeroU8>,
     tile: Option<u32>,
 }
 
@@ -106,6 +109,7 @@ impl PartialEq for TextureKey {
             && self.mipmapped == other.mipmapped
             && self.premultiplied == other.premultiplied
             && self.own == other.own
+            && self.cutoff == other.cutoff
             && self.tile == other.tile
     }
 }
@@ -118,6 +122,7 @@ impl std::hash::Hash for TextureKey {
         self.mipmapped.hash(state);
         self.premultiplied.hash(state);
         self.own.hash(state);
+        self.cutoff.hash(state);
         self.tile.hash(state);
     }
 }
@@ -131,6 +136,7 @@ impl TextureKey {
             mipmapped: self.mipmapped,
             premultiplied: self.premultiplied,
             own: self.own,
+            cutoff: self.cutoff,
             tile: Some(tile),
         }
     }
@@ -144,7 +150,8 @@ impl TextureKey {
     /// The key of the cache entry that holds this key's texture on a device with `features` and
     /// textures of `max_side`: the first tile for any; for blocks the device samples, which no
     /// upload multiplies, the texels as given; and for a decoded image past the side one entry
-    /// for its readers at any quality, whose levels are those of its chain that fit. A decoded
+    /// for its readers at any quality, whose levels are those of its chain that fit, for a cut-out too:
+    /// each holds the mean of its alpha, and none can be compared with a cutoff. A decoded
     /// image of a byte a channel has another for the readers of texels as given (ADR-0501 §1).
     fn entry(&self, features: wgpu::Features, max_side: u32) -> Cow<'_, Self> {
         let keeps_blocks = self.premultiplied
@@ -156,7 +163,7 @@ impl TextureKey {
             && first_level(self.image_size(), max_side) > 0;
         let is_entry = matches!(self.tile, None | Some(0))
             && !keeps_blocks
-            && (!is_reduced || (self.mipmapped && !self.own));
+            && (!is_reduced || (self.mipmapped && !self.own && self.cutoff.is_none()));
         if is_entry {
             return Cow::Borrowed(self);
         }
@@ -165,6 +172,7 @@ impl TextureKey {
             mipmapped: self.mipmapped || is_reduced,
             premultiplied: self.premultiplied && !keeps_blocks,
             own: self.own && !is_reduced,
+            cutoff: self.cutoff.filter(|_| !is_reduced),
             tile: self.tile.map(|_| 0),
         })
     }
@@ -237,6 +245,17 @@ impl TextureKey {
         }
     }
 
+    /// The key of [`Self::standalone`]'s texture with a chain for a cut-out whose texels are there
+    /// from the alpha `cutoff` on, in steps of 1/255: its levels after the first hold how much of each
+    /// texel is there. A `KTX2` image brings its levels, and keeps them.
+    pub(crate) fn cutout(image: &Image, cutoff: NonZeroU8) -> Self {
+        let is_decoded = matches!(image.content(), ImageContent::Pixels { .. });
+        Self {
+            cutoff: is_decoded.then_some(cutoff),
+            ..Self::standalone(image, true)
+        }
+    }
+
     /// The key of [`Self::standalone`]'s texture with the texels as the image gives them, for a
     /// reader of other data than a colour: a slot of a program at `FilterQuality::None` and a 3D
     /// material's data maps.
@@ -255,6 +274,7 @@ impl TextureKey {
             },
             premultiplied: false,
             own: Self::is_packed(image) || (mip_chain && Self::is_padded(image)),
+            cutoff: None,
             tile: None,
         }
     }
@@ -322,6 +342,8 @@ pub(crate) struct CachedTexture {
     pub has_levels: bool,
     /// The alpha every level's texels carry.
     pub alpha: TexelAlpha,
+    /// Whether the alpha of the levels after the first is how much of a cut-out is there.
+    pub holds_shares: bool,
     /// The tiles of an image larger than the device's texture side; `view` is then the
     /// first tile's.
     pub tiles: Option<Box<TileGrid>>,
@@ -348,6 +370,7 @@ impl CachedTexture {
             mip_count,
             has_levels,
             alpha: TexelAlpha::Straight,
+            holds_shares: false,
             tiles: None,
             range: None,
         }
@@ -399,6 +422,7 @@ impl CachedTexture {
             mip_count,
             has_levels: mip_count > 1,
             alpha: TexelAlpha::Straight,
+            holds_shares: false,
             tiles: None,
             range: None,
         }
@@ -1211,9 +1235,10 @@ impl TextureCache {
             mipmapped: mip_chain,
             premultiplied,
             own,
+            cutoff,
             tile: _,
         } = key;
-        let (mip_chain, premultiplied) = (*mip_chain, *premultiplied);
+        let (mip_chain, premultiplied, cutoff) = (*mip_chain, *premultiplied, *cutoff);
         let size = key.image_size();
         let level = first_level(size, self.max_side);
         let [width, height] = level_sides(size, level);
@@ -1317,6 +1342,7 @@ impl TextureCache {
                 image: [width, height],
                 levels: mip_count,
                 straight: alpha == TexelAlpha::Straight,
+                cutoff,
             });
         }
 
@@ -1324,6 +1350,7 @@ impl TextureCache {
         let mut cached =
             CachedTexture::new_standalone(view, size_bytes, mip_count, mip_count > 1, generation)
                 .with_alpha(alpha);
+        cached.holds_shares = cutoff.is_some() && mip_count > 1;
         cached.uv_rect = is_padded.then_some([
             0.0,
             0.0,

@@ -11,6 +11,8 @@ use flui_layer::{
 use flui_platform::native_view::NativeViewPlacement;
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 
+use super::window_renderer::{DrawnImage, OpenRenderer, WindowRenderer};
+
 /// The frame sink of a [`HeadlessHost`](super::HeadlessHost): a surface of fixed size that
 /// presents every scene and keeps the last version, unless told to leave
 /// some unshown ([`HeadlessHost::leave_unshown`](super::HeadlessHost::leave_unshown)).
@@ -56,6 +58,9 @@ pub struct HeadlessSink {
     /// The fault of the frame submitted last, until the UI runtime takes it
     /// ([`FrameSink::take_gpu_fault`]).
     gpu_fault: Option<flui_foundation::GpuFault>,
+    /// What draws the frames, at a window mounted with a renderer; `None` where nothing does. Boxed,
+    /// since most windows have none and every tester holds a sink by value.
+    renderer: Option<Box<WindowRenderer>>,
     /// Where the native views stand in the frames presented since the host placed them
     /// ([`HeadlessHost::place_native_views`](super::HeadlessHost::place_native_views)).
     pub(super) native_views: super::native_views::FramesNativeViews,
@@ -147,8 +152,36 @@ impl HeadlessSink {
             cadence: None,
             settled: None,
             gpu_fault: None,
+            renderer: None,
             native_views: Vec::new(),
         }
+    }
+
+    /// Draws every later frame through a renderer of `open`.
+    pub(super) fn draw_with(&mut self, open: OpenRenderer) {
+        self.renderer = Some(Box::new(WindowRenderer::new(open)));
+    }
+
+    /// The image the window's renderer keeps, or why there is none; `None` at a window mounted with
+    /// no renderer.
+    pub(crate) fn kept_image(&self) -> Option<Result<DrawnImage, String>> {
+        Some(self.renderer.as_ref()?.image())
+    }
+
+    /// The scene presented last drawn whole by a renderer that kept nothing; `None` as
+    /// [`Self::kept_image`].
+    pub(crate) fn image_from_nothing(&self) -> Option<Result<DrawnImage, String>> {
+        let renderer = self.renderer.as_ref()?;
+        Some(match self.version() {
+            Some(version) => renderer.image_from_nothing(version),
+            None => renderer.image(),
+        })
+    }
+
+    /// What a renderer that kept nothing records to draw the scene presented last whole, or why
+    /// it draws none; `None` at a window that has no renderer or has presented no scene.
+    pub(crate) fn record_from_nothing(&self) -> Option<Result<String, String>> {
+        Some((self.renderer.as_ref()?).record_from_nothing(self.version()?))
     }
 
     /// Notes where `publication`'s native views stand at its own frame's time, as the scene has
@@ -192,6 +225,11 @@ impl HeadlessSink {
         };
         if let Some((_, registry)) = self.registries.iter().find(|(of, _)| *of == lineage) {
             registry.take_updates_into(&mut self.textures);
+            if let Some(renderer) = &mut self.renderer
+                && !self.textures.is_empty()
+            {
+                renderer.present_textures(&self.textures);
+            }
         }
     }
 
@@ -297,11 +335,19 @@ impl FrameSink for HeadlessSink {
         self.textures.retired.clear();
         let lineage = publication.scene.id().lineage();
         self.unclaimed = None;
+        let mut unclaimed = None;
         if let Some((_, registry)) = self.registries.iter().find(|(of, _)| *of == lineage) {
             registry.take_updates_into(&mut self.textures);
         } else {
-            self.unclaimed = Some(lineage);
+            unclaimed = Some(lineage);
         }
+        self.reported_raster = self.next_raster.take();
+        if let Some(renderer) = &mut self.renderer {
+            let drawn = renderer.present(&publication, self.size, &self.textures);
+            self.reported_raster = self.reported_raster.or(drawn);
+        }
+        // Once the frame is drawn: a renderer that unwinds leaves none to give the textures to.
+        self.unclaimed = unclaimed;
         self.cadence = publication.cadence;
         self.note_native_views(&publication);
         self.last = Some((publication.scene, OnceCell::new()));
@@ -310,7 +356,6 @@ impl FrameSink for HeadlessSink {
             self.presented.pop_front();
         }
         self.presented.push_back(epoch);
-        self.reported_raster = self.next_raster.take();
         SubmitVerdict::Presented
     }
 

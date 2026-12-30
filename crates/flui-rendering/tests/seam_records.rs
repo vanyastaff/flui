@@ -13,7 +13,9 @@ use flui_objects::{
     RenderOpacity, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderSizedBox,
     RenderSliverFixedExtentList, RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
 };
-use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
+use flui_painting::paint::{
+    BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, Paint, TextureId,
+};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
@@ -1004,4 +1006,197 @@ fn the_semantics_record_says_what_a_node_announces() {
         None,
         "a pipeline with semantics off"
     );
+}
+
+/// A 3D command says what its scene holds: one changed camera, light, mesh or card prints another
+/// record, and an equal scene built anew prints the same one.
+///
+/// Red-check:
+///
+/// ```diff
+/// src/testing/seam.rs
+/// -            write_spatial(record, depth + 1, spatial);
+/// ```
+#[test]
+fn a_3d_command_says_what_its_scene_holds() {
+    use flui_painting::paint::{
+        FragmentProgram, FragmentShader, Image, ImageShader, ImageSlot, TileMode,
+    };
+    use flui_painting::scene3d::{
+        AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
+        EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
+    };
+    use std::sync::Arc;
+
+    let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));
+    let image = |shade: u8| Image::solid_color(8, 4, Color::rgb(shade, 0, 0));
+    let picture = |side: f64, background: Color| {
+        let mut canvas = Canvas::new();
+        let place = Rect::from_origin_size(Point::ZERO, Size::new(side, side));
+        canvas.draw_rect(place, &Paint::fill(Color::RED));
+        SurfaceContent::try_picture(Arc::new(canvas.finish()), background).expect("a flat picture")
+    };
+    let light = |intensity| DirectionalLight3d::new([0.0, -1.0, 0.0], [1.0; 3], intensity);
+    let scene = |change: &dyn Fn(Scene3d) -> Scene3d, dress: &dyn Fn(&mut MeshInstance3d)| {
+        let mut mesh =
+            MeshInstance3d::new(Mesh3d::cube(1.0), PbrMaterial::default(), Matrix4::IDENTITY);
+        mesh.material.base_color_texture = Some(picture(4.0, Color::WHITE));
+        mesh.material.metallic_roughness_texture = Some(image(1));
+        mesh.material.normal_texture = Some(image(1));
+        mesh.material.emissive_texture = Some(image(1));
+        mesh.material.occlusion_texture = Some(image(1));
+        dress(&mut mesh);
+        let mut sky = EnvironmentLight3d::default();
+        sky.reflection = Some(EnvironmentMap::try_from_equirect(&image(1)).expect("a map"));
+        let scene = Scene3d::new(Camera3d::default())
+            .with_lights(vec![light(1.0)])
+            .with_environment(sky)
+            .with_instance(mesh);
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(dst, change(scene));
+        command_lines(&canvas.finish())
+    };
+    let kept = scene(&|scene| scene, &|_| ());
+    assert_eq!(scene(&|scene| scene, &|_| ()), kept);
+
+    type Change = fn(Scene3d) -> Scene3d;
+    let of_scene: [(&str, Change); 4] = [
+        ("camera", |scene| {
+            scene.with_camera(Camera3d::default().with_eye([0.0, 0.0, 5.0]))
+        }),
+        ("samples", |scene| scene.with_msaa_samples(1)),
+        ("clear colour", |scene| scene.with_clear_color(Color::RED)),
+        ("light", |scene| {
+            scene.with_lights(vec![DirectionalLight3d::new(
+                [0.0, -1.0, 0.0],
+                [1.0; 3],
+                2.0,
+            )])
+        }),
+    ];
+    for (what, change) in of_scene {
+        let other = scene(&change, &|_| ());
+        assert_eq!(parted(&kept, &other), 1, "the {what}: {other:#?}");
+    }
+    let reflected = |shade: u8| {
+        let mut sky = EnvironmentLight3d::default();
+        sky.reflection = Some(EnvironmentMap::try_from_equirect(&image(shade)).expect("a map"));
+        scene(&|scene| scene.with_environment(sky.clone()), &|_| ())
+    };
+    assert_eq!(parted(&kept, &reflected(1)), 0);
+    assert_eq!(parted(&kept, &reflected(200)), 1, "what surfaces reflect");
+
+    type Dress<'a> = &'a dyn Fn(&mut MeshInstance3d);
+    let of_mesh: [(&str, Dress<'_>); 17] = [
+        ("mesh", &|mesh| mesh.mesh = Mesh3d::cube(2.0)),
+        ("place", &|mesh| mesh.transform = Matrix4::rotation_y(0.5)),
+        ("colour", &|mesh| mesh.material.base_color[0] = 0.125),
+        ("metallic", &|mesh| mesh.material.metallic = 0.125),
+        ("roughness", &|mesh| mesh.material.roughness = 0.125),
+        ("emissive", &|mesh| mesh.material.emissive[0] = 0.125),
+        ("normal scale", &|mesh| mesh.material.normal_scale = 0.125),
+        ("occlusion", &|mesh| {
+            mesh.material.occlusion_strength = 0.125;
+        }),
+        ("alpha", &|mesh| {
+            mesh.material.alpha_mode = AlphaMode::Cutout { cutoff: 0.5 };
+        }),
+        ("sides", &|mesh| mesh.material.double_sided ^= true),
+        ("metallic map", &|mesh| {
+            mesh.material.metallic_roughness_texture = Some(image(2));
+        }),
+        ("normal map", &|mesh| {
+            mesh.material.normal_texture = Some(image(2));
+        }),
+        ("emissive map", &|mesh| {
+            mesh.material.emissive_texture = Some(image(2));
+        }),
+        ("occlusion map", &|mesh| {
+            mesh.material.occlusion_texture = Some(image(2));
+        }),
+        ("picture", &|mesh| {
+            mesh.material.base_color_texture = Some(picture(5.0, Color::WHITE));
+        }),
+        ("background", &|mesh| {
+            mesh.material.base_color_texture = Some(picture(4.0, Color::RED));
+        }),
+        ("surface size", &|mesh| mesh.material.surface_size = (8, 8)),
+    ];
+    for (what, dress) in of_mesh {
+        let other = scene(&|scene| scene, dress);
+        assert_eq!(parted(&kept, &other), 1, "the {what}: {other:#?}");
+    }
+
+    let program = |red: &str| {
+        let source = format!(
+            "fn flui_fragment(at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4({red}); }}"
+        );
+        let program = FragmentProgram::try_new("glow", source, 0).expect("a program");
+        FragmentShader::try_new(program, Vec::new()).expect("a shader")
+    };
+    let cards = |distance: f64, dress: &dyn Fn(&mut Card3d)| {
+        let list = Arc::new(Canvas::new().finish());
+        let mut card =
+            Card3d::try_from_picture(list, 16.0, 8.0, Matrix4::IDENTITY).expect("a flat card");
+        card.content = picture(4.0, Color::WHITE);
+        card.custom_shader = Some(program("0.5"));
+        dress(&mut card);
+        let mut canvas = Canvas::new();
+        let group = CardScene3d::new().with_perspective_distance(distance);
+        canvas.draw_card_scene3d(dst, group.with_card(card));
+        command_lines(&canvas.finish())
+    };
+    let kept = cards(600.0, &|_| ());
+    assert_eq!(cards(600.0, &|_| ()), kept);
+    assert_eq!(parted(&kept, &cards(500.0, &|_| ())), 1, "the perspective");
+    type DressCard<'a> = &'a dyn Fn(&mut Card3d);
+    let of_card: [(&str, DressCard<'_>); 5] = [
+        ("width", &|card| card.width = 17.0),
+        ("opacity", &|card| card.opacity = 0.5),
+        ("picture", &|card| card.content = picture(5.0, Color::WHITE)),
+        ("background", &|card| {
+            card.content = picture(4.0, Color::RED);
+        }),
+        ("source", &|card| card.custom_shader = Some(program("0.7"))),
+    ];
+    for (what, dress) in of_card {
+        let other = cards(600.0, dress);
+        assert_eq!(parted(&kept, &other), 1, "the {what}: {other:#?}");
+    }
+
+    let sampling = |shade: u8, tiled: TileMode| {
+        let image = Image::from_rgba8(32, 32, vec![shade; 32 * 32 * 4]);
+        let shader = program("0.5")
+            .try_image(
+                ImageSlot::SLOT_0,
+                ImageShader::from_image(image, tiled, tiled),
+            )
+            .expect("a slot");
+        cards(600.0, &|card| card.custom_shader = Some(shader.clone()))
+    };
+    let kept = sampling(9, TileMode::Clamp);
+    assert_eq!(
+        parted(&kept, &sampling(8, TileMode::Clamp)),
+        1,
+        "a sampled image"
+    );
+    assert_eq!(
+        parted(&kept, &sampling(9, TileMode::Repeat)),
+        1,
+        "its tiling"
+    );
+    let longest = kept.iter().map(String::len).max();
+    assert!(
+        longest < Some(1_000),
+        "an image is named, not printed: {longest:?}"
+    );
+}
+
+/// How many lines of two records of one length differ.
+fn parted(ours: &[String], theirs: &[String]) -> usize {
+    assert_eq!(ours.len(), theirs.len());
+    ours.iter()
+        .zip(theirs)
+        .filter(|(ours, theirs)| ours != theirs)
+        .count()
 }

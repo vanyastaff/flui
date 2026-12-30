@@ -1,13 +1,18 @@
 //! What the materials of a `Scene3d` resolve to: the textures each instance
 //! samples, the group its batch binds and its per-instance vertex data.
 
+use std::num::NonZeroU8;
+
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{MeshInstance3d, SurfaceContent},
+    scene3d::{AlphaMode, MeshInstance3d, PbrMaterial, SurfaceContent},
 };
 
-use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
+use crate::resources::{
+    GpuResources, image_range::ImageRangeBinding, texture_cache::TextureKey,
+    texture_pool::PooledTexture,
+};
 
 use super::{
     bindings::MaterialBinding, load_color_texture, load_data_texture, resources::FallbackTextures,
@@ -46,6 +51,8 @@ pub(super) struct MaterialViews {
     base: Option<wgpu::TextureView>,
     base_range: Option<ImageRangeBinding>,
     base_texels: BaseTexels,
+    /// Whether the levels of `base` after the first hold how much of a cut-out is there.
+    holds_shares: bool,
     metallic_roughness: Option<wgpu::TextureView>,
     normal: Option<wgpu::TextureView>,
     emissive: Option<wgpu::TextureView>,
@@ -93,10 +100,12 @@ pub(super) fn resolve_materials(
     let mut complete = true;
     views.clear();
     for (idx, inst) in instances.iter().enumerate() {
+        let mut holds_shares = false;
         let (base_view, base_range, base_texels) = match &inst.material.base_color_texture {
             Some(SurfaceContent::Image(img)) => {
-                let loaded = load_color_texture(resources, img);
+                let loaded = load_color_texture(resources, color_key(img, &inst.material));
                 complete &= loaded.is_some();
+                holds_shares = loaded.as_ref().is_some_and(|texture| texture.holds_shares);
                 match loaded {
                     Some(texture) if texture.is_premultiplied => (
                         Some(texture.view),
@@ -130,6 +139,7 @@ pub(super) fn resolve_materials(
             base: base_view,
             base_range,
             base_texels,
+            holds_shares,
             metallic_roughness: data(&material.metallic_roughness_texture),
             normal: data(&material.normal_texture),
             emissive: data(&material.emissive_texture),
@@ -147,6 +157,9 @@ pub(super) fn mesh_instance(
 ) -> MeshInstance {
     let mut normal_cols = normal_matrix_cols(&inst.transform);
     normal_cols[0][3] = inst.material.occlusion_strength.clamp(0.0, 1.0);
+    let [reading, cutoff] = alpha_reading(inst.material.alpha_mode, views.holds_shares);
+    normal_cols[1][3] = reading;
+    normal_cols[2][3] = cutoff;
     MeshInstance {
         model: inst.transform.to_cols_array_f32(),
         normal_col0: normal_cols[0],
@@ -173,6 +186,49 @@ pub(super) fn mesh_instance(
                 0.0
             },
         ],
+    }
+}
+
+/// The texture of `image` as the base colour of `material`. A texel of no alpha must not bleed its
+/// colour into its neighbours', but where it is seen the texture keeps the colour it stores.
+fn color_key(image: &Image, material: &PbrMaterial) -> TextureKey {
+    match material.alpha_mode {
+        AlphaMode::Opaque => TextureKey::as_given(image, true),
+        // No texel is there.
+        AlphaMode::Cutout { cutoff } if cutoff > material.base_color[3] => {
+            TextureKey::standalone(image, true)
+        }
+        AlphaMode::Cutout { cutoff } => match least_alpha(cutoff, material.base_color[3]) {
+            Some(least) => TextureKey::cutout(image, least),
+            None => TextureKey::as_given(image, true),
+        },
+        _ => TextureKey::standalone(image, true),
+    }
+}
+
+/// The least alpha of a texel, in steps of 1/255, that reaches `cutoff` once it is multiplied by
+/// `base`; `None` where every texel does.
+fn least_alpha(cutoff: f32, base: f32) -> Option<NonZeroU8> {
+    // A thousandth of a step for a cutoff written as a level over 255.
+    let level = (cutoff / base * 255.0 - 1e-3).ceil().clamp(1.0, 255.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number of at most 255"
+    )]
+    NonZeroU8::new(level as u8).filter(|_| cutoff > 0.0)
+}
+
+/// How `pbr.wgsl` reads the alpha of a material, and the cutoff of a cut-out: `0` as it is, `1`
+/// compared with the cutoff, `2` so at the first level of a texture whose others hold how much is
+/// there, `3` compared so while the colour of a texel is taken without it.
+fn alpha_reading(mode: AlphaMode, holds_shares: bool) -> [f32; 2] {
+    match mode {
+        AlphaMode::Cutout { cutoff } if cutoff <= 0.0 => [3.0, cutoff],
+        AlphaMode::Cutout { cutoff } if holds_shares => [2.0, cutoff],
+        AlphaMode::Cutout { cutoff } => [1.0, cutoff],
+        AlphaMode::Opaque => [3.0, 0.0],
+        _ => [0.0, 0.0],
     }
 }
 

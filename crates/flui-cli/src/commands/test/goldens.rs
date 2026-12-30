@@ -92,8 +92,9 @@ impl Goldens {
         if told == Told::default() {
             if passed && self.policy != GoldenPolicy::Verified {
                 let _ = ui::warning(
-                    "No test held a golden. `t.settle().golden(&goldens!(), \"name\")` holds one, \
-                     with the feature `golden` of flui",
+                    "No test held a golden or a layout. `t.settle().golden(&goldens!(), \"name\")` holds a \
+                     golden, with the feature `golden` of flui, and \
+                     `t.settle().expect_layout(\"tests/layouts/name.jsonl\")` a layout",
                 );
             }
             return Ok(());

@@ -42,6 +42,8 @@ A digest of a long save, which waits on nothing, takes one of as many places of 
 | The OS | `Os` | `OsBackend` | a value |
 | Secrets | `Secrets` | `SecretBackend` | `Completion` |
 | Notifications | `Notifications` | `NotificationBackend` | `Completion` |
+| Spelling (contract crate) | `Spelling` | `SpellChecker` | `Completion` |
+| Sounds (contract crate) | `SystemSounds` | `SoundBackend` | none |
 
 The rules every backend relies on live in the handle, so the scripted doubles and every platform
 have them:
@@ -203,6 +205,16 @@ puts a scripted checker behind it.
 
 The crate logs neither a word nor a text: both are the user's. The panic hook still prints the message of a panic in
 `spellbook`, which it cannot be kept from.
+
+## Sounds (`sounds`)
+
+The providers of `flui_platform::sound`, whose handle a framework widget names (ADR-0154 §3): the barrier of a
+dialog that must be answered plays the alert. A backend says which sounds its system has, and the handle plays no
+other in the place of one it has not. Each call starts the system's own sound and returns, so all run on the owner
+thread; how loud it is, and whether it is heard, stays the user's to settle. A Linux desktop beeps through its
+window server, whose connection the core host holds, so Linux refuses with `NotYetOnThisHost`.
+**Tests:** `a_sound_reaches_its_system`,
+`the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refuses_elsewhere`.
 
 ## Status icons (`status_icon`)
 
@@ -602,6 +614,10 @@ container's, and the folders a container does not hold none. The system's name i
   answered the request (a shortcut binding keeps it across a retry until its `BindShortcuts`
   was answered). The window's close releases the export whoever holds it, and a request with no
   window, or a closed one, names none.
+- An alert is the bell of the desktop's window server, whose connection is the host's, so the
+  provider rings the `Bell` of its `ProviderContext` (ADR-0154 §9) and starts no portal. Where the
+  host has none, a Wayland compositor without `xdg_system_bell_v1`, the sounds are
+  `NotOnThisDevice` (`a_linux_alert_is_the_hosts_bell`).
 - Every object path is the one the portal will give (`request::object_path`), so each
   subscription is in place before the call that could answer it.
 - A file dialog's filter is globs and MIME types (ADR-0360 §4, ADR-0374 §4): an extension in lower

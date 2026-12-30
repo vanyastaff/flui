@@ -817,6 +817,14 @@ fn text_input_contracts() {
             input_decorator::a_field_given_another_theme_repaints,
         ),
         (
+            "input_decorator::a labelled field keeps its height as its label floats",
+            input_decorator::a_labelled_field_keeps_its_height_as_its_label_floats,
+        ),
+        (
+            "input_decorator::a hint and a label stand on the reading side",
+            input_decorator::a_hint_and_a_label_stand_on_the_reading_side,
+        ),
+        (
             "selection_handles::a selection shows material drops pointing at its ends",
             selection_handles::a_selection_shows_material_drops_pointing_at_its_ends,
         ),
@@ -839,6 +847,22 @@ fn text_input_contracts() {
         (
             "selection_toolbar::the toolbar's more button opens a column whose commands run",
             selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
+        ),
+        (
+            "selection_toolbar::a press on a toolbar button is shown",
+            selection_toolbar::a_press_on_a_toolbar_button_is_shown,
+        ),
+        (
+            "selection_toolbar::the open toolbar grows away from the text in a box that stands still",
+            selection_toolbar::the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still,
+        ),
+        (
+            "selection_toolbar::the open toolbar does not grow under reduced motion",
+            selection_toolbar::the_open_toolbar_does_not_grow_under_reduced_motion,
+        ),
+        (
+            "selection_toolbar::an open toolbar given other commands shows its row",
+            selection_toolbar::an_open_toolbar_given_other_commands_shows_its_row,
         ),
         (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
@@ -896,6 +920,15 @@ fn overlay_contracts() {
         ("snack_bar_display_timer_pauses_while_hovered", snack_bar::snack_bar_display_timer_pauses_while_hovered),
         ("snack_bar::a_resting_snack_bar_schedules_no_frame_until_its_timeout", snack_bar::a_resting_snack_bar_schedules_no_frame_until_its_timeout),
         ("snack_bar::a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one", snack_bar::a_nested_scaffold_leaves_the_snack_bar_to_the_outer_one),
+        ("drawer::an_open_drawer_has_the_focus_until_it_closes", drawer::an_open_drawer_has_the_focus_until_it_closes),
+        (
+            "drawer::a drawer swiped out focuses its field and then the page",
+            drawer::a_drawer_swiped_out_focuses_its_field_and_then_the_page,
+        ),
+        (
+            "drawer::a closed drawer takes no focus after a listener that panics",
+            drawer::a_closed_drawer_takes_no_focus_after_a_listener_that_panics,
+        ),
         ("drawer::drawer_settling_uses_the_captured_fling_profile", drawer::drawer_settling_uses_the_captured_fling_profile),
         ("drawer::open_drawer_settling_uses_the_captured_fling_profile", drawer::open_drawer_settling_uses_the_captured_fling_profile),
         ("drawer::a_drawer_release_keeps_finger_speed", drawer::a_drawer_release_keeps_finger_speed),
@@ -1250,6 +1283,14 @@ fn surface_contracts() {
         (
             "material::a material without a color paints the theme surface",
             material::a_material_without_a_color_paints_the_theme_surface,
+        ),
+        (
+            "material::an elevated surface casts its shadow in the color it is given",
+            material::an_elevated_surface_casts_its_shadow_in_the_color_it_is_given,
+        ),
+        (
+            "material::a shadow follows the theme",
+            material::a_shadow_follows_the_theme,
         ),
         (
             "card::card theme slot reaches the mounted materials color and elevation",

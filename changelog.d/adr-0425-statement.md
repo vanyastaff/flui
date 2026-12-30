@@ -20,7 +20,7 @@
   `TransformLayer`, and the engine's state stack takes `&TransformLayer`.
 - **`flui-objects`**: `RenderTransform` and `RenderContainer` paint a translation as a child
   offset only at rest: a moving translation keeps its layer, so a frame of the run patches it in
-  place. `RenderTransform::set_motion` and a changed `RenderContainer::with_transform_motion` mark a
+  place. A changed `RenderTransform::with_motion` or `RenderContainer::with_transform_motion` marks a
   composited-layer update, or a paint where the layer comes or goes.
 
 ### Removed

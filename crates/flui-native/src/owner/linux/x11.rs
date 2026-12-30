@@ -80,7 +80,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_platform::capability::WayBack;
+use flui_platform::capability::{Bell, WayBack};
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::popup::PopupDismissal;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
@@ -1670,6 +1670,24 @@ impl host::Launch for X11Loop {
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
     }
+
+    /// The server's bell, which a window manager or a sound server may answer
+    /// with a sound or a flash of its own (XKB's bell event).
+    fn bell(&self) -> Option<Bell> {
+        // Not kept alive by the bell: the connection ends with the loop.
+        let connection = Arc::downgrade(&self.connection);
+        Some(Bell::new(move || {
+            let Some(connection) = connection.upgrade() else {
+                return;
+            };
+            let xcb = connection.xcb();
+            // Percent 0 is the volume the user set.
+            let rung = xcb.bell(0).map(drop).and_then(|()| xcb.flush());
+            if let Err(error) = rung {
+                tracing::debug!(%error, "the X server's bell is not rung");
+            }
+        }))
+    }
 }
 
 /// What a feature reaches one X11 window by: the window's X id, the server's
@@ -1718,6 +1736,26 @@ mod tests {
             panic!("an X11 window hands out an XCB handle");
         };
         (window, handle.window.get())
+    }
+
+    /// A window's title bar takes the double-click interval the desktop names, from the turn
+    /// that hears it: read on the X server `DISPLAY` names; passes as untested where none
+    /// answers.
+    #[test]
+    fn a_window_takes_the_desktops_double_click() {
+        let Ok(platform) = crate::X11Platform::try_new() else {
+            eprintln!("no X server answers: nothing to run");
+            return;
+        };
+        let (window, _) = hidden_window(&platform);
+        let x11 = (&*window as &dyn std::any::Any)
+            .downcast_ref::<crate::window::linux::x11::X11Window>()
+            .expect("the X11 platform opens X11 windows");
+        let default = std::time::Duration::from_millis(400);
+        assert_eq!(x11.double_click(), default, "no portal yet");
+        let desktop = crate::owner::linux::testing::DoubleClickDesktop::new(700);
+        platform.owner().windows.observe_preferences(&desktop);
+        assert_eq!(x11.double_click(), std::time::Duration::from_millis(700));
     }
 
     /// A handler that applies a command while the turn's read announces the

@@ -22,9 +22,9 @@ use flui_sdk::view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
 use flui_sdk::widgets::__private::{AnchoredBox, FlightSeat, SeatClaim, SeatHold};
 use flui_sdk::widgets::prelude::BoxFit;
 use flui_sdk::widgets::{
-    ActionOutcome, ExcludeSemantics, FittedBox, IgnorePointer, LayoutBuilder, Offstage, Opacity,
-    PageHandle, PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation, Semantics, SizedBox,
-    Stack,
+    AbsorbPointer, ActionOutcome, ExcludeSemantics, FittedBox, IgnorePointer, LayoutBuilder,
+    Offstage, Opacity, PageHandle, PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation,
+    Semantics, SizedBox, Stack,
 };
 
 use crate::ink_well::InkWell;
@@ -763,7 +763,13 @@ impl<T: 'static> Shared<T> {
         // The open page is a popup: it has no path, so it never enters a
         // Router's stack, and it does not coordinate with the page below,
         // which stays still under the morph (ADR-0330 §2).
-        let popup = PopupRoute::<T>::new(page).transition_builder(transform);
+        // A page asks nothing, so its barrier takes a tap in silence where that of a
+        // popup plays the system's alert.
+        let popup = PopupRoute::<T>::new(page)
+            .transition_builder(transform)
+            .barrier_builder(|_ctx, _animation, _barrier| {
+                AbsorbPointer::new().absorbing(true).into_view().boxed()
+            });
         let result = match page_handle.push_popup(popup) {
             Ok(result) => result,
             Err(refused) => {

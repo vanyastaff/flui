@@ -39,7 +39,7 @@ pub(crate) const RING: usize = 3;
 /// How many passes of one frame carry stamps. A frame with more has no time,
 /// since a pass without stamps may be the one that ends last, and the slot
 /// says so once.
-pub(crate) const PASS_PAIRS: usize = 128;
+pub(crate) const PASS_PAIRS: usize = 512;
 
 /// One entry's queries: a begin and an end for each pass.
 const ENTRY_QUERIES: u32 = 2 * PASS_PAIRS as u32;

@@ -2,7 +2,9 @@
 //! back and a next button the toolbar names and taps for any look. Buttons
 //! are found and pressed as assistive technology reads them.
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::TextDirection;
 
@@ -12,11 +14,11 @@ use flui_painting::Alignment;
 use flui_protocol::wire::Role;
 use flui_semantics::SemanticsRole;
 use flui_testing::scenario::tree::nodes_below_window;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     Align, Directionality, Focus, GestureDetector, Semantics, SizedBox, ToolbarPageStep,
-    ToolbarPages, WidgetsApp,
+    ToolbarPages, WidgetState, WidgetStatesController, WidgetsApp,
 };
 
 /// A button 40 wide, heard as `label`, that does nothing.
@@ -44,7 +46,7 @@ fn items(count: usize) -> Vec<BoxedView> {
 
 /// Page buttons 10 wide, so a page of the 100-wide window holds two items.
 fn narrow_buttons(toolbar: ToolbarPages) -> ToolbarPages {
-    toolbar.page_button(|_step, _ctx| SizedBox::new(10.0, 20.0).boxed())
+    toolbar.page_button(|_step, _states, _ctx| SizedBox::new(10.0, 20.0).boxed())
 }
 
 /// `toolbar` at the top left of a window 100 wide.
@@ -75,10 +77,12 @@ fn shown(t: &mut Tester) -> Vec<String> {
 pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
     let looks: Rc<std::cell::RefCell<Vec<ToolbarPageStep>>> = Rc::default();
     let built = Rc::clone(&looks);
-    let mut t = mount(ToolbarPages::new(items(5)).page_button(move |step, _ctx| {
-        built.borrow_mut().push(step);
-        SizedBox::new(10.0, 20.0).boxed()
-    }));
+    let mut t = mount(
+        ToolbarPages::new(items(5)).page_button(move |step, _states, _ctx| {
+            built.borrow_mut().push(step);
+            SizedBox::new(10.0, 20.0).boxed()
+        }),
+    );
     assert!(
         looks.borrow().contains(&ToolbarPageStep::Back)
             && looks.borrow().contains(&ToolbarPageStep::Next),
@@ -159,6 +163,73 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
     assert_eq!(t.rect(&find::button("Back")).x, 90.0);
     assert_eq!(t.rect(&find::button("c")).x, 50.0);
     assert_eq!(t.rect(&find::button("More")).x, 0.0);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
+    t.finish();
+}
+
+/// The plain arrow of a page button stands in the middle of a toolbar taller than it.
+///
+/// Red-check: take the `Center` out of `plain_look`.
+pub(crate) fn a_plain_page_button_centres_its_arrow_in_a_tall_toolbar() {
+    let tall = (items(5).into_iter())
+        .map(|item| SizedBox::height(48.0).child(item).boxed())
+        .collect::<Vec<BoxedView>>();
+    let mut t = mount(ToolbarPages::new(tall));
+    assert_eq!(t.rect(&find::button("More")).height, 48.0);
+    t.expect_centred(&find::button("More"));
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "a toolbar alone, without the text whose keys do the same",
+    );
+    t.finish();
+}
+
+/// Each page button writes its press to the states its look was given, and to no other's.
+///
+/// Red-check: write the presses of both to one controller, or to none.
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -                ToolbarPageStep::Back => &self.back,
+/// +                ToolbarPageStep::Back => &self.next,
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -                .states(states.clone()),
+/// +                ,
+/// ```
+pub(crate) fn a_page_button_s_look_is_given_its_states() {
+    let seen: Rc<RefCell<Vec<(ToolbarPageStep, WidgetStatesController)>>> = Rc::default();
+    let built = Rc::clone(&seen);
+    let mut t = mount(
+        ToolbarPages::new(items(5)).page_button(move |step, states, _ctx| {
+            built.borrow_mut().push((step, states.clone()));
+            SizedBox::new(10.0, 20.0).boxed()
+        }),
+    );
+    t.tap(&find::button("More"));
+    let pressed = || {
+        [ToolbarPageStep::Back, ToolbarPageStep::Next].map(|step| {
+            let seen = seen.borrow();
+            let (_, states) = seen
+                .iter()
+                .rfind(|(built, _)| *built == step)
+                .expect("both looks are built");
+            states.value().contains_state(WidgetState::Pressed)
+        })
+    };
+    assert_eq!(pressed(), [false, false], "a tap leaves nothing pressed");
+    for (label, expected) in [("Back", [true, false]), ("More", [false, true])] {
+        let at = t.rect(&find::button(label)).center();
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, at);
+        t.pump_for(Duration::from_millis(150));
+        assert_eq!(pressed(), expected, "{label} is held");
+        finger.cancel(&mut t);
+        assert_eq!(pressed(), [false, false], "{label} is let go");
+    }
     t.expect_finding(
         flui_protocol::audit::AuditRule::NoKeyboard,
         "a toolbar alone, without the text whose keys do the same",

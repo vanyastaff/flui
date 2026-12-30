@@ -241,11 +241,16 @@ windows-core = "0.62"
 # (`IIterable` from a `Vec`): the share sheet hands its files over in one. The
 # version `windows` 0.62 itself resolves, so no second copy.
 windows-collections = "0.3"
+# The matrices `DirectComposition` takes, which `windows` 0.62 names and does
+# not re-export. The version it resolves, so no second copy.
+windows-numerics = "0.3"
 
 # COLLECTIONS - Used by multiple crates
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
 # `HashTable`: a hash index whose keys live in the caller's own storage.
 hashbrown = { version = "0.17", default-features = false }
+# A string kept in place up to 23 bytes, behind a reference count past them.
+smol_str = "0.3.7"
 slab = "0.4.12"
 
 # SERIALIZATION - Core functionality
@@ -944,7 +949,8 @@ testing = [
 ]
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
-# `testing` feature makes the kit's `Rasterize`.
+# `testing` feature makes the kit's `Rasterize`, and a test's window drawn by the engine
+# (`golden::window_renderer`, ADR-0406 §5).
 golden = [
     "testing",
     "flui-testing?/golden",
@@ -1048,6 +1054,14 @@ driver = ["flui-app/driver"]
 # every span for its timeline. A filter that asks for more is told so at
 # start, through the platform's log (target `flui_log::ceiling`).
 release-max-level-info = ["flui-app/release-max-level-info"]
+
+# === Counting the heap ===
+# The application's global allocator is the system's, counted, so that its agent
+# answers what its code holds on the heap (`app.memory`, ADR-0403). `flui check`
+# turns it on to tell what an application keeps of each screen it opens and
+# closes. An application with a `#[global_allocator]` of its own does not build
+# with it.
+heap-count = []
 
 # === Core Features ===
 # Serialization of the value types, in every crate that owns some: geometry

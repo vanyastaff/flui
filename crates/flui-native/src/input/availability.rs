@@ -29,7 +29,8 @@ pub const fn windows(direct_manipulation: bool) -> InputCapabilities {
         .outgoing_drag(Native)
         .window_move(Native)
         .window_resize(Native)
-        .caption_buttons(Native);
+        .caption_buttons(Native)
+        .native_views(Native);
     if direct_manipulation {
         builder
             .precise_scroll(Native)
@@ -63,6 +64,7 @@ pub const fn macos() -> InputCapabilities {
         .window_move(Native)
         .first_click(Native)
         .outgoing_drag(Native)
+        .native_views(Native)
         .build()
 }
 
@@ -75,6 +77,7 @@ pub const fn ios() -> InputCapabilities {
         .pen(Native)
         .system_gesture_exclusion(Native)
         .outgoing_drag(Native)
+        .native_views(Native)
         .build()
 }
 

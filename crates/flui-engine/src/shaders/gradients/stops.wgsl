@@ -27,20 +27,10 @@ fn gradientStop(index: u32) -> GradientStop {
 
 // The sRGB transfer, mirrored through zero so an extended channel keeps its sign
 // (ADR-0470 §1).
-fn linearToSrgbChannel(c: f32) -> f32 {
-    let magnitude = abs(c);
-    if (magnitude <= 0.0031308) {
-        return c * 12.92;
-    }
-    return sign(c) * (1.055 * pow(magnitude, 1.0 / 2.4) - 0.055);
-}
-
-fn linearToSrgbVec3(rgb: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(
-        linearToSrgbChannel(rgb.x),
-        linearToSrgbChannel(rgb.y),
-        linearToSrgbChannel(rgb.z),
-    );
+fn linearToSrgb(rgb: vec3<f32>) -> vec3<f32> {
+    let magnitude = abs(rgb);
+    let curve = 1.055 * pow(max(magnitude, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(sign(rgb) * curve, rgb * 12.92, magnitude <= vec3<f32>(0.0031308));
 }
 
 fn oklabToLinearSrgb(lab: vec3<f32>) -> vec3<f32> {
@@ -99,11 +89,9 @@ fn decodeGradientColor(mixed: GradientMix, encoding: u32) -> vec4<f32> {
     if (color_space == 0u) {
         return vec4<f32>(straight, a);
     }
-    if (color_space == 1u) {
-        return vec4<f32>(linearToSrgbVec3(straight), a);
-    }
-    let srgb = linearToSrgbVec3(oklabToLinearSrgb(straight));
-    return vec4<f32>(clamp(srgb, mixed.low, mixed.high), a);
+    let is_oklab = color_space == 2u;
+    let srgb = linearToSrgb(select(straight, oklabToLinearSrgb(straight), is_oklab));
+    return vec4<f32>(select(srgb, clamp(srgb, mixed.low, mixed.high), is_oklab), a);
 }
 
 // The colour of a gradient at `t`: that of the last stop there, the first stop's before it and
@@ -113,14 +101,11 @@ fn interpolateGradientRaw(t: f32, stop_count: u32, stop_offset: u32) -> Gradient
     if (stop_count == 0u) {
         return GradientMix(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    var before = gradientStop(stop_offset);
-    if (stop_count == 1u || t < before.position) {
-        return gradientMix(before, before, 0.0);
-    }
 
     // The first stop from the second on whose place is past `t`, by halves, or the last.
-    var lo: u32 = 1u;
-    var hi: u32 = stop_count - 1u;
+    let last = stop_count - 1u;
+    var lo: u32 = min(1u, last);
+    var hi: u32 = last;
     for (var iter: u32 = 0u; iter < 16u; iter++) {
         if (lo >= hi) {
             break;
@@ -134,12 +119,13 @@ fn interpolateGradientRaw(t: f32, stop_count: u32, stop_offset: u32) -> Gradient
         }
     }
 
-    let after = gradientStop(stop_offset + lo);
-    if (t >= after.position) {
-        return gradientMix(after, after, 0.0);
-    }
-    if (lo > 1u) {
-        before = gradientStop(stop_offset + lo - 1u);
+    // Each of the two is read at one place: Direct3D's compiler writes out every read.
+    var before = gradientStop(stop_offset + max(lo, 1u) - 1u);
+    var after = gradientStop(stop_offset + lo);
+    if (t < before.position) {
+        after = before;
+    } else if (t >= after.position) {
+        before = after;
     }
     // Apart, unless by so little that the device rounds it to none.
     let range = after.position - before.position;

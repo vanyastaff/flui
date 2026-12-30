@@ -235,6 +235,9 @@ pub(crate) struct ShaderFill {
     /// Whether it covers every pixel it writes whole, so that its colour needs no coverage
     /// beside it under a blend that keeps the two apart ([`Self::under`]).
     pub(crate) whole_pixels: bool,
+    /// Whether nothing but its scissor cuts it: by the clip it is recorded under ([`Self::under`]), and
+    /// then by where it lies in it (`DrawSegment::name_what_cuts`).
+    pub(crate) is_unclipped: bool,
     /// Whether it is a stroke whose triangles overlap, which takes a depth
     /// step of its own (ADR-0481 §1).
     pub(crate) single_coverage: SingleCoverage,
@@ -249,10 +252,11 @@ impl ShaderFill {
     /// Another clip may answer otherwise, so a recording that is entered under one asks again.
     pub(crate) fn under(mut self, clip: ClipForm) -> Self {
         self.whole_pixels = false;
+        self.is_unclipped = matches!(clip, ClipForm::Unclipped | ClipForm::Scissor);
         if !matches!(
             self.blend.coverage_class(),
             CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking
-        ) || !matches!(clip, ClipForm::Unclipped | ClipForm::Scissor)
+        ) || !self.is_unclipped
         {
             return self;
         }

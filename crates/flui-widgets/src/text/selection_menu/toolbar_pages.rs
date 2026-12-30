@@ -16,9 +16,10 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
-use crate::interaction::{ExcludeFocus, GestureDetector};
+use crate::interaction::ExcludeFocus;
+use crate::interaction::node::{ControlTap, InteractiveNode};
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
-use crate::{ExcludeSemantics, Padding, Semantics, Text};
+use crate::{Center, ExcludeSemantics, Padding, Semantics, Text, WidgetStatesController};
 
 /// Which way a page button of a [`ToolbarPages`] steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,9 +34,10 @@ pub enum ToolbarPageStep {
     Next,
 }
 
-/// Builds the look of a page button: the toolbar wraps it in the button's
-/// role, label and tap.
-type PageButtonBuilder = Rc<dyn Fn(ToolbarPageStep, &dyn BuildContext) -> BoxedView>;
+/// Builds the look of a page button from the states of the button: the toolbar
+/// wraps it in the button's role, label and tap.
+type PageButtonBuilder =
+    Rc<dyn Fn(ToolbarPageStep, &WidgetStatesController, &dyn BuildContext) -> BoxedView>;
 
 /// A toolbar's commands in pages of one row: as many as fit on each page,
 /// a next button at the end of every page but the last and a back button at
@@ -98,11 +100,14 @@ impl ToolbarPages {
         self
     }
 
-    /// Draws the page buttons with `build`, in place of a plain "‹" and "›".
+    /// Draws the page buttons with `build`, in place of a plain "‹" and "›". The button writes its
+    /// states to the controller `build` is given, `Pressed` while a contact its tap tracks is down,
+    /// so a look can follow the press without a build.
     #[must_use]
     pub fn page_button(
         mut self,
-        build: impl Fn(ToolbarPageStep, &dyn BuildContext) -> BoxedView + 'static,
+        build: impl Fn(ToolbarPageStep, &WidgetStatesController, &dyn BuildContext) -> BoxedView
+        + 'static,
     ) -> Self {
         self.button = Some(Rc::new(build));
         self
@@ -139,6 +144,8 @@ impl StatefulView for ToolbarPages {
                 report: ToolbarPagesReport::new(),
                 handle: ctx.rebuild_handle(),
             },
+            back: WidgetStatesController::default(),
+            next: WidgetStatesController::default(),
         }
     }
 }
@@ -146,6 +153,10 @@ impl StatefulView for ToolbarPages {
 /// The state of a [`ToolbarPages`]: the page it shows.
 pub struct ToolbarPagesState {
     pager: Pager,
+    /// The states of the back button.
+    back: WidgetStatesController,
+    /// The states of the next button.
+    next: WidgetStatesController,
 }
 
 impl fmt::Debug for ToolbarPagesState {
@@ -190,11 +201,15 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
     fn build(&self, view: &ToolbarPages, ctx: &dyn BuildContext) -> impl IntoView {
         let strings = BoxedWidgetsLocalizations::of(ctx);
         let button = |step: ToolbarPageStep, label: &str| {
+            let states = match step {
+                ToolbarPageStep::Back => &self.back,
+                ToolbarPageStep::Next => &self.next,
+            };
             let look = match &view.button {
-                Some(build) => build(step, ctx),
+                Some(build) => build(step, states, ctx),
                 None => plain_look(step),
             };
-            page_button(&self.pager, step, label, look)
+            page_button(&self.pager, step, states, label, look)
         };
         // The back button leads, so assistive technology meets the buttons
         // in the order they stand.
@@ -223,17 +238,23 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
 
 /// A page button: `look`, heard as a button named `label`, stepping the
 /// toolbar when chosen.
-fn page_button(pager: &Pager, step: ToolbarPageStep, label: &str, look: BoxedView) -> BoxedView {
+fn page_button(
+    pager: &Pager,
+    step: ToolbarPageStep,
+    states: &WidgetStatesController,
+    label: &str,
+    look: BoxedView,
+) -> BoxedView {
     let pager = pager.clone();
     Semantics::new()
         .container(true)
         .role(SemanticsRole::Button)
         .label(label)
         .child(
-            GestureDetector::new()
+            InteractiveNode::new(ExcludeSemantics::new().child(look))
                 .behavior(HitTestBehavior::Opaque)
-                .on_tap(move |_ctx| pager.step(step))
-                .child(ExcludeSemantics::new().child(look)),
+                .tap(ControlTap::new().on_tap(move |_ctx| pager.step(step)))
+                .states(states.clone()),
         )
         .boxed()
 }
@@ -244,9 +265,12 @@ fn plain_look(step: ToolbarPageStep) -> BoxedView {
         ToolbarPageStep::Back => "\u{2039}",
         ToolbarPageStep::Next => "\u{203A}",
     };
-    Padding::symmetric(12.0, 8.0)
-        .child(Text::new(glyph))
-        .boxed()
+    // The toolbar may be taller than the glyph: a line of commands with icons.
+    let glyph = Center::new()
+        .width_factor(1.0)
+        .height_factor(1.0)
+        .child(Text::new(glyph));
+    Padding::symmetric(12.0, 8.0).child(glyph).boxed()
 }
 
 /// The render view of a [`ToolbarPages`]: the back button, its items, then the

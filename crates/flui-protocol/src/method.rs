@@ -14,7 +14,7 @@
 //! driver composes it from the agent's methods and its lane (ADR-0238 §5).
 //!
 //! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`,
-//! `device.*`), pixel baselines, recording and traces, layout facts, the other
+//! `device.*`), pixel baselines, recording and traces, layout snapshots, the other
 //! audits, review and reports, and devices.
 
 use std::fmt;
@@ -188,6 +188,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("events", GroupKind::Instrument),
     ("input", GroupKind::Instrument),
     ("inspect", GroupKind::Examination),
+    ("layout", GroupKind::Examination),
     ("overlay", GroupKind::Instrument),
     ("perf", GroupKind::Instrument),
     ("recording", GroupKind::Instrument),
@@ -362,6 +363,14 @@ impl Addressed for crate::input::InputParams {
 }
 
 impl Addressed for crate::act::ActionabilityParams {
+    fn window(&self) -> Option<WindowId> {
+        Some(self.element.window)
+    }
+
+    fn address(&mut self, _: WindowId) {}
+}
+
+impl Addressed for crate::layout::ExplainParams {
     fn window(&self) -> Option<WindowId> {
         Some(self.element.window)
     }
@@ -630,13 +639,19 @@ macro_rules! __method_table {
             /// Look for what goes wrong in the application where nobody tried: build it as its sources
             /// are now, start it afresh as often as that takes and use it as somebody would who tries
             /// everything, until a failure is found or the time is over. Answers with the failure, the
-            /// fewest steps to it and a Rust test that takes them. The app that runs is left alone, but
+            /// fewest steps to it and a Rust test that takes them, and with the defects of the screens it came by,
+            /// each with its element and the way to it. The app that runs is left alone, but
             /// what the application writes to files or sends is written and sent.
             AppExplore = "app.explore", Supervisor, Destructive, leaves nothing, Control,
                 $crate::explore::ExploreParams => $crate::explore::ExploreReport;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
+            /// How much memory the application holds now: the bytes its code asked for and did
+            /// not give back, or why nobody counts them. Read twice around something that should leave
+            /// nothing behind, it shows what was left.
+            AppMemory = "app.memory", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::app::AppMemoryReading;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
             AppProcess = "app.process", Supervisor, ReadOnly, leaves nothing, Control,
@@ -741,6 +756,12 @@ macro_rules! __method_table {
             /// The widget (element) tree.
             InspectWidgetTree = "inspect.widget_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
+            /// Where an element stands and by whose doing: how far its label is off the centre of the
+            /// box drawn around it, the gaps between it and its neighbours, and which padding, alignment
+            /// or spacing of which source line made each. Measured in the frame, so nothing is read off
+            /// a picture. With `to`, how it stands to another element.
+            LayoutExplain = "layout.explain", Agent(window), ReadOnly, leaves nothing, Layout,
+                $crate::layout::ExplainParams => $crate::layout::LayoutReading;
             /// Choose which overlays a window's frames carry: the damage, what was recorded and
             /// the layers' bounds.
             OverlaySetDebugOverlays = "overlay.set_debug_overlays", Agent(window), Annotates, leaves nothing, Control,
@@ -798,6 +819,10 @@ macro_rules! __method_table {
             /// what the application made of them, and the platform whose conventions its widgets follow.
             WindowEnvironment = "window.environment", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::session::WindowParams => $crate::window::Environment;
+            /// What moved in a window since the last reload, or since the layout `from`: each change of a
+            /// distance or a size once, with the elements it moved. Keeps the layout of now under a name.
+            WindowLayoutShifts = "window.layout_shifts", Driver, ReadOnly, leaves nothing, Layout,
+                $crate::layout::LayoutShiftsParams => $crate::layout::LayoutShiftsReading;
             /// The app's windows.
             WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;

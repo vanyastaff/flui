@@ -1660,17 +1660,25 @@ render object or view that panics while the tree is read (`kind`, `inspect`) ans
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
+**Where an element stands.** `layout.explain` (`agent_layout.rs`, ADR-0582) reads the committed layout
+and the version the scene last applied through `flui-rendering`'s `PipelineOwner::standing`, and
+writes the answer for the wire: distances to a hundredth of a pixel, a render object as its name, its
+kind, its measures and its creation site. A measure is an allow-list of value kinds (`measure`), so a
+text a render object describes itself with is in no answer; pinned by
+`a_wide_text_stands_where_its_letters_are` in `flui-testing`.
+
 **Audit.** `audit.screen` answers at the owner's turn (`agent_audit.rs`) and writes no rule of its
 own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
 `audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`), `audit_unreachable` and `audit_no_keyboard` over the committed tree, `content_overflow` and `text_cut`
-are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `text_contrast` is its
+are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `off_centre` is its
+`PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, and `text_contrast` its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
 drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame, the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+before the first applied frame, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
 the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
 beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control

@@ -5,27 +5,126 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::stage;
 
+#[cfg(windows)]
+mod edge;
+
 shows!(NativeView);
 
-/// A page of the browser's own inside the interface, where the gallery runs in one.
+/// Scrolls, takes the keyboard and has a colour of its own.
+#[cfg(any(target_arch = "wasm32", target_vendor = "apple", windows))]
+const HTML: &str = "<!doctype html><title>A web page</title>\
+    <meta name=viewport content='width=device-width'>\
+    <body style='margin:12px;font:16px sans-serif;background:#0b7285;color:white'>\
+    <p>This is the browser's: scroll it, type in it.</p>\
+    <label>Name <input></label> <button>Send</button><div style='height:600px'></div>";
+
+/// A page of the system's own browser inside the interface.
 #[cfg(target_arch = "wasm32")]
 fn web_page(mounting: NativeViewMounting) -> Result<web::Shown, NativeViewError> {
     web::page(mounting)
 }
 
+#[cfg(target_vendor = "apple")]
+fn web_page(mounting: NativeViewMounting) -> Result<apple::Shown, NativeViewError> {
+    apple::page(&mounting)
+}
+
+#[cfg(windows)]
+fn web_page(mounting: NativeViewMounting) -> Result<edge::Shown, NativeViewError> {
+    edge::page(mounting)
+}
+
 /// The gallery brings no view of another system.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple", windows)))]
 fn web_page(_mounting: NativeViewMounting) -> Result<Nothing, NativeViewError> {
     Err(NativeViewError::Platform(
-        "the gallery shows a page in a browser only".to_owned(),
+        "the gallery has no page for this system".to_owned(),
     ))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple", windows)))]
 struct Nothing;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple", windows)))]
 impl flui::platform::native_view::MountedNativeView for Nothing {}
+
+#[cfg(target_vendor = "apple")]
+mod apple {
+    use flui::platform::native_view::{
+        FocusSide, MountedNativeView, NativeViewError, NativeViewMounting,
+    };
+    use objc2::rc::Retained;
+    use objc2::{MainThreadOnly, extern_class, msg_send};
+    #[cfg(target_os = "macos")]
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions as Resizing, NSResponder as Responder, NSView as View,
+    };
+    use objc2_foundation::{NSObject, NSString, NSURL};
+    #[cfg(target_os = "ios")]
+    use objc2_ui_kit::{UIResponder as Responder, UIView as View, UIViewAutoresizing as Resizing};
+
+    #[expect(
+        unsafe_code,
+        reason = "the framework is linked by an extern block, which has nothing in it"
+    )]
+    #[link(name = "WebKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    // `objc2-web-kit` has the class for macOS alone.
+    extern_class!(
+        // SAFETY: the class is a view of the system's, used on the main thread as every one is.
+        #[unsafe(super(View, Responder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        struct WKWebView;
+    );
+
+    /// `WebKit`'s view, which goes with this.
+    pub(super) struct Shown(Retained<WKWebView>);
+
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            self.0.removeFromSuperview();
+        }
+    }
+
+    impl MountedNativeView for Shown {
+        fn focus(&mut self, _from: FocusSide) {
+            #[cfg(target_os = "macos")]
+            if let Some(window) = self.0.window() {
+                let _ = window.makeFirstResponder(Some(&self.0));
+            }
+            #[cfg(target_os = "ios")]
+            let _ = self.0.becomeFirstResponder();
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "WebKit's view is reached through Objective-C messages"
+    )]
+    pub(super) fn page(mounting: &NativeViewMounting) -> Result<Shown, NativeViewError> {
+        let container = mounting.container.get::<Retained<View>>().ok_or_else(|| {
+            NativeViewError::Platform("the window holds no view of the system's".to_owned())
+        })?;
+        let main = container.mtm();
+        // SAFETY: an initializer every view has, sent once to the instance just allocated.
+        let page: Retained<WKWebView> =
+            unsafe { msg_send![WKWebView::alloc(main), initWithFrame: container.bounds()] };
+        let html = NSString::from_str(super::HTML);
+        // SAFETY: the method takes a string and a URL that may be none; what it answers is
+        // autoreleased and not used.
+        let _: Option<Retained<NSObject>> =
+            unsafe { msg_send![&page, loadHTMLString: &*html, baseURL: None::<&NSURL>] };
+        #[cfg(target_os = "macos")]
+        page.setAutoresizingMask(Resizing::ViewWidthSizable | Resizing::ViewHeightSizable);
+        #[cfg(target_os = "ios")]
+        page.setAutoresizingMask(Resizing::FlexibleWidth | Resizing::FlexibleHeight);
+        container.addSubview(&page);
+        // Its colour shows until the page has come.
+        mounting.events.ready();
+        Ok(Shown(page))
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -34,12 +133,6 @@ mod web {
     };
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
-
-    /// Scrolls, takes the keyboard and has a colour of its own.
-    const PAGE: &str = "<!doctype html><title>A web page</title>\
-        <body style='margin:12px;font:16px sans-serif;background:#0b7285;color:white'>\
-        <p>This is the browser's: scroll it, type in it.</p>\
-        <label>Name <input></label> <button>Send</button><div style='height:600px'></div>";
 
     /// The frame, with what listens to it.
     pub(super) struct Shown {
@@ -81,7 +174,7 @@ mod web {
         frame.set_title("A web page");
         let style = "border:0;width:100%;height:100%";
         frame.set_attribute("style", style)?;
-        frame.set_srcdoc(PAGE);
+        frame.set_srcdoc(super::HTML);
         let loaded = Closure::new(move || mounting.events.ready());
         frame.add_event_listener_with_callback("load", loaded.as_ref().unchecked_ref())?;
         container.append_child(&frame)?;

@@ -3031,7 +3031,13 @@ NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
 answers, and with neither motion is unobserved, as every setting without a value
 is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
 is the portal specification's "unset", which clears an accepted accent. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). The double-click
+interval is GNOME's `org.gnome.desktop.peripherals.mouse/double-click` or
+Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
+portal gives as text and signals no change of, so a running application may keep the old one until
+it starts again. That portal lists only what the user changed: a key missing from the group is back
+at its default, while an answer without the group keeps it. An interval of over five seconds is refused, and the title bars of both hosts take the same
+interval as content does, 400 ms where none is named. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`
@@ -3986,19 +3992,22 @@ as the chain is full.
 
 ### A Win32 window composes its swap chains from a thread of its own
 
-**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what asks for a
-layer or shows one talks to that thread.
+**Rule:** a window's DirectComposition tree lives on one thread for its whole life, and what shows a
+layer or moves a native view talks to that thread.
 
 **Context:** a DX12 window goes from one swap chain to the next through layers
 ([ADR-0500](../../docs/adr/ADR-0500-a-window-shows-a-swap-chain-once-it-holds-a-frame.md)). The raster
 slot holds them and may run on any thread, while the tree's COM interfaces are not `Send` and ADR-0323
 §3 lets the list of `unsafe impl Send` only shrink.
 
-**Choice:** `window::windows::layers::WindowLayers`, the host's `SurfaceLayers`, is a channel to a
-thread `flui-window-layers` that owns the tree. A layer is a surface handle, which any thread makes and
-which goes to that thread to be shown; `show` returns once the commit is made. A window has one tree at
-a time, since DirectComposition takes one target for a window, and dropping the layers joins the thread,
-so the next tree finds the window free.
+**Choice:** `window::windows::layers::Composition`, one for a window and one for a popup, is a channel to
+a thread `flui-window-layers` that owns the tree and ends with it. `WindowLayers`, the host's
+`SurfaceLayers`, is the renderer's hold on it. A layer is a surface handle, which any thread makes and
+which goes to that thread to be shown; `show` returns once the commit is made. The visuals of the native
+views ([ADR-0577](../../docs/adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md)
+§4) are under the layer in the same tree, and `show` places them in the same commit. A window has one
+tree at a time, since DirectComposition takes one target for a window: dropping the layers takes the
+tree out of the window before it returns, so the next one finds the window free.
 
 **Rejected:** the tree on the window's own thread, which a raster thread would wait for inside a modal
 size loop; and an `unsafe impl Send` over interfaces Microsoft calls thread-safe.
@@ -5515,6 +5524,16 @@ with the host's own loop and window, XTest holding and moving the pointer:
 `an_xtest_drag_from_the_window_drops_on_another_client`, which also checks
 that the window's press ends cancelled and its next click arrives whole, and
 `an_xtest_escape_cancels_a_drag_after_the_focus_moved`.
+
+### The desktop's bell is rung on the host's own connection
+
+`OwnerPlatform::bell` is a `flui_platform::capability::Bell` over the connection of the loop, and
+the composition root hands it to the capability crates (ADR-0154 §9). X11 sends the core `Bell`
+request at the volume the user set; a sound server or a window manager hears it as XKB's bell event.
+Wayland rings `xdg_system_bell_v1` for no surface in particular, and answers `None` where the
+compositor has no such global. Both send the ring at once, since a turn that ends the loop does not
+wait again. A bell holds no connection alive, so one kept past the loop rings
+nothing (`the_desktops_bell_is_the_servers`, `the_desktops_bell_is_the_compositors`).
 
 ### A popup of an X11 window is an override-redirect window the owner's turn brings to the server
 

@@ -308,7 +308,9 @@ pub(crate) fn painting_transforms_hand_their_options_to_the_render_object() {
         ));
         let read = t
             .frame()
-            .read_all::<RenderTransform, bool>(RenderTransform::transform_hit_tests);
+            .read_all::<Mounted<RenderTransform>, bool>(|node| {
+                node.configuration().transform_hit_tests()
+            });
         assert_eq!(
             read.into_iter()
                 .map(|(_, value)| value)

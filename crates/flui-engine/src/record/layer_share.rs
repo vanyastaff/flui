@@ -8,19 +8,18 @@
 use std::ops::Range;
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::BlendMode;
 
 use crate::record::{
     backdrop_share::STARTING_PIXELS,
     batches::SegmentPool,
-    clip_chain::ClipForm,
     clip_table::MAX_SEGMENT_CLIPS,
     command_ir::{
-        DrawItem, GroupClip, LayerQuad, OwnedQuad, PendingOpacityLayer, SealedSegment, SharedTarget,
+        DrawItem, LayerQuad, Onto, OwnedQuad, PendingOpacityLayer, SealedSegment, SharedTarget,
     },
     content_place::place_contents,
     ink::PixelBox,
 };
+use crate::shaders::keys::BlendSources;
 
 /// How many items a layer is held against, the latest first. With the boxes a segment is held apart by,
 /// these bound the work of a page whose layers do not join.
@@ -45,9 +44,14 @@ pub(crate) struct Part<'a> {
 pub(crate) fn share_targets<'a>(
     items: &mut Vec<DrawItem>,
     parts: impl IntoIterator<Item = Part<'a>>,
+    sources: BlendSources,
     pool: &mut SegmentPool,
 ) {
-    let mut sharing = Sharing { pool, shown: 0 };
+    let mut sharing = Sharing {
+        sources,
+        pool,
+        shown: 0,
+    };
     // How many places the parts before took or gave back.
     let mut moved = 0;
     for part in parts {
@@ -64,17 +68,18 @@ pub(crate) fn share_targets<'a>(
     }
 }
 
-/// [`share_targets`] of `items` that draw into one attachment, which holds `pixels`.
-pub(crate) fn share_all(items: &mut Vec<DrawItem>, pixels: PixelBox, pool: &mut SegmentPool) {
+/// [`share_targets`] of `items` that draw into one attachment, `on`.
+pub(crate) fn share_all(items: &mut Vec<DrawItem>, on: Onto, pool: &mut SegmentPool) {
     let mut whole = 0..items.len();
     let part = Part {
         items: &mut whole,
-        pixels,
+        pixels: on.pixels,
     };
-    share_targets(items, [part], pool);
+    share_targets(items, [part], on.sources, pool);
 }
 
 struct Sharing<'a> {
+    sources: BlendSources,
     pool: &'a mut SegmentPool,
     /// How many layers, filters and path shadows of the frame have their quads in a segment.
     shown: u32,
@@ -91,16 +96,20 @@ impl Sharing<'_> {
         tail: Option<&mut SealedSegment>,
         pixels: PixelBox,
     ) -> usize {
+        let on = Onto {
+            pixels,
+            sources: self.sources,
+        };
         // What lies inside a layer first: with nothing between its segments it is one, which may share.
         for item in &mut items[held.clone()] {
             self.inside(item, pixels);
             if let DrawItem::OpacityLayer(layer) = item {
-                layer.color_in_its_quad(pixels);
+                layer.color_in_its_quad(on);
             }
         }
-        let end = share_in(items, held.clone(), pixels, self.pool);
+        let end = share_in(items, held.clone(), on, self.pool);
         let (pool, shown) = (&mut *self.pool, &mut self.shown);
-        place_contents(items, held.start..end, tail, pixels, pool, shown)
+        place_contents(items, held.start..end, tail, on, pool, shown)
     }
 
     fn inside(&mut self, item: &mut DrawItem, pixels: PixelBox) {
@@ -137,7 +146,7 @@ impl Sharing<'_> {
 fn share_in(
     items: &mut Vec<DrawItem>,
     held: Range<usize>,
-    pixels: PixelBox,
+    on: Onto,
     pool: &mut SegmentPool,
 ) -> usize {
     let is_layer = |item: &&DrawItem| matches!(item, DrawItem::OpacityLayer(_));
@@ -149,7 +158,7 @@ fn share_in(
     part.extend(items.drain(held.start..));
     for mut item in part.drain(..) {
         if let DrawItem::OpacityLayer(layer) = &mut item
-            && may_share(layer, pixels)
+            && may_share(layer, on)
         {
             layer.shared = Some(SharedTarget {
                 bounds: layer.bounds,
@@ -214,8 +223,8 @@ fn partner(items: &mut [DrawItem]) -> Option<usize> {
     layer.shared.as_ref()?;
     for (at, item) in before.iter_mut().enumerate().rev().take(HELD_AGAINST) {
         let is_apart = match item {
-            // One that shares no target reads nothing either.
-            DrawItem::OpacityLayer(other) if other.blend == BlendMode::SrcOver => {
+            // One that shares no target, or reads what is under it, reads its own pixels alone.
+            DrawItem::OpacityLayer(other) => {
                 let is_apart = are_apart(layer, other);
                 if is_apart && other.shared.is_some() && are_cheaper_together(layer, other) {
                     return Some(at);
@@ -235,23 +244,22 @@ fn partner(items: &mut [DrawItem]) -> Option<usize> {
     None
 }
 
-/// Whether `layer` may draw with others: it is composited over what is there from its content alone,
-/// which is one segment, by a quad the segment around it can draw, and that content stays in the
+/// Whether `layer` may draw with others: it is composited from its content alone,
+/// which is one segment, by a quad the segment around it can draw (the quads of a target that could not
+/// would leave what is around them all together, their colouring behind), and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
 /// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
 /// target.
-fn may_share(layer: &PendingOpacityLayer, pixels: PixelBox) -> bool {
-    let is_masked = |clip: &GroupClip| clip.chain.cut_over(layer.bounds).0 == ClipForm::Mask;
+fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let own = pixels_of(layer.bounds);
     let segment = &layer.final_segment;
-    layer.blend == BlendMode::SrcOver
+    layer.placed_quads(on).is_some()
         && layer.filters.is_empty()
         && layer.items.is_empty()
         && !segment.holds_a_mask()
-        && !layer.composite_clip.as_ref().is_some_and(is_masked)
         && segment.runs.iter().all(|run| {
             let ink = run.ink.unwrap_or_else(|| segment.ink_of(&run.kind));
-            let shown = ink.cut_to(pixels);
+            let shown = ink.cut_to(on.pixels);
             shown.cut_to(own) == shown
         })
 }
@@ -293,6 +301,8 @@ fn join(one: &mut PendingOpacityLayer, two: &mut PendingOpacityLayer) -> bool {
     shared.others.push(OwnedQuad {
         bounds: two.bounds,
         opacity: two.opacity,
+        blend: two.blend,
+        never_clamps: two.half.is_some(),
         coloring: two.coloring.take(),
         clip: two.composite_clip.take(),
     });

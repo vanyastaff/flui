@@ -293,11 +293,14 @@ fn minified_white_cutout_adjacent_to_transparent_eliminates_dark_halos() {
 /// Each texel of a generated level is the mean of the texels it covers in the one before, along
 /// even sides, odd ones and a side of one texel, whatever the other side is. Texels past the
 /// image weigh nothing, and one that covers nothing else repeats the image's last.
+/// A level of a cut-out is the mean of its texels that are there.
 ///
 /// Red-check: in `mipmap_downsample.wgsl` take the shares of an even side at every size, leave
 /// the clamp by the image's end out of `reach`, or clamp no `at` to the last texel held.
 #[test]
 fn a_generated_level_is_the_area_mean_of_the_one_before() {
+    use std::num::NonZeroU8;
+
     use crate::{
         device::{encoder::FrameEncoder, pipeline_device::PipelineSource},
         resources::mipmap::{GpuMipmapGenerator, PendingMipmaps},
@@ -318,9 +321,11 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
         ([32, 16], [17, 11]),
         ([48, 80], [35, 69]),
     ];
-    for ((size @ [width, height], image), straight) in cases
+    // An image of eight bits is cut premultiplied.
+    let ways = [(false, None), (true, None), (false, NonZeroU8::new(128))];
+    for ((size @ [width, height], image), straight, cutoff) in cases
         .into_iter()
-        .flat_map(|case| [(case, false), (case, true)])
+        .flat_map(|case| ways.map(|(straight, cutoff)| (case, straight, cutoff)))
     {
         let texel = |x: u32, y: u32| {
             let (x, y) = (x.min(image[0] - 1), y.min(image[1] - 1));
@@ -329,8 +334,17 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
         let texels: Vec<u8> = (0..width * height)
             .flat_map(|at| {
                 let (x, y) = (at % width, at / width);
-                let alpha = if straight { texel(y, x).max(1) } else { 255 };
-                [texel(x, y), 0, 0, alpha]
+                let alpha = if straight || cutoff.is_some() {
+                    texel(y, x).max(1)
+                } else {
+                    255
+                };
+                let red = if straight {
+                    texel(x, y)
+                } else {
+                    texel(x, y).min(alpha)
+                };
+                [red, 0, 0, alpha]
             })
             .collect();
         let make = |[width, height]: [u32; 2], mip_level_count| {
@@ -374,6 +388,7 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
                 image,
                 levels,
                 straight,
+                cutoff,
             },
         );
         queue.submit(encoder.finish());
@@ -418,21 +433,28 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
                 let (column, row) = (at % across, at / across);
                 let along = shares(column, across, from_width, 0);
                 let down = shares(row, down, from_height, 1);
-                // Sums of the red weighed by its alpha, and of the alpha.
+                // Sums of the red multiplied by its alpha, and of the alpha.
                 let (red, alpha) = before.as_chunks::<4>().0.iter().enumerate().fold(
                     (0.0, 0.0),
                     |(red, alpha), (from, texel)| {
-                        let share = along[from % from_width as usize]
-                            * down[from / from_width as usize]
-                            * f64::from(texel[3]);
-                        (red + share * f64::from(texel[0]), alpha + share)
+                        let share =
+                            along[from % from_width as usize] * down[from / from_width as usize];
+                        let [r, a] = [texel[0], texel[3]].map(f64::from);
+                        let (r, a) = match cutoff.filter(|_| level == 1) {
+                            Some(cutoff) if texel[3] < cutoff.get() => (0.0, 0.0),
+                            Some(_) => (r / a * 255.0, 255.0),
+                            None if straight => (r * a / 255.0, a),
+                            None => (r, a),
+                        };
+                        (red + share * r, alpha + share * a)
                     },
                 );
+                let red = if straight { red / alpha * 255.0 } else { red };
                 let shown = &read[at as usize * 4..][..4];
-                for (shown, mean) in [(shown[0], red / alpha), (shown[3], alpha)] {
+                for (shown, mean) in [(shown[0], red), (shown[3], alpha)] {
                     assert!(
                         (f64::from(shown) - mean).abs() <= 1.0,
-                        "{image:?} in {size:?}, straight {straight}, level {level}, texel \
+                        "{image:?} in {size:?}, straight {straight}, cutoff {cutoff:?}, level {level}, texel \
                          {column}, {row}: {shown}, not {mean:.2}"
                     );
                 }

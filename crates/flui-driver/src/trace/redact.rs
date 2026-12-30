@@ -35,7 +35,7 @@ use super::handles::{Place, WireSchema, WireString, kind_of};
 /// a reload report names, the element path a log entry names (it holds the keys the author
 /// gave, which can quote the app's data), what an audit found and why it could not judge (they quote
 /// the text on screen), and the lines a process wrote to its standard error,
-/// which can quote anything the app held, and what a dialog says and is answered with: its labels, its
+/// which can quote anything the app held, how a render object is configured, and what a dialog says and is answered with: its labels, its
 /// folder, the names and paths of files.
 pub const TEXT_FIELDS: &[&str] = &[
     "accept_label",
@@ -58,6 +58,7 @@ pub const TEXT_FIELDS: &[&str] = &[
     "path",
     "paths",
     "reason",
+    "set",
     "stderr",
     "suggested_name",
     "text",

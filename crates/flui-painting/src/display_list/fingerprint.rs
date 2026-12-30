@@ -881,7 +881,7 @@ impl<S: Sink> Fingerprint<S> {
                 emissive_texture,
                 occlusion_texture,
                 occlusion_strength,
-                alpha_blend,
+                alpha_mode,
                 double_sided,
             } = &inst.material;
             for &v in base_color {
@@ -892,7 +892,10 @@ impl<S: Sink> Fingerprint<S> {
             for &v in emissive {
                 self.f32(v);
             }
-            self.bool(*alpha_blend);
+            self.tag(alpha_mode);
+            if let crate::scene3d::AlphaMode::Cutout { cutoff } = alpha_mode {
+                self.f32(*cutoff);
+            }
             self.bool(*double_sided);
             self.0.write_u32(surface_size.0);
             self.0.write_u32(surface_size.1);

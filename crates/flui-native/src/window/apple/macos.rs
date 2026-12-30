@@ -30,6 +30,7 @@ pub(crate) mod cursor;
 pub(crate) mod delegate;
 pub(crate) mod ext;
 mod menus;
+mod native_views;
 mod popups;
 mod redraw;
 mod screen;
@@ -64,6 +65,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use flui_foundation::geometry::{Bounds, Point, Size};
+use flui_platform::native_view::{NativeViewLayer, NativeViewPlaces, NativeViewsOfFrame};
 use flui_platform::{
     AdmittedCommand, ApplyError, SizeConstraints, WindowCapabilities, WindowCommand, WindowFrame,
     WindowGeometry, WindowMode, WindowPosition, WindowState,
@@ -99,10 +101,12 @@ use crate::host_window::HostWindow;
 use crate::owner::apple::MacOSLoop;
 use crate::owner::apple::layer_frames::{LayerFrames, LayerRefresh};
 use crate::owner::apple::macos::content_view::{self, ViewHooks};
+use crate::owner::apple::macos::native_views::create_root;
 use crate::owner::apple::macos::{ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry};
 use crate::owner::apple::pump_delivery::FollowedDelivery;
 use crate::owner::apple::timed_frame::TimedFrame;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
+use crate::owner::signal::OwnerSignal;
 use crate::owner::window_roster::WindowRoster;
 
 use crate::{
@@ -140,16 +144,20 @@ pub struct MacOSWindow {
     /// the platform has, whatever address AppKit gives the next `NSWindow`.
     id: WindowId,
 
+    /// Holds FLUI's view, under it the native views of the window (ADR-0577 §4) and a material
+    /// under those: the window's content view, or what glass holds. [`Drop`] releases it with the
+    /// window, before the view.
+    root: ManuallyDrop<Retained<NSView>>,
+
     /// This window's `FLUIContentView` (NSView*): the view that receives
     /// input, IME and appearance changes, draws on `updateLayer`, carries the
     /// accessibility bridge, and is the `ns_view` of the raw window handle.
     ///
     /// Fixed for the window's lifetime and read from here, never from
-    /// `-[NSWindow contentView]`: a backdrop material makes an
-    /// `NSVisualEffectView` the content view and re-parents this view inside
-    /// it. The wrapper owns it: it outlives every re-parenting, and the
-    /// window's [`Drop`] releases it after detaching what is hooked to it and
-    /// releasing the NSWindow, or keeps it if a detach failed.
+    /// `-[NSWindow contentView]`, which is the root or the glass around it.
+    /// The wrapper owns it: it outlives the root, and the window's [`Drop`]
+    /// releases it after detaching what is hooked to it and releasing the
+    /// NSWindow, or keeps it if a detach failed.
     view: ManuallyDrop<Retained<content_view::FluiContentView>>,
 
     /// What the window keeps of itself between AppKit's notifications. Only
@@ -228,6 +236,8 @@ pub struct MacOSWindow {
     snapshot: Arc<WindowStateCell>,
 
     popups: popups::Popups,
+
+    native_views: native_views::WindowViews,
 
     /// What it has in the application's menu bar.
     menus: menus::Menus,
@@ -757,7 +767,8 @@ impl MacOSWindow {
             view: objc_address(&content_view),
             closed: Arc::clone(&closed),
         };
-        ns_window.setContentView(Some(&content_view));
+        let root = create_root(&content_view, main);
+        ns_window.setContentView(Some(&root));
         // The scale the window's metrics, and so its drawables, are sized by.
         content_view::set_layer_contents_scale(&content_view, scale);
 
@@ -770,6 +781,7 @@ impl MacOSWindow {
             ns_window: ManuallyDrop::new(ns_window),
             main,
             id,
+            root: ManuallyDrop::new(root),
             view: ManuallyDrop::new(content_view),
             state: RefCell::new(MacOSWindowState {
                 bounds: Bounds {
@@ -810,6 +822,7 @@ impl MacOSWindow {
             displays: OnceCell::new(),
             snapshot,
             popups: popups::Popups::default(),
+            native_views: native_views::WindowViews::default(),
             menus: menus::Menus::default(),
             wait_end_read: Cell::new(WaitEndRead::default()),
         });
@@ -910,6 +923,16 @@ impl UnshownWindow {
         window
             .delivery
             .resume_through_signal(&owner.loop_control.owner_signal, &turn);
+        let views = Rc::downgrade(&window);
+        window.native_views.follow_through(OwnerSignal::owner_wake(
+            &owner.loop_control.owner_signal,
+            &turn,
+            move || {
+                if let Some(window) = views.upgrade() {
+                    window.follow_native_views();
+                }
+            },
+        ));
         window.install_loop_control(Arc::downgrade(&owner.loop_control));
         window.install_wake_pump(owner.wake_pump.downgrade_ticks());
         window.bind_displays(Arc::clone(&owner.displays));
@@ -974,6 +997,10 @@ struct MacOSSurface {
     retirement: Retirement,
     /// The window's frames, which the renderer presents.
     frames: Arc<LayerFrames>,
+    /// Where they show the window's native views.
+    native_views: Arc<NativeViewPlaces>,
+    /// The window, which moves those views with its frames.
+    window: Arc<MainWeakWindow>,
 }
 
 impl MacOSSurface {
@@ -1043,6 +1070,23 @@ impl SurfaceTarget for MacOSSurface {
     /// ([`LayerFrames`]).
     fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
         self.frames.configured(chain.map(|chain| chain.latency));
+    }
+
+    fn native_view_layer(&self) -> Option<NativeViewLayer> {
+        self.native_views.layer()
+    }
+
+    /// Every frame of the window is drawn on the main thread (the raster lane is inline).
+    fn native_views_of_frame(&self, frame: NativeViewsOfFrame<'_>) {
+        if let Some(window) = self.window.upgrade() {
+            window.native_views_of_frame(frame);
+        }
+    }
+
+    fn native_views_settled(&self, presented: bool) {
+        if let Some(window) = self.window.upgrade() {
+            window.native_views_settled(presented);
+        }
     }
 
     /// What the window's next frame needs is guessed by what this one took.
@@ -1242,7 +1286,8 @@ objc2::define_class!(
     /// can take keyboard focus without a title bar. A plain borderless
     /// `NSWindow` answers `canBecomeKeyWindow` with `NO`, which would leave a
     /// window that is opened undecorated, or made undecorated later, deaf to
-    /// the keyboard. It also hears of the presses on its frame, which the system answers: they take
+    /// the keyboard. It also hears of the presses beside the page, which the system or a native view
+    /// answers: they take
     /// the menus away, those of every window it holds the roster of.
     struct FluiWindow;
 
@@ -1261,7 +1306,7 @@ objc2::define_class!(
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
             os_entry("sendEvent:", (), AfterPanic::Answer(|()| ()), || {
-                if content_view::is_press(event) && self.is_on_the_frame(event) {
+                if content_view::is_press(event) && self.is_beside_the_page(event) {
                     tell_pressed_outside(self.ivars());
                 }
                 // SAFETY: `NSWindow`'s own method, with the event it was sent.
@@ -1272,16 +1317,33 @@ objc2::define_class!(
 );
 
 impl FluiWindow {
-    /// Whether the press `event` is on what AppKit draws around or over the content: the title bar,
-    /// the traffic lights, an edge.
-    fn is_on_the_frame(&self, event: &NSEvent) -> bool {
+    /// Whether the press `event` is on none of FLUI's own: on what AppKit draws around or over the
+    /// content (the title bar, the traffic lights, an edge), or on a native view.
+    fn is_beside_the_page(&self, event: &NSEvent) -> bool {
         let Some(content) = self.contentView() else {
             return true;
         };
         // SAFETY: a plain query of the live view.
         let around = unsafe { content.superview() };
         let hit = around.and_then(|around| around.hitTest(event.locationInWindow()));
-        hit.is_none_or(|hit| !hit.isDescendantOf(&content))
+        hit.is_none_or(|hit| {
+            hit.downcast_ref::<content_view::FluiContentView>()
+                .is_none()
+        })
+    }
+
+    /// Has the host's window this is the AppKit half of, once it is shown, look for the keyboard.
+    fn tell_of_the_keyboard(&self) {
+        let Some(windows) = self.ivars().upgrade() else {
+            return;
+        };
+        for window in windows.walk() {
+            if let Some(window) = MacOSWindow::among(&*window)
+                && std::ptr::addr_eq(window.ns_window(), self)
+            {
+                window.keyboard_moves();
+            }
+        }
     }
 }
 
@@ -1433,6 +1495,8 @@ impl PlatformWindow for MacOSWindow {
             closed: Arc::clone(&self.closed),
             retirement: self.delivery.retirement(),
             frames: Arc::clone(content_view::frames(&self.view)),
+            native_views: self.native_views.places(),
+            window: self.redraw().window(),
         })
     }
 
@@ -1512,6 +1576,11 @@ impl PlatformWindow for MacOSWindow {
             }
             WindowCommand::Popup(command) => {
                 self.ask_popup(command);
+                return Ok(());
+            }
+            // Answered at the owner's next turn, through the window's handler.
+            WindowCommand::NativeView(command) => {
+                self.ask_native_view(command);
                 return Ok(());
             }
             // Admission passes `None` alone: no screen is turned for a window.
@@ -1601,7 +1670,7 @@ impl PlatformWindow for MacOSWindow {
             (shown, replaced)
         };
         if let Some(shown) = shown {
-            shown.ns_cursor().set();
+            content_view::show_cursor(&self.view, &shown.ns_cursor());
         }
         drop(replaced);
         Ok(())
@@ -1791,7 +1860,7 @@ impl MacOSWindow {
             tracing::warn!(%error, "the mouse could not be attached to the cursor again");
         }
         content_view::set_pointer_locked(&self.view, false);
-        shown.ns_cursor().set();
+        content_view::show_cursor(&self.view, &shown.ns_cursor());
         true
     }
 
@@ -1896,7 +1965,7 @@ impl MacOSWindow {
             (shown, replaced)
         };
         if let Some(shown) = shown {
-            shown.ns_cursor().set();
+            content_view::show_cursor(&self.view, &shown.ns_cursor());
         }
         drop((made, replaced));
     }
@@ -1925,6 +1994,7 @@ impl Drop for MacOSWindow {
         if !self.closed.swap(true, Ordering::SeqCst) {
             crate::owner::panic_boundary::contain_owner_callback(|| {
                 let mut failure = flui_foundation::panic::FirstPanic::new();
+                self.close_native_views(&mut failure);
                 self.take_popups(&mut failure);
                 failure.resume();
             });
@@ -1964,13 +2034,16 @@ impl Drop for MacOSWindow {
         // SAFETY: `Drop` runs once, and nothing reads `self.ns_window` after
         // this.
         let mut ns_window = Some(unsafe { ManuallyDrop::take(&mut self.ns_window) });
+        // SAFETY: as above, for `self.root`.
+        let mut root = Some(unsafe { ManuallyDrop::take(&mut self.root) });
         super::teardown::take_apart(
             view,
             &mut [&mut || a11y.detach(), &mut || text.detach()],
             // The wrapper owns the `alloc`/`init` +1 of the window
             // (`releasedWhenClosed` is off): this is the one balancing
-            // release, on the owner thread.
-            &mut || drop(ns_window.take()),
+            // release, on the owner thread. The root goes with it, so that
+            // the view is held by nothing but the wrapper.
+            &mut || drop((ns_window.take(), root.take())),
             |step| crate::owner::apple::macos::run_cleanup_guarded(step),
         );
     }
@@ -2012,6 +2085,7 @@ impl MacOSWindow {
         self.snapshot
             .publish_report(&self.delivery, || self.sample_state());
         self.popups_follow();
+        self.native_views_follow();
     }
 
     /// Read the window again for its state publisher, announcing nothing.

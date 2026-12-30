@@ -1224,12 +1224,17 @@ impl ViewState<MenuRow> for MenuRowState {
                 .toggled(Toggled::from_bool(on)),
             None => semantics.role(SemanticsRole::MenuItem),
         };
-        match (&view.shows, &view.tail) {
-            (RowShows::Submenu(_), _) => {
+        match &view.shows {
+            RowShows::Submenu(_) => {
                 semantics = semantics.has_popup(HasPopup::Menu).expanded(is_open);
             }
-            (RowShows::Item(_), Some(key)) => semantics = semantics.keyboard_shortcut(&**key),
-            (RowShows::Item(_), None) => {}
+            // As `aria-keyshortcuts` writes them, not as the row draws the first.
+            RowShows::Item(item) => {
+                let keys = SingleActivator::aria_list(item.keys());
+                if !keys.is_empty() {
+                    semantics = semantics.keyboard_shortcut(keys);
+                }
+            }
         }
         if !enabled {
             semantics = semantics.enabled(false);

@@ -10,6 +10,7 @@ mod inline_content;
 mod linked_text;
 mod placeholder_press;
 mod primary_selection;
+mod replaced;
 mod rich_text;
 mod selection_area;
 mod selection_menu;
@@ -50,7 +51,7 @@ pub use selection_menu::{
     DefaultSelectionControls, MagnifierInfo, PlainMagnifier, PopupOrigin, SelectionMagnifier,
     SelectionMenu, SelectionMenuPolicy, SelectionPopup, ToolbarItems, ToolbarItemsController,
     ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState, ToolbarPlacement,
-    ToolbarPlacementWatch, ToolbarSide,
+    ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold, ToolbarUnfoldState,
 };
 pub(crate) use selection_menu::{
     MagnifierChoice, MenuHost, MenuOpening, MenuSettings, ShowSelectionMenu, ToolbarAnchors,

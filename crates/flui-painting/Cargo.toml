@@ -80,6 +80,8 @@ rustc-hash = { workspace = true }
 glam = { workspace = true }
 # The canvas paint pool, inline for the few paints one recording holds.
 smallvec = { workspace = true }
+# The text of a span; no public item names it.
+smol_str = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Native WGSL AST + type validation in `FragmentProgram::try_new`; wasm32 leaves
@@ -120,7 +122,7 @@ libfuzzer-sys = { workspace = true }
 default = ["bundled-fonts"]
 # Serialize the style values (colours, borders, decorations, text styles) and the geometry
 # they hold. The display list carries no serde (ADR-0066).
-serde = ["dep:serde", "flui-foundation/serde", "cursor-icon/serde"]
+serde = ["dep:serde", "flui-foundation/serde", "cursor-icon/serde", "smol_str/serde"]
 
 # bundled-fonts: embed Roboto Regular. Every `FontCollection` holds it and
 # binds its generic families to it, and a host feed adds a host face of a
@@ -166,7 +168,7 @@ ktx2-software-decode = ["dep:texture2ddecoder"]
 # that names the adapter they were drawn on), which ADR-0400 §6 places here so
 # every crate's goldens and the testing kit compare with the same code. Off by
 # default: no application links it.
-pixels = ["dep:image", "dep:toml", "dep:serde"]
+pixels = ["dep:image", "dep:toml", "dep:serde", "flui-foundation/testing"]
 
 # testing: opt-in painting test harness (`crate::testing`) — a `record`
 # builder for `DisplayList`s plus diagnostics helpers. Off by default;

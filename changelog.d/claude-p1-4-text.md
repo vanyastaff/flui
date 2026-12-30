@@ -6,5 +6,5 @@
   card flip rasterizes no glyph after its first frame off the identity and evicts none
   ([ADR-0430](/docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)).
 - **`flui-engine`**: a rotated or skewed glyph outside the clip's scissor costs no GPU instance.
-- **`flui-painting`**: painting a short one-line label allocates its text and its
-  `Arc<ShapedParagraph>` and nothing else; a label change allocates 31 times a frame, down from 36.
+- **`flui-painting`**: painting a short one-line label allocates its
+  `Arc<ShapedParagraph>` alone; a label change allocates 31 times a frame, down from 36.

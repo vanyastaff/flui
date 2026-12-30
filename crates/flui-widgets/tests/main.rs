@@ -150,6 +150,8 @@ mod editable_text_lines;
 mod editable_text_platform_selection;
 #[path = "editable_text_spelling.rs"]
 mod editable_text_spelling;
+#[path = "editing_model.rs"]
+mod editing_model;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
@@ -248,6 +250,8 @@ mod modal_barrier;
 mod modal_route;
 #[path = "motion.rs"]
 mod motion;
+#[path = "moving_decoration.rs"]
+mod moving_decoration;
 mod native_view;
 #[path = "navigator.rs"]
 mod navigator;
@@ -382,6 +386,9 @@ mod sliver_table_reveal;
 mod sliver_visibility;
 #[path = "snap_step.rs"]
 mod snap_step;
+#[path = "space_3d.rs"]
+mod space_3d;
+mod spoken_language;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "sticky_rows.rs"]

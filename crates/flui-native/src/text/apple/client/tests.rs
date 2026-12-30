@@ -2031,6 +2031,25 @@ fn a_focus_move_between_fields_keeps_the_keyboard_and_leaves_the_old_field_once(
     );
 }
 
+/// The user may put the keyboard away while the field keeps the page's focus:
+/// a tap on the field tells the context of it again.
+#[test]
+fn a_field_that_asks_for_the_keyboard_is_told_of_again() {
+    let client = TextClient::for_uikit();
+    let context = Rc::new(Context::default());
+    client.bind(Rc::clone(&context) as Rc<dyn InputContext>);
+    let field = InMemoryTextStore::new("one");
+    let other = InMemoryTextStore::new("two");
+    client.focus_store(Some(as_store(&field)));
+    let told = || context.statuses.borrow().len();
+    let before = told();
+    client.show_keyboard(&as_store(&other));
+    assert_eq!(told(), before, "a field without the focus has no say");
+    client.show_keyboard(&as_store(&field));
+    assert_eq!(told(), before + 1);
+    assert!(context.statuses.borrow()[before].is_some());
+}
+
 /// A retired client keeps no store alive: the field an edit menu was last
 /// offered over is let go with the focused one.
 #[test]

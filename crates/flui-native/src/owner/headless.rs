@@ -422,6 +422,9 @@ pub(crate) struct HeadlessState {
     /// system; `None`, the default: its windows have no drag source
     /// ([`HeadlessPlatform::with_os_drag`](crate::testing::HeadlessPlatform::with_os_drag)).
     pub(crate) os_drag_start: Option<OsDragStart>,
+    /// The desktop's bell, `None` by default
+    /// ([`HeadlessPlatform::with_bell`](crate::testing::HeadlessPlatform::with_bell)).
+    pub(crate) bell: Option<flui_platform::capability::Bell>,
     pub(crate) owner_signal: Weak<crate::owner::signal::OwnerSignal>,
     pub(crate) owner_turn: std::rc::Weak<crate::owner::signal::OwnerTurnSlot>,
     /// What the platform delivers to the application's handler, which `run`
@@ -572,6 +575,7 @@ impl HeadlessLoop {
                 held: None,
             })),
             os_drag_start: None,
+            bell: None,
             owner_signal: Weak::new(),
             owner_turn: std::rc::Weak::new(),
             notices: H::notices(&app),
@@ -880,6 +884,18 @@ impl host::Loop for HeadlessLoop {
     }
 }
 
+/// What the desktop around the headless platform has.
+#[cfg(feature = "scripted")]
+impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
+    /// Give the desktop a bell, as an X server has one. Without it the
+    /// platform has none.
+    #[must_use]
+    pub fn with_bell(self, bell: flui_platform::capability::Bell) -> Self {
+        self.owner().with_state(|state| state.bell = Some(bell));
+        self
+    }
+}
+
 impl host::Launch for HeadlessLoop {
     /// Only a page has an origin.
     fn page_origin(&self) -> Option<String> {
@@ -892,6 +908,10 @@ impl host::Launch for HeadlessLoop {
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
+    }
+
+    fn bell(&self) -> Option<flui_platform::capability::Bell> {
+        self.with_state(|state| state.bell.clone())
     }
 }
 

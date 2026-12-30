@@ -18,7 +18,7 @@
 //! its own: its scales are kept, and the rotation and shear are left for the caller to take
 //! from the other endpoint ([`Decomposed::Collapsed`]).
 
-use crate::geometry::Matrix4;
+use crate::geometry::{Matrix4, UnitQuaternion};
 
 /// A matrix split into parts that interpolate independently.
 #[derive(Debug, Clone, Copy)]
@@ -29,8 +29,7 @@ pub(super) struct Parts {
     scale: [f64; 3],
     /// Shear `(xy, xz, yz)`.
     skew: [f64; 3],
-    /// Unit quaternion `(x, y, z, w)`.
-    rotation: [f64; 4],
+    rotation: UnitQuaternion,
 }
 
 /// The outcome of decomposing one endpoint.
@@ -103,58 +102,6 @@ fn solve_transposed(c: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// Unit quaternion `(x, y, z, w)` of the rotation with orthonormal columns `q`
-/// (Shepperd's method: divide by the largest of the four candidate magnitudes).
-fn quaternion(q: [[f64; 3]; 3]) -> [f64; 4] {
-    // r[row][col] = q[col][row]
-    let r = |row: usize, col: usize| q[col][row];
-    let trace = r(0, 0) + r(1, 1) + r(2, 2);
-    let quat = if trace > 0.0 {
-        let s = (trace + 1.0).sqrt() * 2.0;
-        [
-            (r(2, 1) - r(1, 2)) / s,
-            (r(0, 2) - r(2, 0)) / s,
-            (r(1, 0) - r(0, 1)) / s,
-            s / 4.0,
-        ]
-    } else if r(0, 0) > r(1, 1) && r(0, 0) > r(2, 2) {
-        let s = (1.0 + r(0, 0) - r(1, 1) - r(2, 2)).sqrt() * 2.0;
-        [
-            s / 4.0,
-            (r(0, 1) + r(1, 0)) / s,
-            (r(0, 2) + r(2, 0)) / s,
-            (r(2, 1) - r(1, 2)) / s,
-        ]
-    } else if r(1, 1) > r(2, 2) {
-        let s = (1.0 + r(1, 1) - r(0, 0) - r(2, 2)).sqrt() * 2.0;
-        [
-            (r(0, 1) + r(1, 0)) / s,
-            s / 4.0,
-            (r(1, 2) + r(2, 1)) / s,
-            (r(0, 2) - r(2, 0)) / s,
-        ]
-    } else {
-        let s = (1.0 + r(2, 2) - r(0, 0) - r(1, 1)).sqrt() * 2.0;
-        [
-            (r(0, 2) + r(2, 0)) / s,
-            (r(1, 2) + r(2, 1)) / s,
-            s / 4.0,
-            (r(1, 0) - r(0, 1)) / s,
-        ]
-    };
-    normalized(quat)
-}
-
-fn normalized(q: [f64; 4]) -> [f64; 4] {
-    let norm = q[0].hypot(q[1]).hypot(q[2]).hypot(q[3]);
-    if norm == 0.0 || !norm.is_finite() {
-        return IDENTITY_ROTATION;
-    }
-    q.map(|v| v / norm)
-}
-
-const IDENTITY_ROTATION: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
-
 /// Decomposes `matrix` (finite elements expected; the caller filters the rest).
 pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
     let m33 = at(&matrix.m, 3, 3);
@@ -210,7 +157,7 @@ pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
             translation,
             scale,
             skew: [0.0; 3],
-            rotation: IDENTITY_ROTATION,
+            rotation: UnitQuaternion::IDENTITY,
         });
     };
 
@@ -232,7 +179,7 @@ pub(super) fn decompose(matrix: &Matrix4) -> Decomposed {
         translation,
         scale,
         skew,
-        rotation: quaternion(axes),
+        rotation: UnitQuaternion::from_columns(axes),
     })
 }
 
@@ -264,30 +211,13 @@ impl Parts {
             translation: std::array::from_fn(|i| mix(self.translation[i], other.translation[i])),
             scale: std::array::from_fn(|i| mix(self.scale[i], other.scale[i])),
             skew: std::array::from_fn(|i| mix(self.skew[i], other.skew[i])),
-            rotation: slerp(self.rotation, other.rotation, t),
+            rotation: self.rotation.slerp(other.rotation, t),
         }
     }
 
     /// `P · T · R · K · S` as a matrix.
     pub(super) fn recompose(&self) -> Matrix4 {
-        let [x, y, z, w] = self.rotation;
-        let q = [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y + z * w),
-                2.0 * (x * z - y * w),
-            ],
-            [
-                2.0 * (x * y - z * w),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (y * z + x * w),
-            ],
-            [
-                2.0 * (x * z + y * w),
-                2.0 * (y * z - x * w),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ];
+        let q = self.rotation.columns();
         let [s0, s1, s2] = self.scale;
         let [xy, xz, yz] = self.skew;
         let add = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -308,26 +238,4 @@ impl Parts {
         m[15] = dot(pi, t) + pw;
         Matrix4 { m }
     }
-}
-
-/// Spherical interpolation of unit quaternions along the shorter arc; `t` extrapolates
-/// along the same great circle.
-fn slerp(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
-    let cos = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    let b = if cos < 0.0 { b.map(|v| -v) } else { b };
-    // The angle from the chord and the sum keeps its precision for nearly equal
-    // rotations, where `acos(cos)` loses it, so extrapolation stays on the great
-    // circle however far `t` carries a tiny arc.
-    let norm = |v: [f64; 4]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
-    let chord = norm(std::array::from_fn(|i| a[i] - b[i]));
-    let sum = norm(std::array::from_fn(|i| a[i] + b[i]));
-    let theta = 2.0 * chord.atan2(sum);
-    let sin = theta.sin();
-    let (wa, wb) = if sin == 0.0 {
-        // The same rotation: every weighting of it is that rotation.
-        (1.0 - t, t)
-    } else {
-        (((1.0 - t) * theta).sin() / sin, (t * theta).sin() / sin)
-    };
-    normalized(std::array::from_fn(|i| wa * a[i] + wb * b[i]))
 }

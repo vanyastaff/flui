@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fastrand::Rng;
 
-use super::screen::{Attempt, Deed, Move, Offer, Screen, Shown, State, Who};
-use super::step::Step;
+use super::screen::{Attempt, Deed, Move, Offer, Place, Screen, Shown, State, Who};
+use super::step::{Act, Gesture, Step};
 
 /// One choice in this many follows the mix alone.
 const WANDER: u32 = 16;
@@ -167,13 +167,23 @@ struct First {
     offered: BTreeSet<Attempt>,
 }
 
+/// Steps that lead from a state back to it.
+#[derive(Debug, Clone)]
+pub(super) struct Round {
+    /// The way to where it begins, from what the app opens on.
+    pub(super) way: Vec<Step>,
+    pub(super) steps: Vec<Step>,
+    /// Where it begins and ends.
+    pub(super) state: State,
+}
+
 /// The shortest known way to a place, a screen or a state of one.
 struct Way<'m, P> {
     length: usize,
     /// What it begins with.
     first: Option<Attempt>,
-    /// Its last step, and the place that was taken in.
-    last: Option<(P, &'m Step)>,
+    /// Its last step, what that did, and the place it was taken in.
+    last: Option<(P, Attempt, &'m Step)>,
 }
 
 /// The shortest known ways from `from`, the nearest `most` places first. `leads` says where what is done in
@@ -207,7 +217,7 @@ fn ways<'m, P: Copy + Ord, L: Iterator<Item = (Attempt, P, &'m Step)>>(
                 continue;
             }
             let (length, first) = (length + 1, first.or(Some(what)));
-            let last = Some((at, step));
+            let last = Some((at, what, step));
             let way = Way {
                 length,
                 first,
@@ -220,16 +230,36 @@ fn ways<'m, P: Copy + Ord, L: Iterator<Item = (Attempt, P, &'m Step)>>(
     ways
 }
 
-/// The steps of the way to `to`, the first one first; none where no way leads there.
-fn walk<P: Copy + Ord>(ways: &BTreeMap<P, Way<'_, P>>, to: P) -> Option<Vec<Step>> {
+/// The steps of the way to `to`, the first one first, each with what it does and the place it leads to; none
+/// where no way leads there.
+fn walk<P: Copy + Ord>(
+    ways: &BTreeMap<P, Way<'_, P>>,
+    mut to: P,
+) -> Option<Vec<(Attempt, P, Step)>> {
     let mut steps = Vec::new();
     let mut way = ways.get(&to)?;
-    while let Some((before, step)) = way.last {
-        steps.push(step.clone());
-        way = ways.get(&before)?;
+    while let Some((before, what, step)) = way.last {
+        steps.push((what, to, step.clone()));
+        to = before;
+        way = ways.get(&to)?;
     }
     steps.reverse();
     Some(steps)
+}
+
+/// As [`steps_of`], and the app is waited for after each, whatever the haste it was first taken in.
+fn awaited<P>(walk: Vec<(Attempt, P, Step)>) -> Vec<Step> {
+    let steps = steps_of(walk).into_iter();
+    steps
+        .map(|step| Step {
+            hurried: false,
+            ..step
+        })
+        .collect()
+}
+
+fn steps_of<P>(walk: Vec<(Attempt, P, Step)>) -> Vec<Step> {
+    walk.into_iter().map(|(.., step)| step).collect()
 }
 
 /// The most a place another than the first of `ways` promises for the way there, which is `before` steps
@@ -546,13 +576,99 @@ impl Map {
 
     /// The steps of the shortest known way from what the app opens on to `to`: to the state, or else to
     /// a like one of its screen.
-    pub(super) fn way_to(&self, to: &Shown) -> Option<Vec<Step>> {
+    pub(super) fn way_to(&self, (screen, state): Place) -> Option<Vec<Step>> {
         let First { at, offered } = self.first.as_ref()?;
         let states = ways(at.1, usize::MAX, offered, |at| self.leads_on(at));
-        walk(&states, to.state).or_else(|| {
+        walk(&states, state).map(steps_of).or_else(|| {
             let screens = ways(at.0, usize::MAX, offered, |at| self.leads(at));
-            walk(&screens, to.screen)
+            walk(&screens, screen).map(steps_of)
         })
+    }
+
+    /// The rounds known: steps that lead from a state back to it. Those by way of another screen come first,
+    /// since what a screen leaves behind is left each time it closes; then those a person would go, by taps and
+    /// in few steps. Each presses something none before it does, or comes to another screen by it.
+    pub(super) fn rounds(&self) -> Vec<Round> {
+        let Some(First { at, offered }) = self.first.as_ref() else {
+            return Vec::new();
+        };
+        let ways_there = ways(at.1, NEAREST, offered, |at| self.leads_by_pointer(at));
+        let mut known = Vec::new();
+        for (&state, way) in &ways_there {
+            for (what, to, step) in self.leads_by_pointer(state) {
+                let back = if to != state {
+                    self.way_between(to, state)
+                } else if self.runs_code(state, what) {
+                    Some(Vec::new())
+                } else {
+                    // Nothing of the app's ran that could keep anything.
+                    None
+                };
+                if let Some(back) = back {
+                    let steps = std::iter::once((what, to, step.clone())).chain(back);
+                    known.push((state, way.length, steps.collect::<Vec<_>>()));
+                }
+            }
+        }
+        known.sort_by_cached_key(|(state, away, steps)| {
+            let stays = steps
+                .iter()
+                .all(|(_, to, _)| self.screen_of(*to) == self.screen_of(*state));
+            let effort: u32 = steps.iter().map(|(.., step)| effort(step)).sum();
+            (stays, effort, steps.len(), *away)
+        });
+        let mut done = BTreeSet::new();
+        let mut rounds = Vec::new();
+        for (state, _, steps) in known {
+            let mut is_new = false;
+            for (what, to, _) in &steps {
+                is_new |= done.insert((what.of.on, self.screen_of(*to)));
+            }
+            if is_new && let Some(way) = walk(&ways_there, state) {
+                rounds.push(Round {
+                    way: awaited(way),
+                    steps: awaited(steps),
+                    state,
+                });
+            }
+        }
+        rounds
+    }
+
+    /// The steps of the shortest known way from a state to another, by pointers alone.
+    fn way_between(&self, from: State, to: State) -> Option<Vec<(Attempt, State, Step)>> {
+        let begins = self.leads_by_pointer(from).map(|(what, ..)| what).collect();
+        walk(
+            &ways(from, NEAREST, &begins, |at| self.leads_by_pointer(at)),
+            to,
+        )
+    }
+
+    /// As [`Self::way_between`], for its steps alone.
+    pub(super) fn steps_between(&self, from: State, to: State) -> Option<Vec<Step>> {
+        self.way_between(from, to).map(awaited)
+    }
+
+    fn screen_of(&self, state: State) -> Option<Screen> {
+        self.states.get(&state).map(|stood| stood.screen)
+    }
+
+    /// Whether any of the app's code ever ran for `what` on the screen of `state`.
+    fn runs_code(&self, state: State, what: Attempt) -> bool {
+        self.screen_of(state)
+            .and_then(|screen| self.known(screen, what.of))
+            .is_some_and(|tried| tried.ran)
+    }
+
+    /// As [`Self::leads_on`], the least effort first, and but for the keys: what one comes to is up to what
+    /// holds the focus.
+    fn leads_by_pointer(&self, state: State) -> impl Iterator<Item = (Attempt, State, &Step)> {
+        let leads = self.leads_on(state);
+        let mut leads: Vec<_> = leads
+            .filter(|(.., step)| step.element().is_some())
+            .collect();
+        leads.sort_by_key(|(.., step)| effort(step));
+        leads.into_iter()
     }
 
     /// The screens that what was done on `screen` leads to, but for what has misled too often.
@@ -570,6 +686,15 @@ impl Map {
         stood
             .flat_map(|stood| &stood.to)
             .map(|(what, (to, step))| (*what, *to, step))
+    }
+}
+
+/// How much there is to a step, against others that lead to the same.
+const fn effort(step: &Step) -> u32 {
+    match &step.act {
+        Act::On(_, Gesture::Tap) => 0,
+        Act::On(_, Gesture::DoubleTap | Gesture::LongPress | Gesture::DragTo(_)) => 2,
+        Act::On(..) | Act::Press(_) => 1,
     }
 }
 
@@ -742,10 +867,10 @@ mod tests {
         let to_the_room = chosen(&map, &hall);
         assert!(to_the_room[0] > 900, "the way leads there: {to_the_room:?}");
         for _ in 0..3 {
-            assert!(map.way_to(&room).is_some());
+            assert!(map.way_to(room.place()).is_some());
             map.missed(&hall, tap(&hall, 0));
         }
-        assert!(map.way_to(&room).is_none());
+        assert!(map.way_to(room.place()).is_none());
         let stays = chosen(&map, &hall);
         assert!(stays[1] > 100, "the other move has its turn: {stays:?}");
     }
@@ -865,7 +990,7 @@ mod tests {
         assert!(ways > 90, "the way to the search: {ways}");
         // It is a way no more once it has left the app.
         map.leaves(&here, rows[2]);
-        assert!(map.way_to(&window(&["look"])).is_none());
+        assert!(map.way_to(window(&["look"]).place()).is_none());
         assert!((0..100).all(|seed| row(&map, seed) == 1));
     }
 
@@ -1019,7 +1144,7 @@ mod tests {
         // Beyond `b` lies a screen with a lot to do; from `a` there is no telling how to reach it.
         let room = window(&["one", "two"]);
         map.done(&on_b, key(&on_b), &outcome, &room);
-        assert!(map.way_to(&room).is_none());
+        assert!(map.way_to(room.place()).is_none());
         let led = (0..100).filter(|seed| {
             let next = map.choose(&mut Rng::with_seed(*seed), &on_b, false);
             next == Some(Next::Offer {

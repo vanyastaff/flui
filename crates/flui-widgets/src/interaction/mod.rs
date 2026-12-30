@@ -32,6 +32,7 @@ mod over_popups;
 pub(crate) mod page_actions;
 mod pan_claim_region;
 mod press;
+mod press_feedback;
 mod raw_button;
 pub(crate) mod raw_gesture_detector;
 pub(crate) mod recognizer_attachment;
@@ -82,6 +83,7 @@ pub use offstage::Offstage;
 pub(crate) use operation::Asker;
 pub use pan_claim_region::PanClaimRegion;
 pub use press::{BoundPress, Press};
+pub use press_feedback::{PressFeedback, PressFeedbackMode};
 pub use raw_button::RawButton;
 pub use raw_gesture_detector::{
     ContactAdmission, GestureRecognizerFactory, RawGestureDetector, RawGestureDetectorState,

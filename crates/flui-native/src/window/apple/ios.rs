@@ -48,7 +48,9 @@ use objc2_ui_kit::{
     UIKeyboardDidChangeFrameNotification, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification,
     UIKeyboardWillShowNotification, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress,
-    UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask, UITouch,
+    UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask,
+    UITextFieldTextDidBeginEditingNotification, UITextFieldTextDidEndEditingNotification,
+    UITextViewTextDidBeginEditingNotification, UITextViewTextDidEndEditingNotification, UITouch,
     UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView, UIWindow,
     UIWindowScene,
 };
@@ -83,9 +85,11 @@ use crate::window::screen_on::ScreenOn;
 use crate::window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell};
 use crate::{BootstrapError, PlatformError, PlatformProxy};
 use flui_foundation::PressId;
-use flui_foundation::geometry::{EdgeInsets, Size};
+use flui_foundation::geometry::{EdgeInsets, Rect, Size};
 use flui_platform::PlatformInput;
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::input::regions::InputRegionKind;
+use flui_platform::native_view::{NativeViewLayer, NativeViewPlaces, NativeViewsOfFrame};
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, WindowCapabilities, WindowCommand, WindowGeometry,
     WindowState,
@@ -94,10 +98,12 @@ use flui_platform::{
     Cursor, CursorError, PlatformWindow, RedrawRequester, SurfaceChange, SurfaceTarget,
     WindowExecutionState, WindowId, WindowMode, WindowOptions,
 };
+use native_views::WindowViews;
 use pointer_lock::PointerLocks;
 use status_bar::FluiViewController;
 pub(crate) use status_bar::IOSSystemChrome;
 
+mod native_views;
 mod pointer_lock;
 mod screen;
 #[cfg(target_abi = "sim")]
@@ -190,6 +196,12 @@ pub struct FluiViewIvars {
     /// Where the view tells what the system said of its scene's pointer
     /// lock; `None` on a device that locks no pointer.
     pointer_lock: Option<ViewPointerLock>,
+    /// The parts of the window whose presses are its native views', in points (ADR-0577 §6).
+    native_parts: RefCell<Vec<Rect<f64>>>,
+    /// The window's native views, which hear that the keyboard may have moved.
+    native_views: std::cell::OnceCell<std::rc::Weak<WindowViews>>,
+    /// A frame of a new size is drawn, which the transaction of the turn shows.
+    is_turning: Cell<bool>,
 }
 
 /// The process's lock owner and the window a content view tells it about:
@@ -249,8 +261,21 @@ define_class!(
             });
         }
 
+        /// Answers that a native view's part is not in this view, so that UIKit goes on to what
+        /// lies under it with a touch, a scroll, a hover or a drag. After a panic it is FLUI's.
+        #[unsafe(method(pointInside:withEvent:))]
+        fn point_inside(&self, point: NSPoint, event: Option<&UIEvent>) -> bool {
+            // SAFETY: `UIView`'s own method, with what it was asked with.
+            let is_inside: bool = unsafe { msg_send![super(self), pointInside: point, withEvent: event] };
+            is_inside
+                && !os_entry("pointInside:withEvent:", (), AfterPanic::Answer(|()| false), || {
+                    self.is_over_a_native_view(point)
+                })
+        }
+
         // UIKit's accessibility container methods, answered by the window's
-        // accessibility bridge once it has one, by `UIView` before.
+        // accessibility bridge once it has one, by `UIView` before. Where a
+        // native view is touched, the view under this one answers.
 
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
@@ -279,6 +304,9 @@ define_class!(
         #[unsafe(method(accessibilityHitTest:))]
         fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
             os_entry("accessibilityHitTest:", (), AfterPanic::Answer(|()| std::ptr::null_mut()), || {
+                if self.is_over_a_native_view(point) {
+                    return std::ptr::null_mut();
+                }
                 match self.bridge_hit_test(point) {
                     Some(element) => element,
                     // SAFETY: UIView declares this selector; its answer is
@@ -291,6 +319,9 @@ define_class!(
         #[unsafe(method(accessibilityHitTest:withEvent:))]
         fn accessibility_hit_test_with_event(&self, point: NSPoint, event: Option<&UIEvent>) -> *mut AnyObject {
             os_entry("accessibilityHitTest:withEvent:", (), AfterPanic::Answer(|()| std::ptr::null_mut()), || {
+                if self.is_over_a_native_view(point) {
+                    return std::ptr::null_mut();
+                }
                 match self.bridge_hit_test(point) {
                     Some(element) => element,
                     // SAFETY: UIKit's `UIAccessibilityHitTest` category on NSObject
@@ -375,6 +406,19 @@ define_class!(
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
             true
+        }
+
+        /// A native view may take the keyboard from this one, by a press or by its own code.
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            os_entry("FluiView resignFirstResponder", (), AfterPanic::Answer(|()| false), || {
+                // SAFETY: UIResponder declares this selector.
+                let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+                if resigned {
+                    self.keyboard_moves();
+                }
+                resigned
+            })
         }
 
         #[unsafe(method(pressesBegan:withEvent:))]
@@ -543,6 +587,7 @@ define_class!(
                 self.pin_for_native_callback();
                 crate::owner::panic_boundary::contain_owner_callback(|| {
                     self.keyboard_noticed(note, keyboard::Notice::Showing);
+                    self.keyboard_moves();
                 });
             });
         }
@@ -555,7 +600,18 @@ define_class!(
                 self.pin_for_native_callback();
                 crate::owner::panic_boundary::contain_owner_callback(|| {
                     self.keyboard_noticed(note, keyboard::Notice::Hiding);
+                    self.keyboard_moves();
                 });
+            });
+        }
+
+        /// The observer of UIKit's text fields and text views: one of a native view begins to be
+        /// edited or ends, which a keyboard of keys shows by nothing else.
+        #[unsafe(method(nativeFieldEdited:))]
+        fn native_field_edited(&self, _note: &NSNotification) {
+            os_entry("nativeFieldEdited:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                crate::owner::panic_boundary::contain_owner_callback(|| self.keyboard_moves());
             });
         }
 
@@ -685,6 +741,9 @@ impl FluiView {
             gesture_stamp: std::cell::Cell::new(None),
             keyboard: std::cell::Cell::new(None),
             pointer_lock,
+            native_parts: RefCell::default(),
+            native_views: std::cell::OnceCell::new(),
+            is_turning: Cell::new(false),
         }));
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; the
         // `super(this)` receiver is the partially-initialized allocation with
@@ -710,9 +769,9 @@ impl FluiView {
         this.addGestureRecognizer(&hover);
         this.install_indirect_recognizers(mtm);
         // SAFETY: the live view declares `keyboardWillChangeFrame:`,
-        // `keyboardDidChangeFrame:`, `keyboardWillShow:` and
-        // `keyboardWillHide:` above, each taking the one `NSNotification`
-        // argument the center sends, and the four names are UIKit's constant
+        // `keyboardDidChangeFrame:`, `keyboardWillShow:`,
+        // `keyboardWillHide:` and `nativeFieldEdited:` above, each taking the
+        // one `NSNotification` argument the center sends, and the names are UIKit's constant
         // strings, set before any code of the app runs and never written. The
         // center does not retain its observer and drops a selector observer
         // when it deallocates (iOS 9 and later, below the floor), so
@@ -731,6 +790,22 @@ impl FluiView {
                 ),
                 (sel!(keyboardWillShow:), UIKeyboardWillShowNotification),
                 (sel!(keyboardWillHide:), UIKeyboardWillHideNotification),
+                (
+                    sel!(nativeFieldEdited:),
+                    UITextFieldTextDidBeginEditingNotification,
+                ),
+                (
+                    sel!(nativeFieldEdited:),
+                    UITextFieldTextDidEndEditingNotification,
+                ),
+                (
+                    sel!(nativeFieldEdited:),
+                    UITextViewTextDidBeginEditingNotification,
+                ),
+                (
+                    sel!(nativeFieldEdited:),
+                    UITextViewTextDidEndEditingNotification,
+                ),
             ] {
                 center.addObserver_selector_name_object(&this, selector, Some(name), None);
             }
@@ -758,12 +833,9 @@ impl FluiView {
                 );
             }
         }
-        // Until the first frame the window shows this colour, which is that of the empty launch
-        // screen the bundle declares, light or dark: the launch screen seems to stay.
-        this.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
-        // A GPU-rendered surface is opaque, so tell UIKit not to composite
-        // anything behind it.
-        this.setOpaque(true);
+        // What lies under it, the window's colour or a native view, is seen where the layer it
+        // draws on lets it through. That layer says itself while it lets nothing.
+        this.setOpaque(false);
         this.sample_appearance();
         this
     }
@@ -1105,16 +1177,45 @@ impl FluiView {
     /// wait holds it, so the flag is cleared after the frame. The text sizes the frame lacks are answered
     /// on this thread, and the runtime draws it again inside this one delivery (ADR-0183).
     fn run_resized_frame(&self) {
-        let metal = self.metal_layers().pop();
-        if let Some(metal) = &metal {
-            metal.setPresentsWithTransaction(true);
-        }
-        let _metal = std::mem::DropGuard::new(metal, |metal| {
-            if let Some(metal) = metal {
-                metal.setPresentsWithTransaction(false);
-            }
+        self.ivars().is_turning.set(true);
+        self.present_with_transaction(true);
+        let _after = std::mem::DropGuard::new(self, |view| {
+            view.ivars().is_turning.set(false);
+            view.present_with_transaction(false);
         });
         self.run_asked_frame();
+    }
+
+    /// The frame that moved native views is presented. One of a new size may be drawn again in the
+    /// same delivery, and goes the way of the first.
+    fn native_views_settled(&self) {
+        self.present_with_transaction(self.ivars().is_turning.get());
+    }
+
+    /// Has the frames presented in the Core Animation transaction they are drawn in, or as soon as
+    /// the GPU has drawn them.
+    fn present_with_transaction(&self, does: bool) {
+        if let Some(metal) = self.metal_layers().pop() {
+            metal.setPresentsWithTransaction(does);
+        }
+    }
+
+    /// Whether `point`, in this view, is on a part of a native view that takes the presses. The far
+    /// edges of a part are not in it: what lies there has them.
+    fn is_over_a_native_view(&self, point: NSPoint) -> bool {
+        let is_in = |part: &Rect<f64>| {
+            (part.left()..part.right()).contains(&point.x)
+                && (part.top()..part.bottom()).contains(&point.y)
+        };
+        self.ivars().native_parts.borrow().iter().any(is_in)
+    }
+
+    /// The first responder may be another by the owner's next turn.
+    fn keyboard_moves(&self) {
+        let views = self.ivars().native_views.get();
+        if let Some(views) = views.and_then(std::rc::Weak::upgrade) {
+            views.keyboard_moves();
+        }
     }
 
     /// The layers wgpu's surfaces draw into, the live one last: each surface adds its own over the
@@ -1133,8 +1234,13 @@ impl FluiView {
         })
     }
 
-    /// Takes out the layers of surfaces released before the last one. The last keeps the picture on the
-    /// screen until the surface about to be made has drawn over it.
+    /// Whether the layer of a surface that went is under the live one.
+    fn has_covered_layers(&self) -> bool {
+        self.metal_layers().len() > 1
+    }
+
+    /// Takes out all but the last layer: before a surface is made that is the last picture, which stays
+    /// on the screen until the new surface has drawn over it, and after that the live one.
     fn remove_covered_layers(&self) {
         let mut layers = self.metal_layers();
         layers.pop();
@@ -1590,6 +1696,8 @@ struct NativeAttachment {
 
 struct NativeWindow {
     view: Retained<FluiView>,
+    /// The content of each scene's window: it holds the view and, under it, the native views.
+    root: Retained<UIView>,
     attachment: RefCell<Option<NativeAttachment>>,
 }
 
@@ -1599,6 +1707,7 @@ impl Drop for NativeWindow {
         self.view.invalidate_text_sizing();
         self.view.invalidate_display_link();
         self.view.removeFromSuperview();
+        self.root.removeFromSuperview();
         if let Some(attachment) = self.attachment.get_mut().take() {
             attachment.window.setHidden(true);
             attachment.window.setRootViewController(None);
@@ -1669,6 +1778,8 @@ pub struct IOSWindow {
     facets: WindowFacets,
     /// The published window state (ADR-0237).
     snapshot: WindowStateCell,
+    /// The native views under its surface (ADR-0577 §4).
+    native_views: Rc<WindowViews>,
 }
 
 impl IOSWindow {
@@ -1749,13 +1860,19 @@ impl IOSWindow {
                 Rc::downgrade(&delivery),
             );
         }
+        let of_keyboard = objc2::rc::Weak::from_retained(&view);
         let this = ViewRef {
             view: Retained::into_super(view.clone()),
             marker: mtm,
-            signal,
+            signal: signal.clone(),
             chrome: Rc::new(IOSSystemChrome(Arc::clone(&status_bar))),
             accessibility: view.ivars().accessibility.clone(),
             delivery: Rc::downgrade(&delivery),
+            keyboard_moves: Rc::new(move || {
+                if let Some(view) = of_keyboard.load() {
+                    view.keyboard_moves();
+                }
+            }),
         };
         let facets = positions.for_window(&this);
         let redraw = Arc::new(IOSRedraw {
@@ -1763,6 +1880,23 @@ impl IOSWindow {
             view: Arc::new(NativeOwner::new(objc2::rc::Weak::from_retained(&view), mtm)),
         });
         let _ = view.ivars().text.set(Rc::clone(&facets.text));
+        let root = native_views::create_root(&view, mtm);
+        let admission = Rc::new(SurfaceAdmission {
+            closed: Cell::new(false),
+            execution: Cell::new(WindowExecutionState::Detached),
+        });
+        let native_views = WindowViews::new(
+            native_views::Window {
+                view: view.clone(),
+                root: root.clone(),
+                delivery: Rc::downgrade(&delivery),
+                admission: Rc::clone(&admission),
+                metrics: Rc::clone(&metrics),
+            },
+            signal.upgrade().as_ref(),
+            turn,
+        );
+        let _ = view.ivars().native_views.set(Rc::downgrade(&native_views));
         let pointer_cursor = pointer
             .is_none()
             .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
@@ -1780,6 +1914,7 @@ impl IOSWindow {
             native: NativeOwner::new(
                 NativeWindow {
                     view,
+                    root,
                     attachment: RefCell::new(None),
                 },
                 mtm,
@@ -1806,10 +1941,8 @@ impl IOSWindow {
                 WindowGeometry::EMPTY,
                 flui_platform::WindowExtent::ZERO,
             )),
-            admission: Rc::new(SurfaceAdmission {
-                closed: Cell::new(false),
-                execution: Cell::new(WindowExecutionState::Detached),
-            }),
+            admission,
+            native_views,
             refusing_safe_area: Cell::new(false),
             lifecycle: RefCell::new(IOSLifecycle::new()),
         }
@@ -1847,11 +1980,11 @@ impl SceneWindow for IOSWindow {
         // Copied out first: no borrow is held across the controller's `init`.
         let edges = self.input_regions.borrow().1;
         let controller = self.status_bar.attach_controller(marker, rect_edge(edges));
-        controller.setView(Some(&native.view));
+        controller.setView(Some(&native.root));
         let window = UIWindow::initWithWindowScene(marker.alloc(), scene);
         // Behind the view, as in its turns: the colour the view shows, the launch screen's until a frame
         // named the window's own ([`HostWindow::set_uncovered_color`]).
-        window.setBackgroundColor(native.view.backgroundColor().as_deref());
+        window.setBackgroundColor(native.root.backgroundColor().as_deref());
         window.setRootViewController(Some(&controller));
         *native.attachment.borrow_mut() = Some(NativeAttachment {
             window: window.clone(),
@@ -1890,12 +2023,24 @@ impl SceneWindow for IOSWindow {
         if let Some(window) = window {
             window.makeKeyAndVisible();
             window.layoutIfNeeded();
-            self.native.get(marker).view.sample_metrics();
+            let view = &self.native.get(marker).view;
+            // The field is the application's: the window is shown whether it panics or not.
+            let mut failure = flui_foundation::panic::FirstPanic::new();
+            if let Some(text) = view.ivars().text.get() {
+                failure.contain(|| text.window_shown());
+            }
+            // The keys of a keyboard go up from the first responder, and this view is under none. A
+            // field that already has them keeps them.
+            if native_views::first_responder_in(&window).is_none() {
+                let _ = view.becomeFirstResponder();
+            }
+            view.sample_metrics();
             if self.attachment_matches(token, marker)
                 && self.execution_now() == WindowExecutionState::Running
             {
                 self.set_frame_tick_paused(false);
             }
+            failure.resume();
         }
     }
 
@@ -2025,6 +2170,7 @@ impl SceneWindow for IOSWindow {
         failure.contain(|| self.begin_retirement());
         // A closed window's snapshot is detached, hidden and unfocused.
         failure.contain(|| self.delivery.publish_state());
+        self.native_views.close(&mut failure);
         if let Some(released) = failure
             .contain(|| {
                 self.delivery
@@ -2259,7 +2405,7 @@ impl IOSWindow {
             .set(SamplingAdmission::Retiring);
         native.view.invalidate_text_sizing();
         native.view.invalidate_display_link();
-        native.view.removeFromSuperview();
+        native.root.removeFromSuperview();
         let retired = native.attachment.borrow_mut().take();
         if let Some(retired) = retired {
             retired.window.setHidden(true);
@@ -2332,6 +2478,9 @@ impl IOSWindow {
         }
         // Execution, visibility and focus are published in one revision.
         failure.contain(|| self.delivery.publish_state());
+        if matches!(observation, Background | Detached) {
+            self.native_views.window_left();
+        }
         let current =
             || !self.admission.closed.get() && self.lifecycle.borrow().generation == generation;
         match observation {
@@ -2530,8 +2679,8 @@ impl crate::host_window::HostWindow for IOSWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
-    /// The view's own layer shows while a rotation animates it from the old size and the frame's layer
-    /// already has the new one; the `UIWindow` shows around the turning view.
+    /// The root shows while a rotation animates it from the old size and the frame's layer already has
+    /// the new one; the `UIWindow` shows around the turning root.
     fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
         let Some(marker) = MainThreadMarker::new() else {
             return;
@@ -2539,7 +2688,8 @@ impl crate::host_window::HostWindow for IOSWindow {
         let [red, green, blue, _] = color.color().to_rgba_f32_array().map(f64::from);
         let color = UIColor::colorWithRed_green_blue_alpha(red, green, blue, 1.0);
         let native = self.native.get(marker);
-        native.view.setBackgroundColor(Some(&color));
+        native.root.setBackgroundColor(Some(&color));
+        self.native_views.set_uncovered_color(&color);
         let window = native
             .attachment
             .borrow()
@@ -2654,6 +2804,8 @@ impl PlatformWindow for IOSWindow {
             },
             admission: NativeOwner::new(Rc::clone(&self.admission), marker),
             retirement: self.delivery.retirement(),
+            places: self.native_views.places(),
+            native_views: NativeOwner::new(Rc::downgrade(&self.native_views), marker),
         })
     }
 
@@ -2686,6 +2838,13 @@ impl PlatformWindow for IOSWindow {
                 flui_platform::UnsupportedReason::NoWindow,
             ));
         }
+        let parts = (regions.iter())
+            .filter(|region| matches!(region.kind(), InputRegionKind::NativeView(_)))
+            .map(flui_platform::input::regions::InputRegion::rect)
+            .collect();
+        (self.native.get(self.main).view.ivars())
+            .native_parts
+            .replace(parts);
         let (size, scale) = {
             let metrics = *self.metrics.borrow();
             let size = Size::new(
@@ -2821,6 +2980,11 @@ impl PlatformWindow for IOSWindow {
             WindowCommand::SetLevel(flui_platform::WindowLevel::Normal)
             | WindowCommand::RequestAttention(None)
             | WindowCommand::ExcludeFromCapture(false) => Ok(()),
+            // Answered at the owner's next turn, through the window's handler.
+            WindowCommand::NativeView(command) => {
+                self.native_views.ask(command);
+                Ok(())
+            }
             other => Err(crate::window::state::not_carried_out(&other)),
         }
     }
@@ -2847,6 +3011,12 @@ impl Drop for IOSWindow {
     /// settles once the handler let go.
     fn drop(&mut self) {
         if !self.admission.closed.replace(true) {
+            // As below, for what the source of a view does as it goes.
+            crate::owner::panic_boundary::contain_owner_callback(|| {
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                self.native_views.close(&mut failure);
+                failure.resume();
+            });
             // A handler method queued ahead of the release may panic: the
             // drop still finishes.
             crate::owner::panic_boundary::contain_owner_callback(|| self.clear_then_keep_if_kept());
@@ -2920,9 +3090,18 @@ struct IOSSurface {
     admission: NativeOwner<Rc<SurfaceAdmission>>,
     /// Whether the window's native retirement has started.
     retirement: Retirement,
+    /// Where its frames show the window's native views.
+    places: Arc<NativeViewPlaces>,
+    /// Those views, which move with the frames.
+    native_views: NativeOwner<std::rc::Weak<WindowViews>>,
 }
 
 impl IOSSurface {
+    fn native_views(&self) -> Option<Rc<WindowViews>> {
+        let main = MainThreadMarker::new()?;
+        self.native_views.get(main).upgrade()
+    }
+
     /// Whether the window has no surface to hand out: closed, retired, or
     /// detached from its scene.
     fn is_unavailable(&self, main: MainThreadMarker) -> bool {
@@ -2981,6 +3160,23 @@ impl SurfaceTarget for IOSSurface {
         _: Option<flui_foundation::FrameStamp>,
         _: flui_platform::SwapChainStatistics,
     ) {
+    }
+
+    fn native_view_layer(&self) -> Option<NativeViewLayer> {
+        self.places.layer()
+    }
+
+    /// Every frame of the window is drawn on the main thread (the raster lane is inline).
+    fn native_views_of_frame(&self, frame: NativeViewsOfFrame<'_>) {
+        if let Some(views) = self.native_views() {
+            views.of_frame(frame);
+        }
+    }
+
+    fn native_views_settled(&self, presented: bool) {
+        if let Some(views) = self.native_views() {
+            views.settled(presented);
+        }
     }
 
     /// Records the keep and changes nothing else: a window still open keeps

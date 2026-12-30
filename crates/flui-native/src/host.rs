@@ -73,7 +73,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Size};
-use flui_platform::capability::{DockMenu, WayBack};
+use flui_platform::capability::{Bell, DockMenu, WayBack};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
@@ -192,6 +192,12 @@ pub trait Launch {
     /// [`OwnerPlatform::keep_dock_menu`](crate::OwnerPlatform::keep_dock_menu): nothing
     /// but on macOS, whose Dock asks the application for its menu.
     fn keep_dock_menu(&self, _menu: DockMenu) {}
+
+    /// [`OwnerPlatform::bell`](crate::OwnerPlatform::bell): none but on Linux,
+    /// where the bell is the window server's.
+    fn bell(&self) -> Option<Bell> {
+        None
+    }
 }
 
 /// The window position: opening windows, and what is known of them before

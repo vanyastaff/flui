@@ -121,9 +121,9 @@ pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
 pub use display_list::{
     BlurSigma, BorderBand, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
     DrawCommandBuf, DrawCommands, DrawOp, EdgePlacement, FontBlob, FontFace, GlyphFill,
-    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
-    PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
-    SpriteAtlas, TexturePlacement, VertexMesh,
+    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, Letters, NestedRRects, Payload,
+    PayloadId, PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun,
+    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

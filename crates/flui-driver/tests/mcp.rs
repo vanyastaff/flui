@@ -1194,6 +1194,415 @@ fn elements_are_read_as_lines() {
     }
 }
 
+/// Where an element stands is read as a few lines: the distance, whose doing it is and the line to
+/// change, and of the gaps the odd one alone.
+#[test]
+fn where_an_element_stands_is_a_few_lines() {
+    let part = |node: &str, kind: &str, set: &str, line: u32| {
+        json!({
+            "node": node, "kind": kind, "set": set,
+            "made_at": { "file": "src/toolbar.rs", "line": line, "column": 9 },
+        })
+    };
+    let gap = |after: &str, before: &str, extra: Option<Value>| {
+        let spacing = json!({ "by": part("r12", "RenderFlex", "spacing=8", 20), "size": 8.0 });
+        let size = if extra.is_some() { 12.0 } else { 8.0 };
+        json!({
+            "after": after, "before": before, "size": size,
+            "parts": std::iter::once(spacing).chain(extra).collect::<Vec<_>>(),
+        })
+    };
+    let padded = json!({ "by": part("r40", "RenderPadding", "padding=left 4", 31), "size": 4.0 });
+    let answer = json!({
+        "frame": 412,
+        "element": "w1/e9",
+        "rect": { "x": 120.0, "y": 40.0, "width": 96.0, "height": 36.0 },
+        "placed": {
+            "content": part("r33", "RenderParagraph", "", 26),
+            "rect": { "x": 142.0, "y": 48.0, "width": 64.0, "height": 19.0 },
+            "against": part("r20", "RenderDecoratedBox", "", 24),
+            "around": { "x": 120.0, "y": 40.0, "width": 96.0, "height": 36.0 },
+            "insets": { "left": 22.0, "right": 10.0, "top": 8.0, "bottom": 9.0 },
+            "right": 6.0,
+            "down": -0.5,
+            "shifts": [
+                { "by": part("r31", "RenderPadding", "padding=left 16 right 4", 25),
+                  "right": 6.0, "down": 0.0 },
+                { "by": part("r32", "RenderAlign", "", 24), "right": 0.0, "down": -0.5 },
+            ],
+            "letters_below": 0.5,
+        },
+        "row": {
+            "parent": part("r12", "RenderFlex", "spacing=8", 20),
+            "gaps": [
+                gap("w1/e7", "w1/e8", None),
+                gap("w1/e8", "w1/e9", None),
+                gap("w1/e9", "w1/e10", Some(padded)),
+            ],
+            "at": 2,
+            "usual": 8.0,
+        },
+    });
+    let mut client = Client::start(
+        every_tier(),
+        vec![app(move |_, _| Reply::Result(answer.clone()))],
+    );
+    let answered = client.call("layout_explain", json!({ "element": "e9@0001" }));
+    assert_eq!(
+        text_of(&answered),
+        "e9@0001 at 120,40, 96 × 36 (frame 412)\n\
+         RenderParagraph r33 in RenderDecoratedBox r20: 6 right, 0.5 up\n\
+         \x20 inside its edges by left 22, right 10, top 8, bottom 9\n\
+         \x20 6 right by RenderPadding r31 (padding=left 16 right 4) at src/toolbar.rs:25:9\n\
+         \x20 0.5 up by RenderAlign r32 at src/toolbar.rs:24:9\n\
+         \x20 the letters stand 0.5 below the middle of their lines\n\
+         row in RenderFlex r12: gaps 8, 8, 12; it stands after 2 of them; most are 8\n\
+         \x20 12 between e9@0001 and e10@0001: 8 RenderFlex r12 (spacing=8) at \
+         src/toolbar.rs:20:9, 4 RenderPadding r40 (padding=left 4) at src/toolbar.rs:31:9\n"
+    );
+}
+
+/// What there is nothing to say of is said in as many words, gaps that are all alike are taken apart
+/// once, and more gaps than fit are counted.
+#[test]
+fn where_an_element_stands_is_said_when_nothing_is_wrong() {
+    let part = |node: &str| json!({ "node": node, "kind": "RenderFlex" });
+    let at = json!({ "x": 0.0, "y": 0.0, "width": 40.0, "height": 40.0 });
+    let gaps = |sizes: &[f64]| -> Vec<Value> {
+        let gap =
+            |size: &f64| json!({ "size": size, "parts": [{ "by": part("r1"), "size": size }] });
+        sizes.iter().map(gap).collect()
+    };
+    let reading = |extra: Value| {
+        let mut reading = json!({ "frame": 3, "element": "w1/e9", "rect": at });
+        for (name, value) in extra.as_object().expect("fields") {
+            reading[name] = value.clone();
+        }
+        reading
+    };
+    let first = "e9@0001 at 0,0, 40 × 40 (frame 3)\n";
+    let centred = json!({ "placed": {
+        "content": part("r5"), "rect": at, "against": part("r4"), "around": at,
+        "insets": { "left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0 },
+        "right": 0.0, "down": 0.0,
+    } });
+    let alike = json!({ "column": {
+        "parent": part("r1"), "gaps": gaps(&[8.0, 8.0]), "at": 0, "usual": 8.0,
+    } });
+    let uneven: Vec<f64> = (0..16).map(|size| 1000.0 + f64::from(size)).collect();
+    let uneven = json!({ "row": { "parent": part("r1"), "gaps": gaps(&uneven), "at": 0 } });
+    let said = |extra: Value| {
+        let answer = reading(extra);
+        let app = app(move |_, _| Reply::Result(answer.clone()));
+        let mut client = Client::start(every_tier(), vec![app]);
+        text_of(&client.call("layout_explain", json!({ "element": "e9@0001" }))).to_owned()
+    };
+    assert_eq!(
+        said(centred),
+        format!(
+            "{first}RenderFlex r5 in RenderFlex r4: in its centre\n  \
+             inside its edges by left 0, right 0, top 0, bottom 0\n"
+        )
+    );
+    let nothing = "nothing in it is drawn, or nothing is drawn around it\n";
+    assert_eq!(said(json!({})), format!("{first}{nothing}"));
+    assert_eq!(
+        said(alike),
+        format!(
+            "{first}{nothing}column in RenderFlex r1: gaps 8, 8; it stands after 0 of them\n  \
+             8 between one with no element and one with no element: 8 RenderFlex r1\n"
+        )
+    );
+    let all = said(uneven.clone());
+    assert_eq!(all.lines().count(), 19, "{all}");
+    let row = Row::find("layout.explain").expect("its row");
+    let few = row.text(&reading(uneven), Some(run(1).mark()), 600);
+    let few = few.expect("lines");
+    assert!(few.contains(" more gaps\n") && few.len() < 700, "{few}");
+}
+
+/// A window that an app shows and cannot read.
+const COVERED: &str = "w9";
+
+/// An app of the `windows`, whose two buttons stand one of the `gaps` apart at each read, and that has
+/// settled or not. It is gone once they are read out.
+fn buttons(
+    windows: &'static [&'static str],
+    settled: bool,
+    gaps: Vec<i32>,
+) -> impl FnMut(&str, &Value) -> Reply + Send + 'static {
+    let mut gaps = gaps.into_iter();
+    move |name: &str, params: &Value| {
+        let button = |id: &str, name: &str, y: i32| {
+            json!({
+                "depth": 0, "id": id, "role": "button", "native_role": "button",
+                "window": params["window"], "name": name,
+                "surface_rect": { "x": 8, "y": y, "width": 100, "height": 40 },
+            })
+        };
+        match name {
+            _ if params["window"] == COVERED => {
+                Reply::Error(ErrorObject::new(ErrorCode::Platform, "it cannot be read"))
+            }
+            "window.list" => Reply::Result(json!({ "windows": windows })),
+            "wait.settled" if gaps.len() > 0 => Reply::Result(json!({
+                "end": if settled { "satisfied" } else { "unsatisfied" }, "frames": 1,
+                "observation": { "revision": 8, "count": 0, "matched": [] },
+            })),
+            "window.snapshot" => gaps.next().map_or(Reply::Close, |gap| {
+                Reply::Result(json!({
+                    "nodes": [button("e2", "Save", 8), button("e3", "Cancel", 48 + gap)],
+                    "truncated": false,
+                }))
+            }),
+            _ if gaps.len() > 0 => read(),
+            _ => Reply::Close,
+        }
+    }
+}
+
+/// [`buttons`] in `run`.
+fn two_buttons_in(
+    windows: &'static [&'static str],
+    run: Epoch,
+    settled: bool,
+    gaps: Vec<i32>,
+) -> ScriptedAgent {
+    let mut capabilities = Capabilities::default();
+    capabilities.methods = METHODS.iter().map(|row| row.name.to_owned()).collect();
+    let script = buttons(windows, settled, gaps);
+    ScriptedAgent::start_run(run, 1, capabilities, Box::new(script))
+        .expect("the stand-in binds its endpoint")
+}
+
+fn two_buttons(run: Epoch, settled: bool, gaps: impl Into<Vec<i32>>) -> ScriptedAgent {
+    two_buttons_in(&["w1"], run, settled, gaps.into())
+}
+
+/// What `window_layout_shifts` answers a call with `arguments`.
+fn moved(client: &mut Client, arguments: Value) -> String {
+    text_of(&client.call("window_layout_shifts", arguments)).to_owned()
+}
+
+/// A model asks what its edit moved, and is told so of the app that replaced the one it edited: against
+/// the layout the server read before the reload, and for as often as it asks.
+#[test]
+fn what_an_edit_moved_is_told_after_the_reload() {
+    let agents = vec![
+        two_buttons(run(1), true, [6]),
+        two_buttons(run(1), true, [8]),
+        two_buttons(run(2), true, [12; 4]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    assert_eq!(
+        moved(&mut client, json!({})),
+        "kept as l1, the first of this window: make the change, then ask with it as `from`"
+    );
+    client.call("app_reload", json!({}));
+    let since_the_reload = "1 differing element in a window of 2\n  \
+                            down from the one above +4 (8 -> 12): button \"Cancel\"\n\
+                            since l2, from before the last reload; kept as l3\n\
+                            the app was started anew between the two: where it shows another screen than \
+                            the one that was edited, go back to that and ask again";
+    assert_eq!(moved(&mut client, json!({})), since_the_reload);
+    assert_eq!(
+        moved(&mut client, json!({})),
+        since_the_reload,
+        "asked again"
+    );
+    assert_eq!(
+        moved(&mut client, json!({ "from": "l3" })),
+        "nothing moved: each element has the box, the role and the name it had\nsince l3; kept as l3"
+    );
+    let error = client.refused("window_layout_shifts", json!({ "from": "l9" }));
+    assert_eq!(error["code"], "invalid_argument");
+    let said = error["message"].as_str().expect("a message");
+    assert!(said.ends_with("the last first: l3, l2, l1"), "{said}");
+    let earlier = moved(&mut client, json!({ "from": "l1" }));
+    assert!(earlier.contains("+6 (6 -> 12)"), "{earlier}");
+}
+
+/// With no reload the last answer is what the next is compared with, and a window that has not settled
+/// is read as it is and said to be.
+#[test]
+fn a_window_that_never_rests_is_compared_and_said_to_move() {
+    let agents = vec![
+        two_buttons(run(1), false, [8]),
+        two_buttons(run(1), true, [9, 10]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    moved(&mut client, json!({}));
+    for (since, unsettled) in [
+        ("since l1; kept as l2", true),
+        ("since l2; kept as l3", false),
+    ] {
+        let text = moved(&mut client, json!({}));
+        assert!(text.contains(since), "{text}");
+        assert_eq!(text.contains("had not settled"), unsettled, "{text}");
+    }
+}
+
+/// Each window is read before a reload, one that cannot be aside, and compared with itself.
+#[test]
+fn a_reload_keeps_every_window_and_whether_it_rested() {
+    let windows: &[&str] = &[COVERED, "w1", "w2"];
+    let agents = vec![
+        two_buttons_in(windows, run(1), false, vec![8, 20]),
+        two_buttons_in(windows, run(1), true, vec![9, 21]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    for (window, by) in [("w1@0001", "+1 (8 -> 9)"), ("w2@0001", "+1 (20 -> 21)")] {
+        let text = moved(&mut client, json!({ "window": window }));
+        assert!(text.contains(by), "{window}: {text}");
+        assert!(text.contains("had not settled"), "{window}: {text}");
+        assert!(
+            !text.contains("started anew"),
+            "the run is the same: {text}"
+        );
+    }
+}
+
+/// An app in `run` 1 that never answers, and the word that it was asked.
+fn hangs() -> (ScriptedAgent, Receiver<()>) {
+    let (asked, was_asked) = mpsc::channel();
+    let agent = process_by(1, run(1), move |_, _| {
+        let _ = asked.send(());
+        Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "withdrawn"))
+    });
+    (agent, was_asked)
+}
+
+/// An app that hangs is reloaded all the same, soon. The layout from before an earlier reload is named and
+/// not passed off as the one from before this, and no connection of the model's was lost by it.
+#[test]
+fn an_app_that_hangs_holds_up_no_reload_and_is_said_not_to_be_read() {
+    let agents = vec![
+        two_buttons(run(1), true, [8]),
+        hangs().0,
+        two_buttons(run(1), true, [8; 3]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    let asked = Instant::now();
+    client.call("app_reload", json!({}));
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let result = client.call("window_layout_shifts", json!({}));
+    assert_eq!(result["_meta"], Value::Null, "{result}");
+    assert_eq!(
+        text_of(&result),
+        "the window was not read before the last reload, so nothing is compared; l1 is from before \
+         that: ask with it as `from` for all that moved since; now kept as l2"
+    );
+    for (from, answer) in [
+        (json!({}), "since l2; kept as l2"),
+        (json!({ "from": "l1" }), "since l1; kept as l2"),
+    ] {
+        let text = moved(&mut client, from);
+        assert!(text.contains(answer), "{text}");
+    }
+}
+
+/// A reload that is cancelled while the layouts are read is none, so the ones from before the last stay.
+#[test]
+fn a_cancelled_reload_leaves_the_layouts_from_before_the_last() {
+    let (hangs, was_asked) = hangs();
+    let agents = vec![
+        two_buttons(run(1), true, [8]),
+        hangs,
+        two_buttons(run(1), true, [12]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    let id = client.send(
+        "tools/call",
+        &json!({ "name": "app_reload", "arguments": {} }),
+    );
+    was_asked.recv_timeout(LIMIT).expect("the layouts are read");
+    client.write(cancelled(id));
+    let text = moved(&mut client, json!({}));
+    assert!(
+        text.contains("since l1, from before the last reload; kept as l2"),
+        "{text}"
+    );
+}
+
+/// The oldest answer goes first, so a server that runs for days holds a bounded number, and the layout
+/// from before the reload stays, however often a model asks.
+#[test]
+fn a_bounded_number_of_layouts_is_kept() {
+    let agents = vec![
+        two_buttons(run(1), true, [100]),
+        two_buttons(run(1), true, (0..30).collect::<Vec<_>>()),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    client.call("app_reload", json!({}));
+    for _ in 0..17 {
+        let text = moved(&mut client, json!({}));
+        assert!(
+            text.contains("since l1, from before the last reload"),
+            "{text}"
+        );
+    }
+    let error = client.refused("window_layout_shifts", json!({ "from": "l2" }));
+    assert_eq!(error["code"], "invalid_argument", "{error}");
+    let text = moved(&mut client, json!({ "from": "l3" }));
+    assert!(text.contains("since l3; kept as l19"), "{text}");
+}
+
+/// An answer names no layout that keeping the layout of now has just pushed out.
+#[test]
+fn a_layout_pushed_out_is_not_offered() {
+    let agents = vec![
+        two_buttons_in(&["w1", "w2"], run(1), true, (0..16).collect()),
+        two_buttons(run(1), true, [100]),
+        two_buttons_in(&["w1", "w2"], run(1), true, vec![100]),
+    ];
+    let mut client = Client::start(every_tier(), agents);
+    let first = moved(&mut client, json!({ "window": "w2@0001" }));
+    assert!(first.starts_with("kept as l1,"), "{first}");
+    for _ in 0..15 {
+        moved(&mut client, json!({ "window": "w1@0001" }));
+    }
+    client.call("app_reload", json!({}));
+    assert_eq!(
+        moved(&mut client, json!({ "window": "w2@0001" })),
+        "the window was not read before the last reload, so nothing is compared; now kept as l18"
+    );
+}
+
+/// Another app that is launched is not compared with the one before it.
+#[test]
+fn a_launched_app_is_compared_with_nothing() {
+    let mut client = Client::start(everything(), vec![two_buttons(run(1), true, [8])]);
+    moved(&mut client, json!({}));
+    client.call("session_close", json!({}));
+    client
+        .launches
+        .lock()
+        .push_back(Ok(app(buttons(&["w1"], true, vec![12]))));
+    let launched = client.call("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(launched["isError"], false, "{launched}");
+    let text = moved(&mut client, json!({}));
+    assert!(
+        text.starts_with("kept as l2, the first of this window"),
+        "{text}"
+    );
+}
+
+/// Without the tool that compares them no layout is read: a reload asks nothing of the app.
+#[test]
+fn a_reload_reads_no_layout_nobody_can_ask_for() {
+    let grant = Grant {
+        tiers: vec![Tier::Control],
+        ..Grant::default()
+    };
+    let mut client = Client::start(grant, vec![two_buttons(run(1), true, [8])]);
+    client.call("app_reload", json!({}));
+    assert_eq!(client.role(0), None, "nobody dialed");
+}
+
 /// What does not fit leaves whole lines out. Entries that are alike are one line where they last ran,
 /// so the third of these ran before the second too: no number of a line that is written has the rest
 /// after it, and the part is read again from its start.
@@ -1427,9 +1836,15 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
         let schema = row.answer_schema();
-        let holds = ["Node", "NodeInTree", "TrailEntry"]
-            .iter()
-            .any(|part| schema["$defs"][part].is_object());
+        let holds = [
+            "Node",
+            "NodeInTree",
+            "TrailEntry",
+            "LayoutPart",
+            "PinnedElement",
+        ]
+        .iter()
+        .any(|part| schema["$defs"][part].is_object());
         assert_eq!(row.is_lines(), holds, "{}", row.name);
         assert_eq!(row.text(&Value::Null, None, 100), None, "{}", row.name);
     }
@@ -3261,4 +3676,32 @@ fn a_launched_app_that_ends_at_once_leaves_its_last_words() {
     );
     let asked = client.asked.lock().clone();
     assert_eq!(asked.last().map(|(name, _)| name.as_str()), Some("ended"));
+}
+
+/// The connection a launch opened is not idle, however long the model edited before it asked.
+#[test]
+fn a_launch_after_a_long_edit_keeps_its_connection() {
+    let idle_timeout = Duration::from_secs(1);
+    let mut client = Client::start(
+        Grant {
+            idle_timeout: Some(idle_timeout),
+            ..everything()
+        },
+        Vec::new(),
+    );
+    client
+        .launches
+        .lock()
+        .push_back(Ok(app(|name, _| match name {
+            "session.holds" => Reply::Result(json!({ "windows": [], "app_subscriptions": [] })),
+            _ => read(),
+        })));
+    std::thread::sleep(idle_timeout);
+    let launched = client.call("app_launch", json!({ "target": "desktop" }));
+    assert_eq!(launched["isError"], false, "{launched}");
+    // Time enough to close one taken for idle, and less than makes it so.
+    std::thread::sleep(idle_timeout / 4);
+    let window = &launched["structuredContent"]["windows"][0];
+    let log = client.call("window_log", json!({ "window": window }));
+    assert_eq!(log["isError"], false, "{log}");
 }

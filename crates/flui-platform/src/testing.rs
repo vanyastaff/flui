@@ -10,7 +10,8 @@
 //! [`PlatformHaptics`](crate::haptics::PlatformHaptics) a scenario asserts against,
 //! `ScriptedHttp`, the [`HttpClient`](crate::http::HttpClient) a headless host
 //! registers so no test reaches the network, and
-//! `ScriptedLauncher`, the scripted [`LauncherBackend`](crate::launch::LauncherBackend), and
+//! `ScriptedLauncher`, the scripted [`LauncherBackend`](crate::launch::LauncherBackend),
+//! `RecordedSounds`, the recording [`SoundBackend`](crate::sound::SoundBackend), and
 //! `MemoryAssets`, the [`AssetSource`](crate::assets::AssetSource) a test hands its host
 //! its assets through.
 //!
@@ -43,9 +44,11 @@ mod http;
 pub use http::{ScriptedHttp, ScriptedResponse};
 
 mod launcher;
+mod sound;
 mod spelling;
 
 pub use launcher::{LaunchRequest, ScriptedLauncher};
+pub use sound::RecordedSounds;
 pub use spelling::WordListChecker;
 
 pub mod mock_window;

@@ -5,8 +5,8 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{AnchoredText, RenderParagraph, SubtreeAnchor, TextLeader, TextLinkFocus};
 use flui_painting::typography::{
-    Hyphens, InlineSpan, SharedText, TextAlign, TextLink, TextOverflow, TextSpan, TextStyle,
-    TextWrap,
+    Hyphens, InlineSpan, SharedText, TextAlign, TextIndent, TextLink, TextOverflow, TextSpan,
+    TextStyle, TextWrap,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -89,6 +89,7 @@ pub struct Text {
     wrap: TextWrap,
     overflow: Option<TextOverflow>,
     hyphens: Hyphens,
+    indent: TextIndent,
     links: Option<Rc<ReachedLinks>>,
     anchors: AnchoredPlaces,
     site: CreationSite,
@@ -124,6 +125,7 @@ impl std::fmt::Debug for Text {
             .field("wrap", &self.wrap)
             .field("overflow", &self.overflow)
             .field("hyphens", &self.hyphens)
+            .field("indent", &self.indent)
             .field("links", &self.links.is_some())
             .field("anchors", &self.anchors)
             .finish_non_exhaustive()
@@ -158,6 +160,7 @@ impl Text {
             wrap: TextWrap::Wrap,
             overflow: None,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             links: None,
             anchors: AnchoredPlaces::default(),
             site: CreationSite::here(),
@@ -215,7 +218,7 @@ impl Text {
     ///
     /// ```rust
     /// # use flui_widgets::prelude::*;
-    /// use flui_painting::typography::TextOverflow;
+    /// use flui_painting::typography::{TextOverflow, TextWrap};
     ///
     /// // A path in a table keeps its folder and its file.
     /// let _ = Text::new("/home/user/projects/flui/README.md")
@@ -233,6 +236,13 @@ impl Text {
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
         self.hyphens = hyphens;
+        self
+    }
+
+    /// Which lines stand in from the side they start at, and how far. Unset, none does.
+    #[must_use]
+    pub fn indent(mut self, indent: TextIndent) -> Self {
+        self.indent = indent;
         self
     }
 
@@ -323,6 +333,7 @@ impl PartialEq for Text {
             && self.wrap == other.wrap
             && self.overflow == other.overflow
             && self.hyphens == other.hyphens
+            && self.indent == other.indent
             && self.anchors == other.anchors
             && match (&self.links, &other.links) {
                 (Some(links), Some(others)) => Rc::ptr_eq(links, others),
@@ -370,6 +381,7 @@ impl Text {
             wrap: self.wrap,
             overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
             hyphens: self.hyphens,
+            indent: self.indent,
             text_sizing: sizing,
             font_weight_adjustment: weight,
             site: self.site,

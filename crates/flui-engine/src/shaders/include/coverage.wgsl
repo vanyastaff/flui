@@ -10,7 +10,7 @@
 // primitive's own SDF reports how much of the pixel its geometry covers;
 // `color.a` is how opaque the paint is. Handing the blender their product as
 // one number is exact only for a blend mode whose destination factor absorbs
-// `1 - coverage`: `coverage_must_not_fold` (`pipelines/variants.rs`) says which modes
+// `1 - coverage`: `coverage_must_not_fold` (`shaders/keys.rs`) says which modes
 // need the two apart.
 //
 // This file defines only the shared vocabulary — `ShadedFragment` and

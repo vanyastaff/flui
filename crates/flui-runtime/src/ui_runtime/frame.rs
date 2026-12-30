@@ -755,6 +755,7 @@ impl UiRuntime {
         };
 
         presentation.enter_segment_phase(SegmentPhase::Tail);
+        presentation.show_native_views_to_readers();
 
         // Production<->headless convergence point: the lazy-sliver safety net.
         // The fixpoint above already serviced child requests between its

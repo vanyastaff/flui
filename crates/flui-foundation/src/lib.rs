@@ -191,6 +191,7 @@ pub mod generation;
 // Geometry values: points, offsets, sizes, rectangles, insets, radii, matrices (ADR-0098).
 pub mod geometry;
 pub mod half_float;
+pub mod heap;
 mod id;
 mod key;
 pub mod memory;

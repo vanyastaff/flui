@@ -384,6 +384,11 @@ fn start_of(prefix: &str) -> f64 {
 /// collapsed side; dragging the handle moves the caret.
 ///
 /// Red-check: show no handle after a tap (no follower in the overlay).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if self.caret_handle.get().shows_on_tap() {
+/// +if false {
+/// ```
 pub(crate) fn a_tap_shows_a_caret_handle_that_a_drag_moves() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let caret = start_of("alpha ");
@@ -412,6 +417,11 @@ pub(crate) fn a_tap_shows_a_caret_handle_that_a_drag_moves() {
 /// and a `DefaultSelectionControls` above a field chooses its caret handle.
 ///
 /// Red-check: ignore the field's `CaretHandle` (the `NEVER` tap shows one).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if self.caret_handle.get().shows_on_tap() {
+/// +if true {
+/// ```
 pub(crate) fn a_caret_handle_follows_the_field_or_its_default() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha "));
@@ -464,6 +474,10 @@ pub(crate) fn a_caret_handle_follows_the_field_or_its_default() {
 /// touch, and one dragged meanwhile starts its time again.
 ///
 /// Red-check: never start the timer (the handle stays).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -let _ = controller.forward_from(0.0);
+/// ```
 pub(crate) fn a_caret_handle_hides_after_its_timeout() {
     let mut scene = Scene::over(CaretHandle::on_tap().hide_after(Duration::from_secs(1)));
     let at = scene.along(start_of("alpha "));
@@ -482,6 +496,11 @@ pub(crate) fn a_caret_handle_hides_after_its_timeout() {
 /// handle the start, neither passing the other.
 ///
 /// Red-check: let a long press place only the caret (no word, no handles).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -let (press, side) = match self.press_selects.get() {
+/// +let (press, side) = match LongPressSelection::Caret {
+/// ```
 pub(crate) fn a_long_press_selects_a_word_whose_handles_move_its_ends() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(width_of("alpha be"));
@@ -542,6 +561,10 @@ pub(crate) fn a_long_press_at_rest_puts_a_caret_where_it_asks_for_one() {
 /// focus leaving takes the handles away.
 ///
 /// Red-check: leave the handles on a key (the first case keeps two).
+/// ```diff
+/// src/text/editable_text.rs
+/// -handles.hide(&mut failure);
+/// ```
 pub(crate) fn a_key_a_mouse_or_the_focus_leaving_hides_the_handles() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let word = scene.along(width_of("alpha be"));
@@ -602,6 +625,11 @@ pub(crate) fn a_press_on_the_caret_hides_its_handle_only_from_a_mouse() {
 /// A long press in an obscured field selects its whole text, not a word.
 ///
 /// Red-check: select the word under the press in an obscured field.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -obscured_text.as_ref().map(|value| value.as_str()),
+/// +None,
+/// ```
 pub(crate) fn a_long_press_in_an_obscured_field_selects_all_of_it() {
     let mut scene = Scene::with(|field| field.caret_handle(CaretHandle::NEVER).obscure_text(true));
     let width = scene.editable().width();
@@ -616,6 +644,14 @@ pub(crate) fn a_long_press_in_an_obscured_field_selects_all_of_it() {
 /// the selection's offsets where they were.
 ///
 /// Red-check: compare only the offsets (the handle survives the edit).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if current != *self.expected.borrow() {
+/// +let offsets = |state: &Option<(Range<usize>, TextPosition, u64)>| {
+/// +    state.as_ref().map(|(selection, caret, _)| (selection.clone(), caret.offset))
+/// +};
+/// +if offsets(&current) != offsets(&self.expected.borrow()) {
+/// ```
 pub(crate) fn an_edit_that_keeps_the_offsets_still_hides_the_handles() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let at = scene.along(width_of(WORDS) + 4.0);
@@ -635,6 +671,13 @@ pub(crate) fn an_edit_that_keeps_the_offsets_still_hides_the_handles() {
 /// time starts again once the finger lifts.
 ///
 /// Red-check: let the timer run while a finger rests on the caret handle.
+/// ```diff
+/// src/text/editable_text/handles.rs
+///  self.touch_dragged.set(false);
+/// -let _ = self.timer.borrow().controller().stop();
+/// @@
+/// -&& !handles.held.get()
+/// ```
 pub(crate) fn a_finger_resting_on_the_caret_handle_keeps_it() {
     let mut scene = Scene::over(CaretHandle::on_tap().hide_after(Duration::from_secs(1)));
     let caret = start_of("alpha ");
@@ -662,6 +705,11 @@ pub(crate) fn a_finger_resting_on_the_caret_handle_keeps_it() {
 ///
 /// Red-check: only hide the handles when the focus leaves (the press
 /// selects at its deadline).
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -handles.abandon(&mut failure);
+/// +handles.hide(&mut failure);
+/// ```
 pub(crate) fn the_focus_leaving_mid_press_cancels_the_long_press() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let _ = scene.field_focus.request_focus();
@@ -685,6 +733,11 @@ pub(crate) fn the_focus_leaving_mid_press_cancels_the_long_press() {
 ///
 /// Red-check: leave the timer alone when the policy changes (the handle goes
 /// at the old deadline).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if retimed && let Some(post_frame) = post_frame {
+/// +if false && let Some(post_frame) = post_frame {
+/// ```
 pub(crate) fn a_new_caret_handle_timeout_applies_to_the_shown_handle() {
     let timed = CaretHandle::on_tap().hide_after(Duration::from_secs(1));
     let mut scene = Scene::over(timed);
@@ -715,6 +768,10 @@ pub(crate) fn a_new_caret_handle_timeout_applies_to_the_shown_handle() {
 ///
 /// Red-check: keep the contact when the focus leaves (its release shows the
 /// caret handle).
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -drag.set(None);
+/// ```
 pub(crate) fn the_focus_leaving_before_a_tap_lifts_shows_no_handles() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let at = scene.along(start_of("alpha "));
@@ -734,6 +791,11 @@ pub(crate) fn the_focus_leaving_before_a_tap_lifts_shows_no_handles() {
 ///
 /// Red-check: let the last move's panic skip the drag's end (the handle
 /// stays past its time).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -failure.contain(|| handles.dragged(side, details.global_position));
+/// +handles.dragged(side, details.global_position);
+/// ```
 pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
     use flui_foundation::Listenable;
     use flui_platform::input::pointer::PointerMove;
@@ -815,6 +877,11 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
 /// gets its handles.
 ///
 /// Red-check: let the release's panic skip the press's end (no handles).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -failure.contain(|| handles.long_press_moved(details.global_position));
+/// +handles.long_press_moved(details.global_position);
+/// ```
 pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
     use flui_foundation::Listenable;
 
@@ -883,6 +950,18 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
 ///
 /// Red-check: let the selection's panic skip silencing the field's drag
 /// (the move selects from the old caret).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if handles.long_pressed(details.global_position, &mut failure) {
+/// -silence();
+/// -}
+/// -failure.resume();
+/// +let selected = handles.long_pressed(details.global_position, &mut failure);
+/// +failure.resume();
+/// +if selected {
+/// +    silence();
+/// +}
+/// ```
 pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
     use flui_foundation::Listenable;
     use flui_platform::input::pointer::PointerMove;
@@ -960,6 +1039,11 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
 /// Red-check: count every change made while the handles move the
 /// controller as theirs (the move selects from the old word and the
 /// release shows handles).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if own.is_some() && own == self.controller_state().map(|(.., revision)| revision) {
+/// +if own.is_some() {
+/// ```
 pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
     use flui_foundation::Listenable;
 
@@ -999,6 +1083,11 @@ pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
 ///
 /// Red-check: keep the pressed word across the edit (the move selects
 /// from it and the release shows handles).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if self.press.borrow_mut().take().is_some() {
+/// +if false {
+/// ```
 pub(crate) fn an_edit_during_a_long_press_ends_it() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha be"));
@@ -1024,6 +1113,11 @@ pub(crate) fn an_edit_during_a_long_press_ends_it() {
 ///
 /// Red-check: never rebuild the handles after a layout (they keep the old
 /// line height).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if handles.shown.get().is_some() && placed {
+/// +if false {
+/// ```
 pub(crate) fn shown_handles_follow_a_new_line_height() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha be"));
@@ -1108,10 +1202,30 @@ fn magnified(laid: &LaidOut) -> Vec<(flui_foundation::geometry::Rect<f64>, (f64,
 /// A plain magnifier that its parent lays out lower than it asks still
 /// shows the middle of the line under the finger at its centre.
 ///
-/// Red-check: leave the magnifier out of the handles (none during the
-/// drag), keep it after the drag (one after the release), ignore the
-/// field's own choice (the scope's look), or focus a plain magnifier for
-/// the height it asks for (a squeezed one shows the line 9 below its centre).
+/// Red-check: leave the magnifier out of the handles (none during the drag).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -shown.extend(drag_magnifier(&handles, ctx));
+/// ```
+/// Red-check: keep the magnifier after the drag (one after the release).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -self.grip.set(None);
+///  self.magnifier_along.set(0.0);
+/// ```
+/// Red-check: ignore the field's own choice (the scope's look).
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -view.magnifier.as_ref(),
+/// +None,
+/// ```
+/// Red-check: focus a plain magnifier for the height it asks for (a squeezed
+/// one shows the line 9 below its centre).
+/// ```diff
+/// src/text/selection_menu/magnifier.rs
+/// -look.focused(&info, constraints.constrain(look.size))
+/// +look.focused(&info, look.size)
+/// ```
 pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     use flui_foundation::geometry::Size;
     use flui_rendering::constraints::BoxConstraints;
@@ -1237,8 +1351,18 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
 /// between characters: a finger resting a third of a letter past the caret
 /// has the magnifier centred under it, not on the caret.
 ///
-/// Red-check: play no click on a step (none heard), or keep the magnifier
-/// on the caret (centred a third of a letter short).
+/// Red-check: play no click on a step (none heard).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -failure.contain(|| play_step(haptics.as_ref()));
+/// ```
+/// Red-check: keep the magnifier on the caret (centred a third of a letter
+/// short).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -let along = held.dx - end.dx;
+/// +let along = 0.0;
+/// ```
 pub(crate) fn a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks() {
     use flui_platform::HapticFeedback;
     use flui_widgets::PlainMagnifier;
@@ -1320,7 +1444,17 @@ pub(crate) fn a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks(
 /// lifts.
 ///
 /// Red-check: select the word whatever the choice (a selection under
-/// `Caret`), or show no magnifier while the touch is down (none during).
+/// `Caret`).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -let (press, side) = match self.press_selects.get() {
+/// +let (press, side) = match LongPressSelection::Word {
+/// ```
+/// Red-check: show no magnifier while the touch is down (none during).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -failure.contain(|| self.magnify_press(side, global));
+/// ```
 pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier() {
     use flui_widgets::{LongPressSelection, PlainMagnifier};
 
@@ -1492,9 +1626,24 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
 /// magnifier builders right-to-left, and a shown handle is built again when
 /// the field's direction flips, with no toolbar up and the same look.
 ///
-/// Red-check: build the handles or the magnifier for left-to-right (the
-/// overlay's direction), or leave a shown handle alone on a flip, and the
-/// field's direction is not the one they are built for.
+/// Red-check: build the handles for left-to-right, the overlay's direction.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -direction: handles.handle_direction(side),
+/// +direction: TextDirection::Ltr,
+/// ```
+/// Red-check: build the magnifier for the overlay's direction.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -let info = MagnifierInfo::new(side, handles.menu.direction(), line_height);
+/// +let info = MagnifierInfo::new(side, TextDirection::Ltr, line_height);
+/// ```
+/// Red-check: leave a shown handle alone on a flip.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -if self.menu.direction() != direction {
+/// +if false {
+/// ```
 pub(crate) fn a_fields_handles_take_the_fields_direction_not_the_overlays() {
     use flui_foundation::TextDirection;
     use flui_widgets::{Directionality, LongPressSelection, MagnifierInfo, SelectionMagnifier};
@@ -1601,6 +1750,11 @@ pub(crate) fn a_fields_handles_take_the_fields_direction_not_the_overlays() {
 ///
 /// Red-check: build a selection's handles for the field's direction (the
 /// right-to-left word in a left-to-right field gives left-to-right handles).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -HandleSide::Start | HandleSide::End => self.end_run_direction(side),
+/// +HandleSide::Start | HandleSide::End => None,
+/// ```
 pub(crate) fn a_selections_handles_take_the_direction_of_the_run_at_each_end() {
     use flui_foundation::TextDirection::{self, Ltr, Rtl};
     use flui_painting::typography::TextPosition;
@@ -1682,6 +1836,11 @@ pub(crate) fn a_selections_handles_take_the_direction_of_the_run_at_each_end() {
 ///
 /// Red-check: rebuild shown handles after a relayout only for a new line
 /// height or a toolbar (the end's handle keeps left-to-right).
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -let rebuilt = built.replace(now) != now;
+/// +let rebuilt = built.replace(now).0 != now.0;
+/// ```
 pub(crate) fn a_dragged_handle_takes_the_direction_of_the_run_it_moves_into() {
     use flui_foundation::TextDirection::{Ltr, Rtl};
     use flui_painting::typography::TextPosition;
