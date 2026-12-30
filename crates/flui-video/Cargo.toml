@@ -60,6 +60,69 @@ windows = { workspace = true, features = [
 windows-core = { workspace = true }
 windows-numerics = { workspace = true }
 
+# A player of AVFoundation's.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = { workspace = true }
+flui-foundation = { workspace = true }
+objc2 = { workspace = true }
+objc2-av-foundation = { workspace = true, features = [
+    "block2",
+    "objc2-core-foundation",
+    "objc2-core-media",
+    "objc2-quartz-core",
+    "AVAnimation",
+    "AVAsset",
+    "AVAssetTrack",
+    "AVError",
+    "AVMediaFormat",
+    "AVPlayer",
+    "AVPlayerItem",
+    "AVPlayerItemTrack",
+    "AVPlayerLayer",
+    "AVTime",
+] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFCGTypes"] }
+objc2-core-media = { workspace = true, features = ["std", "CMTime", "CMTimeRange"] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSKeyValueObserving",
+    "NSNotification",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSURLError",
+    "NSValue",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "CALayer",
+    "CATransaction",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSResponder",
+    "NSView",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-avf-audio = { workspace = true, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
+objc2-ui-kit = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "UIResponder",
+    "UIView",
+] }
+
 [dev-dependencies]
 flui-foundation = { workspace = true }
 # Reads the crate's own `[package.metadata.flui.capability]`.
@@ -82,12 +145,38 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The player of AVFoundation over a window, on a Mac (`tests/avfoundation.rs`).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+flui-platform = { workspace = true, features = ["testing"] }
+libtest-mimic = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSRunningApplication",
+    "NSWindow",
+] }
+objc2-core-graphics = { workspace = true, features = [
+    "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+    "CGWindow",
+] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSRunLoop"] }
+
 [lints]
 workspace = true
 
 [[test]]
 name = "video_it"
 path = "tests/main.rs"
+
+[[test]]
+name = "avfoundation"
+path = "tests/avfoundation.rs"
+harness = false
 
 [package.metadata.docs.rs]
 all-features = true

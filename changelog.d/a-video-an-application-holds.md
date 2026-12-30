@@ -8,7 +8,7 @@
 - **`flui-platform`**: `video` holds the rules and the life of such a video, the same on every system, and what a player of the system implements
   (`VideoEngine`); `testing::ScriptedPlayer` plays one in a test.
 - **`flui-video`**: the capability crate of the system's players, behind the feature `video` of `flui` (`flui add video`). On the Web it is a
-  `<video>` element. A system that has none yet refuses a video, and `VideoView` shows its placeholder there.
+  `<video>` element. A system that has none refuses a video, and `VideoView` shows its placeholder there.
 - **`flui-view`**: two `WindowHandle`s are equal where they are of the same window.
 - **`flui-layer`**: `FollowerLayer::with_origin`, the place of a follower in its page.
 
