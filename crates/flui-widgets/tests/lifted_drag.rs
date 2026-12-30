@@ -21,6 +21,7 @@ use flui_platform::PlatformInput;
 use flui_platform::transfer::data::TransferActions;
 use flui_platform::transfer::drag::OsDragEnd;
 use flui_protocol::wire::Role;
+use flui_runtime::presentation::PointerResampling;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -390,6 +391,13 @@ fn a_press_that_scrolls_is_not_lifted() {
         let mut page = Scene::of(DragTrigger::LongPress)
             .within(Around::List)
             .open();
+        if !shown {
+            // The headless host delivers a move at once under any other policy.
+            page.t
+                .platform()
+                .set_pointer_resampling(PointerResampling::FrameAligned)
+                .expect("no pointer is down");
+        }
         page.down();
         for dy in [-10.0, -25.0, -40.0] {
             if shown {
