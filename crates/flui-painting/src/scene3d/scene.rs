@@ -1059,6 +1059,7 @@ impl ContentHasher {
             occlusion_texture,
             occlusion_strength,
             alpha_mode,
+            unlit,
             double_sided,
         } = &instance.material;
         self.f32s(base_color);
@@ -1082,6 +1083,7 @@ impl ContentHasher {
         self.f32(*normal_scale);
         self.f32(*occlusion_strength);
         self.alpha_mode(*alpha_mode);
+        self.0.write_u8(u8::from(*unlit));
         self.0.write_u8(u8::from(*double_sided));
     }
 
