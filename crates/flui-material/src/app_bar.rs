@@ -6,14 +6,15 @@ use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
 use flui_sdk::semantics::HeadingLevel;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
-    IconThemeData, Padding, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics,
-    SizedBox, Spacer, Stack,
+    Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible,
+    IconTheme, IconThemeData, Padding, PageHandle, Positioned, PreferredSizeView, Row, SafeArea,
+    Semantics, SizedBox, Spacer, Stack,
 };
 
 use crate::back_button::BackButton;
@@ -130,6 +131,11 @@ const TITLE_SPACING: f64 = 16.0;
 ///   of the body under the bar.
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
+///
+/// ## The icons of the status bar
+///
+/// The bar names the [`SystemUiOverlayStyle`] that is seen on its background; an
+/// [`AnnotatedRegion`] of the same type inside it, over the middle of its top edge, goes before it.
 ///
 /// ## Shadow
 ///
@@ -608,11 +614,22 @@ impl StatelessView for AppBar {
             None => safe_toolbar.boxed(),
         };
 
-        Material::new()
-            .color(background_color)
-            .elevation(elevation)
-            .shadow_color(shadow_color)
-            .child(surface_content)
+        // Flutter 3.50.4's `AppBar` names the style by its background too, but reads a transparent
+        // one as black; here the surface of the theme shows through it.
+        let ground = background_color.blend_over(theme.color_scheme.surface);
+        let bar_icons = if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        };
+        AnnotatedRegion::new(
+            bar_icons,
+            Material::new()
+                .color(background_color)
+                .elevation(elevation)
+                .shadow_color(shadow_color)
+                .child(surface_content),
+        )
     }
 }
 

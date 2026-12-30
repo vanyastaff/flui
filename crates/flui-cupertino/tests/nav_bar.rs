@@ -397,3 +397,34 @@ pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
     }
     t.finish();
 }
+
+/// The clock over the bar is seen on the bar's own background, and through a clear one on the page's.
+pub fn the_bar_names_the_icons_seen_on_its_background() {
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::painting::styling::Color;
+    use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
+
+    for (background, icons) in [
+        (None, Dark),
+        (Some(Color::rgb(0x31, 0x1b, 0x92)), Light),
+        (Some(Color::TRANSPARENT), Dark),
+    ] {
+        let mut bar = CupertinoNavigationBar::new();
+        if let Some(background) = background {
+            bar = bar.background_color(background);
+        }
+        let mut t = Tester::mount_unobserved(bar, bar_window(44));
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named.into_iter().map(|(_, style)| style).collect();
+        assert_eq!(named, [Some(icons)], "over {background:?}");
+        t.finish();
+    }
+}

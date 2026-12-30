@@ -2305,19 +2305,20 @@ pub struct HeadlessSystemChrome {
     styles: RefCell<
         Vec<(
             flui_platform::SystemBar,
-            flui_platform::SystemUiOverlayStyle,
+            Option<flui_platform::SystemUiOverlayStyle>,
         )>,
     >,
 }
 
 impl HeadlessSystemChrome {
-    /// Every delivered overlay style with its bar, in delivery order.
+    /// Every delivered overlay style with its bar, in delivery order; `None` where the content
+    /// stopped naming one.
     #[must_use]
     pub fn styles(
         &self,
     ) -> Vec<(
         flui_platform::SystemBar,
-        flui_platform::SystemUiOverlayStyle,
+        Option<flui_platform::SystemUiOverlayStyle>,
     )> {
         self.styles.borrow().clone()
     }
@@ -2335,7 +2336,7 @@ impl flui_platform::PlatformSystemChrome for HeadlessSystemChrome {
     fn set_overlay_style(
         &self,
         bar: flui_platform::SystemBar,
-        style: flui_platform::SystemUiOverlayStyle,
+        style: Option<flui_platform::SystemUiOverlayStyle>,
     ) {
         self.styles.borrow_mut().push((bar, style));
     }

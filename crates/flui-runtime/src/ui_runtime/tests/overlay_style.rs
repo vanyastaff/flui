@@ -8,15 +8,18 @@ use flui_widgets::{AnnotatedRegion, Column, Expanded};
 
 use super::*;
 
+/// The value of [`Styled`] whose content names no style.
+const UNNAMED: u32 = 9;
+
 /// Records each style; panics instead, once, while `fail_next` is set.
 #[derive(Default)]
 struct RecordingChrome(
-    std::cell::RefCell<Vec<(SystemBar, SystemUiOverlayStyle)>>,
+    std::cell::RefCell<Vec<(SystemBar, Option<SystemUiOverlayStyle>)>>,
     std::cell::Cell<bool>,
 );
 
 impl PlatformSystemChrome for RecordingChrome {
-    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, bar: SystemBar, style: Option<SystemUiOverlayStyle>) {
         if self.1.replace(false) {
             std::panic::panic_any("chrome failed");
         }
@@ -24,7 +27,7 @@ impl PlatformSystemChrome for RecordingChrome {
     }
 }
 
-/// The top of the window annotated with the style `scene` selects: `1` is light,
+/// The top of the window annotated with the style `scene` selects: `1` is light, [`UNNAMED`] none and
 /// anything else dark; the value also sizes the content, so equal styles can
 /// still repaint.
 #[derive(Clone)]
@@ -48,7 +51,11 @@ impl StatelessView for Styled {
         };
         // As wide as the window allows and at its top, so it lies under the status bar alone.
         let strip = SizedBox::new(f64::INFINITY, 40.0 + f64::from(scene));
-        Column::new((AnnotatedRegion::new(style, strip),))
+        Column::new(vec![if scene == UNNAMED {
+            strip.boxed()
+        } else {
+            AnnotatedRegion::new(style, strip).boxed()
+        }])
     }
 }
 
@@ -94,14 +101,17 @@ fn fixture<V: flui_view::View + Clone>(page: impl FnOnce(Signal<u32>) -> V) -> F
 }
 
 /// What the status bar was told, the one bar the page of [`Styled`] lies under.
-fn delivered(chrome: &RecordingChrome) -> Vec<SystemUiOverlayStyle> {
+fn delivered(chrome: &RecordingChrome) -> Vec<Option<SystemUiOverlayStyle>> {
     chrome
         .0
         .borrow()
         .iter()
-        .map(|&(bar, style)| {
-            assert_eq!(bar, SystemBar::Status);
-            style
+        .filter_map(|&(bar, style)| match bar {
+            SystemBar::Status => Some(style),
+            _ => {
+                assert_eq!(style, None, "{bar:?}");
+                None
+            }
         })
         .collect()
 }
@@ -141,8 +151,8 @@ pub(crate) fn each_bar_hears_its_own_edge() {
         writer,
         window: _window,
     } = fixture(|scene| BothEdges { scene });
-    let status = (SystemBar::Status, SystemUiOverlayStyle::Light);
-    let navigation = (SystemBar::Navigation, SystemUiOverlayStyle::Dark);
+    let status = (SystemBar::Status, Some(SystemUiOverlayStyle::Light));
+    let navigation = (SystemBar::Navigation, Some(SystemUiOverlayStyle::Dark));
     let mut sink = ScriptedSink::always_presents();
     chrome.1.set(true);
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -170,18 +180,27 @@ pub(crate) fn each_style_change_is_delivered_once() {
     } = styled_runtime();
     let mut sink = ScriptedSink::always_presents();
     ui_runtime.render_frame(&mut sink);
-    assert_eq!(delivered(&chrome), [Dark]);
+    assert_eq!(delivered(&chrome), [Some(Dark)]);
     ui_runtime.render_frame(&mut sink);
     writer.write(|ctx| scene.set(ctx, 2)).expect("write");
     ui_runtime.render_frame(&mut sink);
     assert_eq!(
         delivered(&chrome),
-        [Dark],
+        [Some(Dark)],
         "an equal style repaints silently"
     );
     writer.write(|ctx| scene.set(ctx, 1)).expect("write");
     ui_runtime.render_frame(&mut sink);
-    assert_eq!(delivered(&chrome), [Dark, Light]);
+    assert_eq!(delivered(&chrome), [Some(Dark), Some(Light)]);
+    for size in [UNNAMED, UNNAMED, 1] {
+        writer.write(|ctx| scene.set(ctx, size)).expect("write");
+        ui_runtime.render_frame(&mut sink);
+    }
+    assert_eq!(
+        delivered(&chrome),
+        [Some(Dark), Some(Light), None, Some(Light)],
+        "a page that names no style gives the bar back to its host"
+    );
 }
 
 /// A frame the screen never showed — refused, or accepted but withheld by the
@@ -205,7 +224,7 @@ pub(crate) fn a_refused_frame_announces_nothing() {
         ui_runtime.render_frame(&mut sink);
         assert_eq!(
             delivered(&chrome),
-            [SystemUiOverlayStyle::Dark],
+            [Some(SystemUiOverlayStyle::Dark)],
             "{verdict:?}"
         );
     }
@@ -229,10 +248,7 @@ pub(crate) fn a_detached_presentation_resends_its_style() {
     ui_runtime.synchronize_window_snapshot(id, Running, true, true);
     writer.write(|ctx| scene.set(ctx, 2)).expect("write");
     ui_runtime.render_frame(&mut sink);
-    assert_eq!(
-        delivered(&chrome),
-        [SystemUiOverlayStyle::Dark, SystemUiOverlayStyle::Dark]
-    );
+    assert_eq!(delivered(&chrome), [Some(SystemUiOverlayStyle::Dark); 2]);
 }
 
 /// A chrome callback that panics leaves the style undelivered: the panic
@@ -256,7 +272,7 @@ pub(crate) fn a_panicking_chrome_is_retried_on_the_next_frame() {
     // An equal style: only the retry can deliver it.
     writer.write(|ctx| scene.set(ctx, 2)).expect("write");
     ui_runtime.render_frame(&mut sink);
-    assert_eq!(delivered(&chrome), [SystemUiOverlayStyle::Dark]);
+    assert_eq!(delivered(&chrome), [Some(SystemUiOverlayStyle::Dark)]);
 }
 
 /// A queued frame announces the style it was painted with when it settles shown, never the
@@ -292,7 +308,7 @@ pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
     );
     assert_eq!(
         delivered(&chrome),
-        [SystemUiOverlayStyle::Dark],
+        [Some(SystemUiOverlayStyle::Dark)],
         "the settled frame's own style"
     );
     assert_eq!(
@@ -305,7 +321,7 @@ pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
     );
     assert_eq!(
         delivered(&chrome),
-        [SystemUiOverlayStyle::Dark],
+        [Some(SystemUiOverlayStyle::Dark)],
         "the light frame was never shown"
     );
 }

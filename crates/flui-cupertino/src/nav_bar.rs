@@ -4,13 +4,14 @@ use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::semantics::HeadingLevel;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, DefaultTextStyle, Directionality, Padding, PreferredSizeView, SafeArea, Semantics,
-    SizedBox,
+    Align, AnnotatedRegion, DefaultTextStyle, Directionality, Padding, PreferredSizeView, SafeArea,
+    Semantics, SizedBox,
 };
 
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
@@ -230,11 +231,22 @@ impl StatelessView for CupertinoNavigationBar {
             )
         });
 
-        SizedBox::height(NAV_BAR_PERSISTENT_HEIGHT + top_inset).child(bar_background(
-            background,
-            border,
-            SafeArea::new(toolbar).bottom(false),
-        ))
+        // Flutter 3.50.4 names the style by the bar's background too (`nav_bar.dart`,
+        // `_wrapWithBackground`); here the page shows through a translucent one.
+        let ground = background.blend_over(theme.scaffold_background_color);
+        let bar_icons = if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        };
+        AnnotatedRegion::new(
+            bar_icons,
+            SizedBox::height(NAV_BAR_PERSISTENT_HEIGHT + top_inset).child(bar_background(
+                background,
+                border,
+                SafeArea::new(toolbar).bottom(false),
+            )),
+        )
     }
 }
 
