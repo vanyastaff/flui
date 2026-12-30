@@ -9,8 +9,9 @@ use super::super::{
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
     buffers::Buffers,
+    coordinates::Coordinates,
     json::{JsonObject, JsonValue, whole_number},
-    materials::gltf_default_material,
+    materials::FileMaterial,
     targets::{Rest, TargetAllowance, read_targets, read_weights, target_names},
 };
 
@@ -89,7 +90,7 @@ impl Allowance {
 pub(super) fn read_meshes(
     root: &JsonObject,
     buffers: &Buffers<'_>,
-    materials: &[PbrMaterial],
+    materials: &[FileMaterial],
 ) -> Result<Vec<Parts>, GlbError> {
     let meshes = root.get("meshes").and_then(JsonValue::as_arr);
     let mut allowance = Allowance {
@@ -108,11 +109,15 @@ pub(super) fn read_meshes(
             if mode.is_some_and(|mode| mode != TRIANGLES) {
                 continue;
             }
-            let names = target_names(mesh);
-            let triangles = read_triangles(primitive, names, buffers, &mut allowance)?;
             let material = whole_number(primitive, "material")?;
             let material = material.and_then(|at| materials.get(at).cloned());
-            let material = material.unwrap_or_else(gltf_default_material);
+            let FileMaterial {
+                material,
+                coordinates,
+            } = material.unwrap_or_default();
+            let names = target_names(mesh);
+            let triangles =
+                read_triangles(primitive, names, &coordinates, buffers, &mut allowance)?;
             parts.push((triangles, material));
         }
         read.push(Parts::try_new(mesh, parts)?);
@@ -123,6 +128,7 @@ pub(super) fn read_meshes(
 fn read_triangles(
     primitive: &JsonObject,
     names: &[JsonValue],
+    coordinates: &Coordinates,
     buffers: &Buffers<'_>,
     allowance: &mut Allowance,
 ) -> Result<Mesh3d, GlbError> {
@@ -133,13 +139,15 @@ fn read_triangles(
 
     let positions = named("POSITION")?.ok_or(GlbError::InvalidAccessor)?;
     allowance.take_vertices(buffers.count(positions)?)?;
-    let positions = buffers.floats::<3>(positions)?;
-    let normals = named("NORMAL")?.map(|at| buffers.floats::<3>(at));
+    let positions = buffers.quantized::<3>(positions)?;
+    let normals = named("NORMAL")?.map(|at| buffers.directions::<3>(at));
     let normals = normals.transpose()?;
-    let tangents = named("TANGENT")?.map(|at| buffers.floats::<4>(at));
+    let tangents = named("TANGENT")?.map(|at| buffers.directions::<4>(at));
     let tangents = tangents.transpose()?;
-    let uvs = named("TEXCOORD_0")?.map(|at| buffers.texture_coordinates(at));
+    let set = coordinates.attribute();
+    let uvs = named(&set)?.map(|at| buffers.quantized::<2>(at));
     let uvs = uvs.transpose()?;
+    let uvs = uvs.map(|uvs| coordinates.place(uvs));
     let joints = named("JOINTS_0")?
         .map(|at| buffers.joints(at))
         .transpose()?;
