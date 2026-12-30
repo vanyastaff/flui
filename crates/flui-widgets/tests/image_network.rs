@@ -39,6 +39,16 @@ fn fixture_bytes() -> Vec<u8> {
 /// Red-check: leave `HttpCapability` or `ImageCacheCapability` out of what
 /// `Image` acquires (the load answers `HttpUnavailable` or
 /// `ImageCacheUnavailable` and the image never decodes).
+/// ```diff
+/// src/image/resolve.rs
+/// -        Ok(http) => services = services.with_http(http),
+/// +        Ok(_http) => {}
+/// ```
+/// ```diff
+/// src/image/resolve.rs
+/// -        Ok(cache) => services = services.with_image_cache(cache),
+/// +        Ok(_cache) => {}
+/// ```
 #[test]
 fn network_image_loads_with_the_hosts_http_client() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
@@ -248,6 +258,24 @@ fn an_image_missing_a_service_answers_which_one() {
 ///
 /// Red-check: answer the missing bundle as `NotFound`, or look for the
 /// bundle before the key (the bad key answers `AssetBundleUnavailable`).
+/// ```diff
+/// src/image/asset_image.rs
+/// -                .ok_or_else(|| ImageProviderError::AssetBundleUnavailable {
+/// -                    key: self.written.to_string(),
+/// +                .ok_or_else(|| ImageProviderError::SourceNotFound {
+/// +                    path: self.written.to_string(),
+/// ```
+/// ```diff
+/// src/image/asset_image.rs
+/// +        if services.asset_bundle().is_none() {
+/// +            return Err(ImageProviderError::AssetBundleUnavailable {
+/// +                key: self.written.to_string(),
+/// +            });
+/// +        }
+///          let key = self
+///              .key
+///              .clone()
+/// ```
 #[test]
 fn an_asset_image_without_a_bundle_or_with_a_bad_key_answers_which() {
     let no_bundle = ImageServices::new().with_image_cache(Arc::new(ImageCache::default()));

@@ -164,7 +164,14 @@ fn a_full_compute_lane_is_waited_for_off_the_io_lane() {
 /// the wait: the run ends, its decode not run, and gives up its place on
 /// the IO lane.
 ///
-/// Red-check: leave a waiter for room unwoken when its lane shuts down.
+/// Red-check: have the run wait on when the room it asks for is refused as shutting down (it never
+/// ends).
+/// ```diff
+/// src/image_cache/loads.rs
+///                      Ok(()) => {}
+/// -                    Err(SpawnError::ShuttingDown) => return None,
+/// +                    Err(SpawnError::ShuttingDown) => std::future::pending().await,
+/// ```
 fn a_lane_shutting_down_ends_the_wait_for_room() {
     let lanes = QueuedLanes::new();
     lanes.refuse_lane(Lane::Compute, SpawnError::Saturated);
@@ -317,6 +324,23 @@ fn a_load_on_lanes_that_shut_down_is_taken_over_on_other_lanes() {
 ///
 /// Red-check: poll the read before the cancel signal and skip the cancelled
 /// check before the decode slot (the decoder is reached).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -        if Pin::new(&mut cancel).poll(ctx).is_ready() {
+/// -            return Poll::Ready(());
+/// -        }
+/// -        run.as_mut().poll(ctx)
+/// +        let polled = run.as_mut().poll(ctx);
+/// +        if Pin::new(&mut cancel).poll(ctx).is_ready() {
+/// +            return Poll::Ready(());
+/// +        }
+/// +        polled
+/// @@
+/// -        if ticket.is_cancelled() {
+/// -            return None;
+/// -        }
+///          let slot = self.decodes.acquire(ticket.order, &ticket.rank).await?;
+/// ```
 fn a_cancelled_load_never_reaches_the_decoder() {
     let lanes = QueuedLanes::new();
     let registry = ImageCache::new(ImageCacheConfig::default().decode_threads(NonZeroUsize::MIN));
@@ -475,6 +499,14 @@ fn a_path_that_is_not_a_regular_file_is_refused() {
 ///
 /// Red-check: leave the bundle out of the source's cache identity (the second
 /// load answers the first bundle's 4x2 image, and `get` finds it).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                authority: bundle.authority(),
+/// +                authority: {
+/// +                    static FIRST: std::sync::OnceLock<AssetAuthority> = std::sync::OnceLock::new();
+/// +                    FIRST.get_or_init(|| bundle.authority()).clone()
+/// +                },
+/// ```
 fn two_bundles_never_share_an_image_under_one_key() {
     let mut wide = Vec::new();
     image::RgbaImage::new(2, 3)
@@ -758,6 +790,16 @@ impl flui_platform::assets::AssetSource for PanickingAssets {
 ///
 /// Red-check: call `bundle.load` in `fetch` rather than inside the future
 /// it returns (the panic unwinds out of `ImageCache::load` without lanes).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            Box::pin(async move {
+/// -                bundle
+/// -                    .load(&key, MAX_ENCODED_IMAGE_BYTES)
+/// -                    .await
+/// +            let read = bundle.load(&key, MAX_ENCODED_IMAGE_BYTES);
+/// +            Box::pin(async move {
+/// +                read.await
+/// ```
 fn a_bundle_that_panics() {
     let source = Arc::new(PanickingAssets {
         loads: std::sync::atomic::AtomicUsize::new(0),

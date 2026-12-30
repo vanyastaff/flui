@@ -276,6 +276,25 @@ fn tracks(t: &mut Tester) -> usize {
 ///
 /// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`, or the
 /// reversal, the velocity or the time left out of `Underway::turn`.
+/// ```diff
+/// /crates/flui-layer/src/track/bezier.rs
+/// -        track.arrival = (to - from.value) * curve.ease(1.0).velocity;
+/// ```
+/// ```diff
+/// /crates/flui-animation/src/turn.rs
+/// -            turn.reversal = self.reversal.interrupt(self.value, goal, motion, || {
+/// +            let _ = self.reversal.interrupt(self.value, goal, motion, || {
+/// ```
+/// ```diff
+/// /crates/flui-animation/src/turn.rs
+/// -            velocity: self.velocity,
+/// +            velocity: V::ZERO,
+/// ```
+/// ```diff
+/// /crates/flui-animation/src/turn.rs
+/// -            Some(remaining) => Some(remaining),
+/// +            Some(_) => self.reversal.run_length(duration),
+/// ```
 pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
     // A tick of the raster side and a little: what it shows is the value of that moment.
     const REFRESH: Duration = Duration::from_micros(16_667);
@@ -426,6 +445,24 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 ///
 /// Red-check: let the paint rule of `RenderAnimatedOpacity` go by the resting alpha alone, leave its
 /// `Track::settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
+/// ```diff
+/// /crates/flui-objects/src/proxy/animated_opacity.rs
+/// -        .skip_paint(|node| Painted::of(node.opacity.reading()) == Painted::Nothing)
+/// +        .skip_paint(|node| *node.opacity.value() == 0.0)
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        self.is_settled(at).then(|| self.rest())
+/// +        let _ = at;
+/// +        None
+/// ```
+/// ```diff
+/// /crates/flui-objects/src/proxy/animated_opacity.rs
+/// -            shown.node.always_include_semantics || *shown.node.opacity.value() > 0.0
+/// +            shown.node.always_include_semantics
+/// +                || shown.node.opacity.reading().track.is_some()
+/// +                || *shown.node.opacity.value() > 0.0
+/// ```
 pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |opacity: f64| {
@@ -480,6 +517,20 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
 ///
 /// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, or read the filter at rest in
 /// `Frame::image_filters`.
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        self.sigma().is_settled(at).then(|| self.sigma().rest())
+/// +        let _ = at;
+/// +        None
+/// ```
+/// ```diff
+/// /crates/flui-testing/src/frame.rs
+/// -            .map_or_default(|tree| flui_rendering::testing::inspect::image_filters_at(tree, at))
+/// +            .map_or_default(|tree| {
+/// +                let _ = at;
+/// +                flui_rendering::testing::inspect::image_filters_at(tree, TrackTime::REST)
+/// +            })
+/// ```
 pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |sigma: f64| {
@@ -512,6 +563,22 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
 ///
 /// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, the backdrop out of
 /// `Layer::track_settles_at`, or the group out of what `AnimatedBackdropBlur` builds.
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        self.sigma().is_settled(at).then(|| self.sigma().rest())
+/// +        let _ = at;
+/// +        None
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/layer.rs
+/// -            Layer::BackdropFilter(layer) => layer.settles_at(),
+/// +            Layer::BackdropFilter(_) => None,
+/// ```
+/// ```diff
+/// src/animated/animated_backdrop_blur.rs
+/// -group: view.grouped.then(|| BackdropGroup::maybe_of(ctx)).flatten(),
+/// +group: None,
+/// ```
 pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |sigma: f64, grouped: bool| {
@@ -555,8 +622,20 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// A row that opens into a card, its lower side and its corners, is drawn all the way with no frame
 /// from the tree, and once the raster side reports it at rest the layer states the shape alone.
 ///
-/// Red-check: answer `None` from `Track::settled` of a motion track, or the rounded clips out of
+/// Red-check: answer `None` from `Track::settled` of the clip's motion, or leave the rounded clips out of
 /// `Layer::track_settles_at`.
+/// ```diff
+/// /crates/flui-objects/src/proxy/inset_clip.rs
+/// -        (self.settles_at() <= at).then(|| {
+/// +        let _ = at;
+/// +        None::<()>.map(|()| {
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/layer.rs
+/// -            Layer::ClipRRect(layer) if layer.is_clipping() => {
+/// -                layer.track().map(ClipTrack::settles_at)
+/// -            }
+/// ```
 pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |radius: f64, hidden: f64| {
@@ -604,6 +683,18 @@ pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
 ///
 /// Red-check: leave the track out of the `Container` the state builds, and the colour jumps; leave
 /// out the relay of `MovingColor`, and the curve that is not told stands still.
+/// ```diff
+/// src/animated/animated_container.rs
+/// -                container = container.color(value.value()).color_track(track.clone());
+/// +                let _ = track;
+/// +                container = container.color(value.value());
+/// ```
+/// ```diff
+/// src/animated/animated_container.rs
+/// -        let relay = relay_to(notifications, &motion.stream());
+/// +        let _ = notifications;
+/// +        let relay = relay_to(&Rc::new(ChangeNotifier::new()), &motion.stream());
+/// ```
 pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |color: Option<Color>, told: bool| {
