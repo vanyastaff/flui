@@ -404,14 +404,18 @@ pub fn the_bar_names_the_icons_seen_on_its_background() {
     use flui_sdk::painting::styling::Color;
     use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
 
-    for (background, icons) in [
-        (None, Dark),
-        (Some(Color::rgb(0x31, 0x1b, 0x92)), Light),
-        (Some(Color::TRANSPARENT), Dark),
+    for (background, named_by_page, icons) in [
+        (None, None, Dark),
+        (Some(Color::rgb(0x31, 0x1b, 0x92)), None, Light),
+        (Some(Color::TRANSPARENT), None, Dark),
+        (None, Some(Light), Light),
     ] {
         let mut bar = CupertinoNavigationBar::new();
         if let Some(background) = background {
             bar = bar.background_color(background);
+        }
+        if let Some(style) = named_by_page {
+            bar = bar.system_overlay_style(style);
         }
         let mut t = Tester::mount_unobserved(bar, bar_window(44));
         let named = t

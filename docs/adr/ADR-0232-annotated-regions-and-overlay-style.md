@@ -58,7 +58,8 @@ clear to (ADR-0469 §1), which `MaterialApp` and `CupertinoApp` keep the colour 
 black contrasts with it more than white. The clock and Android's buttons are read in a dark application on a
 light phone, and an application of one's own says it with `AppConfig::background`.
 `AppBar` and `CupertinoNavigationBar` name the style that is seen on their own background, and where that is
-translucent on the page's colour under it.
+translucent on the page's colour of the theme under it; `system_overlay_style` names another. The lookup knows of
+no paint, so a drawer over a bar leaves the bar's style in force, as in Flutter.
 
 ## Verification
 

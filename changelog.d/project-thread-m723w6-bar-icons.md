@@ -1,8 +1,9 @@
 ### Added
 
-- **`AppBar` and `CupertinoNavigationBar`** name the icons of the status bar by their own background, so the
-  clock is seen on a deep bar of a light application, as in Flutter. Through a translucent bar the page's
-  colour counts.
+- **`AppBar`, `SliverAppBar` and `CupertinoNavigationBar`** name the icons of the status bar by their own
+  background, so the clock is seen on a deep bar of a light application, as in Flutter. The bar's word goes
+  before that of an `AnnotatedRegion<SystemUiOverlayStyle>` around it; `system_overlay_style` names others,
+  for a bar over a picture or over a page of another colour than the theme's.
 
 ### Changed
 

@@ -249,6 +249,15 @@ pub(crate) fn a_detached_presentation_resends_its_style() {
     writer.write(|ctx| scene.set(ctx, 2)).expect("write");
     ui_runtime.render_frame(&mut sink);
     assert_eq!(delivered(&chrome), [Some(SystemUiOverlayStyle::Dark); 2]);
+    ui_runtime.synchronize_window_snapshot(id, Detached, true, true);
+    ui_runtime.synchronize_window_snapshot(id, Running, true, true);
+    writer.write(|ctx| scene.set(ctx, UNNAMED)).expect("write");
+    ui_runtime.render_frame(&mut sink);
+    assert_eq!(
+        delivered(&chrome).last(),
+        Some(&None),
+        "a chrome that kept the old style hears that there is none"
+    );
 }
 
 /// A chrome callback that panics leaves the style undelivered: the panic
