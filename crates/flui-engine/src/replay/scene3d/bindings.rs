@@ -25,7 +25,7 @@ const MAX_CACHED_GROUPS: usize = 256;
 /// range share one bind group, and their batches one material index.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct MaterialBinding {
-    /// How the base colour is read, and each of the [`MAPS`](super::materials::MAPS).
+    /// How the base colour is read, and each of the maps after it, in the order of `materials::MAPS`.
     pub(super) samplings: [MaterialSampling; 5],
     pub(super) base: wgpu::TextureView,
     pub(super) range: crate::resources::image_range::ImageRangeBinding,
