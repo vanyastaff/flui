@@ -155,10 +155,20 @@ pub(super) fn panel_of(view: &NSView) -> Retained<NSWindow> {
 
 /// A mouse event of `kind` for `window`, at `at` counted from its bottom left.
 pub(super) fn mouse(kind: NSEventType, window: &NSWindow, at: NSPoint) -> Retained<NSEvent> {
+    mouse_under(NSEventModifierFlags::empty(), kind, window, at)
+}
+
+/// [`mouse`] with the keys of `held` down.
+pub(super) fn mouse_under(
+    held: NSEventModifierFlags,
+    kind: NSEventType,
+    window: &NSWindow,
+    at: NSPoint,
+) -> Retained<NSEvent> {
     NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         kind,
         at,
-        NSEventModifierFlags::empty(),
+        held,
         1.0,
         window.windowNumber(),
         None,
