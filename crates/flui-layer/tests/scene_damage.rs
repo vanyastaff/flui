@@ -2759,6 +2759,73 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     }
 }
 
+/// Two rows move, one in a list that stands and one in a list that moved itself: each is damaged
+/// where it was and where it is, and nowhere between, whichever list is read first.
+pub(crate) fn a_row_is_damaged_where_its_own_list_showed_it() {
+    for standing_first in [true, false] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let [standing, moving] = [(); 2].map(|()| writer.mint_node());
+        let rows = [standing, moving].map(|list| {
+            let row = writer.mint_node();
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            content.chunk(chunk(1, version, Rect::from_ltrb(0.0, 0.0, 10.0, 10.0)));
+            writer.push(publish(row, content.finish()));
+            let mut content = BoundaryContent::builder();
+            content.slot(row);
+            writer.push(publish(list, content.finish()));
+            row
+        });
+        let mut top = BoundaryContent::builder();
+        top.slot(standing);
+        top.slot(moving);
+        writer.push(publish(root, top.finish()));
+        writer.push(place(moving, 0.0, 300.0));
+        writer.push(place(rows[1], 100.0, 0.0));
+        owner.apply(SURFACE).expect("two lists of one row");
+
+        let mut writer = owner.writer();
+        let mut moves = [place(rows[0], 0.0, 50.0), place(rows[1], 0.0, 0.0)];
+        if !standing_first {
+            moves.reverse();
+        }
+        for op in moves {
+            writer.push(op);
+        }
+        writer.push(place(moving, 400.0, 300.0));
+        owner.apply(SURFACE).expect("both rows move");
+        let damage = rects(owner.patch_damage());
+        for (at, drawn) in [
+            (
+                "the standing list's, before",
+                covering(0.0, 0.0, 10.0, 10.0),
+            ),
+            (
+                "the standing list's, after",
+                covering(0.0, 50.0, 10.0, 60.0),
+            ),
+            (
+                "the moved list's, before",
+                covering(100.0, 300.0, 110.0, 310.0),
+            ),
+            (
+                "the moved list's, after",
+                covering(400.0, 300.0, 410.0, 310.0),
+            ),
+        ] {
+            assert!(covered(&damage, drawn), "{at}: {damage:?}");
+        }
+        // Where the row stood in its list, had the list been where it is now.
+        let never = covering(500.0, 300.0, 510.0, 310.0);
+        assert!(
+            !damage.iter().any(|rect| rect.overlaps(never)),
+            "standing list first {standing_first}: {damage:?}"
+        );
+    }
+}
+
 /// A node under a clip whose fractional edge covers a pixel in part is
 /// kept by a cull of that pixel and
 /// damaged in it, where its exact geometry misses the clip: the
