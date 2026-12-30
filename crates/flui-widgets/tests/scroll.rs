@@ -51,7 +51,6 @@ use flui_objects::{
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
-use flui_protocol::wire::Role;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
 use flui_rendering::view::{ScrollDirection, ViewportOffset};
@@ -5931,11 +5930,15 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
 /// -        let position_semantics = position_semantics.silent_while_it_fits(aside);
 /// ```
 /// ```diff
+/// src/scroll/scrollable.rs
+/// -        let viewport_semantics = viewport_semantics.silent_while_it_fits(aside);
+/// ```
+/// ```diff
 /// src/scroll/single_child_scroll_view.rs
 /// -        let _ = viewport.set_wraps_first(self.wraps_first);
 /// ```
 pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow() {
-    for (width, scrolled, heard) in [(200.0, 0.0, true), (60.0, 40.0, false)] {
+    for (width, scrolled, fits) in [(200.0, 0.0, true), (60.0, 40.0, false)] {
         let controller = ScrollController::new();
         let outer = Rc::new(Cell::new(false));
         let told = Rc::clone(&outer);
@@ -5947,12 +5950,24 @@ pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narro
             .wraps_first(true)
             .child(boxes);
         let swiped = GestureDetector::new()
+            .essential_gestures("the swipe a table is mounted in")
             .drag(DragSlot::horizontal().on_update(move |_ctx, _details| told.set(true)))
             .child(view);
         let mut t = show(width, 200.0, swiped);
         assert_eq!(controller.max_scroll_extent(), scrolled, "{width}");
-        let positions = t.find_all(&find::role(Role::Slider).all()).len();
-        assert_eq!(positions == 0, heard, "{width}: a reader hears of it");
+        let nodes = t.snapshot().nodes;
+        let published = |native: &str| {
+            nodes
+                .iter()
+                .filter(|node| node.native_role == native)
+                .count()
+        };
+        let (scroll_views, positions) = (published("ScrollView"), published("Slider"));
+        assert_eq!(
+            [scroll_views, positions],
+            [usize::from(!fits); 2],
+            "{width}"
+        );
         seq::drag_stepped(
             &mut t,
             Device::Touch,
@@ -5961,12 +5976,8 @@ pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narro
             Duration::ZERO,
             |_| {},
         );
-        assert_eq!(
-            outer.get(),
-            heard,
-            "{width}: the drag reached the outer one"
-        );
-        assert_eq!(controller.pixels() > 0.0, !heard, "{width}: it scrolled");
+        assert_eq!(outer.get(), fits, "{width}: the drag reached the outer one");
+        assert_eq!(controller.pixels() > 0.0, !fits, "{width}: it scrolled");
         t.finish();
     }
 }

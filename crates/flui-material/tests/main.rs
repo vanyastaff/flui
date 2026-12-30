@@ -695,6 +695,10 @@ fn selection_control_contracts() {
             data_table::the_heading_checkbox_sums_up_the_rows,
         ),
         (
+            "data_table::a tap at the edge of a grown row selects it",
+            data_table::a_tap_at_the_edge_of_a_grown_row_selects_it,
+        ),
+        (
             "data_table::a row is as tall as its wrapped text",
             data_table::a_row_is_as_tall_as_its_wrapped_text,
         ),

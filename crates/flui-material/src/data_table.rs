@@ -267,7 +267,8 @@ impl DataRow {
 /// Once the columns are as narrow as their longest words and the table is still wider than its
 /// room, it is scrolled sideways inside its decoration, and so is a table of fixed columns that do
 /// not fit. Flutter 3.50.4's `DataTable` keeps its rows 48 high and leaves the scroll view around it
-/// to the application.
+/// to the application. A [`TrackSize::Flex`] or a [`TrackSize::Fraction`] column takes a share of
+/// the room and counts for nothing in the least width, whatever its text.
 ///
 /// # Selection: tristate heading checkbox
 ///
@@ -537,14 +538,15 @@ impl StatelessView for DataTable {
             .collect();
         let table = Table::new(rows)
             .column_widths(look.tracks().into_iter().enumerate())
-            .default_vertical_alignment(TableCellVerticalAlignment::Middle);
+            // Each cell is as tall as its row, so a tap anywhere in the row lands on one.
+            .default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight);
 
         let material = Material::new().color(Color::TRANSPARENT).child(table);
         let mut container = Container::new();
         if let Some(decoration) = look.style.decoration {
             container = container.decoration(decoration);
         }
-        // Its text wraps in the window's width, and past the least width of a column the table is
+        // Its text wraps in the room it is given, and past the least width of its columns it is
         // scrolled inside its decoration.
         let scrolled = SingleChildScrollView::new()
             .scroll_direction(Axis::Horizontal)

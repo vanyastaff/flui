@@ -104,6 +104,7 @@ use crate::scroll::{
 use crate::support::command_modifiers;
 use crate::{DragSlot, Focus, FocusRing, GestureDetector, Listener, Semantics};
 use flui_interaction::focus::{FocusNode, FocusNodeRegistration, KeyEventResult};
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::{
     events::PointerEvent,
@@ -1219,7 +1220,19 @@ impl ScrollableState {
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
         // itself hittable (e.g. an empty SizedBox).
-        let mut gestures = GestureDetector::new().told_gestures(view.told_gestures.clone());
+        let told = view.told_gestures.clone().or_else(|| {
+            view.steps_aside_when_it_fits.then(|| {
+                let position = self.scroll_controller.position();
+                ToldGestures::Now(Rc::new(move || {
+                    if can_move(&position) {
+                        PointerGestures::DRAG
+                    } else {
+                        PointerGestures::NONE
+                    }
+                }))
+            })
+        });
+        let mut gestures = GestureDetector::new().told_gestures(told);
         if let Some(admission) = admission {
             gestures = gestures.admission(admission);
         }

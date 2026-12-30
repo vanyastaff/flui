@@ -30,6 +30,10 @@ use super::core::{DEFAULT_CACHE_EXTENT, ScrollRange, grow_along_axis};
 use super::subscribed_offset::SubscribedOffset;
 use crate::shown::OverflowClip;
 
+/// How far, in logical pixels, a child that wraps first may miss its room by the rounding of sums of
+/// extents and still be laid out in it, with nothing to scroll.
+const FIT_TOLERANCE: f64 = 1e-6;
+
 /// A box that shows a window into one larger box and scrolls it by a
 /// [`ViewportOffset`].
 ///
@@ -128,7 +132,8 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
     fn content_constraints(&self, constraints: &BoxConstraints, least: f64) -> BoxConstraints {
         let along = |min: f64, max: f64| {
             if self.wraps_first {
-                (min, max.max(least))
+                let is_too_narrow = least > max + FIT_TOLERANCE;
+                (min, if is_too_narrow { least } else { max })
             } else {
                 (0.0, f64::INFINITY)
             }

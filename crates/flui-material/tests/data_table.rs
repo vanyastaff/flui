@@ -11,7 +11,7 @@
 //! them from the ambient localizations, and a test with checkboxes reads each name before its
 //! end, whose audit finds no unnamed control.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_material::{
@@ -29,6 +29,7 @@ use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::widgets::{Text, WidgetState, WidgetStateProperty, WidgetStates};
 use flui_testing::fixture::Constrain;
 use flui_testing::log_capture::capture;
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 use crate::common;
@@ -698,5 +699,36 @@ pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
     finger.sweep(&mut t, &[at(250.0), at(150.0), at(50.0)]);
     finger.release(&mut t);
     assert_eq!(sides(&mut t), (-200.0, 400.0), "the last column shows");
+    t.finish();
+}
+
+/// A tap at the edge of a row selects it, though the cell there is shorter than its row.
+///
+/// Red-check: leave a cell as tall as its content, in the middle of its row.
+/// ```diff
+/// src/data_table.rs
+/// -            .default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight);
+/// +            .default_vertical_alignment(TableCellVerticalAlignment::Middle);
+/// ```
+pub fn a_tap_at_the_edge_of_a_grown_row_selects_it() {
+    let selected = Rc::new(Cell::new(false));
+    let told = Rc::clone(&selected);
+    let long = "one two three four five six seven eight nine ten eleven twelve";
+    let columns = ["Notes", "Name"]
+        .map(|label| text_column(label).column_width(TrackSize::Fixed(120.0)))
+        .to_vec();
+    let row = DataRow::new(vec![text_cell(long), text_cell("Ada")])
+        .on_select_changed(move |_ctx, select| told.set(select));
+    let table = DataTable::new(columns, vec![row]).show_checkbox_column(false);
+    let mut t = mount(ThemeData::light(), table);
+    let (tall, name) = (cell(&mut t, long), label(&mut t, "Ada"));
+    assert!(tall.height() > 100.0, "{tall:?}");
+    assert!((name.center().y - tall.center().y).abs() < 1.0, "centred");
+    let edge = LogicalPoint {
+        x: name.center().x,
+        y: tall.top() + 4.0,
+    };
+    t.perform(&tap_at(edge));
+    assert!(selected.get());
     t.finish();
 }
