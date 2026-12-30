@@ -3446,6 +3446,55 @@
      }
     ]
    }
+  },
+  {
+   "name": "intrinsic_height_over_baseline_row_loose_child_as_wide_as_its_share",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 200,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "baseline",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "flex": 1,
+       "fit": "loose",
+       "child": {
+        "kind": "AspectRatio",
+        "ratio": 1,
+        "child": {
+         "kind": "Align",
+         "x": 0,
+         "y": 1,
+         "child": {
+          "kind": "Line",
+          "width": 20,
+          "height": 10,
+          "baseline": 8
+         }
+        }
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 100,
+        "height": 60,
+        "baseline": 0
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }
