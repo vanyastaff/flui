@@ -194,11 +194,22 @@ impl Doc {
     /// Takes the line breaks a session wrote as a field of `lines` takes them
     /// from any other outside source ([`admitted`]). Breaks `original` held
     /// already are the application's own and stay.
-    fn admit_breaks(&mut self, original: &Self, lines: FieldLines, since: &mut Replaced) {
+    /// `replaced` is what the session wrote.
+    fn admit_breaks(
+        &mut self,
+        original: &Self,
+        lines: FieldLines,
+        replaced: &Replaced,
+        since: &mut Replaced,
+    ) {
         let (before, after) = (original.text.as_str(), self.text.as_str());
         let start = common_prefix(before.chars(), after.chars());
-        let end = after.len()
+        let mut end = after.len()
             - common_prefix(before[start..].chars().rev(), after[start..].chars().rev());
+        // A `\r\n` written before the same `\n` is one break: the texts end alike in the middle of it.
+        if after[..end].ends_with('\r') && after[end..].starts_with('\n') && replaced.wrote(end) {
+            end += 1;
+        }
         let written = &after[start..end];
         let Cow::Owned(kept) = admitted(written, lines) else {
             return;
@@ -735,7 +746,14 @@ impl EditableTextStore {
                     drop(doc);
                     None
                 } else {
-                    self.write_back(&controller, generation, doc, since, breaks, &original)
+                    self.write_back(
+                        &controller,
+                        generation,
+                        doc,
+                        since,
+                        breaks.then_some(&replaced),
+                        &original,
+                    )
                 };
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
@@ -754,7 +772,7 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
-    /// `breaks` says that the session wrote a line break, which the field may
+    /// `breaks` is what a session wrote that holds a line break, which the field may
     /// not take.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
@@ -766,7 +784,7 @@ impl EditableTextStore {
         generation: EditGeneration,
         mut doc: Doc,
         mut since: Replaced,
-        breaks: bool,
+        breaks: Option<&Replaced>,
         original: &Doc,
     ) -> Option<Written> {
         // A grant that unmounted the field (its owner code detached the
@@ -777,8 +795,8 @@ impl EditableTextStore {
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
         let reported = Told::of(&doc);
-        if breaks {
-            doc.admit_breaks(original, self.lines.get(), &mut since);
+        if let Some(replaced) = breaks {
+            doc.admit_breaks(original, self.lines.get(), replaced, &mut since);
         }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
@@ -1528,7 +1546,12 @@ mod tests {
             let ids =
                 |doc: &Doc| -> Vec<_> { doc.text.placeholders().map(|chip| chip.id()).collect() };
             let before = ids(&doc);
-            doc.admit_breaks(&empty, lines, &mut Replaced::default());
+            doc.admit_breaks(
+                &empty,
+                lines,
+                &Replaced::default(),
+                &mut Replaced::default(),
+            );
             let text = format!(
                 "{}{}é",
                 format!("a\u{FFFC}{kept}").repeat(chips),
