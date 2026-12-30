@@ -410,19 +410,19 @@ pin bounds, visibility, actions, replacement and reading order.
 
 Text direction controls the horizontal axis, and `VerticalDirection` controls
 the vertical axis, independently of which is the main axis. Reversing direction
-preserves declarative child identity and baseline selection. Live and dry
-baseline use the same positioned-child calculation.
+preserves declarative child identity and baseline selection: a row has the highest line of its children, a
+column that of the first that has one, and neither reads it in its layout.
 `harness_flex_vertical_direction_positions_and_reports_baselines` covers both
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
 
 ### A flex searches its children's rects when they stay in their sizes
 
-`RenderFlex::hit_test` calls `hit_test_children_in_sequence` along its main axis when its spacing
-is not negative: `compute_child_offsets` clamps the free space, so alignment only adds space
+`RenderFlex` names its main axis by the hook `in_sequence` when its spacing
+is not negative: an alignment only adds space
 between children, and each child starts after the one before it in index order or, for `Rtl` or
 `Up`, in reverse. With negative spacing the children overlap, and it tests them from the last, as
-before; NaN spacing fails the comparison and scans the same way. The search runs only while every
+before. The search runs only while every
 child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
 A box whose `hit_test` misses outside its size before anything else, and that has no hit-test
@@ -1820,7 +1820,8 @@ configuration (ADR-0521): over `Children = Through` where it takes the size of i
 `One<BoxProtocol>` where it has a size of its own without one (`RenderCustomPaint`). Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
-layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`
+layout and dry baseline agree with its layout; `every_box_predicts_its_own_layout_under_any_constraints`
+asks the same at random), `every_frame_is_finite_and_the_next_one_is_idle`
 and `a_hit_names_only_boxes_under_the_point`; `harness_deep_proxy_nesting_preserves_live_baselines`
 pins a baseline read through 80 nested proxies.
 

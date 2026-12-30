@@ -2,34 +2,60 @@
 //! 3D PBR, shadow maps, and projective 2D-in-3D cards.
 
 use bytemuck::{Pod, Zeroable};
-use flui_painting::scene3d::Vertex3d;
+use flui_painting::scene3d::{Mesh3d, Vertex3d, VertexColor3d};
 
+/// A vertex of a mesh. The tangent is of shorts, which leaves room for the colour (ADR-0607).
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(super) struct GpuVertex3d {
     pub(super) position: [f32; 3],
     pub(super) normal: [f32; 3],
-    pub(super) tangent: [f32; 4],
+    /// Shares of 32 767, the largest of the first three all of it; the last is the side of the bitangent.
+    pub(super) tangent: [i16; 4],
     pub(super) uv: [f32; 2],
+    /// Linear shares of 65 535.
+    pub(super) color: [u16; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<GpuVertex3d>() == 48);
-const _: () = assert!(std::mem::size_of::<GpuVertex3d>() == std::mem::size_of::<Vertex3d>());
 
-impl From<Vertex3d> for GpuVertex3d {
-    fn from(vertex: Vertex3d) -> Self {
+impl GpuVertex3d {
+    pub(super) fn new(vertex: Vertex3d, color: VertexColor3d) -> Self {
         let Vertex3d {
             position,
             normal,
-            tangent,
+            tangent: [x, y, z, side],
             uv,
         } = vertex;
+        // Only its direction counts, so it is as long as the shorts hold it best.
+        let longest = x.abs().max(y.abs()).max(z.abs());
+        let share = |part: f32, whole: f32| (part / whole * 32_767.0).round() as i16;
         Self {
             position,
             normal,
-            tangent,
+            tangent: [
+                share(x, longest),
+                share(y, longest),
+                share(z, longest),
+                share(side.clamp(-1.0, 1.0), 1.0),
+            ],
             uv,
+            color: color.shares(),
         }
+    }
+
+    /// `vertices`, those of `mesh` where it was made or bent, with its colours.
+    pub(super) fn all(
+        mesh: &Mesh3d,
+        vertices: impl ExactSizeIterator<Item = Vertex3d>,
+    ) -> impl ExactSizeIterator<Item = Self> {
+        let colors = mesh.colors();
+        vertices.enumerate().map(move |(at, vertex)| {
+            Self::new(
+                vertex,
+                colors.map_or(VertexColor3d::WHITE, |colors| colors[at]),
+            )
+        })
     }
 }
 
@@ -166,3 +192,33 @@ const _: () = assert!(std::mem::size_of::<CardInstance>() == 100);
 
 /// Bytes between two cards in the vertex buffer.
 pub(super) const CARD_INSTANCE_SIZE: u64 = std::mem::size_of::<CardInstance>() as u64;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tangent of any length keeps its direction and its side.
+    ///
+    /// Red-check: a tangent is cut off at one
+    /// ```diff
+    /// src/replay/scene3d/uniforms.rs
+    /// -        let longest = x.abs().max(y.abs()).max(z.abs());
+    /// +        let longest = 1.0_f32;
+    /// ```
+    #[test]
+    fn a_tangent_keeps_its_direction() {
+        for (tangent, expected) in [
+            ([1.0, 0.0, 0.0, 1.0], [32_767, 0, 0, 32_767]),
+            ([0.0, -0.6, 0.8, -1.0], [0, -24_575, 32_767, -32_767]),
+            ([3.0, 0.0, -1.5, 1.0], [32_767, 0, -16_384, 32_767]),
+            ([0.0, 1e-6, 0.0, 1.0], [0, 32_767, 0, 32_767]),
+            ([0.0; 4], [0; 4]),
+        ] {
+            let vertex = Vertex3d::new([0.0; 3], [0.0, 0.0, 1.0], tangent, [0.0; 2]);
+            assert_eq!(
+                GpuVertex3d::new(vertex, VertexColor3d::WHITE).tangent,
+                expected
+            );
+        }
+    }
+}

@@ -159,8 +159,8 @@ fn a_material_takes_the_meaning_of_its_alpha() {
 /// Red-check: the file says nothing of the alpha
 /// ```diff
 /// src/scene3d/glb/writer.rs
-/// -            r#""alphaMode":{alpha_mode}}}"#,
-/// +            r#""was":{alpha_mode}}}"#,
+/// -            r#""alphaMode":{alpha_mode}{light}}}"#,
+/// +            r#""was":{alpha_mode}{light}}}"#,
 /// ```
 #[test]
 fn a_written_material_keeps_the_meaning_of_its_alpha() {

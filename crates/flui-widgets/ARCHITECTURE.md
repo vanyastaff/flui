@@ -595,10 +595,11 @@ body remains a separate subtree; indicator direction uses the header allocation.
 ### Activity indicator paint isolation
 
 ActivityIndicator owns a repaint boundary around its animated CustomPaint.
-Its geometry and semantics stay unchanged while each tick updates only its
-boundary's content certificate. `indicator_ticks_preserve_surrounding_paint_content`
-observes a moving arc alongside an unchanged surrounding certificate through
-the mounted widget's submitted layer tree. The keyed permission-migration
+Its geometry and semantics stay unchanged while it moves. The raster side draws
+the arc at each tick and no content changes (ADR-0606). Where the tree paints it,
+under a clock slowed or paused, a tick changes the content version of its own
+boundary alone: `indicator_ticks_preserve_surrounding_paint_content` observes a
+moving arc beside an unchanged surrounding. The keyed permission-migration
 cases also exercise nested isolation across pause, relocation and resumption.
 
 ## Images

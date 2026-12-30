@@ -538,7 +538,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderFlex", || {
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -1096,7 +1096,7 @@ fn led() -> TreeNode {
     let _ = paragraph.set_leaders(&ends());
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     let _ = editable.set_leaders(&ends());
-    box_node(RenderFlex::column())
+    box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(paragraph))
         .child(box_node(editable))
 }

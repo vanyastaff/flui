@@ -144,12 +144,12 @@ struct Nested {
 fn nested() -> Nested {
     let (outer_tally, inner_tally) = (PaintTally::new(), PaintTally::new());
     let (owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("outer")
                     .child(
-                        box_node(RenderFlex::row())
+                        box_node(Mounted::new(RenderFlex::row()))
                             .child(leaf())
                             .child(
                                 box_node(Mounted::new(RenderRepaintBoundary))
@@ -273,10 +273,10 @@ fn a_nested_boundary_holding_a_follower_is_retained() {
     let (outer_tally, inner_tally) = (PaintTally::new(), PaintTally::new());
     let link = flui_layer::LayerLink::new();
     let (mut owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderFlex::row())
+                    box_node(Mounted::new(RenderFlex::row()))
                         .child(box_node(outer_tally.clone()))
                         .child(
                             box_node(Mounted::new(RenderRepaintBoundary)).child(
@@ -320,7 +320,7 @@ fn a_nested_boundary_holding_a_follower_is_retained() {
 fn a_boundary_holding_a_leader_is_retained() {
     let link = flui_layer::LayerLink::new();
     let scene = |lead_width: f64, tally: &PaintTally| {
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(RenderSizedBox::fixed(lead_width, 10.0)).label("lead"))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
@@ -394,16 +394,18 @@ fn a_boundary_holding_a_leader_is_retained() {
 fn a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it() {
     let tally = PaintTally::new();
     let (mut owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             // The anchor is not where the content starts.
             .child(leaf())
             .child(
                 box_node(Mounted::new(RenderPaintAnchor)).child(
-                    box_node(RenderFlex::row()).child(leaf()).child(
-                        box_node(Mounted::new(RenderRepaintBoundary))
-                            .label("inner")
-                            .child(box_node(tally.clone())),
-                    ),
+                    box_node(Mounted::new(RenderFlex::row()))
+                        .child(leaf())
+                        .child(
+                            box_node(Mounted::new(RenderRepaintBoundary))
+                                .label("inner")
+                                .child(box_node(tally.clone())),
+                        ),
                 ),
             )
             .child(leaf()),
@@ -431,18 +433,22 @@ fn a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it() {
 fn an_anchor_outside_the_region_is_rebased_at_each_slot() {
     let tally = PaintTally::new();
     let (mut owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderPaintAnchor)).child(
-                    box_node(RenderFlex::row()).child(leaf()).child(
-                        box_node(Mounted::new(RenderRepaintBoundary)).child(
-                            box_node(RenderFlex::row()).child(leaf()).child(
-                                box_node(Mounted::new(RenderRepaintBoundary))
-                                    .label("inner")
-                                    .child(box_node(tally.clone())),
+                    box_node(Mounted::new(RenderFlex::row()))
+                        .child(leaf())
+                        .child(
+                            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                                box_node(Mounted::new(RenderFlex::row()))
+                                    .child(leaf())
+                                    .child(
+                                        box_node(Mounted::new(RenderRepaintBoundary))
+                                            .label("inner")
+                                            .child(box_node(tally.clone())),
+                                    ),
                             ),
                         ),
-                    ),
                 ),
             )
             .child(leaf()),
@@ -477,17 +483,19 @@ fn a_boundary_under_a_moved_clean_boundary_reads_the_moved_anchor() {
     let tally = PaintTally::new();
     let (mut owner, registry) = mount(
         box_node(Mounted::new(RenderPaintAnchor)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(RenderSizedBox::fixed(10.0, 10.0)).label("lead"))
                 .child(
                     box_node(Mounted::new(RenderRepaintBoundary))
                         .label("moved")
                         .child(
-                            box_node(RenderFlex::row()).child(leaf()).child(
-                                box_node(Mounted::new(RenderRepaintBoundary))
-                                    .label("inner")
-                                    .child(box_node(tally.clone())),
-                            ),
+                            box_node(Mounted::new(RenderFlex::row()))
+                                .child(leaf())
+                                .child(
+                                    box_node(Mounted::new(RenderRepaintBoundary))
+                                        .label("inner")
+                                        .child(box_node(tally.clone())),
+                                ),
                         ),
                 ),
         ),
@@ -567,7 +575,7 @@ fn generate(seed: u64, alphas: &[f64]) -> Spec {
                         .child(self.node(depth - 1))
                 }
                 _ => {
-                    let mut row = box_node(RenderFlex::row());
+                    let mut row = box_node(Mounted::new(RenderFlex::row()));
                     for _ in 0..=self.rng.next(3) {
                         row = row.child(self.node(depth - 1));
                     }
@@ -582,7 +590,7 @@ fn generate(seed: u64, alphas: &[f64]) -> Spec {
         opacities: 0,
         alphas,
     };
-    let mut row = box_node(RenderFlex::row());
+    let mut row = box_node(Mounted::new(RenderFlex::row()));
     for _ in 0..3 {
         row = row.child(builder.node(4));
     }
@@ -682,7 +690,7 @@ fn rooted() -> (PipelineOwner, RenderId, PaintTally, PaintTally) {
     let (root_tally, inner_tally) = (PaintTally::new(), PaintTally::new());
     let (owner, registry) = mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(root_tally.clone()))
                 .child(
                     box_node(Mounted::new(RenderRepaintBoundary))

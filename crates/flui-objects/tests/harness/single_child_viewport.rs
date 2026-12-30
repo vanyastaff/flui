@@ -481,7 +481,7 @@ pub(super) fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
         )
         .child(box_node(RenderColoredBox::red(100.0, 100.0)))
     };
-    let mut rows = box_node(RenderFlex::column());
+    let mut rows = box_node(Mounted::new(RenderFlex::column()));
     for label in ["at 0", "at 100", "at 200", "at 300", "at 400", "at 500"] {
         rows = rows.child(row(label));
     }

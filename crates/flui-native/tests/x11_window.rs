@@ -133,6 +133,18 @@ mod cases {
             "a_minimized_window_comes_back_in_the_mode_it_is_asked_for",
             a_minimized_window_comes_back_in_the_mode_it_is_asked_for,
         ),
+        (
+            "a_window_hidden_and_shown_keeps_its_mode_level_and_place",
+            a_window_hidden_and_shown_keeps_its_mode_level_and_place,
+        ),
+        (
+            "a_hidden_window_is_shown_as_it_was_asked_to_be",
+            a_hidden_window_is_shown_as_it_was_asked_to_be,
+        ),
+        (
+            "a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be",
+            a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be,
+        ),
         ("the_x11_window_conforms", the_x11_window_conforms),
         (
             "a_window_names_itself_to_a_portal_by_its_xid",
@@ -2275,8 +2287,8 @@ mod cases {
     /// +    self.send_state(StateAction::Remove, mark, 0);
     /// ```
     /// ```diff linux
-    /// src/window/linux/x11/window.rs
-    /// -self.keep_attention();
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.map_with_attention(asks);
     /// ```
     fn a_window_asks_for_attention_until_it_has_the_focus() {
         const URGENCY: u32 = 1 << 8;
@@ -3129,6 +3141,206 @@ mod cases {
             let asked = asked_of_the_manager(&watcher, active_window).count();
             assert_eq!(asked, 1, "{mode:?}: asked to come forward");
         }
+    }
+
+    /// A window hidden and shown again comes back in the mode, at the level
+    /// and to the place it was hidden in, also where it is shown before the
+    /// window manager let go of it: a window manager empties the state of a
+    /// window it lets go of (EWMH), and places it anew as it maps it. Leaving
+    /// that mode, it returns to the size it had before.
+    fn a_window_hidden_and_shown_keeps_its_mode_level_and_place() {
+        use WindowCommand::{Hide, SetLevel, SetMode, SetPosition, Show};
+        use flui_platform::WindowLevel::AlwaysOnTop;
+        for mode in [
+            WindowMode::Normal,
+            WindowMode::Maximized,
+            WindowMode::Fullscreen,
+        ] {
+            for at_once in [false, true] {
+                let case = format!("{mode:?}, shown at once: {at_once}");
+                let mut fixture = X11Fixture::open("hidden and shown");
+                let ask = |fixture: &mut X11Fixture, command, settles: bool| {
+                    fixture.window.admit_and_apply(command).expect("applied");
+                    if settles {
+                        fixture.settle();
+                    }
+                };
+                let display = fixture.window.state().display.expect("a display");
+                let at = flui_platform::WindowPosition::try_new(
+                    display,
+                    flui_foundation::geometry::Point::new(137.0, 211.0),
+                )
+                .expect("a finite point");
+                ask(&mut fixture, SetPosition(at), true);
+                let normal = fixture.window.state();
+                assert_eq!(normal.outer.position(), Some(at), "{case}");
+                ask(&mut fixture, SetLevel(AlwaysOnTop), true);
+                ask(&mut fixture, SetMode(mode), true);
+                let before = fixture.window.state();
+                assert_eq!((before.mode, before.level), (mode, AlwaysOnTop), "{case}");
+
+                ask(&mut fixture, Hide, !at_once);
+                let hidden = fixture.window.state();
+                assert!(!hidden.visible, "{case}");
+                assert_eq!((hidden.mode, hidden.level), (mode, AlwaysOnTop), "{case}");
+                ask(&mut fixture, Show, true);
+                let shown = fixture.window.state();
+                assert!(shown.visible, "{case}");
+                assert_eq!((shown.mode, shown.level), (mode, AlwaysOnTop), "{case}");
+                assert_eq!(shown.outer, before.outer, "{case}");
+
+                // A window manager still letting go of the window (KWin) keeps the
+                // size it had from the one it is to return to.
+                if at_once {
+                    continue;
+                }
+                ask(&mut fixture, SetMode(WindowMode::Normal), true);
+                let back = fixture.window.state();
+                assert_eq!(back.mode, WindowMode::Normal, "{case}");
+                assert_eq!(back.outer, normal.outer, "{case}");
+            }
+        }
+    }
+
+    /// What a hidden window is asked for stands when it is shown.
+    fn a_hidden_window_is_shown_as_it_was_asked_to_be() {
+        use flui_platform::WindowLevel;
+        let mut fixture = X11Fixture::open("asked while hidden");
+        let display = fixture.window.state().display.expect("a display");
+        let at = flui_platform::WindowPosition::try_new(
+            display,
+            flui_foundation::geometry::Point::new(150.0, 180.0),
+        )
+        .expect("a finite point");
+        for command in [
+            WindowCommand::SetMode(WindowMode::Maximized),
+            WindowCommand::SetLevel(WindowLevel::AlwaysOnTop),
+            WindowCommand::Hide,
+            WindowCommand::SetMode(WindowMode::Normal),
+            WindowCommand::SetLevel(WindowLevel::AlwaysOnBottom),
+            WindowCommand::SetPosition(at),
+            WindowCommand::SetSize(
+                flui_platform::WindowExtent::try_new(Size::new(320.0, 240.0)).expect("one"),
+            ),
+            WindowCommand::Show,
+        ] {
+            fixture.window.admit_and_apply(command).expect("applied");
+            fixture.settle();
+        }
+        let state = fixture.window.state();
+        assert_eq!(state.mode, WindowMode::Normal);
+        assert_eq!(state.level, WindowLevel::AlwaysOnBottom);
+        assert_eq!(state.outer.position(), Some(at));
+        assert_eq!(state.content_size, Size::new(320.0, 240.0));
+    }
+
+    /// What a window is asked for in one turn stands whatever it hides and
+    /// shows in between, though the window manager has answered none of it.
+    fn a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be() {
+        use WindowCommand::{Hide, SetLevel, SetMode, SetSize, Show};
+        use WindowMode::{Maximized, Normal};
+        use flui_platform::WindowLevel::{self, AlwaysOnBottom, AlwaysOnTop};
+        type Row<'a> = (&'a [WindowCommand], WindowMode, WindowLevel);
+        let size =
+            flui_platform::WindowExtent::try_new(Size::new(320.0, 240.0)).expect("an extent");
+        let table: [Row<'_>; 7] = [
+            (
+                &[SetLevel(AlwaysOnTop), SetMode(Maximized), Hide, Show],
+                Maximized,
+                AlwaysOnTop,
+            ),
+            (
+                &[
+                    SetLevel(AlwaysOnTop),
+                    SetMode(Maximized),
+                    Hide,
+                    Show,
+                    SetMode(Normal),
+                    SetLevel(WindowLevel::Normal),
+                ],
+                Normal,
+                WindowLevel::Normal,
+            ),
+            (
+                &[Hide, Show, SetMode(Maximized), SetLevel(AlwaysOnBottom)],
+                Maximized,
+                AlwaysOnBottom,
+            ),
+            (
+                &[
+                    SetLevel(AlwaysOnTop),
+                    SetMode(Maximized),
+                    Hide,
+                    Show,
+                    Hide,
+                    Show,
+                ],
+                Maximized,
+                AlwaysOnTop,
+            ),
+            (
+                &[
+                    SetLevel(AlwaysOnTop),
+                    Hide,
+                    SetMode(WindowMode::Minimized),
+                    Show,
+                    SetMode(Normal),
+                    SetLevel(WindowLevel::Normal),
+                ],
+                Normal,
+                WindowLevel::Normal,
+            ),
+            (
+                &[SetMode(Maximized), Hide, Show, SetSize(size)],
+                Normal,
+                WindowLevel::Normal,
+            ),
+            (
+                &[SetMode(Maximized), Hide, SetMode(Normal), Show],
+                Normal,
+                WindowLevel::Normal,
+            ),
+        ];
+        for (commands, mode, level) in table {
+            let mut fixture = X11Fixture::open("asked in one turn");
+            let opened = fixture.window.state().content_size;
+            for command in commands {
+                fixture
+                    .window
+                    .admit_and_apply(command.clone())
+                    .expect("applied");
+            }
+            fixture.settle();
+            let state = fixture.window.state();
+            assert!(state.visible, "{commands:?}");
+            assert_eq!((state.mode, state.level), (mode, level), "{commands:?}");
+            let asked = commands.iter().any(|command| matches!(command, SetSize(_)));
+            if mode == Normal {
+                let wanted = if asked { size } else { opened };
+                assert_eq!(state.content_size, wanted, "{commands:?}");
+            }
+        }
+
+        let mut fixture = X11Fixture::open("attention asked in one turn");
+        let watcher = watch_root();
+        let state = atom(&watcher, "_NET_WM_STATE");
+        let mark = atom(&watcher, "_NET_WM_STATE_DEMANDS_ATTENTION");
+        for command in [
+            Hide,
+            WindowCommand::RequestAttention(Some(flui_platform::Attention::UntilSeen)),
+            Show,
+            WindowCommand::RequestAttention(None),
+        ] {
+            fixture.window.admit_and_apply(command).expect("applied");
+        }
+        fixture.settle();
+        // The window manager takes the mark off a window that has the focus,
+        // so what counts is the last it was asked.
+        let last = asked_of_the_manager(&watcher, state)
+            .map(|message| message.data.as_data32())
+            .filter(|data| data[1] == mark)
+            .last();
+        assert_eq!(last.map(|data| data[0]), Some(0), "the mark is taken back");
     }
 
     /// The least and the greatest content size `WM_NORMAL_HINTS` holds the

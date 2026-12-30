@@ -35,7 +35,7 @@ use flui_semantics::{
 /// them, for a test to remove.
 fn linked(decoy: bool) -> TreeNode {
     let (first, second) = (LayerLink::new(), LayerLink::new());
-    let column = box_node(RenderFlex::column());
+    let column = box_node(Mounted::new(RenderFlex::column()));
     let column = if decoy {
         column.child(box_node(RenderSizedBox::fixed(1.0, 1.0)).label("decoy"))
     } else {
@@ -244,7 +244,7 @@ fn named(line: &str) -> String {
 fn the_paint_record_names_boundaries_and_runs_by_their_lines() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::column())
+            box_node(Mounted::new(RenderFlex::column()))
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5))).child(
@@ -471,7 +471,7 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
 
 /// A column of a leader and of boxes that show the textures of these ids, in order.
 fn textured(ids: [u64; 3]) -> TreeNode {
-    let column = box_node(RenderFlex::column()).child(
+    let column = box_node(Mounted::new(RenderFlex::column())).child(
         box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new())))
             .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
     );
@@ -537,7 +537,7 @@ fn a_texture_box_names_its_texture_by_where_it_was_met() {
 fn the_paint_record_says_what_the_tree_no_longer_holds() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::column())
+            box_node(Mounted::new(RenderFlex::column()))
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("painter"))
                 .child(
                     box_node(Mounted::new(RenderRepaintBoundary))
@@ -706,7 +706,7 @@ fn a_parent_data_view_s_setting_is_in_the_configuration_record() {
 
     let row = |flex: i32| {
         let run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     box_node(RenderSizedBox::fixed(8.0, 8.0))
                         .with_flex_parent_data(FlexParentData::flexible(flex)),
@@ -772,7 +772,7 @@ fn a_panic_describing_a_child_keeps_what_its_parent_data_view_set() {
     use flui_rendering::parent_data::FlexParentData;
 
     let run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(Unprintable).with_flex_parent_data(FlexParentData::flexible(1))),
     )
     .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
@@ -943,7 +943,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             ))
             .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
         };
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(node(&announced, false))
             .child(node(&blocked, true))
     };

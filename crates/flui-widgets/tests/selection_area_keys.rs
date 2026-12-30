@@ -37,7 +37,7 @@ pub(crate) fn each_platform_has_its_keys_to_an_end_and_by_word() {
 
     let texts = || Column::new((Text::new("one two... three four"), Text::new("five six"))).boxed();
     let to_the_end = "two... three four\nfive six";
-    let rows: [(&[TargetPlatform], &str, &str); 14] = [
+    let rows: [(&[TargetPlatform], &str, &str); 16] = [
         (&[Linux, Windows, Android], "Control+Shift+End", to_the_end),
         (&[Linux, Windows, Android], "Control+Shift+Home", "one "),
         (&[Linux, Windows, Android], "Shift+End", "two... three four"),
@@ -50,6 +50,16 @@ pub(crate) fn each_platform_has_its_keys_to_an_end_and_by_word() {
         (&[MacOS, iOS], "Meta+Shift+ArrowRight", "two... three four"),
         (&[MacOS, iOS], "Meta+Shift+ArrowLeft", "one two"),
         (&[MacOS, iOS], "Alt+Shift+ArrowRight", "two... three"),
+        (
+            &[MacOS, iOS],
+            "Alt+Shift+ArrowRight Alt+Shift+ArrowLeft",
+            "two... ",
+        ),
+        (
+            &[MacOS, iOS],
+            "Alt+Shift+ArrowRight Alt+Shift+ArrowLeft Alt+Shift+ArrowLeft",
+            "",
+        ),
         (&[MacOS, iOS], "Control+Shift+End", "two"),
         (&[MacOS, iOS], "Shift+ArrowRight", "two."),
     ];
@@ -70,8 +80,8 @@ pub(crate) fn each_platform_has_its_keys_to_an_end_and_by_word() {
 /// Red-check: take Right for the way on in every text.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -let direction = self.sides_direction(&ordered, selection.anchor());
-/// +let direction = TextDirection::Ltr;
+/// -(memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
+/// +(memory.sides).unwrap_or(TextDirection::Ltr);
 /// ```
 pub(crate) fn an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right() {
     let text = || {
@@ -102,8 +112,9 @@ pub(crate) fn an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right() {
 /// Red-check: turn at each text to its own sides.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -let direction = self.sides_direction(&ordered, selection.anchor());
-/// +let direction = self.sides_direction(&ordered, selection.focus());
+/// -(memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
+/// +(memory.sides.filter(|_| false))
+/// +.unwrap_or_else(|| self.sides_direction(&ordered, selection.focus()));
 /// ```
 pub(crate) fn an_arrow_goes_through_a_text_of_the_other_direction() {
     let texts = || {
@@ -170,4 +181,32 @@ pub(crate) fn an_end_at_a_wrap_stays_on_its_line() {
     assert!(line.len() < words.len(), "the text wraps: {line:?}");
     let chords = "Meta+Shift+ArrowRight Meta+Shift+ArrowLeft Meta+Shift+ArrowRight";
     assert_eq!(after(TargetPlatform::MacOS, text(), 0.5, chords), line);
+}
+
+/// Left and Right keep their way for as long as the selection is extended: a key that keeps all of
+/// it leaves the text it began in at the end that moves.
+///
+/// Red-check: take the way of the text the kept end is in at each key.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -next_memory.sides = Some(direction);
+/// ```
+pub(crate) fn an_arrow_keeps_its_way_when_the_ends_change_places() {
+    let texts = || {
+        Column::new((
+            Text::new("one two").boxed(),
+            Directionality::new(TextDirection::Rtl, Text::new("אחת")).boxed(),
+        ))
+        .boxed()
+    };
+    let into_the_second = "Shift+ArrowRight ".repeat(3) + "Meta+Shift+ArrowLeft";
+    for (then, selected) in [
+        ("", "one two\nאח"),
+        (" Shift+ArrowRight", "ne two\nאח"),
+        (" Shift+ArrowRight Shift+ArrowLeft", "one two\nאח"),
+    ] {
+        let chords = format!("{into_the_second}{then}");
+        let after = after(TargetPlatform::MacOS, texts(), 0.8, &chords);
+        assert_eq!(after, selected, "{chords}");
+    }
 }

@@ -13,10 +13,10 @@ use flui_foundation::{Leaf, RenderId, TextDirection};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_objects::{
-    CrossAxisAlignment, GridParentData, MainAxisAlignment, MainAxisSize, RenderColoredBox,
-    RenderContainer, RenderFlex, RenderFractionalTranslation, RenderGrid, RenderHitSlop,
-    RenderListBody, RenderPadding, RenderTable, RenderTransform, RenderWrap, TrackSize,
-    TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
+    CrossAxisAlignment, GridParentData, MainAxisAlignment, RenderColoredBox, RenderContainer,
+    RenderFlex, RenderFractionalTranslation, RenderGrid, RenderHitSlop, RenderListBody,
+    RenderPadding, RenderTable, RenderTransform, RenderWrap, TrackSize, TranslationFraction,
+    VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
@@ -151,7 +151,7 @@ impl Room {
 /// child 0 is an [`UndeclaredLeaf`] of the same size, which turns the search off and changes
 /// nothing else.
 fn flex_of_children(flex: RenderFlex, room: Room, horizontal: bool, undeclared: bool) -> LayoutRun {
-    let mut node: TreeNode = box_node(flex).label("flex");
+    let mut node: TreeNode = box_node(Mounted::new(flex)).label("flex");
     for (index, label) in LABELS.into_iter().enumerate() {
         let size = room.child_size(index, horizontal);
         let child = if undeclared && index == 0 {
@@ -360,7 +360,7 @@ fn assert_same_hits(
 /// them.
 pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .label("flex")
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("first"))
             .child(box_node(Mounted::new(RenderPadding::all(20.0))).label("second"))
@@ -371,12 +371,11 @@ pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
     assert_eq!(run.hit_first(35.0, 20.0), Some(run.id("first")), "premise");
 
     let flex = run.id("flex");
-    run.update::<RenderFlex>(flex, |flex| {
-        let _ = flex.update_layout_configuration(
-            MainAxisAlignment::Start,
-            MainAxisSize::Max,
-            CrossAxisAlignment::Center,
-            -30.0,
+    run.update::<Mounted<RenderFlex>>(flex, |flex| {
+        let _ = flex.update(
+            &mut RenderFlex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(-30.0),
         );
     });
     run.relayout();
@@ -438,7 +437,7 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
     ];
     for (name, mover) in movers {
         let run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("first"))
                 .child(mover().label("mover")),
         )
@@ -464,7 +463,7 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
 /// Fails if a flex searches its children's rects while it waits for layout.
 pub fn harness_flex_hit_after_a_reorder_tests_every_child() {
     let labels = ["a", "b", "c", "d"];
-    let mut node = box_node(RenderFlex::row()).label("flex");
+    let mut node = box_node(Mounted::new(RenderFlex::row())).label("flex");
     for label in labels {
         node = node.child(box_node(RenderColoredBox::red(10.0, 10.0)).label(label));
     }
@@ -493,7 +492,7 @@ pub fn harness_flex_hit_after_a_reorder_tests_every_child() {
 /// Fails if a layout that places a child which does not declare leaves the row searching, which
 /// is the flag set by the layout before it never being cleared.
 pub fn harness_flex_hit_stops_searching_once_a_child_stops_declaring() {
-    let mut node = box_node(RenderFlex::row()).label("flex");
+    let mut node = box_node(Mounted::new(RenderFlex::row())).label("flex");
     for label in &LABELS[..20] {
         node = node.child(box_node(RenderColoredBox::red(10.0, 10.0)).label(label));
     }
@@ -625,7 +624,7 @@ pub fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
 /// Fails if the box bridge from `hit_test_raw` to the rects-lending entry passes the flex another
 /// child count.
 pub fn harness_flex_hit_raw_tests_each_child_from_the_last() {
-    let flex = RenderFlex::row();
+    let flex = Mounted::new(RenderFlex::row());
     let mut asked = Vec::new();
     let outcome = RenderObject::<BoxProtocol>::hit_test_raw(
         &flex,
@@ -936,7 +935,7 @@ fn harness_table_hit_search_matches_the_linear_scan() {
 
     // A Column of RenderTables searches its tables because RenderTable declares
     // HIT_TEST_STAYS_IN_SIZE.
-    let mut col = box_node(RenderFlex::column()).label("col");
+    let mut col = box_node(Mounted::new(RenderFlex::column())).label("col");
     for i in 0..12 {
         col = col.child(
             box_node(
@@ -1157,7 +1156,7 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
 
     // A Column of RenderWraps searches its wraps because RenderWrap declares
     // HIT_TEST_STAYS_IN_SIZE.
-    let mut col = box_node(RenderFlex::column()).label("col");
+    let mut col = box_node(Mounted::new(RenderFlex::column())).label("col");
     for i in 0..12 {
         col = col.child(
             box_node(RenderWrap::new())
@@ -1385,7 +1384,7 @@ fn harness_grid_hit_search_matches_the_linear_scan() {
 
     // A Column of RenderGrids searches its grids because RenderGrid declares
     // HIT_TEST_STAYS_IN_SIZE.
-    let mut col = box_node(RenderFlex::column()).label("col");
+    let mut col = box_node(Mounted::new(RenderFlex::column())).label("col");
     for i in 0..12 {
         col = col.child(
             box_node(

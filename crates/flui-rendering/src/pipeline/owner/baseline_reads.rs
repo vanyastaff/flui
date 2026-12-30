@@ -126,6 +126,11 @@ impl BaselineReads {
         }
     }
 
+    /// Whether no read is recorded, so that no line is to be compared.
+    pub(super) fn is_empty(&mut self) -> bool {
+        self.seen.get_mut().is_empty()
+    }
+
     /// Whether [`Self::take_moved`] has a box to compare.
     pub(super) fn has_to_compare(&self) -> bool {
         !self.to_compare.is_empty()

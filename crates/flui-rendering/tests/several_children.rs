@@ -122,7 +122,7 @@ enum Role {
 struct Overflows(Rc<Cell<bool>>);
 
 /// As wide as the right end of its last child, at the most as the room, with each child as far
-/// down as the child says, and its slot times ten to the right. Its line is the highest.
+/// down as the child says, and its slot times ten to the right.
 #[derive(Debug, RenderConfig)]
 struct Rack {
     #[affects(layout)]
@@ -130,6 +130,9 @@ struct Rack {
     /// Whether each child is given its size, and so is laid out alone when it alone changes.
     #[affects(layout)]
     tight: bool,
+    /// Whose line is its own.
+    #[affects(layout)]
+    line: Line,
     #[affects(none)]
     overflows: Overflows,
 }
@@ -146,7 +149,7 @@ impl Render for Rack {
     type Children = Many<BoxProtocol, StackParentData, Kept>;
     const HOOKS: Hooks<Self> =
         Hooks::<Self>::NONE
-            .line(|_, _| Line::Highest)
+            .line(|rack, _| rack.line)
             .hit_self(|shown, _| {
                 shown.node.overflows.0.set(shown.overflows());
                 true
@@ -232,15 +235,16 @@ fn at_top(top: f64) -> StackParentData {
 impl Scene {
     /// Each item with its role, its top and its line.
     fn new(of: [(Role, f64, Option<f64>); 3]) -> Self {
-        Self::with(false, of)
+        Self::with(false, Line::Highest, of)
     }
 
-    fn with(tight: bool, of: [(Role, f64, Option<f64>); 3]) -> Self {
+    fn with(tight: bool, reads: Line, of: [(Role, f64, Option<f64>); 3]) -> Self {
         let items: [Rc<Script>; 3] = Default::default();
         let overflows = Overflows::default();
         let line = Rc::<Cell<Option<f64>>>::default();
         let mut rack: TreeNode = box_node(Mounted::new(Rack {
             tight,
+            line: reads,
             roles: of.map(|(role, ..)| role),
             overflows: overflows.clone(),
         }))
@@ -355,6 +359,7 @@ fn the_highest_line_is_of_the_children_that_are_shown() {
 fn a_moved_line_of_any_child_reaches_the_reader() {
     let mut scene = Scene::with(
         true,
+        Line::Highest,
         [
             (Shown, 20.0, Some(8.0)),
             (Shown, 5.0, Some(8.0)),
@@ -377,6 +382,72 @@ fn a_moved_line_of_any_child_reaches_the_reader() {
             scene.run.owner().counters().since(before).nodes_laid_out,
             laid_out,
             "{slot} at {line}: the item, and the reader where the line moved"
+        );
+    }
+}
+
+/// The line of the first child that has one is that of the first in their order, of those the box
+/// shows, however low it stands, in the layout and in a question.
+#[test]
+fn the_first_line_is_of_the_first_child_that_has_one() {
+    let line = Some(8.0);
+    for (of, expected) in [
+        (
+            [(Shown, 20.0, line), (Shown, 5.0, line), (Shown, 9.0, line)],
+            Some(28.0),
+        ),
+        (
+            [(Shown, 20.0, None), (Shown, 9.0, line), (Shown, 5.0, line)],
+            Some(17.0),
+        ),
+        (
+            [
+                (LeftOut, 20.0, line),
+                (Prepared, 9.0, line),
+                (Shown, 5.0, line),
+            ],
+            Some(13.0),
+        ),
+        (
+            [(Shown, 0.0, None), (Shown, 0.0, None), (LeftOut, 5.0, line)],
+            None,
+        ),
+    ] {
+        let mut scene = Scene::with(false, Line::Child, of);
+        assert_eq!(scene.line.get(), expected, "of the layout: {of:?}");
+        assert_eq!(scene.answers().0, expected, "of the question: {of:?}");
+    }
+}
+
+/// A line that a child before it gains, or that it loses itself, gives the reader above the rack
+/// another child's; one after it says nothing.
+#[test]
+fn the_first_line_moves_from_child_to_child() {
+    let mut scene = Scene::with(
+        true,
+        Line::Child,
+        [
+            (Shown, 20.0, None),
+            (Shown, 5.0, Some(8.0)),
+            (Shown, 9.0, Some(8.0)),
+        ],
+    );
+    for (slot, line, expected, laid_out) in [
+        (2, Some(1.0), 13.0, 1),
+        (0, Some(9.0), 29.0, 2),
+        (1, None, 29.0, 1),
+        (0, None, 10.0, 2),
+    ] {
+        let before = scene.run.owner().counters();
+        scene.items[slot].line.set(line);
+        let item = scene.run.id(LABELS[slot]);
+        scene.run.update::<Item>(item, |_| {});
+        scene.run.pump();
+        assert_eq!(scene.line.get(), Some(expected), "{slot} at {line:?}");
+        assert_eq!(
+            scene.run.owner().counters().since(before).nodes_laid_out,
+            laid_out,
+            "{slot} at {line:?}: the item, and the reader where the line moved"
         );
     }
 }

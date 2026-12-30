@@ -1,6 +1,7 @@
 //! What a build profile says of each view: how often it built, why, how often it was skipped,
 //! and what keeps it from being skipped.
 
+use flui_rendering::layout::Mounted;
 use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,10 +24,10 @@ struct Column(Vec<BoxedView>);
 
 impl RenderView for Column {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderFlex::column()
+        Mounted::new(RenderFlex::column())
     }
 
     fn update_render_object(

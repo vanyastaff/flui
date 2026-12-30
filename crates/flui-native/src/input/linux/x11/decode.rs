@@ -675,6 +675,12 @@ impl X11Pointers {
         self.devices.len() + self.masters.len() >= MAX_DEVICES
     }
 
+    /// No more than one master pointer is there, so no more than one master
+    /// keyboard, which comes with it.
+    pub(crate) fn has_one_master(&self) -> bool {
+        self.masters.len() <= 1
+    }
+
     fn remove(&mut self, label: NativeDevice, time: EventTime) -> DeviceChanges {
         for master in self.masters.values_mut() {
             if master

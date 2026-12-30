@@ -351,6 +351,14 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "flutter_text_corpus.rs"]
+mod flutter_text_corpus;
+
+/// A text breaks into the lines Flutter breaks it into, and its carets and points lie as there.
+#[test]
+fn every_text_of_the_corpus_breaks_and_stands_as_in_flutter() {
+    flutter_text_corpus::every_text_of_the_corpus_breaks_and_stands_as_in_flutter();
+}
 #[path = "font_assets.rs"]
 mod font_assets;
 #[path = "font_registration.rs"]
@@ -430,6 +438,8 @@ mod scene3d_morph_targets;
 mod scene3d_poses;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
+#[path = "scene3d_vertex_colors.rs"]
+mod scene3d_vertex_colors;
 
 #[test]
 fn scene3d_contract() {
