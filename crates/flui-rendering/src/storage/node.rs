@@ -664,14 +664,17 @@ impl RenderNode {
     #[inline]
     pub fn paint_effects(&self) -> crate::traits::PaintEffects {
         let size = self.committed_size();
-        let mut effects = with_entry!(self, entry => entry.render_object().paint_effects(size));
-        if self.children().is_empty() && !self.draws_itself() {
-            effects.filter = None;
-            effects.opacity = None;
-            effects.fade = None;
-            effects.transform = None;
-            effects.track = None;
+        // Written once, where the caller reads it: every painted node answers, and the answer is
+        // some hundreds of bytes.
+        if !self.children().is_empty() || self.draws_itself() {
+            return with_entry!(self, entry => entry.render_object().paint_effects(size));
         }
+        let mut effects = with_entry!(self, entry => entry.render_object().paint_effects(size));
+        effects.filter = None;
+        effects.opacity = None;
+        effects.fade = None;
+        effects.transform = None;
+        effects.track = None;
         effects
     }
 

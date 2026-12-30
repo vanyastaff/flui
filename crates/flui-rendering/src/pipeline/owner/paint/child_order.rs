@@ -133,8 +133,8 @@ impl PaintedChildren {
     /// The order to keep for a parent of `children` children, each once ([`keep_last_paints`]),
     /// or `None` when that is each of them first to last at
     /// full group opacity.
-    pub(super) fn into_order(self, children: usize) -> Option<ChildPaintOrder> {
-        match self.listed {
+    pub(super) fn take_order(&mut self, children: usize) -> Option<ChildPaintOrder> {
+        match self.listed.take() {
             Some(mut listed) => {
                 keep_last_paints(&mut listed, children);
                 let plain = listed.len() == children
@@ -145,7 +145,7 @@ impl PaintedChildren {
             }
             None if self.plain == children => None,
             None => {
-                let mut listed = self.room;
+                let mut listed = std::mem::take(&mut self.room);
                 listed.extend((0..self.plain).map(PaintedChild::plain));
                 Some(listed)
             }
@@ -211,7 +211,7 @@ mod tests {
             let expected = kept
                 .map(|len: usize| -> ChildPaintOrder { painted[..len].iter().copied().collect() });
             assert_eq!(
-                order.into_order(children),
+                order.take_order(children),
                 expected,
                 "{painted:?} of {children}"
             );
@@ -268,7 +268,7 @@ mod tests {
                 order.push(child);
             }
             assert_eq!(
-                order.into_order(3),
+                order.take_order(3),
                 kept.map(ChildPaintOrder::from_vec),
                 "{painted:?}"
             );
@@ -293,7 +293,7 @@ mod tests {
             }
             let plain = before == 4 && !faded;
             assert_eq!(whole.listed.is_none(), plain, "{before} {faded}");
-            assert_eq!(whole.into_order(8), each.into_order(8), "{before} {faded}");
+            assert_eq!(whole.take_order(8), each.take_order(8), "{before} {faded}");
         }
     }
 }
