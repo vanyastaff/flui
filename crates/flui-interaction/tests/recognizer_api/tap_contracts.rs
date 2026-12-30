@@ -11,8 +11,10 @@ use flui_interaction::{
         make_up_event_for_id_with_button,
     },
     gesture::{
-        CancelOutcome, DoubleTapGestureRecognizer, GestureArena, GestureRecognizer,
-        GestureSettings, GestureSettingsSource, TapDownDetails, TapGestureRecognizer, TapUpDetails,
+        CancelOutcome, DoubleTapGestureRecognizer, GestureArena, GestureArenaMember,
+        GestureContest, GestureRecognizer, GestureSettings, GestureSettingsSource,
+        LongPressGestureRecognizer, TapAndDragGestureRecognizer, TapDownDetails,
+        TapGestureRecognizer, TapUpDetails,
     },
     ids::PointerId,
     pointer::PointerDispatch,
@@ -51,6 +53,10 @@ fn tap_builder_lifecycle_contract() {
             "an_undecided_press_shows_before_its_release",
             an_undecided_press_shows_before_its_release,
         ),
+        (
+            "a_held_press_is_told_to_the_tap_a_release_would_run",
+            a_held_press_is_told_to_the_tap_a_release_would_run,
+        ),
     ] {
         if let Err(payload) = std::panic::catch_unwind(row) {
             eprintln!("tap contract `{name}` failed");
@@ -64,12 +70,6 @@ fn tap_builder_lifecycle_contract() {
 /// another member takes before then showed nothing and hears nothing, not
 /// even a cancellation: a cancel only ends a down that was sent.
 fn an_undecided_press_shows_before_its_release() {
-    use flui_interaction::gesture::{GestureArenaMember, GestureContest};
-    struct Rival;
-    impl GestureArenaMember for Rival {
-        fn accept_gesture(&self, _: GestureContest) {}
-        fn reject_gesture(&self, _: GestureContest) {}
-    }
     /// What happens after Down: wait this long, then the rival takes the
     /// contact or the press is released and swept.
     #[derive(Clone, Copy, Debug)]
@@ -130,6 +130,99 @@ fn an_undecided_press_shows_before_its_release() {
         assert_eq!(&*log.borrow(), heard, "{then:?} after {wait} ms");
         assert!(arena.is_empty());
     }
+}
+
+/// A held press is told to one tap of a route: the one a release then runs. A
+/// tap or a tap-and-drag on a nearer target is that one; a long press there is
+/// not, since a release leaves the contact to the tap
+/// behind it; and once the nearer tap has left, the tap behind it hears its
+/// down with its win.
+fn a_held_press_is_told_to_the_tap_a_release_would_run() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Nearer {
+        Tap,
+        TapThatLeaves,
+        TapAndDrag,
+        LongPress,
+    }
+    let rows: [(Nearer, &[&str], &[&str]); 4] = [
+        (Nearer::Tap, &["near down"], &["near down", "near tap"]),
+        (
+            Nearer::TapThatLeaves,
+            &["near down"],
+            &["near down", "far down", "far tap"],
+        ),
+        (Nearer::TapAndDrag, &[], &["near tap"]),
+        (Nearer::LongPress, &["far down"], &["far down", "far tap"]),
+    ];
+    for (nearer, held, released) in rows {
+        let clock = flui_foundation::ManualClock::new();
+        let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let entry = |name: &'static str| {
+            let log = Rc::clone(&log);
+            move || log.borrow_mut().push(name)
+        };
+        let near: Rc<dyn GestureRecognizer> = match nearer {
+            Nearer::Tap | Nearer::TapThatLeaves => {
+                let (down, tap) = (entry("near down"), entry("near tap"));
+                TapGestureRecognizer::builder(arena.clone())
+                    .on_tap_down(move |_| down())
+                    .on_tap(move |_| tap())
+                    .build()
+            }
+            Nearer::TapAndDrag => {
+                let tap = entry("near tap");
+                TapAndDragGestureRecognizer::builder(arena.clone())
+                    .on_tap_up(move |_| tap())
+                    .build()
+            }
+            Nearer::LongPress => {
+                let long = entry("near long press");
+                LongPressGestureRecognizer::builder(arena.clone())
+                    .on_long_press_start(move |_| long())
+                    .build()
+            }
+        };
+        let (down, tap) = (entry("far down"), entry("far tap"));
+        let far = TapGestureRecognizer::builder(arena.clone())
+            .on_tap_down(move |_| down())
+            .on_tap(move |_| tap())
+            .build();
+        // A rival that never decides, as a list around both is, keeps a tap
+        // that is left alone from winning before the release.
+        let rival = Rc::new(Rival);
+        let down = make_down_event(Offset::ZERO, PointerKind::Touch).expect("valid fixture sample");
+        let pointer = down.pointer_id().expect("fixture contact identity");
+        near.add_pointer(PointerDispatch::at_root(&down));
+        far.add_pointer(PointerDispatch::at_root(&down));
+        let _rival_entry = arena.add(pointer, &rival);
+        arena.close(pointer);
+        arena.drain_deferred_resolutions();
+        clock.advance(std::time::Duration::from_millis(150));
+        arena.poll_deadlines();
+        assert_eq!(&*log.borrow(), held, "{nearer:?}: held for 150 ms");
+        if nearer == Nearer::TapThatLeaves {
+            near.cancel();
+            clock.advance(std::time::Duration::from_millis(150));
+            arena.poll_deadlines();
+            assert_eq!(&*log.borrow(), held, "{nearer:?}: the nearer tap has left");
+        }
+        let up = make_up_event(Offset::ZERO, PointerKind::Touch).expect("valid fixture sample");
+        near.handle_event(PointerDispatch::at_root(&up));
+        far.handle_event(PointerDispatch::at_root(&up));
+        arena.sweep(pointer);
+        arena.drain_deferred_resolutions();
+        assert_eq!(&*log.borrow(), released, "{nearer:?}: released");
+        assert!(arena.is_empty());
+    }
+}
+
+/// An arena member that decides nothing.
+struct Rival;
+impl GestureArenaMember for Rival {
+    fn accept_gesture(&self, _: GestureContest) {}
+    fn reject_gesture(&self, _: GestureContest) {}
 }
 
 fn tap_phase_payloads_preserve_button_families_and_spaces() {

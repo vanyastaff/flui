@@ -109,6 +109,8 @@ use flui_foundation::panic::FirstPanic;
 pub(crate) struct AdmissionContext {
     /// How the member takes part in the contact's ownership.
     pub(crate) role: ContactRole,
+    /// The member wins the contact by its release, unless a member before it does.
+    pub(crate) wins_on_release: bool,
     /// The route target that delivered the Down to the member.
     pub(crate) feeder: Option<ContactFeeder>,
     /// How the member sees displacement, for the ownership table.
@@ -153,6 +155,8 @@ struct Admission {
     branch: Option<BranchLink>,
     pan_claim: Option<Rc<PanClaimNode>>,
     role: ContactRole,
+    /// See [`AdmissionContext::wins_on_release`].
+    wins_on_release: bool,
     /// The member cannot use this contact's motion yet, so the ownership
     /// table passes it by (a two-contact scale on its lone contact).
     dormant: bool,
@@ -566,6 +570,16 @@ impl GestureArenaEntry {
                 .borrow_mut()
                 .set_dormant(&Rc::downgrade(&member), dormant);
         }
+    }
+
+    /// Whether a release now would give the contact to another member: one that
+    /// wins on a release joined before this member, so on a target nearer the
+    /// contact, and still competes. A press this member would show is then the
+    /// other one's.
+    pub(crate) fn release_is_anothers(&self) -> bool {
+        self.slot
+            .upgrade()
+            .is_some_and(|slot| slot.data.borrow().release_is_before(&self.member))
     }
 
     /// Resolve this entry with the given disposition.

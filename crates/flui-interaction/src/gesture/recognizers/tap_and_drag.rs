@@ -450,7 +450,8 @@ impl TapAndDragGestureRecognizerBuilder {
             TapAndDragGestureRecognizer {
                 contact: PrimaryContact::new(
                     ArenaMembership::new(self.arena.clone(), member)
-                        .with_motion_role(MotionRole::Free),
+                        .with_motion_role(MotionRole::Free)
+                        .winning_on_release(),
                 ),
                 arena: self.arena,
                 gesture_state: RefCell::new(TapDragState::default()),
