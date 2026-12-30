@@ -75,9 +75,10 @@ use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnchoredText, ColoredBox, Column, DragSlot, Expanded, GeometryObserver, MotionBuilder,
-    MouseRegion, Positioned, RawButton, RepaintBoundary, ScrollController, ScrollListener,
-    ScrollView, SingleChildScrollView, SizedBox, SliverList, Stack, Text, TextAnchor, TextFollower,
-    Texture, Viewport, WidgetState, WidgetStates, WidgetStatesController,
+    MouseRegion, Padding, PinnedHeaderSliver, Positioned, RawButton, RepaintBoundary, Row,
+    ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList,
+    Stack, Text, TextAnchor, TextFollower, Texture, Viewport, WidgetState, WidgetStates,
+    WidgetStatesController,
 };
 
 #[path = "perf/gradient_text.rs"]
@@ -435,6 +436,65 @@ fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
         ops < visible_rows,
         "{FRAMES} frames of a scroll tell the scene of less than one frame's rows \
          ({visible_rows}), got {ops}: {report:#?}"
+    );
+}
+
+/// A list scrolled within a row under a pinned header of [`HEADER_PARTS`] texts: the header stands still
+/// in the window, so its parts keep their recordings and none is painted (ADR-0622 §5).
+///
+/// Red-check: paint the header in the space of the rows.
+/// ```diff
+/// /crates/flui-objects/src/sliver/child_sized_header.rs
+/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
+/// -        ctx.paint_child_in_own_space();
+/// +        ctx.paint_child();
+/// ```
+#[test]
+fn perf_scrolling_a_list_under_a_pinned_header_paints_none_of_the_header() {
+    const FRAMES: usize = 4;
+    const HEADER_PARTS: usize = 24;
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let parts = (0..HEADER_PARTS).map(|part| {
+        let label = Text::new(format!("part {part}"));
+        let label = Padding::all(2.0).child(label);
+        ColoredBox::new(Color::rgb(200, 210, 220))
+            .child(label)
+            .boxed()
+    });
+    let header = SizedBox::height(3.0 * ROW_HEIGHT).child(Row::new(parts.collect::<Vec<_>>()));
+    let rows = SliverList::new(
+        ROWS,
+        ROW_HEIGHT,
+        Rc::new(|index| {
+            let row = ColoredBox::new(Color::rgb(40, 80, 120));
+            let row = SizedBox::new(WIDTH, ROW_HEIGHT).child(row);
+            (index < ROWS).then(|| RepaintBoundary::new().child(row).boxed())
+        }),
+    );
+    let page = Viewport::new(position, (PinnedHeaderSliver::new(header), rows));
+    let mut laid = lay_out(page, tight(WIDTH, HEIGHT));
+    let mut at = 10.0 * ROW_HEIGHT;
+    let mut tick = |laid: &mut LaidOut| {
+        at += 3.0;
+        writer.set_pixels(at, OffsetWriteCause::Programmatic);
+        laid.pump_report(FRAME)
+    };
+    for _ in 0..3 {
+        tick(&mut laid);
+    }
+    let (report, cost) = measure(|| {
+        let mut total = FrameReport::default();
+        for _ in 0..FRAMES {
+            total += &tick(&mut laid);
+        }
+        total
+    });
+    let _baseline = hold_report("list_scroll_under_a_pinned_header", &report, &cost);
+    let painted = counter(&report, "nodes_painted");
+    assert!(
+        painted < HEADER_PARTS as u64,
+        "{FRAMES} frames of a scroll paint fewer nodes than one paint of the header \
+         ({HEADER_PARTS} parts), got {painted}: {report:#?}"
     );
 }
 
