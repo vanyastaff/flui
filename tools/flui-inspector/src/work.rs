@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flui_driver::protocol::timeline::{WorkKind, WorkSubject};
 use flui_driver::time_line::{Bar, Lane, Segment, TimeLine, subject_of};
@@ -14,8 +15,20 @@ use crate::tree::Stage;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Take {
     pub(crate) stage: Stage,
-    /// Which of this inspector's recordings it is.
-    pub(crate) nth: u64,
+    /// Which of this process's recordings it is: a conversation that ends and one that follows
+    /// it with the same run of the app count on.
+    nth: u64,
+}
+
+impl Take {
+    /// A recording of `stage` that is none of those before it.
+    pub(crate) fn next(stage: Stage) -> Self {
+        static TAKES: AtomicU64 = AtomicU64::new(0);
+        Self {
+            stage,
+            nth: TAKES.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 /// The time line of a window at one moment, as the pane draws it.

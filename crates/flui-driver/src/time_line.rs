@@ -19,8 +19,8 @@ use flui_protocol::tree::WindowId;
 
 use crate::{Driver, Result};
 
-/// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events, so
-/// that a time line read as it is written loses none of the work the app still had.
+/// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The
+/// engine's steps take of that room, so the oldest work may go a little before the app's does.
 pub const KEPT_EVENTS: usize = 262_144;
 
 /// How many steps of the engine one segment keeps.

@@ -23,7 +23,6 @@ use flui_driver::time_line::Lane;
 use super::Notice;
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
-
 use crate::work::{
     AXIS, LANES, Mark, OWNERS_TOP, ROW, Sheet, Shown, Take, row_of, short, told_time, top_of,
 };
@@ -186,6 +185,9 @@ impl Hands {
         self.chosen.set(ctx, Some(next))?;
         if let Some(shown) = sheet.segment_shown(next, width) {
             self.shown.set(ctx, Some((sheet.take, shown)))?;
+            // The line under the chart tells the frame that was gone to, not what the pointer
+            // rested on before.
+            self.pointed.set_if_changed(ctx, None)?;
         }
         Ok(())
     }

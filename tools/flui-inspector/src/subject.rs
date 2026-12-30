@@ -240,8 +240,6 @@ pub struct Subject {
     last: Option<Scene>,
     /// The time line the app records for this conversation, and the window it is of.
     recorded: Option<(Take, TimeLine)>,
-    /// How many recordings this conversation began.
-    takes: u64,
 }
 
 /// What the app was asked to tell unasked of one window.
@@ -294,7 +292,6 @@ impl Subject {
             followed: None,
             last: None,
             recorded: None,
-            takes: 0,
         })
     }
 
@@ -445,14 +442,7 @@ impl Subject {
             start.timeline = Some(true);
             let started = self.driver.call::<PerfStart>(start);
             match self.or_why(started) {
-                Ok(Ok(_)) => {
-                    self.takes += 1;
-                    let take = Take {
-                        stage,
-                        nth: self.takes,
-                    };
-                    (take, TimeLine::of(stage.window))
-                }
+                Ok(Ok(_)) => (Take::next(stage), TimeLine::of(stage.window)),
                 Ok(Err(refusal)) => return Ok(Some(Err(refusal))),
                 Err(error) => return Err(self.failed(error)),
             }
