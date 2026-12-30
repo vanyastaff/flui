@@ -1166,14 +1166,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. The controller has no converter to state a unit, so [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md), which decides rest for an `AnimatedValue` and the scroll physics, leaves it out, and no record decides its rest.
 - The entry closes when a record decides the controller's rest, with a test of it.
 
-### A bound above a 3D card is every pixel its clips show
+### A backdrop filter on a 3D card makes every frame the whole window
 
-> **Environments:** all · **Who it hurts:** Apps that slide or fade a page, a dialog or a group that holds a `Transform3d`: that frame repaints all the clips around it show · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps that hold frosted glass inside a `Transform3d`: any change in the window repaints all of it · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- A node stores the bound of its subtree for whatever maps stand above it. Across a camera there is none to store: the flat pixels around what is drawn (`FLAT_GRID` and `SAMPLE_REACH` in `crates/flui-layer/src/scene/geometry/camera.rs`) show larger or smaller by the scale above the node. So `Scope` is `Reach::Unbounded` there, and a moved node, or an effect above the 3D layer in its content, damages all its clips allow. A change on the card, and the card's own turn, damage the box the camera shows them in.
-- What it takes: a stored bound that carries the least scale it holds under, or a walk down to the card where a footprint would otherwise be the window.
-- A backdrop filter under a camera makes any damage in the window, wherever it stands, the whole window: its closure is `Closure::Unbounded` (`direct_closures` in `crates/flui-layer/src/scene/footprint.rs`).
-- The entry closes when a fade above a `Transform3d` and a slide of the boundary that holds one damage the box they show, with rows beside `crates/flui-layer/tests/camera_damage.rs`.
+- A backdrop filter under a camera makes any damage in the window, wherever it stands, the whole window: its closure is `Closure::Unbounded` (`direct_closures` in `crates/flui-layer/src/scene/footprint.rs`), since `read_closure` maps its box by a matrix with no perspective alone.
+- What it takes: the box and what the filter reads around it, each as the camera shows them, with the pixels of the flat picture and of the surface (`Camera` in `crates/flui-layer/src/scene/geometry/camera.rs`).
+- The entry closes when a change beside such a card damages its own box, with a row beside `crates/flui-layer/tests/camera_damage.rs` and a partial frame of the card compared with a full one.
 
 ### The notification transport has no production listener or sender
 

@@ -18,7 +18,7 @@
   leaves it.
 - **Revised:** 2026-12-28: §4's portable isolation draws a shape with edges at four samples, where it drew every
   shape at one: the same edge was smooth without a clip mask and hard under one.
-- **Revised:** 2026-12-30: §5 cuts the corners of a stroke it widens (ADR-0455 §3).
+- **Revised:** 2026-12-30: §5 cuts the corners of a stroke it widens to a limit of `2 + limit * w` (ADR-0455 §3).
 - **Superseded-by:**
   - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
     for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
@@ -437,7 +437,7 @@ mode or with a shader), at either count. Its device lengths are `len0 = |M (w, 0
   (dropout), so it draws as a broken line along an axis and at its weight on average across
   angles.
 - A width-0 hairline stays one device pixel at full alpha (ADR-0098 §6).
-- The corners of a stroke drawn a pixel wide here or by a width of 0 are mitred up to a limit of `4 + limit * w`, `w` its
+- The corners of a stroke drawn a pixel wide here or by a width of 0 are mitred up to a limit of `2 + limit * w`, `w` its
   own width in pixels (`within_miter_limit`), on tiles too: ADR-0455 §3.
 
 Impeller floors an MSAA stroke at half a physical pixel to avoid dropout and scales its alpha
