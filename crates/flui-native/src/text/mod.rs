@@ -138,6 +138,11 @@ pub trait TextInput: std::any::Any {
     #[cfg(target_os = "ios")]
     fn window_shown(&self) {}
 
+    /// Whether the hardware key given to the system's keyboard next ends its
+    /// composition, whose line break or tab is no text then.
+    #[cfg(target_os = "ios")]
+    fn composition_ends(&self, _ends: bool) {}
+
     /// Whether the system's keyboard types into a field of the window now, on
     /// the main thread.
     #[cfg(target_os = "ios")]

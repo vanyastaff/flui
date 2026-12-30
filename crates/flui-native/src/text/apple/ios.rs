@@ -155,6 +155,12 @@ impl crate::text::TextInput for WindowText {
         }
     }
 
+    fn composition_ends(&self, ends: bool) {
+        if let Some(marker) = MainThreadMarker::new() {
+            self.responder.get(marker).client().composition_ends(ends);
+        }
+    }
+
     /// The responder has the keyboard while it serves a field alone: without
     /// one it hands it to the window's view (`TextInputView::serve`).
     fn keyboard_field(&self) -> crate::text::KeyboardField {

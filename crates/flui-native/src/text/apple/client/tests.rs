@@ -1398,6 +1398,25 @@ fn a_lone_line_break_is_the_return_key() {
     }
 }
 
+/// A line break or a tab of the key that ended a composition is dropped; the
+/// text it committed and what is typed after it are not.
+#[test]
+fn a_key_that_ends_a_composition_types_nothing_else() {
+    let store = InMemoryTextStore::new("");
+    let (client, _context) = serving(&store);
+    client.composition_ends(true);
+    for (typed, answer, text) in [
+        ("´", Typed::Inserted, "´"),
+        ("\n", Typed::Dropped, "´"),
+        ("\t", Typed::Dropped, "´"),
+    ] {
+        assert_eq!(client.type_text(typed.to_owned()), answer, "{typed:?}");
+        assert_eq!(store.text(), text, "{typed:?}");
+    }
+    client.composition_ends(false);
+    assert_eq!(client.type_text("\n".to_owned()), Typed::Return);
+}
+
 /// A synchronous keyboard callback cannot publish an older field after a
 /// focus move or retirement it requested itself.
 #[test]

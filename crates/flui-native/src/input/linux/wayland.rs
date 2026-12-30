@@ -9,8 +9,7 @@
 //! - the pure ones, compiled and tested on every host: [`wire`], which turns
 //!   what the seats' objects report, copied into plain wire events, into
 //!   owned input through one [`ContactRegistry`](crate::input::assembly::ContactRegistry);
-//!   [`repeat`], the client-side key repeat a Wayland compositor leaves to
-//!   the client; [`keyboards`], each seat's keyboard apart from the others'
+//!   [`keyboards`], each seat's keyboard apart from the others'
 //!   and the keymap's bounds; and [`cursor`], a cursor's `cursor-shape` value,
 //!   the scale and names a theme cursor is drawn by, and how its image goes
 //!   on the cursor surface;

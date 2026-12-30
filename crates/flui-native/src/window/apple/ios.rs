@@ -59,7 +59,7 @@ use crate::drag::apple::{DropTarget, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
-use crate::input::apple::ios_keys::{HeldKey, PressPhase, PressRoutes};
+use crate::input::apple::ios_keys::{HardwareKeys, PressPhase};
 use crate::owner::OpenWindowError;
 use crate::owner::accessibility_slot::{ViewAccessibility, ViewPoint};
 use crate::owner::apple::IOSLoop;
@@ -198,10 +198,9 @@ pub struct FluiViewIvars {
     native_views: std::cell::OnceCell<std::rc::Weak<WindowViews>>,
     /// A frame of a new size is drawn, which the transaction of the turn shows.
     is_turning: Cell<bool>,
-    /// The hardware keys the system's keyboard was given.
-    press_routes: RefCell<PressRoutes>,
-    /// The hardware key held, which the window repeats.
-    held_key: RefCell<HeldKey>,
+    /// The hardware keyboard: which keys the system's was given, and the one
+    /// the window repeats.
+    hardware_keys: RefCell<HardwareKeys>,
 }
 
 /// The process's lock owner and the window a content view tells it about:
@@ -424,47 +423,31 @@ define_class!(
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
-                self.pin_for_native_callback();
-                let left =
-                    self.with_input_frame(|| self.dispatch_presses(presses, PressPhase::Began));
-                if !left.is_empty() {
+                self.take_presses(presses, PressPhase::Began, |left| {
                     // SAFETY: UIResponder declares this selector; what the
                     // window leaves goes on to the system's keyboard.
-                    unsafe {
-                        let _: () = msg_send![super(self), pressesBegan: &*left, withEvent: event];
-                    }
-                }
+                    unsafe { msg_send![super(self), pressesBegan: left, withEvent: event] }
+                });
             });
         }
 
         #[unsafe(method(pressesEnded:withEvent:))]
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
-                self.pin_for_native_callback();
-                let left =
-                    self.with_input_frame(|| self.dispatch_presses(presses, PressPhase::Ended));
-                if !left.is_empty() {
+                self.take_presses(presses, PressPhase::Ended, |left| {
                     // SAFETY: as for `pressesBegan:withEvent:`.
-                    unsafe {
-                        let _: () = msg_send![super(self), pressesEnded: &*left, withEvent: event];
-                    }
-                }
+                    unsafe { msg_send![super(self), pressesEnded: left, withEvent: event] }
+                });
             });
         }
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesCancelled:withEvent:", (), AfterPanic::Answer(|()| ()), || {
-                self.pin_for_native_callback();
-                let left =
-                    self.with_input_frame(|| self.dispatch_presses(presses, PressPhase::Cancelled));
-                if !left.is_empty() {
+                self.take_presses(presses, PressPhase::Cancelled, |left| {
                     // SAFETY: as for `pressesBegan:withEvent:`.
-                    unsafe {
-                        let _: () =
-                            msg_send![super(self), pressesCancelled: &*left, withEvent: event];
-                    }
-                }
+                    unsafe { msg_send![super(self), pressesCancelled: left, withEvent: event] }
+                });
             });
         }
 
@@ -730,8 +713,7 @@ impl FluiView {
             native_parts: RefCell::default(),
             native_views: std::cell::OnceCell::new(),
             is_turning: Cell::new(false),
-            press_routes: RefCell::default(),
-            held_key: RefCell::default(),
+            hardware_keys: RefCell::default(),
         }));
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; the
         // `super(this)` receiver is the partially-initialized allocation with

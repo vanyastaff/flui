@@ -134,6 +134,8 @@ enum PublicationContext {
 pub(crate) enum Typed {
     /// The Return key: the caller sends the field an Enter press.
     Return,
+    /// The key ended a composition and does nothing else.
+    Dropped,
     /// The text went into the field.
     Inserted,
 }
@@ -181,6 +183,10 @@ pub(crate) struct TextClient {
     /// client (`setMarkedText:` with text, until a commit, an unmark or a
     /// discard).
     marked: Cell<bool>,
+    /// The key that ends a composition is down
+    /// ([`Self::composition_ends`]).
+    #[cfg(any(target_os = "ios", test))]
+    ending: Cell<bool>,
     /// The requests made while the client is inside a call into a store.
     queue: HostQueue<MirrorHostOp>,
     retired: Cell<bool>,
@@ -367,6 +373,8 @@ impl TextClient {
             context: RefCell::new(None),
             publication: RefCell::new(PublicationContext::Idle),
             marked: Cell::new(false),
+            #[cfg(any(target_os = "ios", test))]
+            ending: Cell::new(false),
             queue: HostQueue::new(),
             retired: Cell::new(false),
             selection_ui,
@@ -1036,6 +1044,13 @@ impl TextClient {
         .flatten()
     }
 
+    /// Whether the hardware key now given to the keyboard ends its composition:
+    /// a line break or a tab the keyboard sends of it is dropped.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn composition_ends(&self, ends: bool) {
+        self.ending.set(ends);
+    }
+
     /// `insertText:` from UIKit's keyboard: a lone line break is the Return
     /// key, which the field answers as a key press (a single-line field
     /// submits), as AppKit's `insertNewline:` and TSF send it; any other
@@ -1043,6 +1058,9 @@ impl TextClient {
     /// [`insert_text`](Self::insert_text) inserts it.
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn type_text(&self, text: String) -> Typed {
+        if self.ending.get() && matches!(text.as_str(), "\n" | "\t") {
+            return Typed::Dropped;
+        }
         if text == "\n" {
             return Typed::Return;
         }

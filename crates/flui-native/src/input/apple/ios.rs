@@ -492,7 +492,7 @@ impl TouchInputState {
         // UIKit ends the cursor's hover as a button goes down, and begins it
         // again only over the view: a button let go elsewhere leaves none.
         if contact == CURSOR
-            && phase == TouchPhase::Up
+            && matches!(phase, TouchPhase::Up | TouchPhase::Cancel)
             && let Some(view) = &view
         {
             let (at, size) = (touch.locationInView(Some(view)), view.bounds().size);

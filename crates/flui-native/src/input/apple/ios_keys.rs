@@ -122,7 +122,7 @@ impl PressRoute {
 /// responders' `pressesBegan:` passes it on (Flutter does the same with a key
 /// the framework leaves, flutter/flutter@3.50.4
 /// `FlutterTextInputPlugin.mm:2513-2532`). A press kept by the window reaches
-/// no input method, dead key or correction, and does not repeat.
+/// no input method, dead key or correction, and UIKit does not repeat it.
 #[derive(Debug, Default)]
 pub(crate) struct PressRoutes {
     given: Vec<isize>,
@@ -165,10 +165,11 @@ impl PressRoutes {
 
 /// Whether the system's keyboard is given the press `event`.
 ///
-/// It types text, erases with a plain Backspace and changes the input mode; a
+/// It types text, erases with a plain Backspace, breaks the line with a plain
+/// Enter and changes the input mode; a
 /// composition owns every key but a Command chord, since Enter, the arrows
 /// and Escape choose among its candidates. Everything else a field does with
-/// a key (Enter, movement, a chord) it does by the key event, as on every
+/// a key (movement, a chord) it does by the key event, as on every
 /// host.
 fn goes_to_keyboard(event: &KeyEvent, modifier: bool, field: KeyboardField) -> bool {
     match field {
@@ -177,9 +178,14 @@ fn goes_to_keyboard(event: &KeyEvent, modifier: bool, field: KeyboardField) -> b
         _ if event.modifiers.contains(Modifiers::META) => false,
         KeyboardField::Composing => true,
         KeyboardField::Served => match &event.key {
-            Key::Character(_) | Key::Dead(_) | Key::Named(NamedKey::Unidentified) => {
+            Key::Character(_) | Key::Named(NamedKey::Unidentified) => {
                 !event.modifiers.contains(Modifiers::CONTROL)
             }
+            // A plain Enter comes back as `insertText:"\n"`, behind the letters
+            // the keyboard still holds; one with a modifier would lose it there.
+            Key::Named(NamedKey::Enter) => [Modifiers::SHIFT, Modifiers::CONTROL, Modifiers::ALT]
+                .iter()
+                .all(|held| !event.modifiers.contains(*held)),
             Key::Named(NamedKey::Backspace) => {
                 !event.modifiers.contains(Modifiers::CONTROL)
                     && !event.modifiers.contains(Modifiers::ALT)
@@ -288,6 +294,53 @@ impl HeldKey {
         let mut event = event.clone();
         event.time = time;
         Fired::Repeat(event)
+    }
+}
+
+/// A view's hardware keyboard: where each press goes, and the repeat of the
+/// one the window heard last.
+#[derive(Debug, Default)]
+pub(crate) struct HardwareKeys {
+    routes: PressRoutes,
+    pub(crate) held: HeldKey,
+    /// The Enter or Tab pressed into a composition, while it is down.
+    ending: Option<isize>,
+}
+
+impl HardwareKeys {
+    /// Where the press or release `event` of the key at `usage` goes while
+    /// the window's keyboard stands as `field`. The key held before repeats
+    /// no more once the system's keyboard is given another, which it repeats
+    /// itself.
+    pub(crate) fn press(
+        &mut self,
+        usage: isize,
+        event: &KeyEvent,
+        field: KeyboardField,
+        now: Instant,
+    ) -> PressRoute {
+        let route = self.routes.route(usage, event, field);
+        let is_down = event.state != KeyState::Up;
+        if route.reaches_window() {
+            self.held.heard(usage, event, now);
+        } else if is_down {
+            self.held.stop();
+        }
+        let ends = field == KeyboardField::Composing
+            && matches!(&event.key, Key::Named(NamedKey::Enter | NamedKey::Tab));
+        if is_down {
+            self.ending = (ends && route.reaches_keyboard()).then_some(usage);
+        } else if self.ending == Some(usage) {
+            self.ending = None;
+        }
+        route
+    }
+
+    /// Whether a line break or a tab the keyboard sends now is of the key
+    /// that ended a composition. It did its work there: the field takes
+    /// neither (after a dead key AppKit sends both, `keys::ends_marked_text`).
+    pub(crate) const fn is_ending_composition(&self) -> bool {
+        self.ending.is_some()
     }
 }
 
@@ -426,8 +479,19 @@ mod tests {
             (named(NamedKey::Backspace), plain, Keyboard, Keyboard),
             (named(NamedKey::Backspace), option, Window, Keyboard),
             (named(NamedKey::Backspace), command, Window, Window),
+            (named(NamedKey::Backspace), control, Window, Keyboard),
+            (named(NamedKey::Eisu), plain, Keyboard, Keyboard),
             (named(NamedKey::KanaMode), plain, Keyboard, Keyboard),
-            (named(NamedKey::Enter), plain, Window, Keyboard),
+            (named(NamedKey::Katakana), plain, Keyboard, Keyboard),
+            (named(NamedKey::Hiragana), plain, Keyboard, Keyboard),
+            (named(NamedKey::ZenkakuHankaku), plain, Keyboard, Keyboard),
+            (named(NamedKey::HangulMode), plain, Keyboard, Keyboard),
+            (named(NamedKey::HanjaMode), plain, Keyboard, Keyboard),
+            (named(NamedKey::Convert), plain, Keyboard, Keyboard),
+            (named(NamedKey::NonConvert), plain, Keyboard, Keyboard),
+            (named(NamedKey::Enter), plain, Keyboard, Keyboard),
+            (named(NamedKey::Enter), shift, Window, Keyboard),
+            (named(NamedKey::Tab), plain, Window, Keyboard),
             (named(NamedKey::ArrowDown), plain, Window, Keyboard),
             (named(NamedKey::Escape), plain, Window, Keyboard),
             (named(NamedKey::Shift), shift, Both, Both),
@@ -539,5 +603,64 @@ mod tests {
 
         held.heard(0, &right(DOWN), ms(1100));
         assert_eq!(held.arm(), None, "no usage names the key");
+    }
+
+    /// A second press of a key whose release never came goes where it goes
+    /// now, and so does its release.
+    #[test]
+    fn a_press_replaces_one_whose_release_was_lost() {
+        let mut routes = PressRoutes::default();
+        let a = |state| event(state, Key::character("a"), Modifiers::NONE);
+        routes.route(4, &a(DOWN), KeyboardField::Served);
+        for state in [DOWN, KeyState::Up] {
+            assert_eq!(
+                routes.route(4, &a(state), KeyboardField::None),
+                PressRoute::Window,
+                "{state:?}"
+            );
+        }
+    }
+
+    /// A key the system's keyboard is given ends the repeat of the one held
+    /// before; a modifier both hear does not.
+    #[test]
+    fn a_key_given_to_the_keyboard_ends_the_windows_repeat() {
+        let now = Instant::now();
+        let mut keys = HardwareKeys::default();
+        let press = |key, modifiers| event(DOWN, key, modifiers);
+        let right = press(Key::Named(NamedKey::ArrowRight), Modifiers::NONE);
+        keys.press(79, &right, KeyboardField::Served, now);
+        assert!(keys.held.arm().is_some());
+        let shift = press(Key::Named(NamedKey::Shift), Modifiers::SHIFT);
+        keys.press(225, &shift, KeyboardField::Served, now);
+        assert!(keys.held.event.is_some(), "a modifier");
+        let a = press(Key::character("A"), Modifiers::SHIFT);
+        keys.press(4, &a, KeyboardField::Served, now);
+        assert!(keys.held.event.is_none(), "a letter");
+    }
+
+    /// Enter and Tab pressed into a composition end it while they are down;
+    /// neither does anything of the kind without one.
+    #[test]
+    fn enter_and_tab_end_a_composition() {
+        let now = Instant::now();
+        for (key, usage) in [(NamedKey::Enter, 40), (NamedKey::Tab, 43)] {
+            for (field, ending) in [
+                (KeyboardField::Composing, true),
+                (KeyboardField::Served, false),
+                (KeyboardField::None, false),
+            ] {
+                let mut keys = HardwareKeys::default();
+                let key = |state| event(state, Key::Named(key), Modifiers::NONE);
+                keys.press(usage, &key(DOWN), field, now);
+                assert_eq!(keys.is_ending_composition(), ending, "{field:?}");
+                keys.press(usage, &key(KeyState::Up), field, now);
+                assert!(!keys.is_ending_composition(), "released");
+            }
+        }
+        let mut keys = HardwareKeys::default();
+        let down = event(DOWN, Key::Named(NamedKey::ArrowDown), Modifiers::NONE);
+        keys.press(81, &down, KeyboardField::Composing, now);
+        assert!(!keys.is_ending_composition(), "an arrow picks a candidate");
     }
 }
