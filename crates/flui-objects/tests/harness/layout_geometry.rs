@@ -4633,6 +4633,61 @@ pub(super) fn harness_custom_multi_child_layout_keeps_its_ids_between_layouts() 
     assert_eq!(placed_at("c0"), placed(50.0, 30.0, 100.0, 50.0));
     assert_eq!(placed_at("c1"), placed(0.0, 0.0, 200.0, 30.0));
     assert_eq!(placed_at("c2"), placed(0.0, 80.0, 10.0, 20.0));
+
+    // A child takes the place of the header.
+    let toolbar = run.id("toolbar");
+    let header = run.id("c1");
+    let _ = run.owner_mut().remove_render_object(header);
+    let fresh = run
+        .owner_mut()
+        .insert_child_render_object::<flui_rendering::protocol::BoxProtocol>(
+            toolbar,
+            Box::new(RenderColoredBox::red(10.0, 40.0)),
+        )
+        .expect("the toolbar is in the tree");
+
+    let _ = run.owner_mut().update_parent_data(fresh, |slot| {
+        slot.set(Box::new(
+            MultiChildLayoutParentData::zero().with_id("header"),
+        ));
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    });
+    run.relayout();
+    assert_eq!(run.box_geometry(fresh), Size::new(200.0, 40.0));
+
+    // One child fewer than the last layout had.
+    let footer = run.id("c2");
+    let _ = run.owner_mut().remove_render_object(footer);
+    run.relayout();
+    let body = run.id("c0");
+    assert_eq!(
+        (run.offset(body), run.box_geometry(body)),
+        placed(50.0, 40.0, 100.0, 60.0)
+    );
+}
+
+/// Two children of one id, and a child its delegate forgot, fail the layout.
+pub(super) fn harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id() {
+    for extra in ["header", "aside"] {
+        let toolbar = over(
+            box_node(RenderCustomMultiChildLayoutBox::new(Rc::new(
+                HeaderBodyFooterDelegate,
+            ))),
+            vec![
+                with_layout_id(leaf(10.0, 10.0), "body"),
+                with_layout_id(leaf(10.0, 20.0), "header"),
+                with_layout_id(leaf(10.0, 30.0), extra),
+            ],
+        );
+        let failed = RenderTester::mount(toolbar)
+            .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+            .try_run_layout()
+            .expect_err("the layout is refused");
+        assert!(
+            matches!(failed, flui_rendering::RenderError::Poisoned { .. }),
+            "{extra}: {failed}"
+        );
+    }
 }
 
 /// `RenderCustomMultiChildLayoutBox.performLayout`: the box is
