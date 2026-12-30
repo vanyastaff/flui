@@ -1207,6 +1207,10 @@ is kept. A walk that keeps a place, a reach or a cull of its own carries it over
 read in the window's coordinates, a hit test, a box, a semantics rect, is answered from layout and knows nothing
 of the space.
 
+`paint_child_in_own_space` is the same for one child: the space is moved by the place of the child, which stands at
+its origin. So the place is in no recording, and the walk keeps a stretch of the child though it has no siblings.
+What two spaces add up to comes back within a rounding, so a layer space and a cull are compared by `stands_at`.
+
 **What breaks it:** a value a paint reads that is not carried over the edge. It shows as a picture that differs
 between a space and none.
 

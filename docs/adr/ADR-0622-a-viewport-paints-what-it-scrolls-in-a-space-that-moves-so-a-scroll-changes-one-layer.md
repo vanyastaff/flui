@@ -98,8 +98,8 @@ scene where it comes to a stop. One that an edge of the window cuts is painted a
 - Good, because a scroll sends the scene one changed effect: the frame above takes 641 000 instructions for
   803 000, and applying the patch 97 000 for 255 000. A row out of a boundary keeps its recording as one in it.
 - Good, because an application's sliver gains it with no change.
-- Good, because a header of 24 texts over a list costs a scroll nothing but its layer: four frames paint @AFTER@ nodes
-  for 251 and take @AI@ instructions for @BI@.
+- Good, because a header of 24 texts over a list costs a scroll nothing but its layer: four frames paint 15 nodes
+  for 251 and take 1 541 000 instructions for 2 888 000.
 - Neutral, because a scroll by a whole window costs what it did: every row in it is new.
 - Bad, because a row that slots a boundary beside its own drawing, or whose reach has no bound (something under a
   transform, a leader, an annotated region), is painted in each frame of a scroll, as before.
