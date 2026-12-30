@@ -840,6 +840,10 @@ fn text_rewrap_contract() {
                 tr::any_text_dragged_lays_out_what_a_fresh_one_does,
             ),
             (
+                "a_text_taken_to_another_box_is_what_a_fresh_one_is",
+                tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",
                 tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
             ),

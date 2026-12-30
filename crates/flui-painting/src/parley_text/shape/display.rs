@@ -66,7 +66,7 @@ impl ParagraphLayout {
         let set = layout.into_iter().flat_map(Layout::lines).take(self.kept());
         let label = self.shaping.label().map(|label| KeptLine::Label {
             label,
-            start: self.line_start(label.line.advance),
+            start: self.line_start(0.0, label.line.advance),
         });
         set.map(KeptLine::Set).chain(label)
     }
@@ -138,7 +138,7 @@ impl ParagraphLayout {
         };
         // A pen stands where the clusters before it were added to the start of its
         // line, which rounds otherwise than the line's own sum.
-        let aside = back + (self.alignment_width.max(self.lines.reach) + hang) * ROUNDED;
+        let aside = back + (self.alignment_width.max(self.lines.reach) + hang + back) * ROUNDED;
         (left - aside, right + aside)
     }
 
@@ -294,17 +294,29 @@ impl Placed {
 pub(super) const LABEL_GLYPHS: usize = 64;
 
 impl Shaping {
-    /// How far any glyph of the shaping inks from its pen across and from the baseline of its line
-    /// down, found the first time it is asked; `None` when a face gives no bounds.
+    /// How far any glyph of the shaping inks from its pen across, or from the end of its cluster where
+    /// the pen is past that, and from the baseline of its line down, found the first time it is asked;
+    /// `None` when a face gives no bounds.
     pub(super) fn glyph_overhang(&self) -> Option<InkBox> {
         *self.overhang.get_or_init(|| {
-            ink_of(self.lines(), |run, baseline| {
+            let around = ink_of(self.lines(), |run, baseline| {
                 let down = run.baseline() - baseline;
                 Pens::of(run.glyphs_at_their_pens().map(|glyph| Glyph {
                     y: glyph.y + down,
                     ..glyph
                 }))
-            })
+            })?;
+            let past = self
+                .lines()
+                .flat_map(|line| line.clusters())
+                .map(|cluster| cluster.pen_past_its_end())
+                .fold(0.0, f32::max);
+            if past == 0.0 || around == InkBox::NOTHING {
+                return Some(around);
+            }
+            let mut around = around.rect();
+            around.max.x += f64::from(past);
+            Some(InkBox::around(around))
         })
     }
 }

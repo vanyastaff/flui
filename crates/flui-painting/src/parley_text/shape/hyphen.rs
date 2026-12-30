@@ -15,6 +15,7 @@ use super::breaking::longest_line;
 use super::display::{FaceTraits, synthesis_of};
 use super::{ParagraphLayout, Unpainted};
 use crate::parley_text::indent::{After, Indent, box_for};
+use crate::parley_text::stable_widths::is_wrapped;
 use crate::text_boundaries::line_segmenter;
 use crate::typography::Hyphens;
 
@@ -381,13 +382,22 @@ impl ParagraphLayout {
     }
 
     /// How wide what is seen of `line`, a line of the text `of`, is: the white space it ends with left
-    /// out, and its hyphen included.
-    pub(super) fn visible_line_width(line: &Line<'_, Unpainted>, of: Hyphenated<'_>) -> f32 {
-        let advance: f32 = line
-            .runs()
-            .map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
-            .sum();
+    /// out, and its hyphen included. Lines of `justified` text are as wide as they are stretched.
+    pub(super) fn visible_line_width(
+        line: &Line<'_, Unpainted>,
+        of: Hyphenated<'_>,
+        justified: bool,
+    ) -> f32 {
+        let metrics = line.metrics();
+        let advance = if justified && is_wrapped(line.break_reason()) {
+            let runs = line.runs();
+            runs.map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
+                .sum()
+        } else {
+            // Clusters added up again round otherwise.
+            metrics.advance
+        };
         let hyphen = Hyphen::ending(line, of).map_or(0.0, |hyphen| hyphen.advance);
-        advance - line.metrics().hanging_advance + hyphen
+        advance - metrics.hanging_advance + hyphen
     }
 }
