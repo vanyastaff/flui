@@ -32,6 +32,8 @@
 //! `MotionTrack`, `RepeatTrack`, `TransformTrack` and `TrackError` are what one that grows, moves,
 //! turns or fades its drawing names, and `LineTrack`, `LitLine` with its `LineFigure` and `LitPart`s,
 //! `PhaseKeys` and `PhaseLeg` what one that lights parts of a line names (ADR-0606).
+//! `painting::PainterLanguage` is what a render object that lends a painter its text says the
+//! language with (ADR-0574 §2).
 //! `widgets::scene` is what a scene with rules of its own is made of, and `images` loads and decodes
 //! the pictures a package keeps by itself, as `flui-map` does both (ADR-0613 §2, §8).
 //! `custom_recognizer` proves the extension surface with a recognizer written
@@ -181,8 +183,8 @@ mod measured {
     use flui_sdk::painting::{
         ColorTrack as _, CubicBezier as _, CubicBezierTrack as _, CustomPainter as _,
         InkMotion as _, LineFigure as _, LineTrack as _, LitLine as _, LitPart as _,
-        MotionTrack as _, PhaseKeys as _, PhaseLeg as _, RepeatTrack as _, TrackError as _,
-        TrackTime as _, TransformTrack as _,
+        MotionTrack as _, PainterLanguage as _, PhaseKeys as _, PhaseLeg as _, RepeatTrack as _,
+        TrackError as _, TrackTime as _, TransformTrack as _,
     };
     use flui_sdk::platform::capability::{
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
@@ -882,6 +884,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::delegates::InkMotion;",
         "pub use flui_rendering::delegates::MultiChildLayoutContext;",
         "pub use flui_rendering::delegates::MultiChildLayoutDelegate;",
+        "pub use flui_rendering::delegates::PainterLanguage;",
         "pub use flui_rendering::delegates::SingleChildLayoutDelegate;",
         "pub use flui_rendering::layout;",
         "pub use flui_rendering::parent_data::TableCellVerticalAlignment;",

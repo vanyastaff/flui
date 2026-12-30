@@ -5986,8 +5986,8 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// Red-check: leave the report out of a paint, and the tint stays.
 /// ```diff
 /// src/painter_part.rs
-/// -            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled);
-/// +            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), None);
+/// -            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled, language);
+/// +            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), None, language);
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.

@@ -380,6 +380,7 @@ pub mod painting {
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
     pub use flui_rendering::delegates::InkMotion;
+    pub use flui_rendering::delegates::PainterLanguage;
     pub use flui_semantics::SemanticsRegion;
     pub use flui_semantics::SemanticsRegionKey;
 }

@@ -7,8 +7,9 @@ use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::pointer::CursorRequest;
+use flui_painting::typography::TextLanguage;
 use flui_rendering::RenderResult;
-use flui_rendering::delegates::CustomPainter;
+use flui_rendering::delegates::{CustomPainter, PainterLanguage};
 use flui_rendering::layout::{BoxLayout, Cx, Hooks, KidsOf, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::{SemanticsRegion, SemanticsRegions};
@@ -27,13 +28,16 @@ use crate::painter_part::PainterPlace;
 ///
 /// While the box is mounted it listens to [`CustomPainter::repaint`] (ADR-0013). A painter in place
 /// of another of its type says what the change marks, by [`CustomPainter::should_repaint`] and
-/// [`CustomPainter::should_rebuild_semantics`]; any other change of a painter marks both.
+/// [`CustomPainter::should_rebuild_semantics`]; any other change of a painter marks both. Another
+/// [language](Self::language) paints again a box whose painters write.
 #[derive(Debug, RenderConfig)]
 pub struct RenderCustomPaint {
     #[affects(part)]
     background: PainterPlace,
     #[affects(part)]
     foreground: PainterPlace,
+    #[affects(part)]
+    language: PainterLanguage,
     #[affects(layout)]
     preferred_size: Size,
 }
@@ -50,8 +54,17 @@ impl RenderCustomPaint {
         Self {
             background: PainterPlace::new(painter),
             foreground: PainterPlace::new(foreground_painter),
+            language: PainterLanguage::new(None),
             preferred_size,
         }
+    }
+
+    /// The language of what the painters write where the text names none (ADR-0574 §2). Unset,
+    /// none.
+    #[must_use]
+    pub fn language(mut self, language: Option<TextLanguage>) -> Self {
+        self.language = PainterLanguage::new(language);
+        self
     }
 
     /// The painter behind the child.
@@ -161,9 +174,9 @@ impl Render for RenderCustomPaint {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .paint(|shown, ctx| {
-            shown.node.background.paint(ctx);
+            shown.node.background.paint(ctx, &shown.node.language);
             ctx.paint_child();
-            shown.node.foreground.paint(ctx);
+            shown.node.foreground.paint(ctx, &shown.node.language);
         })
         .hit_over_child(|shown, at| hit(shown.node.foreground_painter(), at, false))
         .hit_under_child(|shown, at| hit(shown.node.painter(), at, true))
