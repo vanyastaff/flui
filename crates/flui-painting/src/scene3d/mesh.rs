@@ -336,19 +336,13 @@ impl Mesh3d {
     /// Intersects `local_ray` against this mesh's SAH BVH.
     #[must_use]
     pub fn raycast(&self, local_ray: Ray3d, cull_backfaces: bool) -> Option<MeshHit> {
-        self.bvh
-            .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
-    }
-
-    /// [`Self::raycast`] of one of `sides`, past every point whose UV `is_there` refuses.
-    pub(super) fn raycast_where(
-        &self,
-        local_ray: Ray3d,
-        sides: Sides,
-        is_there: impl Fn([f32; 2]) -> bool,
-    ) -> Option<MeshHit> {
-        self.bvh
-            .intersect_where(&self.vertices, &self.indices, local_ray, sides, is_there)
+        self.bvh.intersect_shape(
+            &*self.vertices,
+            &self.indices,
+            local_ray,
+            Sides::unmirrored(cull_backfaces),
+            |_| true,
+        )
     }
 
     /// Creates a centered `XY`-plane quad facing `+Z` (`[-w/2..w/2, -h/2..h/2, 0]`).

@@ -23,6 +23,7 @@ Citations below name symbols, not line numbers.
 | `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
 | `MeshMotionLayer` | `mesh_motion.rs` | The mesh gradients of its subtree show the mesh a `MeshTrack` has at the time (ADR-0439 §2); written by `PaintContext::draw_moving_mesh` |
 | `DecorationMotionLayer` | `decoration_motion.rs` | Draws the decoration a `DecorationTrack` has at the time in place of its subtree, whose one command bounds it (ADR-0439 §2); written by `PaintContext::draw_moving_decoration` |
+| `CrossingLayer`, `PlanePart` | `crossing.rs` | Planes of a 3D space that go through each other: the engine draws each under it in parts, by their places, and every other reader meets it once and whole (ADR-0591 §4); written by `PaintContext::with_crossing`, which `RenderSpace3d` calls |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
@@ -97,7 +98,8 @@ follower's chain being counted: **Unasserted:** no test pins this.
 
 Both anchors, the follower's own `size` and its `LeaderClip` live on the layer so
 `FollowerLayer::linked_offset` (`Alignment::along_size` on both rectangles, plus
-`target_offset`, in the leader's coordinates) and the clip test run from the layer tree alone —
+`target_offset`, less the place its subtree is painted from, `FollowerLayer::origin`, in the
+leader's coordinates) and the clip test run from the layer tree alone. It is
 the same transform the GPU walk, the damage producers, the annotation lookup and the follower
 hit-test side table all read. Anchors outside `[-1, 1]` are legal off-rectangle pivots. Under
 `LeaderClip::Hide` the leader's anchor point is mapped up the leader's chain and tested against
@@ -474,14 +476,14 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 ## Producers
 
 One variant has no production producer today: `Picture`.
-The other eighteen are written into the retained scene as effect entries of a boundary's content
+The other twenty are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups`, `MeshMotion` and
+  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups`, `Crossing`, `MeshMotion` and
   `DecorationMotion`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,

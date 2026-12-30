@@ -14,10 +14,9 @@ use flui_platform::http::HttpUrl;
 use flui_platform::native_view::FocusSide;
 use flui_platform::testing::{PageCall, ScriptedEngine};
 use flui_platform::web_page::{
-    GoingBy, Loading, PageEngine, PageStep, PageTarget, Told, WebPageCapability, WebPageRules,
-    WebPages,
+    GoingBy, Loading, PageEngine, PageStep, PageTarget, WebPageCapability, WebPageRules, WebPages,
 };
-use flui_platform::{Unsupported, UnsupportedReason};
+use flui_platform::{Told, Unsupported, UnsupportedReason};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_widgets::prelude::*;

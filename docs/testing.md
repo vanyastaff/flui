@@ -724,6 +724,8 @@ of the repository, for code of a crate under the test's. The lines without a sig
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
 places apart. A line `@@` starts another place of the same file, broken together with the first: two
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
+The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
+`linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
 The function under the comment is a test, or a case that a test of the package runs from its table.
 A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
 `tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
@@ -1071,10 +1073,10 @@ empty file when it passes. No pull request and no push to `main` runs the job: i
 every night and on request (`gh workflow run Perf --ref <branch>`,
 [ADR-0572](adr/ADR-0572-the-perf-baselines-are-held-over-main-every-night-and-a-miss-names-its-commit.md)).
 A miss over main keeps the issue "Perf counts moved on main" open, with each scenario's
-differences and the first commit at which it misses. `tools/perf-culprit.sh` finds that commit: it
-runs the check at commits between the last run that passed and the one that missed, halving the
+differences, the largest first, and for the counts the first commit at which it misses.
+`tools/perf-culprit.sh` finds that commit: it runs the check at commits after the one that last
+wrote the scenario's file, or after the last run that passed where that is later, halving the
 range on what the `.check` files say, and the same search runs locally:
-
 ```bash
 PERF_CULPRIT_RUN='FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf' \
   tools/perf-culprit.sh <a commit that held> <one that misses> <scenario>...
@@ -1098,7 +1100,7 @@ under `valgrind --tool=callgrind`, collecting only inside that one window, and
 holds the count to the file's `instructions` line, which may rise 3% and pass
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §3).
 A missing valgrind fails the hold. The `perf-gates` job of `perf.yml` runs the perf
-targets that way, in release, on request only; it owns the `instructions` lines
+targets that way, in release, every night and on request; it owns the `instructions` lines
 and `perf-counts` owns the rest, at opt-level 0, and each run writes the
 other's lines back unchanged. Release and opt-level 0 do different work for the
 same frame, so no line is compared across the two. Instructions are blessed on
@@ -1616,6 +1618,28 @@ there. A guard refuses and redirects by rules that change between the steps, and
 hold the stack by a blocker, and what each was told it blocked is compared after every step. A
 new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what stays is a rule of its
 `Model`.
+
+`crates/flui-widgets/tests/branches_model.rs` does it for the tabs of a `#[nest("/", branches)]` shown by
+`Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
+a page kept out of sight is the one that was mounted, with no other left beside it.
+
+### A deep run of the models
+
+A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
+controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+`models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
+failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
+`flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
+
+```bash
+FLUI_CASES_TIMES=64 cargo test --locked -p flui-widgets --test widgets_it -- --exact \
+  router_model::a_router_does_what_the_model_of_its_stack_says
+```
+
+A model of a mounted tree is not a target of [Fuzzing](#fuzzing): under coverage counters and the sanitizer
+the Router's ran 1 to 2 cases a second (measured 2026-12-30), against some 180 as a plain property. A new
+model of a widget wraps its count in `cases` and joins the job's list, and the count of models beside it. The raster
+executor's model keeps its count: its cases start threads, and `raster_schedules.rs` explores their orders.
 
 ### Where random cases have to get
 
@@ -2233,7 +2257,7 @@ nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on
-main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
+main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets and [the models](#a-deep-run-of-the-models) every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.

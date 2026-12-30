@@ -435,6 +435,8 @@ support = [
     "TreeSliverState",
     "Trigger",
     "ValueListenableBuilderState",
+    "VideoProgressState",
+    "VideoViewState",
     "ViewportFraction",
     "VisibilityObserverState",
     "VisibilityThresholds",

@@ -445,10 +445,13 @@ fn open(t: &mut Tester, end: bool) {
 /// alpha-0 scrim can never sit there eating every body tap after the drawer
 /// visually looks closed.
 ///
-/// Red-check: drop the `.on_tap(move || close_core.close())` wiring from
-/// `open_panel`'s scrim detector in `drawer.rs` — the scrim still mounts
-/// (this test's first two assertions still pass) but the tap does nothing,
-/// so the final mount-check assertion fails (the scrim never unmounts).
+/// Red-check: give the open panel's scrim detector no `on_tap` (the scrim
+/// mounts, and the tap leaves the drawer open).
+/// ```diff
+/// src/drawer.rs
+/// -        scrim_detector = scrim_detector.on_tap(move |_ctx| close_core.close());
+/// +        let _ = close_core;
+/// ```
 pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
@@ -515,9 +518,13 @@ pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
 /// Every other drag test in this file releases *past* 0.5, where both
 /// branches agree and the measured velocity is unobservable.
 ///
-/// Red-check: pass `_settle` a zero velocity on release. It then falls
-/// through to the position branch, and the drawer closes instead — failing
-/// the assertion below.
+/// Red-check: pass `settle` a zero velocity on release (the position decides,
+/// and the drawer closes instead).
+/// ```diff
+/// src/drawer.rs
+/// -                                details.fling_velocity().pixels_per_second.dx
+/// +                                0.0
+/// ```
 pub fn a_fast_release_below_halfway_flings_the_drawer_open_rather_than_snapping_shut() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {

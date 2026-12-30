@@ -817,6 +817,14 @@ fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
 /// wakes that follow are other windows', each of which would ask for it again.
 ///
 /// Red-check: answer a driver's deadline with no word of its runtime's.
+/// ```diff
+/// src/app/runner/frame_driver.rs
+/// -                (logical
+/// -                    .frame_due_for(record.binding.0.ui_runtime_id, at)
+/// -                    .ok())
+/// -                .flatten()
+/// +                Some(at)
+/// ```
 fn a_reveal_whose_frame_does_not_come_is_asked_for_once() {
     let rig = boot();
     let deadlines = wake_deadlines();

@@ -104,8 +104,8 @@ fn a_vertex_stands_between_the_places_its_joints_take_it_to() {
 /// Red-check: a normal is turned as a direction is
 /// ```diff
 /// src/scene3d/skin.rs
-/// -    let cofactors = [cross(down, deep), cross(deep, across), cross(across, down)];
-/// +    let cofactors = map.map(|[x, y, z, _]| [x, y, z]);
+/// -        let rows = [cross(down, deep), cross(deep, across), cross(across, down)];
+/// +        let rows = [across, down, deep];
 /// ```
 ///
 /// Red-check: a mirror turns a normal inside out
@@ -140,11 +140,11 @@ fn a_normal_stays_square_to_what_a_joint_stretches() {
             [1.0, 0.0, 0.0, 1.0],
         ),
         (
-            "its normal past an f32 on the way",
+            "its cofactors past an f32",
             Matrix4::rotation_y(0.7)
                 * Matrix4::rotation_x(0.6)
                 * Matrix4::scaling(1e20, 1e20, 1e20),
-            [0.0, 0.0, 1.0],
+            [0.531_696, -0.564_642_5, 0.631_252],
             [0.764_842_2, 0.0, -0.644_217_7, 1.0],
         ),
     ] {
@@ -235,9 +235,9 @@ fn seen(instance: MeshInstance3d) -> Scene3d {
 ///
 /// Red-check: a ray goes to the mesh as it was made
 /// ```diff
-/// src/scene3d/scene.rs
-/// -        let local_hit = if self.is_bent() {
-/// +        let local_hit = if self.is_bent() && index > 0 {
+/// src/scene3d/bent_rays.rs
+/// -        if let Some(shape) = BentShape::of(self) {
+/// +        if let Some(shape) = BentShape::of(self).filter(|shape| shape.bends.is_none()) {
 /// ```
 #[test]
 fn a_ray_meets_a_mesh_where_it_is_bent() {
@@ -253,6 +253,52 @@ fn a_ray_meets_a_mesh_where_it_is_bent() {
         scene.raycast(Point::new(50.0, 50.0), VIEW).is_none(),
         "nothing is where the mesh was made"
     );
+}
+
+/// The front of a mesh is the outside of it also where it is mirrored, by its transform or by its pose. A mirror
+/// of a mirror is none, and neither is one joint of two. A ray meets the front and not the back.
+///
+/// Red-check: a pose mirrors no mesh
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose))
+/// +        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose) && false)
+/// ```
+///
+/// Red-check: a transform mirrors none
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        self.is_mirrored_by_pose() != (self.transform.determinant() < 0.0)
+/// +        self.is_mirrored_by_pose()
+/// ```
+#[test]
+fn the_front_of_a_mirrored_mesh_is_its_outside() {
+    let still = Matrix4::IDENTITY;
+    let mirror = Matrix4::scaling(-1.0, 1.0, 1.0);
+    let around = Matrix4::rotation_y(std::f64::consts::PI);
+    for (case, joints, transform, is_mirrored) in [
+        ("as it was made", [still; 2], still, false),
+        ("by its transform", [still; 2], mirror, true),
+        ("by its pose", [mirror; 2], still, true),
+        ("by both", [mirror; 2], mirror, false),
+    ] {
+        let mut instance = posed(joints);
+        instance.transform = transform;
+        assert_eq!(instance.is_mirrored(), is_mirrored, "{case}");
+        // A place of the strip's foot, which every case leaves on the axis.
+        let hit = |instance: MeshInstance3d| seen(instance).raycast(Point::new(48.0, 62.0), VIEW);
+        let front = hit(instance.clone()).expect(case);
+        assert!(front.world_normal[2] > 0.99, "{case}: {front:?}");
+        instance.transform = around * transform;
+        assert!(hit(instance.clone()).is_none(), "{case}: from behind");
+        instance.material.double_sided = true;
+        let back = hit(instance).expect(case);
+        assert!(back.world_normal[2] < -0.99, "{case}: {back:?}");
+    }
+    assert!(!posed([mirror, still]).is_mirrored());
+    // Its determinant is no number of an `f32`.
+    let least = Matrix4::scaling(-1e-16, 1e-16, 1e-16);
+    assert!(posed([least; 2]).is_mirrored());
 }
 
 /// What a scene shows is another where a joint is elsewhere, and the same where the joints are equal.

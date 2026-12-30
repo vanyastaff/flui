@@ -38,6 +38,7 @@
 pub(crate) mod admission;
 mod capture;
 mod key;
+mod named_bases;
 mod splice;
 mod tail;
 mod window;

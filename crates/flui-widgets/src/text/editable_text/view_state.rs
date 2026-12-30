@@ -348,6 +348,7 @@ impl ViewState<EditableText> for EditableTextState {
         }
         if !new_view.enabled {
             self.selection_drag.set(None);
+            self.presses.set(None);
         }
         // Cheap and unconditional: a closure has no identity worth comparing,
         // so every rebuild just installs whatever `on_submitted` the latest
@@ -409,6 +410,7 @@ impl ViewState<EditableText> for EditableTextState {
             .is_same_controller(&new_view.controller)
         {
             self.selection_drag.set(None);
+            self.presses.set(None);
             // The subscription withdraws through its own channel — the old
             // controller's registrations cannot be detached by the new one's.
             drop(self.controller_listener_id.take());

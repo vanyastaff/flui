@@ -13,6 +13,7 @@
 
 mod alpha;
 mod bent;
+mod bent_rays;
 mod bvh;
 mod camera;
 mod environment_map;

@@ -351,6 +351,10 @@ fn undo_and_redo() {
                     as fn(),
             ),
             (
+                "editable_text_history::a_word_typed_over_a_selection_is_one_step",
+                crate::editable_text_history::a_word_typed_over_a_selection_is_one_step,
+            ),
+            (
                 "editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo",
                 crate::editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo,
             ),
@@ -443,6 +447,64 @@ fn spelling_of_a_field() {
             (
                 "editable_text_spelling::a_menu_waits_for_the_spellings_a_moment",
                 crate::editable_text_spelling::a_menu_waits_for_the_spellings_a_moment,
+            ),
+        ],
+    );
+}
+
+/// What a run of clicks and a Shift+click select in an `EditableText`.
+#[test]
+fn text_field_clicks() {
+    run_cases(
+        "text_field_clicks",
+        &[
+            (
+                "editable_text_clicks::a_third_click_selects_a_paragraph_or_a_line",
+                crate::editable_text_clicks::a_third_click_selects_a_paragraph_or_a_line as fn(),
+            ),
+            (
+                "editable_text_clicks::a_third_click_in_a_field_of_one_line_selects_all_of_it",
+                crate::editable_text_clicks::a_third_click_in_a_field_of_one_line_selects_all_of_it,
+            ),
+            (
+                "editable_text_clicks::a_late_or_a_distant_click_begins_a_run_again",
+                crate::editable_text_clicks::a_late_or_a_distant_click_begins_a_run_again,
+            ),
+            (
+                "editable_text_clicks::a_drag_goes_on_by_what_the_clicks_selected",
+                crate::editable_text_clicks::a_drag_goes_on_by_what_the_clicks_selected,
+            ),
+            (
+                "editable_text_clicks::a_click_with_shift_extends_the_selection",
+                crate::editable_text_clicks::a_click_with_shift_extends_the_selection,
+            ),
+            (
+                "editable_text_clicks::a_break_does_not_end_what_a_third_click_selects_in_one_line",
+                crate::editable_text_clicks::a_break_does_not_end_what_a_third_click_selects_in_one_line,
+            ),
+            (
+                "editable_text_clicks::a_click_with_shift_after_a_click_is_no_double_click",
+                crate::editable_text_clicks::a_click_with_shift_after_a_click_is_no_double_click,
+            ),
+            (
+                "editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing",
+                crate::editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing,
+            ),
+            (
+                "editable_text_clicks::a_third_click_selects_in_a_text_its_commit_cut_short",
+                crate::editable_text_clicks::a_third_click_selects_in_a_text_its_commit_cut_short,
+            ),
+            (
+                "editable_text_clicks::a_finger_that_slides_ends_the_run",
+                crate::editable_text_clicks::a_finger_that_slides_ends_the_run,
+            ),
+            (
+                "editable_text_clicks::a_drag_by_paragraph_past_the_edge_scrolls",
+                crate::editable_text_clicks::a_drag_by_paragraph_past_the_edge_scrolls,
+            ),
+            (
+                "editable_text_clicks::a_press_taken_away_ends_the_run",
+                crate::editable_text_clicks::a_press_taken_away_ends_the_run,
             ),
         ],
     );
@@ -565,6 +627,7 @@ fn text_editing() {
             ("editable_text_clipboard::copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed", crate::editable_text_clipboard::copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed),
             ("editable_text_clipboard::a_cut_deletes_only_what_the_clipboard_took", crate::editable_text_clipboard::a_cut_deletes_only_what_the_clipboard_took),
             ("editable_text_clipboard::insert_and_delete_reach_the_clipboard_outside_apple", crate::editable_text_clipboard::insert_and_delete_reach_the_clipboard_outside_apple),
+            ("editable_text_clipboard::alt_and_an_arrow_are_left_to_the_route_outside_apple", crate::editable_text_clipboard::alt_and_an_arrow_are_left_to_the_route_outside_apple),
             ("editable_text_clipboard::a_cut_the_application_alone_keeps_deletes_and_pastes_back", crate::editable_text_clipboard::a_cut_the_application_alone_keeps_deletes_and_pastes_back),
             ("editable_text_clipboard::a_cut_answered_after_its_field_left_deletes_nothing", crate::editable_text_clipboard::a_cut_answered_after_its_field_left_deletes_nothing),
             ("editable_text_clipboard::paste_rechecks_focus_after_committing_composition", crate::editable_text_clipboard::paste_rechecks_focus_after_committing_composition),
@@ -1251,6 +1314,11 @@ fn selection_area_input() {
             ("selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss", crate::selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss),
             ("selection_area_input::a_panicking_listener_keeps_what_the_keys_remember", crate::selection_area_input::a_panicking_listener_keeps_what_the_keys_remember),
             ("selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled", crate::selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled),
+            ("selection_area_keys::each_platform_has_its_keys_to_an_end_and_by_word", crate::selection_area_keys::each_platform_has_its_keys_to_an_end_and_by_word),
+            ("selection_area_keys::an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right", crate::selection_area_keys::an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right),
+            ("selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction", crate::selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction),
+            ("selection_area_keys::the_end_a_key_moved_to_its_side_moves_next", crate::selection_area_keys::the_end_a_key_moved_to_its_side_moves_next),
+            ("selection_area_keys::an_end_at_a_wrap_stays_on_its_line", crate::selection_area_keys::an_end_at_a_wrap_stays_on_its_line),
         ],
     );
 }

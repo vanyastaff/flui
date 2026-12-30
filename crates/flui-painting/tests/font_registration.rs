@@ -463,6 +463,31 @@ fn notdef_glyphs(fonts: &FontCollection, text: &str) -> usize {
         .count()
 }
 
+/// A face an application registers for a script draws it in a text that names no family, one laid
+/// out before included.
+#[test]
+fn a_registered_face_draws_its_script_in_a_text_that_names_no_family() {
+    let fonts = FontCollection::new();
+    assert_eq!(
+        notdef_glyphs(&fonts, ARABIC),
+        4,
+        "premise: no bundled face has it"
+    );
+    let mut context = TextContext::new(&fonts);
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::new(ARABIC))
+        .with_text_direction(TextDirection::Rtl);
+    painter.layout(&mut context, 0.0, WIDTH).expect("lays out");
+    let without = painted_faces(&painted_paragraph(&painter));
+
+    fonts
+        .register_font(PROBE_ARABIC)
+        .expect("the probe face loads");
+    assert_eq!(notdef_glyphs(&fonts, ARABIC), 0);
+    painter.layout(&mut context, 0.0, WIDTH).expect("lays out");
+    assert_ne!(painted_faces(&painted_paragraph(&painter)), without);
+}
+
 /// A face the host names for a script reaches text in that script, though
 /// FLUI's tables name it nowhere: with the host's answer the Arabic shapes
 /// in the probe face, without it every letter is `.notdef`. Fails if the

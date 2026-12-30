@@ -20,9 +20,9 @@ use flui_platform::testing::{
 };
 use flui_platform::web_page::{
     GoingBy, GoingTo, HeldPage, Loading, MayGo, NavigationEnd, PageChannel, PageEngine,
-    PageMessage, PageShowing, PageStep, PageTarget, Shown, Told, WebPageRules, WebPages,
+    PageMessage, PageShowing, PageStep, PageTarget, Shown, WebPageRules, WebPages,
 };
-use flui_platform::{Unsupported, UnsupportedReason};
+use flui_platform::{Told, Unsupported, UnsupportedReason};
 
 use crate::capability::Owner;
 
@@ -704,10 +704,10 @@ fn a_page_lost_in_sight_waits_for_the_application_and_one_at_rest_for_its_showin
 
 /// Red-check: call the engine outside `catch`.
 /// ```diff
-/// src/web_page/held.rs
-/// -        match catch(|| call(page)) {
-/// +        let answer = call(page);
-/// +        match catch(|| answer) {
+/// src/held_engine.rs
+/// -        catch(|| call(made))
+/// +        let answer = call(made);
+/// +        catch(|| answer)
 /// ```
 #[test]
 fn an_engine_that_panics_is_lost_and_another_one_made() {

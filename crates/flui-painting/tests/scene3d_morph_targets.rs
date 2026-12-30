@@ -66,17 +66,17 @@ fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
 /// Red-check: a target is all there or not at all
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                    position[axis] += weight * f64::from(offset.position[axis]);
-/// +                    position[axis] += f64::from(offset.position[axis]);
+/// -                *sum += weight * f64::from(by);
+/// +                *sum += f64::from(by);
 /// ```
 ///
 /// Red-check: the first vertex stated is the only one moved
 /// ```diff
 /// src/scene3d/morph.rs
-/// -            let weight = f64::from(weight);
 /// -            for offset in &*target.offsets {
-/// +            let weight = f64::from(weight);
+/// -                sums[offset.vertex as usize].add(offset, weight);
 /// +            for offset in &target.offsets[..1] {
+/// +                sums[offset.vertex as usize].add(offset, weight);
 /// ```
 #[test]
 fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
@@ -113,15 +113,15 @@ fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
 /// Red-check: a vertex no target moves is taken to a normal of one
 /// ```diff
 /// src/scene3d/morph.rs
-/// -            if sum == made(vertex) {
-/// +            if false && sum == made(vertex) {
+/// -        if self == Self::made(vertex) {
+/// +        if false && self == Self::made(vertex) {
 /// ```
 ///
 /// Red-check: a normal is as long as its parts add up to
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                normal: unit(normal, vertex.normal),
-/// +                normal: normal.map(|part| part as f32),
+/// -            normal: unit(normal, vertex.normal),
+/// +            normal: normal.map(|part| part as f32),
 /// ```
 #[test]
 fn a_normal_turns_with_its_target() {

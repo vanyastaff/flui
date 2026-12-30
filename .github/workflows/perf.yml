@@ -125,8 +125,9 @@ jobs:
 
       # What moved, for the issue the `report` job keeps: each scenario's
       # `.check` record, and the first commit at which it misses. The search
-      # runs the step above again at commits between the last run over main
-      # whose `perf-counts` passed and this one, on this job's warm build. The
+      # runs the step above again at commits since the scenario's file was last
+      # written or, where that is older, since the last run over main
+      # whose `perf-counts` passed, on this job's warm build. The
       # script is copied out first, since the search checks other commits out.
       - name: The commit that moved each count
         id: culprit
@@ -147,18 +148,10 @@ jobs:
           # shellcheck disable=SC2016 # the backticks are Markdown
           echo 'What `perf-counts` missed:' > "$report"
           echo >> "$report"
+          tools/perf-missed.sh "$RECORDS" >> "$report"
           for file in "$RECORDS"/*.check; do
-            if [ -s "$file" ]; then
-              scenarios+=("$(basename "$file" .check)")
-              sed "s/^/- \`$(basename "$file" .check)\` /" "$file" >> "$report"
-            fi
+            if [ -s "$file" ]; then scenarios+=("$(basename "$file" .check)"); fi
           done
-          # An issue comment holds 65 536 characters.
-          if [ "$(wc -l < "$report")" -gt 80 ]; then
-            total=$(wc -l < "$report")
-            sed -i '81,$d' "$report"
-            echo "- and $((total - 80)) more lines, in the run's log" >> "$report"
-          fi
 
           good=
           if [ "${#scenarios[@]}" -gt 0 ]; then
@@ -178,7 +171,7 @@ jobs:
           {
             echo
             if [ -n "$good" ]; then
-              echo "The first commit at which each scenario misses, searched from $good:"
+              echo "The first commit at which each scenario misses, searched from the last to write its file, or from $good:"
               echo
               cp tools/perf-culprit.sh "$RUNNER_TEMP/perf-culprit.sh"
               "$RUNNER_TEMP/perf-culprit.sh" "$good" "$GITHUB_SHA" "${scenarios[@]}"
@@ -221,6 +214,8 @@ jobs:
       # The window left out (docs/testing.md, beside `perf-gates`), passed
       # to the check and the bless alike.
       PERF_GATES_FILTER: 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
+    outputs:
+      moved: ${{ steps.missed.outputs.moved }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -257,6 +252,30 @@ jobs:
           -E "$PERF_GATES_FILTER"
         env:
           FLUI_PERF_BASELINE: check
+          FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
+
+      # For the issue the `report` job keeps. The commit is not searched for: a
+      # run here is a release build under callgrind.
+      - name: The instructions that moved
+        id: missed
+        if: failure() && steps.instructions.outcome == 'failure'
+        env:
+          RECORDS: ${{ runner.temp }}/perf-records
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/perf-missed.md"
+          {
+            # shellcheck disable=SC2016 # the backticks are Markdown
+            echo 'What `perf-gates` missed, in instructions of the optimized build:'
+            echo
+            tools/perf-missed.sh "$RECORDS"
+          } > "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "moved<<END_OF_PERF_MISSED"
+            cat "$report"
+            echo "END_OF_PERF_MISSED"
+          } >> "$GITHUB_OUTPUT"
 
       # Every test runs again, so a line that fell is lowered with the ones
       # that rose.
@@ -320,3 +339,5 @@ jobs:
             baseline"); any other is mended in the commit's area.
 
             ${{ needs.perf-counts.outputs.moved }}
+
+            ${{ needs.perf-gates.outputs.moved }}

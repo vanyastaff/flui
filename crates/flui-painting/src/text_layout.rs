@@ -25,6 +25,7 @@ mod fallback_recorded;
 mod fallback_tables;
 pub(crate) mod font_resolve;
 mod host;
+pub(crate) mod registered_faces;
 mod system_fallback;
 
 pub(crate) use collection::FontsKey;

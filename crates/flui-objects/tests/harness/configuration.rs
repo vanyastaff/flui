@@ -329,6 +329,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         let place = RenderNativeView::new(SubtreeAnchor::new()).showing(view);
         box_node(Mounted::new(place)).child(leaf())
     }),
+    ("RenderVideo", || {
+        let view = flui_foundation::IdMint::new().next().ok();
+        let (fit, middle) = (BoxFit::Contain, Alignment::CENTER);
+        let video = RenderVideo::new(SubtreeAnchor::new(), fit, middle).showing(view);
+        box_node(Mounted::new(video)).child(leaf())
+    }),
     ("RenderOverPopups", || {
         box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),
@@ -339,11 +345,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderPopup::new(id))).child(leaf())
     }),
     ("RenderSkeleton", || {
-        box_node(RenderSkeleton::new(
+        box_node(Mounted::new(RenderSkeleton::new(
             Color::rgb(200, 200, 200),
             Some(ShimmerBand::new(Color::rgb(250, 250, 250))),
-            held(0.5),
-        ))
+            Rc::new(held(0.5)),
+        )))
     }),
     ("RenderShimmerMask", || {
         box_node(Mounted::new(RenderShimmerMask::new(Rc::new(held(Some(

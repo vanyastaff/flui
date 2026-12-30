@@ -24,10 +24,11 @@ Each crate's manifest declares a tier, its kind and its order (`[package.metadat
 
 ```
 tier pkg ── flui-material [1], flui-cupertino [2], flui-devtools [3],
-        │    flui-hot-reload [4], flui-system [5], flui-webview [6]
+        │    flui-hot-reload [4], flui-system [5], flui-webview [6],
+        │    flui-video [7]
         │    (official packages on the SDK: material, cupertino,
-        │     devtools; flui-system and flui-webview are the
-        │     capability crates)
+        │     devtools; flui-system, flui-webview and flui-video
+        │     are the capability crates)
         │
 tier H  ── flui-native [1], flui-app [2], flui-driver [3], flui-cli [4],
         │    flui [5], flui-embed [6]

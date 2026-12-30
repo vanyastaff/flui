@@ -847,19 +847,14 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
             .last_tap
             .as_ref()
             .filter(|last| {
-                if last.kind != data.pointer.kind || last.device != data.pointer.device {
-                    return false;
-                }
-                let origin = if last.settings.double_tap_uses_down_time(last.kind) {
-                    last.down_time
-                } else {
-                    last.up_time
-                };
-                now.saturating_duration_since(origin)
-                    <= last.settings.double_tap_timeout_for(last.kind)
-                    && !last
-                        .settings
-                        .exceeds_double_tap_slop(last.kind, position - last.down_position)
+                last.kind == data.pointer.kind
+                    && last.device == data.pointer.device
+                    && last.settings.continues_taps(
+                        last.kind,
+                        now.saturating_duration_since(last.down_time),
+                        now.saturating_duration_since(last.up_time),
+                        position - last.down_position,
+                    )
             })
             .cloned();
         let settings = continuation

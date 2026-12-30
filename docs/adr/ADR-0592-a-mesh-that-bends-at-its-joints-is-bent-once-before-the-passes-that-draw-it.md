@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30: the front of a mirrored mesh is its outside; a ray finds a bent mesh by its tree.
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (batches of instances and the frame buffer),
   [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
@@ -65,20 +66,33 @@ so an image of a scene is kept while its poses stay.
 
 ### §2 `flui-painting` bends, whoever asks
 
-`MeshInstance3d::bent_vertices` is the one place a vertex is bent. The engine writes what it answers into a
-vertex buffer, the hit test looks for the ray in it, and a surface on the mesh is placed by it.
+`MeshInstance3d::bent_vertices` answers the vertices where they are shown. The engine writes them into a
+vertex buffer, and a surface on the mesh is placed by it.
 `MeshInstance3d::bounds` is the box around the reach of each joint in the pose, which holds the mesh, since a
 vertex stands between the places its joints take it to. It bounds the shadows, orders the instances, and is
 the box a child on a curved mesh stands in. A pose whose box is past an `f32` makes a scene that is not
 drawn, as a transform past one does.
 
+A ray goes down the tree of the mesh as it was made. The vertices under a node stand in the box around the
+places its joints take the box of the node to, after the reach of the targets shown is added to it, so a ray
+makes that box for the nodes it comes to and bends the corners of the triangles in the leaves it reaches, by
+the arithmetic of `bent_vertices`. Nothing is made for a pose. The joints that each node follows are looked
+up once for a mesh, by its first ray.
+
 A normal goes by the cofactors of the blended map, so it stays square to a surface that a joint stretches.
+
+The front of a triangle is the side its corners go around counterclockwise in the mesh, and it stays the
+outside where the mesh is mirrored, as glTF has it for a node of a negative determinant
+(`Specification.adoc:2201-2207`). `MeshInstance3d::is_mirrored` says so of an instance, by the sign of its
+transform and by that of most joints the mesh follows; glTF takes the sign of the joints' common ancestor
+(`:2250-2253`), which is the same where the joints below it mirror nothing.
 
 ### §3 The engine draws a bent mesh as a mesh
 
 `BentVertices` bends the instances of a scene before its passes are prepared, into a buffer the scenes of a
 frame share and later frames use again. An instance so drawn is a batch of its own with the triangles of
-its mesh. No shader, pipeline, bind group or pass knows of joints. What does not fit a buffer of the device is
+its mesh; those of a mirrored instance have their corners the other way around, in an index buffer of their
+own, so no pipeline has a twin for them. No shader, pipeline, bind group or pass knows of joints. What does not fit a buffer of the device is
 not drawn, and the image of such a scene is not kept. The room goes after eight draws that bend nothing.
 
 The seam is the buffer: whatever fills it, by a compute pass where a device has one or with the offsets of
@@ -102,13 +116,11 @@ bent indices in all, what the largest mesh has, since a small file may place one
   0.24 ms on one core of a virtual machine, optimized as a release is.
 - Bad, because a scene is bent and uploaded, 48 bytes a vertex, in each frame that draws it anew: one whose
   camera or light alone moves too, and once for each size it is shown at.
-- Bad, because a ray, and the place of a child on the mesh, bend the mesh again on the UI thread, and the ray
-  looks at every triangle once it meets the box: the tree of the mesh is that of its rest. A mesh of a size
-  that this shows on asks for a tree refitted to the pose.
+- Good, because a ray costs what it comes near: 12 µs for a mesh of 13 000 vertices on a spine of 41 joints
+  and 15 µs for one of 52 000, where a mesh that nothing bends takes 1 µs. The first ray of a mesh takes 1.8
+  and 5.9 ms.
+- Bad, because the place of a child on the mesh bends the mesh again on the UI thread.
 - Bad, because instances of one mesh in one pose are bent each on its own.
-- Bad, because a skeleton whose root mirrors shows its triangles from inside. glTF gives such a mesh the
-  other front (`Specification.adoc:2250-2253`). A transform that mirrors has the same defect
-  ([#5127](https://github.com/vanyastaff/flui/issues/5127)).
 
 ### Confirmation
 
@@ -119,7 +131,11 @@ bent indices in all, what the largest mesh has, since a small file may place one
   `a_mesh_with_a_skin_follows_its_joints`, `a_joint_past_the_numbers_of_a_shader_draws_nothing`,
   `a_pose_past_the_numbers_of_a_shader_is_not_finite`, `a_child_is_hidden_and_sharp_by_the_pose`,
   `a_file_bends_no_more_than_the_largest_mesh_has`, `joints_of_either_width_are_read`,
-  `a_skin_gltf_does_not_allow_refuses_the_file`, `the_matrices_past_the_joints_of_a_skin_are_not_looked_at`.
+  `a_skin_gltf_does_not_allow_refuses_the_file`, `the_front_of_a_mirrored_mesh_is_its_outside`,
+  `the_matrices_past_the_joints_of_a_skin_are_not_looked_at`.
+- `scene3d_bent_rays`: `a_ray_meets_a_bent_mesh_where_it_is_shown`, to the bit against a mesh made in the shape; and
+  `a_ray_asks_a_bent_mesh_for_the_vertices_near_it`, which counts them, and
+  `the_box_of_a_node_holds_its_rounded_vertices`, both in `bent_rays.rs`.
 - `flui-engine`'s `a_bent_mesh_is_drawn_as_one_made_so`: to the bit, against meshes made of the bent
   vertices, for what is opaque, blended and cut out, with its shadow;
   `the_scenes_of_one_frame_each_draw_their_own_bent_meshes`, `what_a_buffer_does_not_hold_is_left_out` and
@@ -155,4 +171,4 @@ bent indices in all, what the largest mesh has, since a small file may place one
 
 - Good, because the engine does not change at all.
 - Bad, because a new `Mesh3d` in each frame hashes its vertices, builds a tree for rays and is a new entry of the
-  mesh cache, in each frame, where option 1 costs that thread a bend for each ray.
+  mesh cache, in each frame, where option 1 costs that thread what each ray comes near.
