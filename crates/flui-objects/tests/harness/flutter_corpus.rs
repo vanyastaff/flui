@@ -340,7 +340,7 @@ pub(super) fn tree(node: &Value) -> TreeNode {
                 .with_alignment(wrap_alignment(text(node, "alignment")))
                 .with_run_alignment(wrap_alignment(text(node, "runAlignment")))
                 .with_cross_axis_alignment(wrap_cross_alignment(text(node, "crossAxisAlignment")));
-            box_node(wrap).children(slots(node).iter().map(tree))
+            box_node(Mounted::new(wrap)).children(slots(node).iter().map(tree))
         }
         _ => with_child(super::flutter_hit_corpus::one_child_box(node)),
     }

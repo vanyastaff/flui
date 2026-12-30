@@ -224,6 +224,31 @@ fn is_a_tie(smooth: u8, got: u8, expected: u8) -> bool {
 ///
 /// Red-check: begin the middle on the contour in place of 1.5 pixels inside it, draw the middle
 /// of a frame, keep the octagon of a box its scissor cuts, or let `fittedCuts` answer `cuts`.
+///
+/// ```diff
+/// src/shaders/include/box_parts.wgsl
+/// -    let inset = width + fringe;
+/// +    let inset = width;
+/// ```
+///
+/// ```diff
+/// src/shaders/include/box_parts.wgsl
+/// -        out.uv = select(within, size * 0.5, is_middle && is_band) * unit;
+/// +        out.uv = within * unit;
+/// ```
+///
+/// ```diff
+/// src/shaders/rect_rounded_z.wgsl
+/// -    if !texelScissorHolds(instance.bounds, instance.scissor, viewport.root_origin) {
+/// -        middle = squareMiddle(vec4<f32>(width), radii, radii, BOX_FRINGE);
+/// -    }
+/// ```
+///
+/// ```diff
+/// src/shaders/include/box_parts.wgsl
+/// -    return cuts * min(1.0, 0.999 * min(min(fit.x, fit.y), min(fit.z, fit.w)));
+/// +    return cuts;
+/// ```
 #[test]
 fn a_box_in_two_parts_has_the_pixels_of_one_drawn_whole() {
     let mut stage = Stage::new((SIDE, SIDE));

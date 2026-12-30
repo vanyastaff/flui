@@ -625,3 +625,43 @@ fn a_wrap_hands_its_maximum_to_its_layout() {
     t.expect(&find::button("b4"), matcher::exists());
     t.finish();
 }
+
+/// A wrap that stopped, then never stopped and stops again builds its first frame by the split of the
+/// layout before it, which showed every child: none of those that fit has its ticker stopped.
+#[test]
+fn a_wrap_that_stops_again_shows_every_child_that_fits_in_its_first_frame() {
+    let runs = Rc::new(Cell::new(1));
+    let rebuild = Rc::new(ValueNotifier::new(0_u32));
+    let ticks = Rc::new(RefCell::new(Vec::new()));
+    let view = {
+        let (runs, ticks) = (Rc::clone(&runs), Rc::clone(&ticks));
+        ValueListenableBuilder::new(
+            Rc::clone(&rebuild) as Rc<dyn flui_foundation::ValueListenable<u32>>,
+            move |_ctx, _value, _child| {
+                let mut children = chips(SizedBox::new(30.0, 20.0).boxed(), 7, 30.0);
+                children.push(TickerReader(Rc::clone(&ticks)).boxed());
+                let wrap = Wrap::new(children);
+                match NonZeroUsize::new(runs.get()) {
+                    Some(runs) => wrap.max_runs(runs).boxed(),
+                    None => wrap.boxed(),
+                }
+            },
+        )
+    };
+    let mut t = Tester::mount(Constrain::loose(WINDOW).child(view));
+    t.pump();
+    assert_eq!(
+        ticks.borrow().last(),
+        Some(&false),
+        "premise: the last child is hidden"
+    );
+    runs.set(0);
+    rebuild.notify();
+    t.pump();
+    t.pump();
+    ticks.borrow_mut().clear();
+    runs.set(10);
+    rebuild.notify();
+    t.pump();
+    assert_eq!(ticks.borrow().first(), Some(&true));
+}

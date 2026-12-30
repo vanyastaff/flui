@@ -382,7 +382,17 @@ fn each_side_of_a_border_is_drawn_in_its_colour() {
 /// A hole that an arc cuts is drawn from two device pixels on, as it stands on the grid: 1.6 pixels
 /// that fit to two are a hole, and two pixels are two at every ratio and place.
 ///
-/// Red-check: judge the hole before it is fitted, or without the slack for the rounding.
+/// Red-check: judge the hole before it is fitted.
+/// ```diff
+/// src/record/batches/elliptical_rings.rs
+/// -            .and_then(|_| hole_within(outer, widths))
+/// ```
+/// Red-check: judge the hole without the slack for the rounding.
+/// ```diff
+/// src/record/batches/elliptical_rings.rs
+/// -    const TWO: f64 = 2.0 - 1.0 / 1024.0;
+/// +    const TWO: f64 = 2.0;
+/// ```
 #[test]
 fn a_small_hole_of_a_border_is_judged_where_it_is_drawn() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

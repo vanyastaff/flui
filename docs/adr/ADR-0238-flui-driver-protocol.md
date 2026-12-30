@@ -38,7 +38,10 @@
   for §12 only: Chrome alone is needed, no ChromeDriver, and the driver has no network client; and
   [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §4's sentence on a handle's suffix only: the suffix is the element's count, where that is
-  not 1
+  not 1; and
+  [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md)
+  for §10's clause on the parity rows a scenario declares, and for §12's sentence that review, reports,
+  device lifecycle and flake triage are driver methods, only
 - **Settles:** the still-Proposed items of [ADR-0095](ADR-0095-agent-protocol-schema-crate.md)
   §1 (finder criteria, handle kinds, `effect` as a schema type, event shapes), §3 (`flui mcp` and
   the handle table across windows) and §5 (one finder shared by tests and agents). §4's projection

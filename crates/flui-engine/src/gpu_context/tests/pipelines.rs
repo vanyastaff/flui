@@ -6,8 +6,24 @@ use super::*;
 /// working format, and what puts them on a surface of its swapchain's.
 ///
 /// Red-check: drop the `warm_slot` call from `GpuContext::set_display_color` and nothing is
-/// ordered; swap `working` and `presented` in `GpuContext::order_formats` and each is ordered
-/// for the other format.
+/// ordered.
+///
+/// ```diff
+/// src/gpu_context.rs
+///                  let headroom_changed = before.is_some_and(|prev| window.headroom() != Some(prev));
+/// -                self.warm_slot(slot);
+/// ```
+///
+/// Red-check: swap `working` and `presented` in `GpuContext::order_formats` and each is
+/// ordered for the other format.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        let presentation = Order::Presentation(formats.presented);
+/// -        let frames = Order::Frames(formats.working);
+/// +        let presentation = Order::Presentation(formats.working);
+/// +        let frames = Order::Frames(formats.presented);
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipelines() {
@@ -87,10 +103,26 @@ fn a_window_is_ordered_the_pipelines_of_its_displays_stripes() {
 /// A configure refused for the window's size still leaves the window
 /// holding its surface and its new colour, so its pipelines are ordered.
 ///
-/// Red-check: call `order_formats` outside `warm_contained` in
-/// `GpuContext::warm_slot` and the colour change unwinds; order only after a
-/// configure that succeeded in `GpuContext::set_display_color` and the
-/// refused window is ordered nothing.
+/// Red-check: let an ordering's panic out of `GpuContext::warm_contained` and the colour
+/// change unwinds.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        caught.contain(|| order(self));
+/// +        order(self);
+/// ```
+///
+/// Red-check: order only after a configure that succeeded in `GpuContext::set_display_color`
+/// and the refused window is ordered nothing.
+///
+/// ```diff
+/// src/gpu_context.rs
+///                  let headroom_changed = before.is_some_and(|prev| window.headroom() != Some(prev));
+/// -                self.warm_slot(slot);
+/// +                if configured.is_ok() {
+/// +                    self.warm_slot(slot);
+/// +                }
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn warming_a_window_decides_no_operations_outcome() {
@@ -134,9 +166,14 @@ fn warming_a_window_decides_no_operations_outcome() {
 /// the installation: what the new device refused still reaches the slots'
 /// owners, and the device is in use.
 ///
-/// Red-check: call `order_formats` outside `warm_contained` in
-/// `GpuContext::install` and the installation unwinds with the refusals
-/// untaken.
+/// Red-check: let an ordering's panic out of `GpuContext::warm_contained` and the
+/// installation unwinds with the refusals untaken.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        caught.contain(|| order(self));
+/// +        order(self);
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_panic_warming_a_rebuilt_devices_slots_loses_no_refusal() {
@@ -162,6 +199,12 @@ fn a_panic_warming_a_rebuilt_devices_slots_loses_no_refusal() {
 ///
 /// Red-check: give each painter's sets a table of their own and the frame after the panic
 /// reports the pipelines it built again.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        PipelineSource::new(kept, self.domain.pipeline_table())
+/// +        PipelineSource::new(kept, &crate::device::pipeline_table::PipelineTable::default())
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn the_frame_after_a_torn_painter_builds_no_pipeline_again() {
@@ -212,7 +255,21 @@ fn the_frame_after_a_torn_painter_builds_no_pipeline_again() {
 /// slots draw with, which their first frame there finds built.
 ///
 /// Red-check: keep the warm-up across `GpuContext::request` and it still serves the lost
-/// device; order nothing in `GpuContext::install` and the frame builds the program itself.
+/// device.
+///
+/// ```diff
+/// src/gpu_context/rebuild.rs
+///          // under `InstanceFlags::DEBUG`).
+/// -        self.warmup = None;
+/// ```
+///
+/// Red-check: order nothing in `GpuContext::install` and the program's pipelines are not
+/// built.
+///
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -        self.warm_every_slot();
+/// ```
 #[test]
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 fn a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines() {
@@ -267,9 +324,23 @@ fn a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines() {
 /// cold, the value is emptied at once so no later launch reads it, and
 /// the context renders.
 ///
-/// Red-check: skip the envelope's digest check in `decode` and the cache
-/// is created from the flipped bytes (seeded); drop `empty` from
-/// `PipelineStore::load` and the corrupt value stays.
+/// Red-check: skip the envelope's digest check in `decode` and the cache is created from the
+/// flipped bytes (seeded).
+///
+/// ```diff
+/// src/pipelines/store.rs
+/// -        return Err(Refusal::Corrupt);
+/// ```
+///
+/// Red-check: empty no refused value in what `PipelineStore::load` reads and the corrupt one
+/// stays.
+///
+/// ```diff
+/// src/pipelines/store.rs
+///                  "the stored pipeline cache is refused; starting cold"
+///              );
+/// -            empty(storage);
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
@@ -330,8 +401,14 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
 /// was ordered, while the context still runs, as an envelope for this
 /// adapter's key.
 ///
-/// Red-check: answer `Next::End` in place of `Next::Save` in the warm-up's
-/// `Queue::next` and nothing is stored.
+/// Red-check: answer `Next::End` in place of `Next::Save` in the warm-up's `Queue::next` and
+/// nothing is stored.
+///
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -            return Next::Save;
+/// +            return Next::End;
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
@@ -363,8 +440,14 @@ fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
 
 /// The data one context saved seeds the next context's cache.
 ///
-/// Red-check: create the cache in `PipelineStore::load` without the
-/// decoded payload and the next context starts cold.
+/// Red-check: create the cache in `PipelineStore::load` without the decoded payload and the
+/// next context starts cold.
+///
+/// ```diff
+/// src/pipelines/store.rs
+/// -        Some(Self::with(device, kept_as, payload, storage).await)
+/// +        Some(Self::with(device, kept_as, None, storage).await)
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_saved_pipeline_cache_seeds_the_next_context() {
@@ -394,8 +477,15 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
 /// context keeps what earlier runs or warm-ups compiled instead of
 /// overwriting the stored cache with a cold one.
 ///
-/// Red-check: start `PipelineStore::restart` cold and
-/// `is_pipeline_cache_seeded` is `Some(false)`.
+/// Red-check: start `PipelineStore::restart` cold and `is_pipeline_cache_seeded` is
+/// `Some(false)`.
+///
+/// ```diff
+/// src/pipelines/store.rs
+/// -            retained,
+/// +            None,
+///              self.storage,
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter() {

@@ -472,6 +472,16 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
 
+        /// Run no test: show each golden and layout that a run found to differ, with its numbers and
+        /// files, and ask whether to accept or refuse it. Under CI or without a terminal, list them
+        /// and exit 1 while any waits. What of the store cannot be read is told, and exits 1 too
+        #[arg(long, conflicts_with_all = [
+            "filter", "unit", "integration", "release", "failed", "jobs", "timeout", "retries",
+            "fail_fast", "shard", "capture", "goldens", "bless", "watch", "junit", "coverage",
+            "harness_args",
+        ])]
+        review: bool,
+
         /// Go on after the run: each save runs the tests it reaches, and a save of a source ends the
         /// run it overtakes
         #[arg(short, long, conflicts_with_all = ["failed", "shard", "junit"])]
@@ -1240,6 +1250,7 @@ fn main() {
             capture,
             goldens,
             bless,
+            review,
             harness_args,
             failed,
             jobs,
@@ -1251,6 +1262,7 @@ fn main() {
             junit,
             coverage,
         } => commands::test::execute(&commands::test::TestOptions {
+            review,
             watch,
             junit,
             coverage,

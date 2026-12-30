@@ -1701,6 +1701,13 @@ mod tests {
     /// Red-check: remove `self.pass_slots.clear()` from `FrameGraph::begin`,
     /// and `frame.is_scheduled(scheduled_step)` reads frame 1's slot `0` and
     /// returns `true`.
+    /// ```diff
+    /// src/graph/frame.rs
+    ///         self.plans.clear();
+    ///         self.steps.clear();
+    ///         self.chain.clear();
+    /// -        self.pass_slots.clear();
+    /// ```
     #[test]
     fn failed_finish_clears_previous_frames_scheduled_pass_slots() {
         let device = crate::tests::support::noop_device();

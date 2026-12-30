@@ -372,7 +372,7 @@ struct MarksState;
 
 impl StatefulRenderView for Marks {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderWrap;
+    type RenderObject = Mounted<RenderWrap>;
     type State = MarksState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> MarksState {
@@ -383,8 +383,8 @@ impl StatefulRenderView for Marks {
         &self,
         _state: &MarksState,
         _ctx: &RenderObjectContext<'_>,
-    ) -> RenderWrap {
-        RenderWrap::new()
+    ) -> Mounted<RenderWrap> {
+        Mounted::new(RenderWrap::new())
     }
 }
 
@@ -393,7 +393,7 @@ impl RenderViewState<Marks> for MarksState {
         &self,
         _view: &Marks,
         _ctx: &RenderObjectContext<'_>,
-        _wrap: &mut RenderWrap,
+        _wrap: &mut Mounted<RenderWrap>,
     ) -> RenderUpdateImpact {
         RenderUpdateImpact::NONE
     }
@@ -422,7 +422,10 @@ fn a_stateful_render_view_mounts_the_children_its_state_builds_in_order() {
             let tree = owner.render_tree();
             let (_, wrap) = tree
                 .iter()
-                .find(|(_, node)| node.downcast_render_object::<RenderWrap>().is_some())
+                .find(|(_, node)| {
+                    node.downcast_render_object::<Mounted<RenderWrap>>()
+                        .is_some()
+                })
                 .expect("the view's render object is mounted");
             wrap.children()
                 .iter()

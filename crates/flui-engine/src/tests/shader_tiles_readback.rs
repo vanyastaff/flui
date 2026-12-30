@@ -270,6 +270,13 @@ fn kept_frame(bench: &mut Bench, scene: &Scene, route: FillRoute) -> (usize, Vec
 /// the first frame that sees it too, whose tiles are on no page yet.
 ///
 /// Red-check: prepare the tile pages under `FillRoute::Tiles` alone (`FramePainter`).
+/// ```diff
+/// src/painter.rs
+/// -                        uploaded = paths
+/// -                            .prepare_tiles_at(slot, generation, &mut uploads, sheet_layout)
+/// -                            .map(|bytes| total + bytes);
+/// +                        uploaded = Ok(total);
+/// ```
 #[test]
 fn a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles() {
     let solid = Paint::fill(Color::WHITE);
@@ -307,6 +314,11 @@ fn a_shaded_or_a_blurred_path_has_its_tiles_in_a_frame_of_triangles() {
 /// apart.
 ///
 /// Red-check: prepare every staged tile under `FillRoute::Triangles` (`FramePainter`).
+/// ```diff
+/// src/painter.rs
+/// -                let mut uploaded = Ok(0);
+/// +                let mut uploaded = paths.prepare_tiles(&mut uploads, sheet_layout);
+/// ```
 #[test]
 fn a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone() {
     let points: Vec<(f64, f64)> = (0..400)
@@ -347,6 +359,11 @@ fn a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone() {
 ///
 /// Red-check: grow the box of `ShaderFillGeometry::Tiles` by nothing in
 /// `DrawSegment::visit_shader_fill_box`.
+/// ```diff
+/// src/record/ink.rs
+/// -                let grown = MAX_HALF_BOX * placed.unit;
+/// +                let grown = 0.0 * placed.unit;
+/// ```
 #[test]
 fn the_ink_of_a_shaded_path_is_that_of_its_solid_self() {
     let Some(mut bench) = Bench::new("ink of shader tiles") else {
@@ -379,6 +396,10 @@ fn the_ink_of_a_shaded_path_is_that_of_its_solid_self() {
 /// them go it is recorded again, and draws what it drew.
 ///
 /// Red-check: leave the shader fills out of `ChunkRecording::path_placements`.
+/// ```diff
+/// src/record/cache/capture.rs
+/// -            .chain(tiled)
+/// ```
 #[test]
 fn a_kept_recording_of_a_shaded_path_is_recorded_again_once_its_tiles_are_gone() {
     use crate::resources::memory::{DrawTick, MemoryClass, MemoryHolder as _};

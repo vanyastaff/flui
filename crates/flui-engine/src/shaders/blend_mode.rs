@@ -217,8 +217,17 @@ mod tests {
     /// back (ADR-0527 §2).
     ///
     /// Red-check: change the shift in either language and the shader's line
-    /// no longer matches; lower it to 2 and the tile and encoding bits
-    /// read back wrong.
+    /// no longer matches.
+    /// ```diff
+    /// src/shaders/include/coverage.wgsl
+    /// -const GRADIENT_MODE_SHIFT: u32 = 8u;
+    /// +const GRADIENT_MODE_SHIFT: u32 = 9u;
+    /// ```
+    /// ```diff
+    /// src/record/effects/gradient.rs
+    /// -pub(crate) const GRADIENT_MODE_SHIFT: u32 = 8;
+    /// +pub(crate) const GRADIENT_MODE_SHIFT: u32 = 2;
+    /// ```
     #[test]
     fn a_gradients_mode_reads_back_from_its_own_bits_of_the_flags_word() {
         use crate::record::effects::gradient::{

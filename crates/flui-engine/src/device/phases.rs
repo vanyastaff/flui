@@ -155,6 +155,12 @@ mod tests {
     /// and none past the step's own time, and the steps it did not run stay not run.
     ///
     /// Red-check: leave out the replay before a part in `ContentPhases::settle_into`.
+    /// ```diff
+    /// src/device/phases.rs
+    /// -            if from > at {
+    /// -                replay(at, from, clock);
+    /// -            }
+    /// ```
     #[test]
     fn a_content_step_splits_into_record_lower_and_replay() {
         let (clock, spans) =

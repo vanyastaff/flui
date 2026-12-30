@@ -51,6 +51,16 @@ fn a_break_replaces_the_lines_it_names() {
     );
 }
 
+/// A test may name several breaks, so one that it does not notice is told by what it changes.
+#[test]
+fn a_break_is_told_by_what_it_changes() {
+    let named = named(
+        "src/lib.rs\n-        pixels + held\n+        pixels\n@@\n-        return held;\n+        return 0;",
+    );
+    let told = "src/lib.rs\n- pixels + held\n+ pixels\n@@\n- return held;\n+ return 0;";
+    assert_eq!(named.to_string(), told);
+}
+
 /// The code was reformatted since: other indentation, an empty line between.
 #[test]
 fn a_line_is_found_whatever_its_indentation() {

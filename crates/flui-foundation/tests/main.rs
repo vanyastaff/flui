@@ -110,6 +110,7 @@ mod window_metrics;
 mod testing_kit;
 
 mod goals;
+mod pending_references;
 mod schedules;
 
 // The owner thread's seams carry no thread bound (ADR-0323 §4).

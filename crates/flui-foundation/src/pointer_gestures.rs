@@ -33,6 +33,8 @@ impl PointerGestures {
     pub const SECONDARY_TAP: Self = Self(1 << 5);
     /// A press with force.
     pub const FORCE_PRESS: Self = Self(1 << 6);
+    /// All of them.
+    pub const ALL: Self = Self((1 << 7) - 1);
 
     /// Each of them by its name for people.
     const NAMES: [(Self, &'static str); 7] = [

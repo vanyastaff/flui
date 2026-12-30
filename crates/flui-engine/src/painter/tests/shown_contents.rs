@@ -71,6 +71,25 @@ pub(super) fn frame(
 ///
 /// Red-check: let a blur read past its tile (`coverageOf` of `path_shadow.wgsl`), leave the scissor of
 /// the mask pass out (`ShadowPasses::draw_sheet`), or drop `SheetTile::at` from `TexelMap::uv`.
+///
+/// ```diff
+/// src/shaders/effects/path_shadow.wgsl
+/// -if (any(at < tile.xy) || any(at >= tile.xy + tile.zw)) {
+/// -return 0.0;
+/// -}
+/// ```
+///
+/// ```diff
+/// src/replay/path_shadow.rs
+///  if let Some(rect) = TexelRect::try_new(left, top, width, height) {
+/// -pass.set_scissor(rect);
+/// ```
+///
+/// ```diff
+/// src/record/texel_map.rs
+/// -let texel = (edge - self.corner[axis]) / self.texel[axis] + f64::from(self.first[axis]);
+/// +let texel = (edge - self.corner[axis]) / self.texel[axis];
+/// ```
 #[test]
 fn contents_shown_by_a_segment_look_as_on_their_own() {
     const SIZE: (u32, u32) = (160, 120);
@@ -339,8 +358,13 @@ fn shadows_of_a_segment_name_one_texture() {
 /// Shadows that one tile serves look as those of their own do, in their own colours: beside each other,
 /// at parts of a pixel, and cut by the window or a clip, where a tile is smaller and serves its like.
 ///
-/// Red-check: give `SheetTile::shown_as` the corner of the tile it shows, or the segment the colour of the
-/// shadow the tile was drawn for.
+/// Red-check: give `SheetTile::shown_as` the corner of the tile it shows.
+///
+/// ```diff
+/// src/record/shadow_sheet.rs
+/// -corner: tile.corner,
+/// +corner: self.tile.corner,
+/// ```
 #[test]
 fn shadows_of_one_tile_look_as_on_their_own() {
     let draw = |painter: &mut FramePainter| {
@@ -373,7 +397,13 @@ fn shadows_of_one_tile_look_as_on_their_own() {
 /// The tiles held together are no more texels than the window has pixels, where a segment has no room
 /// for the clip of the next shadow as well.
 ///
-/// Red-check: count the tile of that shadow alone in `Order::content`.
+/// Red-check: count the tile of that shadow alone in `Order::is_shown_by_the_open`.
+///
+/// ```diff
+/// src/record/content_place.rs
+/// -if self.sheet.is_none() && self.filters.is_none() {
+/// +if self.filters.is_none() {
+/// ```
 #[test]
 fn shadows_past_the_table_of_clips_are_counted_with_their_sheet() {
     let (mut painter, items) = lowered_onto(WINDOW, |painter| {
@@ -437,6 +467,13 @@ fn a_shadow_out_of_sight_builds_nothing() {
 /// alpha of a colour.
 ///
 /// Red-check: leave `coverage_must_not_fold` out of `PathShadowOp::placed_quads`.
+///
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -if coverage_must_not_fold(self.blend_mode) {
+/// -return None;
+/// -}
+/// ```
 #[test]
 fn a_blurred_path_looks_alike_under_every_mode() {
     for two in [false, true] {

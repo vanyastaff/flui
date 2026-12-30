@@ -154,7 +154,8 @@ impl Bars {
 /// Persistent state for [`LinearProgressIndicator`]. A determinate indicator
 /// holds no animation: the round is made as the indicator becomes indeterminate and ends with that.
 pub struct LinearProgressIndicatorState {
-    sweep: Option<Sweep>,
+    /// Boxed, as a determinate indicator has none.
+    sweep: Option<Box<Sweep>>,
     scope: MotionScope,
     rebuild: RebuildHandle,
     fraction: Fraction,
@@ -203,10 +204,10 @@ impl LinearProgressIndicatorState {
             let mut round = RepeatingMotion::new("ProgressIndicator", CYCLE, self.rebuild.clone());
             round.follow(&self.scope);
             round.run(true);
-            self.sweep = Some(Sweep {
+            self.sweep = Some(Box::new(Sweep {
                 round,
                 bars: Rc::new(Bars::new()),
-            });
+            }));
         }
     }
 }

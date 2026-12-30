@@ -18,6 +18,7 @@ use common::{LaidOut, lay_out_animated, tight};
 use flui_material::{
     MaterialApp, PageTransition, PageTransitionsTheme, SharedAxis, ThemeData, show_dialog,
 };
+use flui_platform::{BackGestureEdge, BackGestureEvent};
 use flui_sdk::animation::{Cubic, Curve, MotionOverride, Vsync, curves};
 use flui_sdk::geometry::Point;
 use flui_sdk::painting::DrawOp;
@@ -31,6 +32,8 @@ use flui_sdk::widgets::{
     ColoredBox, FadeTransition, PageHandle, PageTransitionBuilder, Routable, RouteAnimation,
     Router, RouterHandle, SizedBox,
 };
+
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
 /// The pushed page's colour; nothing else in these apps paints it.
 const PAGE: Color = Color::rgb(201, 33, 77);
@@ -57,8 +60,12 @@ fn sample(app: &LaidOut) -> Option<Sample> {
 
 /// Where whatever paints `color` lands, and at what alpha.
 pub(crate) fn sample_of(app: &LaidOut, color: Color) -> Option<Sample> {
+    sample_in(app.layer_tree().expect("a committed scene"), color)
+}
+
+/// [`sample_of`] in the scene `tree` holds.
+fn sample_in(tree: &flui_layer::LayerTree, color: Color) -> Option<Sample> {
     use flui_layer::Layer;
-    let tree = app.layer_tree().expect("a committed scene");
     for (_, node) in tree.iter() {
         let Layer::Picture(picture) = node.layer() else {
             continue;
@@ -193,11 +200,9 @@ fn mount(themed: Themed) -> (Nav, LaidOut, Vsync) {
     mount_with(themed, false)
 }
 
-/// Mount under `theme`; with `jump_cut`, every page carries a jump cut of its
-/// own.
-fn mount_with((platform, theme): Themed, jump_cut: bool) -> (Nav, LaidOut, Vsync) {
-    let registry = Vsync::new();
-    let nav = Nav::default();
+/// The app under `theme`, its pages told to `nav`; with `jump_cut`, every page
+/// carries a jump cut of its own.
+fn app_with(nav: &Nav, (platform, theme): Themed, jump_cut: bool) -> impl View + Clone {
     let pages = {
         let nav = nav.clone();
         move |screen: &Screen, ctx: &dyn BuildContext| {
@@ -222,11 +227,16 @@ fn mount_with((platform, theme): Themed, jump_cut: bool) -> (Nav, LaidOut, Vsync
     } else {
         router
     };
+    PlatformConvention::new(platform, MaterialApp::router(router).theme(theme))
+}
+
+/// Mount under `theme`; with `jump_cut`, every page carries a jump cut of its
+/// own.
+fn mount_with(themed: Themed, jump_cut: bool) -> (Nav, LaidOut, Vsync) {
+    let registry = Vsync::new();
+    let nav = Nav::default();
     let app = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
-            PlatformConvention::new(platform, MaterialApp::router(router).theme(theme)),
-        ),
+        VsyncScope::new(registry.clone(), app_with(&nav, themed, jump_cut)),
         tight(WIDTH, HEIGHT),
         registry.clone(),
     );
@@ -266,6 +276,68 @@ fn android_fades_forwards_over_450_ms() {
     assert!(painted(&app).alpha < 1.0 - 1e-3, "still entering at 325 ms");
     app.pump_for(ms(125));
     assert_settled(&app, &registry);
+}
+
+/// A back swipe in progress moves the page with the finger: each report of the
+/// system shows in the next frame, and a swipe turned back leaves the page
+/// where it was.
+fn a_back_swipe_moves_the_page_with_the_finger() {
+    let nav = Nav::default();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    let window = host.primary_window();
+    let app = app_with(
+        &nav,
+        themed(TargetPlatform::Android, PageTransitionsTheme::default()),
+        false,
+    );
+    host.attach(&app).expect("a fresh window");
+    let settle = |host: &mut HeadlessHost| {
+        for _ in 0..40 {
+            let _ = host.pump(ms(16));
+        }
+    };
+    let page = |host: &HeadlessHost| {
+        sample_in(host.sink().layer_tree().expect("a committed scene"), PAGE)
+            .expect("the page is painted")
+    };
+    settle(&mut host);
+    nav.push(Screen::Page);
+    settle(&mut host);
+    let rest = page(&host);
+    close(rest.left, 0.0, PX, "at rest");
+    close(rest.alpha, 1.0, EPS, "at rest");
+
+    let edge = BackGestureEdge::Left;
+    let swipe = |host: &mut HeadlessHost, event| {
+        assert!(host.simulate_back_gesture(window, event), "{event:?}");
+        let _ = host.pump(ms(16));
+    };
+    swipe(
+        &mut host,
+        BackGestureEvent::Started {
+            edge,
+            touch_x: 0.0,
+            touch_y: 400.0,
+        },
+    );
+    for progress in [0.2, 0.5, 0.75, 0.4] {
+        swipe(
+            &mut host,
+            BackGestureEvent::Progressed {
+                progress,
+                edge,
+                touch_x: 100.0,
+                touch_y: 400.0,
+            },
+        );
+        let shown = curves::EASE_IN_OUT_CUBIC_EMPHASIZED.transform(1.0 - f64::from(progress));
+        let now = page(&host);
+        close(now.left, 0.25 * WIDTH * (1.0 - shown), PX, "slide");
+        close(now.alpha, shown, EPS, "alpha");
+    }
+    swipe(&mut host, BackGestureEvent::Cancelled);
+    settle(&mut host);
+    close(page(&host).left, 0.0, PX, "after a swipe turned back");
 }
 
 /// iOS and macOS: the shared parallax slide, 500 ms along
@@ -556,6 +628,10 @@ fn fade_through_fades_the_covered_page() {
 pub fn page_transitions_by_platform_and_variant() {
     common::run_cases(&[
         ("android fade forwards", android_fades_forwards_over_450_ms),
+        (
+            "back swipe follows the finger",
+            a_back_swipe_moves_the_page_with_the_finger,
+        ),
         ("apple parallax slide", apple_platforms_slide_over_500_ms),
         ("desktop zoom", desktop_platforms_zoom_over_300_ms),
         ("shared axis", shared_axis_moves_30_px_and_fades_in_late),

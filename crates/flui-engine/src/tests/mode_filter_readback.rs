@@ -191,7 +191,18 @@ fn a_modulate_filter_clamps_an_extended_range_destination() {
 /// straight half floats, the shader's walk does.
 ///
 /// Red-check: filter each texel in `texture_walked.wgsl` before it is weighed, and the straight
-/// image differs; filter each fetch of `texture_sampled.wgsl` and the others do.
+/// image differs.
+/// ```diff
+/// src/shaders/texture_walked.wgsl
+/// -    return vec4<f32>(straight.rgb * straight.a, straight.a);
+/// +    return filterSampledImage(vec4<f32>(straight.rgb * straight.a, straight.a));
+/// ```
+/// Filter each fetch of `texture_sampled.wgsl` and the others do.
+/// ```diff
+/// src/shaders/texture_sampled.wgsl
+/// -    return textureSampleLevel(texture_view, texture_sampler, at, f32(level));
+/// +    return filterSampledImage(textureSampleLevel(texture_view, texture_sampler, at, f32(level)));
+/// ```
 #[test]
 fn a_filtered_image_is_what_the_filter_layer_over_it_draws() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

@@ -5103,7 +5103,10 @@ connection open
 
 Each seat's keyboard has its own keymap, window and repeat (`SeatKey` on
 every keyboard wire, `keyboards::Keyboards`); a key repeats only while its
-keyboard is in a window, and the modifiers it held leave with it. The
+keyboard is in a window, and the modifiers it held leave with it; those the
+compositor tells after, with no window under the keyboard, hold for the seat's
+pointer until the next `wl_keyboard.modifiers`
+(`wayland_scripted::a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard`). The
 assembly knows each device's seat, so a removed seat ends every device of
 it, tablet tools included. A keymap past 8 MiB is refused.
 
