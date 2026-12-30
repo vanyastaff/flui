@@ -1024,14 +1024,12 @@ fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRen
         }
     };
     for kind in 0..3 {
-        let rounded = |local: bool| {
-            let extent = if local { 1000.0 } else { 10.0 };
-            let radius = if local { 200.0 } else { 2.0 };
-            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(if local {
-                Matrix4::scaling(0.01, 0.01, 1.0)
-            } else {
-                Matrix4::IDENTITY
-            })));
+        let rounded = |scale: f64| {
+            let extent = 10.0 / scale;
+            let radius = 2.0 / scale;
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
+                scale, scale, 1.0,
+            ))));
             let mut canvas = Canvas::new();
             let mut paint = Paint::fill(Color::BLUE);
             paint.shader = Some(shader(kind, 0.0, extent, true));
@@ -1045,17 +1043,20 @@ fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRen
             tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
             capture(renderer, &tree)
         };
-        let baked = rounded(false);
-        let scaled = rounded(true);
+        let baked = rounded(1.0);
         dump_named(&format!("layer-rounded-{kind}-baked"), &baked);
-        dump_named(&format!("layer-rounded-{kind}-scaled"), &scaled);
         let corner = pixel(&baked, 0, 0);
         assert!(
             corner[0] < 240 && corner[0] > 5,
             "kind {kind}: physical rounded corner has partial AA coverage: {corner:?}"
         );
-        expect_pixel(&scaled, (0, 0), corner);
-        expect_pixel(&scaled, (5, 5), [0, 0, 255, 255]);
+        // The last is a chart whose unit is a ten millionth of a pixel.
+        for scale in [0.01, 1e-7] {
+            let scaled = rounded(scale);
+            dump_named(&format!("layer-rounded-{kind}-{scale}"), &scaled);
+            expect_pixel(&scaled, (0, 0), corner);
+            expect_pixel(&scaled, (5, 5), [0, 0, 255, 255]);
+        }
 
         let translated = |origin: f64| {
             let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(

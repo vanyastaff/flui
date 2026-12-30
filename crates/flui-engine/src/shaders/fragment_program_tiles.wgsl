@@ -7,13 +7,12 @@
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
-    @location(1) local_pos: vec2<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) in_reach: vec2<f32>,
-    @location(4) @interpolate(flat) half_box: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) in_reach: vec2<f32>,
+    @location(3) @interpolate(flat) half_box: vec2<f32>,
     // The corners of a tile differ only in the corner bits, which the fragment stage does not
     // read.
-    @location(5) @interpolate(flat) pieces: vec2<u32>,
+    @location(4) @interpolate(flat) pieces: vec2<u32>,
 }
 
 @vertex

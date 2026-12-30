@@ -22,7 +22,7 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    /// Where the middle of the box lies, in device pixels.
+    /// Where the middle of the box lies, in device pixels from the first texel of the pass.
     @location(1) @interpolate(flat) middle: vec2<f32>,
     @location(2) @interpolate(flat) rect_size: vec2<f32>,
     @location(3) @interpolate(flat) corner_radii: vec4<f32>,
@@ -70,7 +70,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.position = vec4<f32>(clip_x, clip_y, instance.depth_z, 1.0);
     out.color = instance.color;
-    out.middle = instance.bounds.xy + 0.5 * instance.bounds.zw;
+    out.middle = (instance.bounds.xy - viewport.root_origin) + 0.5 * instance.bounds.zw;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.world_pos = device_pos;
@@ -82,7 +82,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let p = pixelCentre(in.world_pos) - in.middle;
+    let p = in.position.xy - in.middle;
     let derivatives = ScreenDerivatives(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0));
     let clip_alpha =
         clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_and_flags.x, in.clip_place);

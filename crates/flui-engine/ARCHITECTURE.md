@@ -369,10 +369,12 @@ box they fill is fitted.
   blending most modes draw in place through a shared pipeline; without it, a mode the fixed blender cannot
   give composites from a copy of the destination.
 - **A draw takes passes of its own only for itself.** Two draws that may be mixed apart are never merged.
-- **An edge is measured from the centre of its pixel.** A box, a gradient or an arc hands its fragments the inverse
-  of its map and where its middle lies, both flat, and the place of the pixel comes of them and of the pixel's centre
-  (`placeInBox`, `shaders/include/sdf.wgsl`). A place the card interpolates may be a sixteenth of a pixel off, by
-  another amount in a pass over a part of the target, and what lies beneath a side on the grid shows through.
+- **The edge of a box is measured from the centre of its pixel.** A box, a gradient, an arc, or a box filled by an
+  image or a program hands its fragments the inverse of its map and where its middle lies in the pass, both flat, and
+  the place of the pixel comes of them and of `@builtin(position)` (`placeInBox`, `shaders/include/sdf.wgsl`). A place
+  the card interpolates may be a sixteenth of a pixel off, by another amount in a pass over a part of the target, and
+  what lies beneath a side on the grid shows through. Shadows, paths and pictures between pixels still interpolate
+  theirs ([gaps](../../docs/gaps.md)).
 - **A shape thinner than a pixel covers its area**: it is drawn a pixel wide and its coverage scaled.
 - **A box pays for its edge.** A large box is two parts of one instance: a ring that measures its distance to
   the contour, and a middle that does not (`replay/quad.rs`).

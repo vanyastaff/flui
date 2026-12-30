@@ -67,7 +67,6 @@ fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.world_pos = world_pos;
-    out.local_pos = local_pos;
     out.headroom = viewport.headroom;
     return out;
 }

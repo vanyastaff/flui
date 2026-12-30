@@ -94,7 +94,7 @@ struct VertexOutput {
     @location(1) @interpolate(flat) steps: vec4<f32>,
     // Where the arc begins and how far it sweeps.
     @location(2) @interpolate(flat) angles: vec2<f32>,
-    // The centre, in device pixels.
+    // The centre, in device pixels from the first texel of the pass.
     @location(3) @interpolate(flat) centre: vec2<f32>,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
@@ -160,7 +160,7 @@ fn vs_main(
     out.color = instance.color;
     out.steps = stepsThrough(instance.transform * r_safe);
     out.angles = instance.angles.xy;
-    out.centre = instance.transform_translate;
+    out.centre = instance.transform_translate.xy - viewport.root_origin;
     out.world_pos   = device_pos;
     out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.clip_id     = instance.clip_id;
@@ -180,7 +180,7 @@ fn slopeOf(direction: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // In radii from the centre.
-    let place = placeInBox(in.steps, in.centre, in.world_pos);
+    let place = placeInBox(in.steps, in.centre, in.position.xy);
     let unit_pos = place.p;
     let start = in.angles.x;
     let sweep = in.angles.y;

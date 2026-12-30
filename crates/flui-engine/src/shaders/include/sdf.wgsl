@@ -219,19 +219,28 @@ struct ScreenDerivatives {
 }
 
 /// The steps of a box that the 2x2 map `linear` (column by column) takes to the screen, `dx` in
-/// `xy` and `dy` in `zw`: the columns of the map's inverse. A map onto a line has none, and its
-/// steps lead past any shape.
+/// `xy` and `dy` in `zw`: the columns of the map's inverse.
+///
+/// The map is divided by its largest term first, so that a chart whose axis runs in nanoseconds,
+/// a hundred thousand millionth of a pixel each, keeps its inverse. The bounds under both divisors
+/// hold the steps finite for a map onto a line, which has none.
 fn stepsThrough(linear: vec4<f32>) -> vec4<f32> {
-    let area = linear.x * linear.w - linear.y * linear.z;
-    let safe = select(area, 1e-12, abs(area) < 1e-12);
-    return vec4<f32>(linear.w, -linear.y, -linear.z, linear.x) / safe;
+    let largest = max(max(abs(linear.x), abs(linear.y)), max(abs(linear.z), abs(linear.w)));
+    let scale = max(largest, 1e-18);
+    let turn = linear / scale;
+    let area = turn.x * turn.w - turn.y * turn.z;
+    let kept = select(max(area, 1e-18), min(area, -1e-18), area < 0.0);
+    return vec4<f32>(turn.w, -turn.y, -turn.z, turn.x) / kept / scale;
 }
 
-/// The centre of the pixel a fragment is shaded for, from its interpolated place `at` in device
-/// pixels. A pass begins on a whole pixel, so the centre is known, and a card may interpolate up
-/// to a sixteenth of a pixel beside it (Direct3D's WARP, in a pass a scissor cuts).
-fn pixelCentre(at: vec2<f32>) -> vec2<f32> {
-    return floor(at) + vec2<f32>(0.5);
+/// Where the middle of `bounds` (`[x, y, width, height]`) lies in the pass, in device pixels from
+/// its first texel, under the map `linear` and `translate`. The pass begins at `origin`.
+///
+/// The two large terms, the translation and the origin, go first: far down a page their
+/// difference is exact where a place on the page is not.
+fn middleInPass(linear: vec4<f32>, translate: vec2<f32>, bounds: vec4<f32>, origin: vec2<f32>) -> vec2<f32> {
+    let map = mat2x2<f32>(linear.xy, linear.zw);
+    return (map * bounds.xy + (translate - origin)) + map * (0.5 * bounds.zw);
 }
 
 /// Where a pixel lies in a box.
@@ -241,16 +250,17 @@ struct PlaceInBox {
     derivatives: ScreenDerivatives,
 }
 
-/// Where the pixel at `at`, in device pixels, lies in a box whose middle is at `middle` and whose
-/// steps are `steps` (`stepsThrough`).
+/// Where the pixel whose centre is `pixel` lies in a box whose middle is at `middle`
+/// (`middleInPass`) and whose steps are `steps` (`stepsThrough`). `pixel` is the fragment's
+/// `@builtin(position)`, which is that centre exactly.
 ///
 /// It rests on the pixel's centre and on flat values alone. A place the card interpolates, or
 /// steps taken of it by `dpdx`, are a little off, by other amounts in a pass over the whole target
 /// and one over a part: the pixels along a side that stands on the grid would then let what lies
 /// beneath through.
-fn placeInBox(steps: vec4<f32>, middle: vec2<f32>, at: vec2<f32>) -> PlaceInBox {
+fn placeInBox(steps: vec4<f32>, middle: vec2<f32>, pixel: vec2<f32>) -> PlaceInBox {
     let derivatives = ScreenDerivatives(steps.xy, steps.zw);
-    let across = pixelCentre(at) - middle;
+    let across = pixel - middle;
     return PlaceInBox(derivatives.dx * across.x + derivatives.dy * across.y, derivatives);
 }
 

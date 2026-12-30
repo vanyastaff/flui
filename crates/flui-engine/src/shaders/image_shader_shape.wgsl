@@ -12,10 +12,9 @@ override may_have_vertex_colors: bool = true;
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
-    // Where the fragment lies, relative to the bounds' origin: the rounded
-    // box's coverage reads it.
-    @location(1) local_pos: vec2<f32>,
-    // Where the image is sampled, in the same space: `local_pos`, or a
+    // `stepsThrough` the map of the box.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
+    // Where the image is sampled, from the bounds' origin: the fragment's own place, or a
     // textured mesh's interpolated texture coordinate.
     @location(2) shader_pos: vec2<f32>,
     // A textured mesh's interpolated vertex colour, premultiplied.
@@ -23,10 +22,15 @@ struct VertexOutput {
     // The viewport's headroom, handed on so the fragment stage binds no uniform
     // buffer for it: a device may allow only two per stage.
     @location(4) @interpolate(flat) headroom: f32,
+    // The middle of the box (`middleInPass`).
+    @location(5) @interpolate(flat) middle: vec2<f32>,
 }
 
 fn shapeVertex(local_pos: vec2<f32>, shader_pos: vec2<f32>, color: vec4<f32>) -> VertexOutput {
     var out = buildVertexOutput(local_pos);
+    let box = vec4<f32>(0.0, 0.0, img_u.bounds.zw);
+    out.steps = stepsThrough(img_u.transform);
+    out.middle = middleInPass(img_u.transform, img_u.transform_translate.xy, box, viewport.root_origin);
     out.shader_pos = shader_pos;
     out.vertex_color = color;
     return out;
@@ -70,8 +74,7 @@ fn shapeCoverage(in: VertexOutput) -> f32 {
         return 1.0;
     }
     let half = img_u.bounds.zw * 0.5;
-    let middle = mat2x2<f32>(img_u.transform.xy, img_u.transform.zw) * half + img_u.transform_translate.xy;
-    let place = placeInBox(stepsThrough(img_u.transform), middle, in.world_pos);
+    let place = placeInBox(in.steps, in.middle, in.clip_position.xy);
     return ellipticalRoundedBoxCoverage(
         place.p,
         place.derivatives,

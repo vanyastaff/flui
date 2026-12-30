@@ -33,7 +33,7 @@ struct VertexOutput {
     /// `stepsThrough` the map of the box.
     @location(1) @interpolate(flat) steps: vec4<f32>,
     @location(2) @interpolate(flat) linear_parameter: vec4<f32>,
-    /// The width and height of the box, then where its middle lies in device pixels.
+    /// The width and height of the box, then its middle (`middleInPass`).
     @location(4) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(5) @interpolate(flat) corner_radii: vec4<f32>,
     @location(6) @interpolate(flat) stop_count: u32,
@@ -88,8 +88,13 @@ fn vertexStage(
     out.clip_place = placeInClip(instance.stops_and_clip.z, world_pos);
     out.steps = stepsThrough(instance.transform);
     out.linear_parameter = instance.geometry;
-    let middle = instance.bounds.xy + 0.5 * instance.bounds.zw;
-    out.size_and_middle = vec4<f32>(instance.bounds.zw, linear * middle + instance.transform_translate.xy);
+    let middle = middleInPass(
+        instance.transform,
+        instance.transform_translate.xy,
+        instance.bounds,
+        viewport.root_origin,
+    );
+    out.size_and_middle = vec4<f32>(instance.bounds.zw, middle);
     out.corner_radii = instance.corner_radii;
     out.corner_radii_y = instance.corner_radii_y;
     out.stop_count = corner.word;
@@ -109,7 +114,7 @@ fn vertexStage(
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let half = 0.5 * in.size_and_middle.xy;
-    let place = placeInBox(in.steps, in.size_and_middle.zw, in.world_pos);
+    let place = placeInBox(in.steps, in.size_and_middle.zw, in.clip_position.xy);
     // From the top left corner, as the parameters of the gradient are.
     let local_pos = place.p + half;
     let clip_alpha = clipAlphaFromTable(

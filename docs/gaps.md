@@ -1393,6 +1393,10 @@ The entry closes when each line is built, measured, or stated as the rule in an 
 The limits of `flui-engine`, each stated where the code holds it:
 
 - a clip mask is reused by a later draw only where its contours are the same in the pixels of the mask (ADR-0499 §6): a clip that moved by a part of a pixel, or of which the damage takes another part, is cut and drawn again. Each takes a texture of its own, and no atlas packs them. The memory ledger counts it as pinned while the frame that draws it is open and as a cache after, and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
+- a shadow (`effects/shadow.wgsl`), a path over its tiles (`include/path_coverage.wgsl`) and a picture between pixels
+  (`texture_instanced.wgsl`) measure their edge from a place the card interpolates, where a box measures its own from
+  the pixel's centre (`placeInBox`): on a card that interpolates coarsely, Direct3D's WARP among them, a part of a
+  window drawn anew may differ from the whole by a level or two along such an edge;
 - no presentation asks for the time line of its frames (ADR-0459 §5): the engine hands it over through
   `RasterSender::drain_timings`, and `FrameSink` carries neither the request nor the answer, so the inspector's time line
   still shows build, layout and paint alone. The profiler inside `flui inspect` is its first reader;

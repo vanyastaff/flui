@@ -21,7 +21,9 @@ struct VertexOutput {
 @vertex
 fn vs_tiles(@location(0) position: vec2<f32>, @location(4) pieces: vec2<u32>) -> VertexOutput {
     let placed = img_u.corner_radii;
-    var out = buildVertexOutput(position * placed.x + placed.yz);
+    let local_pos = position * placed.x + placed.yz;
+    var out = buildVertexOutput(local_pos);
+    out.local_pos = local_pos;
     out.in_reach = pathCornerInReach(pieces);
     out.half_box = pathHalfBox(img_u.transform * placed.x, pieces);
     out.pieces = pieces;

@@ -149,7 +149,7 @@ struct VertexOutput {
     @location(0) @interpolate(flat) color: vec4<f32>,
     // `stepsThrough` the map of the box.
     @location(1) @interpolate(flat) steps: vec4<f32>,
-    // The width and height of the box, then where its middle lies in device pixels.
+    // The width and height of the box, then its middle (`middleInPass`).
     @location(2) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(3) @interpolate(flat) radii_x: vec4<f32>,
     @location(4) @interpolate(flat) radii_y: vec4<f32>,
@@ -209,7 +209,12 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
     out.steps = stepsThrough(instance.transform);
-    let centre = m * (instance.bounds.xy + 0.5 * instance.bounds.zw) + instance.transform_translate;
+    let centre = middleInPass(
+        instance.transform,
+        instance.transform_translate,
+        instance.bounds,
+        viewport.root_origin,
+    );
     out.size_and_middle = vec4<f32>(instance.bounds.zw, centre);
     out.radii_x = instance.radii_x;
     out.radii_y = instance.radii_y;
@@ -227,7 +232,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let rect_size = in.size_and_middle.xy;
-    let place = placeInBox(in.steps, in.size_and_middle.zw, in.world_pos);
+    let place = placeInBox(in.steps, in.size_and_middle.zw, in.position.xy);
     let p = place.p;
     let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
     let ring = (in.shape_flags & ELLIPTICAL_FLAG_RING) != 0u;

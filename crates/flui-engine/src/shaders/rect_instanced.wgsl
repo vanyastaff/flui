@@ -55,7 +55,7 @@ struct VertexOutput {
     @location(0) @interpolate(flat) color: vec4<f32>,
     /// `stepsThrough` the map of the box.
     @location(1) @interpolate(flat) steps: vec4<f32>,
-    /// The width and height of the box, then where its middle lies in device pixels.
+    /// The width and height of the box, then its middle (`middleInPass`).
     @location(2) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(3) @interpolate(flat) corner_radii: vec4<f32>,
     @location(4) world_pos: vec2<f32>,
@@ -92,7 +92,7 @@ fn vs_main(
     // The ring reaches 1.5 device pixels past the box. The SDF anti-aliases the edge over a
     // pixel that straddles the contour, and a quad of the exact box rasterizes only pixels
     // whose centre is inside: along a turned edge the outer half of that pixel would be missing.
-    // The distance is measured to the true box (`out.uv` below), so the shape is unchanged.
+    // The distance is measured to the true box (`placeInBox`), so the shape is unchanged.
     let corner = boxCorner(
         vertex.position,
         instance.bounds.zw,
@@ -123,7 +123,12 @@ fn vs_main(
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
     out.steps = stepsThrough(instance.transform);
-    let middle = m * (instance.bounds.xy + 0.5 * instance.bounds.zw) + instance.transform_translate;
+    let middle = middleInPass(
+        instance.transform,
+        instance.transform_translate,
+        instance.bounds,
+        viewport.root_origin,
+    );
     out.size_and_middle = vec4<f32>(instance.bounds.zw, middle);
     out.corner_radii = instance.corner_radii;
     // world_pos is the device-pixel position, used by the SDF clip test.
@@ -143,7 +148,7 @@ fn vs_main(
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let rect_size = in.size_and_middle.xy;
-    let place = placeInBox(in.steps, in.size_and_middle.zw, in.world_pos);
+    let place = placeInBox(in.steps, in.size_and_middle.zw, in.position.xy);
     let p = place.p;
     let derivatives = place.derivatives;
     let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
