@@ -9,13 +9,19 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
-/// The bytes one step is drawn from. A fuzzer changes a step without the ones after it, which one
-/// draw of the whole list from one input would move.
-pub(crate) const STEP: usize = 64;
+/// The bytes one step is drawn from. A fuzzer puts another step in place of one, takes it out or
+/// repeats it, and the steps around it stay.
+pub(crate) const STEP: usize = 8;
 
-/// What `strategy` makes of `bytes`, zeros after the last; `None` when it refuses them.
+/// What `strategy` makes of a random source seeded by `bytes`; `None` when it refuses that. The
+/// bytes are not the random source themselves: proptest halves such a source for each nested
+/// strategy, and draws from the zeros after its end until a value fits, which may be never.
 pub(crate) fn drawn<S: Strategy>(strategy: &S, bytes: &[u8]) -> Option<S::Value> {
-    let rng = TestRng::from_seed(RngAlgorithm::PassThrough, bytes);
+    let mut seed = [0; 32];
+    for (seed, byte) in seed.iter_mut().zip(bytes) {
+        *seed = *byte;
+    }
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &seed);
     let mut runner = TestRunner::new_with_rng(Config::default(), rng);
     let tree = strategy.new_tree(&mut runner).ok()?;
     Some(tree.current())
