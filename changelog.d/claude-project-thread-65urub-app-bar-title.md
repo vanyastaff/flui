@@ -8,4 +8,4 @@
 
 ### Fixed
 
-- flui-widgets: a scrollable far down its content no longer logs "consumed outside what it was offered" for the rounding of its offset, and the rounding is no longer offered to the scrollable around it.
+- flui-widgets: a scrollable far down its content no longer logs "consumed outside what it was offered" for the rounding of its offset.

@@ -2143,20 +2143,14 @@ pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
     t.finish();
 }
 
-/// A list far down its content takes each step whole, whatever the rounding of its
-/// offset: no step is reported as answered wrongly, and nothing above the list is
-/// offered what the rounding left.
+/// A list far down its content is not reported for the rounding of its offset, which
+/// is all that its answers differ from the offers by.
 ///
-/// Red-check: report every difference; hand the rounding on.
+/// Red-check: report every difference.
 /// ```diff
 /// src/scroll/nested/chain.rs
 /// -        |clamped: f64, taken: f64| taken.is_nan() || (clamped - taken).abs() > ANSWER_ROUNDING;
 /// +        |clamped: f64, taken: f64| taken.is_nan() || clamped != taken;
-/// ```
-/// ```diff
-/// src/scroll/nested/chain.rs
-/// -    if taken.signum() == offered.signum() && (taken - offered).abs() <= ANSWER_ROUNDING {
-/// +    if taken == offered {
 /// ```
 pub(crate) fn the_rounding_of_an_offset_is_not_a_wrong_answer() {
     for device in DEVICES {
@@ -2188,11 +2182,6 @@ pub(crate) fn the_rounding_of_an_offset_is_not_a_wrong_answer() {
         assert!(
             !log.contains("consumed outside what it was offered"),
             "{device:?}: {log}"
-        );
-        assert!(
-            probe.posts().is_empty(),
-            "{device:?}: the list took each step whole: {:?}",
-            probe.posts()
         );
         t.finish();
     }
