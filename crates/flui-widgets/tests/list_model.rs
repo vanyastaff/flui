@@ -474,62 +474,71 @@ fn a_lazy_list_shows_what_the_model_of_its_rows_says() {
     });
 }
 
-/// Sequences the model once refused, the shortest of each kind: a list that rested past its end over
+/// A sequence the model once refused.
+struct Refused {
+    what: &'static str,
+    extents: &'static [u8],
+    viewport: u8,
+    finds: bool,
+    steps: Vec<Step>,
+}
+
+/// The shortest sequence of each kind the model once refused: a list that rested past its end over
 /// blank space, one whose two estimates brought each other's rows in sight until the frame gave up, and
 /// rows in sight that were built anew when shorter ones came in above them.
 #[test]
 fn a_lazy_list_does_what_the_model_once_refused() {
     use Step::{By, Extent, Insert, Move, Remove, To, Viewport};
-    let tall_and_short = [
-        89, 88, 89, 225, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 5, 9, 29, 196, 45, 75, 34, 197, 10,
-    ];
-    let cases: [(&str, &[u8], u8, bool, Vec<Step>); 4] = [
-        (
-            "past the end",
-            &[10, 10, 10, 10, 10, 68, 13, 10, 10],
-            60,
-            false,
-            vec![
+    let refused = [
+        Refused {
+            what: "past the end",
+            extents: &[10, 10, 10, 10, 10, 68, 13, 10, 10],
+            viewport: 60,
+            finds: false,
+            steps: vec![
                 Insert(35, vec![48, 10, 10, 10]),
                 By(50),
                 Remove(149, 4),
                 Move(108, 23),
             ],
-        ),
-        (
-            "two estimates",
-            &tall_and_short,
-            220,
-            false,
-            vec![Move(207, 102), To(255)],
-        ),
-        (
-            "a row with a finder",
-            &[10, 10, 10],
-            60,
-            true,
-            vec![
+        },
+        Refused {
+            what: "two estimates",
+            extents: &[
+                89, 88, 89, 225, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 5, 9, 29, 196, 45, 75, 34,
+                197, 10,
+            ],
+            viewport: 220,
+            finds: false,
+            steps: vec![Move(207, 102), To(255)],
+        },
+        Refused {
+            what: "a row under two put in",
+            extents: &[10, 10, 10],
+            viewport: 60,
+            finds: true,
+            steps: vec![
                 Extent(0, 21),
                 Insert(143, vec![52, 26, 175, 196]),
                 Viewport(149),
                 Insert(9, vec![10, 10]),
             ],
-        ),
-        (
-            "a row under four put in",
-            &[1, 10, 10, 150, 52, 16, 208, 10],
-            60,
-            true,
-            vec![Viewport(155), Insert(121, vec![1, 1, 10, 10])],
-        ),
+        },
+        Refused {
+            what: "a row under four put in",
+            extents: &[1, 10, 10, 150, 52, 16, 208, 10],
+            viewport: 60,
+            finds: true,
+            steps: vec![Viewport(155), Insert(121, vec![1, 1, 10, 10])],
+        },
     ];
-    for (case, extents, viewport, finds, steps) in cases {
-        println!("{case}");
+    for case in refused {
+        println!("{}", case.what);
         let goals = Goals::new();
         let reached = Reached::at_least(0, &goals);
-        let mut run = Run::open(extents, viewport, finds, &reached);
+        let mut run = Run::open(case.extents, case.viewport, case.finds, &reached);
         run.at_rest(&By(0), None);
-        for step in &steps {
+        for step in &case.steps {
             run.follow(step);
         }
     }
