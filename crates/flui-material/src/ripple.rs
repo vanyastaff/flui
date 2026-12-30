@@ -1080,6 +1080,10 @@ impl CustomPainter for IndicationPainter {
         self.indication.draw_waves(ctx, shape, size);
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn Any).downcast_ref::<Self>().is_none_or(|old| {
             !Rc::ptr_eq(&old.indication, &self.indication) || old.shape != self.shape

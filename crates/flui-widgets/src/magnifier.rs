@@ -350,6 +350,10 @@ impl CustomPainter for CastShadows {
         canvas.restore();
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn Any).downcast_ref::<Self>() != Some(self)
     }

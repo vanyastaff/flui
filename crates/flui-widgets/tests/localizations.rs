@@ -212,8 +212,8 @@ pub(crate) fn texts_are_drawn_in_the_language_of_the_locale() {
 ///
 /// ```diff
 /// src/paint/custom_paint.rs
-/// -        .language(Directionality::language_of_render_object(ctx))
-/// +        .language(Directionality::language_of_render_object(ctx).filter(|_| false))
+/// -        .language(language)
+/// +        .language(language.filter(|_| false))
 /// ```
 pub(crate) fn a_custom_painter_writes_in_the_language_of_the_locale() {
     #[derive(Debug)]
@@ -243,15 +243,24 @@ pub(crate) fn a_custom_painter_writes_in_the_language_of_the_locale() {
         }
     }
 
-    /// Writes nothing, and counts its paints.
+    /// Writes nothing and says so, and counts its paints and how often it is asked, once for each
+    /// configuration of its box and once for each paint.
     #[derive(Debug)]
-    struct Fill(Rc<Cell<u32>>);
+    struct Fill {
+        paints: Rc<Cell<u32>>,
+        asked: Rc<Cell<u32>>,
+    }
 
     impl CustomPainter for Fill {
         fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
-            self.0.set(self.0.get() + 1);
+            self.paints.set(self.paints.get() + 1);
             let area = Rect::from_origin_size(Point::ZERO, ctx.size());
             ctx.canvas().draw_rect(area, &Paint::fill(Color::RED));
+        }
+
+        fn writes_text(&self) -> bool {
+            self.asked.set(self.asked.get() + 1);
+            false
         }
 
         fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
@@ -260,14 +269,17 @@ pub(crate) fn a_custom_painter_writes_in_the_language_of_the_locale() {
     }
 
     let turkish = "tr".parse::<TextLanguage>().expect("a language");
-    let fills = Rc::new(Cell::new(0));
+    let (fills, asked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let letter = |own| {
         CustomPaint::new()
             .painter(Letter { own })
             .size(Size::new(20.0, 20.0))
     };
     let fill = CustomPaint::new()
-        .painter(Fill(Rc::clone(&fills)))
+        .painter(Fill {
+            paints: Rc::clone(&fills),
+            asked: Rc::clone(&asked),
+        })
         .size(Size::new(20.0, 20.0));
     let child = Column::new((
         letter(None),
@@ -282,6 +294,7 @@ pub(crate) fn a_custom_painter_writes_in_the_language_of_the_locale() {
     assert_eq!(forms[1], cedilla);
     assert_eq!(fills.get(), 1);
 
+    let configured = asked.get();
     t.replace_root(localized("ro", &child));
     let forms = glyphs_drawn(&mut t);
     assert_ne!(forms[0], cedilla, "the locale turned Romanian");
@@ -291,6 +304,7 @@ pub(crate) fn a_custom_painter_writes_in_the_language_of_the_locale() {
         1,
         "a language is no news to a painter that writes nothing"
     );
+    assert_eq!(asked.get(), configured, "its box depends on no locale");
     let comma = forms[0];
     t.finish();
 

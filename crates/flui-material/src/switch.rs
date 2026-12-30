@@ -664,6 +664,10 @@ impl CustomPainter for SwitchPainter {
         );
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
         // The position and the colours repaint through `repaint`; only the
         // direction comes from a rebuild.

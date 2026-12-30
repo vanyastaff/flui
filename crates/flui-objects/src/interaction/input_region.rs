@@ -69,10 +69,11 @@ impl Render for RenderInputRegion {
                 Hit::CHILD
             }
         })
+        // Made for each hit: only a first-click box, a rare widget, pays it.
         .targets(|node| {
             Targets::NONE.with_metadata(
                 node.accepts_first_click()
-                    .then(|| HitMetadata::constant(&FirstClickTarget)),
+                    .then(|| HitMetadata::new(FirstClickTarget)),
             )
         })
         .adds_regions(|shown, regions| {

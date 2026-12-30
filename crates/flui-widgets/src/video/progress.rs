@@ -370,6 +370,10 @@ impl CustomPainter for BarPainter {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn Any).downcast_ref::<Self>().is_none_or(|old| {
             old.color != self.color || old.label != self.label || !Rc::ptr_eq(&old.bar, &self.bar)

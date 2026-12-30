@@ -421,7 +421,7 @@ impl ConfiguredView for TapRegionScope {
         _ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderTapRegionScope>,
     ) -> RenderTapRegionScope {
-        RenderTapRegionScope
+        RenderTapRegionScope::new()
     }
 
     flui_view::single_child_view_children!();

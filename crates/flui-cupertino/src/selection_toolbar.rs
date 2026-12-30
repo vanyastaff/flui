@@ -194,6 +194,10 @@ impl CustomPainter for PressPainter {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn std::any::Any)
             .downcast_ref::<Self>()
@@ -270,6 +274,10 @@ impl CustomPainter for ChevronPainter {
         canvas.draw_line(tip, bottom, &paint);
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn std::any::Any)
             .downcast_ref::<Self>()
@@ -343,6 +351,10 @@ impl CustomPainter for ArrowPainter {
     /// painter cannot compare with the old one's, so every rebuild repaints:
     /// the toolbar rebuilds when its items or its theme change, not per
     /// frame.
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
         true
     }

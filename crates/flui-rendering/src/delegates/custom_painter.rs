@@ -91,6 +91,16 @@ pub trait CustomPainter: Any + Debug {
     /// to draw, so what it draws depends on the painter and `ctx` alone.
     fn paint(&self, ctx: &mut CustomPaintContext<'_>);
 
+    /// Whether it writes text, through [`CustomPaintContext::text`]. Answer `false` for one that never
+    /// does: the box that shows it then depends on no language, which costs a page of many such boxes a
+    /// record for each, and a loan it asks for all the same is refused with
+    /// [`RenderError::TextContextUnavailable`](crate::error::RenderError::TextContextUnavailable).
+    ///
+    /// It is the same for every value of the type, and `true` where a painter does not say.
+    fn writes_text(&self) -> bool {
+        true
+    }
+
     /// Whether this painter should repaint when replaced with a new delegate.
     ///
     /// Called when a new instance of the delegate is provided, to check if

@@ -20,7 +20,8 @@ use crate::Directionality;
 /// layout constraints.
 ///
 /// What a painter writes through [`CustomPaintContext::text`] is in the language of the locale, as a
-/// [`Text`](crate::Text) here is, and is painted again as that changes.
+/// [`Text`](crate::Text) here is, and is painted again as that changes. One that
+/// [writes none](CustomPainter::writes_text) depends on no locale.
 ///
 /// [`CustomPaintContext::text`]: flui_rendering::delegates::CustomPaintContext::text
 #[derive(Clone, Debug)]
@@ -91,12 +92,20 @@ impl ConfiguredView for CustomPaint {
         ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderCustomPaint>,
     ) -> RenderCustomPaint {
+        let writes = |painter: &Option<Rc<dyn CustomPainter>>| {
+            painter
+                .as_ref()
+                .is_some_and(|painter| painter.writes_text())
+        };
+        let language = (writes(&self.painter) || writes(&self.foreground_painter))
+            .then(|| Directionality::language_of_render_object(ctx))
+            .flatten();
         RenderCustomPaint::new(
             self.painter.clone(),
             self.foreground_painter.clone(),
             self.size,
         )
-        .language(Directionality::language_of_render_object(ctx))
+        .language(language)
     }
 
     flui_view::single_child_view_children!();

@@ -411,6 +411,10 @@ impl CustomPainter for IconPainter {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
         true
     }

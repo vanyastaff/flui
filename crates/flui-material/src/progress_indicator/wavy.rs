@@ -516,6 +516,10 @@ impl CustomPainter for LinearWavePainter {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
         true
     }
@@ -591,6 +595,10 @@ impl CustomPainter for CircularWavePainter {
             }
         }
         canvas.draw_path(&path, &stroke(self.active));
+    }
+
+    fn writes_text(&self) -> bool {
+        false
     }
 
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {

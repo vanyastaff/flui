@@ -448,6 +448,10 @@ impl CustomPainter for SheetPainter {
         self.sheet.paint(ctx.canvas());
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         let old: &dyn Any = old;
         old.downcast_ref::<Self>()

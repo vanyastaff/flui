@@ -828,6 +828,10 @@ impl CustomPainter for IndicatorPainter {
         );
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
         // The fraction repaints through `repaint`.
         (old_delegate as &dyn Any)

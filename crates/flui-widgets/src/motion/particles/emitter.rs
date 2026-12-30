@@ -451,6 +451,10 @@ impl CustomPainter for ParticlePainter {
         );
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
         true
     }

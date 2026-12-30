@@ -441,6 +441,10 @@ impl CustomPainter for Control {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         let old: &dyn std::any::Any = old;
         old.downcast_ref::<Self>().is_none_or(|old| old.0 != self.0)

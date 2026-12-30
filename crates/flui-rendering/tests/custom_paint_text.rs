@@ -314,3 +314,34 @@ fn a_context_without_text_refuses_the_loan() {
     FillPainter.paint(&mut ctx);
     assert_eq!(canvas.finish().iter().len(), 1, "the painter still draws");
 }
+
+/// A painter that says it writes no text is lent none in a paint pass: its box follows no language,
+/// so what it wrote would stay as it was after a change of one.
+#[test]
+fn a_painter_that_writes_none_is_refused_the_loan() {
+    #[derive(Debug)]
+    struct Silent(Rc<Cell<bool>>);
+
+    impl CustomPainter for Silent {
+        fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+            self.0.set(matches!(
+                ctx.text(),
+                Err(RenderError::TextContextUnavailable)
+            ));
+        }
+
+        fn writes_text(&self) -> bool {
+            false
+        }
+
+        fn should_repaint(&self, _old_delegate: &dyn CustomPainter) -> bool {
+            false
+        }
+    }
+
+    let is_refused = Rc::new(Cell::new(false));
+    let silent = custom_paint(Silent(Rc::clone(&is_refused)));
+    let (mut owner, _) = mount(&TextContextHandle::standalone(), box_node(silent));
+    (SceneHost::new().run_frame(&mut owner)).expect("a refused loan does not fail the frame");
+    assert!(is_refused.get());
+}

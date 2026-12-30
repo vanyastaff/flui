@@ -548,6 +548,10 @@ impl CustomPainter for Chevron {
         canvas.draw_line(point(points[1]), point(points[2]), &paint);
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn Any).downcast_ref::<Self>().is_none_or(|old| {
             self.state != old.state

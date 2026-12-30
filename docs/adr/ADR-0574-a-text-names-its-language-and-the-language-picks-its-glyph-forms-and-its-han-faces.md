@@ -87,8 +87,9 @@ language is one dependency more.
 `CustomPaintContext::text` lends the text context with it, as the `default_language` of the
 `TextMeasurement`: it holds for a `TextPainter` that is set none. A change of it paints again a box one of
 whose painters has asked for the text context, whatever `should_repaint` answers, and marks nothing
-elsewhere. A text a painter laid out outside its paint and keeps is as it was laid out: its author names
-the language.
+elsewhere. A painter whose `writes_text` answers `false` is given none, is refused the text context, and
+leaves its box without the dependency. A text a painter laid out outside its paint and keeps is as it was
+laid out: its author names the language.
 
 The two are fields of that dependency (`FieldMask`): what reads the direction alone is not rebuilt when
 the language changes.
@@ -133,8 +134,9 @@ The language of a text reaches the semantics tree by
 - Bad, because the host is asked for its faces in its own locale only. Chinese on a phone in another
   language takes the host's list, and a Japanese line there can mix two faces where the first lacks a
   character. A pan-CJK face draws the right forms by `locl` all the same.
-- Bad, because every `CustomPaint` depends on the language, those included that write nothing: whether a
-  painter writes is known once it has painted.
+- Bad, because a `CustomPaint` depends on the language unless each of its painters answers that it writes
+  no text (`CustomPainter::writes_text`), as every painter of the kits does: whether another writes is
+  known once it has painted.
 - Bad, because the list goes by the character's script: Bopomofo, and punctuation after a Latin word, keep
   the host's faces ([gaps](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)).
 - Neutral, because lines break where they did: Parley reads the language only under looser rules than the

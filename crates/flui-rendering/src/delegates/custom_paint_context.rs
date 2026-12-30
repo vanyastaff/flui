@@ -28,7 +28,7 @@ use crate::pipeline::{TextContextMut, TextSource, lend_text};
 pub struct CustomPaintContext<'a> {
     surface: Surface<'a>,
     /// `None` for a context built apart from a paint pass
-    /// ([`Self::without_text`]).
+    /// ([`Self::without_text`]), and for a painter that writes none.
     text: Option<TextSource<'a>>,
     /// The language of a text that names none; `None` without text.
     language: Option<&'a PainterLanguage>,
@@ -96,7 +96,7 @@ impl<'a> CustomPaintContext<'a> {
         let (recorder, text) = paint.recorder_and_text();
         let mut ctx = CustomPaintContext {
             surface: Surface::Node(recorder),
-            text: Some(text),
+            text: painter.writes_text().then_some(text),
             language: Some(language),
             size,
             device_pixel_ratio,
@@ -375,7 +375,8 @@ impl<'a> CustomPaintContext<'a> {
     ///
     /// [`RenderError::TextContextBusy`] when an independently held loan
     /// already uses the runtime's text context, and
-    /// [`RenderError::TextContextUnavailable`] for a context built
+    /// [`RenderError::TextContextUnavailable`] for a painter that says it
+    /// [writes none](CustomPainter::writes_text) and for a context built
     /// [`without_text`](Self::without_text).
     pub fn text(&mut self) -> RenderResult<TextContextMut<'_>> {
         let source = self.text.ok_or(RenderError::TextContextUnavailable)?;

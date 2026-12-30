@@ -10,6 +10,7 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, TapRegionId, TapRegionMember, TapRegionScopeMark,
 };
+use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, SubtreeAnchor, Targets, Through};
 
 /// A wrapper that is the render side of one tap region.
@@ -74,8 +75,32 @@ impl Inspect for RenderTapRegion {
 /// A down whose path passes the scope reaches none of the regions the last paint drew under
 /// it. It is on the path of every hit its child takes, blocking or not, and takes none of
 /// its own.
-#[derive(Debug, RenderConfig, Inspect)]
-pub struct RenderTapRegionScope;
+#[derive(Debug, RenderConfig)]
+pub struct RenderTapRegionScope {
+    /// Made with the node: a hit takes a clone and asks for no memory.
+    #[affects(by = every_mark_is_alike)]
+    mark: HitMetadata,
+}
+
+const fn every_mark_is_alike(_shown: &HitMetadata, _next: &HitMetadata) -> RenderUpdateImpact {
+    RenderUpdateImpact::NONE
+}
+
+impl RenderTapRegionScope {
+    /// A scope, with a mark of its own.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            mark: HitMetadata::new(TapRegionScopeMark),
+        }
+    }
+}
+
+impl Default for RenderTapRegionScope {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Render for RenderTapRegionScope {
     type Children = Through;
@@ -83,5 +108,13 @@ impl Render for RenderTapRegionScope {
     // A translucent descendant's hit passes the scope as a blocking one does.
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .hit(|_| Hit::CHILD.joining())
-        .targets(|_| Targets::NONE.with_metadata(Some(HitMetadata::constant(&TapRegionScopeMark))));
+        .targets(|node| Targets::NONE.with_metadata(Some(node.mark.clone())));
+}
+
+impl Inspect for RenderTapRegionScope {
+    fn kind(&self) -> &'static str {
+        "RenderTapRegionScope"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
 }

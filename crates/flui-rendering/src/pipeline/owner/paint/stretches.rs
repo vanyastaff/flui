@@ -26,6 +26,7 @@ use std::ops::Range;
 use flui_foundation::geometry::Offset;
 use flui_foundation::{PagedSlab, RenderId, SlotSet};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use super::super::eviction::evict_records;
 use super::reach::{Cull, Walked};
@@ -234,7 +235,7 @@ pub(super) struct Stretches {
     /// How many stretches there are when it looks for them again.
     next_drop: usize,
     /// Emptied room for the paints that left the contents published.
-    contents: Vec<PaintSerial>,
+    contents: SmallVec<[PaintSerial; 8]>,
 }
 
 impl Stretches {

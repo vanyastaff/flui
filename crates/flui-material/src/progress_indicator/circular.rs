@@ -175,6 +175,10 @@ impl CustomPainter for ArcPainter {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
         (old as &dyn Any).downcast_ref::<Self>().is_none_or(|old| {
             old.fraction != self.fraction || old.active != self.active || old.track != self.track

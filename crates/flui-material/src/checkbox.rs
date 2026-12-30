@@ -624,6 +624,10 @@ impl CustomPainter for CheckboxPainter {
         }
     }
 
+    fn writes_text(&self) -> bool {
+        false
+    }
+
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
         (old_delegate as &dyn Any)
             .downcast_ref::<Self>()
