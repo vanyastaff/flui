@@ -300,8 +300,12 @@ mod page_route;
 mod page_transitions;
 #[path = "page_view.rs"]
 mod page_view;
+#[path = "page_view_changes.rs"]
+mod page_view_changes;
 #[path = "page_view_events.rs"]
 mod page_view_events;
+#[path = "pages_model.rs"]
+mod pages_model;
 #[path = "parent_data_ancestry.rs"]
 mod parent_data_ancestry;
 #[path = "particles.rs"]

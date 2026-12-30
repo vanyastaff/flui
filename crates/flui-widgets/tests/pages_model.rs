@@ -131,7 +131,7 @@ fn steps() -> impl Strategy<Value = Vec<(Step, bool)>> {
     let to_the_last = select(vec![Step::Animate(MOST), Step::Key(KeyName::Last)]);
     let one = (step(), prop::bool::weighted(0.7)).prop_map(|step| vec![step]);
     let grown = to_the_last.prop_map(|step| vec![(step, false), (Step::Pages(MOST), true)]);
-    vec(prop_oneof![9 => one, 1 => grown], 1..12).prop_map(|steps| steps.concat())
+    vec(prop_oneof![4 => one, 1 => grown], 1..12).prop_map(|steps| steps.concat())
 }
 
 /// What the listener heard.
@@ -429,7 +429,9 @@ impl<'a> Run<'a> {
             }
         }
         self.reached.turned.reach_if(self.page != before);
-        self.reached.under_way.reach_if(self.is_moving && self.page != before);
+        self.reached
+            .under_way
+            .reach_if(self.is_moving && self.page != before);
         self.reached
             .squeezed
             .reach_if(!is_open && !self.is_open && self.page != before);
