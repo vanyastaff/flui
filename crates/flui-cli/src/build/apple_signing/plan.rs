@@ -19,7 +19,7 @@ use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{AppBundle, BuilderContext};
 use crate::build::staging::{RunTool, ToolRunner};
 use crate::build::util::cargo;
-use crate::declarations::{Build, Declarations, Selection};
+use crate::declarations::{Build, Declarations};
 
 /// The most bytes a provisioning profile file is read with. A profile is
 /// tens of kilobytes; a larger file is refused before it is decoded.
@@ -882,7 +882,7 @@ impl BundlePlan {
         let selected = cargo::select_target(&ctx.workspace_root, &ctx.target).await?;
         let package = selected.built_package();
         let declarations = Declarations::collect(
-            Build::at(&ctx.workspace_root).selecting(Selection::of_built(Some(&package))),
+            Build::at(&ctx.workspace_root).of_built(Some(&package)),
             &[triple],
         )?;
         let bundle = ctx.bundle.clone().unwrap_or_else(|| {

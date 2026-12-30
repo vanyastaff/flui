@@ -30,7 +30,8 @@ use super::{
 use crate::parley_text::{Dropped, InlineBoxSpec, ParagraphLayout, ParagraphSpec};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError};
 use crate::typography::{
-    Hyphens, InlineSpan, SharedText, TextAlign, TextLanguage, TextOverflow, TextSpan, TextStyle,
+    Hyphens, InlineSpan, SharedText, TextAlign, TextIndent, TextLanguage, TextOverflow, TextSpan,
+    TextStyle, TextWrap,
 };
 
 /// Lays out and paints a text of one style that may be long and is edited: what
@@ -634,9 +635,10 @@ impl Shaper<'_> {
                 direction: self.text_direction,
                 language: self.language,
                 max_lines: None,
-                wrap: true,
+                wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: Hyphens::Manual,
+                indent: TextIndent::None,
                 max_height: None,
             },
             before.map(Dropped::Shaping).or_else(|| {

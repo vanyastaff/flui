@@ -28,18 +28,26 @@ struct Level {
     @builtin(position) position: vec4<f32>,
     // How many texels of the source level the repeats take at the end of each side.
     @location(0) @interpolate(flat) repeats: vec2<f32>,
+    // The least alpha of a texel that is there, below zero for no cutoff.
+    @location(1) @interpolate(flat) cutoff: f32,
 }
 
 // Fullscreen oversized CCW triangle synthesized from the low two bits of `vertex_index`. The bits
 // above are `repeats` in steps of 1/256 texel, twelve for each axis (`packed_repeats` in mipmap.rs).
+// The one instance is the cutoff of a cut-out, in steps of 1/255, or zero for none.
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> Level {
+fn vs_main(
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) cutoff: u32,
+) -> Level {
     let x = f32(vertex_index & 2u);
     let y = f32((vertex_index << 1u) & 2u);
     let repeats = vec2<u32>(vertex_index >> 2u, vertex_index >> 14u) & vec2<u32>(0xfffu);
     return Level(
         vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0),
         vec2<f32>(repeats) / 256.0,
+        // Half a step below: eight bits compare as they do in the image.
+        (f32(cutoff) - 0.5) / 255.0,
     );
 }
 
@@ -134,4 +142,40 @@ fn fs_straight(level: Level) -> @location(0) vec4<f32> {
     let sum = mean(level, true);
     let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
     return vec4<f32>(rgb, sum.a);
+}
+
+// A level of a cut-out (ADR-0585). The first holds how much of each texel is there, of a cut-out
+// whose cutoff is `level.cutoff`, and the colours that are there multiplied by it; the levels after
+// it, drawn with no cutoff, the mean of that.
+fn covered(level: Level, straight: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(source_texture, 0));
+    let at = vec2<i32>(level.position.xy);
+    let across = reach(at.x, size.x, level.repeats.x);
+    let down = reach(at.y, size.y, level.repeats.y);
+    var sum = vec4<f32>(0.0);
+    for (var row = 0; row < 3; row = row + 1) {
+        for (var column = 0; column < 3; column = column + 1) {
+            let share = across.shares[column] * down.shares[row];
+            if (share > 0.0) {
+                let read = textureLoad(source_texture, vec2<i32>(across.first + column, down.first + row), 0);
+                if (level.cutoff < 0.0) {
+                    sum = sum + read * share;
+                } else if (read.a >= level.cutoff) {
+                    let colour = select(read.rgb / read.a, read.rgb, straight);
+                    sum = sum + vec4<f32>(colour, 1.0) * share;
+                }
+            }
+        }
+    }
+    return sum;
+}
+
+@fragment
+fn fs_covered(level: Level) -> @location(0) vec4<f32> {
+    return covered(level, false);
+}
+
+@fragment
+fn fs_straight_covered(level: Level) -> @location(0) vec4<f32> {
+    return covered(level, true);
 }

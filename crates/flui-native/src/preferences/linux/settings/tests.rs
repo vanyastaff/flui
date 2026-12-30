@@ -8,18 +8,17 @@ use zbus::Variant;
 use super::*;
 
 /// The answer of a portal that lists `entries` in this order.
-fn reply<const N: usize>(entries: [(&str, &str, Variant<'_>); N]) -> SettingsReply {
-    SettingsReply(
-        entries
-            .into_iter()
-            .map(|(namespace, key, value)| {
-                (
-                    Setting::of(namespace, key).expect("an observed setting"),
-                    OwnedVariant::try_from(value).expect("an owned value"),
-                )
-            })
-            .collect(),
-    )
+fn reply<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str, Variant<'a>)>) -> SettingsReply {
+    let mut reply = SettingsReply::default();
+    for (namespace, key, value) in entries {
+        reply.kde |= namespace == KDE;
+        // As the reply is read: a key nothing observes is passed over.
+        if let Some(setting) = Setting::of(namespace, key) {
+            let value = OwnedVariant::try_from(value).expect("an owned value");
+            reply.entries.push((setting, value));
+        }
+    }
+    reply
 }
 
 /// The snapshot of settings taken from one portal's `entries`.
@@ -244,6 +243,65 @@ fn a_missing_setting_is_withdrawn_by_another_portal() {
     assert_eq!(settings.appearance(), Brightness::Light);
 }
 
+/// The time between the two presses of a double click is GNOME's number or
+/// Plasma's text, Plasma's where the portal has both, and one that no second
+/// press could meet is refused.
+fn a_double_click_is_as_long_as_the_desktop_says() {
+    let interval = |entries: Vec<(&str, &str, Variant<'_>)>| {
+        let mut settings = PortalSettings::default();
+        assert!(settings.take(reply(entries), Missing::Withdraws));
+        let read = settings.preferences(&SystemPreferences::default());
+        read.gestures().double_click_interval()
+    };
+    let gnome = |millis: i32| (GNOME_MOUSE, "double-click", Variant::from(millis));
+    let kde = |written: &'static str| (KDE, "DoubleClickInterval", Variant::from(written));
+    let millis = |millis| Some(Duration::from_millis(millis));
+
+    for (entries, expected) in [
+        (vec![gnome(400)], millis(400)),
+        (vec![kde("650")], millis(650)),
+        (vec![gnome(400), kde("650")], millis(650)),
+        (vec![kde("650"), gnome(400)], millis(650)),
+        (vec![gnome(5_000)], millis(5_000)),
+        (vec![gnome(5_001)], None),
+        (vec![gnome(i32::MAX)], None),
+        (vec![gnome(0)], None),
+        (vec![gnome(-1)], None),
+        (vec![kde("soon"), gnome(400)], millis(400)),
+        (vec![kde("0")], None),
+        (vec![(GNOME_MOUSE, "double-click", "400".into())], None),
+        (vec![(APPEARANCE, "contrast", 0u32.into())], None),
+    ] {
+        assert_eq!(interval(entries.clone()), expected, "{entries:?}");
+    }
+
+    // What the next answer of the same portal, from Plasma's group or without it, leaves of
+    // Plasma's 650 ms over GNOME's 400.
+    let theme = || {
+        (
+            KDE,
+            "LookAndFeelPackage",
+            Variant::from("org.kde.breeze.desktop"),
+        )
+    };
+    for (next, expected) in [
+        (vec![gnome(400), theme()], millis(400)),
+        (vec![gnome(400)], millis(650)),
+        (vec![gnome(400), theme(), kde("soon")], millis(650)),
+        (vec![gnome(400), theme(), kde("300")], millis(300)),
+    ] {
+        let mut settings = PortalSettings::default();
+        assert!(settings.take(reply([gnome(400), kde("650")]), Missing::Withdraws));
+        assert!(settings.take(reply(next.clone()), Missing::Keeps));
+        let read = settings.preferences(&SystemPreferences::default());
+        assert_eq!(
+            read.gestures().double_click_interval(),
+            expected,
+            "{next:?}"
+        );
+    }
+}
+
 #[test]
 fn the_portals_settings() {
     crate::table_test::run_table(
@@ -276,6 +334,10 @@ fn the_portals_settings() {
             (
                 "a_missing_setting_is_withdrawn_by_another_portal",
                 a_missing_setting_is_withdrawn_by_another_portal,
+            ),
+            (
+                "a_double_click_is_as_long_as_the_desktop_says",
+                a_double_click_is_as_long_as_the_desktop_says,
             ),
         ],
     );

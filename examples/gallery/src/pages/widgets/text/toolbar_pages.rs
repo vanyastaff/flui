@@ -36,15 +36,16 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Page buttons of its own",
             build: || {
-                stage::left(
-                    SizedBox::width(200.0).child(commands().page_button(|step, _ctx| {
+                stage::left(SizedBox::width(200.0).child(commands().page_button(
+                    |step, _states, _ctx| {
                         let glyph = match step {
                             ToolbarPageStep::Back => "Earlier",
                             ToolbarPageStep::Next => "Later",
                         };
-                        Padding::symmetric(8.0, 8.0).child(Text::new(glyph)).boxed()
-                    })),
-                )
+                        let glyph = Center::new().width_factor(1.0).child(Text::new(glyph));
+                        Padding::symmetric(8.0, 0.0).child(glyph).boxed()
+                    },
+                )))
             },
         },
     ],

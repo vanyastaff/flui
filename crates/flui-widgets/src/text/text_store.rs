@@ -83,9 +83,7 @@ use super::editable_text::{
 };
 use super::editing_text::{EditingSnapshot, Orphans};
 use super::placeholder_press::PlaceholderPress;
-use replaced::Replaced;
-
-mod replaced;
+use super::replaced::Replaced;
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
 /// the render root, handed to `f`; `None` when the field is not mounted or
@@ -196,7 +194,7 @@ impl Doc {
     /// Takes the line breaks a session wrote as a field of `lines` takes them
     /// from any other outside source ([`admitted`]). Breaks `original` held
     /// already are the application's own and stay.
-    fn admit_breaks(&mut self, original: &Self, lines: FieldLines) {
+    fn admit_breaks(&mut self, original: &Self, lines: FieldLines, since: &mut Replaced) {
         let (before, after) = (original.text.as_str(), self.text.as_str());
         let start = common_prefix(before.chars(), after.chars());
         let end = after.len()
@@ -219,6 +217,11 @@ impl Doc {
             *composed = moved(composed.start)..moved(composed.end);
         }
         (self.anchor, self.caret) = (anchor, caret);
+        // From the first break to the last: what is alike on either side was not written over, and
+        // may be the field's own.
+        let head = common_prefix(written.chars(), kept.chars());
+        let tail = common_prefix(written[head..].chars().rev(), kept[head..].chars().rev());
+        since.record(&(start + head..end - tail), kept.len() - head - tail);
         // A replace of all that was written could take out a placeholder between two breaks.
         self.text.rewrite(start..end, |text| admitted(text, lines));
     }
@@ -700,6 +703,7 @@ impl EditableTextStore {
                     doc,
                     ledger,
                     replaced: Replaced::default(),
+                    since: Replaced::default(),
                     breaks: false,
                 };
                 body(&session);
@@ -707,11 +711,13 @@ impl EditableTextStore {
             }
             LockGrant::ReadWrite(body) => {
                 let (controller, original, generation) = self.snapshot();
+                let since = controller.with_inner(|inner| inner.since.clone());
                 let mut session = Session {
                     store: self,
                     doc: original.clone(),
                     ledger: original.ledger(),
                     replaced: Replaced::default(),
+                    since,
                     breaks: false,
                 };
                 body(&mut session);
@@ -719,6 +725,7 @@ impl EditableTextStore {
                     mut doc,
                     ledger,
                     replaced,
+                    since,
                     breaks,
                     ..
                 } = session;
@@ -728,7 +735,7 @@ impl EditableTextStore {
                     drop(doc);
                     None
                 } else {
-                    self.write_back(&controller, generation, doc, breaks, &original)
+                    self.write_back(&controller, generation, doc, since, breaks, &original)
                 };
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
@@ -758,6 +765,7 @@ impl EditableTextStore {
         controller: &TextEditingController,
         generation: EditGeneration,
         mut doc: Doc,
+        mut since: Replaced,
         breaks: bool,
         original: &Doc,
     ) -> Option<Written> {
@@ -770,7 +778,7 @@ impl EditableTextStore {
         // field did not take, as of any other change it did not make.
         let reported = Told::of(&doc);
         if breaks {
-            doc.admit_breaks(original, self.lines.get());
+            doc.admit_breaks(original, self.lines.get(), &mut since);
         }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
@@ -791,6 +799,7 @@ impl EditableTextStore {
                 caret_hidden,
                 origin,
             }),
+            since,
         };
         let orphans = controller.write_session(generation, write)?;
         self.orphans.borrow_mut().append(orphans);
@@ -1096,6 +1105,8 @@ struct Session<'a> {
     ledger: CompositionLedger,
     /// What the session wrote, by place, for the value it leaves.
     replaced: Replaced,
+    /// [`ControllerInner::since`](controller::ControllerInner::since) and what the session wrote.
+    since: Replaced,
     /// Whether the session wrote a line break.
     breaks: bool,
 }
@@ -1444,6 +1455,7 @@ fn rendered_offset_at(
 impl TextStoreEdit for Session<'_> {
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
+        self.since.record(&bytes, text.len());
         self.ledger.replace(self.doc.text.as_str(), bytes, text);
         let change = self.doc.replace(range, text, &mut self.replaced)?;
         self.breaks |= text.contains(['\n', '\r']);
@@ -1479,6 +1491,7 @@ impl TextStoreEdit for Session<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::text::replaced::Replaced;
     use flui_foundation::geometry::Rect;
     use flui_objects::FieldLines;
     use flui_view::{BoxedView, ViewExt as _};
@@ -1515,7 +1528,7 @@ mod tests {
             let ids =
                 |doc: &Doc| -> Vec<_> { doc.text.placeholders().map(|chip| chip.id()).collect() };
             let before = ids(&doc);
-            doc.admit_breaks(&empty, lines);
+            doc.admit_breaks(&empty, lines, &mut Replaced::default());
             let text = format!(
                 "{}{}é",
                 format!("a\u{FFFC}{kept}").repeat(chips),

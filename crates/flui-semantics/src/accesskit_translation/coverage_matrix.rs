@@ -16,12 +16,13 @@ use smallvec::SmallVec;
 use super::{PublishView, to_node};
 use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::identity::AccessibilityNodeId;
+use crate::native_view::grafted_native_view;
 use crate::properties::HeadingLevel;
 use crate::role::{LiveSetting, SemanticsRole};
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled};
 use crate::{CellPosition, NumericRange, SemanticsAction, SetSize, SortDirection, TableShape};
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
+use flui_foundation::{IdMint, NativeViewId, TextDirection};
 
 /// The window root every row's node hangs under.
 const ROOT: NodeId = NodeId(u64::MAX);
@@ -193,7 +194,9 @@ fn every_published_attribute_reads_through_the_consumer() {
         fallback_label: _,
         keyboard_shortcut: _,
         language: _,
+        words_language: _,
         url: _,
+        native_view: _,
         role_description: _,
         custom_actions: _,
         scroll_position: _,
@@ -686,6 +689,15 @@ fn every_published_attribute_reads_through_the_consumer() {
             |n| n.data().language() == Some("fr-FR"),
         ),
         Row::new(
+            "words language",
+            R::None,
+            |a| {
+                a.label = Some("Bonjour".into());
+                a.rare_mut().words_language = Some("fr".into());
+            },
+            |n| n.data().language() == Some("fr"),
+        ),
+        Row::new(
             "url",
             R::Link,
             |a| {
@@ -693,6 +705,12 @@ fn every_published_attribute_reads_through_the_consumer() {
                 a.rare_mut().url = Some("https://example.org/docs".into());
             },
             |n| n.data().url() == Some("https://example.org/docs"),
+        ),
+        Row::new(
+            "native view",
+            R::None,
+            |a| a.rare_mut().native_view = IdMint::<NativeViewId>::new().next().ok(),
+            |n| grafted_native_view(n.data()) == Some(1),
         ),
         Row::new(
             "role description",

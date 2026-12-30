@@ -19,11 +19,13 @@ use crate::pipelines::{
 };
 use crate::shaders::keys::CoverageShaderSources;
 
-/// What tells apart the pipelines that composite a texture with no colour filter.
+/// What tells apart the pipelines that composite a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextureCompositeKey {
     pub(crate) blend: BlendKey,
     pub(crate) route: TexelRoute,
+    /// Whether a colour filter follows the read ([`ImageSourceFilter`](crate::record::image_source::ImageSourceFilter)).
+    pub(crate) filtered: bool,
     pub(crate) samples: Samples,
     pub(crate) depth_use: DepthUse,
 }
@@ -39,7 +41,6 @@ pub(crate) struct TextureCompositePipelines {
     composite_cache: FxHashMap<TextureCompositeKey, wgpu::RenderPipeline>,
     /// `None` on a device that binds no fourth group.
     filtered_layout: Option<PipelineLayout>,
-    filtered_composite_cache: FxHashMap<(BlendKey, TexelRoute), wgpu::RenderPipeline>,
     /// Keyed by the route and whether a colour filter follows.
     isolation_cache: FxHashMap<(TexelRoute, bool), (GroupLayout, wgpu::RenderPipeline)>,
 }
@@ -84,7 +85,6 @@ impl TextureCompositePipelines {
             composite_layout,
             composite_cache: FxHashMap::default(),
             filtered_layout,
-            filtered_composite_cache: FxHashMap::default(),
             isolation_cache: FxHashMap::default(),
         }
     }
@@ -95,14 +95,21 @@ impl TextureCompositePipelines {
         gpu: PipelineDevice<'_>,
         key: TextureCompositeKey,
     ) -> &wgpu::RenderPipeline {
+        let layout = if key.filtered {
+            self.filtered_layout.as_ref().expect(
+                "BUG: an image filter reaches its pipeline only where the device can build it",
+            )
+        } else {
+            &self.composite_layout
+        };
         self.composite_cache.entry(key).or_insert_with(|| {
             create_instanced_texture_pipeline(
                 gpu,
                 self.surface_format,
-                &self.composite_layout,
+                layout,
                 &BlendAssembly::of(
                     key.blend,
-                    shader_sources(key.route, false),
+                    shader_sources(key.route, key.filtered),
                     self.surface_format,
                 ),
                 "Texture Composite Pipeline",
@@ -127,6 +134,7 @@ impl TextureCompositePipelines {
                 shader: crate::shaders::TEXTURE_LENS,
                 blend_state: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 entry_point: "fs_main",
+                constants: &[],
             },
             "Glass Lens Pipeline",
             samples,
@@ -134,30 +142,27 @@ impl TextureCompositePipelines {
         )
     }
 
-    /// The pipeline that draws a decoded image through a colour filter.
-    pub(crate) fn filtered_composite(
-        &mut self,
+    /// The pipeline that mixes a quad with a copy of what is under it.
+    pub(crate) fn reading(
+        &self,
         gpu: PipelineDevice<'_>,
-        blend: BlendKey,
-        route: TexelRoute,
-    ) -> &wgpu::RenderPipeline {
-        let layout = self
-            .filtered_layout
-            .as_ref()
-            .expect("BUG: an image filter reaches its pipeline only where the device can build it");
-        self.filtered_composite_cache
-            .entry((blend, route))
-            .or_insert_with(|| {
-                create_instanced_texture_pipeline(
-                    gpu,
-                    self.surface_format,
-                    layout,
-                    &BlendAssembly::of(blend, shader_sources(route, true), self.surface_format),
-                    "Filtered decoded image",
-                    Samples::One,
-                    PassDepth::None,
-                )
-            })
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> wgpu::RenderPipeline {
+        create_instanced_texture_pipeline(
+            gpu,
+            self.surface_format,
+            &self.composite_layout,
+            &BlendAssembly {
+                shader: crate::shaders::TEXTURE_READING,
+                blend_state: None,
+                entry_point: "fs_main",
+                constants: crate::shaders::clamp_plus_constant(self.surface_format),
+            },
+            "Reading Quad Pipeline",
+            samples,
+            PassDepth::passthrough(depth_use),
+        )
     }
 
     /// The pipeline that draws a decoded image into the isolation pair, with the layout of its
@@ -308,7 +313,7 @@ pub(crate) fn create_instanced_texture_pipeline(
             vertex_entry: "vs_main",
             fragment_entry: assembly.entry_point,
             instance_layout: crate::record::instancing::TextureInstance::layout(),
-            constants: &[],
+            constants: assembly.constants,
         },
         samples,
         depth.state(),
@@ -334,11 +339,12 @@ mod tests {
     use crate::pipelines::variants::BlendKey;
     use crate::resources::texture_cache::TexelRoute;
 
-    /// A one-sample composite by `blend` over texels read by `route`.
-    const fn composite(blend: BlendKey, route: TexelRoute) -> TextureCompositeKey {
+    /// A one-sample composite by `blend` over texels read by `route`, through a colour filter where `filtered`.
+    const fn composite(blend: BlendKey, route: TexelRoute, filtered: bool) -> TextureCompositeKey {
         TextureCompositeKey {
             blend,
             route,
+            filtered,
             samples: Samples::One,
             depth_use: DepthUse::Absent,
         }
@@ -354,18 +360,13 @@ mod tests {
         let mut built = Vec::new();
         for blend in [BlendMode::SrcOver, BlendMode::Plus].map(BlendKey::Fixed) {
             for route in ROUTES {
-                let key = composite(blend, route);
-                for builds in [1, 0] {
-                    let _ = set.texture_composite(&device, key);
-                    assert_eq!(set.take_pipeline_builds(), builds, "{key:?}");
-                    let _ = set.filtered_texture_composite(&device, blend, route);
-                    assert_eq!(set.take_pipeline_builds(), builds, "filtered {key:?}");
+                for key in [false, true].map(|filtered| composite(blend, route, filtered)) {
+                    for builds in [1, 0] {
+                        let _ = set.texture_composite(&device, key);
+                        assert_eq!(set.take_pipeline_builds(), builds, "{key:?}");
+                    }
+                    built.push(set.texture_composite(&device, key).clone());
                 }
-                built.push(set.texture_composite(&device, key).clone());
-                built.push(
-                    set.filtered_texture_composite(&device, blend, route)
-                        .clone(),
-                );
             }
         }
         for route in ROUTES {

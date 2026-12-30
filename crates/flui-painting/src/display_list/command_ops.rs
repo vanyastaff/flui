@@ -254,6 +254,7 @@ impl DrawOp {
             | Self::Paragraph { .. }
             | Self::ParagraphShadow { .. }
             | Self::Image { .. }
+            | Self::NativeView { .. }
             | Self::ImageRegion { .. }
             | Self::ImageRepeat { .. }
             | Self::ImageNineSlice { .. }
@@ -296,6 +297,7 @@ impl DrawOp {
             | Self::Oval { .. }
             | Self::Path { .. }
             | Self::Image { .. }
+            | Self::NativeView { .. }
             | Self::ImageRegion { .. }
             | Self::ImageRepeat { .. }
             | Self::ImageNineSlice { .. }
@@ -508,6 +510,7 @@ impl DrawOp {
             | DrawOp::ImageRepeat { .. }
             | DrawOp::ImageNineSlice { .. }
             | DrawOp::Texture { .. }
+            | DrawOp::NativeView { .. }
             | DrawOp::Spatial { .. }
             | DrawOp::Vertices { .. }
             | DrawOp::MeshGradient { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
@@ -592,6 +595,7 @@ impl DrawOp {
             DrawOp::Image { dst, .. }
             | DrawOp::ImageRepeat { dst, .. }
             | DrawOp::ImageFiltered { dst, .. }
+            | DrawOp::NativeView { dst, .. }
             | DrawOp::Spatial { dst, .. } => Some(*dst),
             DrawOp::ImageNineSlice { placement, .. } => Some(resolve(payloads, *placement).dst),
             DrawOp::Texture { placement, .. } => Some(resolve(payloads, *placement).dst),

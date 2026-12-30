@@ -61,6 +61,9 @@ pub struct ScrollViewConfig {
     pub(crate) semantic_label: Option<String>,
     /// Take the keyboard focus when mounted.
     pub(crate) autofocus: bool,
+    /// Whether Tab stops at it: a control the user turns to pick a value, not a view onto stops of
+    /// its own.
+    pub(crate) is_tab_stop: bool,
 }
 
 impl Default for ScrollViewConfig {
@@ -77,6 +80,7 @@ impl Default for ScrollViewConfig {
             wheel_distances: WheelScrollDistances::default(),
             semantic_label: None,
             autofocus: false,
+            is_tab_stop: false,
         }
     }
 }

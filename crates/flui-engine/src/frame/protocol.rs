@@ -293,6 +293,9 @@ pub(crate) struct FrameProtocol {
     /// The shape every region is redrawn in whatever it is predicted to cost.
     #[cfg(any(test, feature = "testing"))]
     pinned_shape: Option<RegionShape>,
+    /// How the fills of every frame are drawn, whatever they are predicted to cost.
+    #[cfg(any(test, feature = "testing"))]
+    pinned_fills: Option<crate::record::batches::FillRoute>,
     /// Post-composition debug overlays enabled on this slot (ADR-0459 §4).
     overlays: DebugOverlays,
     /// Colour rotation counter for `DebugOverlays::RECORDED`, advanced after
@@ -321,6 +324,8 @@ impl FrameProtocol {
             owes_redraw: None,
             #[cfg(any(test, feature = "testing"))]
             pinned_shape: None,
+            #[cfg(any(test, feature = "testing"))]
+            pinned_fills: None,
             overlays: DebugOverlays::NONE,
             recorded_tint_phase: 0,
         }
@@ -654,6 +659,13 @@ impl FrameProtocol {
         self.pinned_shape = shape;
     }
 
+    /// The protocol whose every frame draws its fills by `route`.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn with_fills(mut self, route: crate::record::batches::FillRoute) -> Self {
+        self.pinned_fills = Some(route);
+        self
+    }
+
     /// Marks what closing `region` added, rect by rect.
     fn apply_closed(&mut self, region: flui_layer::DamageRegion, closed: flui_layer::DamageRegion) {
         use flui_layer::DamageRegion;
@@ -734,7 +746,10 @@ impl FrameProtocol {
         // A partial frame weighs only what it redraws, and has to match the
         // pixels it leaves alone (ADR-0515 §2).
         let is_partial = matches!(plan, FramePlan::RetainedPartial(_));
-        (cleanup.0.painter()).follow_fills(is_partial.then(|| self.retained.fills()));
+        let followed = is_partial.then(|| self.retained.fills());
+        #[cfg(any(test, feature = "testing"))]
+        let followed = self.pinned_fills.or(followed);
+        cleanup.0.painter().follow_fills(followed);
         let drawn = draw_frame(
             &mut self.retained,
             plan,

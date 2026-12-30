@@ -106,7 +106,7 @@ pub(crate) fn between_clips_that_share_no_point_a_transform_shows_nothing() {
     })
     .label("turned")
     .child(strips.next());
-    let scaled = box_node(RenderTransform::scale(0.5, 0.5))
+    let scaled = box_node(Mounted::new(RenderTransform::scale(0.5, 0.5)))
         .label("scaled")
         .child(strips.next());
     let between = drawn(|ctx| {

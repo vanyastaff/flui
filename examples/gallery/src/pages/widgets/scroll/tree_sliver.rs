@@ -49,8 +49,10 @@ fn row(row: &TreeRow<String>) -> BoxedView {
         (true, false) => "+ ",
         (true, true) => "- ",
     };
-    let label = ColoredBox::new(color)
-        .child(Padding::symmetric(12.0, 4.0).child(Text::new(format!("{marker}{}", row.node))));
+    let label = Text::new(format!("{marker}{}", row.node));
+    let label = ColoredBox::new(color).child(
+        Padding::symmetric(12.0, 0.0).child(Align::new(Alignment::CENTER_LEFT).child(label)),
+    );
     let controller = row.controller.clone();
     let node = row.node.clone();
     RawButton::new(label)

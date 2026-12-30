@@ -37,6 +37,7 @@
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
 use parley::{Layout, Line};
 
+use super::indent::box_for;
 use super::shape::Unpainted;
 
 /// How far past the width it broke at [`break_lines`] looks, in ems: a word or
@@ -84,8 +85,11 @@ impl StableWidths {
     /// compares the same sum with the width that a line's advance is.
     pub(super) fn of_lines_that_fit(layout: &Layout<Unpainted>, width: f32) -> Option<Self> {
         let widest = |layout: &Layout<Unpainted>| {
-            let advances = layout.lines().map(|line| line.metrics().advance);
-            advances.fold(0.0, f32::max)
+            let boxes = layout.lines().map(|line| {
+                let metrics = line.metrics();
+                box_for(metrics.advance, metrics.indent)
+            });
+            boxes.fold(0.0, f32::max)
         };
         all_fit(layout, width).then(|| Self::around(width, widest(layout), f32::INFINITY))
     }
@@ -102,6 +106,14 @@ impl StableWidths {
             current: width,
             min: min.min(width),
             max: max.max(width),
+        }
+    }
+
+    /// The same widths, and the ones down to `min`.
+    pub(super) fn down_to(self, min: f32) -> Self {
+        Self {
+            min: min.min(self.min),
+            ..self
         }
     }
 
@@ -128,7 +140,7 @@ pub(super) fn all_fit(layout: &Layout<Unpainted>, width: f32) -> bool {
         let metrics = line.metrics();
         !is_wrapped(line.break_reason())
             && metrics.hanging_advance <= 0.0
-            && metrics.advance <= width
+            && metrics.advance <= width - metrics.indent
     })
 }
 
@@ -243,6 +255,7 @@ struct LineEnd {
     reason: BreakReason,
     advance: f32,
     hanging: f32,
+    indent: f32,
 }
 
 impl LineEnd {
@@ -251,12 +264,13 @@ impl LineEnd {
             reason: line.reason,
             advance: line.metrics.advance,
             hanging: line.metrics.hanging_advance,
+            indent: line.metrics.indent,
         }
     }
 
-    /// The width the line needs: its trailing whitespace hangs past it.
+    /// The width of box the line needs, but for a rounding: its trailing whitespace hangs past it.
     fn visible(self) -> f32 {
-        self.advance - self.hanging
+        self.advance - self.hanging + self.indent
     }
 }
 

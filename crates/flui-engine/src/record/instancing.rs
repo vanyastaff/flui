@@ -756,6 +756,14 @@ impl TextureInstance {
         self
     }
 
+    /// The same quad, which reads one level of its texture, mixed with a copy of what is under it whose
+    /// first texel holds the root pixel at `corner` (`texture_reading.wgsl`).
+    #[must_use]
+    pub(crate) const fn with_copy_from(mut self, corner: [f32; 2]) -> Self {
+        self.far = [corner[0], corner[1], 0.0, 0.0];
+        self
+    }
+
     /// Set a validated device-space affine quad while preserving UV and clip.
     pub(crate) fn with_quad(mut self, origin: [f32; 2], x: [f32; 2], y: [f32; 2]) -> Self {
         self.origin_and_x = [origin[0], origin[1], x[0], x[1]];

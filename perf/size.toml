@@ -15,3 +15,27 @@ crates_linux = 278
 crates_macos = 212
 crates_wasm32 = 181
 crates_windows = 217
+
+# The counter's machine code on Linux by crate, when `counter_release_bytes` was
+# set: `size` prints the growth beside each, so a rise names its crate. No crate
+# has a limit. The lines move together with that one, from the same log.
+[size.counter_code]
+dependencies = 7423354
+flui_animation = 90182
+flui_app = 711188
+flui_engine = 2325506
+flui_foundation = 386742
+flui_interaction = 1268124
+flui_layer = 370650
+flui_log = 24036
+flui_native = 1762227
+flui_objects = 120033
+flui_painting = 1159065
+flui_platform = 212846
+flui_protocol = 30774
+flui_rendering = 584400
+flui_runtime = 751998
+flui_scheduler = 106226
+flui_semantics = 226414
+flui_view = 553379
+flui_widgets = 185945

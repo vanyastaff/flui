@@ -467,7 +467,8 @@ enum Commands {
         #[arg(long)]
         goldens: bool,
 
-        /// Take the frame of each golden that differs, or has no picture yet, as its picture
+        /// Take the frame of each golden that differs, or has no picture yet, as its picture, and the
+        /// layout of each screen held to a file as that file
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
 
@@ -589,6 +590,48 @@ enum Commands {
     Emulators {
         #[command(subcommand)]
         subcommand: EmulatorSubcommand,
+    },
+
+    /// Find what is wrong with the app and where it is slow, in one run
+    ///
+    /// Builds the app, starts it and explores it by itself: taps, typing,
+    /// scrolling. Prints a score from 0 to 100 and under it the failures with
+    /// the steps that reach them, the steps whose frames ran late with the view
+    /// that took the time, the defects of each screen, and the ways there and
+    /// back that leave memory behind each time. Exits 1 when it found a
+    /// failure.
+    Check {
+        /// Check this example of the package in place of its binary
+        #[arg(long, value_name = "NAME", conflicts_with = "package")]
+        example: Option<String>,
+        /// Check the binary of this package of the workspace
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
+        /// Choose the steps from this seed
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        seed: u64,
+        /// Take at most this many steps
+        #[arg(long, value_name = "N", default_value_t = 200)]
+        steps: u32,
+        /// Take no step once this time went by, such as `30s` or `2m`; the ways
+        /// there and back are then repeated for as long again at most, and a failure
+        /// found is shortened for as long again
+        #[arg(long = "for", value_name = "TIME", default_value = "45s", value_parser = commands::mcp::time)]
+        lasting: std::time::Duration,
+        /// Fail when the score, from 0 to 100, is under this
+        #[arg(long, value_name = "SCORE", value_parser = clap::value_parser!(u8).range(0..=100))]
+        min_score: Option<u8>,
+        /// Compare with the report an earlier check kept in this file, and fail
+        /// for a failure, a kind of defect or a way that leaves memory behind that
+        /// one had not, in place of every failure
+        #[arg(long, value_name = "FILE")]
+        against: Option<PathBuf>,
+        /// Keep the report in this file, for a later `--against`
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// What the app is started with
+        #[arg(last = true, value_name = "ARGS")]
+        args: Vec<String>,
     },
 
     /// Frame performance across runs
@@ -1272,6 +1315,27 @@ fn main() {
             EmulatorSubcommand::Launch { name } => commands::emulators::execute_launch(&name),
         },
 
+        Commands::Check {
+            example,
+            package,
+            seed,
+            steps,
+            lasting,
+            min_score,
+            against,
+            save,
+            args,
+        } => commands::check::execute(&commands::check::CheckArgs {
+            example,
+            package,
+            seed,
+            steps,
+            lasting,
+            min_score,
+            against,
+            save,
+            args,
+        }),
         Commands::Perf { subcommand } => match subcommand {
             PerfSubcommand::Record {
                 output,

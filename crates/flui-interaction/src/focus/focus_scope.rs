@@ -18,6 +18,7 @@ use flui_foundation::geometry::Rect;
 use flui_foundation::panic::RecoveryScope;
 use flui_foundation::{AtomicIdMint, ChangeNotifier, ReadingPlace};
 use flui_platform::input::keyboard::KeyEvent;
+use smallvec::SmallVec;
 use thiserror::Error;
 
 use super::manager::FocusClosePanic;
@@ -205,9 +206,29 @@ pub enum FocusCause {
     Programmatic,
     /// Keyboard traversal (Tab, arrows, a list's own navigation keys).
     Traversal,
+    /// Keyboard traversal that goes back (Shift+Tab, the arrows up and left): it comes to a node
+    /// from its end, which matters to one whose parts take the focus by themselves, as a view of
+    /// the system does.
+    TraversalBack,
     /// Assistive technology moved focus (UI Automation `SetFocus`, an
     /// accessibility focus action).
     Assistive,
+}
+
+impl FocusCause {
+    /// The keyboard went through the page, either way.
+    #[must_use]
+    pub const fn is_traversal(self) -> bool {
+        matches!(self, Self::Traversal | Self::TraversalBack)
+    }
+
+    /// What a step `direction` through the page causes.
+    const fn of_a_step(direction: TraversalDirection) -> Self {
+        match direction {
+            TraversalDirection::Forward => Self::Traversal,
+            TraversalDirection::Backward => Self::TraversalBack,
+        }
+    }
 }
 
 /// Where Tab entering a traversal unit puts the focus ([`TraversalEntry`]).
@@ -963,9 +984,13 @@ impl FocusNode {
         self.parent.borrow().as_ref().and_then(Weak::upgrade)
     }
 
-    /// Snapshot the child list.
-    pub fn children(&self) -> Vec<Rc<FocusNode>> {
-        self.children.borrow().clone()
+    /// The children as they are now, in the order they were attached: a child attached or removed
+    /// while they are gone through changes nothing of it. Up to four are listed without an
+    /// allocation, as most nodes have.
+    pub fn children(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Rc<FocusNode>> + ExactSizeIterator + use<> {
+        SmallVec::<[_; 4]>::from_iter(self.children.borrow().iter().cloned()).into_iter()
     }
 
     /// Current traversal geometry.
@@ -1268,16 +1293,13 @@ impl FocusNode {
         &self,
         recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
     ) {
-        let mut stack = self.children();
-        stack.reverse();
+        let mut stack: Vec<_> = self.children().rev().collect();
         while let Some(node) = stack.pop() {
             if node.own_can_request_focus() {
                 node.notify_listeners_in_round(recovery);
             }
             if node.allows_descendant_focus() {
-                let mut children = node.children();
-                children.reverse();
-                stack.extend(children);
+                stack.extend(node.children().rev());
             }
             recovery.retire(node);
         }
@@ -1459,6 +1481,13 @@ impl FocusNode {
         }
     }
 
+    /// What brought the primary focus to this node, while it has it.
+    #[must_use]
+    pub fn focus_cause(&self) -> Option<FocusCause> {
+        let manager = self.manager()?;
+        self.has_primary_focus().then(|| manager.primary_cause())
+    }
+
     /// Whether this node has primary focus and the presentation is in
     /// keyboard modality: the last focus move came from traversal or
     /// assistive technology, or a key was pressed since the last pointer
@@ -1605,8 +1634,7 @@ impl FocusNode {
 
     /// Iterate depth-first over descendants in sibling attachment order.
     pub fn descendants(&self) -> impl Iterator<Item = Rc<FocusNode>> {
-        let mut stack = self.children();
-        stack.reverse();
+        let stack: Vec<_> = self.children().rev().collect();
         DescendantIterator { stack }
     }
 
@@ -2044,7 +2072,7 @@ impl FocusNode {
             } else {
                 let children = node.children();
                 stack.push((node, true));
-                stack.extend(children.into_iter().rev().map(|child| (child, false)));
+                stack.extend(children.rev().map(|child| (child, false)));
             }
         }
         let mut retired = Vec::with_capacity(nodes.len());
@@ -2185,7 +2213,7 @@ impl OrphanMarker {
 fn following_candidates(root: &Rc<FocusNode>, removed: &Rc<FocusNode>) -> Vec<Weak<FocusNode>> {
     let mut following = Vec::new();
     let mut passed = false;
-    let mut stack: Vec<_> = root.children().into_iter().rev().collect();
+    let mut stack: Vec<_> = root.children().rev().collect();
     while let Some(node) = stack.pop() {
         if Rc::ptr_eq(&node, removed) {
             passed = true;
@@ -2197,7 +2225,7 @@ fn following_candidates(root: &Rc<FocusNode>, removed: &Rc<FocusNode>) -> Vec<We
         if passed && node.is_traversal_unit() {
             continue;
         }
-        stack.extend(node.children().into_iter().rev());
+        stack.extend(node.children().rev());
     }
     following
 }
@@ -2310,7 +2338,7 @@ impl Iterator for DescendantIterator {
 
     fn next(&mut self) -> Option<Self::Item> {
         let node = self.stack.pop()?;
-        for child in node.children().into_iter().rev() {
+        for child in node.children().rev() {
             self.stack.push(child);
         }
         Some(node)
@@ -2742,12 +2770,12 @@ impl FocusScopeNode {
                 return false;
             };
             let step = super::traversal::linear_step(&manager, cursor.as_ref(), &scope, direction);
-            return Self::perform_with_manager(&manager, step);
+            return Self::perform_with_manager(&manager, step, direction);
         }
         let Ok(cursor) = self.cursor_for(current) else {
             return false;
         };
-        self.perform(self.step(cursor.as_ref(), direction))
+        self.perform(self.step(cursor.as_ref(), direction), direction)
     }
 
     /// Resolve a step, following parent-scope edge behavior.
@@ -2775,10 +2803,10 @@ impl FocusScopeNode {
         }
     }
 
-    fn perform(&self, step: ResolvedStep) -> bool {
+    fn perform(&self, step: ResolvedStep, direction: TraversalDirection) -> bool {
         match step {
             ResolvedStep::Focus(node) => matches!(
-                enter(&node, FocusCause::Traversal),
+                enter(&node, FocusCause::of_a_step(direction)),
                 FocusRequestOutcome::Focused | FocusRequestOutcome::Queued
             ),
             ResolvedStep::Unfocus => {
@@ -2791,14 +2819,18 @@ impl FocusScopeNode {
         }
     }
 
-    pub(crate) fn perform_with_manager(manager: &FocusManager, step: ResolvedStep) -> bool {
+    pub(crate) fn perform_with_manager(
+        manager: &FocusManager,
+        step: ResolvedStep,
+        direction: TraversalDirection,
+    ) -> bool {
         match step {
             ResolvedStep::Focus(node) => {
                 let mut failure = FocusClosePanic::for_rejection(node.close_mode());
                 let target = node.entry_target(&mut failure);
                 let guard = manager.notification_failure_scope(failure.preserving());
                 let accepted = failure
-                    .invoke(|| manager.request_focus(&target, FocusCause::Traversal))
+                    .invoke(|| manager.request_focus(&target, FocusCause::of_a_step(direction)))
                     .unwrap_or(false);
                 guard.preserve(failure.preserving());
                 failure.retire(target);
@@ -2813,6 +2845,17 @@ impl FocusScopeNode {
                 false
             }
             ResolvedStep::None | ResolvedStep::RetryInParent => false,
+        }
+    }
+
+    /// Makes `node`, a descendant, the one [`set_first_focus`](Self::set_first_focus) goes to while
+    /// nothing in this scope had the focus: the wish of an `autofocus` that a scope closed to the
+    /// focus refused.
+    pub fn prefer_first_focus(&self, node: &Rc<FocusNode>) {
+        if self.focused_child().is_none() && self.inner.has_descendant_node(node) {
+            self.focus_history
+                .borrow_mut()
+                .push_front(Rc::downgrade(node));
         }
     }
 
@@ -2930,10 +2973,10 @@ fn is_traversable(node: &Rc<FocusNode>) -> bool {
 /// candidate: its descendants are not.
 pub(super) fn traversal_candidates(root: &Rc<FocusNode>) -> Vec<Rc<FocusNode>> {
     let mut candidates = Vec::new();
-    let mut stack: Vec<_> = root.children().into_iter().rev().collect();
+    let mut stack: Vec<_> = root.children().rev().collect();
     while let Some(node) = stack.pop() {
         if !node.is_traversal_unit() {
-            stack.extend(node.children().into_iter().rev());
+            stack.extend(node.children().rev());
         }
         if is_traversable(&node) {
             candidates.push(node);

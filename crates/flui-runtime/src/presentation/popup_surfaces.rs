@@ -55,14 +55,23 @@ impl PresentationState {
         first
     }
 
-    /// Asks the window to show each popup whose page this frame's layout placed, before the frame
-    /// is painted ([`WindowSource::show_laid_out`](flui_view::__runtime::WindowSource::show_laid_out)).
-    /// A frame of a window with no popup open reads nothing.
-    pub(crate) fn show_popups(&self) {
-        let window = self.window_control.borrow().clone();
-        let Some(window) = window.filter(|window| window.has_popups()) else {
+    /// Asks the window for what this frame's layout gave a place, before the frame is painted: to
+    /// make each new native view
+    /// ([`WindowSource::mount_laid_out`](flui_view::__runtime::WindowSource::mount_laid_out)) and to
+    /// show each popup
+    /// ([`WindowSource::show_laid_out`](flui_view::__runtime::WindowSource::show_laid_out)). A frame
+    /// of a window with no popup open reads nothing of the tree.
+    pub(crate) fn show_laid_out(&self) {
+        let Some(window) = self.window_control.borrow().clone() else {
             return;
         };
+        if window.awaits_native_views() {
+            let sizes = self.renderer().root_pipeline_owner().clone();
+            window.mount_laid_out(|node| sizes.with(|owner| owner.box_size(node)));
+        }
+        if !window.has_popups() {
+            return;
+        }
         let corners: Vec<(PopupId, Point<f64>)> =
             self.renderer().root_pipeline_owner().with(|owner| {
                 owner
@@ -76,6 +85,20 @@ impl PresentationState {
         window.show_laid_out(|popup| {
             let mut pages = corners.iter().rev();
             pages.find_map(|(id, corner)| (*id == popup).then_some(*corner))
+        });
+    }
+
+    /// Tells the window which of its native views an assistive technology finds in the tree this
+    /// frame published: every one while none is published.
+    pub(crate) fn show_native_views_to_readers(&self) {
+        let Some(window) = self.window_control.borrow().clone() else {
+            return;
+        };
+        window.show_views_to_readers(|view| {
+            self.pipeline().with(|pipeline| {
+                let semantics = pipeline.semantics_owner();
+                (semantics.and_then(|owner| owner.publishes_native_view(view))).unwrap_or(true)
+            })
         });
     }
 }

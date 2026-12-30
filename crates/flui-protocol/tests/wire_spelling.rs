@@ -10,10 +10,10 @@ use flui_protocol::input::{TypeMode, TypeTextParams};
 use flui_protocol::method::{MethodEffect, ServedBy, Tier};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::Actionability, act::ActionabilityCheck, act::EffectKind,
-    act::EffectUnit, app::AppConfigReading, audit::AuditReport, audit::AuditRule, error::ErrorCode,
-    error::ErrorObject, error::HandleKind, events::Event, events::EventName,
-    geometry::LogicalInsets, input::DeviceClass, input::Direction, input::InputKind,
-    input::InputParams, input::InputPath, input::Journal, input::PointerButton,
+    act::EffectUnit, app::AppConfigReading, app::AppMemoryReading, audit::AuditReport,
+    audit::AuditRule, error::ErrorCode, error::ErrorObject, error::HandleKind, events::Event,
+    events::EventName, geometry::LogicalInsets, input::DeviceClass, input::Direction,
+    input::InputKind, input::InputParams, input::InputPath, input::Journal, input::PointerButton,
     input::PointerDevice, input::PressKeysParams, input::ScrollUnit,
     input::ScrollUntilVisibleParams, input::SwipeParams, input::TapParams,
     input_recording::Brightness, locator::LocateParams, locator::Locator, locator::Matches,
@@ -638,6 +638,16 @@ fn a_configuration_names_a_directory_and_a_hook_and_carries_neither() {
         "storage": {"dir": "custom", "placement": true},
         "installed": ["dev_agent", "input_tap"],
     }));
+}
+
+#[test]
+fn a_heap_is_counted_or_says_why_it_is_not() {
+    let counted: AppMemoryReading =
+        round_trips(json!({"heap": {"kind": "in_use", "bytes": 13_291_820}}));
+    assert_eq!(counted.heap.bytes(), Some(13_291_820));
+    let not: AppMemoryReading =
+        round_trips(json!({"heap": {"kind": "not_measured", "reason": "nobody counts it"}}));
+    assert_eq!(not.heap.bytes(), None);
 }
 
 #[test]

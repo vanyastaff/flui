@@ -147,6 +147,10 @@ impl GpuContext {
         if self.rebuilding || self.domain.is_lost() {
             return Err(Error::DeviceLost);
         }
+        // Before the frame's formats are read: it may have the surface configured anew.
+        if let Some((window, gpu)) = self.window_slot(slot) {
+            window.fit_native_views(&gpu)?;
+        }
         let Some(target) = self.draw_target(slot, draw)? else {
             return Ok(Some(PresentOutcome::NotShown));
         };
@@ -209,6 +213,11 @@ impl GpuContext {
             self.swap_poisoned(slot, &mut painter);
         }
         scene_images::take_back(&mut self.slots, &mut painter);
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        {
+            let printed = painter.print_recordings(None);
+            self.printed = printed.filter(|_| drawn.is_some());
+        }
         self.hold_cut_panic(slot, draw, &mut painter, &mut caught);
         let Some(drawn) = drawn else {
             let mut clean = self.drop_torn_painter(painter, &mut caught);
@@ -369,6 +378,9 @@ impl GpuContext {
             SlotDraw::Frame { at, .. } => at,
             SlotDraw::Capture | SlotDraw::Lent { .. } => TrackTime::REST,
         });
+        painter.show_no_native_views();
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _none = painter.print_recordings(self.printed.take());
         self.note_lineage(slot, scene.version(), painter);
         painter.set_active_slot(Some(slot));
         self.lend_textures(slot, painter)

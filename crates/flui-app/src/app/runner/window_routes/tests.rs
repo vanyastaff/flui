@@ -4,8 +4,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::{IdMint, PopupId};
+use flui_foundation::{IdMint, NativeViewId, PopupId};
 use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupDismissal, PopupEvent};
 use flui_platform::{
     Availability, CloseDecision, DispatchEventResult, EventTime, FrameOutcome, FrameRequest,
@@ -547,6 +548,47 @@ fn every_popup_report_reaches_its_route_in_order() {
     );
 }
 
+/// Reports of native views reach their route in order, one made from inside the route after it,
+/// and one that failed the route loses none behind it.
+///
+/// Red-check: call the slot without keeping the report, and the one made from inside the route
+/// is lost.
+fn every_native_view_report_reaches_its_route_in_order() {
+    let ids = flui_foundation::IdMint::<NativeViewId>::new();
+    let (page, map) = (ids.next().expect("an id"), ids.next().expect("an id"));
+
+    let routes = WindowRoutes::new();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let window = Rc::downgrade(&routes);
+    routes.native_view(page, NativeViewEvent::Ready);
+    routes.route_native_view(move |id, event| {
+        log.borrow_mut().push((id, event.clone()));
+        if event == NativeViewEvent::Focused {
+            let window = window.upgrade().expect("live routes");
+            window.native_view(map, NativeViewEvent::Ready);
+            assert_eq!(log.borrow().len(), 2, "not from inside the route");
+            panic!("the route fails");
+        }
+    });
+    routes.native_view(page, NativeViewEvent::Focused);
+    let held = super::super::terminal::take_terminal().expect("the route's panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("the route fails")
+    );
+    routes.native_view(page, NativeViewEvent::Placed);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            (page, NativeViewEvent::Ready),
+            (page, NativeViewEvent::Focused),
+            (map, NativeViewEvent::Ready),
+            (page, NativeViewEvent::Placed),
+        ]
+    );
+}
+
 /// A route that sets its successor and then panics is displaced, and
 /// destroyed under containment: a capture whose drop panics too leaves the
 /// route's own failure the one the window holds, and the successor is reached.
@@ -655,6 +697,10 @@ fn window_routes_contract() {
         (
             "every popup report reaches its route in order",
             every_popup_report_reaches_its_route_in_order,
+        ),
+        (
+            "every native view report reaches its route in order",
+            every_native_view_report_reaches_its_route_in_order,
         ),
         (
             "the input route hears everything before it in order",

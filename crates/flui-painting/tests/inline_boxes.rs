@@ -13,7 +13,7 @@ use flui_painting::testing::{
 use flui_painting::typography::{
     FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
     PlaceholderSpan, SharedText, TextAlign, TextBaseline, TextDecoration, TextDecorationSkipInk,
-    TextOverflow, TextPosition, TextSpan, TextStyle,
+    TextIndent, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
 };
 use flui_painting::{
     DrawOp, GlyphFill, LongTextPainter, TextConstraints, TextContext, TextLayoutError,
@@ -1209,7 +1209,9 @@ fn a_box_below_the_baseline_leaves_the_ideographic_baseline_at_the_foot_of_the_t
             .with_child(measured())
             .with_child(TextSpan::new(" and words that go on past the line"))
             .with_child(styled("\nmore", 40.0));
-        let mut painter = painter(broken).with_wrap(false).with_overflow(overflow);
+        let mut painter = painter(broken)
+            .with_wrap(TextWrap::NoWrap)
+            .with_overflow(overflow);
         for under in [1.0, 60.0] {
             lay_out(&mut painter, &mut context(), 100.0, &[hanging(under)]).expect("lays out");
             let foot = foot(&painter);
@@ -1511,7 +1513,7 @@ fn a_placeholder_rect_follows_its_line_to_another_width() {
         )
         .with_text_align(TextAlign::Center)
         // Cut lines that end at hard breaks move in place, without a new layout.
-        .with_wrap(false)
+        .with_wrap(TextWrap::NoWrap)
         .with_overflow(TextOverflow::Ellipsis)
     };
     let (mut moved, mut context) = (centred(), context());
@@ -1691,7 +1693,11 @@ fn a_cut_line_is_as_tall_as_what_it_shows() {
             } else {
                 TextOverflow::Visible
             })
-            .wrap(cut);
+            .wrap(if cut {
+                TextWrap::Wrap
+            } else {
+                TextWrap::NoWrap
+            });
         context.shape(&spec).expect("lays out").metrics().height
     };
     for (name, pieces, sizes, shown, shown_sizes) in rows {
@@ -1775,7 +1781,7 @@ fn a_first_line_cut_at_a_hard_break_leaves_its_own_hidden_text_out() {
     ];
     let (spans, boxes) = paragraph(&pieces, &[(5.0, 5.0)]);
     let cut = spec(&spans, &boxes, 100.0)
-        .wrap(false)
+        .wrap(TextWrap::NoWrap)
         .overflow(TextOverflow::Ellipsis);
     let metrics = context().shape(&cut).expect("lays out").metrics();
     let under = metrics.ideographic_baseline - metrics.alphabetic_baseline;
@@ -2057,4 +2063,28 @@ fn a_prepended_mark_takes_none_of_a_written_object_character() {
         panic!("one box: {selected:?}");
     };
     assert!(near(selected.rect.width(), alone), "{selected:?}, {alone}");
+}
+
+/// The narrowest and the widest width of an indented text have room for its indent with boxes of
+/// another size too.
+#[test]
+fn an_indent_stays_beside_a_box_of_another_size() {
+    let mut context = context();
+    let boxes = [sized(90.0, 10.0)];
+    let mut of = |indent| {
+        let mut painter = painter(root("").with_child(measured())).with_indent(indent);
+        lay_out(&mut painter, &mut context, WIDE, &[sized(60.0, 10.0)]).expect("lays out");
+        let asked = widths(&painter, &mut context, [&boxes, &boxes]);
+        lay_out(&mut painter, &mut context, asked.0, &boxes).expect("lays out");
+        assert!(painter.width() <= asked.0, "{indent:?}");
+        (asked, only_rect(&painter).left())
+    };
+    let ((least, most), left) = of(TextIndent::None);
+    let ((indented, widest), stands_in) = of(TextIndent::FirstLine(1.5));
+    let by = 1.5 * SIZE;
+    assert!(
+        near(indented, least + by) && near(widest, most + by),
+        "{indented}, {widest} beside {least}, {most}"
+    );
+    assert!(near(stands_in, left + by), "{stands_in}");
 }

@@ -216,6 +216,8 @@ impl PipelineWarmup {
   ends, and the last to end says so in the log. An entry waits while another compiles its shaders: on
   Direct3D 12 two that ask at the same time compile a shader twice where nothing is kept, and with
   bytecode kept one thread would stand and wait for the other (ADR-0519).
+- **The threads run at the default priority.** A frame that needs a pipeline waits for the thread that is building it,
+  and on a loaded machine one of a lower priority would keep the frame waiting.
 - **A window's formats are ordered at its attach**, on a restored surface, on a change of its colour and
   for each slot of a rebuilt device, and every window frame orders the formats it draws in, which costs a
   few comparisons where they were ordered. An offscreen slot orders the registered programs and what draws

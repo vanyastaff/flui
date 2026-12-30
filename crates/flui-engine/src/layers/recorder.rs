@@ -5,6 +5,7 @@ use flui_foundation::{LayerFault, LeftOut, RasterCounters, geometry::Rect};
 use flui_layer::{
     Chunk, ClipRectLayer, EntryAddress, Layer, PopupView, SceneVersion, TransformLayer,
 };
+use flui_painting::DisplayList;
 use flui_painting::paint::Clip;
 
 use super::{
@@ -18,6 +19,7 @@ use crate::{
     record::{
         budget::ScopeFault,
         cache::{CachePolicy, ChunkOrigin, ChunkSlot},
+        compositor::GroupHalf,
         fault::{ErrorScope, error_scope},
     },
 };
@@ -151,6 +153,7 @@ pub(crate) fn record_pass(
         None => Some(cull.unwrap_or_else(|| backend.painter().viewport_bounds())),
         Some(_) => None,
     };
+    backend.painter_mut().back_native_views();
     let surfaces = MeshSurfaceScope(backend);
     let mut scratch = surfaces.0.painter_mut().take_walk_scratch();
     let mut recorder = Recorder {
@@ -287,7 +290,10 @@ impl Recorder<'_, '_> {
                 self.counters.recording_cache_hits.saturating_add(1);
             return;
         };
+        let drawn_at = site.key().filter(|_| chunk.draws_a_native_view());
+        self.backend.painter_mut().draw_native_views_of(drawn_at);
         dispatch_commands(chunk.commands(), self.backend);
+        self.backend.painter_mut().draw_native_views_of(None);
         let origin = match site {
             Site::Entry(version, at) => version.node(at.node).map(|node| ChunkOrigin {
                 slot: ChunkSlot {
@@ -309,6 +315,16 @@ impl Recorder<'_, '_> {
         }
     }
 
+    /// Records `list`, of which no recording is kept, in a scope of its own (ADR-0463 §1).
+    fn record_list(&mut self, site: Site<'_>, list: &DisplayList) {
+        let scope = self.backend.painter_mut().begin_list();
+        dispatch_commands(list, self.backend);
+        match scope.finish(self.backend.painter_mut(), None) {
+            None => (self.backend.painter_mut()).note_recorded_chunk(list.bounds()),
+            Some(kind) => self.leave_out(site, kind, list.bounds()),
+        }
+    }
+
     fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
         match layer {
             // On the popup's surface, not on this one (ADR-0536 §5).
@@ -321,16 +337,13 @@ impl Recorder<'_, '_> {
                 };
             }
             Layer::Picture(picture) => {
-                let scope = self.backend.painter_mut().begin_list();
-                dispatch_commands(picture.picture(), self.backend);
-                match scope.finish(self.backend.painter_mut(), None) {
-                    None => self
-                        .backend
-                        .painter_mut()
-                        .note_recorded_chunk(picture.picture().bounds()),
-                    Some(kind) => self.leave_out(site, kind, picture.picture().bounds()),
-                }
+                self.record_list(site, picture.picture());
                 return Step::Descend;
+            }
+            Layer::DecorationMotion(layer) => {
+                let at = self.backend.painter_mut().track_time();
+                self.record_list(site, &layer.picture_at(at));
+                return Step::SkipSubtree;
             }
             _ => {}
         }
@@ -354,13 +367,14 @@ impl Recorder<'_, '_> {
             }
             Layer::BackdropFilter(layer) => {
                 local = Some(layer.bounds());
-                let filter = layer.filter_at(self.backend.painter_mut().track_time());
+                let at = self.backend.painter_mut().track_time();
+                let (filter, lens) = (layer.filter_at(at), layer.lens_at(at));
                 match self.backend.painter_mut().record_backdrop_filter(
                     layer.bounds(),
                     &filter,
                     layer.blend_mode(),
                     layer.group(),
-                    layer.lens(),
+                    lens.as_ref(),
                 ) {
                     Ok(drawn) => {
                         kernels = drawn;
@@ -402,6 +416,30 @@ impl Recorder<'_, '_> {
         step
     }
 
+    /// Records the layer at `site` and what is under it as the two halves of a layer that holds a
+    /// native view (ADR-0577 §2), where it is drawn aside; `false` where it is recorded as any
+    /// other.
+    fn record_halves(&mut self, site: Site<'_>, item: &Item<'_>) -> bool {
+        let (Site::Entry(version, at), Item::Layer(layer)) = (site, item) else {
+            return false;
+        };
+        if !self.backend.painter().native_views().halve(at) || !self.backend.draws_aside(layer) {
+            return false;
+        }
+        for half in [GroupHalf::Covered, GroupHalf::Drawn] {
+            self.backend.painter_mut().begin_half(half);
+            if self.enter(site, item) == Step::Descend {
+                // Not culled: the layer cuts what it holds to the pixels it may change. The room of
+                // the walk around this one is in use.
+                let mut scratch = WalkScratch::default();
+                walk_scene_with_scratch(version, Some(at), None, &mut scratch, self);
+                self.exit(site, item);
+            }
+            self.backend.painter_mut().end_half();
+        }
+        true
+    }
+
     fn exit_layer(&mut self, site: Site<'_>, layer: &Layer) {
         match layer {
             Layer::Follower(_) => {
@@ -435,6 +473,9 @@ impl SceneVisitor for Recorder<'_, '_> {
             return Step::SkipSubtree;
         }
         self.backend.flush_active_transform();
+        if self.record_halves(site, item) {
+            return Step::SkipSubtree;
+        }
         if let Site::Node(version, id) = site {
             self.counters.nodes_entered = self.counters.nodes_entered.saturating_add(1);
             if let Some(node) = version.node(id) {

@@ -172,21 +172,40 @@ that would end after it fold into two that end with it, and so do all once they 
 it is sent, and a tick costs a sum over the points. One progress
 between two meshes would lose that speed, and a track for each number of each point would cost a hundred evaluations a
 tick on a mesh of 3 by 3. The command below the layer draws a mesh that fills its box, which bounds what any other shows
-there, and the engine keeps no recording of it. There is no
+there, and the engine keeps no recording of it. The lens of a `BackdropFilterLayer` is a `LensTrack`, the same sum of runs
+over the radii, bevel, depth, dispersion and light of a `GlassLens`. A number a lens leaves to its pane is a share of what
+the pane gives, so it blends with a stated one on a pane of any size; the light turns the short way round, and the curve of the
+corners is that of the last lens at once.
+
+A `DecorationMotionLayer` draws the decoration a `DecorationTrack` has, the fill, gradient, border, corners and shadows of a
+box at once, in place of its subtree, whose one command draws nothing and tells how far any decoration of the motion
+reaches: a tick repaints that. A track sent on blends what it shows into the new decoration by a weight that goes from one to
+zero. What it shows goes on moving under that, so a box turned midway goes on at the speed it had, where all the decorations
+blend evenly (`BoxDecoration::blends_evenly_with`): the same parts, in one shape, with gradients of one kind. Among others
+it is held as it stood: a blend of unlike ones switches at its half, and under another blend that would show as a flash of a
+decoration that was called off. Each blend is `BoxDecoration::lerp`, the one the
+tree animates by, so a motion looks the same whichever side draws it, with images, stops that differ and
+shapes among it. It blends six decorations at most; the ones before stand still, and little is left of them to see. A sum of runs, as a mesh has, would need every number of a
+decoration laid out in one list, and two decorations have different ones: another count of stops or shadows, a border on
+one side alone. A track for each part would need a layer for each, and their order to be that of the painter. The first
+decoration of a track can be a motion without end between two, evenly or there and back. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
-`RenderTransform::set_track` states a track from the render tree. A change of track on a layer
-that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
-`RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
-own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::with_track`
+A configuration states a track from the render tree by the hook `transform`, whose `Pose` carries it in
+place of the matrix (ADR-0521 §6), and `RenderObject::paint_effects` does in the old form. A change of
+track on a layer that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not
+repainted. `RenderAnimatedTransform::with_track` states the motion of the animated value in its own
+units, one track or a pair as the kind of movement asks, which takes the animation's place until it
+settles, and `RenderAnimatedOpacity::with_track`
 the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
-it is stated and settled by a paint of the boundary. `RenderAnimatedClip::with_track` states the one of the sides
+it is stated and settled by a paint of the boundary; `with_lens_track` states the one of its lens beside it. `RenderAnimatedClip::with_track` states the one of the sides
 and corners of its clip (`PaintClip`), and `RenderContainer::with_color_track` the one of its background, a fragment scope too
 (`PaintContext::with_tint`). `RenderAnimatedMeshGradient::with_track` states the one of its mesh
-(`PaintContext::draw_moving_mesh`). A painter states the one of a colour it draws in
+(`PaintContext::draw_moving_mesh`), and `RenderAnimatedDecoratedBox::with_track` the one of its decoration
+(`PaintContext::draw_moving_decoration`). A painter states the one of a colour it draws in
 (`CustomPaintContext::draw_in_moving_color`), and those of a drawing's transform and alpha, recorded once as it
 stands at rest inside a clip that stands (`CustomPaintContext::draw_in_motion`, an `InkMotion`): it is told when its tracks rest (`CustomPainter::motion_settled`) and called to
 paint again, so it runs at the start and at the end of the motion. A hit meets the shape at rest, whatever its time: the event's time moves what a track carries, and a
@@ -284,7 +303,7 @@ trait RenderObject { fn hit_test_transform(&self, size: Size, at: TrackTime) -> 
 ```
 
 The walk hands the query's time to each node's `hit_test_transform`, and a tracked
-`RenderTransform` answers `TransformLayer::sample`'s matrix for it: the function the painter
+node answers `TransformLayer::sample`'s matrix for it: the function the painter
 draws from. Where a raster thread draws the ticks the owner maps an event's time through the cadence
 it stated last (`TrackCadence::tick_drawn_at`), so the hit test reads the tick drawn at that time and
 not a time between two frames. Where the windows' frames draw them it reads the time of the last
@@ -378,6 +397,11 @@ end times the span, takes that slope away, so the value arrives with no velocity
 - `flui-layer` `a_repeating_track_is_even_however_long_it_runs`, and `flui-widgets`
   `motion::a_shimmer_sweeps_with_no_frame_of_the_tree` and
   `motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace`: the motion without end (§1, §2).
+- `flui-layer` `a_decoration_shows_what_the_tree_would`, `a_moving_decoration_stays_in_its_reach` and
+  `a_decoration_sent_elsewhere_midway_keeps_its_place_and_speed`,
+  `a_decoration_called_off_midway_switches_nothing_later`, `flui-engine`
+  `a_tick_of_a_decoration_draws_what_a_full_frame_does`, and `flui-widgets`
+  `moving_decoration::an_animated_decorated_box_states_its_motion_once`: a decoration in motion (§2).
 - `flui-runtime` `a_press_finds_the_tracks_where_the_last_frame_drew_them` and
   `a_hover_ends_in_the_frame_that_moves_the_box_away`: the time a hit test reads (§4).
 - `flui-engine` `tracks::a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner`

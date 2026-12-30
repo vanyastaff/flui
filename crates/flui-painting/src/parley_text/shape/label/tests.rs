@@ -12,7 +12,7 @@ use crate::styling::Color;
 use crate::text_layout::{FontCollection, TextContext};
 use crate::typography::{
     FontStyle, FontWeight, SharedText, TextAffinity, TextAlign, TextOverflow, TextPosition,
-    TextRange, TextStyle,
+    TextRange, TextStyle, TextWrap,
 };
 
 type Spans = Vec<(SharedText, Option<TextStyle>)>;
@@ -223,7 +223,7 @@ fn a_label_answers_as_its_lines_do() {
     let fonts = fonts();
     for case in cases() {
         for text_align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
-            for wrap in [true, false] {
+            for wrap in [TextWrap::Wrap, TextWrap::NoWrap] {
                 let spec = |(min_width, max_width)| ParagraphSpec {
                     spans: &case.spans,
                     inline_boxes: &[],
@@ -240,6 +240,7 @@ fn a_label_answers_as_its_lines_do() {
                     wrap,
                     overflow: TextOverflow::Visible,
                     hyphens: crate::typography::Hyphens::Manual,
+                    indent: crate::typography::TextIndent::None,
                     max_height: None,
                 };
                 let of = |context: &mut TextContext, within, purpose| {
@@ -260,7 +261,7 @@ fn a_label_answers_as_its_lines_do() {
                 for (at, first) in BOXES.into_iter().enumerate() {
                     let mut context = TextContext::new(&fonts);
                     let mut text = of(&mut context, first, Purpose::Commit);
-                    let place = format!("{} {text_align:?} wrap {wrap}", case.name);
+                    let place = format!("{} {text_align:?} {wrap:?}", case.name);
                     if first.1.is_none() {
                         assert_eq!(text.is_label(), case.is_label, "{place}");
                     }
@@ -299,9 +300,10 @@ fn on_the_left(spans: &[(SharedText, Option<TextStyle>)], max_width: f32) -> Par
         language: None,
         direction: TextDirection::Ltr,
         max_lines: None,
-        wrap: true,
+        wrap: TextWrap::Wrap,
         overflow: TextOverflow::Visible,
         hyphens: crate::typography::Hyphens::Manual,
+        indent: crate::typography::TextIndent::None,
         max_height: None,
     }
 }

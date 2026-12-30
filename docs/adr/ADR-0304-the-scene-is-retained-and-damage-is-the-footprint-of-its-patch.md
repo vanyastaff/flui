@@ -66,7 +66,8 @@
   has a stored bound hold under any upright scale above its node, where it took one below 1 as 1,
   and a blur reach as far along the axis a map stretches less as along the other. 2026-12-25: §4 keeps how
   far a turned pixel stands beside what a clip left in device pixels; it grew the box by a pixel's reach,
-  which a node took at a scale of 1 for a turn inside it.
+  which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
+  read each effect and slot whenever a child drew back from a side it alone held.
 
 ## Context and problem statement
 
@@ -370,10 +371,14 @@ clip that cuts the child away stands above its slot, and when half of the parent
 (`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,
 and reads a list of 10,000 rows for a row that repaints inside it; bounds that only grow, as this
 record had them, read O(depth) and keep every place a boundary ever drew; an extreme kept for each
-side over the slots, in a tree beside the content, answers any change in O(log entries), and makes
-each content carry and copy that tree whether or not a child ever draws back. The refit pays the fold
-only for the child that alone held a side
-([gap](../gaps.md#a-child-that-alone-held-a-side-folds-its-parent)). A footprint is a rect over what
+side over the slots, in a tree in the content, answers any change in O(log entries), and makes
+each content carry and copy that tree whether or not a child ever draws back. The refit keeps such a tree
+beside the versions instead, for the parents it folded last, eight of them: what runs of 16 slots under
+one parent draw, and runs of those runs. The first fold of a parent with 64 effects and slots or more
+reads them all, and one after it the 16 slots around each child that changed since and the runs over
+them, O(log entries). The tree tells of the last applied version alone, so what a refused or an unwound
+patch left is read again. A slot under an effect of its own is in no run and is read each time
+([gap](../gaps.md#a-partial-frame-asks-about-each-slot-of-a-long-list-alone)). A footprint is a rect over what
 may be scattered or turned, so it can over-report and never under-reports. A clip on the chain from
 the surface to a node cuts the node's footprint by the whole
 pixels it touches once mapped to the surface, since
@@ -773,13 +778,14 @@ footprints of that texture's users in the version it draws, closed under §6
 (`SceneVersion::texture_damage`, which reads the texture-user index and works in a
 `RedrawScratch` the host keeps between frames); a texture no entry draws damages nothing.
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
-damage was (`RasterBase::thresholded`, which `damage_for` answers through). A frame that carries a
+damage was: `RasterBase::damage_for` answers both together, so every host composes a frame's damage
+the same way. A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
 damage and its texture updates into the survivor (`executor/sender.rs`), and one the
 executor does not show (`NotShown`, a render error or panic) leaves the slot owing a full redraw
-(`owe_full(RESET)`), which its next frame draws with the updates it applied. A platform view is damaged on every frame it is drawn, because the platform gives
-no signal when its content changes; a per-view frame signal that damages it the way a texture
-frame does is a follow-up, not part of this decision. The performance overlay is versioned
+(`owe_full(RESET)`), which its next frame draws with the updates it applied. A new frame of a
+native view's own content damages nothing: the system composes it under the surface, and the scene
+holds the hole it shows through (ADR-0577 §1). The performance overlay is versioned
 content: the runtime publishes its readout as one chunk at a node of its own and records it
 again only when the readout changes (`the_overlay_records_its_readout_only_when_it_changes`), so
 a frame whose numbers hold still damages nothing.

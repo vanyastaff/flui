@@ -331,6 +331,7 @@ command_capabilities! {
     LockOrientation => locks_orientation,
     Popup => popups,
     MenuBar => menu_bar,
+    NativeView => native_views,
 }
 
 impl WindowCapabilities {
@@ -366,6 +367,7 @@ impl WindowCapabilities {
         locks_orientation: WindowCapability::NOT_ON_THIS_PLATFORM,
         popups: WindowCapability::NOT_ON_THIS_PLATFORM,
         menu_bar: WindowCapability::NOT_ON_THIS_PLATFORM,
+        native_views: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -412,6 +414,7 @@ impl WindowCapabilities {
         locks_orientation: WindowCapability::Native,
         popups: WindowCapability::Native,
         menu_bar: WindowCapability::Native,
+        native_views: WindowCapability::Native,
         reports_presentation: WindowCapability::Native,
         reports_keyboard_inset: WindowCapability::Native,
         reports_system_gestures: WindowCapability::Native,
@@ -652,6 +655,7 @@ impl WindowCapabilities {
             )) => Slot::TurnScreen,
             WindowCommand::Popup(_) => Slot::Popup,
             WindowCommand::MenuBar(_) => Slot::MenuBar,
+            WindowCommand::NativeView(_) => Slot::NativeView,
         })
     }
 
@@ -778,6 +782,9 @@ pub struct CapabilityParts {
     /// shows the menus of the window the user works in (macOS). Absent where an
     /// application's menus stand in its window.
     pub menu_bar: WindowCapability,
+    /// [`WindowCommand::NativeView`]: the window shows views of the system, such as a web page,
+    /// under its surface and through holes in its frames.
+    pub native_views: WindowCapability,
     /// [`FrameRequest::presented`](crate::FrameRequest::presented): the window
     /// reports when the frames presented into its surface reached the screen,
     /// on the event timeline.

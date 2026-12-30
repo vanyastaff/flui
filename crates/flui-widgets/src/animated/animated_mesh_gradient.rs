@@ -2,21 +2,19 @@
 
 use std::rc::Rc;
 
-use flui_animation::{Animatable, Animation, MotionSpec, Tween, Vsync};
+use flui_animation::{Animation, MotionSpec};
 use flui_foundation::CreationSite;
-use flui_layer::{MeshTrack, TrackSample, TrackTime};
+use flui_layer::MeshTrack;
 use flui_objects::RenderAnimatedMeshGradient;
 use flui_painting::styling::MeshGradient;
 use flui_rendering::protocol::BoxProtocol;
-use flui_scheduler::ClockSource;
-use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{
     Child, ConfiguredView, IntoView, RenderObjectContext, ViewState, impl_render_view,
 };
 
-use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
-use crate::animated::tracked_motion::{clock_of, raster_track};
+use crate::animated::implicitly_animated::MotionBuilder;
+use crate::animated::sent_motion::SentMotion;
 
 /// Fills its bounds with a [`MeshGradient`] behind its child, and moves to a new one through a
 /// transition: each point goes to its new place and each colour, in Oklab, to its new one.
@@ -93,133 +91,42 @@ impl std::fmt::Debug for AnimatedMeshGradient {
 }
 
 /// Owns the run, as a track or as the progress between two meshes.
+#[derive(Debug)]
 pub struct AnimatedMeshGradientState {
-    /// The two ends of a run the tree moves; the same mesh twice where a track draws the motion.
-    ends: Tween<MeshGradient>,
-    progress: ImplicitMotion<f64>,
-    /// `ends` at `progress`.
-    source: Rc<dyn Animation<MeshGradient>>,
-    /// The run stated last, kept after it settles until the tree moves the mesh instead.
-    track: Option<MeshTrack>,
-    clock: Option<ClockSource>,
-    vsync: Option<Vsync>,
-}
-
-impl std::fmt::Debug for AnimatedMeshGradientState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnimatedMeshGradientState")
-            .field("tracked", &self.track.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl AnimatedMeshGradientState {
-    fn follow(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
-        self.progress.bind_to(self.vsync.as_ref());
-    }
-
-    fn now(&self) -> TrackTime {
-        (self.clock.as_ref()).map_or(TrackTime::REST, |clock| TrackTime::now(clock))
-    }
-
-    /// The mesh shown at `now`.
-    fn shown(&self, now: TrackTime) -> MeshGradient {
-        match &self.track {
-            Some(track) => track.mesh_at(now),
-            None => self.ends.transform(self.progress.value()),
-        }
-    }
-
-    /// The motion to `mesh` from what is shown at `now` as a track; `None` where the tree is to
-    /// move it.
-    fn lay(&self, mesh: &MeshGradient, motion: &MotionSpec, now: TrackTime) -> Option<MeshTrack> {
-        if self.clock.is_none() || !self.vsync.as_ref().is_some_and(Vsync::runs_in_real_time) {
-            return None;
-        }
-        let whole = TrackSample {
-            value: 1.0,
-            velocity: 0.0,
-        };
-        let fade = raster_track(motion, now, whole, 0.0)?;
-        let under_way = match &self.track {
-            Some(track) => track.clone(),
-            None => MeshTrack::still(self.shown(now)),
-        };
-        under_way.try_sent(mesh.clone(), now, fade).ok()
-    }
-
-    fn retarget(&mut self, mesh: &MeshGradient, motion: &MotionSpec) {
-        if *mesh == self.ends.end {
-            // A motion change alone applies to a run the tree moves.
-            if self.track.is_none() {
-                self.progress.retarget(1.0, motion);
-            }
-            return;
-        }
-        let now = self.now();
-        let shown = self.shown(now);
-        let same_grid = (shown.columns(), shown.rows()) == (mesh.columns(), mesh.rows());
-        let track = if same_grid {
-            self.lay(mesh, motion, now)
-        } else {
-            None
-        };
-        let moves = same_grid && track.is_none();
-        let begin = if moves { shown } else { mesh.clone() };
-        let ends = Tween::new(begin, mesh.clone());
-        let source = Rc::new(ends.clone().animate(Rc::new(self.progress.stream())));
-        let origin = if moves { 0.0 } else { 1.0 };
-        let (ends_slot, source_slot, track_slot) =
-            (&mut self.ends, &mut self.source, &mut self.track);
-        // Installed as the run is admitted: a motion that is refused leaves the run as it was.
-        let mut replaced = None;
-        self.progress.restart_then(origin, 1.0, motion, || {
-            *ends_slot = ends;
-            *track_slot = track;
-            replaced = Some(std::mem::replace(source_slot, source));
-        });
-        drop(replaced);
-    }
+    motion: SentMotion<MeshTrack>,
 }
 
 impl StatefulView for AnimatedMeshGradient {
     type State = AnimatedMeshGradientState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let progress = ImplicitMotion::new("AnimatedMeshGradient", 1.0, 1.0, &self.motion);
-        let ends = Tween::new(self.mesh.clone(), self.mesh.clone());
+        let mesh = self.mesh.clone();
         AnimatedMeshGradientState {
-            source: Rc::new(ends.clone().animate(Rc::new(progress.stream()))),
-            ends,
-            progress,
-            track: None,
-            clock: clock_of(ctx),
-            vsync: None,
+            motion: SentMotion::new("AnimatedMeshGradient", mesh, &self.motion, ctx),
         }
     }
 }
 
 impl ViewState<AnimatedMeshGradient> for AnimatedMeshGradientState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.follow(ctx);
+        self.motion.bind(ctx);
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.follow(ctx);
+        self.motion.bind(ctx);
     }
 
     fn build(&self, view: &AnimatedMeshGradient, _ctx: &dyn BuildContext) -> impl IntoView {
-        let (source, shown) = (Rc::clone(&self.source), self.ends.begin.clone());
-        MovingMeshView::new(source, shown, view.child.clone()).with_track(self.track.clone())
+        let (source, shown) = (self.motion.source(), self.motion.begin().clone());
+        MovingMeshView::new(source, shown, view.child.clone()).with_track(self.motion.track())
     }
 
     fn did_update_view(&mut self, _old: &AnimatedMeshGradient, new_view: &AnimatedMeshGradient) {
-        self.retarget(&new_view.mesh, &new_view.motion);
+        (self.motion).retarget(new_view.mesh.clone(), &new_view.motion);
     }
 
     fn dispose(&mut self) {
-        self.progress.dispose();
+        self.motion.dispose();
     }
 }
 

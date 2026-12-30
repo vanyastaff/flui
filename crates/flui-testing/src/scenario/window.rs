@@ -2,6 +2,7 @@
 //! [`Tester`](super::Tester) mounts its view in.
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
+use flui_layer::testing::{Present, RasterizeError};
 use flui_platform::popup::PopupArea;
 use flui_platform::{InvalidInsets, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::LogicalInsets;
@@ -11,6 +12,7 @@ use flui_runtime::agent::wire_platform;
 use flui_runtime::owner_turn::CloseRequestHandler;
 use flui_view::navigation::OpenDeclarations;
 
+use crate::host::window_renderer::OpenRenderer;
 use crate::host::{AppRegistrations, HeadlessWindow};
 use flui_platform::testing::MemoryStorage;
 
@@ -224,6 +226,10 @@ pub struct TestWindow {
     popups: Option<PopupArea>,
     /// The system has a menu bar ([`TestWindow::system_menu_bar`]).
     has_menu_bar: bool,
+    /// What opens the renderer its frames are drawn by ([`TestWindow::drawn_by`]).
+    pub(crate) renderer: Option<OpenRenderer>,
+    /// The system shows views of its own in the window ([`TestWindow::native_views`]).
+    has_native_views: bool,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -241,6 +247,8 @@ impl std::fmt::Debug for TestWindow {
             .field("launch_url", &self.launch_url)
             .field("popups", &self.popups)
             .field("has_menu_bar", &self.has_menu_bar)
+            .field("renderer", &self.renderer)
+            .field("has_native_views", &self.has_native_views)
             .finish()
     }
 }
@@ -272,6 +280,8 @@ impl TestWindow {
             launch_url: None,
             popups: None,
             has_menu_bar: false,
+            renderer: None,
+            has_native_views: false,
         }
     }
 
@@ -298,6 +308,9 @@ impl TestWindow {
         }
         if self.has_menu_bar {
             headless = headless.with_menu_bar();
+        }
+        if self.has_native_views {
+            headless = headless.with_native_views();
         }
         headless
     }
@@ -354,6 +367,34 @@ impl TestWindow {
     #[must_use]
     pub fn system_menu_bar(mut self) -> Self {
         self.has_menu_bar = true;
+        self
+    }
+
+    /// Draw the window's frames with a renderer `open` opens for its size in device pixels, which
+    /// is given the damage a running application's is (ADR-0406 §5). A capture then holds
+    /// [`Seam::Raster`](crate::frame::Seam::Raster), what a renderer opened for it records to draw
+    /// the scene, and [`Seam::Pixels`](crate::frame::Seam::Pixels), the image the window's keeps, with the
+    /// scene's motion tracks at rest, and
+    /// [`Tester::recompute`](super::Tester::recompute) compares the image with the scene drawn whole by
+    /// a renderer opened for that alone: `open` answers one that has kept nothing at every call.
+    ///
+    /// Without this the frames are presented and not drawn.
+    #[must_use]
+    pub fn drawn_by(
+        mut self,
+        open: impl Fn((u32, u32)) -> Result<Box<dyn Present>, RasterizeError> + 'static,
+    ) -> Self {
+        self.renderer = Some(OpenRenderer::new(open));
+        self
+    }
+
+    /// Open the window where the system shows views of its own inside it, as a browser shows a
+    /// page in a page (ADR-0577).
+    /// [`TestPlatform::native_views`](super::TestPlatform::native_views) is what it shows. Without
+    /// this a `NativeView` keeps its placeholder.
+    #[must_use]
+    pub fn native_views(mut self) -> Self {
+        self.has_native_views = true;
         self
     }
 

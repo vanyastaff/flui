@@ -2,8 +2,6 @@
 //! [`ParagraphLayout`] paints, its runs naming their faces by blob, its glyphs
 //! placed in logical pixels, and the box its glyphs can ink (ADR-0416 §4).
 
-use std::sync::Arc;
-
 use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
@@ -199,6 +197,7 @@ impl ParagraphLayout {
         for shown in self.shown_lines() {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
+            painting.line = shown.baseline;
             let across = shown.start - start;
             let each = ends.is_some() || shown.hidden.is_some() || shown.hyphen.is_some();
             placed.clear();
@@ -243,7 +242,7 @@ impl ParagraphLayout {
             debug_assert_eq!(*known, ink, "BUG: a painting inks where its layout says");
         }
         ShapedParagraph {
-            text: Arc::clone(&self.shaping.text),
+            text: self.shaping.text.clone(),
             size: self.painted_size(),
             lines: self.kept(),
             ink,
@@ -313,6 +312,8 @@ struct Painting {
     coords: SmallVec<[i16; INLINE_COORDS]>,
     ink: InkBounds,
     rows: RunRows,
+    /// The baseline of the line being collected.
+    line: f32,
 }
 
 impl Painting {
@@ -397,6 +398,7 @@ impl Painting {
             synthesis,
             fill,
             baseline,
+            raised: self.line - baseline,
             glyphs: range32(glyph_start, self.glyphs.len()),
         });
     }

@@ -4,12 +4,15 @@
 use flui_foundation::TextDirection;
 use smallvec::SmallVec;
 
+use super::shaper::shaped_size;
 use super::shifted::shift_of;
+use crate::parley_text::indent::Indent;
 use crate::parley_text::inline_box::{self, InlineBoxSpec};
 use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{
-    BaselineShift, Hyphens, SharedText, TextAlign, TextLanguage, TextOverflow, TextStyle,
+    BaselineShift, Hyphens, SharedText, TextAlign, TextIndent, TextLanguage, TextOverflow,
+    TextStyle, TextWrap,
 };
 
 /// What one paragraph is shaped from.
@@ -46,14 +49,16 @@ pub struct ParagraphSpec<'a> {
     /// The lines the paragraph keeps; `None` or `Some(0)` keeps every line.
     /// Lines past it are dropped, and the metrics report `truncated`.
     pub max_lines: Option<usize>,
-    /// Whether lines break at `max_width`, and not at hard breaks alone.
-    pub wrap: bool,
+    /// Where lines end beside the hard breaks: whether `max_width` ends them, and how.
+    pub wrap: TextWrap,
     /// What is left out where the box is too narrow for a line or too low for
     /// one more, and what stands for it. The kept lines run past the box under
     /// `Visible` and `Clip` alike: whoever paints the paragraph clips it.
     pub overflow: TextOverflow,
     /// Whether a line that ends at a soft hyphen shows one.
     pub hyphens: Hyphens,
+    /// Which lines stand in from the side they start at, and how far.
+    pub indent: TextIndent,
     /// The greatest height of the box, in logical pixels, which an ellipsis
     /// keeps as many lines as end within, one at least; `None` or an infinite one is no limit.
     pub max_height: Option<f32>,
@@ -81,9 +86,10 @@ impl<'a> ParagraphSpec<'a> {
             direction,
             language: None,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         }
     }
@@ -153,7 +159,7 @@ impl<'a> ParagraphSpec<'a> {
 
     /// Sets [`Self::wrap`].
     #[must_use]
-    pub fn wrap(mut self, wrap: bool) -> Self {
+    pub fn wrap(mut self, wrap: TextWrap) -> Self {
         self.wrap = wrap;
         self
     }
@@ -172,6 +178,13 @@ impl<'a> ParagraphSpec<'a> {
         self
     }
 
+    /// Sets [`Self::indent`].
+    #[must_use]
+    pub fn indent(mut self, indent: TextIndent) -> Self {
+        self.indent = indent;
+        self
+    }
+
     /// Sets [`Self::max_height`].
     #[must_use]
     pub fn max_height(mut self, max_height: impl Into<Option<f32>>) -> Self {
@@ -184,7 +197,7 @@ impl ParagraphSpec<'_> {
     /// Whether only a hard break ends a line, whatever the box: such a line is never broken at a
     /// width, only cut to it.
     pub(super) fn ends_lines_at_breaks_alone(&self) -> bool {
-        !self.wrap || (self.overflow.is_ellipsis() && self.max_lines == Some(1))
+        !self.wrap.wraps() || (self.overflow.is_ellipsis() && self.max_lines == Some(1))
     }
 
     /// The width the lines of a new shaping are broken at: none for lines that are cut, which
@@ -198,7 +211,7 @@ impl ParagraphSpec<'_> {
     pub(super) fn reads_height(&self) -> bool {
         self.overflow.is_ellipsis()
             && self.max_lines != Some(1)
-            && (self.wrap
+            && (self.wrap.wraps()
                 || self
                     .spans
                     .iter()
@@ -330,7 +343,7 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
             clippy::cast_possible_truncation,
             reason = "check the backend representation"
         )]
-        if let Some(BaselineShift::Em(shift)) = style.baseline_shift()
+        if let Some(BaselineShift::Em(shift)) = shift_of(Some(style), paragraph.default_style)
             && !(shift as f32 * size).is_finite()
         {
             return Err(TextLayoutError::InvalidBaselineShift { shift });
@@ -347,6 +360,12 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
                 return Err(TextLayoutError::InvalidSpacing { spacing });
             }
         }
+    }
+    // After the sizes it is measured in.
+    if !Indent::of(paragraph, shaped_size(None, paragraph)).is_valid() {
+        return Err(TextLayoutError::InvalidIndent {
+            indent: f64::from(paragraph.indent.em()),
+        });
     }
     Ok(())
 }

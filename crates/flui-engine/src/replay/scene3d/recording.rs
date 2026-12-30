@@ -9,7 +9,7 @@
 //! they were prepared, creating nothing and reading nothing else: each batch
 //! is one `draw_indexed` over its range of the instance buffer (ADR-0434).
 
-use std::{num::NonZeroU64, ops::Range};
+use std::ops::Range;
 
 use crate::device::{
     encode_worker::SideRecording,
@@ -18,25 +18,33 @@ use crate::device::{
 };
 
 use super::{
-    batches::InstanceBatcher,
+    batches::{InstanceBatcher, SurfaceKind},
+    bent::DrawnMesh,
+    cutouts::CutoutSampledPipelines,
     passes::{ScenePass, draw_composite},
     pipelines::SidedPipelines,
     shadows::{ShadowPlan, ShadowView, WorldBox},
     uniforms::{MESH_INSTANCE_SIZE, SCENE_UNIFORMS_STRIDE, SHADOW_VIEW_STRIDE},
 };
 
-/// A mesh's buffers, cloned from the scene cache for one frame.
+/// A mesh's buffers, cloned from the scene cache for one frame: its own vertices, or those of an instance
+/// of it that is bent.
 pub(super) struct MeshBuffers {
     pub(super) vertex: wgpu::Buffer,
+    /// The bytes of `vertex` that are the mesh's.
+    pub(super) vertices: Range<u64>,
     pub(super) index: wgpu::Buffer,
     pub(super) index_count: u32,
 }
 
-/// Instances of one mesh and one sidedness drawn into the shadow atlas, whatever their materials.
+/// Instances of one mesh and one sidedness drawn into the shadow atlas: cut-outs of one material, or
+/// the others whatever their materials.
 struct ShadowBatch {
     mesh: MeshBuffers,
     /// Positions in the scene's instance array.
     instances: Range<u32>,
+    /// Of cut-outs, their group in [`Scene3dRecording::material_groups`].
+    cutout: Option<u32>,
     /// Whether their back faces cast too.
     double_sided: bool,
     /// What the instances of the mesh fill: a view that sees none of it draws none of them.
@@ -56,12 +64,23 @@ pub(super) struct MeshBatch {
     pub(super) distance: Option<f32>,
 }
 
+/// A scene with a cut-out is prepared with the pipelines of cut-outs.
+const CUTOUTS_BUILT: &str = "BUG: a scene with cut-outs is recorded with their pipelines";
+
 /// What a pass of a recording draws, and with which pipelines.
 pub(super) enum SceneDraws {
     /// The meshes' depths into the shadow atlas, from every view of the lights.
-    Shadow { pipelines: SidedPipelines },
-    /// The lit colour of the opaque batches.
-    Opaque { pipelines: SidedPipelines },
+    Shadow {
+        pipelines: SidedPipelines,
+        /// `None` where the scene has no cut-out.
+        cutouts: Option<SidedPipelines>,
+    },
+    /// The lit colour of what is not translucent.
+    Opaque {
+        pipelines: SidedPipelines,
+        /// `None` where the scene has no cut-out.
+        cutouts: Option<CutoutSampledPipelines>,
+    },
     /// The translucent batches into the accumulation and weight targets,
     /// tested against the opaque batches' depth.
     Translucent { pipeline: wgpu::RenderPipeline },
@@ -99,7 +118,10 @@ pub(crate) struct Scene3dRecording {
     /// What the lights see, in the order of their matrices in the region.
     shadow_views: Vec<ShadowView>,
     shadow_batches: Vec<ShadowBatch>,
-    pub(super) opaque_batches: Vec<MeshBatch>,
+    solid_batches: Vec<MeshBatch>,
+    pub(super) cutout_batches: Vec<MeshBatch>,
+    /// From the farthest.
+    painted_batches: Vec<MeshBatch>,
     pub(super) translucent_batches: Vec<MeshBatch>,
 }
 
@@ -115,7 +137,9 @@ impl Scene3dRecording {
         self.material_groups.clear();
         self.shadow_views.clear();
         self.shadow_batches.clear();
-        self.opaque_batches.clear();
+        self.solid_batches.clear();
+        self.cutout_batches.clear();
+        self.painted_batches.clear();
         self.translucent_batches.clear();
     }
 
@@ -139,47 +163,49 @@ impl Scene3dRecording {
         &mut self,
         batcher: &InstanceBatcher,
         shadows: &ShadowPlan,
-        mesh_buffers: impl Fn(&NonZeroU64) -> MeshBuffers,
+        mesh_buffers: impl Fn(DrawnMesh) -> MeshBuffers,
     ) {
         self.shadow_views.extend_from_slice(shadows.views());
         let mut shadow_run = None;
         for (key, positions, distance) in batcher.batches() {
             if !self.shadow_views.is_empty() {
-                // A mesh's batches are adjacent, so those of one sidedness that meet form a run.
+                // The batches of a mesh that are not cut-outs are adjacent, so those of one
+                // sidedness that meet form a run.
+                let cutout = (key.kind == SurfaceKind::Cutout).then_some(key.material);
+                let run = (key.mesh, key.double_sided, cutout);
                 match self.shadow_batches.last_mut() {
-                    Some(last) if shadow_run == Some((key.mesh, key.double_sided)) => {
+                    Some(last) if shadow_run == Some(run) => {
                         last.instances.end = positions.end;
                     }
                     _ => self.shadow_batches.push(ShadowBatch {
-                        mesh: mesh_buffers(&key.mesh),
+                        mesh: mesh_buffers(key.mesh),
                         instances: positions.clone(),
                         bounds: shadows.bounds_of(key.mesh),
                         double_sided: key.double_sided,
+                        cutout,
                     }),
                 }
-                shadow_run = Some((key.mesh, key.double_sided));
+                shadow_run = Some(run);
             }
-            let batches = if key.translucent {
-                &mut self.translucent_batches
-            } else {
-                &mut self.opaque_batches
+            let batches = match key.kind {
+                SurfaceKind::Solid => &mut self.solid_batches,
+                SurfaceKind::Cutout => &mut self.cutout_batches,
+                SurfaceKind::Painted => &mut self.painted_batches,
+                SurfaceKind::Translucent => &mut self.translucent_batches,
             };
             batches.push(MeshBatch {
-                mesh: mesh_buffers(&key.mesh),
+                mesh: mesh_buffers(key.mesh),
                 material: key.material,
                 double_sided: key.double_sided,
                 instances: positions,
                 distance,
             });
         }
-        // An opaque material writes depth where its texture covers a pixel in part, so what is
-        // behind it is drawn before it: the untextured batches, then the others from the farthest.
-        self.opaque_batches.sort_unstable_by(|a, b| {
-            let order = match (a.distance, b.distance) {
-                (Some(a), Some(b)) => b.total_cmp(&a),
-                (a, b) => a.is_some().cmp(&b.is_some()),
-            };
-            order.then(a.instances.start.cmp(&b.instances.start))
+        // A painted surface writes depth where its texture covers a pixel in part, so what is behind
+        // it is drawn before it: the others, then its kind from the farthest.
+        self.painted_batches.sort_unstable_by(|a, b| {
+            let distance = |batch: &MeshBatch| batch.distance.unwrap_or(f32::INFINITY);
+            (distance(b).total_cmp(&distance(a))).then(a.instances.start.cmp(&b.instances.start))
         });
     }
 
@@ -190,11 +216,17 @@ impl Scene3dRecording {
     }
 
     /// Draws what each light sees into its tiles, one after another.
-    fn draw_shadow(&self, render: &mut CountedPass<'_>, pipelines: &SidedPipelines) {
+    fn draw_shadow(
+        &self,
+        render: &mut CountedPass<'_>,
+        pipelines: &SidedPipelines,
+        cutouts: Option<&SidedPipelines>,
+    ) {
         let (Some(buffer), Some(group)) = (&self.frame_buffer, &self.shadow_group) else {
             return;
         };
         let mut bound_pipeline = None;
+        let mut bound_material = None;
         let mut offset = u64::from(self.scene_offset) + SCENE_UNIFORMS_STRIDE;
         for view in &self.shadow_views {
             let mut seen = (self.shadow_batches.iter())
@@ -207,10 +239,18 @@ impl Scene3dRecording {
                 render.set_bind_group(0, group, &[offset]);
             }
             for batch in seen {
-                let pipeline = pipelines.of(batch.double_sided);
+                let of_kind = match batch.cutout {
+                    None => pipelines,
+                    Some(_) => cutouts.expect(CUTOUTS_BUILT),
+                };
+                let pipeline = of_kind.of(batch.double_sided);
                 if bound_pipeline != Some(pipeline) {
                     render.set_pipeline(pipeline);
                     bound_pipeline = Some(pipeline);
+                }
+                if let Some(material) = batch.cutout.filter(|_| bound_material != batch.cutout) {
+                    render.set_bind_group(1, &self.material_groups[material as usize], &[]);
+                    bound_material = batch.cutout;
                 }
                 self.draw(render, buffer, &batch.mesh, &batch.instances);
             }
@@ -218,7 +258,30 @@ impl Scene3dRecording {
         }
     }
 
-    /// Binds the scene group, then draws each batch, setting a pipeline or a
+    /// Draws what is solid, the cut-outs, then what is painted over them.
+    fn draw_opaque(
+        &self,
+        render: &mut CountedPass<'_>,
+        pipelines: &SidedPipelines,
+        cutouts: Option<&CutoutSampledPipelines>,
+    ) {
+        self.draw_batches(render, &self.solid_batches, |batch| {
+            pipelines.of(batch.double_sided)
+        });
+        if !self.cutout_batches.is_empty() {
+            let cutouts = cutouts.expect(CUTOUTS_BUILT);
+            for of_step in cutouts.depth.iter().chain([&cutouts.light]) {
+                self.draw_batches(render, &self.cutout_batches, |batch| {
+                    of_step.of(batch.double_sided)
+                });
+            }
+        }
+        self.draw_batches(render, &self.painted_batches, |batch| {
+            pipelines.of(batch.double_sided)
+        });
+    }
+
+    /// Binds the scene group where `batches` has one, then draws each, setting a pipeline or a
     /// material group only where it differs from the batch before.
     fn draw_batches<'p>(
         &self,
@@ -229,6 +292,9 @@ impl Scene3dRecording {
         let (Some(buffer), Some(scene_group)) = (&self.frame_buffer, &self.scene_group) else {
             return;
         };
+        if batches.is_empty() {
+            return;
+        }
         render.set_bind_group(0, scene_group, &[self.scene_offset]);
         let mut bound_pipeline: Option<&wgpu::RenderPipeline> = None;
         let mut bound_material: Option<u32> = None;
@@ -258,7 +324,7 @@ impl Scene3dRecording {
     ) {
         let start = self.instance_offset + u64::from(positions.start) * MESH_INSTANCE_SIZE;
         let end = self.instance_offset + u64::from(positions.end) * MESH_INSTANCE_SIZE;
-        render.set_vertex_buffer(0, mesh.vertex.slice(..));
+        render.set_vertex_buffer(0, mesh.vertex.slice(mesh.vertices.clone()));
         render.set_vertex_buffer(1, buffer.slice(start..end));
         render.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
         render.draw_indexed(0..mesh.index_count, 0, 0..positions.end - positions.start);
@@ -272,11 +338,11 @@ impl SideRecording for Scene3dRecording {
             for RecordedPass { pass, stamp, draws } in &passes {
                 let mut render = pass.begin_reserved(stamp.clone(), encoder);
                 match draws {
-                    SceneDraws::Shadow { pipelines } => self.draw_shadow(&mut render, pipelines),
-                    SceneDraws::Opaque { pipelines } => {
-                        self.draw_batches(&mut render, &self.opaque_batches, |batch| {
-                            pipelines.of(batch.double_sided)
-                        });
+                    SceneDraws::Shadow { pipelines, cutouts } => {
+                        self.draw_shadow(&mut render, pipelines, cutouts.as_ref());
+                    }
+                    SceneDraws::Opaque { pipelines, cutouts } => {
+                        self.draw_opaque(&mut render, pipelines, cutouts.as_ref());
                     }
                     SceneDraws::Translucent { pipeline } => {
                         self.draw_batches(&mut render, &self.translucent_batches, |_| pipeline);

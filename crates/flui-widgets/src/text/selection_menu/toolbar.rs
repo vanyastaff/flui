@@ -4,10 +4,11 @@
 //! depth of the end's handle, while there is no room above, and pinned to
 //! the start's leader so it moves with the selection.
 
+use std::any::TypeId;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::{TextDirection, ValueKey};
 use flui_layer::LayerLink;
 use flui_platform::TargetPlatform;
 use flui_rendering::constraints::BoxConstraints;
@@ -37,6 +38,9 @@ const TOOLBAR_GAP: f64 = 8.0;
 /// `kToolbarContentDistanceBelow`, a Material handle's 22 px less 2
 /// (`material/text_selection_toolbar.dart:95`).
 const TOOLBAR_BELOW_GAP: f64 = 20.0;
+/// The handle's share of [`TOOLBAR_BELOW_GAP`]: how far the rect the toolbar is
+/// placed against reaches under the line.
+const HANDLE_ROOM: f64 = TOOLBAR_BELOW_GAP - TOOLBAR_GAP;
 
 /// What a toolbar is placed against, in the overlay's space: `over` (the top
 /// middle of the start's line) and `under` (the bottom middle of
@@ -121,7 +125,7 @@ pub(crate) fn toolbar(
     // handle hanging there, which a toolbar under the selection stands at.
     let anchor = Rect::from_points(
         Point::new(over.dx, over.dy),
-        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+        Point::new(under.dx, under.dy + HANDLE_ROOM),
     );
     // The look builds under the owner's reading direction, though the
     // toolbar stands in the overlay.
@@ -216,14 +220,18 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
             ),
             watch: self.watch.clone(),
         };
-        let look = view.look.toolbar(&view.items, &self.watch, ctx);
+        let look = OfferedLook {
+            commands: ValueKey::new(
+                view.items
+                    .iter()
+                    .map(|item| (item.label().to_owned(), item.intent_type()))
+                    .collect::<Vec<(String, TypeId)>>(),
+            ),
+            look: view.look.toolbar(&view.items, &self.watch, ctx),
+        };
         // The keys stay with the text, so no item takes the focus: the menu key pressed there opens
         // the same items as a popup whose rows do.
-        let keys = ShowContextMenuIntent::default_keys(view.platform)
-            .iter()
-            .map(SingleActivator::aria)
-            .collect::<Vec<String>>()
-            .join(" ");
+        let keys = SingleActivator::aria_list(&ShowContextMenuIntent::default_keys(view.platform));
         let keyed = Semantics::new()
             .container(true)
             .explicit_child_nodes(true)
@@ -234,9 +242,28 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
     }
 }
 
+/// The look over the commands it offers. Commands of other labels or intents are
+/// another toolbar: a press held on a button ends with the button, so it does not
+/// run the command that took its place, whatever look drew it. Two commands of one
+/// label and one intent type are one command, as in a rebuilt menu, whatever value
+/// their intents hold.
+#[derive(Clone, StatelessView)]
+struct OfferedLook {
+    /// The label and the intent of each command, in order.
+    #[view(key)]
+    commands: ValueKey<Vec<(String, TypeId)>>,
+    look: BoxedView,
+}
+
+impl StatelessView for OfferedLook {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.look.clone()
+    }
+}
+
 /// The toolbar's [`AnchoredLayout`], which also tells the look where it
-/// placed the toolbar: the side it chose, and its anchor's point on that
-/// side in the toolbar's own coordinates.
+/// placed the toolbar: the side it chose, and the edge of the selection's line on
+/// that side in the toolbar's own coordinates.
 #[derive(Debug, Clone)]
 struct WatchedLayout {
     placed: AnchoredLayout,
@@ -256,7 +283,7 @@ impl SingleChildLayoutDelegate for WatchedLayout {
         let Placed { offset, side, .. } = self.placed.place_child(size, child_size);
         let anchor = self.placed.anchor();
         let (side, y) = match side {
-            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),
             // `toolbar_placement` lists only the sides above and below.
             _ => (ToolbarSide::Above, anchor.top()),
         };

@@ -8,6 +8,7 @@ use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
 use smallvec::SmallVec;
 
+use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilter, LayerFilterChain, ScissorRect,
     ScissorRegion,
@@ -97,6 +98,182 @@ fn colour_letters(items: &mut [DrawItem], rgb: [f32; 3]) {
     }
 }
 
+/// Where the ink of a group may lie for the group to be drawn without a target: all of it is shown
+/// there, or cut the same without the group.
+struct Room {
+    /// The sides ink has to stay within, one at infinity where the frame cuts it anyway.
+    sides: Rect<f64>,
+    /// The shapes of the group's clip, each of which is to hold every box whole.
+    shapes: SmallVec<[ClipSlot; 2]>,
+    /// Whether the group has a clip, which cuts the fringe of an edge too.
+    is_clipped: bool,
+}
+
+impl Room {
+    /// `None` where the group shows no pixel, or its clip is more than upright rectangles and shapes
+    /// that each have a slot.
+    fn of(group: &OpacityGroup<'_>) -> Option<Self> {
+        let clip = (group.composite_clip).filter(|clip| !clip.chain.is_unclipped());
+        let (allowed, shapes) = match clip {
+            None => (group.composite_bounds, SmallVec::new()),
+            Some(GroupClip { chain, .. }) => {
+                let (interior, shapes) = match chain.axis_aligned_interior() {
+                    Some(interior) => (interior, SmallVec::new()),
+                    // A scissor holds what the shapes leave of the chain.
+                    None => match (chain.shapes(), chain.root_pixels()) {
+                        (Some(shapes), Ok(Some(pixels))) => (pixels, shapes),
+                        _ => return None,
+                    },
+                };
+                (group.composite_bounds.intersect(&interior)?, shapes)
+            }
+        };
+        if allowed.width() <= 0.0 || allowed.height() <= 0.0 {
+            return None;
+        }
+        // Ink that a partial frame's scissor or the target's edge cuts is cut the same without the
+        // layer, so a frame elides the layers that a frame of the whole surface does.
+        let open = |side: f64, cut: f64, past: f64| if side == cut { past } else { side };
+        let cut = group.clip_bounds;
+        Some(Self {
+            sides: Rect::from_ltrb(
+                open(allowed.left(), cut.left(), f64::NEG_INFINITY),
+                open(allowed.top(), cut.top(), f64::NEG_INFINITY),
+                open(allowed.right(), cut.right(), f64::INFINITY),
+                open(allowed.bottom(), cut.bottom(), f64::INFINITY),
+            ),
+            shapes,
+            is_clipped: clip.is_some(),
+        })
+    }
+
+    /// Whether what is drawn in `drawn` is whole here.
+    fn holds(&self, drawn: DrawnBox) -> bool {
+        let [left, top, right, bottom] = if self.is_clipped {
+            drawn.ink
+        } else {
+            drawn.shape
+        };
+        left >= self.sides.left() as f32
+            && top >= self.sides.top() as f32
+            && right <= self.sides.right() as f32
+            && bottom <= self.sides.bottom() as f32
+            && (self.shapes.iter())
+                .all(|shape| shape.holds(PixelBox::from([left, top, right, bottom]).rounded_out()))
+    }
+}
+
+/// The box of a shape or a letter as it is drawn, `[left, top, right, bottom]` in root pixels.
+#[derive(Clone, Copy)]
+struct DrawnBox {
+    shape: [f32; 4],
+    /// The shape with the fringe of its edges.
+    ink: [f32; 4],
+}
+
+impl DrawnBox {
+    /// Those of all that `segment` draws; `None` for one that has no finite box.
+    fn all_in(segment: &DrawSegment) -> impl Iterator<Item = Option<Self>> + '_ {
+        let boxes = segment.rect_batch.instances.iter().map(|rect| {
+            let (shape, ink) = sdf_box_bounds(
+                rect.bounds,
+                rect.transform,
+                rect.transform_translate,
+                rect.stroke_width,
+            )?;
+            Some(Self { shape, ink })
+        });
+        let letters = (segment.glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
+        let placed = (segment.placed_glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
+        boxes.chain(
+            letters
+                .chain(placed)
+                .map(|drawn| drawn.map(Self::of_letter)),
+        )
+    }
+
+    /// A letter off the pixels is read between its texels, which reaches past its box.
+    fn of_letter(shape: [f32; 4]) -> Self {
+        let past = if shape.iter().all(|side| side.fract() == 0.0) {
+            0.0
+        } else {
+            0.01
+        };
+        let [left, top, right, bottom] = shape;
+        Self {
+            shape,
+            ink: [left - past, top - past, right + past, bottom + past],
+        }
+    }
+
+    /// The pixels it may touch.
+    fn touched(self) -> [f32; 4] {
+        const FRINGE: f32 = 2.0;
+        [
+            self.ink[0].min(self.shape[0] - FRINGE),
+            self.ink[1].min(self.shape[1] - FRINGE),
+            self.ink[2].max(self.shape[2] + FRINGE),
+            self.ink[3].max(self.shape[3] + FRINGE),
+        ]
+    }
+}
+
+/// Whether no two of `drawn` touch a pixel in common. Each is compared with all before it, so the
+/// caller bounds how many there are.
+fn are_apart(drawn: impl Iterator<Item = DrawnBox>) -> bool {
+    let mut seen: SmallVec<[[f32; 4]; MAX_APART]> = SmallVec::new();
+    for next in drawn.map(DrawnBox::touched) {
+        let is_apart = seen.iter().all(|other| {
+            next[2] <= other[0] || other[2] <= next[0] || next[3] <= other[1] || other[3] <= next[1]
+        });
+        if !is_apart {
+            return false;
+        }
+        seen.push(next);
+    }
+    true
+}
+
+/// Whether all that `segment` draws is boxes and letters, whose instances hold their alpha.
+fn is_boxes_and_letters(segment: &DrawSegment) -> bool {
+    segment.runs.iter().all(|run| {
+        matches!(
+            run.kind,
+            DrawRun::Rect(_)
+                | DrawRun::Glyph(_)
+                | DrawRun::PlacedGlyph(_)
+                | DrawRun::GradientGlyph(_)
+        )
+    })
+}
+
+/// Whether every letter of `segment` has one colour a tint can stand in place of: a colour image has
+/// none in its instance, and a gradient more than one.
+fn letters_have_a_colour(segment: &DrawSegment) -> bool {
+    (segment.glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour)
+        && (segment.placed_glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour)
+}
+
+/// Draws all of `segment`, boxes and letters, at `opacity`, in the colour of `tint` where there is one.
+fn fade(segment: &mut DrawSegment, tint: Option<[f32; 4]>, opacity: f32) {
+    let shown = |[r, g, b, a]: [f32; 4]| match tint {
+        Some([r, g, b, tint]) => [r, g, b, a * tint * opacity],
+        None => [r, g, b, a * opacity],
+    };
+    for rect in &mut segment.rect_batch.instances {
+        rect.color = shown(rect.color);
+    }
+    for glyph in &mut segment.glyph_batch.instances {
+        glyph.recolor(shown);
+    }
+    for glyph in &mut segment.placed_glyph_batch.instances {
+        glyph.recolor(shown);
+    }
+}
+
+/// How many boxes and letters may be shown apart: each is compared with all before it.
+const MAX_APART: usize = 64;
+
 /// Attempts to elide an opacity offscreen layer.
 ///
 /// Zero-alpha layers whose blend mode preserves the destination under a
@@ -105,204 +282,54 @@ fn colour_letters(items: &mut [DrawItem], rgb: [f32; 3]) {
 ///
 /// Non-zero `SrcOver` layers without nested items, and without filters or with
 /// one that gives a colour ([`tint_of`]), elide by multiplying the alpha
-/// directly into every instance's alpha, in that colour, when the layer
-/// holds at most 64 pairwise-disjoint `Rect`/`Circle`/`Glyph` draws, or any
-/// number that may overlap where all are given one opaque colour, contained
-/// within `composite_bounds`, save past the sides `clip_bounds` cuts, and whole in any
-/// `composite_clip`, which is upright
-/// rectangles and shapes that each have a slot.
+/// directly into every instance's alpha, in that colour, when the layer draws
+/// boxes and letters alone, at most [`MAX_APART`] that touch no pixel in common or any
+/// number where all are given one opaque colour, and its [`Room`] holds them all.
 pub(super) fn try_elide_opacity_segment(
     segment: &mut DrawSegment,
     group: OpacityGroup<'_>,
 ) -> bool {
-    const MAX_DISJOINT_INSTANCES: usize = 64;
-    const AA_FRINGE_PX: f32 = 2.0;
-
-    let OpacityGroup {
-        composite,
-        filters,
-        composite_clip,
-        offscreen_items,
-        composite_bounds,
-        clip_bounds,
-        parent_scissor,
-    } = group;
-
-    if segment.recording_result().is_err() || !items_recording_ok(offscreen_items) {
+    let composite = group.composite;
+    if segment.recording_result().is_err() || !items_recording_ok(group.offscreen_items) {
         return false;
     }
-
     if composite.alpha() <= 0.0 {
         return composite.is_hidden();
     }
 
-    let tint = tint_of(filters);
+    let tint = tint_of(group.filters);
     // An isolated group has a target of its own because something in it reads that target.
     if composite.is_isolated()
         || composite.blend() != BlendMode::SrcOver
-        || !(filters.is_empty() || tint.is_some())
-        || !offscreen_items.is_empty()
-    {
-        return false;
-    }
-
-    let (allowed, shapes) = match composite_clip {
-        None => (composite_bounds, SmallVec::new()),
-        Some(clip) if clip.chain.is_unclipped() => (composite_bounds, SmallVec::new()),
-        Some(clip) => {
-            let (interior, shapes) = match clip.chain.axis_aligned_interior() {
-                Some(interior) => (interior, SmallVec::new()),
-                // A scissor holds what the shapes leave of the chain.
-                None => match (clip.chain.shapes(), clip.chain.root_pixels()) {
-                    (Some(shapes), Ok(Some(pixels))) => (pixels, shapes),
-                    _ => return false,
-                },
-            };
-            let allowed = composite_bounds.intersect(&interior);
-            (allowed.unwrap_or(Rect::ZERO), shapes)
-        }
-    };
-    // Ink that a partial frame's scissor or the target's edge cuts is cut the same without the layer,
-    // so a frame elides the layers that a frame of the whole surface does.
-    let open = |side: f64, cut: f64, past: f64| if side == cut { past } else { side };
-    let cut = clip_bounds;
-    let holds = Rect::from_ltrb(
-        open(allowed.left(), cut.left(), f64::NEG_INFINITY),
-        open(allowed.top(), cut.top(), f64::NEG_INFINITY),
-        open(allowed.right(), cut.right(), f64::INFINITY),
-        open(allowed.bottom(), cut.bottom(), f64::INFINITY),
-    );
-
-    if !segment.runs.iter().all(|r| {
-        matches!(
-            r.kind,
-            DrawRun::Rect(_)
-                | DrawRun::Glyph(_)
-                | DrawRun::PlacedGlyph(_)
-                | DrawRun::GradientGlyph(_)
-        )
-    }) {
-        return false;
-    }
-
-    // A colour image has no colour of its instance to replace, and a gradient more than one.
-    if tint.is_some()
-        && !((segment.glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour)
-            && (segment.placed_glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour))
+        || !(group.filters.is_empty() || tint.is_some())
+        || !group.offscreen_items.is_empty()
+        || !is_boxes_and_letters(segment)
+        || (tint.is_some() && !letters_have_a_colour(segment))
     {
         return false;
     }
 
     let total =
         segment.rect_batch.len() + segment.glyph_batch.len() + segment.placed_glyph_batch.len();
-    if total == 0 {
-        return true;
-    }
     let opacity = composite.alpha() as f32;
     // Source-over is associative, so ink of one opaque colour may lie on itself: a word whose
     // letters touch is the same drawn letter by letter. Through a colour that lets anything
     // through, the overlap would show twice.
-    let overlaps = tint.is_some_and(|[.., alpha]| alpha * opacity >= 1.0);
-    if (total > MAX_DISJOINT_INSTANCES && !overlaps)
-        || allowed.width() <= 0.0
-        || allowed.height() <= 0.0
+    let may_overlap = tint.is_some_and(|[.., alpha]| alpha * opacity >= 1.0);
+    if total > MAX_APART && !may_overlap {
+        return false;
+    }
+    let Some(room) = Room::of(&group) else {
+        return false;
+    };
+    if !DrawnBox::all_in(segment).all(|drawn| drawn.is_some_and(|drawn| room.holds(drawn)))
+        || !(may_overlap || are_apart(DrawnBox::all_in(segment).flatten()))
     {
         return false;
     }
 
-    let has_group_clip = composite_clip.is_some_and(|c| !c.chain.is_unclipped());
-    let cb_left = holds.left() as f32;
-    let cb_top = holds.top() as f32;
-    let cb_right = holds.right() as f32;
-    let cb_bottom = holds.bottom() as f32;
-
-    let mut boxes = [[0.0f32; 4]; MAX_DISJOINT_INSTANCES];
-    let mut count = 0usize;
-
-    let mut push_checked = |raw_aabb: [f32; 4], ink_aabb: [f32; 4]| -> bool {
-        let clip_aabb = if has_group_clip { ink_aabb } else { raw_aabb };
-        if clip_aabb[0] < cb_left
-            || clip_aabb[1] < cb_top
-            || clip_aabb[2] > cb_right
-            || clip_aabb[3] > cb_bottom
-            || shapes
-                .iter()
-                .any(|shape| !shape.holds(PixelBox::from(clip_aabb).rounded_out()))
-        {
-            return false;
-        }
-        if overlaps {
-            return true;
-        }
-        let aabb = [
-            ink_aabb[0].min(raw_aabb[0] - AA_FRINGE_PX),
-            ink_aabb[1].min(raw_aabb[1] - AA_FRINGE_PX),
-            ink_aabb[2].max(raw_aabb[2] + AA_FRINGE_PX),
-            ink_aabb[3].max(raw_aabb[3] + AA_FRINGE_PX),
-        ];
-        for existing in &boxes[..count] {
-            let disjoint = aabb[2] <= existing[0]
-                || existing[2] <= aabb[0]
-                || aabb[3] <= existing[1]
-                || existing[3] <= aabb[1];
-            if !disjoint {
-                return false;
-            }
-        }
-        boxes[count] = aabb;
-        count += 1;
-        true
-    };
-
-    for inst in &segment.rect_batch.instances {
-        let Some((raw_aabb, ink_aabb)) = sdf_box_bounds(
-            inst.bounds,
-            inst.transform,
-            inst.transform_translate,
-            inst.stroke_width,
-        ) else {
-            return false;
-        };
-        if !push_checked(raw_aabb, ink_aabb) {
-            return false;
-        }
-    }
-
-    let letters = (segment.glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
-    let placed = (segment.placed_glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
-    for drawn in letters.chain(placed) {
-        let Some(raw_aabb) = drawn else {
-            return false;
-        };
-        let ink_aabb = if raw_aabb.iter().all(|v| v.fract() == 0.0) {
-            raw_aabb
-        } else {
-            [
-                raw_aabb[0] - 0.01,
-                raw_aabb[1] - 0.01,
-                raw_aabb[2] + 0.01,
-                raw_aabb[3] + 0.01,
-            ]
-        };
-        if !push_checked(raw_aabb, ink_aabb) {
-            return false;
-        }
-    }
-
-    let shown = |[r, g, b, a]: [f32; 4]| match tint {
-        Some([r, g, b, tint]) => [r, g, b, a * tint * opacity],
-        None => [r, g, b, a * opacity],
-    };
-    for inst in &mut segment.rect_batch.instances {
-        inst.color = shown(inst.color);
-    }
-    for glyph in &mut segment.glyph_batch.instances {
-        glyph.recolor(shown);
-    }
-    for glyph in &mut segment.placed_glyph_batch.instances {
-        glyph.recolor(shown);
-    }
-    if let Some(parent) = parent_scissor {
+    fade(segment, tint, opacity);
+    if let Some(parent) = group.parent_scissor {
         clamp_scissors(&mut segment.rect_scissors, parent);
         clamp_scissors(&mut segment.glyph_scissors, parent);
         clamp_scissors(&mut segment.placed_glyph_scissors, parent);

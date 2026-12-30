@@ -191,6 +191,7 @@ pub mod generation;
 // Geometry values: points, offsets, sizes, rectangles, insets, radii, matrices (ADR-0098).
 pub mod geometry;
 pub mod half_float;
+pub mod heap;
 mod id;
 mod key;
 pub mod memory;
@@ -290,7 +291,7 @@ pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use retired::{Retired, RetiredMark};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FocusNodeId, FrameCallbackId, IdExhausted, IdMint,
-    InputSequenceId, ListenerId, MintedId, PopupId, PressId,
+    InputSequenceId, ListenerId, MintedId, NativeViewId, PopupId, PressId,
 };
 pub use short_sort::ShortSort;
 pub use slot_table::{SlotIndex, SlotKey, SlotSet};

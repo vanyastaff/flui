@@ -495,6 +495,56 @@ fn each_action_that_operates_a_control_makes_it_interactive() {
     );
 }
 
+/// The controls a press operates are the button, the check box, the tab and the tree item that opens, each
+/// with its render object. A field, a slider, a control that is off and a label are none.
+#[test]
+fn the_controls_a_press_operates_are_named_with_their_render_objects() {
+    let noop = || flui_semantics::SemanticsActionHandler::new(|_| {});
+    let mut f = Fixture::new();
+    let at = |row: u32| (10.0, 40.0 * f64::from(row), 60.0, 30.0);
+    f.add(None, 1, (0.0, 0.0, 400.0, 400.0), |c| c.set_label("Form"));
+    f.add(Some(1), 2, at(0), |c| button(c, Some("Save")));
+    f.add(Some(1), 3, at(1), |c| {
+        c.set_role(SemanticsRole::CheckBox);
+        c.set_toggled(Some(Toggled::Off));
+    });
+    f.add(Some(1), 4, at(2), |c| {
+        c.set_role(SemanticsRole::Tab);
+        c.set_selected(false);
+    });
+    f.add(Some(1), 5, at(3), |c| {
+        c.set_role(SemanticsRole::TreeItem);
+        c.set_expanded(false);
+        c.add_action(SemanticsAction::Expand, noop());
+    });
+    f.add(Some(1), 6, at(4), |c| {
+        c.set_role(SemanticsRole::TextInput);
+        c.add_action(SemanticsAction::SetValue, noop());
+    });
+    f.add(Some(1), 7, at(5), |c| {
+        c.set_role(SemanticsRole::Slider);
+        c.add_action(SemanticsAction::SetValue, noop());
+    });
+    f.add(Some(1), 8, at(6), |c| {
+        c.set_role(SemanticsRole::Button);
+        c.set_label("Off");
+        c.set_enabled(Some(false));
+    });
+    f.flush();
+    let pressed: Vec<_> = f
+        .owner
+        .pressed_controls(placement().window)
+        .expect("the published tree reads")
+        .into_iter()
+        .map(|(named, render)| (named, element_of(render)))
+        .collect();
+    let wanted: Vec<_> = [2, 3, 4, 5]
+        .into_iter()
+        .map(|index| (element(index), element(index)))
+        .collect();
+    assert_eq!(pressed, wanted);
+}
+
 /// A context menu makes no target: a selection region the size of the window
 /// admits no small control inside it as a target inside a larger one, and a
 /// selection region under the minimum is not judged.

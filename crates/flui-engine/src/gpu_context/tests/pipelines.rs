@@ -256,8 +256,8 @@ fn a_device_rebuild_ends_the_warm_up_and_orders_the_new_devices_pipelines() {
             .programs
             .built(wgpu::TextureFormat::Rgba8Unorm)
             .len(),
-        1,
-        "the rebuild ordered the new device's pipelines"
+        2,
+        "the rebuild ordered the pipelines of the program, under a clip and under none"
     );
 }
 

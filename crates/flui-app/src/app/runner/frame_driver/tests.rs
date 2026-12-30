@@ -1210,6 +1210,14 @@ fn installed_frame_driver_contract() {
                 not(any(target_os = "android", target_os = "ios"))
             ))]
             (
+                "a_window_shows_the_colour_of_its_frames_where_they_do_not_reach",
+                a_window_shows_the_colour_of_its_frames_where_they_do_not_reach as fn(),
+            ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
                 "a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish",
                 a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish as fn(),
             ),
@@ -1780,6 +1788,8 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         /// Whether the wake ran the first frame an open through `Windows`
         /// waits for: a widget frame the pump ran, or the plugin's scene.
         answered: bool,
+        /// Whether the window was told the colour it shows where its frames do not reach.
+        told_its_color: bool,
     }
 
     const SIZE: (u32, u32) = (20, 30);
@@ -1800,6 +1810,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 revealed: true,
                 reassembled: 1,
                 answered: true,
+                told_its_color: true,
             },
         ),
         // A hook that draws nothing lends no scene: the widget frame runs.
@@ -1816,6 +1827,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 revealed: true,
                 reassembled: 1,
                 answered: true,
+                told_its_color: true,
             },
         ),
         // A hook that panics is contained and dropped: the widget frame runs.
@@ -1832,6 +1844,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 revealed: true,
                 reassembled: 1,
                 answered: true,
+                told_its_color: true,
             },
         ),
         // A window whose frames are off is not drawn: the hook is not asked.
@@ -1848,6 +1861,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 revealed: false,
                 reassembled: 1,
                 answered: false,
+                told_its_color: false,
             },
         ),
         // No scene hook is installed: the widget frame runs.
@@ -1864,6 +1878,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 revealed: true,
                 reassembled: 1,
                 answered: true,
+                told_its_color: true,
             },
         ),
     ] {
@@ -1879,12 +1894,16 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         runtime
             .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
             .expect("the root attaches");
-        let window = crate::app::window_test_support::headless_test_window();
+        let host_window = crate::app::window_test_support::headless_test_host_window();
+        let window: Rc<dyn flui_platform::PlatformWindow> = host_window.clone();
         let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut config = crate::app::AppConfig::new().dev_reload(OneVersion {
-            reassembled: Arc::clone(&reassembled),
-            loaded: false,
+        let mut config = crate::app::AppConfig::new().dev_reload({
+            let reassembled = Arc::clone(&reassembled);
+            move || OneVersion {
+                reassembled: Arc::clone(&reassembled),
+                loaded: false,
+            }
         });
         if answer != Answer::NotInstalled {
             let asked = Arc::clone(&asked);
@@ -1916,6 +1935,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 scene_plugin: reload.scene_plugin(),
                 code_reload: reload,
                 reveal_window: Rc::downgrade(&window),
+                uncovered: super::super::uncovered_color::UncoveredColor::of(&host_window),
                 device_retry: None,
                 first_mount: Some(Rc::clone(&first_mount)),
             }))
@@ -1960,6 +1980,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             scheduled: scheduled.get(),
             reassembled: reassembled.load(std::sync::atomic::Ordering::Relaxed),
             answered: first_mount.has_frame(),
+            told_its_color: uncovered_color(&*host_window).is_some(),
             // A window the wake's frame revealed earns no second reveal.
             revealed: !first_reveal.after_frame(true, web_time::Instant::now()),
         };
@@ -2035,6 +2056,7 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
             scene_plugin: reload.scene_plugin(),
             code_reload: reload,
             reveal_window: Rc::downgrade(&window),
+            uncovered: a_window_told_no_color(),
             device_retry: None,
             first_mount: None,
         }))
@@ -2090,10 +2112,33 @@ struct ScriptedDesktopWindow {
     dispatcher: PresentationDispatcher,
     frame: FrameRegistration,
     handle: flui_view::WindowHandle,
-    _window: Rc<dyn flui_platform::PlatformWindow>,
+    window: Rc<dyn flui_native::HostWindow>,
     _target: std::sync::Arc<flui_engine::testing::FakeWindow>,
     _previous: LoopRasterHost,
     _clear: OwnerHostClearGuard,
+}
+
+/// What the headless `window` was told to show where its frames do not reach.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn uncovered_color(
+    window: &dyn flui_native::HostWindow,
+) -> Option<flui_painting::styling::OpaqueColor> {
+    (window as &dyn std::any::Any)
+        .downcast_ref::<flui_native::testing::HeadlessHostWindow>()
+        .expect("a headless window")
+        .window_system()
+        .uncovered_color
+}
+
+/// For a driver whose window no test looks at.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn a_window_told_no_color() -> super::super::uncovered_color::UncoveredColor {
+    super::super::uncovered_color::UncoveredColor::of(
+        &crate::app::window_test_support::headless_test_host_window(),
+    )
 }
 
 #[cfg(all(
@@ -2126,7 +2171,8 @@ impl ScriptedDesktopWindow {
         runtime
             .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
             .expect("the root attaches");
-        let window = crate::app::window_test_support::headless_test_window();
+        let host_window = crate::app::window_test_support::headless_test_host_window();
+        let window: Rc<dyn flui_platform::PlatformWindow> = host_window.clone();
         let reload =
             CodeReload::from_config(&crate::app::AppConfig::new()).register_ui_runtime(&runtime);
         let mut installation =
@@ -2149,6 +2195,7 @@ impl ScriptedDesktopWindow {
                 scene_plugin: reload.scene_plugin(),
                 code_reload: reload,
                 reveal_window: Rc::downgrade(&window),
+                uncovered: super::super::uncovered_color::UncoveredColor::of(&host_window),
                 device_retry: None,
                 first_mount: None,
             }))
@@ -2164,7 +2211,7 @@ impl ScriptedDesktopWindow {
             dispatcher,
             frame,
             handle,
-            _window: window,
+            window: host_window,
             _target: target,
             _previous: previous,
             _clear: clear,
@@ -2220,6 +2267,39 @@ fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
     );
     assert_eq!(before, Ok(None), "the grant rides the next frame request");
     assert_eq!(after, Ok(Some(downgraded)));
+}
+
+/// A window shows the colour its frames clear to where they do not reach, from its first one on,
+/// and a colour the application sets later.
+///
+/// Red-check:
+/// ```diff
+/// src/app/runner/desktop.rs
+///          // Before the window is first seen.
+/// -        caught.contain(|| self.uncovered.follow(ui_runtime, presentation));
+/// ```
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_window_shows_the_colour_of_its_frames_where_they_do_not_reach() {
+    use flui_painting::styling::{Color, OpaqueColor};
+
+    let window = ScriptedDesktopWindow::open();
+    let uncovered = || uncovered_color(&*window.window);
+    let before = uncovered();
+    window.request_frame();
+    let first = uncovered();
+    let night = OpaqueColor::try_new(Color::rgb(18, 18, 18)).expect("opaque");
+    let set = window.handle.set_background(night);
+    window.request_frame();
+    let changed = uncovered();
+    window.close();
+
+    assert_eq!(before, None, "the host's own");
+    assert_eq!(first, Some(OpaqueColor::WHITE));
+    assert!(set.is_ok(), "{set:?}");
+    assert_eq!(changed, Some(night));
 }
 
 /// The stripes of a window's display reach its slot ahead of the next frame, which repaints; a
@@ -2626,6 +2706,7 @@ fn a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
         scene_plugin: reload.scene_plugin(),
         code_reload: reload,
         reveal_window: Rc::downgrade(&window),
+        uncovered: a_window_told_no_color(),
         device_retry: None,
         first_mount: None,
     };

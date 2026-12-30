@@ -658,19 +658,19 @@ impl RenderNode {
     /// contract — pure in `(self, size)`, no user code, safe to call outside
     /// a paint walk.
     ///
-    /// The opacity, its fade and the filter are left out while the node has no child and draws
-    /// nothing itself ([`RenderObject::draws_itself`]): some of them colour or clear pixels
-    /// nothing is drawn on.
+    /// Of a node that has no child and draws nothing itself ([`RenderObject::draws_itself`]) the
+    /// clip alone is left: an opacity, its fade and a filter may colour or clear pixels nothing is
+    /// drawn on, and a transform would be a layer around nothing.
     #[inline]
     pub fn paint_effects(&self) -> crate::traits::PaintEffects {
         let size = self.committed_size();
         let mut effects = with_entry!(self, entry => entry.render_object().paint_effects(size));
-        let layers =
-            effects.filter.is_some() || effects.opacity.is_some() || effects.fade.is_some();
-        if layers && self.children().is_empty() && !self.draws_itself() {
+        if self.children().is_empty() && !self.draws_itself() {
             effects.filter = None;
             effects.opacity = None;
             effects.fade = None;
+            effects.transform = None;
+            effects.track = None;
         }
         effects
     }

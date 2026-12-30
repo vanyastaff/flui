@@ -139,11 +139,13 @@ pub mod input;
 pub mod launch;
 mod launch_key;
 pub mod menu;
+pub mod native_view;
 mod notice;
 mod opened;
 mod owner_wait;
 mod preferences;
 pub mod sandbox;
+pub mod sound;
 mod storage;
 mod system_chrome;
 mod system_failure;
@@ -154,6 +156,7 @@ pub mod testing;
 pub mod text;
 pub mod transfer;
 mod unsupported;
+pub mod web_page;
 pub mod window;
 
 /// Popups past a window's edge (ADR-0536): where one goes beside its anchor,

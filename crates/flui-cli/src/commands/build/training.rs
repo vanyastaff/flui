@@ -62,6 +62,7 @@ fn lesson<'a>(
     let mut arguments = vec!["--target".to_owned(), triple.to_owned()];
     // The features too: a build that ships compiles FLUI without its debug events, and a function
     // with one is not the function without it.
+    arguments.extend(selected.required_feature_args());
     arguments.extend(ctx.mode_args(selected.framework()));
     arguments.extend(Guide::arguments_into(built_into));
     // What is counted stands in the code before the link, which only takes longer to optimize it.

@@ -1,4 +1,4 @@
-//! Calls the `flui run` that started an app: `app.reload`, `app.process` and `app.explore` are the run's, not the
+//! Calls the `flui run` that started an app: `app.reload`, `app.process`, `app.explore` and `app.check` are the run's, not the
 //! app's (ADR-0401). They go to the run endpoint the session file names, so they are answered
 //! while the app restarts and after it ended. [`super::supervisor`] is the endpoint's other side.
 
@@ -57,7 +57,7 @@ pub(crate) fn connect(
             ErrorCode::NotSupported,
             "the session names no run endpoint: the app was not started by a `flui run --agent` \
              that rebuilds it, or the environment named the session, which carries none, so \
-             nothing here serves a reload, reads the app's process or explores the app",
+             nothing here serves a reload, reads the app's process, explores or checks the app",
         ));
     };
     credentials.endpoint = Endpoint::Local(run);

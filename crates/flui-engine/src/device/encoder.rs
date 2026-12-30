@@ -631,6 +631,13 @@ impl CountedPass<'_> {
         self.pass.set_viewport(left, top, side, side, 0.0, 1.0);
     }
 
+    /// Maps clip space onto `rect`, over the whole depth range: one tile of a sheet.
+    pub(crate) fn set_viewport_rect(&mut self, rect: TexelRect) {
+        let [left, top, width, height] =
+            [rect.x(), rect.y(), rect.width(), rect.height()].map(|side| side as f32);
+        self.pass.set_viewport(left, top, width, height, 0.0, 1.0);
+    }
+
     /// [`Self::set_viewport`] with every draw at `depth`, whatever its shader says: how a draw
     /// whose instances hold no depth takes its place among the occluders of the pass.
     pub(crate) fn set_viewport_at(&mut self, (width, height): (u32, u32), depth: f32) {

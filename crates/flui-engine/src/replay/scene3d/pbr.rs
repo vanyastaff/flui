@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flui_painting::scene3d::Scene3d;
+use flui_painting::scene3d::{AlphaMode, Scene3d};
 
 use crate::{
     device::{encoder::FrameEncoder, samples::Samples},
@@ -16,6 +16,7 @@ use super::{
     IsolatedSurface, PreparedScene3d, SpatialViewport,
     bindings::{GroupLayouts, SceneBinding, SceneSamplers},
     cleared_image,
+    cutouts::CutoutSampledPipelines,
     instances::{SceneInstances, drawn_instances, instances_at},
     kept::{ResolvedImage, SceneImageKey},
     lighting::scene_uniforms,
@@ -106,7 +107,15 @@ impl GpuReplay {
             ..
         } = ctx.reborrow();
         let clear = clear_color(scene, surface_format);
-        let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
+        let drawn = drawn_instances(scene, device);
+        let has_cutouts =
+            (drawn.iter()).any(|inst| matches!(inst.material.alpha_mode, AlphaMode::Cutout { .. }));
+        let pipes_3d = if has_cutouts {
+            pipelines.ensure_scene3d_cutouts(device)
+        } else {
+            pipelines.ensure_scene3d(device)
+        };
+        let Some(pipes_3d) = pipes_3d else {
             return PreparedScene3d {
                 resolved: ResolvedImage::Pooled(cleared_image(
                     "FLUI Scene3d Downlevel Clear",
@@ -121,7 +130,6 @@ impl GpuReplay {
         };
         let scenes = replay_resources.scene3d_mut();
 
-        let drawn = drawn_instances(scene, device);
         // Whether the recording draws every instance with every texture its
         // material names at the samples the scene asks for and the device has:
         // only such an image may be kept.
@@ -146,12 +154,14 @@ impl GpuReplay {
                     image: [texture.width(), texture.height()],
                     levels: texture.mip_level_count(),
                     straight: false,
+                    cutoff: None,
                 },
             );
         }
         for inst in drawn {
             scenes.ensure_mesh(device, &inst.mesh);
         }
+        complete &= scenes.bent.bend(drawn, device, queue);
         let fallbacks = scenes.ensure_fallbacks(device, queue).clone();
         let mut shadows = std::mem::take(&mut scenes.shadows);
         shadows.plan(scene, drawn);
@@ -225,7 +235,8 @@ impl GpuReplay {
             encoder,
         );
         complete &= targets.samples() == asked;
-        let (label, pipelines) = match four.filter(|_| targets.samples() == Samples::Four) {
+        let is_four = targets.samples() == Samples::Four;
+        let (label, pipelines) = match four.filter(|_| is_four) {
             Some(four) => ("Scene3d PBR MSAA Pass", four),
             None => ("Scene3d PBR 1x Pass", &pipes_3d.meshes.one_sample),
         };
@@ -246,17 +257,23 @@ impl GpuReplay {
             )),
         };
         let scenes = replay_resources.scene3d_mut();
+        let cutouts = pipes_3d.cutouts.as_ref().filter(|_| has_cutouts);
         if let Some(atlas) = atlas {
             let pipelines = pipes_3d.shadow.pipelines.clone();
+            let cutouts = cutouts.map(|cutouts| cutouts.shadow.clone());
             recording.push_pass(
                 ScenePass::shadow("Scene3d Shadow Pass", atlas),
-                SceneDraws::Shadow { pipelines },
+                SceneDraws::Shadow { pipelines, cutouts },
                 encoder,
             );
         }
         let draw = MeshDraw {
             label,
             pipelines,
+            cutouts: cutouts.map(|cutouts| match &cutouts.four_samples {
+                Some(four) if is_four => four,
+                _ => &cutouts.one_sample,
+            }),
             image: resolved.view(),
             clear,
         };
@@ -362,6 +379,8 @@ struct MeshDraw<'a> {
     label: &'static str,
     /// Those of the samples the targets have.
     pipelines: &'a MeshSampledPipelines,
+    /// `None` where the scene has no cut-out.
+    cutouts: Option<&'a CutoutSampledPipelines>,
     image: &'a wgpu::TextureView,
     clear: wgpu::Color,
 }
@@ -379,6 +398,7 @@ fn push_mesh_passes(
         targets.opaque(draw.label, draw.image, draw.clear),
         SceneDraws::Opaque {
             pipelines: draw.pipelines.opaque.clone(),
+            cutouts: draw.cutouts.cloned(),
         },
         encoder,
     );

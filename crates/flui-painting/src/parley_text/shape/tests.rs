@@ -1,4 +1,6 @@
-use crate::typography::{BaselineShift, Hyphens, SharedText, TextOverflow, TextStyle};
+use crate::typography::{
+    BaselineShift, Hyphens, SharedText, TextIndent, TextOverflow, TextStyle, TextWrap,
+};
 use flui_foundation::TextDirection;
 
 use super::{ParagraphLayout, ParagraphSpec};
@@ -22,9 +24,10 @@ fn shaped(text: &str, direction: TextDirection) -> ParagraphLayout {
             language: None,
             direction,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -108,9 +111,10 @@ fn a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection()
                 language: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                wrap: true,
+                wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: Hyphens::Manual,
+                indent: TextIndent::None,
                 max_height: None,
             })
             .expect("valid fixture shapes")
@@ -144,9 +148,10 @@ fn wrapped(max_lines: Option<usize>) -> ParagraphLayout {
             language: None,
             direction: TextDirection::Ltr,
             max_lines,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         })
         .expect("valid fixture shapes")
@@ -201,9 +206,10 @@ fn the_last_line_is_left_out_and_taken_back() {
             language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         })
         .expect("the fixture shapes");
@@ -247,9 +253,10 @@ fn content_widths_bound_every_break_width() {
             language: None,
             direction: TextDirection::Ltr,
             max_lines: None,
-            wrap: true,
+            wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             max_height: None,
         })
         .expect("valid fixture shapes")

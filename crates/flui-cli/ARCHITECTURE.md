@@ -776,7 +776,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   refuses leaves its connection ended when the page's end follows in the same
   events, and closes it otherwise; closing a connection the page already ended
   does nothing there. `flui mcp` does not change. The relay and
-  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`, `app.explore`) poll their
+  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`, `app.explore`, `app.check`) poll their
   clients through `flui_protocol::endpoint::PolledStream` (`agent::listener::polled`),
   the one rule the app's agent and the driver read and write a local endpoint
   by on Windows as on Unix. The WebSocket is
@@ -787,7 +787,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   ([its `ARCHITECTURE.md`](../flui-driver/ARCHITECTURE.md)); the command turns its flags
   into the `Grant` of what a model may call and is the server's `Host`: it reads the
   session file at every connection, because the app moves when `flui run` restarts it, and
-  asks the run for `app.reload`, `app.process` and `app.explore` (`agent::run`, which `flui drive`
+  asks the run for `app.reload`, `app.process`, `app.explore` and `app.check` (`agent::run`, which `flui drive`
   shares). With `--traces` it says on stderr where the trace of a closed connection is, which
   `flui drive trace` reads as it does a drive session's.
 - **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
@@ -870,6 +870,23 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   devices being known only once its rows are), then `index.json`. The part
   files are written whichever way the recording ended, so a cut-off one keeps
   its native rows as well.
+- **Check.** `flui check` (`commands::check`) builds the app as `flui drive explore` does and
+  runs a `flui_driver::Explore` over it whose `see_each_step` shows `commands::check` each step
+  the run goes on from. After one the app was waited for it closes the `perf.start` span on the
+  window that span was opened on, reads `audit.screen` and opens the next span; a hurried step
+  leaves the span open, so its frames go to the step after it. The runs that shorten a failure
+  are not shown to it, so no step is counted twice. `commands::check::report` owns the score and
+  the wording: the four parts, their weights and the bounds of the speed part are constants at
+  its top.
+  The memory part comes from `Explore::repeating_for`, which goes each way back to a state again
+  and again and reads `app.memory` after each. The build turns on the facade's `heap-count`
+  feature for it (`commands::run::built_app::Heap`), and is made again without it where the
+  compiler says the application has a global allocator of its own.
+  `commands::check::against` keeps a report and reads one back; what is new fails the check there.
+  `app.check` is the same search, asked of a run (`commands::check::served`): its answer is
+  `flui_protocol::check::CheckReport`, made from the report, and the run holds each check against the last
+  that was asked for alike and was not worse than its own measure (`served::Baselines`). `agent::explorer` makes one check or
+  exploration at a time and refuses another as `busy`.
 - **Perf.** `flui perf record` (`commands::perf::record`) and `flui perf views`
   (`commands::perf::views`) connect as an observer too, start a `perf.start` span on
   the window, and ask `perf.stop` once their standard input gives a line or ends

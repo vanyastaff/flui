@@ -39,6 +39,14 @@ enum Entered {
 }
 
 impl ReadingPlace {
+    /// The root, with room for a way of `steps` down from it.
+    #[must_use]
+    pub fn with_room(steps: usize) -> Self {
+        Self {
+            way: Vec::with_capacity(steps),
+        }
+    }
+
     /// Goes down to the child in `slot`, whose rank among its siblings is `rank`.
     pub fn enter_child(&mut self, slot: usize, rank: i32) {
         self.way.push(Step {

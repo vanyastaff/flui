@@ -286,12 +286,63 @@ fn a_mesh_gradient_follows_its_points() {
     }
 }
 
+/// Patches of hundreds of pixels, cut as finely as their colours need, show the colours of the curves
+/// everywhere, not only at the corners of the cells.
+#[test]
+fn a_mesh_over_a_page_follows_its_points() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // Beside black the encoding is steepest, and each colour levels off at a point where it turns.
+    let dark = [Color::BLACK, Color::rgb(48, 48, 48)];
+    let dark = MeshGradient::try_even(3, (0..9).map(|n| dark[n % 2]))
+        .expect("a grid of 3 by 3")
+        .in_color_space(GradientColorSpace::Srgb);
+    follows_over_a_page(&renderer, &bent());
+    follows_over_a_page(&renderer, &dark);
+}
+
+fn follows_over_a_page(renderer: &HeadlessRenderer, mesh: &MeshGradient) {
+    let side = 1600.0;
+    let mut read = 0;
+    for (left, top) in (0..9).map(|at| (150 + 550 * (at % 3), 150 + 550 * (at / 3))) {
+        let shown = shown(renderer, |canvas| {
+            let over = Rect::from_xywh(-f64::from(left), -f64::from(top), side, side);
+            canvas.draw_mesh_gradient(mesh, over, &Paint::fill(Color::WHITE));
+        });
+        for (x, y) in (0..12 * 12).map(|at| (3 + 11 * (at % 12), 3 + 11 * (at / 12))) {
+            if !is_inner(mesh, side, left + x, top + y) {
+                continue;
+            }
+            let Some(expected) = modelled(mesh, side, left + x, top + y) else {
+                continue;
+            };
+            let shown = pixel(&shown, x, y);
+            assert!(
+                apart(shown, expected) <= DITHER,
+                "pixel {x}, {y} from {left}, {top} is {shown:?}, not {expected:?}"
+            );
+            read += 1;
+        }
+    }
+    assert!(read > 600, "{read} pixels were read");
+}
+
 #[test]
 fn a_mesh_gradient_blends_in_its_space() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let ends = [Color::rgba(224, 32, 0, 255), Color::rgba(128, 255, 192, 48)];
+    // The second pair passes through colours sRGB has none of: a channel stops at zero on the way.
+    for ends in [
+        [Color::rgba(224, 32, 0, 255), Color::rgba(128, 255, 192, 48)],
+        [Color::BLUE, Color::rgb(255, 255, 0)],
+    ] {
+        blends_in_its_space(&renderer, ends);
+    }
+}
+
+fn blends_in_its_space(renderer: &HeadlessRenderer, ends: [Color; 2]) {
     let spaces = [
         GradientColorSpace::Oklab,
         GradientColorSpace::LinearSrgb,
@@ -309,7 +360,7 @@ fn a_mesh_gradient_blends_in_its_space() {
         let mesh = MeshGradient::try_even(2, [ends[0], ends[1], ends[0], ends[1]])
             .expect("a grid of 2 by 2")
             .in_color_space(space);
-        let shown = shown(&renderer, |canvas| {
+        let shown = shown(renderer, |canvas| {
             let whole = box_of(f64::from(SIDE));
             canvas.draw_mesh_gradient(&mesh, whole, &Paint::fill(Color::WHITE));
         });

@@ -1,3 +1,4 @@
+use flui::painting::paint::{GlassLens, UnitAmount};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
@@ -35,6 +36,37 @@ impl ViewState<Pane> for Frosted {
     }
 }
 
+/// A piece of glass over a word that a tap presses flat and lets go.
+#[derive(Clone, StatefulView)]
+struct Lens;
+
+struct Pressed(Signal<bool>);
+
+impl StatefulView for Lens {
+    type State = Pressed;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        Pressed(ctx.signal(false))
+    }
+}
+
+impl ViewState<Lens> for Pressed {
+    fn build(&self, _view: &Lens, ctx: &dyn BuildContext) -> impl IntoView {
+        let pressed = self.0;
+        let lens = if pressed.get(ctx) {
+            GlassLens::new(8.0).dispersion(UnitAmount::ZERO)
+        } else {
+            GlassLens::new(f64::INFINITY).dispersion(UnitAmount::new(0.4))
+        };
+        let word = Padding::all(16.0).child(Text::new("The butler did it"));
+        let pane = AnimatedBackdropBlur::new(1.0)
+            .lens(lens)
+            .child(SizedBox::expand());
+        RawButton::new(Stack::new((word, Positioned::fill(pane))))
+            .on_pressed(move |ctx| pressed.update(ctx, |pressed| *pressed = !*pressed))
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "animated-backdrop-blur",
     title: "AnimatedBackdropBlur",
@@ -44,6 +76,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A tap clears the pane, and another frosts it",
             build: || stage::left(Pane),
+        },
+        Story {
+            name: "A tap presses the glass flat, and another lets it go",
+            build: || stage::left(Lens),
         },
         Story {
             name: "At rest at three deviations",

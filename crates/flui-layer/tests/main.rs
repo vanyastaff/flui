@@ -31,6 +31,8 @@ mod follower;
 mod inspect;
 #[path = "leader_placement.rs"]
 mod leader_placement;
+#[path = "native_views.rs"]
+mod native_views;
 #[path = "pending_log.rs"]
 mod pending_log;
 
@@ -502,6 +504,10 @@ fn scene_patch_damage() {
                 d::a_texture_frame_damages_the_footprint_of_its_users,
             ),
             (
+                "a_frame_s_damage_is_composed_in_one_place",
+                d::a_frame_s_damage_is_composed_in_one_place,
+            ),
+            (
                 "a_version_draws_only_the_textures_of_attached_users",
                 d::a_version_draws_only_the_textures_of_attached_users,
             ),
@@ -837,6 +843,10 @@ fn scene_bounds_follow_the_scene() {
                 b::a_row_that_draws_nothing_leaves_the_lists_clip_its_kernel,
             ),
             ("a_reach_past_f64_is_none", b::a_reach_past_f64_is_none),
+            (
+                "a_long_list_keeps_its_bound_as_its_rows_change",
+                b::a_long_list_keeps_its_bound_as_its_rows_change,
+            ),
             (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,

@@ -456,6 +456,13 @@ impl HeadlessHost {
             .declare(declarations, &self.primary.window.host_bridge);
     }
 
+    /// Give the desktop around the host a bell, as a Linux window server has
+    /// one: a provider acquired from now on reads it
+    /// ([`ProviderContext::bell`](flui_platform::capability::ProviderContext::bell)).
+    pub fn install_bell(&self, bell: flui_platform::capability::Bell) {
+        self.primary.window.host_bridge.install_bell(Some(bell));
+    }
+
     /// Every link of the application one of its services opened (a pressed
     /// notification), in order. Each opens in the primary window at the next
     /// [`pump`](Self::pump).
@@ -902,6 +909,9 @@ impl HeadlessHost {
     pub(super) fn close_presentation(&mut self, id: PresentationId) -> bool {
         let address = self.address(id);
         let mut first = FirstPanic::new();
+        if self.is_open(HeadlessWindowId(id)) {
+            self.close_native_views(HeadlessWindowId(id), &mut first);
+        }
         let closed = first.contain(|| self.remove_presentation(id));
         // A close that panicked has removed the window already: the table
         // hears of it either way, and ignores a window it does not keep.

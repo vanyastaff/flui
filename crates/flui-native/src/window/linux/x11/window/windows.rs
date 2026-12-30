@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::capability::{ForwardToken, WayBack};
@@ -31,6 +31,7 @@ use super::{NativeWindow, Record, WindowAtoms, X11Window};
 use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
+use crate::input::regions::presses::DOUBLE_CLICK_INTERVAL;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
 use crate::owner::frame_hold::FrameHold;
@@ -109,6 +110,9 @@ pub struct X11Windows {
     pub(super) popups_owed: Cell<bool>,
     pub(super) appearance: Cell<Brightness>,
     pub(super) saves_energy: Cell<bool>,
+    /// How long the desktop lets a double click take, on a title bar an
+    /// application draws as on its content.
+    pub(super) double_click: Cell<Duration>,
     /// The window that had the focus last, whether or not it still has: the
     /// one a forwarded launch brings forward.
     last_focused: Cell<Option<WindowId>>,
@@ -194,6 +198,7 @@ impl X11Windows {
             popups_owed: Cell::new(false),
             appearance: Cell::new(Brightness::Light),
             saves_energy: Cell::new(false),
+            double_click: Cell::new(DOUBLE_CLICK_INTERVAL),
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
             way_back: RefCell::default(),
@@ -942,9 +947,15 @@ impl LoopWindows for X11Windows {
         self.mark_all();
     }
 
-    fn observe_preferences(&self, preferences: &dyn LinuxPreferences) {
+    fn observe_preferences(
+        &self,
+        preferences: &dyn LinuxPreferences,
+        double_click: Option<Duration>,
+    ) {
         // The next frame of each window goes by it.
         self.saves_energy.set(preferences.saves_energy());
+        self.double_click
+            .set(double_click.unwrap_or(DOUBLE_CLICK_INTERVAL));
         let appearance = preferences.appearance();
         let changed = self.appearance.replace(appearance) != appearance;
         if changed {

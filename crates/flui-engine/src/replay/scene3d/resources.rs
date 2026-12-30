@@ -8,7 +8,7 @@
 use std::num::NonZeroU64;
 
 use flui_foundation::MemoryHolderKind;
-use flui_painting::scene3d::{EnvironmentMap, Mesh3d, Vertex3d};
+use flui_painting::scene3d::{EnvironmentMap, Mesh3d};
 use rustc_hash::FxHashMap;
 use wgpu::util::DeviceExt;
 
@@ -18,9 +18,9 @@ use crate::resources::memory::{
 };
 
 use super::{
-    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT, bindings::SceneSamplers,
-    kept_targets::KeptTargets, shadow_atlas::ShadowAtlases, shadows::ShadowPlan,
-    uniforms::GpuVertex3d,
+    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT, bent::DrawnMesh,
+    bindings::SceneSamplers, kept_targets::KeptTargets, shadow_atlas::ShadowAtlases,
+    shadows::ShadowPlan, uniforms::GpuVertex3d,
 };
 
 /// Maximum cached `Mesh3d` GPU vertex/index buffer pairs retained.
@@ -88,6 +88,7 @@ pub(crate) struct Scene3dResources {
     pub(super) instances: super::instances::SceneInstances,
     /// The buffer every scene of a frame writes its region into (ADR-0434).
     pub(super) frame_data: super::frame_data::FrameData,
+    pub(super) bent: super::bent::BentVertices,
     /// The bind groups scenes draw with, kept across frames (ADR-0434).
     pub(super) bind_groups: super::bindings::BindGroupCache,
     /// The worker that records prepared scenes beside the replay (ADR-0432).
@@ -128,6 +129,7 @@ impl Scene3dResources {
             held_live: Vec::new(),
             instances: super::instances::SceneInstances::default(),
             frame_data: super::frame_data::FrameData::default(),
+            bent: super::bent::BentVertices::default(),
             bind_groups: super::bindings::BindGroupCache::default(),
             encode_worker: crate::device::encode_worker::EncodeWorker::default(),
             parallel_encoding: true,
@@ -265,6 +267,7 @@ impl Scene3dResources {
         self.frame_overflow_meshes.clear();
         self.bind_groups.clear();
         self.frame_data.reclaim();
+        self.bent = super::bent::BentVertices::default();
         self.fallbacks = None;
         self.spare_recordings = Vec::new();
         self.instances = super::instances::SceneInstances::default();
@@ -373,21 +376,29 @@ impl Scene3dResources {
             .ensure(device, queue, map, self.current_frame)
     }
 
-    /// Whether the mesh of `id` is resident this frame.
-    pub(super) fn has_mesh(&self, id: &NonZeroU64) -> bool {
-        self.meshes.contains_key(id) || self.frame_overflow_meshes.contains_key(id)
+    /// The mesh of `id`, resident this frame.
+    fn mesh(&self, id: &NonZeroU64) -> Option<&CachedGpuMesh> {
+        (self.meshes.get(id)).or_else(|| self.frame_overflow_meshes.get(id))
     }
 
-    /// The buffers of a resident mesh, cloned for a recording.
-    pub(super) fn mesh_buffers(&self, id: &NonZeroU64) -> Option<super::recording::MeshBuffers> {
-        self.meshes
-            .get(id)
-            .or_else(|| self.frame_overflow_meshes.get(id))
-            .map(|mesh| super::recording::MeshBuffers {
-                vertex: mesh.vertex_buffer.clone(),
-                index: mesh.index_buffer.clone(),
-                index_count: mesh.index_count,
-            })
+    /// Whether what `drawn` draws is resident this frame.
+    pub(super) fn has_mesh(&self, drawn: DrawnMesh) -> bool {
+        self.mesh(&drawn.mesh).is_some() && self.bent.holds(drawn)
+    }
+
+    /// The buffers of what a resident `drawn` draws, cloned for a recording.
+    pub(super) fn mesh_buffers(&self, drawn: DrawnMesh) -> Option<super::recording::MeshBuffers> {
+        let mesh = self.mesh(&drawn.mesh)?;
+        let (vertex, vertices) = match drawn.bent {
+            Some(instance) => self.bent.of(instance)?,
+            None => (mesh.vertex_buffer.clone(), 0..mesh.vertex_buffer.size()),
+        };
+        Some(super::recording::MeshBuffers {
+            vertex,
+            vertices,
+            index: mesh.index_buffer.clone(),
+            index_count: mesh.index_count,
+        })
     }
 
     pub(super) fn ensure_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh3d) {
@@ -420,23 +431,9 @@ impl Scene3dResources {
             }
         }
 
-        let gpu_verts = mesh
-            .vertices()
-            .iter()
-            .map(
-                |&Vertex3d {
-                     position,
-                     normal,
-                     tangent,
-                     uv,
-                 }| GpuVertex3d {
-                    position,
-                    normal,
-                    tangent,
-                    uv,
-                },
-            )
-            .collect::<Vec<_>>();
+        let gpu_verts: Vec<_> = (mesh.vertices().iter().copied())
+            .map(GpuVertex3d::from)
+            .collect();
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("FLUI Mesh3d Vertex Buffer"),
             contents: bytemuck::cast_slice(&gpu_verts),
@@ -540,6 +537,7 @@ impl MemoryHolder for Scene3dResources {
         // The draw that ends is the one material groups were marked in.
         self.bind_groups.end_frame(self.current_frame);
         self.frame_data.end_frame();
+        self.bent.end_frame();
         self.current_frame = now.count();
     }
 

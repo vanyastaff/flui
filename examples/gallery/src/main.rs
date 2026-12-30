@@ -4,6 +4,7 @@
 
 use flui::app::{AppConfig, decode_window_icon};
 use flui::prelude::*;
+use flui::services::web_page::WebPagePlugin;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let icon = decode_window_icon(include_bytes!("../../../assets/brand/flui.ico"))?;
@@ -13,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .icon(icon);
     Application::new()
         .config(config)
+        .plugin(WebPagePlugin::new())
         .run(flui_gallery::Gallery::new())?;
     Ok(())
 }

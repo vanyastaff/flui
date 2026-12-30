@@ -56,11 +56,11 @@ fn chain() -> ImageFilterSpec {
             correlation: 0.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
+        ImageFilterPass::ColorMatrix(ColorMatrix::identity()),
         ImageFilterPass::Morph {
             radius: [2.0; 2],
             op: MorphOp::Dilate,
         },
-        ImageFilterPass::ColorMatrix(ColorMatrix::identity()),
     ])
 }
 
@@ -83,7 +83,10 @@ pub(super) fn lowered_onto(
     if painter.partial_rects.is_empty() {
         share_all(
             &mut items,
-            PixelBox::of_size(size),
+            crate::record::command_ir::Onto {
+                pixels: PixelBox::of_size(size),
+                sources: painter.blends,
+            },
             &mut painter.segment_pool,
         );
     } else {
@@ -91,7 +94,7 @@ pub(super) fn lowered_onto(
             .partial_rects
             .iter_mut()
             .map(PartialRectRun::shared_part);
-        share_targets(&mut items, rects, &mut painter.segment_pool);
+        share_targets(&mut items, rects, painter.blends, &mut painter.segment_pool);
     }
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
@@ -195,7 +198,7 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
     assert_eq!(
         steps_of(first).len(),
         6,
-        "input, two blur, two morphology and one matrix step"
+        "input, two blur, one matrix and two morphology steps"
     );
     let mut beside = slots_of(second);
     beside.sort_unstable();
@@ -300,7 +303,7 @@ fn an_intermediate_is_stored_only_for_a_later_reader() {
 }
 
 /// The bar of the frame lowering: a chain of four stages (the 2D content of a
-/// filter's input, a blur, a dilation and a colour matrix) declares five
+/// filter's input, a blur, a colour matrix and a dilation) declares five
 /// textures of its frame's size and binds two of them, and one of the few
 /// rows the blur's pass down reads, for less than half of the declared bytes;
 /// a second chain of that size beside it binds one more, since a segment shows
@@ -352,14 +355,18 @@ fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     frame.release_frame_graph_for_test();
 }
 
-/// An opacity layer over a gamma filter layer over a rectangle, all three on
+/// An opacity layer over a layer of two gamma filters over a rectangle, all three on
 /// `bounds`.
 fn nested_layers(painter: &mut FramePainter, origin: f64) {
     let bounds = Rect::from_xywh(origin, origin, 24.0, 24.0);
     painter.save_layer(Some(bounds), &Paint::fill(Color::BLACK).with_opacity(0.5));
-    painter.save_layer_with_filter(
+    // The quad that shows a layer applies the last of its filters.
+    painter.save_layer_with_filter_chain(
         Some(bounds),
-        LayerFilter::Gamma(GammaDirection::SrgbToLinear),
+        smallvec::smallvec![
+            LayerFilter::Gamma(GammaDirection::SrgbToLinear),
+            LayerFilter::Gamma(GammaDirection::LinearToSrgb),
+        ],
     );
     painter.draw_rect(bounds, &Paint::fill(Color::rgba(200, 40, 40, 255)));
     painter.restore_layer();
@@ -647,7 +654,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
 fn shown_runs(frame: &FrameGraph, items: &[DrawItem]) -> Vec<u32> {
     let shown = items.iter().flat_map(|item| match item {
         DrawItem::Backdrop(op) => {
-            let shown = op.stage.and_then(|stage| frame.backdrop(stage).1);
+            let shown = op.stage.and_then(|stage| frame.backdrop(stage).2);
             Vec::from_iter(shown.map(|shown| shown.run))
         }
         DrawItem::Segment(segment) => runs_beneath(segment),
@@ -802,7 +809,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     );
 
     let (content, _) = frame.layer(layer.stage);
-    let (runs, _) = frame.backdrop(backdrop.stage.expect("a lowered read"));
+    let (runs, ..) = frame.backdrop(backdrop.stage.expect("a lowered read"));
     let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(runs.start));
     let backdrop_bytes = std::iter::once(copy)
         .chain(effect.iter().copied())

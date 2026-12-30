@@ -296,10 +296,6 @@ impl PreferredSizeView for Tab {
 ///   selected state and its content's text, inside a `SemanticsRole::TabList`
 ///   node for the bar, as [`crate::NavigationBar`]'s destinations are; the
 ///   position label needs a localizations table this crate does not have yet.
-/// - **`enableFeedback`** — `InkWell.enableFeedback` (haptic/
-///   acoustic click feedback on tap, defaulting to `true`) has no analog
-///   here; [`crate::InkWell`] itself has no `enableFeedback` parameter yet
-///   (see [`InkWell`]'s docs), so `TabBar` has nothing to plumb it to.
 /// - **`automaticIndicatorColorAdjustment`** — a full tab bar snaps
 ///   `indicatorColor` to white when it would otherwise match the ambient
 ///   `Material`'s own fill color (avoiding an invisible indicator). This
