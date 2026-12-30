@@ -215,12 +215,16 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto, mut spare: Opt
         if !may_share(layer, on) {
             continue;
         }
-        let texels = texels_in(&layer.items, on.pixels);
-        layer.shared.get_or_insert_with(|| SharedTarget::Holds {
+        let held = texels_in(&layer.items, on.pixels);
+        let shared = layer.shared.get_or_insert_with(|| SharedTarget::Holds {
             bounds: layer.bounds,
             parts: smallvec![pixels_of(layer.bounds)],
-            texels,
+            texels: held,
         });
+        if let SharedTarget::Holds { texels, .. } = shared {
+            // The layers inside may have come to share targets of more texels since it was counted.
+            *texels = held;
+        }
         near.push(at);
         // A target that has grown may be near enough to another now: the last card of a row closes it,
         // and the row joins the one above.
