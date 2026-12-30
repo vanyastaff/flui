@@ -7,8 +7,8 @@
 //! Where all has come to rest the model says in which order the rows are shown, with the gap that
 //! the first drag leaves among them, and at each step which moves the application is asked for.
 //!
-//! The rule it holds them to: a point of the list is one place among the rows as they rest, and
-//! the gap goes to that place where it then comes under the finger.
+//! The rule it holds them to: the gap opens at the place where its middle is nearest the finger,
+//! which is one place for each point, whatever the drag passed before.
 //!
 //! Not here: a list that scrolls, a long press that starts a drag, what the preview is told, two
 //! fingers on one row.
@@ -275,7 +275,7 @@ fn step() -> impl Strategy<Value = Step> {
             1 => (400_u16..639, 1_u16..299),
             1 => (1_u16..639, 301_u16..399),
         ]
-        .prop_map(|(main, cross)| (f64::from(main) + 0.5, f64::from(cross)))
+        .prop_map(|(main, cross)| (f64::from(main) + 0.5, f64::from(cross) + 0.5))
     };
     prop_oneof![
         7 => (finger(), place(), point()).prop_map(|(it, at, to)| Step::Take(it, at, to)),
@@ -427,31 +427,40 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// The place where the gap of `row`, open there, has its middle nearest a point.
+    fn nearest(&self, shown: &[u32], row: u32, (main, cross): (f64, f64)) -> usize {
+        let own = shown.iter().position(|&it| it == row);
+        let own = own.expect("the row is shown");
+        let far = |&place: &usize| {
+            let mut then = shown.to_vec();
+            moved(&mut then, own, place);
+            let gap = self.rests(&then)[place];
+            let along = main - gap.main - gap.long / 2.0;
+            // Beside its rows a list is one place all the way across.
+            let across = match self.page.shape {
+                Shape::Grid => cross - gap.cross - gap.wide / 2.0,
+                Shape::Down | Shape::Along | Shape::Against => 0.0,
+            };
+            along * along + across * across
+        };
+        let nearest = (0..shown.len()).min_by(|one, other| far(one).total_cmp(&far(other)));
+        nearest.expect("the list has rows")
+    }
+
     /// The drag is over a point.
     fn over(&mut self, drag: usize, point: (f64, f64)) {
         let shown = self.shown();
         let inside = (0.0..LONG).contains(&point.0) && (0.0..WIDE).contains(&point.1);
-        let Drag { row, over, .. } = self.drags[drag];
-        self.drags[drag].over = match self.place_of(&shown, point) {
-            Some(place) if drag == 0 => {
-                let own = shown.iter().position(|&it| it == row);
-                let own = own.expect("the row is shown");
-                // The order with the gap there: the gap stays off the finger beside a row
-                // longer than it.
-                let mut then = shown.clone();
-                moved(&mut then, own, place);
-                let under = self.place_of(&then, point) == Some(place);
-                self.reached.beside.reach_if(!under);
-                Some(if under { place } else { own })
-            }
+        let under = self.place_of(&shown, point);
+        self.drags[drag].over = if drag == 0 {
+            let place = self.nearest(&shown, self.drags[drag].row, point);
+            self.reached.past_last.reach_if(inside && under.is_none());
+            let beside = under.is_some_and(|under| under != place);
+            self.reached.beside.reach_if(beside);
+            inside.then_some(place)
+        } else {
             // Another drag is over the row there.
-            Some(place) => Some(self.index(shown[place])),
-            // Past the last row the first keeps its place.
-            None if drag == 0 && inside => {
-                self.reached.past_last.reach_if(over.is_some());
-                over
-            }
-            None => None,
+            under.map(|place| self.index(shown[place]))
         };
         let moved = self.shown() != shown;
         self.reached.under_way.reach_if(self.sliding && moved);
@@ -691,12 +700,12 @@ fn rows_go_where_the_model_of_them_says() {
     let reached = Reached {
         dropped: goals.must("a drop moved a row"),
         outside: goals.must("a drop outside the list moved nothing"),
-        past_last: goals.must("a drag past the last row kept its place"),
+        past_last: goals.must("a drag was past the last row"),
         second: goals.must("a second drag dropped beside the first"),
         leads_next: goals.must("the rows made room for a second drag once the first ended"),
         taken_out: goals.must("a row was taken out while it was dragged"),
         declined: goals.must("the application moved nothing"),
-        beside: goals.must("a drag stayed beside a row longer than its own"),
+        beside: goals.must("a drag over one row had its gap at another place"),
         under_way: goals.must("a drag moved the gap while the rows were on their way"),
         command: goals.must("a command moved a row beside a drag"),
     };

@@ -3645,13 +3645,13 @@ While a drag runs, the list shows its rows in a second order: the order of the m
 with the first running drag's item moved to where a drop would put it. That item's row
 stays mounted and laid out as the gap, painted at zero opacity through a wrapper every
 row has, so a row keeps its element and state when it becomes the gap and when it lands.
-The gap goes to the place of the row that rests under the pointer, and the rows between
-make room. The place is read where the rows will be, not where a slide paints them now:
-the sliver tells the list which rows it laid out and how far each is from its rest
-(`flui_objects::PlacedBand`), so a point of the list is one place whatever slides under it,
-and the answer keeps nothing of the moves before. Over a row longer than the dragged one
-the gap opens only where it then comes under the pointer, or it would go to and fro. A move
-over the space after the last row keeps the gap where it is, and a drop there takes it.
+The gap opens where its middle is nearest the pointer, and the rows between make room.
+Each place is measured where the rows will be, not where a slide paints them now: the
+sliver tells the list which rows it placed and how far each is from its rest
+(`flui_objects::PlacedBand`). A gap's middle depends only on the rows before it, so a point
+of the list is one place wherever the gap is now and however the drag came there, beside a
+longer row and past the last one too. In a list only the distance along it counts. A second
+drag, whose item leaves no gap, is over the row that rests there.
 Rows that leave under a drag leave the gap last at most. `reorder_model.rs` holds a list
 each way and a grid to this with three pointers at once.
 

@@ -1672,8 +1672,8 @@ targets come, go and change what they take. After each step it compares the star
 each target shows and where the feedbacks are. A new way to end a drag is a `Step` of the model.
 
 `crates/flui-widgets/tests/reorder_model.rs` holds a `ReorderableList` down, along and from right to left, and a
-`ReorderableGrid`, to one rule: a point is one place among the rows as they rest, and the gap goes there where it then
-comes under the finger. Three pointers drag while the rows are still on their way, and commands and the application move
+`ReorderableGrid`, to one rule: the gap opens at the place where its middle is nearest the finger, whatever the drag passed
+before. Three pointers drag while the rows are still on their way, and commands and the application move
 rows too. At rest the rows stand in the model's order, and at every step the application was asked for the model's
 moves and no row's state was made twice.
 

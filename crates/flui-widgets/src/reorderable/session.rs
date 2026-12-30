@@ -5,6 +5,7 @@
 //! A "row" here is an item of either: a row of a list, a tile of a grid.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 #[expect(
     clippy::disallowed_types,
     reason = "keys are hashes of the application's item keys"
@@ -136,10 +137,34 @@ pub(super) fn record_in(records: &Records, key: &dyn ViewKey) -> Option<ItemReco
         .cloned()
 }
 
-/// A point in a row, and the row's size.
-struct WithinRow {
+/// Where a row rests in the list's drop target.
+struct Rest {
     at: Offset<f64>,
     size: Size,
+}
+
+impl Rest {
+    /// The middle of a gap as large as `gap`, opened at this row's place by an
+    /// item whose own place is beyond it, there, or before it, as `place` says
+    /// of this row: before the row, which goes on, or after it, which goes back.
+    fn gap_middle(&self, gap: Option<Size>, place: Ordering, view: &Config, rtl: bool) -> Offset {
+        let Size { width, height } = self.size;
+        let middle = Offset::new(width / 2.0, height / 2.0);
+        let gap = match (&view.layout, gap) {
+            (Layout::List { .. }, Some(gap)) if place != Ordering::Equal => gap,
+            // The tiles of a grid are one size, and an item's own place is its gap.
+            _ => return self.at + middle,
+        };
+        let horizontal = view.scroll_direction == Axis::Horizontal;
+        let to_the_end = (place == Ordering::Greater) != (horizontal && rtl);
+        self.at
+            + match (horizontal, to_the_end) {
+                (true, false) => Offset::new(gap.width / 2.0, middle.dy),
+                (true, true) => Offset::new(width - gap.width / 2.0, middle.dy),
+                (false, false) => Offset::new(middle.dx, gap.height / 2.0),
+                (false, true) => Offset::new(middle.dx, height - gap.height / 2.0),
+            }
+    }
 }
 
 /// One mounted list or grid, as its rows share it.
@@ -354,91 +379,59 @@ impl Shared {
     /// drop there moves its item.
     ///
     /// The place is read among the rows as they rest, not as they are painted
-    /// on their way there, so one point is one place whatever slides under it.
-    /// The lead drag puts its item at the place of the row it is over where
-    /// the gap comes under the pointer, and leaves it where it is over the
-    /// rest of a longer row; past the last row it keeps its gap. Any other
-    /// drag is over the row's item, or over nothing.
+    /// on their way there. The lead drag puts its item at the place whose gap
+    /// has its middle nearest the pointer. That is one place for each point,
+    /// wherever the gap is now, so the rows that make room send it nowhere
+    /// else. Any other drag is over the item of the row there, or over nothing.
     pub(super) fn moved(&self, key: &Rc<dyn ViewKey>, at: Offset<f64>, rtl: bool) -> bool {
         let view = self.view.borrow().clone();
-        let Some((lead, over)) = self.with_drag(&**key, |drag, lead| (lead, drag.over)) else {
+        let laid = self.laid.get();
+        let Some(lead) = self.with_drag(&**key, |_, lead| lead) else {
             return false;
         };
-        let laid = self.laid.get();
-        let over = match self.row_at(&view, laid, at) {
-            Some((place, _)) if !lead => Some(Gap::item_at(laid, place)),
-            Some((place, row)) => {
-                let Some(item) = view.index_of(&**key) else {
-                    return false;
-                };
-                let own = Gap::slot_of(laid, item);
-                let fits = place == own || self.gap_fits(&view, &**key, place < own, &row, rtl);
-                Some(if fits { place } else { own })
-            }
-            None if lead => over,
-            None => None,
+        let over = if lead {
+            let Some(item) = view.index_of(&**key) else {
+                return false;
+            };
+            let own = Gap::slot_of(laid, item);
+            let gap = (self.record(&**key)).and_then(|record| self.row_size(&record.anchor));
+            self.rests(&view, laid)
+                .map(|(place, rest)| (place, rest.gap_middle(gap, place.cmp(&own), &view, rtl)))
+                .map(|(place, middle)| (place, view.along(at - middle).distance_squared()))
+                .min_by(|(_, one), (_, other)| one.total_cmp(other))
+                .map(|(place, _)| place)
+        } else {
+            self.rests(&view, laid)
+                .find(|(_, rest)| {
+                    let from = view.along(at - rest.at);
+                    let to =
+                        view.along(rest.at + Offset::new(rest.size.width, rest.size.height) - at);
+                    from.dx >= 0.0 && from.dy >= 0.0 && to.dx >= 0.0 && to.dy >= 0.0
+                })
+                .map(|(place, _)| Gap::item_at(laid, place))
         };
         self.hover(key, over);
         over.is_some()
     }
 
-    /// The place, in the order the rows are laid out in, of the row that rests
-    /// under `at` in the list's drop target, and where in the row that is.
-    fn row_at(
-        &self,
-        view: &Config,
+    /// The rows laid out last, each by its place in the order they are laid
+    /// out in and where it rests in the list's drop target.
+    fn rests<'a>(
+        &'a self,
+        view: &'a Config,
         laid: Option<Gap>,
-        at: Offset<f64>,
-    ) -> Option<(usize, WithinRow)> {
-        let mut nth = 0;
-        while let Some((place, away)) = self.band.get(nth) {
-            nth += 1;
-            if place >= view.item_count {
-                continue;
-            }
-            // Read with no cell borrowed: a key is app code.
-            let key = (view.key_of)(Gap::item_at(laid, place));
-            let Some(row) = self.record(&*key).and_then(|record| {
-                Some(WithinRow {
-                    at: at - (self.painted_in(&record.anchor, Some(&self.target))? - away),
-                    size: self.row_size(&record.anchor)?,
-                })
-            }) else {
-                continue;
-            };
-            if (0.0..row.size.width).contains(&row.at.dx)
-                && (0.0..row.size.height).contains(&row.at.dy)
-            {
-                return Some((place, row));
-            }
-        }
-        None
-    }
-
-    /// Whether the gap of the item keyed `key` comes under the pointer when it
-    /// opens at the place of `row`, which makes room for it: before that row
-    /// when the item goes back in the list, and after it when it goes on.
-    fn gap_fits(
-        &self,
-        view: &Config,
-        key: &dyn ViewKey,
-        back: bool,
-        row: &WithinRow,
-        rtl: bool,
-    ) -> bool {
-        // The tiles of a grid are one size.
-        let Layout::List { .. } = view.layout else {
-            return true;
-        };
-        let Some(gap) = (self.record(key)).and_then(|record| self.row_size(&record.anchor)) else {
-            return true;
-        };
-        let (at, gap, row) = match view.scroll_direction {
-            Axis::Vertical => (row.at.dy, gap.height, row.size.height),
-            Axis::Horizontal if rtl => (row.size.width - row.at.dx, gap.width, row.size.width),
-            Axis::Horizontal => (row.at.dx, gap.width, row.size.width),
-        };
-        if back { at < gap } else { row - at <= gap }
+    ) -> impl Iterator<Item = (usize, Rest)> + 'a {
+        let band = (0..).map_while(|nth| self.band.get(nth));
+        band.filter(|&(place, _)| place < view.item_count)
+            .filter_map(move |(place, away)| {
+                let key = (view.key_of)(Gap::item_at(laid, place));
+                let anchor = self.record(&*key)?.anchor;
+                let rest = Rest {
+                    at: self.painted_in(&anchor, Some(&self.target))? - away,
+                    size: self.row_size(&anchor)?,
+                };
+                Some((place, rest))
+            })
     }
 
     /// The drag of `key` was let go over the list: the item goes where the

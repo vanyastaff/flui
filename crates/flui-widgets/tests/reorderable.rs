@@ -607,8 +607,8 @@ pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
     assert_eq!(shelf.moves(), []);
     t.finish();
 
-    // Two rows fill half the list: the space after them keeps the gap where
-    // the drag last was, and a drop there lands in it.
+    // Two rows fill half the list: the space after them is nearest the last
+    // place, and a drop there lands in it.
     let short = Shelf::new(&["a", "b"]);
     let mut t = short.show();
     let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
@@ -1048,7 +1048,7 @@ pub(crate) fn a_drag_goes_back_to_the_row_that_made_room() {
     }
 }
 
-/// Over a row longer than its own a drag makes its gap where the gap comes under the pointer, and
+/// Over a row longer than its own a drag makes its gap where the middle of the gap is nearest, and
 /// stays there: a pointer that trembles while the rows slide past it sends nothing to and fro.
 pub(crate) fn a_drag_over_a_longer_row_keeps_one_place() {
     let shelf = Shelf::new(&["a", "tall", "c"]);
@@ -1075,6 +1075,22 @@ pub(crate) fn a_drag_over_a_longer_row_keeps_one_place() {
     t.settle();
     assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
     t.finish();
+
+    // The place is the pointer's, however it came there.
+    for passes_b in [false, true] {
+        let shelf = Shelf::new(&["a", "b", "tall"]);
+        let mut t = shelf.show();
+        let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(0, HANDLE_X));
+        if passes_b {
+            mouse.move_to(&mut t, point(row_at(1, HANDLE_X)));
+            t.pump();
+        }
+        mouse.move_to(&mut t, point((HANDLE_X, 2.0 * ROW + 5.0)));
+        mouse.release(&mut t);
+        t.settle();
+        assert_eq!(shelf.moves(), [(0, 1, ReorderCause::Drag)]);
+        t.finish();
+    }
 }
 
 /// The one row of a list has no moves to offer, and what was around it for them goes; its state

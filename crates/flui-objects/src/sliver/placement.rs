@@ -164,12 +164,14 @@ impl PlacementSlot {
     }
 }
 
-/// The children a sliver laid out last, each with how far it is shown from
+/// The children a sliver last placed in its band, each with how far it is shown from
 /// where it rests: an owner takes that off a child's painted place and learns
 /// where the child will be once its slide is over.
 ///
 /// The owner makes one, keeps it, and hands it over with every
-/// [`Placement`]; the sliver fills it as it places its children.
+/// [`Placement`]; the sliver fills it as it places its children. A child kept
+/// alive outside the band is not in it, and a layout that places no band leaves
+/// it as it was, so the owner checks an index against its own items.
 #[derive(Debug, Default)]
 pub struct PlacedBand(RefCell<Vec<(usize, Offset)>>);
 
@@ -180,7 +182,7 @@ impl PlacedBand {
         Self::default()
     }
 
-    /// The `nth` child laid out: its logical index, and how far it is shown
+    /// The `nth` child of the band: its logical index, and how far it is shown
     /// from where it rests, in the sliver's own space (x right, y down).
     /// Nothing stays borrowed, so the caller may run any code between two.
     #[must_use]
