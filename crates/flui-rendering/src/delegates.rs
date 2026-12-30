@@ -23,6 +23,8 @@ mod custom_painter;
 pub use custom_painter::*;
 mod custom_paint_context;
 pub use custom_paint_context::CustomPaintContext;
+mod painter_language;
+pub use painter_language::PainterLanguage;
 mod ink_motion;
 pub use ink_motion::InkMotion;
 

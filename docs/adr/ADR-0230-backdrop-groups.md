@@ -9,6 +9,8 @@
 - **Revised:** 2026-12-30: panes in no group share a backdrop where nothing they read was drawn since, and the
   runs of one capture blur in the same passes.
 - **Revised:** 2026-12-30: a display list that meets no pane before it is recorded beneath them.
+- **Revised:** 2026-12-30: panes a mask cuts are drawn beneath a segment too, and the quad of a pane applies the
+  colour matrix that ends its filter.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -62,8 +64,11 @@ copied its part from again.
 A pane is a quad of the segment recorded after it, drawn beneath its other draws in the same pass
 (`SealedSegment::show_beneath`, called by the lowering), and not a pass of its own: a pass loads and
 stores its whole attachment, which on a GPU that renders by tiles costs more than the pane. Its quad
-is the pixels whose centres it holds, in either pass, so four samples cover it as one does. It keeps
-a pass where a mask cuts it, it is mixed by another mode than `SrcOver`, the segment's table of clips
+is the pixels whose centres it holds, in either pass, so four samples cover it as one does. Panes a mask
+cuts stand beneath too, each run of one mask in a draw of its own. A colour matrix that ends the filter of
+a pane mixed by `SrcOver`, and turns no transparent pixel into a visible one, is applied by the quad,
+which reads each texel once, and not by a pass before it. A pane keeps
+a pass where it is mixed by another mode than `SrcOver`, the segment's table of clips
 has no room for its shape, no segment follows it in its layer, or it ends a rect of a partial frame,
 since the next rect is drawn in a pass that may hold none of its pixels. A pane that captures reads
 what the panes before it drew, so those stay in passes before its copy.
