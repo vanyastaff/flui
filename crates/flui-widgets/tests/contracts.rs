@@ -522,6 +522,28 @@ fn text_field_clicks() {
     );
 }
 
+/// The arrows along a line in a field with text of two directions.
+#[test]
+fn text_field_directions() {
+    run_cases(
+        "text_field_directions",
+        &[
+            (
+                "editable_text_directions::an_arrow_moves_the_caret_to_its_side_of_the_screen",
+                crate::editable_text_directions::an_arrow_moves_the_caret_to_its_side_of_the_screen as fn(),
+            ),
+            (
+                "editable_text_directions::an_arrow_leaves_a_selection_at_its_painted_side",
+                crate::editable_text_directions::an_arrow_leaves_a_selection_at_its_painted_side,
+            ),
+            (
+                "editable_text_directions::a_paragraph_reads_its_own_way_in_an_application_of_the_other",
+                crate::editable_text_directions::a_paragraph_reads_its_own_way_in_an_application_of_the_other,
+            ),
+        ],
+    );
+}
+
 /// The keys of a text field on macOS and iOS.
 #[test]
 fn apple_text_keys() {
@@ -1335,6 +1357,7 @@ fn selection_area_input() {
             ("selection_area_keys::the_end_a_key_moved_to_its_side_moves_next", crate::selection_area_keys::the_end_a_key_moved_to_its_side_moves_next),
             ("selection_area_keys::an_end_at_a_wrap_stays_on_its_line", crate::selection_area_keys::an_end_at_a_wrap_stays_on_its_line),
             ("selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places", crate::selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places),
+            ("selection_area_keys::an_arrow_follows_the_words_of_a_paragraph", crate::selection_area_keys::an_arrow_follows_the_words_of_a_paragraph),
         ],
     );
 }
