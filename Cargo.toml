@@ -50,6 +50,7 @@ members = [
     "crates/flui-devtools",   # Profiler, timeline and inspector counters
     "crates/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
     "crates/flui-system",     # Capability crate: launcher and file dialogs (ADR-0154)
+    "crates/flui-webview",    # Capability crate: the system's engine of web pages (ADR-0597)
 
     # Examples and tools (tier-kind = "tool")
     "examples/desktop_scene",                # Hot-reloadable scene plugin, loaded by HotReloadDriver
@@ -401,6 +402,7 @@ flui-native = { path = "crates/flui-native", version = "=0.1.0-dev" }
 flui-app = { path = "crates/flui-app", version = "=0.1.0-dev" }
 flui-hot-reload = { path = "crates/flui-hot-reload", version = "=0.1.0-dev" }
 flui-system = { path = "crates/flui-system", version = "=0.1.0-dev" }
+flui-webview = { path = "crates/flui-webview", version = "=0.1.0-dev" }
 flui-material = { path = "crates/flui-material", version = "=0.1.0-dev" }
 flui-cupertino = { path = "crates/flui-cupertino", version = "=0.1.0-dev" }
 flui-devtools = { path = "crates/flui-devtools", version = "=0.1.0-dev" }
@@ -897,6 +899,7 @@ flui-cupertino = { workspace = true, optional = true }
 # Capability crates (ADR-0154 §8): the facade alone names them, each behind
 # the feature of its name under `flui::services`.
 flui-system = { workspace = true, optional = true }
+flui-webview = { workspace = true, optional = true }
 
 # The product renderer a golden draws with, and the executor that waits for it
 # (feature `golden`). Not on wasm32: the browser's one thread cannot block on
@@ -989,6 +992,9 @@ ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 # Off by default like every capability (ADR-0088 §6): `system` gives
 # `flui::services::system`, the providers of the launcher and the file dialogs.
 system = ["dep:flui-system"]
+# `web-page` gives `flui::services::web_page`, the provider of the system's engine
+# of web pages, without which a `WebView` shows its placeholder.
+web-page = ["dep:flui-webview"]
 # `HttpCapability`'s built-in provider: each host's own HTTP stack, `ureq`
 # over rustls on Linux and the BSDs, which have none (ADR-0280). Off, a widget
 # acquiring `HttpCapability` is refused as not registered and the application

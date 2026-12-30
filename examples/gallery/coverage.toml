@@ -439,6 +439,7 @@ support = [
     "VisibilityObserverState",
     "VisibilityThresholds",
     "VisibilityThresholdsError",
+    "WebViewState",
     "WheelScaleGate",
     "WheelScrollDistances",
     "WidgetState",

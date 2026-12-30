@@ -21,8 +21,8 @@ name = "gallery_it"
 path = "tests/main.rs"
 
 [dependencies]
-# `images` decodes the `Image::memory` stories' bytes.
-flui = { path = "../..", features = ["material", "cupertino", "images"] }
+# `images` decodes the `Image::memory` stories' bytes; `web-page` has the engine of `WebView`'s page.
+flui = { path = "../..", features = ["material", "cupertino", "images", "web-page"] }
 
 # The page of `NativeView` brings an `iframe` of its own.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -70,7 +70,7 @@ objc2-ui-kit = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-flui = { path = "../..", features = ["material", "cupertino", "images", "testing"] }
+flui = { path = "../..", features = ["material", "cupertino", "images", "testing", "web-page"] }
 # `tests/coverage.rs` reads `coverage.toml`.
 toml.workspace = true
 

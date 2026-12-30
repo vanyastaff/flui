@@ -879,6 +879,35 @@ const BREAKS_LATE: Press = |app, name| {
     None
 };
 
+/// A failure met at the first step takes longer to shorten than the search has, and leaves it its time: the
+/// app is started again for a second one.
+#[test]
+fn a_failure_leaves_the_search_its_time() {
+    const LASTING: Duration = Duration::from_millis(400);
+    let agents = RefCell::new(Vec::new());
+    let explored = Explore::new(|| {
+        // The runs that shorten it, and see three times how it fails.
+        if !agents.borrow().is_empty() {
+            std::thread::sleep(LASTING / 2);
+        }
+        let (agent, driver) = start(&["fail"], false, |app, _| {
+            app.failed(1);
+            None
+        })?;
+        agents.borrow_mut().push(agent);
+        Ok(driver)
+    })
+    .mix(TAPS)
+    .patience(Duration::from_millis(20))
+    .failures(2)
+    .lasting(LASTING)
+    .run()
+    .expect("the app is explored");
+    let (_, steps) = only(&explored);
+    assert_eq!(steps.len(), 1, "{explored}");
+    assert!(explored.launches > 1, "{explored}");
+}
+
 /// A failure that only the ninth opening brings is found by the rounds, and shortened as any other.
 #[test]
 fn a_failure_the_rounds_come_upon_is_found() {
