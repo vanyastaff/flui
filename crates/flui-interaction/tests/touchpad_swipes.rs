@@ -75,6 +75,9 @@ impl GestureRecognizer for Joiner {
         None
     }
 
+    fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+        flui_interaction::gesture::PointerGestures::NONE
+    }
     fn add_pointer(&self, _: PointerDispatch<'_>) {}
 
     fn add_touchpad_swipe(&self, start: PointerDispatch<'_>) {

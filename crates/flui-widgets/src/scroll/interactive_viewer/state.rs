@@ -7,7 +7,7 @@ use flui_animation::{DrivenController, Vsync};
 use flui_foundation::geometry::{Axis, Offset, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::focus::{FocusNode, FocusNodeRegistration};
-use flui_interaction::gesture::{GestureEndReason, Velocity};
+use flui_interaction::gesture::{GestureEndReason, PointerGestures, Velocity};
 use flui_interaction::gesture::{
     ScaleEndDetails, ScaleStartDetails, ScaleStartMode, ScaleUpdateDetails,
 };
@@ -38,6 +38,7 @@ use super::types::{
 use super::viewer_core::ViewerCore;
 use super::zoom_gestures::{double_tap, wheel_zoom};
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::told_gestures::ToldGestures;
 use crate::scroll::nested::{NestedScrollScope, ScrollDevice, ScrollEndReason};
 use crate::{
     Actions, AnimatedBuilder, ClipRect, Focus, GestureDetector, Listener, Messages, Shortcuts,
@@ -502,7 +503,20 @@ impl InteractiveViewerState {
                 .clip_behavior(clip_behavior)
                 .child(transform);
 
+            // Panning and zooming are recognized as one gesture, whichever of them the viewer lets through.
+            let mut told = PointerGestures::NONE;
+            if config.pan_enabled {
+                told |= PointerGestures::DRAG;
+            }
+            if config.scale_enabled || config.rotation_enabled {
+                told |= PointerGestures::MULTIPOINT;
+            }
+            // With scaling off a double tap does no more than a command, which offers itself while it applies.
+            if config.double_tap_zoom && config.scale_enabled {
+                told |= PointerGestures::DOUBLE_TAP;
+            }
             let mut recognized = GestureDetector::new()
+                .told_gestures(Some(ToldGestures::Now(Rc::new(move || told))))
                 .behavior(HitTestBehavior::Opaque)
                 .transform(
                     TransformSlot::new()

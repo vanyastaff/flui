@@ -1190,10 +1190,6 @@
           "type": "string"
         },
         {
-          "const": "alternative_differs",
-          "type": "string"
-        },
-        {
           "const": "text_contrast",
           "type": "string"
         },
@@ -12135,12 +12131,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"

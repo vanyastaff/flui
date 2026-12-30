@@ -6,6 +6,7 @@ use std::{cell::Cell, rc::Rc};
 use flui_foundation::geometry::{Axis, Bounds};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{Listenable, TextDirection};
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::text_input::{ClipboardCapability, TextInputClient};
 use flui_platform::input::capabilities::PointerKindSet;
@@ -21,6 +22,7 @@ use super::{
     ImeFocusTransition, LongPressSelection, claim_primary,
 };
 use crate::interaction::focus_reveal::SharedRevealTarget;
+use crate::interaction::told_gestures::ToldGestures;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
 use crate::text::selection_style::DefaultSelectionStyle;
@@ -706,6 +708,10 @@ impl ViewState<EditableText> for EditableTextState {
             .recognizer_when(&self.long_press.attachment, move |down| {
                 gestures && placeholders.is_the_fields(down)
             })
+            // The recognizer stays attached while the field admits no contact.
+            .told_gestures(
+                (!gestures).then(|| ToldGestures::Now(Rc::new(|| PointerGestures::NONE))),
+            )
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(
@@ -755,6 +761,9 @@ impl ViewState<EditableText> for EditableTextState {
             .controller(self.scroll.clone())
             .allowed_devices(PointerKindSet::TOUCH | PointerKindSet::TRACKPAD)
             .part_of_control()
+            .told_gestures(ToldGestures::Elsewhere(
+                "the caret, and the whole text a reader is given",
+            ))
             .boxed()
     }
 

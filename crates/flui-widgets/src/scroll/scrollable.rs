@@ -84,6 +84,7 @@ use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
     FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
 };
+use crate::interaction::told_gestures::ToldGestures;
 use crate::localization::{
     MessageText, WidgetsMessages, axis_direction_from_axis_reverse_and_directionality,
 };
@@ -258,6 +259,8 @@ pub struct Scrollable {
     /// Set when a control scrolls its own content through this scrollable: see
     /// [`Scrollable::part_of_control`].
     part_of_control: bool,
+    /// What an audit is told of the drag: see [`Scrollable::told_gestures`].
+    told_gestures: Option<ToldGestures>,
     #[view(site)]
     site: CreationSite,
 }
@@ -301,6 +304,7 @@ impl Scrollable {
             viewport,
             anchored: None,
             part_of_control: false,
+            told_gestures: None,
             site: CreationSite::here(),
         }
     }
@@ -335,6 +339,13 @@ impl Scrollable {
     #[must_use]
     pub(crate) fn part_of_control(mut self) -> Self {
         self.part_of_control = true;
+        self
+    }
+
+    /// What the drag of a control's own content is to an audit of the screen (ADR-0596 §3).
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: ToldGestures) -> Self {
+        self.told_gestures = Some(told);
         self
     }
 }
@@ -1185,7 +1196,7 @@ impl ScrollableState {
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
         // itself hittable (e.g. an empty SizedBox).
-        let mut gestures = GestureDetector::new();
+        let mut gestures = GestureDetector::new().told_gestures(view.told_gestures.clone());
         if let Some(admission) = admission {
             gestures = gestures.admission(admission);
         }

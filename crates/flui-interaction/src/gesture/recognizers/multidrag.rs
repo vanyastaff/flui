@@ -498,6 +498,14 @@ impl GestureRecognizer for MultiDragGestureRecognizer {
         super::recognizer::primary_down_at_a_point(down)
             .then_some(super::recognizer::DownTake::Motion)
     }
+    /// Each contact drags on its own: one finger does it.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        match self.axis {
+            MultiDragAxis::Horizontal => flui_foundation::PointerGestures::DRAG_X,
+            MultiDragAxis::Vertical => flui_foundation::PointerGestures::DRAG_Y,
+            MultiDragAxis::Free => flui_foundation::PointerGestures::DRAG,
+        }
+    }
     fn add_pointer(&self, dispatch: PointerDispatch<'_>) {
         let Some(pointer) = dispatch.local.pointer_id() else {
             return;

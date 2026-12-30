@@ -1012,6 +1012,10 @@ fn overlay_contracts() {
             drawer::scrim_mounts_when_open_and_a_tap_closes_the_drawer,
         ),
         (
+            "drawer::a drawer closes without its swipe by the button its scrim is",
+            drawer::a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is,
+        ),
+        (
             "drawer::a_drawer_removed_while_open_comes_back_closed",
             drawer::a_drawer_removed_while_open_comes_back_closed,
         ),
