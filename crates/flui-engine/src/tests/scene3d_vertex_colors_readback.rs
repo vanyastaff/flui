@@ -17,16 +17,26 @@ fn wall([left, right]: [VertexColor3d; 2]) -> Mesh3d {
     mesh.expect("a colour for each corner")
 }
 
-/// The frame of `mesh` in `material` under an even light.
-fn shown(
+/// The frame of `mesh` in `material` under an even light, moved `right`.
+fn shown_at(
+    right: f64,
     renderer: &crate::headless::HeadlessRenderer,
     mesh: Mesh3d,
     material: PbrMaterial,
 ) -> Vec<u8> {
     let light = EnvironmentLight3d::new([0.6; 3], [0.6; 3], 1.0);
     let scene = unlit(front_orthographic()).with_environment(light);
-    let instance = MeshInstance3d::new(mesh, material, Matrix4::IDENTITY);
+    let instance = MeshInstance3d::new(mesh, material, Matrix4::translation(right, 0.0, 0.0));
     render_160x100(renderer, scene.with_instance(instance))
+}
+
+/// The frame of `mesh` in `material` under an even light.
+fn shown(
+    renderer: &crate::headless::HeadlessRenderer,
+    mesh: Mesh3d,
+    material: PbrMaterial,
+) -> Vec<u8> {
+    shown_at(0.0, renderer, mesh, material)
 }
 
 fn assert_alike(one: [u8; 4], other: [u8; 4], what: &str) {
@@ -315,9 +325,10 @@ fn a_cutoff_of_nothing_leaves_nothing_out() {
     let alpha = |alpha| VertexColor3d::linear([1.0, 1.0, 1.0, alpha]);
     let white = PbrMaterial::from_color(Color::WHITE, 0.8);
     let cutout = white.clone().alpha_mode(AlphaMode::Cutout { cutoff: 0.0 });
-    let is = shown(&renderer, wall([alpha(0.0), alpha(1.0)]), cutout);
-    let whole = shown(&renderer, Mesh3d::quad(3.2, 2.0), white);
-    for x in [0, 1, 80, 159] {
+    // Its left side is at 10.4, near before the middle of a pixel.
+    let is = shown_at(0.208, &renderer, wall([alpha(0.0), alpha(1.0)]), cutout);
+    let whole = shown_at(0.208, &renderer, Mesh3d::quad(3.2, 2.0), white);
+    for x in [10, 11, 80, 159] {
         assert_alike(
             pixel_at(&is, 160, x, 50),
             pixel_at(&whole, 160, x, 50),
