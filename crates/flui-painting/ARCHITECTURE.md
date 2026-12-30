@@ -1101,8 +1101,10 @@ against a clone):
   `LongTextPainter::step_to_side` take the stretch of one direction beside the caret, step on in the text
   or back in it by that direction, and stop at the latest where the stretch ends; Flutter 3.50.4 steps by
   offset (`_moveBeyondTextBoundary` in `editable_text.dart`). Past the end of a line the step goes on to
-  the next line as the paragraph reads (`reading_direction`): the way of its words and numbers where all
-  read one way, else the text's own. Locked by `tests/side_steps.rs`.
+  the next line, or the one before, in one order for the whole text: as its first paragraph with a letter
+  reads, so that no two paragraphs send a step back to each other. A paragraph reads
+  (`reading_direction`) the way of its words and numbers where all read one way, else the text's own.
+  Locked by `tests/side_steps.rs`.
 - **What is hidden has a place, what is left out has none.** An offset an ellipsis stands for has its
   caret in the ellipsis, a hit on the ellipsis answers the nearer end of the range, and a selection that
   holds the range highlights it (ADR-0503 §5). An offset in the lines a limit without an ellipsis drops

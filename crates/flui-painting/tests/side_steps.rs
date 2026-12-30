@@ -13,8 +13,9 @@ use flui_painting::{FontCollection, LongTextPainter, TextContext, TextMeasuremen
 
 /// Texts that turn: words of both directions, numbers in right-to-left text, a line that starts
 /// or ends against its direction, breaks and an empty line between such lines, a carriage return,
-/// lines of one direction long enough to wrap, and an indented word after a number.
-const TEXTS: [&str; 14] = [
+/// lines of one direction long enough to wrap, an indented word after a number, and paragraphs that
+/// read one way beside blank ones, numbers and paragraphs that read the other.
+const TEXTS: [&str; 19] = [
     "one two",
     "\u{5D0}\u{5D1}\u{5D2} \u{5D3}\u{5D4}",
     "abc \u{5D0}\u{5D1}\u{5D2} def",
@@ -29,6 +30,11 @@ const TEXTS: [&str; 14] = [
     "\u{5D0}\u{5D1}\u{5D2}\u{5D3}\u{5D4} \u{5D5}\u{5D6}\u{5D7}\u{5D8} \u{5D9}\u{5DB}\u{5DC}\u{5DE} \u{5E0}\u{5E1}\u{5E2}\u{5E4}",
     "\u{5D0}\u{5D1} 123\nabc \u{5D0}",
     "abc \u{5D0}\n  \u{5D1}\u{5D2} def",
+    "ab\n\ncd\n  \nef",
+    "\u{5D0}\u{5D1}\n12\n\u{5D2}\u{5D3}",
+    "one two\n\u{5D0}\u{5D1} \u{5D2}\u{5D3}\ntwo three",
+    "\u{5D0}\u{5D1}\nab cd\n\n\u{5D2}\u{5D3}",
+    "12\n\u{5D0}\u{5D1}\nab \u{5D2}",
 ];
 
 /// The two painters a field lays its text out in, asked one way.
@@ -74,6 +80,12 @@ impl Laid {
             Self::Line(painter) => painter.reading_direction(at),
             Self::Lines(painter) => painter.reading_direction(at),
         }
+    }
+
+    /// The direction its lines follow each other in: that of the first paragraph with a letter.
+    fn order(&self, text: &str) -> TextDirection {
+        let letter = text.find(char::is_alphabetic).expect("a letter");
+        self.reading(TextPosition::downstream(letter))
     }
 
     /// The caret's line and x.
@@ -134,6 +146,12 @@ fn walk(laid: &Laid, from: TextPosition, side: LineSide, unit: Unit) -> Vec<Text
 /// there, and one step goes over one character: from an end of the text to the other the caret
 /// comes by every place once, and the same places back.
 ///
+/// Red-check: cross lines by the reading of each paragraph.
+/// ```diff
+/// src/text_painter/side_step.rs
+/// -let base = self.order();
+/// +let base = self.reading(line).unwrap_or_else(|| self.direction());
+/// ```
 /// Red-check: put a caret past a line's end at the text the next line starts with, wherever that is
 /// painted.
 /// ```diff
@@ -148,7 +166,7 @@ fn a_caret_goes_to_its_side_over_text_of_either_direction() {
             for width in [f64::INFINITY, 90.0] {
                 for laid in Laid::both(text, direction, width) {
                     let what = format!("{text:?} {direction:?} in {width}");
-                    let (back, on) = sides(laid.reading(TextPosition::downstream(0)));
+                    let (back, on) = sides(laid.order(text));
                     let start = *walk(&laid, TextPosition::downstream(0), back, character)
                         .last()
                         .expect("one place at least");
@@ -194,8 +212,8 @@ fn a_caret_goes_to_its_side_over_text_of_either_direction() {
 /// Red-check: go by words past the place where the text turns.
 /// ```diff
 /// src/text_painter/side_step.rs
-/// -&& run.direction == way.base
-/// +&& (run.direction == way.base || true)
+/// -TextPosition::upstream(run.text.end)
+/// +TextPosition::upstream(to)
 /// ```
 #[test]
 fn a_word_step_ends_where_the_text_turns() {
@@ -203,7 +221,7 @@ fn a_word_step_ends_where_the_text_turns() {
         for direction in [Ltr, Rtl] {
             for laid in Laid::both(text, direction, f64::INFINITY) {
                 let what = format!("{text:?} {direction:?}");
-                let (back, on) = sides(laid.reading(TextPosition::downstream(0)));
+                let (back, on) = sides(laid.order(text));
                 let first = |from, side| {
                     let characters = walk(&laid, from, side, character);
                     *characters.last().expect("one place at least")
@@ -251,7 +269,7 @@ fn a_word_step_ends_where_the_text_turns() {
 /// Red-check: cross lines by the direction of the application.
 /// ```diff
 /// src/text_painter/side_step.rs
-/// -let base = self.reading(line).unwrap_or_else(|| self.direction());
+/// -let base = self.order();
 /// +let base = self.direction();
 /// ```
 #[test]
@@ -331,5 +349,24 @@ fn a_wrapped_paragraph_reads_one_way_on_every_line() {
             let at = TextPosition::downstream(cluster.start);
             assert_eq!(laid.reading(at), Ltr, "at {cluster:?}");
         }
+    }
+}
+
+/// The lines of a text follow each other as its first paragraph with a letter reads, a number
+/// above it aside, and past a paragraph that reads the other way.
+///
+/// Red-check: take the first paragraph, whatever it holds.
+/// ```diff
+/// src/text_painter/side_step.rs
+/// -.find(char::is_alphabetic)
+/// +.find(|_: char| true)
+/// ```
+#[test]
+fn the_first_paragraph_with_a_letter_orders_the_lines() {
+    let text = "12\n\u{5D0}\u{5D1}\nab";
+    for laid in Laid::both(text, Ltr, f64::INFINITY) {
+        let places = walk(&laid, TextPosition::upstream(2), LineSide::Left, character);
+        let last = places.last().expect("one place at least");
+        assert_eq!(laid.at(*last).0, 2, "{places:?}");
     }
 }

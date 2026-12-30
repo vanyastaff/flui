@@ -23,6 +23,19 @@ trait Lines {
     fn bounds(&self, line: usize) -> Option<TextLineBounds>;
     /// The way the paragraph of `line` reads, where it does not turn.
     fn reading(&self, line: usize) -> Option<TextDirection>;
+    /// The line a caret at `position` is painted on.
+    fn line_of(&self, position: TextPosition) -> usize;
+
+    /// The way the lines of the text follow each other: as its first paragraph with a letter reads.
+    ///
+    /// It is one for the whole text. By the reading of each paragraph a step to one side would go
+    /// down out of one and back up out of the next, and never pass them.
+    fn order(&self) -> TextDirection {
+        self.text()
+            .find(char::is_alphabetic)
+            .and_then(|first| self.reading(self.line_of(TextPosition::downstream(first))))
+            .unwrap_or_else(|| self.direction())
+    }
 
     /// Where a caret at `from` goes to `side`. `unit` answers how far: the place in the text one
     /// unit on from a byte, or one back.
@@ -33,7 +46,7 @@ trait Lines {
         unit: impl Fn(&str, usize, bool) -> usize,
     ) -> TextPosition {
         let Beside { line, run } = self.beside(from, side);
-        let base = self.reading(line).unwrap_or_else(|| self.direction());
+        let base = self.order();
         let way = Way { side, base };
         let Some(bounds) = self.bounds(line) else {
             return from;
@@ -80,10 +93,9 @@ trait Lines {
         run: &RunBeside,
         to: usize,
     ) -> TextPosition {
-        // Only the paragraph's own text goes on past the end of a line, and only from its last run
-        // in the text and on the screen both.
+        // A step passes the end of a line only from the run that is last in the text and on the
+        // screen both.
         let is_last = run.ends_line
-            && run.direction == way.base
             && if way.onward() {
                 run.text.end == bounds.text.end
             } else {
@@ -169,7 +181,7 @@ trait Lines {
     }
 }
 
-/// The side a step goes to, in a paragraph that reads in `base`.
+/// The side a step goes to, in a text whose lines follow each other in `base`.
 #[derive(Clone, Copy)]
 struct Way {
     side: LineSide,
@@ -223,6 +235,10 @@ impl Lines for Paragraph<'_> {
         self.0.line_bounds(line)
     }
 
+    fn line_of(&self, position: TextPosition) -> usize {
+        self.0.line_of(position)
+    }
+
     fn reading(&self, line: usize) -> Option<TextDirection> {
         self.0
             .laid_out("reading_direction")
@@ -254,6 +270,10 @@ impl Lines for Blocks<'_> {
         self.0.line_bounds(line)
     }
 
+    fn line_of(&self, position: TextPosition) -> usize {
+        self.0.line_of(position)
+    }
+
     fn reading(&self, line: usize) -> Option<TextDirection> {
         self.0.paragraph_reading(line)
     }
@@ -268,7 +288,9 @@ impl TextPainter {
     /// [`previous_word_start`] do. A step ends at the latest where the text turns. The affinity of
     /// the answer keeps the caret on the side of the text it came over.
     ///
-    /// Past the end of a line the step goes to the next line in the text, or the one before.
+    /// Past the end of a line the step goes to the next line in the text, or the one before: next to
+    /// the right where the first paragraph with a letter reads left to right, and to the left where
+    /// it reads the other way. One that turns, or none, leaves it to the direction of the text.
     ///
     /// [`next_grapheme_boundary`]: crate::text_boundaries::next_grapheme_boundary
     /// [`previous_word_start`]: crate::text_boundaries::previous_word_start
