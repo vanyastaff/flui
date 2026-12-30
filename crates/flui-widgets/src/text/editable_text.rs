@@ -18,10 +18,10 @@ use std::{
     rc::Rc,
 };
 
-use flui_foundation::geometry::{Bounds, Offset, Point, Rect};
+use flui_foundation::geometry::{Bounds, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
-use flui_interaction::events::PointerId;
+
 use flui_interaction::focus::{
     FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition,
     KeyEventHandler, KeyEventResult,
@@ -71,6 +71,7 @@ mod menu;
 mod obscuring;
 mod platform_selection;
 mod pointer;
+mod press;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
 use apple_keys::{AppleTextKeys, Killed};
@@ -93,34 +94,9 @@ pub(crate) use line_keys::is_apple;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};
+use press::{PressRun, SelectionDrag};
 
 type ImeFocusTransition = Rc<dyn Fn(bool)>;
-
-/// The contact a press in the field put down, while the field follows it.
-#[derive(Clone, Copy, PartialEq)]
-struct SelectionDrag {
-    contact: PointerId,
-    /// Whether the contact is a touch, whose release shows the handles.
-    touch: bool,
-    motion: ContactMotion,
-}
-
-/// What a contact in the field does as it moves.
-#[derive(Clone, Copy, PartialEq)]
-enum ContactMotion {
-    /// Extends the selection from where the press placed the caret. A press at
-    /// `held_at` that a widget of a placeholder takes selects nothing while it
-    /// can still be that widget's tap: `None` for any other, and once it moved
-    /// out of a tap's reach.
-    Selects {
-        source_anchor: usize,
-        held_at: Option<Offset<f64>>,
-    },
-    /// Scrolls a field of many lines. It places the caret when it lifts within
-    /// a tap's reach of `tap`, where it went down: `None` once it left that
-    /// reach, and for a contact that caught the field still scrolling.
-    Scrolls { tap: Option<Offset<f64>> },
-}
 
 /// Callback for [`EditableText::on_submitted`] — see that method's doc.
 /// Exported (not crate-private) so [`RawTextField`](super::text_field::RawTextField)'s
@@ -261,12 +237,15 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// settles; it starts no selection. Elsewhere the capability is refused and a
 /// middle press is left to whatever else uses it.
 ///
+/// # Selecting with the pointer
+///
+/// A drag of a mouse or a pen selects. A double click selects a word and a third one a
+/// paragraph, a line on Linux and all of a field of one line, and a mouse drag from there
+/// goes on by as much. A click with Shift selects from where the selection began, on macOS
+/// and iOS from its farther end. A touch shows handles.
+///
 /// # Not supported
 ///
-/// - **Shift-click extension and triple-tap line selection**: both need a
-///   modifier or a click count on the pointer. A tap places the caret, a
-///   drag selects, a double tap selects a word, a touch shows handles, and
-///   Shift with a key extends the selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 #[derive(Clone, StatefulView)]
 pub struct EditableText {
@@ -888,6 +867,8 @@ pub struct EditableTextState {
     /// by a middle press.
     primary: Rc<PrimarySelectionOwner>,
     selection_drag: Rc<Cell<Option<SelectionDrag>>>,
+    /// The run of presses the next one may go on with.
+    presses: Rc<Cell<Option<PressRun>>>,
     /// Whether the field is obscured, read by the copy action at key time
     /// and kept current by `did_update_view`.
     obscure: Rc<Cell<bool>>,
@@ -906,7 +887,8 @@ pub struct EditableTextState {
     /// shows of it to the scroll view around the field.
     chip_reveal: Rc<ScrollReveal>,
     /// Whether the focused field brings its caret into view: not while a
-    /// contact in the field gave it the focus, until the caret moves, so a
+    /// contact in the field gave it the focus or selected a paragraph whose break
+    /// alone is below the view, until the caret moves, so a
     /// press does not scroll the text from under the finger.
     reveals_caret: Rc<Cell<bool>>,
     /// What the field asks of the input method, read by the text store's
@@ -1021,6 +1003,7 @@ impl StatefulView for EditableText {
             clipboard: None,
             primary: Rc::default(),
             selection_drag: Rc::new(Cell::new(None)),
+            presses: Rc::new(Cell::new(None)),
             obscure: Rc::new(Cell::new(self.obscure_text)),
             read_only: Rc::new(Cell::new(self.read_only)),
             lines: Rc::new(Cell::new(self.shown_lines())),

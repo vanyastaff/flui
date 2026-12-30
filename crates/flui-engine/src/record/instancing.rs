@@ -572,7 +572,7 @@ impl EllipticalRectInstance {
 /// constructor is unnecessary.
 ///
 /// The fragment evaluates `length(unit_pos) - 1.0` for radial AA and a
-/// screen-space angular SDF for the sector edges; `fwidth` gives ~1-device-px AA
+/// screen-space angular SDF for the sector edges, over steps taken of the map: ~1-device-px AA
 /// at any radius, scale, or rotation.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -615,8 +615,8 @@ impl ArcInstance {
     ///
     /// The unit circle at origin is the canonical local shape: `center_radius =
     /// [0, 0, 1, 0]`. The vertex shader applies `device = M * unit_pos * 1 + t`
-    /// and passes `unit_pos` to the fragment, which evaluates the radial and
-    /// angular SDFs — correct for any affine (fwidth gives ~1-device-px AA).
+    /// and passes the inverse of `M` and the centre to the fragment, which evaluates the radial and
+    /// angular SDFs at the centre of its pixel, with ~1-device-px AA under any affine.
     ///
     /// `linear_cols` encodes `M_world * r` column-major `[a, b, c, d]`:
     ///   `linear = [M_w.a*r, M_w.b*r, M_w.c*r, M_w.d*r]`

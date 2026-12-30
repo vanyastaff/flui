@@ -85,11 +85,12 @@ impl LayerDispatcher<'_> {
             // list inside a scope of its own (ADR-0463 §1), a follower's
             // resolved transform, an image filter's group
             // ([`Self::enter_image_filter`]), a backdrop filter's ordered
-            // operation, a shader mask's group and terminal draw, and a mesh
-            // surface's diverted subtree. A popup's subtree it skips, and that of a moving
-            // decoration, which it draws itself.
+            // operation, a shader mask's group and terminal draw, a mesh
+            // surface's diverted subtree, and the parts of planes that cross. A popup's
+            // subtree it skips, and that of a moving decoration, which it draws itself.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::Crossing(_)
             | Layer::DecorationMotion(_)
             | Layer::Follower(_)
             | Layer::ImageFilter(_)
@@ -125,6 +126,7 @@ impl LayerDispatcher<'_> {
             | Layer::Transform(_)
             | Layer::ColorFilter(_)
             | Layer::Leader(_)
+            | Layer::Crossing(_)
             | Layer::MeshMotion(_)
             | Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
@@ -218,6 +220,7 @@ impl LayerDispatcher<'_> {
             // the others itself.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::Crossing(_)
             | Layer::DecorationMotion(_)
             | Layer::Follower(_)
             | Layer::BackdropFilter(_)

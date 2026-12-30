@@ -462,8 +462,15 @@ impl NavigatorRoute for DeferredExitRoute {
 /// `flui_testing::log_capture`'s subscriber is inert, which is exactly why an
 /// existing test drives this path and passes. This covers the value's `Drop`.
 ///
-/// Red-check: emit the `tracing::error!` and drop the box inside
-/// `RouteRecord::did_complete` again, and this deadlocks the owner thread.
+/// Red-check: drop a result of another type inside
+/// `RouteRecord::did_complete`, under the history borrow.
+/// ```diff
+/// src/navigator/route.rs
+///  self.route.did_complete(typed);
+/// -value
+/// +let mismatched = typed.is_none();
+/// +if mismatched { drop(value); None } else { value }
+/// ```
 pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_history_lock() {
     thread_local! {
         static OWNER_NAVIGATOR: RefCell<Option<NavigatorHandle>> = const { RefCell::new(None) };
@@ -548,8 +555,13 @@ pub(crate) fn a_mismatched_pop_result_is_reported_and_dropped_outside_the_histor
 /// is a defence with no public caller, not an untested path. If a future
 /// operation arms without flushing, that is when it becomes reachable.
 ///
-/// Red-check: restore any one early return to dropping `result` inline and that
-/// row's operation list goes empty.
+/// Red-check: drop `maybe_pop_with`'s undelivered result without reporting
+/// it; the first row's list is empty.
+/// ```diff
+/// src/navigator/navigator.rs
+/// -        failure.contain(|| report_undelivered("maybe_pop", undelivered));
+/// +        drop(undelivered);
+/// ```
 pub(crate) fn every_operation_that_cannot_deliver_a_result_reports_it() {
     /// Drive one scenario and report how many "no route" warnings it emitted.
     fn warnings_from(drive: impl FnOnce(&NavigatorHandle)) -> Vec<String> {

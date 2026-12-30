@@ -34,6 +34,20 @@ impl MeshInstance3d {
         self.changes().is_some() || self.bends().is_some()
     }
 
+    /// Whether its pose and its transform together mirror the mesh, as the second of two symmetric parts
+    /// often is. The corners of a triangle then go around its front clockwise where it is shown; they still
+    /// do counterclockwise in the mesh, and the front stays the outside.
+    #[must_use]
+    pub fn is_mirrored(&self) -> bool {
+        self.is_mirrored_by_pose() != (self.transform.determinant() < 0.0)
+    }
+
+    /// Whether its pose mirrors the mesh before `transform`. A pose that mirrors some of the joints a mesh
+    /// follows mirrors it where most of them do.
+    pub(super) fn is_mirrored_by_pose(&self) -> bool {
+        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose))
+    }
+
     /// The vertices of the mesh where its targets and then its pose take them, before `transform`. `None`
     /// where it is not [bent](Self::is_bent).
     #[must_use]

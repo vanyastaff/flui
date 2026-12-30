@@ -20,14 +20,12 @@ use flui_foundation::geometry::Size;
 use flui_layer::RepeatTrack;
 use flui_objects::{RenderPaintAnchor, RenderSkeleton, ShimmerBand};
 use flui_painting::styling::Color;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::SemanticsRole;
 use flui_view::prelude::*;
 use flui_view::{
-    ConfiguredView, InheritedView, RenderObjectContext, RenderView, impl_inherited_view,
-    impl_render_view,
+    ConfiguredView, InheritedView, RenderObjectContext, impl_inherited_view, impl_render_view,
 };
 
 use crate::{Column, MotionScope, RepeatingMotion, Semantics, SizedBox, TickerMode};
@@ -408,7 +406,7 @@ impl Skeleton {
 /// The phase a [`Skeleton`]'s boxes listen to, following the nearest
 /// shimmer, and the band it currently sweeps.
 pub struct SkeletonState {
-    phase: ProxyAnimation<f64>,
+    phase: Rc<ProxyAnimation<f64>>,
     source: Option<Rc<dyn Animation<f64>>>,
     band: Option<ShimmerBand>,
     track: Option<RepeatTrack>,
@@ -427,7 +425,7 @@ impl StatefulView for Skeleton {
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         SkeletonState {
-            phase: ProxyAnimation::new(still()),
+            phase: Rc::new(ProxyAnimation::new(still())),
             source: None,
             band: None,
             track: None,
@@ -471,7 +469,7 @@ impl ViewState<Skeleton> for SkeletonState {
             width_factor,
             band: self.band,
             track: self.track,
-            phase: self.phase.clone(),
+            phase: Rc::clone(&self.phase),
         };
         let line = |width_factor: f64| {
             SizedBox::height(Skeleton::LINE_HEIGHT).child(bone(
@@ -514,7 +512,7 @@ struct SkeletonBox {
     width_factor: f64,
     band: Option<ShimmerBand>,
     track: Option<RepeatTrack>,
-    phase: ProxyAnimation<f64>,
+    phase: Rc<ProxyAnimation<f64>>,
 }
 
 impl std::fmt::Debug for SkeletonBox {
@@ -526,28 +524,19 @@ impl std::fmt::Debug for SkeletonBox {
     }
 }
 
-impl RenderView for SkeletonBox {
+impl ConfiguredView for SkeletonBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderSkeleton;
+    type Render = RenderSkeleton;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut node = RenderSkeleton::new(self.base, self.band, self.phase.clone());
-        let _ = node.set_corner_radius(self.corner_radius);
-        let _ = node.set_width_factor(self.width_factor);
-        let _ = node.set_sweep(self.track);
-        node
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        render_object.set_base(self.base)
-            | render_object.set_corner_radius(self.corner_radius)
-            | render_object.set_width_factor(self.width_factor)
-            | render_object.set_band(self.band)
-            | render_object.set_sweep(self.track)
+        _shown: Option<&RenderSkeleton>,
+    ) -> RenderSkeleton {
+        RenderSkeleton::new(self.base, self.band, self.phase.clone())
+            .with_corner_radius(self.corner_radius)
+            .with_width_factor(self.width_factor)
+            .with_sweep(self.track)
     }
 }
 

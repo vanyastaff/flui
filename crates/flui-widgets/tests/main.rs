@@ -130,6 +130,8 @@ mod drag_and_drop;
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
 mod editable_text_apple_keys;
+#[path = "editable_text_clicks.rs"]
+mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
 #[expect(

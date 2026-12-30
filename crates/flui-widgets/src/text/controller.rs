@@ -314,9 +314,6 @@ pub(super) struct ComposingState {
 ///
 /// # Not supported
 ///
-/// - **Shift-click extension and triple-tap line selection.** A tap, a drag,
-///   a double tap, the touch handles and Shift with a key make every other
-///   selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 ///
 /// # Left and right
@@ -1462,15 +1459,27 @@ mod tests {
     // ------------------------------------------------------------------
     // Grapheme-cluster correctness: the unit is the user-perceived
     // character, not the Unicode scalar.
-    //
-    // Red-check: swap either helper back to `char_indices`/`chars` and the
-    // ZWJ cases below leave a dangling joiner.
     // ------------------------------------------------------------------
 
     /// A family emoji is one grapheme made of five scalars (three people
     /// joined by two Zero-Width-Joiners); one Backspace removes all of it.
     const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}";
 
+    /// One Backspace, and one Delete, take the whole cluster.
+    ///
+    /// Red-check: step one scalar in `previous_grapheme_boundary` or in `next_grapheme_boundary`;
+    /// a joiner is left dangling.
+    /// ```diff
+    /// /crates/flui-painting/src/text_boundaries.rs
+    /// +    return text.floor_char_boundary(offset - 1);
+    ///      let from = line_start(text, offset - 1);
+    /// ```
+    /// ```diff
+    /// /crates/flui-painting/src/text_boundaries.rs
+    /// +    return text.ceil_char_boundary(offset + 1);
+    ///      grapheme_boundaries_from(text, line_start(text, offset))
+    ///          .find(|&boundary| boundary > offset)
+    /// ```
     fn backspace_removes_a_whole_zwj_sequence_not_one_scalar() {
         let controller = TextEditingController::with_text(format!("a{FAMILY}"));
         controller.backspace();
@@ -1481,18 +1490,16 @@ mod tests {
              dangling joiner behind"
         );
         assert_eq!(controller.caret_byte_offset(), 1);
-    }
 
-    // ------------------------------------------------------------------
-    // Word-boundary correctness: UAX #29 word segmentation, not ASCII
-    // whitespace runs.
-    //
-    // See `TextEditingController`'s `# Word unit` doc section for the
-    // forward/backward tie-break.
-    // Red-check: swap `next_word_start`/`previous_word_start` back to an
-    // ASCII-whitespace scan and the CJK/Arabic/emoji cases below jump by
-    // scalar or byte instead of by word.
-    // ------------------------------------------------------------------
+        let controller = TextEditingController::with_text(format!("{FAMILY}a"));
+        controller.set_caret_byte_offset(0);
+        controller.delete_forward();
+        assert_eq!(
+            controller.text(),
+            "a",
+            "one Delete removes the whole family emoji"
+        );
+    }
 
     // ------------------------------------------------------------------
     // Change notification
@@ -1528,8 +1535,11 @@ mod tests {
     /// leaving its range describing text that moved: Backspace is never
     /// suppressed while composing (only `Key::Character` is, per ADR-0030).
     ///
-    /// Red-check: comment out the `guard.composing = None;` line in
-    /// `backspace` — the composition survives with a stale range.
+    /// Red-check: keep the composition through `end_edit`; it survives with a stale range.
+    /// ```diff
+    /// src/text/controller.rs
+    /// -        self.composing = None;
+    /// ```
     fn backspace_during_active_composition_clears_it() {
         let controller = TextEditingController::with_text("Hello nihao");
         compose(&controller, 6..11, false);
