@@ -1129,6 +1129,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Android reads the whole text for a key and for a caret move, and sends it at each edit (`Ledger::publish`, `crates/flui-native/src/text/android.rs`). The Web host reads all of it for both too (`push_text`, `push_selection`, `crates/flui-native/src/text/web.rs`), to send an `EditContext` the part that changed and a `textarea` the whole value.
 - The entry closes when a key in a text of 10 000 lines, a new line and a scroll among them, costs what it costs in one of 100 with semantics on, as `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` holds a letter without, and when neither host reads a whole text to pass on an edit of it or a caret move.
 
+### Very thin letters drawn very large
+
+> **Environments:** all · **Who it hurts:** Apps that show a hairline face in a headline of several hundred pixels, or zoom into one · **Parity:** none (text layout has no row)
+
+- A glyph drawn above 64 px, turned or zoomed comes from a distance field of 48 texels per em ([ADR-0430](adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)). A stroke of Inter Thin is a texel wide there, and the edge drawn strays 0.25 of a texel from its outline, 2.5 px at 480 px, where Roboto strays 0.04.
+- The entry closes when a hairline face is held to the bound of `a_glyph_is_drawn_along_its_outline`: by a finer field for a face with thin strokes, or by its outline as a path from some size on.
+
 ### Text Parley still breaks or places at each width
 
 > **Environments:** all · **Who it hurts:** Apps that show long pages of Thai, Lao, Khmer or Burmese, or of paragraphs that mix sizes, in a window being resized · **Parity:** none (text layout has no row)
