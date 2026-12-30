@@ -86,22 +86,16 @@ use crate::scroll::nested::ScrollCause;
 use flui_foundation::InputSequenceId;
 #[cfg(doc)]
 use flui_platform::input::pointer::PanZoomEvent;
-use std::fmt;
 use std::rc::Rc;
 
-use flui_animation::Animation;
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset};
-use flui_objects::RenderAnimatedMatrix;
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
-use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::handler::value_callback;
 use flui_view::prelude::*;
-use flui_view::{
-    Child, ConfiguredView, IntoView, RenderObjectContext, View, ViewExt, impl_render_view,
-};
+use flui_view::{Child, IntoView, View, ViewExt};
 
 mod boundary;
 mod rules;
@@ -114,7 +108,7 @@ use super::scene_gestures::{
 };
 #[cfg(doc)]
 use super::scene_gestures::{PanIntent, ZoomIntent};
-use crate::{ClipRect, GestureAlternatives, TransformationController};
+use crate::{ClipRect, GestureAlternatives, MatrixTransition, TransformationController};
 use boundary::uniform_scale;
 use rules::MatrixRules;
 use types::{EndCallback, StartCallback, UpdateCallback};
@@ -186,15 +180,7 @@ impl InteractiveViewer {
             boundary_margin: EdgeInsets::ZERO,
             min_scale: 0.8,
             max_scale: 2.5,
-            input: SceneInput {
-                pan_enabled: true,
-                scale_enabled: true,
-                rotation_enabled: false,
-                double_tap_zoom: true,
-                wheel_scale_gate: WheelScaleGate::default(),
-                pan_axis: PanAxis::Free,
-                scale_factor: 200.0,
-            },
+            input: SceneInput::default(),
             clip_behavior: Clip::HardEdge,
             alignment: None,
             on_interaction_start: None,
@@ -409,50 +395,18 @@ impl StatelessView for InteractiveViewer {
             input: self.input,
             alternatives: self.alternatives.clone(),
             on_event: self.told(),
+            over: None,
             scene: ClipRect::new()
                 .clip_behavior(self.clip_behavior)
-                .child(Transformed {
-                    matrix: self.controller.scene().animation(),
-                    alignment: self.alignment,
-                    child: self.child.clone(),
-                })
+                .child(
+                    MatrixTransition::new(self.controller.scene().animation())
+                        .alignment(self.alignment)
+                        .child_slot(self.child.clone()),
+                )
                 .boxed(),
         }
     }
 }
-
-/// The child of the viewer, shown through the matrix of its controller.
-#[derive(Clone)]
-struct Transformed {
-    matrix: Rc<dyn Animation<Matrix4>>,
-    alignment: Option<Alignment>,
-    child: Child,
-}
-
-impl fmt::Debug for Transformed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Transformed")
-            .field("alignment", &self.alignment)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ConfiguredView for Transformed {
-    type Protocol = BoxProtocol;
-    type Render = RenderAnimatedMatrix;
-
-    fn configure(
-        &self,
-        _ctx: &RenderObjectContext<'_>,
-        _shown: Option<&Self::Render>,
-    ) -> Self::Render {
-        RenderAnimatedMatrix::new(Rc::clone(&self.matrix)).with_alignment(self.alignment)
-    }
-
-    flui_view::single_child_view_children!();
-}
-
-impl_render_view!(Transformed);
 
 impl InteractiveViewer {
     /// Tells the application's callbacks what the gestures did, if there are any.

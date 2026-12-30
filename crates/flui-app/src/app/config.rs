@@ -201,11 +201,7 @@ pub struct AppConfig {
 
     /// The most bytes the kept answers of servers take, set with
     /// [`Self::kept_answers_limit`].
-    #[cfg(feature = "http")]
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "a browser keeps answers in a cache of its own")
-    )]
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
     pub(crate) kept_answers_limit: u64,
 
     /// The storage name a window's placement is kept under, set with
@@ -293,7 +289,7 @@ impl Default for AppConfig {
             #[cfg(not(target_arch = "wasm32"))]
             services: Vec::new(),
             storage_dir: None,
-            #[cfg(feature = "http")]
+            #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
             kept_answers_limit: 256 * 1024 * 1024,
             placement: None,
             memory_reclaimers: MemoryReceivers::default(),
@@ -1030,8 +1026,19 @@ impl AppConfig {
     /// own bound.
     #[cfg(feature = "http")]
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            unused_mut,
+            unused_variables,
+            reason = "a browser keeps answers in a cache of its own"
+        )
+    )]
     pub fn kept_answers_limit(mut self, bytes: u64) -> Self {
-        self.kept_answers_limit = bytes;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.kept_answers_limit = bytes;
+        }
         self
     }
 

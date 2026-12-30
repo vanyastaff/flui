@@ -367,7 +367,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - AppKit moves and scales a view and does not turn it, so a turned one gives way to its placeholder on macOS.
 - A key that a view of AppKit's or UIKit's does not use goes up its own chain of responders, past FLUI's view, so a shortcut of the page is not heard while the view has the keyboard (§7).
 - UIKit tells neither which view is the first responder nor that Tab leaves a view (§7). The source says the latter. The keyboard that goes from one native view to another, neither of them a text field of the system's, with no change of the keyboard on the screen, is noticed at the next change.
-- A web page and a video are widgets (`WebView`, `VideoView`); a map is the application's to make in a `NativeViewSource`.
+- A web page and a video are widgets (`WebView`, `VideoView`). A map is drawn by FLUI ([`flui::map`](adr/ADR-0613-a-map-is-drawn-by-flui-over-the-gestures-of-the-viewer-and-its-tiles-are-painted-near-the-camera.md)) and needs no native view; one of the system's is the application's to make in a `NativeViewSource`.
 - A shape drawn with `SrcOut` or `Xor` right over a view, inside a group that is drawn aside, adds its colour to the page there (§2). Under a perspective a view gives way to its placeholder: the picture of a camera goes through an image filter, which composites in one mode.
 - A page that moves its own canvas without resizing it, and with no frame due, has the views where the canvas was until the next frame: a browser tells of no such move.
 - The part of a turned view that takes presses is cut from the box around it, so a press beside its slanted side can reach it (§6).
@@ -397,6 +397,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - On Windows: `Heard::Mixed` changes nothing, a server that does not answer is told after 16 seconds, and the place of a film with pictures that refer to later ones begins some pictures after zero. Owed: a Windows N, whose refusal no run has shown, a graphics device that goes while a film plays, a machine without a sound device, and Windows 10.
 - On macOS and iOS the player has not run yet: the nightly macOS lane runs the table of conformance, and nothing runs it on iOS. Owed there: the table on a phone, the sound of another application stopped and given back, a call that comes in and ends, the application sent to the background and back, the silent switch, headphones pulled out, the media services beginning anew. On macOS `Heard::Mixed` changes nothing, and on iOS an application that sets the category of its audio session itself decides it. An `http` address is `NotAllowed` there unless the application's `Info.plist` allows it (App Transport Security).
 - In a browser: `Heard::Mixed` changes nothing, a video that is heard waits for a press, and a file of the device is not played. A failure of the network and one of the film's own format are told apart only where the browser does. Firefox and Safari have not run it.
+
+### A map shows pictures of tiles alone
+
+> **Environments:** all · **Who it hurts:** Apps with a map · **Parity:** [Windows](platform-parity.md#windows)
+
+`flui::map` ([ADR-0613](adr/ADR-0613-a-map-is-drawn-by-flui-over-the-gestures-of-the-viewer-and-its-tiles-are-painted-near-the-camera.md)) draws the pictures a server makes of a map, with widgets as markers. Not there:
+
+- Vector tiles: the words of a picture turn with the map, are soft between two zooms, and are in the server's language and looks.
+- Lines, areas and a great many points, clusters, routes, terrain, the place of the device, maps to take offline.
+- Two views of one map load and keep the tiles each for itself, and ask the server at once for up to six each.
+- A map does not hear that the system is short of memory, so the tiles it keeps beside those it shows (48 MiB at most on a phone) stay.
+- It has run against a real server in no window of a system: the tests answer from a script.
+- The node of a map, as of any `InteractiveViewer`, has a value that is adjusted, and is a slider for that. The markers and what is in a viewer are inside it, which ARIA lets a browser leave out. Chromium shows them; other browsers and the readers of each system are not checked.
 
 ### An external texture never reaches an OS compositor layer
 
@@ -991,7 +1004,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **ADR-0597 §4 and §5, the engines.** Built: §1 to §4, the `iframe`, WebView2 and WKWebView, the last not run yet. Linux and Android have none ([gaps](#a-web-page-is-not-shown-on-linux-and-android)).
 - **ADR-0603 §5, and the edges of §2 and §3.** `flui inspect` draws the time line while it records one, sums up one frame at a time, and has no tables of a range, no tracks of memory and input, and saves no file; a frame whose steps and passes are not read yet has empty rows, as one that had none, where the ADR has them told as not yet known. No perf scenario holds the cost of a time line on a screen of 2000 nodes; the bench `work_track` of `flui-foundation` is run by hand. No test holds the drain of the engine's sets through `flui-app`'s raster slot: the engine's scripted slots time no frame. The engine's inbox of sixteen undrained sets drops its oldest without a count, so redraws at ticks with no owner frame between them leave holes in the journal of frames that nothing tells. A sink is asked for what it timed only after a submit, so the steps and passes of a window's last frame wait for its next one, and a slot told to time its frames goes on doing so after `perf.stop` until its window's next frame.
 - **ADR-0604 §5, the players.** Built: all but a player for Linux and Android; Apple's has not run yet ([gaps](#a-video-is-not-played-on-linux-and-android)).
-- **ADR-0613, but for the gestures of §2.** `InteractiveViewer` is `MatrixRules` over `SceneGestures` (`crates/flui-widgets/src/scroll/scene_gestures.rs`). Of §2 the controller does not hold the run yet, and there is no `go_to` and no `rests_at`. There is no `flui-map`.
 - **[ADR-0577](adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §4 and §7, native views on a system of their own.** Not built for Wayland and Android, and on Windows, macOS and iOS without the place in the semantics tree (§7): [what each lacks](#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android).
 
 ### A menu opened on a word stays where the word was
