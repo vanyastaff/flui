@@ -20,8 +20,8 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 |---|---|---|
 | Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
-| Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
-| App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (the one writer of its fallback lists); constructed by the composition root |
+| Text | `text_layout/{host,fallback_chain,fallback_tables,registered_faces,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
+| App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (what the host and the tables put in its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
@@ -570,8 +570,9 @@ raster boundary as immutable `Send + Sync` data. Sizing policies, answer leases,
 preparation debt and their `TextPainter` remain owner-local. `Canvas` and
 `TextPainter` are mutated through `&mut self` by one owner.
 The text path takes no lock: the crate's `clippy.toml` disallows `Mutex` and
-`RwLock`, and its one `#[expect]`ed site is the host face cache off that path
-(`text_layout/collection/host_face_cache.rs`, a `CrossThreadMutex`, ADR-0418). It declares no process-global font
+`RwLock`, and its two `#[expect]`ed sites are off that path: the registered faces
+(`text_layout/registered_faces.rs`) and the host face cache
+(`text_layout/collection/host_face_cache.rs`), each a `CrossThreadMutex` (ADR-0418). It declares no process-global font
 state.
 
 The Parley path takes no FLUI lock. A `TextContext` is `Send` and used
@@ -936,7 +937,10 @@ because a glyph key names its face by blob and must not outlive it
 **Accepted trade-off:** a registration makes each UI runtime deep-copy the
 collection's data once, on its next shape, and `register_font` itself clones
 fontique's local collection data to get the `&mut` its registration takes,
-rather than holding a FLUI lock; both are accepted because registration is
+rather than holding a FLUI lock over it. Putting the family into the
+fallback lists (`RegisteredFaces`, ADR-0505) copies that data again, for a second entry of the faces and for each
+of the two lists it writes: over 42 host families a registration took about 85 µs, and 30
+without it. All are accepted because registration is
 rare. The collection is the one registration door, and a registered face
 reaches the collection alone: measurement, paint and carets read the one
 layout shaped on it, so one registration reaches all three at the next layout,
@@ -1239,7 +1243,7 @@ case-insensitive lookup (`holds_exactly`), and `"segoe ui"` degrades to the
 sans-serif generic. Past those families the collection walks one fallback order,
 `FallbackChain`: each script's list for the host platform, then the
 platform's common list, then the sans-serif generic's family. The emoji
-generic is the platform's colour emoji faces (`fallback_tables::emoji`),
+generic is the platform's colour emoji faces (`fallback_tables::emoji`), then the registered ones,
 then the common list (ADR-0270): the common lists reach a text face that maps
 emoji in monochrome first (unix's DejaVu Sans). The lists are FLUI's
 (`fallback_tables`, per platform, keyed by ISO 15924 code, ported from
@@ -1249,11 +1253,13 @@ list. The host's own answer goes ahead of those lists (ADR-0271): a
 (`HostFontFeed::with_system_fallback`) names faces per script, for emoji and
 for any script, by file or by family. Each script's order is then the host's
 list, FLUI's list, the host's common list, FLUI's common list and the
-sans-serif family. A face the host names with colour glyph tables enters the
+sans-serif family, and past them the faces the application registered (`RegisteredFaces`, ADR-0505): one list
+holds these, the default one of Han characters, which fontique walks after that of any other script. A face the
+host names with colour glyph tables enters the
 emoji generic only. The feed hands on the collection's one `FallbackOrder`,
 which installs a later answer (a new locale) and raises the generation once
 per change. `FontCollection::new()` stays bundled-only, for standalone contexts,
-tests and the hot-reload plugin, and falls back to Roboto for every script.
+tests and the hot-reload plugin, and falls back to Roboto, then to what was registered, for every script.
 
 **Why:** the app's text must find the host's faces. Over a bundled-only
 collection, text the bundled faces do not cover had no face: `你好世界 emoji
@@ -1268,8 +1274,8 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
 
 **Accepted trade-off:**
 
-- fontique has no walk over every other face: a character neither the
-  script's list, the common list nor the sans-serif family covers measures
+- fontique has no walk over every other face: a character no face of the
+  script's list, the common list, the sans-serif family or the application covers measures
   and paints as notdef. The host oracle skips such text.
 - Family names match exactly, where CSS matches them without regard to case:
   a style must spell a family as the fonts name it.
@@ -1333,6 +1339,7 @@ host names exactly among them, never are),
 `a_language_with_no_faces_of_its_own_keeps_its_scripts`,
 `han_of_a_language_starts_with_its_faces` and
 `a_language_is_shaped_under_the_tag_of_its_faces` (`src/text_layout/fallback_chain.rs`),
+`a_registered_face_draws_what_no_other_has` (`src/text_layout/collection/tests.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
 (`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
