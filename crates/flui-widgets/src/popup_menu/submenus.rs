@@ -95,6 +95,14 @@ impl Opener {
         }
     }
 
+    pub(super) fn toggle(self: &Rc<Self>) {
+        if self.is_open() {
+            self.close();
+        } else {
+            self.open(false);
+        }
+    }
+
     pub(super) fn is_open(&self) -> bool {
         let open = self.submenus.open.borrow();
         open.get(self.depth)

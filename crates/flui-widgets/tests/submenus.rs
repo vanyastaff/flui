@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use accesskit::{Action, ActionRequest, TreeId};
 use flui_foundation::TextDirection;
 use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
@@ -18,6 +19,8 @@ use flui_widgets::{
     Actions, Align, CallbackAction, Directionality, GestureCommand, Intent, MenuAnchor, MenuBar,
     MenuEntry, RawButton, SingleActivator, SizedBox, Text, WidgetsApp,
 };
+
+use crate::common::{LaidOut, lay_out, tight};
 
 #[derive(Clone, Copy, Debug)]
 struct Run(&'static str);
@@ -638,4 +641,58 @@ fn a_submenu_that_scrolls_stays_open() {
     );
     assert!(menu.finds(item("Line 5")));
     menu.t.finish();
+}
+
+/// Most platforms' readers have the one request to activate a line: it opens a submenu and closes
+/// it. Requests that come before the next frame each find the line as the one before left it.
+///
+/// Red-check: open a submenu that is open already.
+/// ```diff
+/// src/popup_menu.rs
+/// -                .on_click(move |_ctx| turns.toggle());
+/// +                .on_click(move |_ctx| turns.open(false));
+/// ```
+#[test]
+fn a_reader_that_activates_a_line_turns_its_submenu() {
+    let anchor = entries().into_iter().fold(
+        MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(100.0, 40.0)
+                .child(RawButton::new(Text::new("Menu")).on_pressed(move |ctx| menu.toggle(ctx)))
+        }),
+        MenuAnchor::item,
+    );
+    let mut laid = lay_out(
+        WidgetsApp::new(Align::new(Alignment::TOP_CENTER).child(anchor)),
+        tight(800.0, 600.0),
+    );
+    laid.enable_semantics();
+    laid.tick();
+    let ask = |laid: &LaidOut, label: &str, action| {
+        let tree = laid.a11y_tree().expect("published semantics");
+        let node = tree.find_by_label(label).expect("one line");
+        laid.invoke_semantics_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: node.id(),
+            data: None,
+        })
+        .expect("the line offers it");
+    };
+    let expanded = |laid: &LaidOut| {
+        let tree = laid.a11y_tree().expect("published semantics");
+        let share = tree.find_by_label("Share").expect("one line");
+        share.raw().is_expanded()
+    };
+    ask(&laid, "Menu", Action::Click);
+    laid.tick();
+    for is_open in [true, false, true] {
+        ask(&laid, "Share", Action::Click);
+        laid.tick();
+        assert_eq!(expanded(&laid), Some(is_open));
+    }
+    for _ in 0..2 {
+        ask(&laid, "Share", Action::Collapse);
+    }
+    laid.tick();
+    assert_eq!(expanded(&laid), Some(false), "asked twice");
 }

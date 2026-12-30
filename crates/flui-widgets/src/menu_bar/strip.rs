@@ -913,16 +913,20 @@ impl MenuBarState {
             ExcludeSemantics::new()
                 .child(Text::new(menu.title.to_string()).style(style.title.clone())),
         );
-        let toggle: Rc<dyn Fn()> = {
+        // Opens the menu or closes it, and leaves one that is so already.
+        let turn: Rc<dyn Fn(bool)> = {
             let bar = Rc::clone(&self.bar);
-            Rc::new(move || {
-                if bar.open_index() == Some(index) {
-                    bar.leave();
-                } else {
-                    bar.open(index, false);
-                }
+            Rc::new(move |opens| match bar.open_index() == Some(index) {
+                true if !opens => bar.leave(),
+                false if opens => bar.open(index, false),
+                _ => {}
             })
         };
+        let toggle: Rc<dyn Fn()> = {
+            let (bar, turn) = (Rc::clone(&self.bar), Rc::clone(&turn));
+            Rc::new(move || turn(bar.open_index() != Some(index)))
+        };
+        let (opens, closes) = (Rc::clone(&turn), turn);
         let bar = Rc::clone(&self.bar);
         let pressed = Rc::clone(&toggle);
         let face = TitleFace {
@@ -956,7 +960,7 @@ impl MenuBarState {
                 .role(SemanticsRole::MenuItem)
                 .label(&*menu.title)
                 .has_popup(HasPopup::Menu)
-                .expanded(is_open)
+                .expandable(is_open, move |_ctx| opens(true), move |_ctx| closes(false))
                 .on_click(move |_ctx| toggle())
                 .child(hears),
         )

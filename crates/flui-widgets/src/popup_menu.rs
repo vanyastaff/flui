@@ -1255,10 +1255,13 @@ impl ViewState<MenuRow> for MenuRowState {
         .action::<ButtonActivateIntent>(view.choose.clone())
         .action::<ActivationPressIntent>(view.choose.clone());
         let tap = Rc::clone(&view.tap.0);
-        let row = GestureDetector::new()
+        let mut row = GestureDetector::new()
             .behavior(HitTestBehavior::Opaque)
             .on_tap(move |ctx| tap(ctx))
             .child(focus);
+        if view.shows.opener().is_some() {
+            row = row.click_said_around();
+        }
         let row = if style.hover.is_some() || view.pointed.is_some() {
             let (enter, leave) = (self.hovered, self.hovered);
             let (pointed, left) = (view.pointed.clone(), view.pointed.clone());
@@ -1296,12 +1299,17 @@ impl ViewState<MenuRow> for MenuRowState {
         };
         match &view.shows {
             RowShows::Submenu(opener) => {
-                let (opens, closes) = (Rc::clone(opener), Rc::clone(opener));
-                semantics = semantics.has_popup(HasPopup::Menu).expandable(
-                    is_open,
-                    move |_ctx| opens.open(false),
-                    move |_ctx| closes.close(),
-                );
+                let (opens, closes, turns) =
+                    (Rc::clone(opener), Rc::clone(opener), Rc::clone(opener));
+                semantics = semantics
+                    .has_popup(HasPopup::Menu)
+                    .expandable(
+                        is_open,
+                        move |_ctx| opens.open(false),
+                        move |_ctx| closes.close(),
+                    )
+                    // The one request of most platforms' readers, for either way.
+                    .on_click(move |_ctx| turns.toggle());
             }
             // As `aria-keyshortcuts` writes them, not as the row draws the first.
             RowShows::Item(item) => {

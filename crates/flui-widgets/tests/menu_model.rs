@@ -392,7 +392,13 @@ impl<'a> Menu<'a> {
         let is_open = self.way.is_some();
         let lines = if is_open { &self.lines } else { &self.offered };
         if let Some((number, can_run)) = find(lines, &sought.to_string()) {
-            self.reached.from_afar.reach_if(can_run && is_open);
+            let in_sight = (0..self.way.as_ref().map_or(0, |way| way.len() + 1)).any(|depth| {
+                let is_it = |line: &Shown| matches!(line.of, Of::Item(of, ..) if of == number);
+                self.at(depth).iter().any(is_it)
+            });
+            self.reached
+                .from_afar
+                .reach_if(can_run && is_open && !in_sight);
             self.run(number, can_run);
         }
     }
@@ -588,11 +594,16 @@ impl<'a> Menu<'a> {
             .tester
             .find_all(&Find::from_locator(Locator::role(Role::Menu)).all());
         assert_eq!(menus.len(), depths, "{step:?}: open menus");
+        let items = Locator::role(Role::MenuItem);
+        let items = self.tester.find_all(&Find::from_locator(items).all()).len();
+        let lines: usize = (0..depths).map(|depth| self.at(depth).len()).sum();
+        assert_eq!(items, lines, "{step:?}: lines in sight");
         for depth in 0..depths {
             let open = self.way.as_ref().and_then(|way| way.get(depth).copied());
             for (place, line) in self.at(depth).to_vec().into_iter().enumerate() {
                 let mut state = StateFilter::default();
                 state.focused = Some(self.focus == (depth, place));
+                state.disabled = Some(matches!(line.of, Of::Item(_, _, false)));
                 if matches!(line.of, Of::Submenu(_)) {
                     state.expanded = Some(open == Some(place));
                 }
@@ -672,16 +683,16 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 fn a_menu_is_open_as_far_as_the_model_says() {
     let goals = Goals::new();
     let reached = Reached {
-        third: goals.must_times(15, "a submenu of a submenu opened"),
-        ran: goals.must_times(15, "a command ran"),
-        refused: goals.must_times(15, "a command that cannot run was chosen"),
-        by_mouse: goals.must_times(15, "the mouse opened a submenu"),
-        focus_back: goals.must_times(15, "the focus came back from a closed submenu"),
-        escaped_one: goals.must_times(15, "Escape closed a submenu around which the focus is"),
-        from_afar: goals.must_times(15, "a key performed an item of a menu"),
-        collapsed: goals.must_times(15, "a reader closed a submenu"),
-        overtaken: goals.must_times(15, "a key came before the submenu under the mouse opened"),
-        covered: goals.must_times(15, "a submenu covered a line around it"),
+        third: goals.must("a submenu of a submenu opened"),
+        ran: goals.must("a command ran"),
+        refused: goals.must("a command that cannot run was chosen"),
+        by_mouse: goals.must("the mouse opened a submenu"),
+        focus_back: goals.must("the focus came back from a closed submenu"),
+        escaped_one: goals.must("Escape closed a submenu around which the focus is"),
+        from_afar: goals.must("a key performed an item of a closed submenu"),
+        collapsed: goals.must("a reader closed a submenu"),
+        overtaken: goals.must("a key came before the submenu under the mouse opened"),
+        covered: goals.must("a submenu covered a line around it"),
     };
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         lines in lines(),

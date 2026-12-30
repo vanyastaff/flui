@@ -718,6 +718,8 @@ pub struct GestureDetector {
     recognizer_owner: Option<Rc<()>>,
     admission: Option<ContactAdmission>,
     told_gestures: PointerGestures,
+    /// Whether an element around says what a click does ([`click_said_around`](Self::click_said_around)).
+    click_said_around: bool,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -737,6 +739,7 @@ impl Default for GestureDetector {
             recognizer_owner: None,
             admission: None,
             told_gestures: PointerGestures::ALL,
+            click_said_around: false,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -1001,6 +1004,14 @@ impl GestureDetector {
     #[must_use]
     pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
         self.told_gestures = told;
+        self
+    }
+
+    /// Leave the click of a reader to the element around, whose action does more than the tap: two
+    /// actions of one kind would part the node in two.
+    #[must_use]
+    pub(crate) fn click_said_around(mut self) -> Self {
+        self.click_said_around = true;
         self
     }
 
@@ -2196,7 +2207,7 @@ impl GestureDetectorState {
     /// shape and the child's state.
     fn semantics_actions(&self, view: &GestureDetector) -> Semantics {
         let mut semantics = Semantics::new();
-        if view.press.tap.is_some() {
+        if view.press.tap.is_some() && !view.click_said_around {
             let (live, mounted) = (Rc::clone(&self.live), Rc::clone(&self.mounted));
             semantics = semantics
                 .on_click(move |ctx| activate(&live, &mounted, ctx, |press| press.tap.clone()));

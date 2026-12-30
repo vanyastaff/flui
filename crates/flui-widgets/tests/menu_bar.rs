@@ -385,6 +385,27 @@ fn the_pointer_goes_from_menu_to_menu() {
     live.t.finish();
 }
 
+/// A reader opens the menu of a title and closes it by the two actions the title offers.
+///
+/// Red-check: leave a menu a reader asks to close.
+/// ```diff
+/// src/menu_bar/strip.rs
+/// -                true if !opens => bar.leave(),
+/// ```
+#[test]
+fn a_reader_opens_a_menu_of_the_bar_and_closes_it() {
+    let mut live = mount(TextDirection::Ltr);
+    for _ in 0..2 {
+        live.t.semantics_action(&item("File"), ActionName::Expand);
+        live.settle();
+        assert_eq!(live.entries(), ["Save", "Quit"]);
+        live.t.semantics_action(&item("File"), ActionName::Collapse);
+        live.settle();
+        assert_eq!(live.entries(), [""; 0]);
+    }
+    live.t.finish();
+}
+
 /// F10, the arrows, a letter and Escape.
 #[test]
 fn the_strip_is_worked_by_the_keyboard() {
