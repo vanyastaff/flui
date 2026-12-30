@@ -119,7 +119,7 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
 /// An image of `texels` texels a pixel whose alpha grows by `slope` a pixel across and down, and is half
 /// way where `slope[0] * x + slope[1] * y` is 727.5 from the middle of the first pixel.
 fn leaning(slope: [f64; 2], texels: u32, is_other: bool) -> Image {
-    let [width, height] = [FRAME.0, FRAME.1].map(|side| side * texels);
+    let [width, height] = <[u32; 2]>::from(FRAME).map(|side| side * texels);
     let middle = |at: u32| (f64::from(at) + 0.5) / f64::from(texels) - 0.5;
     let rows = (0..height).flat_map(|y| (0..width).map(move |x| [x, y]));
     let texels = rows.flat_map(|[x, y]| {
@@ -210,7 +210,7 @@ fn a_cut_out_and_a_solid_edge_leave_no_gap() {
             PbrMaterial::from_color(Color::BLACK, 1.0).emissive([GLOW; 3]),
             Matrix4::IDENTITY,
         );
-        solid.transform = Matrix4::translation((start / 50.0 - 1.6 - 2.0 * right), -2.0 * up, 0.0)
+        solid.transform = Matrix4::translation(start / 50.0 - 1.6 - 2.0 * right, -2.0 * up, 0.0)
             * Matrix4::rotation_z(up.atan2(right));
         let cut = cutout(leaning(slope, 1, false), 0.5, [GLOW; 3]);
         let scene = unlit(front_orthographic())
