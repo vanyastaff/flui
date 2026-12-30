@@ -125,6 +125,14 @@ fn arrow(key: &str) -> ActionSequence {
     Gesture::new().keys(Keys::new().down(key).up(key)).build()
 }
 
+/// A notch and a key that come before the next frame, in this order.
+fn notch_and_arrow(pixels: f64, key: &str) -> ActionSequence {
+    Gesture::new()
+        .wheel(wheel().notched().scroll(0.0, pixels))
+        .keys(Keys::new().down(key).up(key))
+        .build()
+}
+
 /// A packet of `(x, y)` in `unit`, on the widget harness.
 fn packet(
     laid: &LaidOut,
@@ -543,15 +551,25 @@ fn an_arrow_moves_one_item_and_a_page_key_a_page_and_at_least_one() {
 }
 
 #[test]
-fn an_arrow_back_before_a_notch_has_moved_keeps_the_item() {
-    let scroll = ScrollController::new();
-    let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
-    t.perform(&notch(50.0));
-    assert_eq!(scroll.pixels(), 0.0, "premise: the notch has not moved it");
-    t.perform(&arrow("ArrowUp"));
-    t.pump_for(Duration::from_millis(400));
-    assert_eq!(scroll.pixels(), 0.0, "one forward and one back");
-    t.finish();
+fn an_arrow_back_at_the_start_of_a_notch_keeps_the_item() {
+    for has_moved in [false, true] {
+        let scroll = ScrollController::new();
+        let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
+        if has_moved {
+            t.perform(&notch(50.0));
+            assert!(scroll.pixels() > 0.0, "premise: a frame has shown it move");
+            t.perform(&arrow("ArrowUp"));
+        } else {
+            t.perform(&notch_and_arrow(50.0, "ArrowUp"));
+        }
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(
+            scroll.pixels(),
+            0.0,
+            "one forward and one back: {has_moved}"
+        );
+        t.finish();
+    }
 }
 
 /// Ask the scroll view for `action`, as assistive technology does.
@@ -1008,8 +1026,7 @@ fn an_arrow_on_the_way_of_a_notch_leaves_a_plain_list_as_it_was() {
         .controller(scroll.clone())
         .child(Focus::new(SizedBox::new(VIEW, 2000.0)).autofocus(true));
     let mut t = show(VIEW, VIEW, content);
-    t.perform(&notch(50.0));
-    t.perform(&arrow("ArrowUp"));
+    t.perform(&notch_and_arrow(50.0, "ArrowUp"));
     t.pump_for(Duration::from_millis(400));
     assert_eq!(
         scroll.pixels(),
