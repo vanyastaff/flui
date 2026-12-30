@@ -25,8 +25,9 @@ From then on:
 | Android, iOS | the user leaves the application and returns, which nothing tells them to do |
 | Web | not affected: it asks for a new context at each animation frame and gives nothing up |
 
-Meanwhile the window keeps its last picture. Its frames are held: timers, async work and keys still
-reach the application, but no tree is committed, so the accessibility tree stays as it was, and
+Meanwhile the window keeps its last picture. It asks for no frames, and one that something else asks
+for is dropped with its tree uncommitted. Timers, async work and keys still reach the application, but
+the accessibility tree stays as it was, and
 pointer input waits for a commit and is replayed all at once when the device returns, minutes later,
 on a screen the user did not aim at.
 
@@ -42,7 +43,7 @@ When does the host ask for a new device by itself, on which thread, and when doe
 - A device that is gone for good, or that comes back only to be lost again, costs nothing that a
   battery shows.
 - Nothing runs for a window nobody sees: in the background, with the screen off, covered.
-- The owner thread never waits for a driver.
+- The owner thread never waits for a device request.
 - One rule for every native host, held where they already share code, and no new public entry.
 - A retry can choose another backend or adapter, since the one that failed may be the cause
   (ADR-0305 §8), and only one that presents to the window.
@@ -95,7 +96,8 @@ struct DeviceReturn {
     probe: Option<ProbeUnderWay>,
     /// Workers whose deadline passed and that have not ended, at most three.
     unanswered: Vec<ProbeTicket>,
-    /// Since when the device renders again; the record ends five minutes later.
+    /// Since when the device renders again. A loss clears it, a rebuild sets it anew, and the
+    /// record ends five minutes after it.
     healthy_since: Option<Instant>,
 }
 ```
@@ -131,10 +133,12 @@ draw a frame that is dropped. An answer that waits for the owner is due.
 
 ### §3 The driver is asked on a worker, and surfaces stay on the owner
 
-ADR-0244's order of backends is walked in steps, by one function that the bootstrap's
-`GpuContext::probe` runs too, so there is one order and not two. For each backend attempt:
+On a native host ADR-0244's order of backends is walked in steps, by one function that the bootstrap's
+`GpuContext::probe` runs too, so there is one order and not two. The web keeps the order it has, since a
+canvas keeps the first kind of context it hands out. For each backend attempt:
 
-1. **worker:** makes the instance and lists its adapters in the engine's order of preference;
+1. **worker:** makes the instance and lists its adapters: discrete, integrated, then a software one, which
+   for Direct3D 12 waits for its own attempt (WARP);
 2. **owner:** makes a surface over a window that is available now, keeps the first adapter that
    presents to it, and drops the surface in the same call;
 3. **worker:** makes the device on that adapter, or on the next one that presents, or goes on to the
@@ -143,20 +147,24 @@ ADR-0244's order of backends is walked in steps, by one function that the bootst
 A surface never crosses a thread, since macOS and iOS make one only on the main thread. An adapter
 that cannot present is passed over inside the try, which is what finds the right one of two GPUs.
 Where the system lets a window have one producer at a time (Android), the owner first releases the
-given-up slot's surface; the compositor keeps showing the last buffer.
+given-up slot's surface; the compositor keeps showing the last buffer. That release waits for the old
+device to be idle, which a lost one is expected to answer at once.
 
 The owner sends the device in `RetryDevice` as today, and makes every surface with the new factory
-once it is adopted. A window given its surface back while the device is given up waits for that too,
-instead of being restored on a device that would refuse it. The executor, its backoff and its
-commands do not change.
+once it is adopted. No window's surface is restored while the device is given up, whether its window was
+just given back or its surface was released for a try: the device would refuse it. The executor, its
+backoff and its commands do not change.
 
-Each worker step has the deadline a rebuild's request has (`DEVICE_REQUEST_DEADLINE`, five seconds).
+Each worker step has the deadline a rebuild's request has,
+`DEVICE_REQUEST_DEADLINE`, five seconds, which ends when the worker answers and not when the owner takes
+the answer.
 
 | Event | What follows |
 |---|---|
 | no attempt gave a device, a worker panicked, the system refused the thread, the executor refused the send, the adoption panicked | the try failed: the next delay, and two seconds before an act |
 | a step passes its deadline | the try failed; its worker goes to `unanswered` |
-| a worker in `unanswered` ends | its answer is dropped on that worker; a driver that answers again is worth asking, so the next try is due at `acts_from` |
+| a worker in `unanswered` ends | its answer is dropped on that worker; a driver that answers again is worth asking, so the next timed try is brought forward to `acts_from` and is spent; with none left nothing follows |
+| no window has a surface to give when the owner's step comes | the try waits for one, and is not failed |
 | a try falls due with three workers unanswered | the try failed, with no thread started |
 | an answer comes when the device is no longer given up, or its ticket is not the current one | it is dropped |
 | the windows are hidden during a try | the answer waits, and is taken when one is seen |
@@ -165,10 +173,12 @@ Each worker step has the deadline a rebuild's request has (`DEVICE_REQUEST_DEADL
 ### §4 What is seen, and what the application learns
 
 - The window keeps its last picture, and its frames stay held as ADR-0267 §3 has it.
-- **Pointer contacts are not replayed.** When the device is given up, each contact under way ends
-  with a cancel, and what was held for a commit is dropped; a contact that begins afterwards is an act
-  of §1 and nothing else. The user aims at an old picture, and ten taps on a dead screen are not ten
-  orders. Keys and actions from assistive technology are delivered: they follow the focus and the
+- **Pointer input is not replayed.** When the device is given up, each contact under way ends with a
+  cancel, and what was held for a commit is dropped, scrolls, hovers and drags from other applications
+  included. Pointer input that comes afterwards is dropped too: a press is an act of §1 and nothing
+  else, and its contact stays dropped to its end, even past the return. The user aims at an old picture,
+  and ten taps on a dead screen are not ten orders.
+  Keys and actions from assistive technology are delivered: they follow the focus and the
   accessibility tree, not the picture.
 - The host adds no notice and no announcement: what to say about a failing screen, and in which
   language, is the application's.
@@ -183,7 +193,9 @@ Each worker step has the deadline a rebuild's request has (`DEVICE_REQUEST_DEADL
   back without the user doing anything unusual.
 - Good, because Android and iOS need no entry of their own, and the desktop hosts stop depending on
   an application that calls one.
-- Good, because the application's own request no longer blocks the owner thread.
+- Good, because the application's own request no longer waits on the owner thread for a device.
+- Bad, because the owner still calls the driver to make a surface and to ask what an adapter presents to,
+  and Android's release waits for the old device: a driver that hangs there holds the window's input.
 - Bad, because the delays are policy numbers with no measurement behind them: no device loss has been
   run on real hardware yet.
 - Bad, because a driver that hangs keeps up to three parked threads, beside those the rebuild leaves.
@@ -208,7 +220,10 @@ manual clock:
 - each row of the table in §3, the owner's turn returning while a worker is held;
 - an adapter that cannot present is passed over in the same try (`flui-engine`);
 - a window given back during a give-up gets its surface after the device is adopted;
-- contacts: a cancel at the give-up, no replay at the return, a key delivered meanwhile;
+- a worker that always ends after its deadline spends the timed tries and stops;
+- no surface is restored on the old factory while the device is given up;
+- pointer input: a cancel at the give-up, no replay at the return of a press, a scroll or a hover, no
+  release without its press, a key delivered meanwhile;
 - one `Abandoned` report for a give-up followed by seven failed tries.
 
 On devices: a forced loss on Windows (`dxcap -forcetdr`) and on a phone, and that Android keeps the
