@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-30: the front of a mirrored mesh is its outside; a ray finds a bent mesh by its tree; a
-  vertex follows any number of joints (§1, §4), where it followed four.
+  vertex follows up to sixteen joints (§1, §4), where it followed four.
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (batches of instances and the frame buffer),
   [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
@@ -57,11 +57,14 @@ Chosen: option 1.
 
 ### §1 A mesh has joints, an instance a pose
 
-`Mesh3d::with_joints(MeshJoints)` states the joints of each vertex and their weights, which are taken to a sum of
-one. A vertex follows any number of them: what bends it is a loop on the CPU, so nothing of a shader or a vertex
-format sets a limit. `MeshJoints` is one list for the mesh with the end of each vertex in it, without the joints of
-no weight, and is collected from an iterator of `(joint, weight)` for each vertex; `VertexJoints`, four of them
-as glTF has a row, is one such.
+`Mesh3d::with_joints(MeshJoints)` states the joints of each vertex and their weights. A list may name any number of
+them, and a mesh keeps the sixteen of each vertex with the greatest shares (`MAX_VERTEX_JOINTS`), taken to a sum of
+one. What bends a vertex is a loop on the CPU, so no shader or vertex format sets that limit: it bounds what a
+frame, a ray and the tree of a mesh pay for a small file that names thousands for each. `MeshJoints` is one list
+for the mesh with the end of each vertex in it, collected from an iterator of `(joint, weight)` for each vertex;
+`VertexJoints`, four of them as glTF has a row, is one such.
+
+`MeshInstance3d::posed(SkinPose3d)` states where the joints are: for each, the map from the
 mesh as it was made. The transform of the instance comes after it. A mesh without a pose is drawn as it was
 made, and so is a vertex whose joint the pose does not state: there is no pose that fits no mesh.
 
@@ -116,8 +119,8 @@ small file may name one accessor many times.
 The strongest four of eight, which a converter that knows only four keeps, was weighed: it holds the vertex at 24
 bytes and moves it off the place its author saw. A joint outside the scene, a vertex that names a joint the skin
 does not have and fewer matrices than joints refuse the file. So do more than 65 536 joints, 1 048 576 bent
-vertices or 3 145 728
-bent indices in all, what the largest mesh has, since a small file may place one mesh many times.
+vertices or 3 145 728 bent indices in all, what the largest mesh has, since a small file may place one mesh many
+times.
 
 ### Consequences
 
@@ -143,7 +146,7 @@ bent indices in all, what the largest mesh has, since a small file may place one
   `a_mesh_with_a_skin_follows_its_joints`, `a_joint_past_the_numbers_of_a_shader_draws_nothing`,
   `a_pose_past_the_numbers_of_a_shader_is_not_finite`, `a_child_is_hidden_and_sharp_by_the_pose`,
   `a_file_bends_no_more_than_the_largest_mesh_has`, `joints_of_either_width_are_read`,
-  `a_vertex_follows_every_joint_its_file_states`,
+  `a_vertex_follows_every_joint_its_file_states`, `a_vertex_keeps_the_joints_with_the_greatest_shares`,
   `a_file_names_no_more_joints_than_eight_for_each_vertex_it_may_have`,
   `a_skin_gltf_does_not_allow_refuses_the_file`, `the_front_of_a_mirrored_mesh_is_its_outside`,
   `the_matrices_past_the_joints_of_a_skin_are_not_looked_at`.

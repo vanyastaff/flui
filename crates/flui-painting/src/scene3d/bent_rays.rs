@@ -184,15 +184,8 @@ mod tests {
     /// Red-check: the box of a node is as wide as exact sums of its joints.
     /// ```diff
     /// src/scene3d/skin.rs
-    /// -        taken.1[axis] = greatest + rounding * summed;
+    /// -        taken.1[axis] = greatest + ROUNDING * summed;
     /// +        taken.1[axis] = greatest;
-    /// ```
-    ///
-    /// Red-check: a vertex of many joints has the room of one with four.
-    /// ```diff
-    /// src/scene3d/skin.rs
-    /// -            rounding: rounding(most),
-    /// +            rounding: rounding(most.min(4)),
     /// ```
     #[test]
     fn the_box_of_a_node_holds_its_rounded_vertices() {
@@ -209,15 +202,16 @@ mod tests {
             ],
         });
         // Equal shares round one way over and over.
-        let many = (0..vertices).map(|at| (0..=at).map(|joint| (joint, 1.0)));
+        let many = (0..vertices).map(|at| (0..16).map(move |joint| (joint + at, 1.0)));
         // A joint of no width takes all of the mesh to one point.
         let point = Matrix4::translation(3.1, -7.3, 911.7) * Matrix4::scaling(0.0, 0.0, 0.0);
-        let cases: [(MeshJoints, f32); 2] = [(few.collect(), 0.01), (many.collect(), 0.2)];
+        let cases: [(MeshJoints, f32); 2] = [(few.collect(), 0.01), (many.collect(), 0.01)];
         for (joints, wide) in cases {
             let ball = ball.clone().with_joints(joints);
             let ball = ball.expect("joints for each vertex");
-            let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY)
-                .posed(SkinPose3d::new(std::iter::repeat_n(point, vertices.into())));
+            let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY).posed(
+                SkinPose3d::new(std::iter::repeat_n(point, usize::from(vertices) + 16)),
+            );
             let shape = BentShape::of(&bent).expect("a bent mesh");
             let places = (0..u32::from(vertices)).map(|at| shape.position(at));
             let places: Vec<_> = places.collect();

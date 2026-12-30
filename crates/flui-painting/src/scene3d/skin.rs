@@ -11,7 +11,7 @@ use rustc_hash::FxHasher;
 use super::{
     bvh::MeshBvh,
     mesh::{MeshError, Vertex3d},
-    mesh_joints::MeshJoints,
+    mesh_joints::{MAX_VERTEX_JOINTS, MeshJoints},
     morph::{Extent, unit},
 };
 
@@ -93,8 +93,6 @@ pub(super) struct MeshSkin {
     reaches: Vec<Reach>,
     /// Made by the first ray, by the tree of the mesh.
     nodes: OnceLock<NodeJoints>,
-    /// The [`rounding`] of its vertices.
-    rounding: f64,
     content_hash: u64,
 }
 
@@ -114,12 +112,10 @@ impl MeshSkin {
             });
         }
         let mut reaches: Vec<Option<Reach>> = Vec::new();
-        let mut most = 0;
         let mut hasher = FxHasher::default();
         let joints = joints.normalized().ok_or(MeshError::InvalidWeight)?;
         for (at, vertex) in vertices.iter().enumerate() {
             let count = joints.vertex(at).count();
-            most = most.max(count);
             // Before them how many they are, so a joint of one vertex is not one of the next.
             count.hash(&mut hasher);
             for (joint, weight) in joints.vertex(at) {
@@ -144,7 +140,6 @@ impl MeshSkin {
             vertices: joints,
             reaches: reaches.into_iter().flatten().collect(),
             nodes: OnceLock::new(),
-            rounding: rounding(most),
             content_hash: hasher.finish(),
         })
     }
@@ -180,10 +175,7 @@ impl MeshSkin {
         let mut around = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for followed in &self.reaches {
             let box_made = reach((followed.low, followed.high));
-            widen(
-                &mut around,
-                taken(pose.joint(followed.joint), box_made, self.rounding),
-            );
+            widen(&mut around, taken(pose.joint(followed.joint), box_made));
         }
         (
             around.0.map(|end| end as f32),
@@ -194,7 +186,7 @@ impl MeshSkin {
     /// The joints that each node of `tree`, that of the mesh over `indices`, follows. They are looked up
     /// for the first ray that comes near a pose of the mesh.
     pub(super) fn joints_of_nodes(&self, tree: &MeshBvh, indices: &[u32]) -> &NodeJoints {
-        (self.nodes).get_or_init(|| NodeJoints::of(tree, indices, &self.vertices, self.rounding))
+        (self.nodes).get_or_init(|| NodeJoints::of(tree, indices, &self.vertices))
     }
 
     #[cfg(test)]
@@ -220,11 +212,10 @@ pub(super) struct NodeJoints {
     /// Where those of each node end in `joints`; they begin where those of the node before it end.
     ends: Vec<u32>,
     joints: Vec<u16>,
-    rounding: f64,
 }
 
 impl NodeJoints {
-    fn of(tree: &MeshBvh, indices: &[u32], vertices: &MeshJoints, rounding: f64) -> Self {
+    fn of(tree: &MeshBvh, indices: &[u32], vertices: &MeshJoints) -> Self {
         let follow = |joints: &mut Vec<u16>, joint: u16| {
             if let Err(at) = joints.binary_search(&joint) {
                 joints.insert(at, joint);
@@ -263,11 +254,7 @@ impl NodeJoints {
             joints.extend(of_node);
             ends.push(joints.len() as u32);
         }
-        Self {
-            ends,
-            joints,
-            rounding,
-        }
+        Self { ends, joints }
     }
 
     /// A box around the vertices under `node` in `pose`, where they stand in `made` before their joints
@@ -277,23 +264,20 @@ impl NodeJoints {
         let first = node.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
         let mut around = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for &joint in &self.joints[first..self.ends[node] as usize] {
-            widen(&mut around, taken(pose.joint(joint), made, self.rounding));
+            widen(&mut around, taken(pose.joint(joint), made));
         }
         around
     }
 }
 
-/// More than the `f32` sums of the place of a vertex with `most` joints, and their shares that add up to one but
-/// for their last digits, can take it out of the box of its joints, as a part of the numbers summed. Each joint
-/// adds a rounding of its share, of its part and of the sum so far.
-fn rounding(most: usize) -> f64 {
-    let once = f64::from(f32::EPSILON) / 2.0;
-    ((3 * most + 4) as f64) * once
-}
+/// More than the `f32` sums of the place of a vertex with [`MAX_VERTEX_JOINTS`], and their shares that add up to one
+/// but for their last digits, can take it out of the box of its joints, as a part of the numbers summed. Each
+/// joint adds a rounding of its share, of its part and of the sum so far, half of an `f32::EPSILON` each.
+const ROUNDING: f64 = 1.0 / (1 << 18) as f64;
+const _: () = assert!(3 * MAX_VERTEX_JOINTS + 4 <= 64, "in halves of an epsilon");
 
-/// The box around where `joint` takes the points of the box `(near, far)`, with room for `rounding`, a part
-/// of the numbers summed.
-fn taken(joint: &JointMap, (near, far): Extent, rounding: f64) -> Extent {
+/// The box around where `joint` takes the points of the box `(near, far)`, with room for [`ROUNDING`].
+fn taken(joint: &JointMap, (near, far): Extent) -> Extent {
     let mut taken = ([0.0; 3], [0.0; 3]);
     for (axis, row) in joint.iter().enumerate() {
         let wide = row.map(f64::from);
@@ -305,8 +289,8 @@ fn taken(joint: &JointMap, (near, far): Extent, rounding: f64) -> Extent {
             greatest += ends[0].max(ends[1]);
             summed += ends[0].abs().max(ends[1].abs());
         }
-        taken.0[axis] = least - rounding * summed;
-        taken.1[axis] = greatest + rounding * summed;
+        taken.0[axis] = least - ROUNDING * summed;
+        taken.1[axis] = greatest + ROUNDING * summed;
     }
     taken
 }

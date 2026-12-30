@@ -2,6 +2,10 @@
 
 use std::{array, iter::Zip, ops::Range};
 
+/// The most joints a vertex of a mesh follows (`16`): a file may name thousands for each, and a frame and a ray pay
+/// for every one.
+pub const MAX_VERTEX_JOINTS: usize = 16;
+
 /// The joints one vertex of a [`Mesh3d`](super::Mesh3d) follows, up to four, and how much it follows each: a row
 /// of `JOINTS_n` and `WEIGHTS_n` in glTF. [`MeshJoints`] are made of one for each vertex, or of longer lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -37,8 +41,8 @@ impl IntoIterator for VertexJoints {
 }
 
 /// The joints each vertex of a [`Mesh3d`](super::Mesh3d) follows, by their numbers in a
-/// [`SkinPose3d`](super::SkinPose3d), and its share in each. A vertex may follow any number of them, and the mesh
-/// holds as many as it follows.
+/// [`SkinPose3d`](super::SkinPose3d), and its share in each. A list may name any number of them, and a
+/// mesh keeps the [`MAX_VERTEX_JOINTS`] with the greatest shares of each.
 ///
 /// They are collected from a list of joints for each vertex, in the order of the vertices:
 ///
@@ -92,8 +96,8 @@ impl MeshJoints {
         self.ends.len()
     }
 
-    /// The joints the vertex `at` follows and its share in each, and none for a vertex past the last. A mesh keeps
-    /// them with a sum of one and without those of no weight.
+    /// The joints the vertex `at` follows and its share in each, and none for a vertex past the last. Those of a mesh
+    /// ascend, each named once, with a sum of one and none without a share.
     pub fn vertex(&self, at: usize) -> impl Iterator<Item = (u16, f32)> + '_ {
         let of_vertex = if at < self.ends.len() {
             self.range(at)
@@ -108,8 +112,9 @@ impl MeshJoints {
         at.checked_sub(1).map_or(0, |before| self.ends[before])..self.ends[at]
     }
 
-    /// The same with the shares of each vertex taken to a sum of one, the first joint alone where none has a share,
-    /// and no joint without one. `None` for a share below zero or one that is no number.
+    /// The same as a mesh keeps them: the joints of each vertex ascending, each once, [`MAX_VERTEX_JOINTS`] at most and
+    /// none without a share, with a sum of one. The first joint is alone where none has a share. `None` for a share
+    /// below zero or one that is no number.
     pub(super) fn normalized(mut self) -> Option<Self> {
         let is_share = |weight: &f32| weight.is_finite() && *weight >= 0.0;
         if !self.weights.iter().all(is_share) {
@@ -117,17 +122,22 @@ impl MeshJoints {
         }
         // What is kept moves to the front, never past what is read next.
         let (mut first, mut kept) = (0, 0);
+        let mut followed: Vec<(u16, f64)> = Vec::new();
         for end in &mut self.ends {
             let of_vertex = first..*end;
             first = *end;
-            let shares = self.weights[of_vertex.clone()].iter();
-            let sum: f64 = shares.copied().map(f64::from).sum();
-            let begins = kept;
             let leading = self.joints[of_vertex.start];
-            for at in of_vertex {
-                let share = (f64::from(self.weights[at]) / sum) as f32;
+            let joints = self.joints[of_vertex.clone()].iter().copied();
+            let shares = self.weights[of_vertex].iter().copied().map(f64::from);
+            followed.clear();
+            followed.extend(joints.zip(shares).filter(|(_, share)| *share > 0.0));
+            keep_greatest(&mut followed);
+            let sum: f64 = followed.iter().map(|(_, share)| share).sum();
+            let begins = kept;
+            for (joint, share) in &followed {
+                let share = (share / sum) as f32;
                 if share > 0.0 {
-                    self.joints[kept] = self.joints[at];
+                    self.joints[kept] = *joint;
                     self.weights[kept] = share;
                     kept += 1;
                 }
@@ -144,5 +154,23 @@ impl MeshJoints {
         self.joints.shrink_to_fit();
         self.weights.shrink_to_fit();
         Some(self)
+    }
+}
+
+/// Leaves each joint of a vertex once, with all its shares, and of more than [`MAX_VERTEX_JOINTS`] those with the
+/// greatest, ascending by their numbers.
+fn keep_greatest(followed: &mut Vec<(u16, f64)>) {
+    followed.sort_unstable_by_key(|(joint, _)| *joint);
+    followed.dedup_by(|next, kept| {
+        let is_same = next.0 == kept.0;
+        if is_same {
+            kept.1 += next.1;
+        }
+        is_same
+    });
+    if followed.len() > MAX_VERTEX_JOINTS {
+        followed.sort_by(|a, b| b.1.total_cmp(&a.1));
+        followed.truncate(MAX_VERTEX_JOINTS);
+        followed.sort_unstable_by_key(|(joint, _)| *joint);
     }
 }

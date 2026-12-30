@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_painting::scene3d::{
-    Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MeshJoints, Model3d, PbrMaterial,
+    Camera3d, GlbError, MAX_VERTEX_JOINTS, Mesh3d, MeshError, MeshInstance3d, Model3d, PbrMaterial,
     Scene3d, SkinPose3d, Vertex3d, VertexJoints,
 };
 
@@ -62,8 +62,8 @@ fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
 /// Red-check: the weights are taken as they are stated
 /// ```diff
 /// src/scene3d/mesh_joints.rs
-/// -                let share = (f64::from(self.weights[at]) / sum) as f32;
-/// +                let share = (f64::from(self.weights[at]) / sum.min(1.0)) as f32;
+/// -                let share = (share / sum) as f32;
+/// +                let share = (share / sum.min(1.0)) as f32;
 /// ```
 ///
 /// Red-check: a joint of no number is taken as it is
@@ -223,7 +223,7 @@ fn joints_that_do_not_fit_a_mesh_are_refused() {
         .expect("a mesh");
     assert_eq!(
         mesh.joints(),
-        Some(&std::iter::repeat_n([(2, 1.0)], 4).collect::<MeshJoints>())
+        Some(&std::iter::repeat_n([(2, 1.0)], 4).collect())
     );
     // Joints given again take the place of those there are.
     let again = quad().with_joints(std::iter::repeat_n(VertexJoints::whole(5), 4).collect());
@@ -231,6 +231,42 @@ fn joints_that_do_not_fit_a_mesh_are_refused() {
         mesh.with_joints(std::iter::repeat_n(VertexJoints::whole(2), 4).collect())
     });
     assert_eq!(again, Ok(mesh));
+}
+
+/// A vertex keeps the joints with the greatest shares of a longer list, one named again with all its shares.
+///
+/// Red-check: the first of the list are kept
+/// ```diff
+/// src/scene3d/mesh_joints.rs
+/// -        followed.sort_by(|a, b| b.1.total_cmp(&a.1));
+/// ```
+///
+/// Red-check: a joint named again is another
+/// ```diff
+/// src/scene3d/mesh_joints.rs
+/// -        let is_same = next.0 == kept.0;
+/// +        let is_same = next.0 == kept.0 && next.1 == kept.1;
+/// ```
+#[test]
+fn a_vertex_keeps_the_joints_with_the_greatest_shares() {
+    let kept = |list: Vec<(u16, f32)>| -> Vec<(u16, f32)> {
+        let quad = Mesh3d::quad(1.0, 1.0).with_joints(std::iter::repeat_n(list, 4).collect());
+        let quad = quad.expect("joints for each vertex");
+        let joints = quad.joints().expect("they were stated");
+        joints.vertex(3).collect()
+    };
+    assert_eq!(
+        kept(vec![(9, 1.0), (2, 4.0), (9, 3.0), (5, 0.0)]),
+        [(2, 0.5), (9, 0.5)]
+    );
+    assert_eq!(kept(Vec::new()), [(0, 1.0)]);
+
+    // A hundred joints of a small share before sixteen of a great one.
+    let small = (0..100).map(|joint| (joint, 0.125));
+    let great = (100..116).map(|joint| (joint, 1.0));
+    let expected: Vec<_> = (100..116).map(|joint| (joint, 0.0625)).collect();
+    assert_eq!(expected.len(), MAX_VERTEX_JOINTS);
+    assert_eq!(kept(small.chain(great).collect()), expected);
 }
 
 const VIEW: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
@@ -606,8 +642,8 @@ fn a_joint_past_the_numbers_of_a_shader_draws_nothing() {
 /// Red-check: weights with a sign are taken
 /// ```diff
 /// src/scene3d/glb/meshes.rs
-/// -    let weights = named("WEIGHTS_0")?.map(|at| buffers.shares(at));
-/// +    let weights = named("WEIGHTS_0")?.map(|at| buffers.normalized(at));
+/// -        let set = (buffers.joints(joints)?, buffers.shares(weights)?);
+/// +        let set = (buffers.joints(joints)?, buffers.normalized(weights)?);
 /// ```
 #[test]
 fn a_skin_gltf_does_not_allow_refuses_the_file() {
