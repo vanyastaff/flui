@@ -5307,7 +5307,11 @@ loop holds it by the hook `owner::linux::x11::LoopInput` and hands it every
 event before the windows. A core `FocusOut` the input follows and leaves to
 the window too, which hears it even when a handler panicked at what the input
 delivered first: the loop catches that panic, hands the window the event and
-raises the panic after. A window reaches the input through the loop as it
+raises the panic after. Another client's grab of the keyboard moves no focus and
+takes the key events, so at each `KeymapNotify`, which the server sends as the focus
+comes back from it too, the input releases the keys it holds that the server says are up
+(`a_key_let_go_under_a_grab_is_released_as_the_grab_ends`).
+A window reaches the input through the loop as it
 opens (its capabilities, then `window_opened` with an `InputTarget`: its
 `WindowRef`, its delivery and the `WindowScale` the window updates as it reads
 its display), as it closes (`window_closed`, keyed by identity, so an X id

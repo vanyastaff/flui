@@ -135,6 +135,20 @@ impl<N: Copy> Presses<N> {
         }
     }
 
+    /// `key` was let go where the window heard nothing of it: what comes of it next is of no press
+    /// before.
+    #[cfg_attr(
+        not(x11_host),
+        allow(dead_code, reason = "an X11 grab takes the keyboard without the focus")
+    )]
+    pub fn key_let_go(&mut self, key: u32) {
+        for kept in self.kept.iter_mut().filter(|kept| kept.is_of(key)) {
+            if let Some(held) = &mut kept.key {
+                held.ended = true;
+            }
+        }
+    }
+
     /// The window is told `event`, a key no input method kept.
     #[cfg_attr(
         not(x11_host),
