@@ -202,7 +202,7 @@ fn a_cut_out_and_a_solid_edge_leave_no_gap() {
     for slope in LEANS {
         let [across, down] = slope;
         // Where the alpha is half way in the middle row, in pixels from the left.
-        let start = (727.5 + 0.5 * (across + down) - 50.0 * down) / across;
+        let start = (727.5 + f64::midpoint(across, down) - 50.0 * down) / across;
         let [right, up] = [across, -down].map(|part| part / across.hypot(down));
         // Four units wide, its right side on the line.
         let mut solid = MeshInstance3d::new(
