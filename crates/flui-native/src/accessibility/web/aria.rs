@@ -1588,8 +1588,8 @@ mod tests {
     /// Red-check:
     /// ```diff
     /// src/accessibility/web/aria.rs
-    /// -            Some(format!("{label} {value}"))
-    /// +            Some(label.to_owned())
+    /// -        (Some(label), Some(value)) if value != label => Some(format!("{label} {value}")),
+    /// +        (Some(label), Some(value)) if value != label => Some(label.to_owned()),
     /// ```
     #[test]
     fn what_a_node_says_beside_its_name_is_written() {
