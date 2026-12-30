@@ -6,7 +6,8 @@
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
 //! `IntrinsicWidth`, `IntrinsicHeight`, `Baseline`, `Flex`, `Stack`, `Table` or `Wrap`, named as
 //! the widget whose render object it is, or a `Line`: a box of a size and a baseline of its own,
-//! what a line of text is without a font. A `Flex` child's slot carries `flex` and `fit`, a
+//! what a line of text is without a font, that takes every point in it, or one of the boxes of
+//! [`flutter_hit_corpus`](super::flutter_hit_corpus). A `Flex` child's slot carries `flex` and `fit`, a
 //! `Stack` child's slot its insets and size, a `Table` child's slot its `alignment`. The answers
 //! list the nodes in the order the case does: a node, then its children. A case whose layout FLUI
 //! keeps apart from Flutter's on purpose says why in `departs` (ADR-0027).
@@ -90,7 +91,7 @@ pub(super) fn text<'a>(value: &'a Value, field: &str) -> &'a str {
 }
 
 /// The constraints a case lays its tree out under.
-fn constraints(case: &Value) -> BoxConstraints {
+pub(super) fn constraints(case: &Value) -> BoxConstraints {
     let c = &case["constraints"];
     BoxConstraints::new(
         number(c, "minWidth"),
@@ -111,7 +112,7 @@ pub(super) fn edges(node: &Value) -> EdgeInsets {
 }
 
 /// The alignment `x` and `y` of a node.
-fn alignment(node: &Value, x: &str, y: &str) -> Alignment {
+pub(super) fn alignment(node: &Value, x: &str, y: &str) -> Alignment {
     Alignment::new(number(node, x), number(node, y))
 }
 
@@ -203,7 +204,7 @@ fn track(width: &Value) -> TrackSize {
 
 /// The render box of `node` with its subtree, the render objects FLUI's widgets of those names
 /// build.
-fn tree(node: &Value) -> TreeNode {
+pub(super) fn tree(node: &Value) -> TreeNode {
     let child = || node.get("child").map(tree);
     let with_child = |parent: TreeNode| match child() {
         Some(child) => parent.child(child),
@@ -341,7 +342,7 @@ fn tree(node: &Value) -> TreeNode {
                 .with_cross_axis_alignment(wrap_cross_alignment(text(node, "crossAxisAlignment")));
             box_node(wrap).children(slots(node).iter().map(tree))
         }
-        other => panic!("no render box for a node of kind {other}"),
+        _ => with_child(super::flutter_hit_corpus::one_child_box(node)),
     }
 }
 
@@ -383,7 +384,7 @@ fn child_nodes(node: &Value) -> Vec<&Value> {
 }
 
 /// The nodes of a case's tree, a node before its children: the order its answers list them in.
-fn preorder(node: &Value) -> Vec<&Value> {
+pub(super) fn preorder(node: &Value) -> Vec<&Value> {
     let mut out = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
@@ -418,6 +419,14 @@ pub(super) fn assert_names_each_case_once(cases: &[Value], fewest: usize) {
     assert_eq!(names.len(), count, "each case is named once");
 }
 
+/// The answers in the file `answers`, below the crate's directory.
+pub(super) fn read_answers(answers: &str) -> Value {
+    let path = answers_path(answers);
+    let answers = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}; run generator/ (its README)", path.display()));
+    serde_json::from_str(&answers).expect("the answers are JSON")
+}
+
 /// Holds `lay_out` of every case of `asked` to Flutter's answers in the file `answers`, below the
 /// crate's directory: the same rows of numbers, or a reason in `departs` and other rows.
 ///
@@ -428,10 +437,8 @@ pub(super) fn assert_parts_only_where_it_says<Row: AsRef<[f64]> + std::fmt::Debu
     answers: &str,
     lay_out: impl Fn(&Value) -> Vec<Row>,
 ) {
-    let path = answers_path(answers);
-    let answers = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}; run generator/ (its README)", path.display()));
-    let answers: Value = serde_json::from_str(&answers).expect("the answers are JSON");
+    let file = answers;
+    let answers = read_answers(file);
     let strip = |case: &Value| {
         let mut case: Map<String, Value> = case.as_object().cloned().expect("a case");
         case.remove("layout");
@@ -441,7 +448,7 @@ pub(super) fn assert_parts_only_where_it_says<Row: AsRef<[f64]> + std::fmt::Debu
         cases(&answers).iter().map(strip).collect::<Vec<Value>>(),
         cases(asked).to_vec(),
         "{} answers the cases that are asked; run generator/ again",
-        path.display()
+        answers_path(file).display()
     );
     let agree = |theirs: &[f64], ours: &[f64]| {
         theirs.len() == ours.len()
