@@ -212,6 +212,10 @@ mod hooks {
         /// destroyed.
         fn focus_lost(&self) -> EventInputs;
 
+        /// The system gave the pointer capture (`held`) or ended it, which
+        /// ends the contacts the locked pointer holds.
+        fn pointer_capture_changed(&self, held: bool) -> EventInputs;
+
         /// End every contact: the native window it was drawn on is gone.
         fn capture_lost(&self) -> EventInputs;
 

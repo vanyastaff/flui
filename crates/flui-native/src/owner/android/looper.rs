@@ -583,9 +583,15 @@ impl AndroidLoop {
                     window: changed,
                     held,
                 } => {
-                    if let Some(window) = &window
-                        && window.activity_id() == changed
-                    {
+                    let current = window
+                        .as_ref()
+                        .filter(|window| window.activity_id() == changed);
+                    // A held button is let go before the lock is published gone.
+                    let ended = self
+                        .input
+                        .pointer_capture_changed(held && current.is_some());
+                    self.end_input_contacts(ended);
+                    if let Some(window) = current {
                         window.pointer_capture_changed(held);
                     }
                 }

@@ -778,6 +778,7 @@ fn a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests() {
         })
         .expect("the hover is a move");
 
+    feed.motion.capture_changed(true);
     let captured = PointerFacts {
         history: &[(EventTime::from_nanos(1_500_000), at(2.0, 0.0))],
         ..pointer(0, Tool::Mouse, at(3.0, -1.0))
@@ -1040,8 +1041,8 @@ type Moved = ((f64, f64), Option<(f64, f64)>);
 /// Red-check: forget the place with the device's old description.
 /// ```diff
 /// src/input/android.rs
-/// -                if discovery == DeviceDiscovery::Removed {
-/// +                if discovery != DeviceDiscovery::Unavailable {
+/// -                self.forget_fingers(id);
+/// +                self.cursor = None;
 /// ```
 #[test]
 fn a_mouse_captured_out_of_its_hover_rests_where_it_was() {
@@ -1051,6 +1052,7 @@ fn a_mouse_captured_out_of_its_hover_rests_where_it_was() {
     feed.event(SOURCE_MOUSE, MotionAction::HoverMove, 1, 0, &place);
     feed.event(SOURCE_MOUSE, MotionAction::HoverExit, 2, 0, &place);
     feed.reconfigured = true;
+    feed.motion.capture_changed(true);
 
     let counts = mouse(at(3.0, -1.0));
     let moved = feed.event(SOURCE_MOUSE_RELATIVE, MotionAction::Move, 3, 0, &counts);
@@ -1066,6 +1068,7 @@ fn a_mouse_captured_out_of_its_hover_rests_where_it_was() {
     assert_eq!(verbs(&pressed).len(), 1, "one press: {pressed:?}");
 
     let mut unseen = Feed::new();
+    unseen.motion.capture_changed(true);
     let moved = unseen.event(SOURCE_MOUSE_RELATIVE, MotionAction::Move, 1, 0, &counts);
     assert_eq!(
         moved_and_done(&moved),
@@ -1081,8 +1084,8 @@ fn a_mouse_captured_out_of_its_hover_rests_where_it_was() {
 /// Red-check: read the touchpad as fingers on the window.
 /// ```diff
 /// src/input/android.rs
-/// -            if [SOURCE_MOUSE_RELATIVE, SOURCE_TOUCHPAD]
-/// +            if [SOURCE_MOUSE_RELATIVE]
+/// -                || (motion.source & SOURCE_TOUCHPAD == SOURCE_TOUCHPAD
+/// +                || (motion.source == 0
 /// ```
 #[test]
 fn a_captured_touchpad_moves_the_locked_pointer() {
@@ -1092,6 +1095,7 @@ fn a_captured_touchpad_moves_the_locked_pointer() {
     feed.event(SOURCE_MOUSE, MotionAction::HoverMove, 1, 0, &place);
     feed.event(SOURCE_MOUSE, MotionAction::HoverExit, 2, 0, &place);
     feed.reconfigured = true;
+    feed.motion.capture_changed(true);
 
     let rest = Some((20.0, 10.0));
     let entered = ["leave 1", "move 2"].map(String::from).to_vec();
@@ -1133,17 +1137,17 @@ fn a_captured_touchpad_moves_the_locked_pointer() {
             (vec![], vec!["down 2".to_owned()]),
         ),
         (
-            "one drags as the other holds it",
+            "one drags as the other all but rests",
             MotionAction::Move,
             one,
-            vec![finger(1, 315.0, 304.0), finger(0, 917.0, 498.0)],
+            vec![finger(1, 315.0, 304.0), finger(0, 918.0, 498.0)],
             (vec![((5.0, 4.0), rest)], vec![]),
         ),
         (
             "it is let go",
             MotionAction::ButtonRelease,
             one,
-            vec![finger(1, 315.0, 304.0), finger(0, 917.0, 498.0)],
+            vec![finger(1, 315.0, 304.0), finger(0, 918.0, 498.0)],
             (vec![], vec!["up 2".to_owned()]),
         ),
         (
@@ -1187,13 +1191,17 @@ fn a_source_with_no_place_in_the_window_is_no_pointer() {
     const SOURCE_JOYSTICK: u32 = 0x0100_0010;
     const SOURCE_ROTARY_ENCODER: u32 = 0x0040_0000;
     const SOURCE_TRACKBALL: u32 = 0x0001_0004;
+    /// What a remote's touch pad names itself (`TouchInputMapper`).
+    const SOURCE_REMOTE_PAD: u32 = 0x0030_0008;
     for (source, action) in [
         (SOURCE_JOYSTICK, MotionAction::Move),
         (SOURCE_ROTARY_ENCODER, MotionAction::Scroll),
         (SOURCE_TRACKBALL, MotionAction::Down),
+        (SOURCE_REMOTE_PAD, MotionAction::Move),
         (SOURCE_TRACKBALL, MotionAction::Move),
     ] {
         let mut feed = Feed::new();
+        feed.motion.capture_changed(true);
         let stick = [pointer(0, Tool::Unknown, at(0.5, -0.25))];
         let events = feed.event(source, action, 1, 0, &stick);
         assert_eq!(
@@ -1210,9 +1218,8 @@ fn a_source_with_no_place_in_the_window_is_no_pointer() {
 /// Red-check: deliver Back as a button too.
 /// ```diff
 /// src/input/android.rs
-/// -            button::PRIMARY => Some(PointerButton::PRIMARY),
-/// +            button::BACK => Some(PointerButton::BACK),
-/// +            button::PRIMARY => Some(PointerButton::PRIMARY),
+/// -                const SIDES: u32 = button::BACK | button::FORWARD;
+/// +                const SIDES: u32 = button::FORWARD;
 /// ```
 #[test]
 fn a_mouse_back_button_is_left_to_its_key() {
@@ -1224,7 +1231,6 @@ fn a_mouse_back_button_is_left_to_its_key() {
             let events = feed.event(SOURCE_MOUSE, action, 2, side, &mouse);
             assert_eq!(verbs(&events), Vec::<String>::new(), "{action:?} of {side}");
         }
-        assert_eq!(native_buttons(side, false), PointerButtons::NONE);
     }
     let pressed = feed.event(
         SOURCE_MOUSE,
@@ -1234,4 +1240,106 @@ fn a_mouse_back_button_is_left_to_its_key() {
         &mouse,
     );
     assert_eq!(verbs(&pressed).len(), 1, "another button is one press");
+}
+
+/// A touchpad's Back button has no key beside it, so it stays a button.
+#[test]
+fn a_touchpad_back_button_is_a_button() {
+    let mut feed = Feed::new();
+    feed.touchpad(MotionAction::HoverMove, 1, &[at(40.0, 20.0)]);
+    let finger = [pointer(0, Tool::Finger, at(40.0, 20.0))];
+    let pressed = feed.event(
+        SOURCE_MOUSE,
+        MotionAction::ButtonPress,
+        2,
+        button::BACK,
+        &finger,
+    );
+    assert_eq!(verbs(&pressed), ["down 1"]);
+}
+
+/// The system moves one cursor with every mouse and touchpad: a mouse that
+/// never hovered the window, moved under the lock, clicks where the touchpad
+/// left the cursor.
+///
+/// Red-check: keep no place of the touchpad's.
+/// ```diff
+/// src/input/android.rs
+/// -                self.cursor = Some(Cursor {
+/// +                self.cursor = (motion.device == 9).then_some(Cursor {
+/// ```
+#[test]
+fn a_locked_mouse_clicks_where_the_touchpad_left_the_cursor() {
+    let mut feed = Feed::new();
+    feed.touchpad(MotionAction::HoverMove, 1, &[at(40.0, 20.0)]);
+    feed.motion.capture_changed(true);
+    let pressed = feed.motion.decode(
+        &Motion {
+            device: 5,
+            source: SOURCE_MOUSE_RELATIVE,
+            action: MotionAction::Down,
+            action_index: 0,
+            action_button: 0,
+            buttons: button::PRIMARY,
+            canceled: false,
+            modifiers: Modifiers::NONE,
+            time: Some(EventTime::from_nanos(2_000_000)),
+            pointers: &[pointer(0, Tool::Mouse, at(0.0, 0.0))],
+        },
+        SCALE,
+        &|_, _| None,
+        sensing(SOURCE_MOUSE_RELATIVE),
+        feed.now,
+    );
+    let place = pressed
+        .iter()
+        .filter_map(PlatformInput::as_pointer)
+        .find_map(|event| match event {
+            PointerEvent::Down(press) => Some(press.sample.position.get()),
+            _ => None,
+        })
+        .expect("a click of the locked mouse");
+    assert_eq!((place.x, place.y), (20.0, 10.0));
+}
+
+/// The system tells no release of a button held as the capture ends: the press
+/// is cancelled with the capture, and an event of the mouse read after it, or
+/// before the grant, is of no lock and delivers nothing.
+///
+/// Red-check: forget the press with the capture.
+/// ```diff
+/// src/input/android.rs
+/// -            if !std::mem::replace(&mut self.captured, held) || held {
+/// +            if !std::mem::replace(&mut self.captured, held) || !held {
+/// ```
+#[test]
+fn a_press_held_as_the_capture_ends_is_cancelled() {
+    let mut feed = Feed::new();
+    let mouse = |x, y| [pointer(0, Tool::Mouse, at(x, y))];
+    let relative = |feed: &mut Feed, action, ms, buttons| {
+        let events = feed.event(SOURCE_MOUSE_RELATIVE, action, ms, buttons, &mouse(3.0, 0.0));
+        moved_and_done(&events)
+    };
+    let nothing = (Vec::new(), Vec::new());
+    feed.event(
+        SOURCE_MOUSE,
+        MotionAction::HoverMove,
+        1,
+        0,
+        &mouse(40.0, 20.0),
+    );
+    assert_eq!(relative(&mut feed, MotionAction::Move, 2, 0), nothing);
+
+    assert_eq!(
+        verbs(&feed.motion.capture_changed(true)),
+        Vec::<String>::new()
+    );
+    let pressed = relative(&mut feed, MotionAction::Down, 3, button::PRIMARY);
+    assert_eq!(pressed.1, ["down 1"]);
+    assert_eq!(verbs(&feed.motion.capture_changed(false)), ["cancel 1"]);
+    assert_eq!(relative(&mut feed, MotionAction::Move, 4, 0), nothing);
+    assert_eq!(
+        verbs(&feed.motion.capture_changed(false)),
+        Vec::<String>::new()
+    );
 }

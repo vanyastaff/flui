@@ -76,6 +76,8 @@ pub mod keys {
             | 66..=77 | 81
             // Page Up and Down, Delete, Home and End.
             | 92 | 93 | 112 | 122 | 123
+            // A remote's OK, Clear, Cut and Paste.
+            | 23 | 28 | 277 | 279
             // The numeric keypad, and the yen and ro keys of a JIS keyboard.
             | 144..=163 | 216 | 217
         )
@@ -392,6 +394,11 @@ pub(crate) mod motion {
     /// capture; its axes are places on the touchpad, not in the window.
     pub const SOURCE_TOUCHPAD: u32 = 0x0010_0008;
 
+    /// `InputDevice.SOURCE_TOUCH_NAVIGATION`: a touch pad that steers the focus,
+    /// a remote's or a car's, whose events name `SOURCE_TOUCHPAD` too
+    /// (`TouchInputMapper::configureInputDevice`), with a capture or without.
+    const SOURCE_TOUCH_NAVIGATION: u32 = 0x0020_0000;
+
     /// `InputDevice.SOURCE_CLASS_POINTER`, the bit of every source whose axes
     /// are a place in the window.
     const SOURCE_CLASS_POINTER: u32 = 0x2;
@@ -651,7 +658,8 @@ pub(crate) mod motion {
         Swipe,
     }
 
-    /// Where a device's cursor, a mouse's or a touchpad's, last was.
+    /// The cursor, which every mouse and touchpad of the screen moves, where it
+    /// last was in physical pixels.
     #[derive(Debug, Clone, Copy)]
     struct Cursor {
         contact: NativeContact,
@@ -669,7 +677,9 @@ pub(crate) mod motion {
         last_time: Option<EventTime>,
         pending_exit: Option<PendingExit>,
         gestures: FxHashMap<i32, TouchpadGesture>,
-        cursors: FxHashMap<i32, Cursor>,
+        cursor: Option<Cursor>,
+        /// Whether the window holds the pointer capture.
+        captured: bool,
         /// Where each finger of a captured touchpad is, in its own units, by
         /// device and pointer id.
         fingers: FxHashMap<(i32, i32), (f64, f64)>,
@@ -735,7 +745,8 @@ pub(crate) mod motion {
                 last_time: None,
                 pending_exit: None,
                 gestures: FxHashMap::default(),
-                cursors: FxHashMap::default(),
+                cursor: None,
+                captured: false,
                 fingers: FxHashMap::default(),
                 scrolling: ScrollPhases::default(),
             }
@@ -764,6 +775,48 @@ pub(crate) mod motion {
             self.scrolling.cancel_surface(SURFACE);
             if let Some(time) = self.last_time {
                 output.extend(self.contacts.cancel_surface(SURFACE, time, reason));
+            }
+            output
+        }
+
+        /// The window was given the pointer capture (`held`) or lost it.
+        ///
+        /// The system tells no release of a button still pressed as the capture
+        /// ends (`CursorInputMapper::reset`) and no cancel (the dispatcher
+        /// tracks no captured event), so the cursor's contacts end here: what
+        /// was pressed is cancelled.
+        pub fn capture_changed(&mut self, held: bool) -> Assembled {
+            let mut output = Assembled::new();
+            if !std::mem::replace(&mut self.captured, held) || held {
+                return output;
+            }
+            self.fingers.clear();
+            let (Some(cursor), Some(time)) = (self.cursor, self.last_time) else {
+                return output;
+            };
+            let devices: Vec<_> = self
+                .devices
+                .keys()
+                .map(|id| Some(native_device(*id)))
+                .collect();
+            for device in devices.into_iter().chain([None]) {
+                let open = self.contacts.pointer(SURFACE, device, cursor.contact);
+                if !open.is_some_and(|open| open.kind == PointerKind::Mouse) {
+                    continue;
+                }
+                let mut reading = NativeReading::new(
+                    cursor.contact,
+                    PointerKind::Mouse,
+                    ReadingAction::Cancel(NativeCancel::CaptureLost),
+                    ReadingTime::epoch(time),
+                )
+                .on(SURFACE);
+                if let Some(device) = device {
+                    reading = reading.from_device(device);
+                }
+                output.extend(
+                    decode(&mut self.contacts, &reading).unwrap_or_else(DecodeError::into_inputs),
+                );
             }
             output
         }
@@ -809,11 +862,6 @@ pub(crate) mod motion {
             if replacement && self.devices.remove(&id).is_some() {
                 self.gestures.remove(&id);
                 self.forget_fingers(id);
-                // A device the system configured again, as it does to give and
-                // take pointer capture, has its cursor where it was.
-                if discovery == DeviceDiscovery::Removed {
-                    self.cursors.remove(&id);
-                }
                 self.scrolling.remove_device(native);
                 let (ended, removed) = self.contacts.remove_device(native, time);
                 output.extend(ended.into_iter().map(|(_, input)| input));
@@ -844,6 +892,20 @@ pub(crate) mod motion {
             }
         }
 
+        /// Whether `motion` is a mouse's, for whose Back and Forward buttons the
+        /// system sends `KEYCODE_BACK` and `KEYCODE_FORWARD` beside them
+        /// (`CursorInputMapper`, through `synthesizeButtonKeys`; a touchpad's
+        /// buttons have no such key). That key is the press: with the button too
+        /// one click would go back twice.
+        fn keys_its_side_buttons(motion: &Motion<'_>) -> bool {
+            motion.source & SOURCE_MOUSE_RELATIVE == SOURCE_MOUSE_RELATIVE
+                || (motion.source & SOURCE_MOUSE == SOURCE_MOUSE
+                    && motion
+                        .pointers
+                        .iter()
+                        .any(|pointer| pointer.tool == Tool::Mouse))
+        }
+
         /// The input `motion` delivers, at `scale` physical pixels per logical
         /// pixel, with wheel axes projected by `wheel`, received at `now`.
         pub fn decode(
@@ -854,6 +916,18 @@ pub(crate) mod motion {
             discovery: DeviceDiscovery,
             now: Instant,
         ) -> Assembled {
+            let without_sides;
+            let motion = if Self::keys_its_side_buttons(motion) {
+                const SIDES: u32 = button::BACK | button::FORWARD;
+                without_sides = Motion {
+                    action_button: motion.action_button & !SIDES,
+                    buttons: motion.buttons & !SIDES,
+                    ..motion.clone()
+                };
+                &without_sides
+            } else {
+                motion
+            };
             if let Some(time) = motion.time {
                 self.last_time = Some(time);
             }
@@ -885,14 +959,19 @@ pub(crate) mod motion {
                 time: delivery_time,
                 received: now,
             };
-            if [SOURCE_MOUSE_RELATIVE, SOURCE_TOUCHPAD]
-                .iter()
-                .any(|captured| motion.source & captured == *captured)
+            if motion.source & SOURCE_MOUSE_RELATIVE == SOURCE_MOUSE_RELATIVE
+                || (motion.source & SOURCE_TOUCHPAD == SOURCE_TOUCHPAD
+                    && motion.source & SOURCE_TOUCH_NAVIGATION != SOURCE_TOUCH_NAVIGATION)
             {
-                self.captured(&event, wheel, &mut output);
+                // One read before the grant, or after the capture ended, is of
+                // no lock.
+                if self.captured {
+                    self.captured(&event, wheel, &mut output);
+                }
                 return output;
             }
-            // A stick, a rotary encoder or a trackball states no place in the window.
+            // A stick, a rotary encoder, a trackball or a remote's touch pad
+            // states no place in the window.
             if motion.source & SOURCE_CLASS_POINTER == 0 {
                 return output;
             }
@@ -951,7 +1030,7 @@ pub(crate) mod motion {
             let Some(pointer) = motion.pointers.first() else {
                 return;
             };
-            let contact = match self.cursors.get(&motion.device).copied() {
+            let contact = match self.cursor {
                 Some(cursor) => {
                     output.extend(self.enter_at_rest(event, cursor));
                     cursor.contact
@@ -966,7 +1045,7 @@ pub(crate) mod motion {
                 // A finger that lands or lifts presses nothing.
                 if !matches!(
                     motion.action,
-                    MotionAction::ButtonPress | MotionAction::ButtonRelease
+                    MotionAction::ButtonPress | MotionAction::ButtonRelease | MotionAction::Cancel
                 ) {
                     return;
                 }
@@ -1065,28 +1144,28 @@ pub(crate) mod motion {
             self.fingers.retain(|(of, _), _| *of != device);
         }
 
-        /// How far the fingers of a captured touchpad moved the pointer since
-        /// its last event, and keep where they are now.
+        /// How far a captured touchpad moved the pointer since its last event;
+        /// keeps where its fingers are now.
         ///
-        /// One finger moves it, and so does every finger while the touchpad is
-        /// pressed: a thumb holds the button as another drags. Fingers that
-        /// move together without a press are no motion of the pointer.
+        /// One finger moves it. While the touchpad is pressed the finger that
+        /// moved furthest does: a thumb holds the button as another drags, or
+        /// both drag. Fingers that move together without a press are no motion
+        /// of the pointer.
         fn fingers_moved(&mut self, motion: &Motion<'_>) -> Option<(f64, f64)> {
             let device = motion.device;
             let place = |axes: &Axes| (f64::from(axes.x), f64::from(axes.y));
             let steers = motion.action == MotionAction::Move
                 && (motion.pointers.len() == 1 || motion.buttons != 0);
-            let moved = steers.then(|| {
-                motion.pointers.iter().fold((0.0, 0.0), |sum, finger| {
+            let moved = motion
+                .pointers
+                .iter()
+                .filter(|_| steers)
+                .filter_map(|finger| {
                     let (x, y) = place(&finger.axes);
-                    let (from_x, from_y) = self
-                        .fingers
-                        .get(&(device, finger.id))
-                        .copied()
-                        .unwrap_or((x, y));
-                    (sum.0 + x - from_x, sum.1 + y - from_y)
+                    let (from_x, from_y) = self.fingers.get(&(device, finger.id))?;
+                    Some((x - from_x, y - from_y))
                 })
-            });
+                .max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
             self.forget_fingers(device);
             let all_lift = matches!(motion.action, MotionAction::Up | MotionAction::Cancel);
             for (index, finger) in motion.pointers.iter().enumerate() {
@@ -1129,13 +1208,10 @@ pub(crate) mod motion {
                         | MotionAction::Move
                 )
             {
-                self.cursors.insert(
-                    motion.device,
-                    Cursor {
-                        contact,
-                        position: (f64::from(pointer.axes.x), f64::from(pointer.axes.y)),
-                    },
-                );
+                self.cursor = Some(Cursor {
+                    contact,
+                    position: (f64::from(pointer.axes.x), f64::from(pointer.axes.y)),
+                });
             }
             let in_contact = match motion.action {
                 MotionAction::Down | MotionAction::PointerDown | MotionAction::Move => true,
@@ -1267,7 +1343,7 @@ pub(crate) mod motion {
                     let gesture = if first.axes.swipe_fingers > 0.0 {
                         TouchpadGesture::Swipe
                     } else if first.axes.pinch_scale > 0.0 {
-                        let focal = self.cursors.get(&motion.device).map_or(
+                        let focal = self.cursor.map_or(
                             (f64::from(first.axes.x), f64::from(first.axes.y)),
                             |cursor| cursor.position,
                         );
@@ -1384,14 +1460,10 @@ pub(crate) mod motion {
         /// The touchpad cursor a scroll starts from, placed where it last hovered
         /// when its contact is no longer open.
         fn cursor(&mut self, event: &Event<'_, '_>, first: &PointerFacts<'_>) -> NativeContact {
-            let cursor = self
-                .cursors
-                .get(&event.motion.device)
-                .copied()
-                .unwrap_or(Cursor {
-                    contact: NativeContact(0),
-                    position: (f64::from(first.axes.x), f64::from(first.axes.y)),
-                });
+            let cursor = self.cursor.unwrap_or(Cursor {
+                contact: NativeContact(0),
+                position: (f64::from(first.axes.x), f64::from(first.axes.y)),
+            });
             // Without its cursor the scroll has no position and delivers nothing.
             let _ = self.enter_at_rest(event, cursor);
             cursor.contact
@@ -1423,17 +1495,14 @@ pub(crate) mod motion {
     }
 
     /// The owned button of a native button bit.
-    ///
-    /// The Back and Forward buttons of a mouse are `None`: beside the button the
-    /// system sends `KEYCODE_BACK` or `KEYCODE_FORWARD` for it
-    /// (`synthesizeButtonKeys` in `TouchCursorInputMapperCommon.cpp`), and that
-    /// key is the press, or one click would go back twice.
     #[must_use]
     pub const fn native_button(bit: u32) -> Option<PointerButton> {
         match bit {
             button::PRIMARY => Some(PointerButton::PRIMARY),
             button::SECONDARY | button::STYLUS_PRIMARY => Some(PointerButton::SECONDARY),
             button::TERTIARY | button::STYLUS_SECONDARY => Some(PointerButton::AUXILIARY),
+            button::BACK => Some(PointerButton::BACK),
+            button::FORWARD => Some(PointerButton::FORWARD),
             _ => None,
         }
     }
@@ -1446,6 +1515,8 @@ pub(crate) mod motion {
             button::PRIMARY,
             button::SECONDARY,
             button::TERTIARY,
+            button::BACK,
+            button::FORWARD,
             button::STYLUS_PRIMARY,
             button::STYLUS_SECONDARY,
         ]
@@ -1954,6 +2025,10 @@ impl ActivityInput for AndroidInput {
         // first key after it comes back.
         self.held_keys.lock().dead_keys.interrupt();
         self.state.lock().cancel_contacts(NativeCancel::FocusLost)
+    }
+
+    fn pointer_capture_changed(&self, held: bool) -> Assembled {
+        self.state.lock().motion.capture_changed(held)
     }
 
     fn capture_lost(&self) -> Assembled {
