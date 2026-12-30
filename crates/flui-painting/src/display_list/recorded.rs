@@ -11,7 +11,8 @@ pub trait MarkedKind {
 /// A payload as its list holds it.
 ///
 /// [`new`](Self::new) marks the kind and [`read`](Self::read) asks for the
-/// mark, and nothing else reaches the payload. A program that records no
+/// mark, and no reader in the crate has another way to the payload; copying,
+/// dropping and printing one do not ask. A program that records no
 /// payload of a kind holds, under whole-program optimisation, none of the code
 /// that is handed what `read` answers.
 #[derive(Debug, Clone)]

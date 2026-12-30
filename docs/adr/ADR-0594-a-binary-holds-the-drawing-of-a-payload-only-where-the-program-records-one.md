@@ -2,9 +2,9 @@
 
 - **Status:** Proposed (2026-12-29)
 - **Date:** 2026-12-29
-- **Supersedes:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) §2's list of permanent
-  global state only (it gains the marks of §1 here)
-- **Related:** [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) (the payload
+- **Related:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) (process-global state; §1 here adds a kind of `static` to its §2, and the
+  pair of links is written when this record is accepted),
+  [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) (the payload
   buffer whose two functions carry the marks),
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md) (the
   other part of a binary that only some applications use),
@@ -73,9 +73,10 @@ impl<T: MarkedKind> Recorded<T> {
 }
 ```
 
-Every variant of a list's payload entry holds a `Recorded`, so the payload is reached by `read`
+Every variant of a list's payload entry holds a `Recorded`, so a payload is read through `read`
 alone: a list's reader through `DrawCommand::payload`, and the fingerprint, the finite check, the
 comparison with the last entry and the depth of live surfaces in their matches over the kinds. A
+clone, a drop and a print of an entry do not ask, so their code stays. A
 reader that asks for nothing does not compile. `payload_kinds!` in `payload.rs` declares the
 kinds and their marks.
 
@@ -89,8 +90,10 @@ An entry comes to exist in `Recorded::new` or as the clone of one that did: a li
 another, a retained or a cached list and an owned command copy entries, and no list is decoded
 from bytes. One case is left. A scene plugin (ADR-0311) is an image with its own copy of the
 framework and its own marks, so the host's are not set by what the plugin records.
-`DisplayList::accept_from_other_images` marks every kind, and the plugin's loader calls it before
-the first scene, which also keeps the drawing of every kind in a host that loads plugins. An
+`DisplayList::accept_from_other_images` marks every kind. `AppConfig::dev_scene`, which installs any
+hook that lends scenes of another image, calls it, and so does the plugin loader, which a program can
+use without that hook, before
+the first scene. A host that does either holds the drawing of every kind. An
 entry whose kind is not marked is a defect, and a reader that meets one panics with `BUG:` in
 every build.
 
@@ -140,11 +143,12 @@ warm-up's pipelines for scenes and their shaders' text stay in every binary.
 - A payload is behind `Recorded::read`, so the compiler refuses a reader that does not ask, and a
   kind that `payload_kinds!` does not declare has no entry to be kept in.
 - `the_host_reads_a_payload_the_plugin_recorded` holds the scene plugin.
-- `a_value_read_before_its_making_is_marked_is_refused_aloud` holds the panic, and
-  `a_thread_that_is_handed_a_value_finds_its_making_marked` the hand-over.
-- The `size` job fails when a function that draws one of the four kinds is in the counter's
-  unstripped binary, and when such a function is no longer in the sources under its name, so
-  that a rename cannot empty the check.
+- `a_value_read_before_its_making_is_marked_is_refused_aloud` holds the panic. The hand-over of §3 is
+  reasoned and not tested: a test cannot tell a relaxed store that a channel orders from a stronger one.
+- The `size` job fails when one of the five functions through which scenes, card groups, mesh
+  gradients, vertices and atlases are drawn is in the counter's unstripped Linux binary. Each is
+  `#[inline(never)]`, so its name stands for its code, and each has to be in the sources still, so that
+  a rename cannot empty the check. The wasm32 module is held by its size alone.
 
 ## Pros and cons of the options
 

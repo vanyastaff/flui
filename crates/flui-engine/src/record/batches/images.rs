@@ -768,6 +768,8 @@ impl DrawBatcher {
         clippy::too_many_arguments,
         reason = "Sprites share one source cache and complete per-sprite affine transforms"
     )]
+    // Kept a function: CI's `size` job looks for its name in the counter (ADR-0594).
+    #[inline(never)]
     pub(crate) fn draw_atlas_painted(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,

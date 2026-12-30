@@ -10,8 +10,6 @@
   table of `flui-native`.
   [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §2's list of permanent global state only: it gains the seal table of a sealed id domain.
-  [ADR-0594](ADR-0594-a-binary-holds-the-drawing-of-a-payload-only-where-the-program-records-one.md)
-  for §2's list of permanent global state only: it gains the mark of a kind of payload.
 - **Revised:** 2026-10-11 — completed clock/font-global removal is distinguished from the remaining proposed removals.
 - **Revised:** 2026-10-19 — the decoded-image cache moved into the asset registry.
 - **Revised:** 2026-10-21 — the error view builder moved into UI runtime configuration.

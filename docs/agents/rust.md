@@ -32,8 +32,7 @@ and `UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)
 - **The language is the pinned toolchain's** (`rust-toolchain.toml`): what it made stable is read in
   its release notes, not recalled.
 - **No process-global state.** A `static` or `thread_local!` outside tests is immutable data, a
-  private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, for the mark of a kind
-  of payload by ADR-0594 §1, or for the count of the
+  private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, or for the count of the
   global allocator (`flui_foundation::heap`) by ADR-0403 §6. State belongs to a
   UI runtime.
 - **Threads.** No new `unsafe impl Send` or `Sync` (ADR-0323 §3). A `Send` or `Sync` in the facade's

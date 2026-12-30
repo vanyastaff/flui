@@ -143,7 +143,7 @@ fn picture_on_a_card(painter: &mut FramePainter) {
     let card = Card3d::try_from_picture(Arc::new(canvas.finish()), 32.0, 32.0, Matrix4::IDENTITY)
         .expect("a flat picture is a valid card");
     let placement = SpatialPlacement::CardScene3d(Arc::new(CardScene3d::new().with_card(card)));
-    crate::painter::scene3d::record_spatial_draw(
+    crate::tests::support::draw_placement(
         painter,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &placement,

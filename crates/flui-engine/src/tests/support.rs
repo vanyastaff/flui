@@ -883,6 +883,36 @@ pub(crate) fn path_around() -> flui_painting::paint::Path {
     path
 }
 
+/// Records `placement` in `dst` as a canvas does and draws the payload its list
+/// holds: a placement no list holds is one the program never recorded
+/// (ADR-0594), which replay refuses.
+pub(crate) fn draw_placement(
+    painter: &mut crate::painter::FramePainter,
+    dst: flui_foundation::geometry::Rect<f64>,
+    placement: &flui_painting::SpatialPlacement,
+    mut record_list: impl FnMut(&mut crate::painter::FramePainter, &flui_painting::DisplayList),
+) {
+    let mut canvas = flui_painting::Canvas::new();
+    match placement {
+        flui_painting::SpatialPlacement::Scene3d(scene) => {
+            canvas.draw_scene3d(dst, (**scene).clone());
+        }
+        flui_painting::SpatialPlacement::CardScene3d(group) => {
+            canvas.draw_card_scene3d(dst, (**group).clone());
+        }
+    }
+    let list = canvas.finish();
+    let mut drawn = 0;
+    for command in &list {
+        if let flui_painting::DrawOp::Spatial { dst, spatial } = command.op {
+            let spatial = command.payload(*spatial);
+            crate::painter::scene3d::record_spatial_draw(painter, *dst, spatial, &mut record_list);
+            drawn += 1;
+        }
+    }
+    assert_eq!(drawn, 1, "the canvas records the placement");
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;
