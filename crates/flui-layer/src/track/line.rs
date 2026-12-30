@@ -52,7 +52,7 @@ impl LitPart {
 }
 
 /// A line lit in one or two parts whose ends move with the phase of a round, as an indicator of work
-/// shows them (ADR-0605 §2).
+/// shows them (ADR-0606 §2).
 ///
 /// ```rust
 /// use flui_layer::{CubicBezier, LineFigure, LitLine, LitPart, PhaseKeys, PhaseLeg};
@@ -245,7 +245,7 @@ impl LitLine {
 }
 
 /// A [`LitLine`] by the phase of a motion that repeats without end, for the raster side to draw at each
-/// tick (ADR-0605 §3).
+/// tick (ADR-0606 §3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineTrack(Arc<(LitLine, RepeatTrack)>);
 

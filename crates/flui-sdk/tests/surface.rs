@@ -31,7 +31,7 @@
 //! moving colour names (ADR-0439 §2); `painting::InkMotion`, `CubicBezier`, `CubicBezierTrack`,
 //! `MotionTrack`, `RepeatTrack`, `TransformTrack` and `TrackError` are what one that grows, moves,
 //! turns or fades its drawing names, and `LineTrack`, `LitLine` with its `LineFigure` and `LitPart`s,
-//! `PhaseKeys` and `PhaseLeg` what one that lights parts of a line names (ADR-0605).
+//! `PhaseKeys` and `PhaseLeg` what one that lights parts of a line names (ADR-0606).
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by

@@ -6,7 +6,7 @@ use flui_painting::{BlurSigma, Canvas, DisplayList};
 
 use crate::track::{DecorationTrack, LineTrack, TrackTime};
 
-/// Draws the picture a motion has at each time, in place of what its subtree holds (ADR-0605 §3).
+/// Draws the picture a motion has at each time, in place of what its subtree holds (ADR-0606 §3).
 ///
 /// The subtree holds one command, which draws nothing and bounds the layer: it covers
 /// [`Self::reach`], so that every reader of the scene that asks where the layer draws has its answer
@@ -35,7 +35,7 @@ pub struct PictureMotionLayer {
 pub enum MovingPicture {
     /// The decoration of a box (ADR-0439 §2).
     Decoration(MovingDecoration),
-    /// A line lit in parts, its figure moved by `origin` (ADR-0605 §2).
+    /// A line lit in parts, its figure moved by `origin` (ADR-0606 §2).
     Line {
         /// The line and its phase.
         track: LineTrack,

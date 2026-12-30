@@ -5,7 +5,7 @@
 //! track in a round of 1.75 s while motion is permitted: each bar's head and tail rests for that end's delay
 //! (0, 250, 650 and 900 ms) and runs to the far end in 1000, 1000, 850 or 850 ms, eased
 //! by Material 3's emphasized-accelerate curve (Compose `ProgressIndicator.kt`
-//! constants). The motion is stated once and the raster side draws it (ADR-0605).
+//! constants). The motion is stated once and the raster side draws it (ADR-0606).
 
 use std::any::Any;
 use std::rc::Rc;

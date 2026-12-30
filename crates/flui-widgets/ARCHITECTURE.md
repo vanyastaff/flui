@@ -596,7 +596,7 @@ body remains a separate subtree; indicator direction uses the header allocation.
 
 ActivityIndicator owns a repaint boundary around its animated CustomPaint.
 Its geometry and semantics stay unchanged while it moves. The raster side draws
-the arc at each tick and no content changes (ADR-0605). Where the tree paints it,
+the arc at each tick and no content changes (ADR-0606). Where the tree paints it,
 under a clock slowed or paused, a tick changes the content version of its own
 boundary alone: `indicator_ticks_preserve_surrounding_paint_content` observes a
 moving arc beside an unchanged surrounding. The keyed permission-migration

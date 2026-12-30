@@ -238,7 +238,7 @@ impl<'a> CustomPaintContext<'a> {
     }
 
     /// Draws the line `track` has at each time: stated once and drawn by the raster side at each tick, with
-    /// no call of the painter between (ADR-0605). It stands apart from the rest of the painting, as
+    /// no call of the painter between (ADR-0606). It stands apart from the rest of the painting, as
     /// in [`Self::draw_apart`]. On a canvas apart from a scene ([`Self::draw_within`],
     /// [`Self::without_text`]) it is drawn as a round starts.
     ///

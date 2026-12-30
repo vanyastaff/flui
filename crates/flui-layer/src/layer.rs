@@ -122,7 +122,7 @@ pub enum Layer {
     Crossing(CrossingLayer),
     /// Moves the points and colours of the subtree's mesh gradients.
     MeshMotion(MeshMotionLayer),
-    /// Draws a picture that moves in place of its subtree (ADR-0605).
+    /// Draws a picture that moves in place of its subtree (ADR-0606).
     PictureMotion(PictureMotionLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
     ImageFilter(ImageFilterLayer),

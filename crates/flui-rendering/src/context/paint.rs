@@ -193,7 +193,7 @@ pub enum FragmentScope {
     Crossing(CrossingLayer),
     /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
     MoveMesh(MeshTrack),
-    /// Draws a picture that moves in place of what is drawn inside (ADR-0605).
+    /// Draws a picture that moves in place of what is drawn inside (ADR-0606).
     MovePicture(PictureMotionLayer),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),

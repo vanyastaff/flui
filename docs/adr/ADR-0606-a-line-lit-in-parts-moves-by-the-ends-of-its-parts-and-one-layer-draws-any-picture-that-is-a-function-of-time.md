@@ -1,4 +1,4 @@
-# ADR-0605: A line lit in parts moves by the ends of its parts, and one layer draws any picture that is a function of time
+# ADR-0606: A line lit in parts moves by the ends of its parts, and one layer draws any picture that is a function of time
 
 - **Status:** Accepted (2026-12-30)
 - **Date:** 2026-12-30

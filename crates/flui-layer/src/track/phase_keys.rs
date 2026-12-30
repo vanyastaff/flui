@@ -17,7 +17,7 @@ fn finite(values: impl IntoIterator<Item = f64>) -> Result<(), TrackError> {
 /// The most legs a round may have.
 const MOST_LEGS: usize = 16;
 
-/// A value over the phase of a round, from key to key (ADR-0605 §1).
+/// A value over the phase of a round, from key to key (ADR-0606 §1).
 ///
 /// The phase goes from 0 to 1 once a round and comes from elsewhere, so several values may be read by
 /// one. A leg eases to its value by a curve, [rests](PhaseLeg::rest) or, where it ends as it starts,

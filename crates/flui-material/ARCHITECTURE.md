@@ -839,7 +839,7 @@ widened by a stroke because its round caps reach half a stroke past each end; th
 indicator has no stop, since its track closes on the active arc. An indeterminate circular
 indicator is `flui-widgets`' `ActivityIndicator` in the primary color, and the circular wavy
 one samples the same `ActivityArc` motion, so there is one copy of that motion. The arc and the two bars
-of the linear indicator are lines lit in parts (`LitLine`, ADR-0605): the raster side draws them while the
+of the linear indicator are lines lit in parts (`LitLine`, ADR-0606): the raster side draws them while the
 UI thread is busy, with no frame of the tree. The wavy indicators are painted anew each frame.
 
 A wave travels one wavelength a second and its amplitude eases to zero over 500 ms at or below
