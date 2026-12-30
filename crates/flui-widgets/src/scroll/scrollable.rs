@@ -71,6 +71,7 @@ use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenCont
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
@@ -84,7 +85,6 @@ use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
     FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
 };
-use crate::interaction::told_gestures::ToldGestures;
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
     axis_direction_from_axis_reverse_and_directionality,
@@ -261,7 +261,7 @@ pub struct Scrollable {
     /// [`Scrollable::part_of_control`].
     part_of_control: bool,
     /// What an audit is told of the drag: see [`Scrollable::told_gestures`].
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     #[view(site)]
     site: CreationSite,
 }
@@ -305,7 +305,7 @@ impl Scrollable {
             viewport,
             anchored: None,
             part_of_control: false,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         }
     }
@@ -345,8 +345,8 @@ impl Scrollable {
 
     /// What the drag of a control's own content is to an audit of the screen (ADR-0596 §3).
     #[must_use]
-    pub(crate) fn told_gestures(mut self, told: ToldGestures) -> Self {
-        self.told_gestures = Some(told);
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 }
@@ -1200,7 +1200,7 @@ impl ScrollableState {
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
         // itself hittable (e.g. an empty SizedBox).
-        let mut gestures = GestureDetector::new().told_gestures(view.told_gestures.clone());
+        let mut gestures = GestureDetector::new().told_gestures(view.told_gestures);
         if let Some(admission) = admission {
             gestures = gestures.admission(admission);
         }

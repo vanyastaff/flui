@@ -308,6 +308,7 @@ mod frame_pipeline_and_vsync;
 // `UiRuntime::pump`, the frame transaction (ADR-0083 §1): its phases, their
 // order, and the frame clock it publishes; and `pump_background`.
 // ========================================================================
+mod arena_settlement;
 mod pump_transaction;
 
 // ========================================================================
@@ -512,6 +513,8 @@ fn frame_pacing_and_pump_matrix() {
             ("frame_pipeline_and_vsync::surface_lost_keeps_needs_redraw_armed_for_a_retry", frame_pipeline_and_vsync::surface_lost_keeps_needs_redraw_armed_for_a_retry as fn()),
             ("frame_pipeline_and_vsync::an_unmounted_root_asks_for_the_frame_that_empties_its_semantics", frame_pipeline_and_vsync::an_unmounted_root_asks_for_the_frame_that_empties_its_semantics as fn()),
             ("pump_transaction::pump_post_frame_callback_observes_this_frames_committed_layout", pump_transaction::pump_post_frame_callback_observes_this_frames_committed_layout as fn()),
+            ("arena_settlement::a_contest_a_build_leaves_is_settled_in_its_turn", arena_settlement::a_contest_a_build_leaves_is_settled_in_its_turn as fn()),
+            ("arena_settlement::a_contest_left_outside_a_frame_is_settled_in_a_background_turn", arena_settlement::a_contest_left_outside_a_frame_is_settled_in_a_background_turn as fn()),
             ("pump_transaction::step_during_a_tick_applies_next_frame", pump_transaction::step_during_a_tick_applies_next_frame as fn()),
             ("pump_transaction::a_stopping_realm_ticks_no_presentation", pump_transaction::a_stopping_realm_ticks_no_presentation as fn()),
             ("presentation_text_input::a_text_store_lock_requested_during_a_frame_is_granted_after_the_drive_returns", presentation_text_input::a_text_store_lock_requested_during_a_frame_is_granted_after_the_drive_returns as fn()),

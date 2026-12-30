@@ -298,7 +298,7 @@ impl Cutting {
             return None;
         }
         let limit = self.line_limit(layout, max_lines);
-        let (mut lines, rest) = ends.lines_above(width, limit - 1)?;
+        let (mut lines, rest) = ends.lines_above(width, self.indent, limit - 1)?;
         // No cluster of such a text does.
         self.back = 0.0;
         self.lines.clear();
