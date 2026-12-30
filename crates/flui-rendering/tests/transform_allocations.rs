@@ -965,3 +965,57 @@ fn a_warm_repaint_past_boxes_that_draw_nothing_allocates_nothing() {
     let (spent, ()) = HeapCounts::during(|| repaint(&mut owner));
     assert_eq!((spent.allocations, spent.reallocations), (0, 0));
 }
+
+/// A page scrolled from end to end keeps what the paints left of about the rows that show. A row that
+/// scrolls out takes what was kept of the boxes inside it along, though they stay in the tree and no
+/// walk comes to them.
+#[test]
+fn a_page_scrolled_through_keeps_no_more_than_a_part_of_it() {
+    use flui_objects::{RenderFlex, RenderSingleChildViewport};
+    use flui_rendering::constraints::AxisDirection;
+    use flui_rendering::view::ScrollPosition;
+
+    const ROWS: u32 = 1_000;
+    const BOXES: u32 = 8;
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let window = owner.set_root_render_object(Box::new(RenderSingleChildViewport::new(
+        AxisDirection::TopToBottom,
+    )));
+    let page = owner
+        .insert_child_render_object(window, Box::new(Mounted::new(RenderFlex::column())))
+        .expect("the window is in the tree");
+    for _ in 0..ROWS {
+        let row = owner
+            .insert_child_render_object::<BoxProtocol>(
+                page,
+                Box::new(Mounted::new(RenderFlex::row())),
+            )
+            .expect("the page is in the tree");
+        for _ in 0..BOXES {
+            owner
+                .insert_child_render_object(row, Box::new(RenderColoredBox::red(10.0, 20.0)))
+                .expect("the row is in the tree");
+        }
+    }
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+    let mut scene = SceneHost::new();
+    let mut scrolled_to = |row: u32| {
+        flui_rendering::testing::update_render_object::<RenderSingleChildViewport>(
+            &mut owner,
+            window,
+            |window| window.set_offset(ScrollPosition::fixed(f64::from(row) * 20.0)),
+        );
+        let (frame, _) = scene.apply(&mut owner, PipelineOwner::run_frame);
+        frame.expect("the frame paints");
+        scene.shown();
+        HeapCounts::now().live_bytes
+    };
+    // How far a box reaches is kept by its place in the tree, so the last row takes all that needs.
+    scrolled_to(ROWS - 5);
+    let mut live = (0..ROWS).step_by(5).map(&mut scrolled_to);
+    let after_a_tenth = live.nth(19).expect("the page has 200 screens");
+    let after_the_rest = live.last().expect("the page has 200 screens");
+    let grown = after_the_rest.saturating_sub(after_a_tenth);
+    // The records of 7 200 boxes would take 1.2 MB.
+    assert!(grown < 200_000, "{grown} bytes more after 900 more rows");
+}
