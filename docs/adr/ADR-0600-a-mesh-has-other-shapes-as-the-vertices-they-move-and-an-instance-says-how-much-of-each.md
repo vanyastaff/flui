@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30: a ray asks for the vertices it comes near.
 - **Related:** [ADR-0588](ADR-0588-a-model-keeps-its-nodes-and-an-animation-answers-a-scene-for-each-moment.md)
   (a model and its moments),
   [ADR-0592](ADR-0592-a-mesh-that-bends-at-its-joints-is-bent-once-before-the-passes-that-draw-it.md)
@@ -110,8 +111,10 @@ them.
 - Good, because the hit test, a child on the mesh and the shadow go with the shape without a line of their own.
 - Bad, because an offset takes 40 bytes, a target that moves positions alone too: the targets of a file may
   hold 168 MB.
-- Bad, because the raster thread pays for it in each frame that draws the scene anew, as for joints, and a
-  ray mixes the mesh again on the UI thread.
+- Bad, because the raster thread pays for it in each frame that draws the scene anew, as for joints.
+- Bad, because a ray looks into each part of the mesh that the targets shown could take a vertex near to,
+  by how far they take any vertex at most: 5 µs where a vertex goes a small part of the size of the mesh, and
+  1.3 ms for 13 000 vertices where eight targets take each of them past it, as to mix the whole mesh costs.
 - Bad, because a shadow is fitted to a box wider than the mesh where many targets are shown.
 
 ### Confirmation
