@@ -333,6 +333,11 @@ pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
 ///
 /// Red-check: drop `reset_frame_work` from `FramePainter::reset_frame_state`
 /// and the second frame's admission is refused.
+///
+/// ```diff
+/// src/painter.rs
+/// -        self.resources.reset_frame_work();
+/// ```
 pub(super) fn clip_and_effect_work_restart_each_frame() {
     let (device, queue) = test_device_and_queue();
     let mut painter = FramePainter::with_shared_device(

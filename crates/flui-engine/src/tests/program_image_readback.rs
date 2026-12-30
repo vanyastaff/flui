@@ -165,8 +165,18 @@ fn assert_close(case: &str, actual: &[u8], expected: &[u8], within: u8) {
 /// An [`ImageShader`] is one picture as a paint and as a slot, at every quality and tile mode,
 /// minified and magnified.
 ///
-/// Red-check: leave the levels out of the bits of `FragmentProgramSlot::of`, or bind the clamped
-/// `linear_sampler` for each slot in `program_textures`.
+/// Red-check: leave the levels out of the bits of `FragmentProgramSlot::of`, or
+/// bind the clamped `linear_sampler` for each slot in `program_textures`.
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -                Self::BOUND | TiledRead::of(shader, loaded).bits(),
+/// +                Self::BOUND | (TiledRead::of(shader, loaded).bits() & 0xffff),
+/// ```
+/// ```diff
+/// src/filters/program.rs
+/// -        Some(image) => pipelines.tiling_sampler(device, image.tiling).clone(),
+/// +        Some(_) => pipelines.linear_sampler.clone(),
+/// ```
 #[test]
 fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -209,7 +219,15 @@ fn flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode()
 /// A coordinate that is scaled reads as an image shader that scales the image, once the program
 /// says how far it steps, in every shape a program fills and to the edge of each.
 ///
-/// Red-check: take the steps of the clamped `programUv`, and those at the edge of a turned box differ.
+/// Red-check: take the steps of the clamped `programUv`, and those at the edge of
+/// a turned box differ.
+/// ```diff
+/// src/shaders/fragment_program_host.wgsl
+/// -    flui_uv_step_x = dpdx(in.uv);
+/// -    flui_uv_step_y = dpdy(in.uv);
+/// +    flui_uv_step_x = dpdx(programUv(in));
+/// +    flui_uv_step_y = dpdy(programUv(in));
+/// ```
 #[test]
 fn a_program_names_the_steps_of_its_own_coordinate() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -277,6 +295,11 @@ fn a_program_names_the_steps_of_its_own_coordinate() {
 /// Steps of zero, and those that are not finite, read level zero, which a table asks for.
 ///
 /// Red-check: answer `true` for `is_bounded` in `footprintOf`.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    let is_bounded = isBoundedStep(dpx_dx) && isBoundedStep(dpx_dy);
+/// +    let is_bounded = true;
+/// ```
 #[test]
 fn steps_of_zero_and_not_finite_read_level_zero() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -324,6 +347,11 @@ fn steps_of_zero_and_not_finite_read_level_zero() {
 /// A slot of `FilterQuality::None` answers the bytes of a texel, those of a clear one too.
 ///
 /// Red-check: load `TextureKey::standalone` for it in `resolve_program_slots`.
+/// ```diff
+/// src/filters/program.rs
+/// -            TextureKey::as_given(image, false)
+/// +            TextureKey::standalone(image, false)
+/// ```
 #[test]
 fn a_slot_at_none_answers_the_texels_as_given() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -357,6 +385,11 @@ fn a_slot_at_none_answers_the_texels_as_given() {
 /// A read whose level the program's branches and loops decide nothing of.
 ///
 /// Red-check: take `dpdx(uv)` and `dpdy(uv)` in `flui_image`.
+/// ```diff
+/// src/shaders/fragment_program_host.wgsl
+/// -    return flui_image_grad(slot, uv, flui_uv_step_x, flui_uv_step_y);
+/// +    return flui_image_grad(slot, uv, dpdx(uv), dpdy(uv));
+/// ```
 #[test]
 fn a_read_under_a_branch_is_the_read_outside_it() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -392,6 +425,12 @@ fn a_read_under_a_branch_is_the_read_outside_it() {
 /// The levels a filter's slot asks for are made in the frame that first asks, before its pass.
 ///
 /// Red-check: leave `encode_pending_mipmaps` out of `apply_program_filter`.
+/// ```diff
+/// src/filters/program.rs
+/// -    resources
+/// -        .texture_cache_mut()
+/// -        .encode_pending_mipmaps(encoder);
+/// ```
 #[test]
 fn the_first_frame_of_a_program_filter_reads_the_levels_of_its_slot() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

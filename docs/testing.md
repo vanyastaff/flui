@@ -731,13 +731,12 @@ The diff of a test that only one system builds says which as it opens, ` ```diff
 `linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
 The function under the comment is a test, a case that a test of the package runs from its table, or
 one that a test binary with a `main` of its own runs under the name of the function.
-A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
-`tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
-leaves the list with its last one. A break no single file holds is told without the word.
+A `Red-check:` in words alone is refused. A break that no single file holds, or that only a real
+graphics card shows, is told without the word.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
-cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
+cargo run -p red-checks -- flui-assets       # those whose package, file or function has this, or one of several, in its name
 cargo run -p red-checks -- --list            # name them and run none
 cargo run -p red-checks -- --part 2/3        # the second third of them
 cargo run -p red-checks -- --since main      # those the branch wrote or changed since it left main

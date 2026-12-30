@@ -865,13 +865,40 @@ fn cases() -> impl Strategy<Value = Case> {
 /// allows, whatever the owner sends, however the backend answers and in
 /// whatever order the threads meet.
 ///
-/// Red-check: each of these fails it with a case of two to eleven acts. In
-/// `Taken::from`, a frame taken while a restore is on its way; in
-/// `SizeAnswer::commit`, an answer written over a newer size; in
-/// `RasterExecutor::release`, no full repaint owed, or the release counted as
-/// answered before its failure is held; in `RasterSender::drain`,
-/// the mark of a panic kept past the owner's taking of it; in
-/// `surface_lost`, frames authorised past a size still pending.
+/// Red-check: each of these fails it with a case of two to eleven acts.
+///
+/// Take a frame in `Taken::from` while a restore is on its way.
+/// ```diff
+/// src/executor/turn.rs
+/// -        let frame = if !restoring && has_room {
+/// +        let frame = if has_room {
+/// ```
+/// Write an answer over a newer size in `SizeAnswer::commit`.
+/// ```diff
+/// src/executor/turn.rs
+/// -        if state.generation == self.generation {
+/// +        if true {
+/// ```
+/// Owe no full repaint in `RasterExecutor::release`.
+/// ```diff
+/// src/executor.rs
+/// -        held.owe_full(RESET);
+///          let mut caught = FirstPanic::new();
+/// ```
+/// Count the release as answered before its failure is held.
+/// ```diff
+/// src/executor.rs
+///              state.pending_releases = state.pending_releases.saturating_sub(1);
+/// +            drop(state);
+/// +            let mut state = held.inbox.lock();
+///              let extra = failure.and_then(|failure| state.hold_failure(failure));
+/// ```
+/// Keep the mark of a panic in `RasterSender::drain` past the owner's taking of it.
+/// ```diff
+/// src/executor/sender.rs
+///          let failure = if take {
+/// -            state.panicked = false;
+/// ```
 #[test]
 fn the_executor_does_what_its_model_allows() {
     let goals = Goals::new();

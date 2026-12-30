@@ -96,8 +96,14 @@ impl Lending {
 /// Each frame that fails with an image in hand costs the frame after it one
 /// configure, and a frame that presents costs the next one none.
 ///
-/// Red-check: leave `OwedConfigures::has_an_image_out` false at the acquisition
-/// and the frames after the failed ones configure nothing.
+/// Red-check: leave `OwedConfigures::has_an_image_out` false at the acquisition and the
+/// frames after the failed ones configure nothing.
+///
+/// ```diff
+/// src/surface/present.rs
+/// -        owed.has_an_image_out = owed.loses_dropped_images && answer.lends_an_image();
+/// +        owed.has_an_image_out = false;
+/// ```
 #[test]
 fn a_frame_configures_its_surface_only_after_one_that_failed() {
     let mut window = Lending::open();
@@ -114,8 +120,13 @@ fn a_frame_configures_its_surface_only_after_one_that_failed() {
 /// A resize after a frame that failed makes the new swap chain the next frame
 /// is owed, so the frame configures nothing itself.
 ///
-/// Red-check: drop `OwedConfigures::configured` from `WindowSlot::commit` and the
-/// frame configures the surface a second time.
+/// Red-check: drop `OwedConfigures::configured` from `WindowSlot::commit` and the frame
+/// configures the surface a second time.
+///
+/// ```diff
+/// src/surface/slot.rs
+/// -            configured.owed_configures.configured();
+/// ```
 #[test]
 fn a_resize_after_a_frame_that_failed_is_the_configure_it_owes() {
     let mut window = Lending::open();
@@ -134,6 +145,17 @@ fn a_resize_after_a_frame_that_failed_is_the_configure_it_owes() {
 ///
 /// Red-check: hold the image in `WindowSlot::draw_and_present` and not in
 /// `WindowSlot::present`, and the unwinding thread drops it.
+///
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        let Some(after_present) = self.acquire(&mut underway.image, draw)? else {
+/// +        let mut image = None;
+/// +        let Some(after_present) = self.acquire(&mut image, draw)? else {
+///              return Ok(PresentOutcome::NotShown);
+///          };
+/// -        self.draw_lent(&mut underway.image, draw, clear, frame)?;
+/// +        self.draw_lent(&mut image, draw, clear, frame)?;
+/// ```
 #[test]
 fn a_frame_that_unwinds_gives_its_image_back_outside_the_unwind() {
     let script = AcquireScript::new([], ScriptedAcquire::Success);
@@ -158,8 +180,24 @@ fn a_frame_that_unwinds_gives_its_image_back_outside_the_unwind() {
 /// configures its surface for the image its first draw was lent, and is presented. The next
 /// frame leaves the list out from the start and configures nothing.
 ///
-/// Red-check: count no image as out at the acquisition and the first frame configures nothing;
-/// resume the first draw's panic from `GpuContext::draw_slot` and no frame is presented.
+/// Red-check: count no image as out at the acquisition and the first frame configures
+/// nothing.
+///
+/// ```diff
+/// src/surface/present.rs
+/// -        owed.has_an_image_out = owed.loses_dropped_images && answer.lends_an_image();
+/// +        owed.has_an_image_out = false;
+/// ```
+///
+/// Red-check: resume the first draw's panic from `GpuContext::draw_slot` and no frame is
+/// presented.
+///
+/// ```diff
+/// src/gpu_context/draw.rs
+///                  && self.leave_out_poisoned(slot, scene.version(), &mut caught)
+///              {
+/// -                return Ok(None);
+/// ```
 #[test]
 fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
     let mut window = Lending::open();
@@ -184,6 +222,11 @@ fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
 /// built by then and show nothing: many draws take longer than an owner waits (ADR-0305 §9).
 ///
 /// Red-check: leave the beat out of `GpuContext::draw_slot`.
+///
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            crate::pulse::beat();
+/// ```
 #[test]
 fn each_draw_of_a_frame_that_is_drawn_again_is_a_beat() {
     let own = Arc::new(crate::pulse::Pulse::default());

@@ -31,6 +31,11 @@ fn stated(at: Offset<f64>, sigma: [f64; 2]) -> f64 {
 /// softer across by what its halvings add.
 ///
 /// Red-check: leave the correlation out of the lowered pass.
+/// ```diff
+/// src/record/filter_chain.rs
+/// -                let correlation = kernel.correlation() as f32;
+/// +                let correlation = 0.0_f32;
+/// ```
 #[test]
 fn a_blur_off_the_device_axes_is_the_stated_gaussian() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

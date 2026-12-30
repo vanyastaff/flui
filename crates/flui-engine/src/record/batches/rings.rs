@@ -631,6 +631,26 @@ mod tests {
     /// fitted to it, and a corner the grid leaves no height of is square.
     ///
     /// Red-check: test the overlap on `inner.rect`, or shorten a corner without squaring it.
+    /// ```diff
+    /// src/record/batches/rings.rs
+    /// -    if overlap(tl.x, tr.x, placed.width())
+    /// -        || overlap(bl.x, br.x, placed.width())
+    /// -        || overlap(tl.y, bl.y, placed.height())
+    /// -        || overlap(tr.y, br.y, placed.height())
+    /// +    if overlap(tl.x, tr.x, inner.rect.width())
+    /// +        || overlap(bl.x, br.x, inner.rect.width())
+    /// +        || overlap(tl.y, bl.y, inner.rect.height())
+    /// +        || overlap(tr.y, br.y, inner.rect.height())
+    /// ```
+    /// ```diff
+    /// src/record/batches/rings.rs
+    /// -        Some(if x > 0.0 && y > 0.0 {
+    /// -            Radius::elliptical(x, y)
+    /// -        } else {
+    /// -            Radius::ZERO
+    /// -        })
+    /// +        Some(Radius::elliptical(x, y))
+    /// ```
     #[test]
     fn a_holes_corners_are_judged_where_the_grid_placed_them() {
         let flat = |x: f64, y: f64| Radius::elliptical(x, y);

@@ -1649,6 +1649,10 @@ mod tests {
     ///
     /// Red-check: unregister the previous allocation before registering the
     /// new one, without putting it back on a refusal, and the texture is gone.
+    /// ```diff
+    /// src/resources/external_textures.rs
+    /// -                self.textures.insert(id.get(), previous);
+    /// ```
     #[test]
     fn a_refused_resize_keeps_the_previous_image() {
         let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
@@ -1728,6 +1732,14 @@ mod tests {
     ///
     /// Red-check: keep the refused frame as the drawn image and the next
     /// device draws an image this one never showed.
+    /// ```diff
+    /// src/resources/external_textures.rs
+    /// -                Err(error) => refused.push(error),
+    /// +                Err(error) => {
+    /// +                    drawn.insert(id, frame);
+    /// +                    refused.push(error);
+    /// +                }
+    /// ```
     #[test]
     fn a_waiting_frame_refused_at_upload_leaves_the_drawn_image() {
         let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
@@ -1782,6 +1794,12 @@ mod tests {
     /// and the texture keeps the frame it had.
     ///
     /// Red-check: keep the frame and its upload reads pixels it does not have.
+    /// ```diff
+    /// src/resources/external_textures.rs
+    /// -            let checked = check_frame_size(max_dimension, (frame.width(), frame.height()))
+    /// -                .and_then(|()| frame_pixels(&frame).map(|_| ()));
+    /// +            let checked = check_frame_size(max_dimension, (frame.width(), frame.height()));
+    /// ```
     #[cfg(feature = "testing")]
     #[test]
     fn a_ktx2_frame_is_refused_as_an_external_texture() {

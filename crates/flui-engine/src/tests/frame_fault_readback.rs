@@ -67,9 +67,18 @@ fn gpu_fault(rendered: &crate::error::Result<crate::executor::PresentOutcome>) -
 /// invalid may live), reports no counters, and gives its debt back in full,
 /// so the next frame repaints the whole target into a fresh one.
 ///
-/// Red-check: commit the retained target before reading the fault in
-/// `FrameProtocol::run`, or skip `self.retained.release()` there, and the
-/// target outlives the faulted frame; read no fault and the frame presents.
+/// Red-check: keep the retained target through a faulted frame in
+/// `FrameProtocol::run` and it outlives the frame.
+/// ```diff
+/// src/frame/protocol.rs
+/// -            self.retained.fault();
+/// ```
+/// Read no fault and the frame presents.
+/// ```diff
+/// src/frame/protocol.rs
+/// -        if let Some(captured) = scope.fault() {
+/// +        if let Some(captured) = scope.fault().filter(|_| false) {
+/// ```
 #[test]
 fn a_faulted_frame_drops_its_retained_candidate_and_spare() {
     let Some(mut capture) = warm_capture() else {
@@ -127,8 +136,17 @@ fn the_first_fault_of_a_frame_names_its_cause() {
 /// the frame is not the frame's, and the frame is shown.
 ///
 /// Red-check: let the device's handler keep an error from any thread and
-/// the second frame fails; open no window in `begin_frame_scope` and the
-/// first frame is shown.
+/// the second frame fails.
+/// ```diff
+/// src/device/frame_errors.rs
+/// -                    Some(window) if window.thread == thread && window.first.is_none() => {
+/// +                    Some(window) if window.first.is_none() => {
+/// ```
+/// Open no window in `begin_frame_scope` and the first frame is shown.
+/// ```diff
+/// src/device/domain.rs
+/// -        scope.errors = Some(self.errors.open_frame());
+/// ```
 #[test]
 fn a_refused_call_fails_the_frame_only_on_the_frames_thread() {
     let Some(mut capture) = warm_capture() else {
@@ -158,6 +176,10 @@ fn a_refused_call_fails_the_frame_only_on_the_frames_thread() {
 ///
 /// Red-check: open no window in `DeviceDomain::begin_frame_scope` and the
 /// frame is presented.
+/// ```diff
+/// src/device/domain.rs
+/// -        scope.errors = Some(self.errors.open_frame());
+/// ```
 #[test]
 fn a_copy_encoded_on_another_thread_fails_the_frame_with_validation() {
     let Some(mut capture) = warm_capture() else {
@@ -179,6 +201,10 @@ fn a_copy_encoded_on_another_thread_fails_the_frame_with_validation() {
 ///
 /// Red-check: keep no fault when the window drops during an unwind and the
 /// owner takes none.
+/// ```diff
+/// src/device/frame_errors.rs
+/// -        errors.state.lock().unwound = Some(captured.fault);
+/// ```
 #[test]
 fn a_frame_that_unwinds_after_a_fault_keeps_the_fault_for_its_owner() {
     let Some(mut capture) = warm_capture() else {

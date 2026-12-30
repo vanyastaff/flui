@@ -244,10 +244,20 @@ fn worker_runs() -> bool {
 /// draws. The two live surfaces have one size, so a surface the pool handed
 /// back before its scene's buffer read it would show the other's colour.
 ///
-/// Red-check: release the live surfaces before the split in
-/// `prepare_scenes_ahead` and the left scene's panel takes the right one's
+/// Red-check: release each scene's live surface as soon as it is prepared, in
+/// `prepare_scenes_ahead`, and the left scene's panel takes the right one's
 /// colour; insert the recordings after the walk's buffer in
 /// `join_scenes_ahead` and the composites read empty textures.
+/// ```diff
+/// src/replay/scene3d/ahead.rs
+///                 ahead.prepared.push((index, prepared.resolved));
+/// +                ctx.replay_resources.release_scene3d_live(0);
+/// ```
+/// ```diff
+/// src/replay/scene3d/ahead.rs
+/// -    let _walk_end = encoder.split();
+/// +    position = encoder.split();
+/// ```
 #[test]
 fn top_level_scenes_record_on_the_worker_and_draw_what_one_encoder_draws() {
     let Some(gpu) = gpu_or_skip() else {

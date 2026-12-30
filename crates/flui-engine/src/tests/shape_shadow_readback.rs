@@ -431,10 +431,27 @@ const MIXED_CORNERS: [Corner; 4] = [circular(12.0), SHARP, elliptical(16.0, 6.0)
 /// rounded rectangle at a scale of 2 (a display of two pixels a point); an
 /// oval turned 30 degrees.
 ///
-/// Red-check: the frame forced to `(1, 1)` fails the scaled cases; the
-/// quartic arc drawn circular fails the superellipse at sigma 2; the
-/// top-right and bottom-right corners exchanged at the rows' ends in
-/// `rowIntegratedCoverage` fails the four-corner cards.
+/// Red-check: the inverse map's columns taken at unit length fails the scaled cases.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -    let inv_m = mat2x2<f32>(in.inv_linear.xy, in.inv_linear.zw);
+/// +    let inv_m = mat2x2<f32>(normalize(in.inv_linear.xy), normalize(in.inv_linear.zw));
+/// ```
+/// Red-check: the quartic arc drawn circular fails the superellipse at sigma 2.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -        k = sqrt(sqrt(max(1.0 - t * t * t * t, 0.0)));
+/// +        k = sqrt(max(1.0 - t * t, 0.0));
+/// ```
+/// Red-check: the top-right and bottom-right corners exchanged at the rows' right ends fails the
+/// four-corner cards.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -            cornerArcInset(from_top, rx.y, ry.y, is_superellipse),
+/// -            cornerArcInset(from_bottom, rx.z, ry.z, is_superellipse),
+/// +            cornerArcInset(from_top, rx.z, ry.z, is_superellipse),
+/// +            cornerArcInset(from_bottom, rx.y, ry.y, is_superellipse),
+/// ```
 #[test]
 fn shape_blurs_match_the_convolution_of_each_shape() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -588,8 +605,13 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
 /// within [`TOLERANCE`] of 255 levels at every pixel for a mask blur and of the shadow's own 82
 /// for an elevation, whose shadow lands half an elevation towards what is lowest on the device.
 ///
-/// Red-check: the blur taken as wide on both device axes as the map stretches the longer one,
-/// in the shape's axes scaled to device pixels, fails at the first row, an elevation under the stretch.
+/// Red-check: the longer of the blur's two device deviations taken as the instance's deviation in the
+/// shape's own units fails at the first row.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -        sigma
+/// +        across.max(down) as f32
+/// ```
 #[test]
 fn a_shapes_blur_is_carried_by_its_map() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -658,8 +680,13 @@ fn a_shapes_blur_is_carried_by_its_map() {
 /// is covered fully, on the integral's route and the product's alike: a 100
 /// by 60 oval and rounded rectangle at sigma 4 are black there.
 ///
-/// Red-check: the rows' sum without its scaling to the extent's mass lights
-/// the inside 0.27 percent, a level of 255.
+/// Red-check: the rows' sum without its scaling to the extent's mass lights the inside 0.27 percent,
+/// a level of 255.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -    return lit / weight * extent;
+/// +    return lit * step / (sigma * 2.50662827);
+/// ```
 #[test]
 fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -699,10 +726,23 @@ fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
 /// narrow along the longer side and long across it, upright and turned, whose shallow arcs the
 /// box misses the most.
 ///
-/// Red-check: the box drawn from one sigma of the corners on is 8 levels off the narrow corners,
-/// and a corner left out of the largest radius fails the shape with its corner there. Rows drawn
-/// at every pixel pass: they differ from the box by a quarter of a level, and only the time of
-/// `shadow_fill/list_row` in `benches/render_throughput.rs` shows them.
+/// Red-check: the box drawn from one sigma of the corners on is off the narrow corners.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -    if (any(abs(p) + vec2<f32>(4.0 * sigma) <= square)) {
+/// +    if (any(abs(p) + vec2<f32>(sigma) <= square)) {
+/// ```
+/// Red-check: the bottom-left corner left out of the largest radius fails the shape with its corner
+/// there.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -        max(max(rx.x, rx.y), max(rx.z, rx.w)),
+/// -        max(max(ry.x, ry.y), max(ry.z, ry.w)),
+/// +        max(max(rx.x, rx.y), rx.z),
+/// +        max(max(ry.x, ry.y), ry.z),
+/// ```
+/// Rows drawn at every pixel pass: they differ from the box by a quarter of a level, and only the time
+/// of `shadow_fill/list_row` in `benches/render_throughput.rs` shows them.
 #[test]
 fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -790,8 +830,21 @@ fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
 /// every pixel more than 1.5 pixels inside the card, within [`TOLERANCE`],
 /// upright, turned 30 degrees, and turned under a stretch.
 ///
-/// Red-check: the hole's radii not shrunk by the spread, or its offset
-/// dropped, fails the upright card.
+/// Red-check: the hole's radii not shrunk by the spread fails the upright card.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -                max(in.outer_radii_x - vec4<f32>(spread_local), vec4<f32>(0.0)),
+/// +                in.outer_radii_x,
+/// @@
+/// -                max(in.outer_radii_y - vec4<f32>(spread_local), vec4<f32>(0.0)),
+/// +                in.outer_radii_y,
+/// ```
+/// Red-check: the hole's offset dropped fails it too.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -            let hole_p = inv_m * (in.d_dev - offset_dev);
+/// +            let hole_p = inv_m * in.d_dev;
+/// ```
 #[test]
 fn an_inset_shadow_lights_its_hole_by_its_convolution() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -876,8 +929,17 @@ fn decorate(
 /// with four different corners, unmoved and moved, upright, turned 30 degrees
 /// and turned under a scale of 1.5 by 0.75.
 ///
-/// Red-check: the shadow lifted as an elevation of its blur radius fails
-/// every row: it falls by half the radius and keeps a third of the alpha.
+/// Red-check: the shadow lowered by half its blur radius and kept at 0.32 of its alpha, as an
+/// elevation's is, fails every row.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma, color);
+/// +        let params = crate::record::effects::ShadowParams::new(
+/// +            dev_offset + glam::Vec2::new(0.0, 4.5),
+/// +            sigma,
+/// +            color.with_opacity(0.32),
+/// +        );
+/// ```
 #[test]
 fn a_box_shadow_is_the_convolution_of_its_silhouette() {
     use flui_painting::styling::{BorderRadius, BoxDecoration, BoxShadow};
@@ -942,8 +1004,24 @@ fn a_box_shadow_is_the_convolution_of_its_silhouette() {
 /// the box whose outer corners are as square as the box's. A box between two
 /// pixels casts a shadow with whole edges, as its own are.
 ///
-/// Red-check: dropped as an elevation below 0.1 it draws nothing; its corners
-/// grown by `RRect::inflate`, the ring's four corner pixels stay white.
+/// Red-check: a shadow without a blur dropped draws nothing.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -            self.draw_rrect(
+/// -                target,
+/// -                state,
+/// -                silhouette.translate_offset(offset),
+/// -                &Paint::fill(color),
+/// -            );
+/// ```
+/// Red-check: with a square corner grown by the spread the ring's four corner pixels stay white.
+/// ```diff
+/// /crates/flui-painting/src/styling/box_shadow_paint.rs
+/// -        if radius <= 0.0 {
+/// -            0.0
+/// +        if radius <= 0.0 {
+/// +            spread.max(0.0)
+/// ```
 #[test]
 fn a_box_shadow_without_blur_is_a_solid_shape() {
     use flui_painting::styling::{BoxDecoration, BoxShadow};
@@ -1024,9 +1102,27 @@ fn a_box_shadow_without_blur_is_a_solid_shape() {
 /// widths. Each edge covers the pixels it crosses as the circle about that
 /// centre does, which no fit to the device grid moves (ADR-0425 §4).
 ///
-/// Red-check: recorded as a box shadow, the ring's edge is fitted to the grid
-/// and stands half a pixel to one side; recorded as a `draw_drrect`, the
-/// border's does.
+/// Red-check: recorded as a box shadow, the ring's edge is fitted to the grid and stands half a pixel
+/// to one side.
+/// ```diff
+/// /crates/flui-painting/src/styling/box_shadow_paint.rs
+/// -        && sigma == BlurSigma::ZERO
+/// +        && sigma != BlurSigma::ZERO
+/// ```
+/// Red-check: recorded as a `draw_drrect`, the border's edge does.
+/// ```diff
+/// /crates/flui-painting/src/styling/box_decoration_paint.rs
+/// -    let mut band = border.band(&circle_rrect(circle));
+/// -    band.edges = edges;
+/// -    canvas.draw_border(band);
+/// +    let _ = edges;
+/// +    let shape = circle_rrect(circle);
+/// +    canvas.draw_drrect(
+/// +        border.outer_edge(&shape),
+/// +        border.inner_edge(&shape),
+/// +        &Paint::fill(border.sides()[0].color),
+/// +    );
+/// ```
 #[test]
 fn a_circle_keeps_one_centre_with_its_ring() {
     use flui_painting::BoxShape;
@@ -1078,8 +1174,14 @@ fn a_circle_keeps_one_centre_with_its_ring() {
 /// corners drawn upright match the shapes a quarter turn draws as them,
 /// within [`TURN_TOLERANCE`], and both match the convolution.
 ///
-/// Red-check: the corners left in place when the rows are transposed fails
-/// the four-corner card.
+/// Red-check: the corners left in place when the rows are transposed fails the four-corner card.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -        rx = vec4<f32>(ry_in.x, ry_in.w, ry_in.z, ry_in.y);
+/// -        ry = vec4<f32>(rx_in.x, rx_in.w, rx_in.z, rx_in.y);
+/// +        rx = ry_in;
+/// +        ry = rx_in;
+/// ```
 #[test]
 fn a_quarter_turn_turns_the_shadow() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1213,9 +1315,13 @@ fn rgba(renderer: &crate::HeadlessRenderer, canvas: Canvas) -> Vec<[u8; 4]> {
 /// middle, half blue. The rectangle is drawn upright, under a scale of 2 by
 /// 0.5 (which blurs 12 device pixels across and 3 down), and turned 45 degrees under 2 by 0.5.
 ///
-/// Red-check: return `false` from `FramePainter::draw_mask_blurred_shader`
-/// and each shape's shader fill draws with a hard edge, past the tolerance
-/// on its fringe.
+/// Red-check: with `FramePainter::draw_mask_blurred_shader` drawing nothing, each shape's shader fill
+/// has a hard edge, past the tolerance on its fringe.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -        let Some(filter) = paint.mask_filter else {
+/// +        let Some(filter) = paint.mask_filter.filter(|_| false) else {
+/// ```
 #[test]
 fn a_shaded_shape_keeps_its_mask_blur() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1321,9 +1427,27 @@ fn a_shaded_shape_keeps_its_mask_blur() {
 /// down, and a 48 by 32 box turned 30 degrees. The box is drawn edge by edge,
 /// so it takes the path's coverage blur, not a shape's.
 ///
-/// Red-check: the device sigma taken as `sigma * max_scale` on both axes
-/// blurs the scaled box 8 pixels down, and the blur composed with
-/// `paint.color` instead of the shader paints it white: each fails.
+/// Red-check: the device sigma taken as `sigma * max_scale` on both axes blurs the scaled box 8
+/// pixels down.
+/// ```diff
+/// src/record/state_stack.rs
+/// -        let sigma = flui_painting::paint::FilterLength::try_new(sigma).ok()?;
+/// +        let widest = sigma * f64::from(self.max_scale());
+/// +        let sigma = flui_painting::paint::FilterLength::try_new(widest).ok()?;
+/// @@
+/// -            &self.current_transform_matrix(),
+/// -        );
+/// -        blur.lengths()
+/// +            &flui_foundation::geometry::Matrix4::IDENTITY,
+/// +        );
+/// +        blur.lengths()
+/// ```
+/// Red-check: with the shader's fill left out the blurred coverage stays white.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -        if !box_drawn {
+/// +        if !box_drawn && extent.width() < 0.0 {
+/// ```
 #[test]
 fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1446,9 +1570,18 @@ fn assert_shaded_as_plain(
 /// corner, keep their blur through a shader: each draws as its plain blurred
 /// stroke, miter tips and the blur past them included.
 ///
-/// Red-check: drop the stroke's term from `blurred_extent` and the layer
-/// cuts the blur past the miters; drop `fill.style = PaintStyle::Fill` and
-/// the shader draws the extent's outline, leaving the stroke's inside dark.
+/// Red-check: without the stroke's term in `blurred_extent` the layer cuts the blur past the miters.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -    let reach = stroke + 3.0 * sigma + 2.0 * local_per_device;
+/// +    let reach = 3.0 * sigma + 2.0 * local_per_device;
+/// ```
+/// Red-check: with the fill left a stroke the shader draws the extent's outline, leaving the stroke's
+/// inside dark.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -        fill.style = PaintStyle::Fill;
+/// ```
 #[test]
 fn a_shaded_stroke_keeps_its_blur_past_its_miters() {
     use flui_foundation::geometry::Point;
@@ -1491,8 +1624,29 @@ fn a_shaded_stroke_keeps_its_blur_past_its_miters() {
 /// a shader with a mask filter each keep the blur: each draws as the plain
 /// blurred draw of the same outline.
 ///
-/// Red-check: drop the `draw_mask_blurred_shader` call from `draw_oval`,
-/// `draw_rsuperellipse` or `draw_line` and that draw's shader fill is sharp.
+/// Red-check: without the `draw_mask_blurred_shader` call in `draw_oval`, `draw_rsuperellipse` or
+/// `draw_line`, that draw is no longer the plain blurred one.
+/// ```diff
+/// src/painter/draw.rs
+/// -        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+/// -            painter.draw_path(&flui_painting::paint::Path::oval(rect), mask);
+/// +        if paint.mask_filter.is_none() && self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+/// +            painter.draw_path(&flui_painting::paint::Path::oval(rect), mask);
+/// ```
+/// ```diff
+/// src/painter/draw.rs
+/// -        if self.draw_mask_blurred_shader(
+/// -            rsuperellipse.outer_rect(),
+/// +        if paint.mask_filter.is_none() && self.draw_mask_blurred_shader(
+/// +            rsuperellipse.outer_rect(),
+/// ```
+/// ```diff
+/// src/painter/draw.rs
+/// -        if self.draw_mask_blurred_shader(
+/// -            flui_foundation::geometry::Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y),
+/// +        if paint.mask_filter.is_none() && self.draw_mask_blurred_shader(
+/// +            flui_foundation::geometry::Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y),
+/// ```
 #[test]
 fn a_shaded_oval_superellipse_and_line_keep_their_blur() {
     use flui_foundation::geometry::Point;
@@ -1538,9 +1692,8 @@ fn a_shaded_oval_superellipse_and_line_keep_their_blur() {
 /// filter, draws as the same paint without the mask filter: the renderer's
 /// own rule for a circle with no radius holds. A negative radius, which the
 /// same guard leaves to that rule, stops a debug canvas before it records.
-///
-/// Red-check: drop `r > 0.0` from `draw_circle` and the stroked circle draws
-/// its blurred outline's dot instead.
+/// The outline of such a circle is empty too, so the guard of `draw_circle`
+/// saves a layer and no pixel of this test tells it from its absence.
 #[test]
 fn a_shaded_circle_of_no_radius_draws_as_without_its_blur() {
     use flui_foundation::geometry::Point;
@@ -1573,8 +1726,21 @@ fn a_shaded_circle_of_no_radius_draws_as_without_its_blur() {
 /// the convolution of its box with a Gaussian of 3 local units on each local
 /// axis: 6 device pixels across and 1.5 down.
 ///
-/// Red-check: take the line's device sigma as `sigma * max_scale` on both
-/// axes and it blurs 6 pixels down.
+/// Red-check: with the line's device sigma taken as `sigma * max_scale` on both axes it blurs 6
+/// pixels down.
+/// ```diff
+/// src/record/state_stack.rs
+/// -        let sigma = flui_painting::paint::FilterLength::try_new(sigma).ok()?;
+/// +        let widest = sigma * f64::from(self.max_scale());
+/// +        let sigma = flui_painting::paint::FilterLength::try_new(widest).ok()?;
+/// @@
+/// -            &self.current_transform_matrix(),
+/// -        );
+/// -        blur.lengths()
+/// +            &flui_foundation::geometry::Matrix4::IDENTITY,
+/// +        );
+/// +        blur.lengths()
+/// ```
 #[test]
 fn a_blurred_line_takes_its_sigma_per_axis() {
     use flui_foundation::geometry::Point;
@@ -1612,9 +1778,19 @@ fn a_blurred_line_takes_its_sigma_per_axis() {
 /// still the box's convolution with a Gaussian of 4 local units each way: a
 /// texel an edge crosses holds the share of it the box covers.
 ///
-/// Red-check: swap the axes of `tile.texel` in `MaskPlace`,
-/// or blur an axis with the other's radius or sigma, and the blur is wrong
-/// across.
+/// Red-check: with the axes of the texel swapped where a silhouette is placed in its mask, the blur is
+/// wrong across.
+/// ```diff
+/// src/replay/path_shadow.rs
+/// -        let [across, down] = texel;
+/// +        let [down, across] = texel;
+/// ```
+/// Red-check: each axis blurred with the other's sigma is wrong too.
+/// ```diff
+/// src/record/stage_geometry.rs
+/// -            passes: BlurPass::pair(sigma_texels, blur.correlation()),
+/// +            passes: BlurPass::pair([sigma_texels[1], sigma_texels[0]], blur.correlation()),
+/// ```
 #[test]
 fn a_wide_path_blur_samples_each_axis_at_its_own_texel() {
     use flui_foundation::geometry::Point;
@@ -1661,9 +1837,18 @@ fn a_wide_path_blur_samples_each_axis_at_its_own_texel() {
 /// premultiplied source is linear in it, so a coverage `c` scales the
 /// source and moves each channel `c` of the way.
 ///
-/// Red-check: composite the layer `SrcOver` instead of the paint's blend
-/// mode and the multiplied rows turn blue; draw the coverage in the paint's
-/// own colour instead of opaque white and its half alpha halves the blur.
+/// Red-check: with the layer composited `SrcOver` instead of by the paint's blend mode the multiplied
+/// rows turn blue.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -        if !self.save_isolated_layer(extent, paint.blend_mode) {
+/// +        if !self.save_isolated_layer(extent, BlendMode::SrcOver) {
+/// ```
+/// Red-check: with the coverage drawn in the paint's own colour, its half alpha halves the blur.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -        mask.color = Color::WHITE;
+/// ```
 #[test]
 fn a_shaded_blur_keeps_its_paint_alpha_and_blend() {
     use flui_painting::paint::BlendMode;
@@ -1745,8 +1930,13 @@ fn a_shaded_blur_keeps_its_paint_alpha_and_blend() {
 /// extent. On the rectangle's middle row, three sigma and more inside its
 /// edges, the program's red is `255 * uv.x`.
 ///
-/// Red-check: fill the extent with `draw_rect` for a fragment program too
-/// and `uv` spans the extent, off by up to 14 levels.
+/// Red-check: with the extent filled by `draw_rect` for a fragment program too, `uv` spans the
+/// extent.
+/// ```diff
+/// src/record/batches/shader_fills.rs
+/// -        if uv_box.width() <= 0.0 || uv_box.height() <= 0.0 {
+/// +        if cover.width() >= 0.0 {
+/// ```
 #[test]
 fn a_blurred_fragment_program_keeps_its_uv_on_its_box() {
     use flui_painting::paint::{FragmentProgram, Shader};
@@ -1797,9 +1987,8 @@ fn a_blurred_fragment_program_keeps_its_uv_on_its_box() {
 /// units down, past what a clip packs; the shaded blur draws and the frame
 /// renders, its other draws intact.
 ///
-/// Red-check: open the layer with `save_layer(Some(extent), ..)`, whose
-/// bounds join the clip chain, and the list is left out as unrepresentable
-/// (ADR-0463 §2), its green square with it.
+/// The shaded blur opens its layer by its own bounds (`save_isolated_layer`) and draws no more than the
+/// clip shows (`clipped_extent`).
 #[test]
 fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1829,7 +2018,12 @@ fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
 /// an inset shadow neither moved nor spread is lit, at a sigma that adds nothing to a coordinate
 /// of the shape and at one the least the shape's instance blurs by.
 ///
-/// Red-check: hand the stated sigma to the instance and the rounded rectangle loses its corners.
+/// Red-check: with the stated sigma handed to the instance the rounded rectangle loses its corners.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -    if across.max(down) < LEAST_SHAPE_BLUR {
+/// +    if across.max(down) < 0.0 {
+/// ```
 #[test]
 fn the_least_blur_leaves_a_shape_its_edge() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1882,8 +2076,12 @@ fn the_least_blur_leaves_a_shape_its_edge() {
 /// its outline: a shaded, blurred rectangle stroked -10 wide draws as one
 /// stroked 0 wide.
 ///
-/// Red-check: grow the extent by the signed width and the layer cuts the
-/// hairline's blur.
+/// Red-check: with the extent grown by the signed width the layer cuts the hairline's blur.
+/// ```diff
+/// src/painter/mask_blur.rs
+/// -        0.5 * paint.stroke_width.max(0.0) * paint.stroke_miter_limit.max(std::f64::consts::SQRT_2)
+/// +        0.5 * paint.stroke_width * paint.stroke_miter_limit.max(std::f64::consts::SQRT_2)
+/// ```
 #[test]
 fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1920,8 +2118,18 @@ fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
 /// path blurs a mask of whole pixels in two passes, each with its own error, so the two are held to
 /// [`ROUTES_APART`]; the oval under the turned stretch comes nearest to it.
 ///
-/// Red-check: the path's second pass kept on its axis is past the bar under the shear and
-/// the turned stretch; its texel taken from the deviations of the axes is past it for the thin blur.
+/// Red-check: the path's second pass kept on its axis is past the bar under the shear and the turned
+/// stretch.
+/// ```diff
+/// src/record/stage_geometry.rs
+/// -        line[beside] = correlation * sigma[beside] / sigma[along];
+/// ```
+/// Red-check: its texel taken from the deviations of the axes is past the bar for the thin blur.
+/// ```diff
+/// src/record/stage_geometry.rs
+/// -        let alone = beside_the_line(blur.correlation());
+/// +        let alone = 1.0;
+/// ```
 #[test]
 fn shapes_and_paths_blur_alike_under_any_map() {
     use flui_foundation::geometry::Point;

@@ -36,8 +36,7 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
   `Fake*`, `Scripted*`, `Recording*` or `Probe*` type live in a kit (ADR-0243).
 - **A `Red-check:` is a diff of one file** under its sentence, which
   `cargo run -p red-checks -- <test>` tries ([testing](../testing.md#a-break-a-test-names)). A pull
-  request that adds one in words fails, but in the packages still listed there; a change that touches
-  such a test writes its diff.
+  request that adds one in words fails.
 - **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
 - **A readback distinguishes fixed from broken:** pick samples the bug changes. `flui-engine`'s
   goldens run at `--test-threads 1`.

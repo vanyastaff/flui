@@ -174,6 +174,10 @@ fn timestamps_written(renderer: &crate::HeadlessRenderer) -> bool {
 ///
 /// Red-check: drop `ring.arm_pass_scopes(armed)` from `slot_timestamps` and
 /// the first frame records no pass time.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -    ring.arm_pass_scopes(armed);
+/// ```
 #[test]
 fn a_renderer_armed_before_its_first_frame_times_that_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -332,6 +336,11 @@ pub(super) fn shaded_channel(radiance: f32) -> f32 {
 /// every batch in `Scene3dRecording::draw` (drop `positions.start` from
 /// `start`) and the second batch draws the first batch's instances, so the
 /// cells of odd parity show their neighbours' colours.
+/// ```diff
+/// src/replay/scene3d/recording.rs
+/// -        let start = self.instance_offset + u64::from(positions.start) * MESH_INSTANCE_SIZE;
+/// +        let start = self.instance_offset;
+/// ```
 #[test]
 fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -407,8 +416,21 @@ fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
 ///
 /// Red-check: route translucent batches into `painted_batches` in
 /// `fill_batches` and the overlap takes one colour and the two orders
-/// differ; clear the depth in `TranslucentTargets::accumulation` (`load:
-/// DEPTH_CLEAR`) and the translucent quads show through the opaque one.
+/// differ.
+/// ```diff
+/// src/replay/scene3d/recording.rs
+/// -                SurfaceKind::Translucent => &mut self.translucent_batches,
+/// +                SurfaceKind::Translucent => &mut self.painted_batches,
+/// ```
+/// Red-check: clear the depth in `TranslucentTargets::accumulation` and the
+/// translucent quads show through the opaque one.
+/// ```diff
+/// src/replay/scene3d/passes.rs
+///                  view: self.depth.clone(),
+///                  ops: wgpu::Operations {
+/// -                    load: wgpu::LoadOp::Load,
+/// +                    load: DEPTH_CLEAR,
+/// ```
 #[test]
 fn translucent_meshes_composite_through_wboit_whatever_their_order() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
