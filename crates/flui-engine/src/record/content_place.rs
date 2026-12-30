@@ -1,4 +1,4 @@
-//! Draws the composites of layers, filters and path shadows among the draws of the segments around
+//! Draws the composites of layers, filters, path shadows and 3D scenes among the draws of the segments around
 //! them (ADR-0429 §4).
 //!
 //! Such an item reads nothing of the attachment it is composited into, so what it makes, its content, can
@@ -18,10 +18,11 @@ use super::{
     filter_sheet::OpenSheet,
     layer_share::pixels_of,
     shadow_sheet::{self, SheetTile},
+    spatial::SpatialOp,
     stage_geometry::ShadowTile,
 };
 
-/// Puts the layers, filters and path shadows of `items` in the range `held` before the segment that draws their quads, and
+/// Puts the layers, filters, path shadows and 3D scenes of `items` in the range `held` before the segment that draws their quads, and
 /// answers where the range ends then. `tail` is the segment drawn after `items`, and `on` the
 /// attachment. The contents are numbered from `next`.
 ///
@@ -30,6 +31,7 @@ use super::{
 /// sheet may leave as many empty ([`lay_out`](super::sheet_layout::lay_out)). A target that several layers
 /// draw in comes beside them where a later segment shows it again: those that waited for a layer when that
 /// segment began, which `layer_share` bounds.
+/// The pictures of the 3D scenes prepared ahead of the walk are held beside them all.
 pub(crate) fn place_contents(
     items: &mut Vec<DrawItem>,
     held: Range<usize>,
@@ -46,7 +48,10 @@ pub(crate) fn place_contents(
         joins
             || matches!(
                 item,
-                DrawItem::OpacityLayer(_) | DrawItem::Filter(_) | DrawItem::PathShadow(_)
+                DrawItem::OpacityLayer(_)
+                    | DrawItem::Filter(_)
+                    | DrawItem::PathShadow(_)
+                    | DrawItem::Spatial(_)
             )
     });
     let joins_the_tail = follows_a_segment && tail.is_some();
@@ -78,7 +83,8 @@ pub(crate) fn place_contents(
             DrawItem::Filter(filter) => order.filter(filter),
             DrawItem::PathShadow(shadow) => order.shadow(shadow),
             DrawItem::Backdrop(pane) => order.pane(pane),
-            other => order.apart(other),
+            DrawItem::Spatial(op) => order.spatial(op),
+            other @ DrawItem::AdvancedShape(_) => order.apart(other),
         }
     }
     order.end(tail);
@@ -304,6 +310,24 @@ impl Order<'_> {
             let placed = SheetTile::new(tile, at as u32);
             self.pool.shadow_tiles.push(placed);
         }
+    }
+
+    /// A 3D scene, or a group of cards, is drawn in passes of its own, and its picture is shown like a layer.
+    /// One on whole pixels that shows none of them is not drawn, and what its surfaces failed to record goes unreported.
+    fn spatial(&mut self, mut op: SpatialOp) {
+        let Some(quads) = op.placed_quads(self.on) else {
+            self.apart(DrawItem::Spatial(op));
+            return;
+        };
+        if quads.is_empty() {
+            self.pool.recycle_draw_items([DrawItem::Spatial(op)]);
+            return;
+        }
+        let content = self.number();
+        op.shown_as = Some(content);
+        let (width, height) = op.viewport_px;
+        let texels = f64::from(width) * f64::from(height);
+        self.content(DrawItem::Spatial(op), content, quads, texels);
     }
 
     fn number(&mut self) -> ShownContent {

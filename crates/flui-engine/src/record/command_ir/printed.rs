@@ -491,7 +491,7 @@ impl PrintedIr {
             depth,
             format_args!(
                 "{kind} at={:?} {:?} viewport={:?} logical={:?} pixel_exact={} clamped={} \
-                 scissor={} clip={:?}",
+                 scissor={} clip={:?} shown_as={:?}",
                 op.origin_and_x,
                 op.axis_y,
                 op.viewport_px,
@@ -499,7 +499,8 @@ impl PrintedIr {
                 op.pixel_exact,
                 op.clamped,
                 Scissor(op.scissor),
-                op.clip
+                op.clip,
+                op.shown_as
             ),
         );
         match &op.payload {

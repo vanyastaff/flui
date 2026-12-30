@@ -82,7 +82,7 @@ pub(crate) fn share_all(items: &mut Vec<DrawItem>, on: Onto, pool: &mut SegmentP
 struct Sharing<'a> {
     sources: BlendSources,
     pool: &'a mut SegmentPool,
-    /// How many layers, filters and path shadows of the frame have their quads in a segment.
+    /// How many layers, filters, path shadows and 3D scenes of the frame have their quads in a segment.
     shown: u32,
 }
 
@@ -335,10 +335,7 @@ fn texels_in(items: &[DrawItem], pixels: PixelBox) -> f64 {
 /// wider than this layer, whose own target cuts it.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let own = pixels_of(layer.bounds);
-    let parts = match &layer.shared {
-        Some(SharedTarget::Holds { parts, .. }) => parts.as_slice(),
-        _ => std::slice::from_ref(&own),
-    };
+    let parts = parts_of(layer, &own);
     let stays_in_one = |pixels: PixelBox| {
         let shown = pixels.cut_to(on.pixels);
         parts.iter().any(|part| shown.cut_to(*part) == shown)
@@ -348,7 +345,11 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
         && layer.filters.is_empty()
         && layer.items.iter().all(|item| match item {
             DrawItem::OpacityLayer(inner) => {
-                !inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
+                let whole = pixels_of(inner.target());
+                !inner.shown_as.is_empty()
+                    && parts_of(inner, &whole)
+                        .iter()
+                        .all(|part| stays_in_one(*part))
             }
             // They share the passes of the others in the joined list (`filter_sheet`, `shadow_sheet`).
             DrawItem::Filter(op) => op.shown_as.is_some(),
@@ -360,6 +361,14 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
             .runs
             .iter()
             .all(|run| stays_in_one(run.ink.unwrap_or_else(|| segment.ink_of(&run.kind))))
+}
+
+/// The pixels the contents in the target of `layer` lie in: those of each that draws there, or `whole`, all of it.
+fn parts_of<'a>(layer: &'a PendingOpacityLayer, whole: &'a PixelBox) -> &'a [PixelBox] {
+    match &layer.shared {
+        Some(SharedTarget::Holds { parts, .. }) => parts,
+        _ => std::slice::from_ref(whole),
+    }
 }
 
 pub(crate) fn pixels_of(bounds: Rect<f64>) -> PixelBox {

@@ -1,5 +1,5 @@
 //! The quads of a segment that show a whole texture made outside it: an application's, the blurred
-//! backdrop a pane of glass shows, or a layer, a filter or a path shadow drawn before.
+//! backdrop a pane of glass shows, or a layer, a filter, a path shadow or a 3D scene drawn before.
 
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
@@ -16,6 +16,7 @@ use crate::{
         ink::PixelBox,
         instancing::TextureInstance,
         lens::PaneLens,
+        spatial::SpatialOp,
         stage_geometry::ShadowTile,
         texel_read::TexelRead,
     },
@@ -69,7 +70,7 @@ pub(crate) struct ShownBackdrop {
     pub(crate) reads: Option<Rect<f64>>,
 }
 
-/// A layer, a filter or a path shadow whose quads a segment draws, by its number among those of its frame
+/// A layer, a filter, a path shadow or a 3D scene whose quads a segment draws, by its number among those of its frame
 /// ([`crate::record::content_place`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ShownContent(pub(crate) u32);
@@ -243,6 +244,21 @@ impl PathShadowOp {
     }
 }
 
+impl SpatialOp {
+    /// The quad that shows the picture, cut to the pixels it is placed `on`; `None` where it takes a pass of its
+    /// own: between pixels the picture is resampled.
+    pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
+        let bounds =
+            (self.upright_bounds()).filter(|_| self.pixel_exact && self.draws_anything())?;
+        let on = Onto {
+            pixels: on.pixels.within(self.scissor),
+            ..on
+        };
+        let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
+        PlacedQuad::of(bounds, over, ImageColoring::PLAIN, on)
+    }
+}
+
 /// How the quad of a content is mixed with what is under it, and what cuts it.
 #[derive(Clone, Copy, Debug)]
 struct Mixed<'a> {
@@ -310,7 +326,7 @@ impl PlacedQuad {
     }
 }
 
-/// A quad over a texture of the frame graph, read texel by texel.
+/// A quad over a texture made in the frame, read texel by texel.
 struct Quad<'a> {
     texture: ExternalSource,
     output: Rect<f64>,

@@ -319,6 +319,11 @@ impl DeadlineRegistry {
             .any(|source| source.id == id && source.active.get())
     }
 
+    /// Whether no source is stored, registered or taken from an arena.
+    pub(super) fn is_empty(&self) -> bool {
+        self.sources.borrow().is_empty()
+    }
+
     pub(super) fn snapshot(&self) -> SmallVec<[DeadlinePoll; 8]> {
         self.sources
             .borrow()

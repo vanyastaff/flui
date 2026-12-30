@@ -560,6 +560,14 @@ fn text_field_directions() {
                 "editable_text_directions::an_arrow_and_a_selection_over_turning_text",
                 crate::editable_text_directions::an_arrow_and_a_selection_over_turning_text,
             ),
+            (
+                "editable_text_directions::an_edit_leaves_the_caret_beside_the_text_before_it",
+                crate::editable_text_directions::an_edit_leaves_the_caret_beside_the_text_before_it,
+            ),
+            (
+                "editable_text_directions::a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it",
+                crate::editable_text_directions::a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it,
+            ),
         ],
     );
 }

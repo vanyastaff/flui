@@ -15,10 +15,12 @@ use std::rc::Rc;
 use flui_interaction::events::{Code, Key, KeyPress, KeyState, Modifiers};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_objects::RenderEditable;
+use flui_painting::typography::{TextAffinity, TextPosition};
 use flui_platform::TargetPlatform;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
-    Composition, TextChange, TextStore, TextStoreEdit, TextStoreObserver,
+    Composition, Selection, TextChange, TextStore, TextStoreEdit, TextStoreObserver,
 };
 use flui_semantics::ActionOutcome;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
@@ -164,6 +166,25 @@ fn select(controller: &TextEditingController, characters: Range<usize>) {
 fn units(range: Range<usize>) -> Utf16Range {
     Utf16Range::try_new(Utf16Offset::new(range.start), Utf16Offset::new(range.end))
         .expect("ordered")
+}
+
+fn caret(at: usize) -> Selection {
+    Selection::collapsed(Utf16Offset::new(at))
+}
+
+/// Where the caret of the field is painted.
+fn painted_caret(field: &Field) -> TextPosition {
+    let owner = field.harness.pipeline_owner();
+    owner.with(|owner| {
+        let mut nodes = owner
+            .render_tree()
+            .iter()
+            .filter_map(|(_, node)| node.as_box());
+        nodes
+            .find_map(|node| node.render_object().downcast_ref::<RenderEditable>())
+            .expect("one field is mounted")
+            .caret_position()
+    })
 }
 
 fn composing(range: Range<usize>) -> Composition {
@@ -1495,4 +1516,216 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
             assert_eq!(field.platform_text(), marked(after), "{row}");
         }
     }
+}
+
+/// A session leaves the caret beside the text it wrote there, and at the text after a deletion. One
+/// that writes elsewhere, or only ends a composition, leaves it on the side it stood on.
+///
+/// Red-check: leave the caret at the text after what was written.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Written => edited(true),
+/// +Beside::Written => edited(false),
+/// ```
+/// Red-check: put the caret of a deletion beside the text before it.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Changed => edited(false),
+/// +Beside::Changed => edited(true),
+/// ```
+/// Red-check: turn the caret when a word is corrected at another place.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Kept(place) if wrote && held.is_caret_at(place) => held.affinity,
+/// +Beside::Kept(place) if false && held.is_caret_at(place) => held.affinity,
+/// ```
+/// Red-check: turn the caret when only the composition ends.
+/// ```diff
+/// src/text/text_store.rs
+/// -if !wrote && held.selects_as(selection) {
+/// +if false {
+/// ```
+/// Red-check: take a refused line break for written text.
+/// ```diff
+/// src/text/text_store.rs
+/// -replaced.record(&range, kept.len());
+/// +
+/// ```
+#[test]
+fn a_session_leaves_the_caret_beside_what_it_wrote() {
+    type Lock = fn(&mut dyn TextStoreEdit);
+    fn compose(session: &mut dyn TextStoreEdit) {
+        session.replace(units(2..2), "xy").expect("in range");
+        session
+            .set_composition(Some(composing(2..4)))
+            .expect("in range");
+        session.set_selection(caret(4)).expect("in range");
+    }
+    let rows: [(&str, &[Lock], usize, TextAffinity); 8] = [
+        (
+            "written",
+            &[|session| {
+                session.insert_at_selection("x").expect("in range");
+            }],
+            3,
+            TextAffinity::Upstream,
+        ),
+        (
+            "composed, then committed",
+            &[
+                compose,
+                |session| {
+                    session.set_selection(caret(2)).expect("in range");
+                },
+                |session| {
+                    session.replace(units(2..4), "xy").expect("in range");
+                    session.set_selection(caret(4)).expect("in range");
+                    session.set_composition(None).expect("in range");
+                },
+            ],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "composed, then left as it is",
+            &[compose, |session| {
+                session.set_composition(None).expect("in range");
+            }],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "deleted on",
+            &[|session| {
+                session.replace(units(2..3), "").expect("in range");
+                session.set_selection(caret(2)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
+            "written elsewhere",
+            &[|session| {
+                session.replace(units(4..4), "x").expect("in range");
+                session.set_selection(caret(2)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
+            "corrected before the caret",
+            &[
+                |session| {
+                    session.insert_at_selection("x").expect("in range");
+                },
+                |session| {
+                    session.replace(units(0..1), "yz").expect("in range");
+                    session.set_selection(caret(4)).expect("in range");
+                },
+            ],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "breaks refused",
+            &[|session| {
+                session.replace(units(0..0), "\n\n").expect("in range");
+                session.replace(units(7..7), "x").expect("in range");
+                session.set_selection(caret(4)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
+            "moved",
+            &[|session| session.set_selection(caret(3)).expect("in range")],
+            3,
+            TextAffinity::Downstream,
+        ),
+    ];
+    for (what, locks, offset, affinity) in rows {
+        let mut field = Field::new("abcde");
+        field.controller.set_caret_byte_offset(2);
+        field.harness.tick();
+        for lock in locks {
+            field.edit(*lock);
+            field.harness.tick();
+        }
+        assert_eq!(
+            painted_caret(&field),
+            TextPosition::new(offset, affinity),
+            "{what}"
+        );
+    }
+}
+
+/// A placeholder put in the field has the caret beside it, as text has, and one taken out elsewhere
+/// leaves the caret on its side.
+///
+/// Red-check: leave the caret at the text after the placeholder.
+/// ```diff
+/// src/text/controller.rs
+/// -guard.selection.affinity = TextAffinity::Upstream;
+/// +guard.selection.affinity = TextAffinity::Downstream;
+/// ```
+/// Red-check: turn the caret when a placeholder goes elsewhere.
+/// ```diff
+/// src/text/controller.rs
+/// -let affinity = if caret == at || caret == at + MARK_LEN {
+/// +let affinity = if true {
+/// ```
+#[test]
+fn a_placeholder_leaves_the_caret_beside_it() {
+    let mut field = Field::new("ab");
+    field.controller.set_caret_byte_offset(1);
+    field
+        .controller
+        .insert_placeholder(Chip::new(1))
+        .expect("an id is left");
+    field.harness.tick();
+    let after = TextPosition::upstream(1 + MARK.len_utf8());
+    assert_eq!(painted_caret(&field), after);
+
+    let mut field = Field::new("1abc");
+    let end = marked("1ab").len();
+    field.controller.set_caret_byte_offset(end);
+    field.controller.insert_str("x");
+    let chip = field
+        .controller
+        .value()
+        .placeholders()
+        .map(|chip| chip.id())
+        .next();
+    let chip = chip.expect("the value holds the chip");
+    assert!(field.controller.remove_placeholder(chip));
+    field.harness.tick();
+    assert_eq!(painted_caret(&field), TextPosition::upstream(3));
+}
+
+/// The platform finds the caret where the field paints it, not at the other end of a run that
+/// turns there.
+///
+/// Red-check: answer the caret's place at the text after it.
+/// ```diff
+/// src/text/text_store.rs
+/// -if rendered.is_empty() && painted.offset == rendered.start {
+/// +if false {
+/// ```
+#[test]
+fn a_platform_finds_the_caret_where_it_is_painted() {
+    let mut field = Field::new("\u{5D0}\u{5D1}");
+    field.controller.set_caret_byte_offset(0);
+    field.controller.insert_str("abc");
+    field.harness.tick();
+    let left = |at: usize| {
+        let store = field.store();
+        let rect = store.read_now(move |session| session.rect_for_range(units(at..at)));
+        rect.expect("a free store reads at once")
+            .expect("the field is laid out")
+            .bounds
+            .left()
+    };
+    // The caret is at the left of the Hebrew, whose first letter is at its right.
+    let (after_abc, inside_hebrew) = (left(3), left(4));
+    assert!(after_abc < inside_hebrew, "{after_abc}, {inside_hebrew}");
 }
