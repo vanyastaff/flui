@@ -13,6 +13,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::ChangeNotifier;
 use flui_interaction::focus::FocusNode;
@@ -617,4 +618,61 @@ impl StatelessView for Kept {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }
+}
+
+/// Where the author keeps the animations of a hidden Router going, a page popped
+/// in it runs its exit to the end.
+#[test]
+fn a_hidden_router_whose_animations_go_on_runs_its_transitions() {
+    let shown = Rc::new(Cell::new(true));
+    let toggle = Rc::new(ChangeNotifier::new());
+    let inner = Captured::<SideRoute>::default();
+    let page = Rc::new(());
+    let router = {
+        let (inner, page) = (Rc::clone(&inner), Rc::clone(&page));
+        move || {
+            let (inner, page) = (Rc::clone(&inner), Rc::clone(&page));
+            Router::new(
+                SideRoute::First,
+                move |route: &SideRoute, ctx: &dyn BuildContext| {
+                    *inner.borrow_mut() = Router::<SideRoute>::of(ctx).ok();
+                    let held = (*route == SideRoute::Second).then(|| Rc::clone(&page));
+                    AnimatedBuilder::new(
+                        Rc::new(ChangeNotifier::new()) as Rc<dyn flui_foundation::Listenable>,
+                        move || {
+                            let _held = &held;
+                            SizedBox::new(10.0, 10.0).boxed()
+                        },
+                    )
+                    .boxed()
+                },
+            )
+        }
+    };
+    let view = {
+        let (shown, toggle) = (Rc::clone(&shown), Rc::clone(&toggle));
+        AnimatedBuilder::new(toggle as Rc<dyn flui_foundation::Listenable>, move || {
+            Offstage::new()
+                .offstage(!shown.get())
+                .child(router())
+                .boxed()
+        })
+    };
+    let mut t = mount(view, 400, 400);
+    let free = Rc::strong_count(&page);
+    push(&inner, SideRoute::Second);
+    settle(&mut t);
+    assert!(Rc::strong_count(&page) > free, "the page is mounted");
+
+    let router = inner.borrow().clone().expect("the Router built a page");
+    router.pop().expect("an edit");
+    shown.set(false);
+    toggle.notify_listeners();
+    for _ in 0..3 {
+        t.pump_for(Duration::from_millis(16));
+    }
+    assert!(Rc::strong_count(&page) > free, "its exit goes on");
+    settle(&mut t);
+    assert_eq!(Rc::strong_count(&page), free);
+    t.finish();
 }

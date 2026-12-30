@@ -590,6 +590,24 @@ fn a_go_that_takes_the_page_under_the_tabs_keeps_their_pages() {
     assert_eq!(app.current(), ["feed/item/1"]);
 }
 
+/// A popup under the tabs is of the page there, and leaves with it.
+#[test]
+fn a_go_takes_the_popup_of_the_page_under_the_tabs() {
+    let mut app = App::keeping(&["/about"]);
+    let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
+    let page = app.seen.between.borrow().clone();
+    let shown = page.expect("the page").push_popup(popup);
+    let shown = shown.expect("a popup");
+    app.settle();
+    app.push("/");
+    let feed = app.mount("feed/");
+    assert_eq!(app.outer().len(), 3, "the page, its popup, the tabs");
+    app.go("/search");
+    assert_eq!(resolved(shown), Poll::Ready(None));
+    assert_eq!(app.outer().len(), 1, "the tabs alone");
+    assert_eq!(app.mount("feed/"), feed);
+}
+
 /// A location in a branch kept replaces its pages: a Back before the build is for the new ones,
 /// not for those still on the navigator.
 #[test]

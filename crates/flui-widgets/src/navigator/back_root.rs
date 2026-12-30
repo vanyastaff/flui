@@ -57,7 +57,7 @@ pub(super) struct BackStacks {
     /// draws from, so two stacks never share one.
     activations: IdMint<NonZeroU64>,
     /// Whether a hidden scope covers this navigator.
-    hidden: Rc<Cell<bool>>,
+    hidden: Cell<bool>,
     /// A node around the navigator's overlay that neither takes focus nor
     /// joins traversal: it tells whether the focus is in this subtree.
     focus: Rc<FocusNode>,
@@ -147,15 +147,10 @@ impl BackStacks {
             inner: RefCell::new(Vec::new()),
             activated: Cell::new(None),
             activations: IdMint::new(),
-            hidden: Rc::new(Cell::new(false)),
+            hidden: Cell::new(false),
             focus,
             predictive_back: RefCell::new(PredictiveBackSession::Idle),
         }
-    }
-
-    /// Whether a hidden scope covers this navigator, as it stands when read.
-    pub(super) fn hidden(&self) -> Rc<Cell<bool>> {
-        Rc::clone(&self.hidden)
     }
 
     /// The node the navigator's build places around its overlay.

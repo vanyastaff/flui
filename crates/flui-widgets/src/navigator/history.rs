@@ -1073,6 +1073,40 @@ impl RouteHistory {
         self.flush(true);
     }
 
+    /// Replace the entries between `keep` (the bottom, for `None`) and `stays`
+    /// with `below`, in one flush: those that left complete, and the new ones
+    /// enter quietly. `stays` and all above it are as they were. Nothing changes
+    /// when `stays` is not here above `keep`.
+    ///
+    /// Each route arrives with the id the caller already bound it to.
+    pub(crate) fn replace_under_with_ids<R: Route>(
+        &mut self,
+        keep: Option<RouteId>,
+        below: Vec<(RouteId, R)>,
+        stays: RouteId,
+    ) {
+        let place = |id| self.entries.iter().position(|entry| entry.id() == id);
+        let first = keep.and_then(place).map_or(0, |index| index + 1);
+        let Some(end) = place(stays).filter(|&end| end >= first) else {
+            return;
+        };
+        let mut displaced = Vec::new();
+        for entry in &mut self.entries[first..end] {
+            if entry.state.is_present() {
+                displaced.extend(entry.arm_complete(None, false).undelivered);
+            }
+        }
+        for result in displaced {
+            self.record_undelivered(Some(result));
+        }
+        let entered = below.into_iter().map(|(id, route)| {
+            let (erased, _result) = RouteRecord::erase_with_id(id, route);
+            RouteEntry::new(erased, RouteLifecycle::Add)
+        });
+        self.entries.splice(end..end, entered);
+        self.flush(true);
+    }
+
     /// Returns whether a present route was found to arm; a route that *refuses*
     /// the pop (`did_pop` → `false`, e.g. a local-history entry consumed instead)
     /// still counts.

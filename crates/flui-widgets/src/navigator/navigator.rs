@@ -68,6 +68,7 @@ use super::pop_scope::{PopEntryRegistry, PopOutcome};
 use super::result::{ResultType, RouteResult};
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
 use super::subtree::RouteSubtree;
+use crate::animated::TickerMode;
 use crate::interaction::hidden_scope::HiddenScope;
 
 use crate::{Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
@@ -196,6 +197,9 @@ struct NavigatorShared {
     pages_of: RefCell<PagesOf>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
+    /// Whether a scope hides this navigator and its tickers stand still, so that
+    /// no transition of it is seen or ends.
+    unseen: Rc<Cell<bool>>,
     /// The tokens of the elements mounted over this handle. A handle outlives
     /// its element (`WidgetsApp` keeps its home navigator's), so a new
     /// element can mount before the old one, kept by a global key, is
@@ -407,8 +411,8 @@ impl NavigatorShared {
     /// again. A build may not move an animation, and an edit made in the turn
     /// that shows the navigator finds it still hidden.
     fn finish_unseen_transitions(&self) {
-        let hidden = self.back.hidden();
-        if !hidden.get() {
+        let unseen = Rc::clone(&self.unseen);
+        if !unseen.get() {
             return;
         }
         let mut runs: Vec<(RouteId, Rc<dyn Fn()>)> = {
@@ -429,7 +433,7 @@ impl NavigatorShared {
             return;
         };
         let scheduled = post_frame.schedule(move |_timing| {
-            if !hidden.get() {
+            if !unseen.get() {
                 return;
             }
             let mut failure = flui_foundation::panic::FirstPanic::new();
@@ -1060,6 +1064,7 @@ impl NavigatorHandle {
             enclosing_page: RefCell::new(None),
             pages_of: RefCell::default(),
             back: super::back_root::BackStacks::new(),
+            unseen: Rc::new(Cell::new(false)),
             mounted: RefCell::new(Vec::new()),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
             user_gesture_in_progress_notifier: super::lifecycle::Terminal::new(
@@ -2419,7 +2424,10 @@ impl NavigatorState {
         let enclosing = super::PageHandle::get_of(ctx)
             .and_then(|page| Some((page.navigator_handle()?, page.route())));
         super::back_root::place(&navigator, ctx.url_owner().as_ref(), enclosing);
-        super::back_root::set_hidden(&navigator, HiddenScope::is_hidden(ctx));
+        let hidden = HiddenScope::is_hidden(ctx);
+        super::back_root::set_hidden(&navigator, hidden);
+        let unseen = hidden && !TickerMode::is_enabled(ctx);
+        self.shared.unseen.set(unseen);
         self.shared.finish_unseen_transitions();
     }
 
