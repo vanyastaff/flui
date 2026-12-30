@@ -22,6 +22,7 @@ use flui_platform::text::store::OwnerCalls;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
 
+use super::handles::FieldHandles;
 use super::line_keys::{is_apple, paragraph_end};
 use super::obscuring::{source_position_at_global, source_word_range_at_global};
 use super::press::{ContactMotion, PressRun, PressUnit, SelectionDrag};
@@ -79,6 +80,15 @@ fn only_the_break_is_past_the_view(
     .unwrap_or(false)
 }
 
+/// Ends the drag of a double tap's word: its handles show again for what it selected.
+fn end_press(handles: &Rc<FieldHandles>, calls: &mut OwnerCalls) {
+    calls.run(|| {
+        let mut failure = FirstPanic::new();
+        handles.press_ended(&mut failure);
+        failure.resume();
+    });
+}
+
 impl EditableTextState {
     /// Attach the pointer handlers that turn a tap into a caret and a drag
     /// into a selection.
@@ -112,8 +122,7 @@ impl EditableTextState {
         // The first active contact owns `drag_anchor`, in SOURCE byte space,
         // the one cell `wrap_double_tap_word_select` holds too. `None` means
         // no contact of ours is down, so a move does nothing where it started
-        // outside this field, arrived after a cancel, or belongs to a contact
-        // a double tap of a touch has turned into a word selection.
+        // outside this field or arrived after a cancel.
 
         let resolve = {
             let controller = Rc::clone(&controller);
@@ -245,7 +254,7 @@ impl EditableTextState {
                             ContactMotion::Selects { held_at, .. } => {
                                 ContactMotion::Selects { anchor, held_at }
                             }
-                            scrolls @ ContactMotion::Scrolls { .. } => scrolls,
+                            other => other,
                         },
                         ..admitted
                     };
@@ -363,6 +372,7 @@ impl EditableTextState {
 
         let moved = {
             let presses = Rc::clone(&presses);
+            let handles = Rc::clone(&self.touch_handles);
             let drag_anchor = Rc::clone(&drag_anchor);
             let left_tap = left_tap.clone();
             move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
@@ -400,6 +410,25 @@ impl EditableTextState {
                             }));
                         }
                         anchor
+                    }
+                    ContactMotion::DragsWord { word, held_at } => {
+                        let Some(from) = held_at else {
+                            handles.press_moved(position);
+                            return;
+                        };
+                        if kind.is_some_and(|kind| left_tap(kind, from, position)) {
+                            drag_anchor.set(Some(SelectionDrag {
+                                motion: ContactMotion::DragsWord {
+                                    word,
+                                    held_at: None,
+                                },
+                                ..drag
+                            }));
+                            if !handles.word_drag_started(word.0..word.1, position) {
+                                drag_anchor.set(None);
+                            }
+                        }
+                        return;
                     }
                     ContactMotion::Scrolls { tap } => {
                         if tap.is_some_and(|from| left_tap(PointerKind::Touch, from, position)) {
@@ -451,6 +480,13 @@ impl EditableTextState {
                 let mut calls = OwnerCalls::new();
                 let placed = match drag.motion {
                     ContactMotion::Selects { .. } => true,
+                    ContactMotion::DragsWord { held_at, .. } => {
+                        drag_anchor.set(None);
+                        if held_at.is_none() {
+                            end_press(&handles, &mut calls);
+                        }
+                        false
+                    }
                     ContactMotion::Scrolls { tap } => {
                         let tapped = tap.zip(dispatch.global.position());
                         match tapped.filter(|&(from, to)| !left_tap(PointerKind::Touch, from, to)) {
@@ -477,6 +513,7 @@ impl EditableTextState {
         };
         let cancel = {
             let presses = Rc::clone(&presses);
+            let handles = Rc::clone(&self.touch_handles);
             let drag_anchor = Rc::clone(&drag_anchor);
             move |_: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
                 let contact = PointerEventExt::pointer_id(dispatch.global);
@@ -486,11 +523,17 @@ impl EditableTextState {
                 {
                     presses.set(None);
                 }
-                if drag_anchor
+                let Some(drag) = drag_anchor
                     .get()
-                    .is_some_and(|drag| contact == Some(drag.contact))
-                {
-                    drag_anchor.set(None);
+                    .filter(|drag| contact == Some(drag.contact))
+                else {
+                    return;
+                };
+                drag_anchor.set(None);
+                if matches!(drag.motion, ContactMotion::DragsWord { held_at: None, .. }) {
+                    let mut calls = OwnerCalls::new();
+                    end_press(&handles, &mut calls);
+                    calls.resume();
                 }
             }
         };
@@ -532,8 +575,8 @@ impl EditableTextState {
     /// here once the word is selected. `Listener`'s own `down` handler already
     /// ran for this same contact and recorded where it placed the caret, and
     /// the next `move` would select from there by character, losing the word.
-    /// It goes on by word instead, and a touch, which is seldom still between
-    /// down and up, goes on by nothing: its record is cleared, as by a cancel.
+    /// It goes on by word instead. A touch goes on as the long press of a word does, under
+    /// the magnifier, once it has left the reach of a tap.
     pub(super) fn wrap_double_tap_word_select(
         &self,
         child: impl IntoView,
@@ -591,17 +634,22 @@ impl EditableTextState {
                     return;
                 }
                 presses.set(run.map(|run| PressRun { count: 2, ..run }));
-                // The contact goes on by word from here; a finger is seldom still, and
-                // selects nothing more.
-                drag_anchor.set(drag_anchor.get().filter(|drag| !drag.touch).map(|drag| {
-                    SelectionDrag {
-                        unit: PressUnit::Word,
-                        motion: ContactMotion::Selects {
-                            anchor: (range.start, range.end),
+                // The contact goes on by word from here, a touch once it leaves a tap's reach.
+                let word = (range.start, range.end);
+                drag_anchor.set(drag_anchor.get().map(|drag| SelectionDrag {
+                    unit: PressUnit::Word,
+                    motion: if drag.touch {
+                        ContactMotion::DragsWord {
+                            word,
+                            held_at: Some(details.global_position),
+                        }
+                    } else {
+                        ContactMotion::Selects {
+                            anchor: word,
                             held_at: None,
-                        },
-                        ..drag
-                    }
+                        }
+                    },
+                    ..drag
                 }));
                 let ctrl = controller.borrow().clone();
                 let mut failure = FirstPanic::new();

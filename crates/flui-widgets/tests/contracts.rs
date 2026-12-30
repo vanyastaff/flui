@@ -502,6 +502,14 @@ fn text_field_clicks() {
                 "editable_text_clicks::a_press_taken_away_ends_the_run",
                 crate::editable_text_clicks::a_press_taken_away_ends_the_run,
             ),
+            (
+                "editable_text_clicks::a_finger_drags_by_word_after_a_double_tap",
+                crate::editable_text_clicks::a_finger_drags_by_word_after_a_double_tap,
+            ),
+            (
+                "editable_text_clicks::a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls",
+                crate::editable_text_clicks::a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls,
+            ),
         ],
     );
 }
@@ -1100,6 +1108,7 @@ fn editable_text_handles() {
             ("editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end", crate::editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end),
             ("editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks", crate::editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks),
             ("editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier", crate::editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier),
+            ("editable_text_handles::a_double_taps_drag_shows_the_magnifier_and_then_the_handles", crate::editable_text_handles::a_double_taps_drag_shows_the_magnifier_and_then_the_handles),
             ("editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles", crate::editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles),
             ("editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse", crate::editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse),
             ("editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it", crate::editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it),

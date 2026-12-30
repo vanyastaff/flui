@@ -241,7 +241,7 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 ///
 /// A drag of a mouse or a pen selects. A double click selects a word and a third one a
 /// paragraph, a line on Linux and all of a field of one line, and a mouse drag from there
-/// goes on by as much. A click with Shift selects from where the selection began, on macOS
+/// goes on by as much, a finger's from a double tap by word. A click with Shift selects from where the selection began, on macOS
 /// and iOS from its farther end. A touch shows handles.
 ///
 /// # Not supported
@@ -519,7 +519,7 @@ impl EditableText {
     /// - Up, Down, Page Up and Page Down move the caret by the lines on
     ///   screen, keeping its x through shorter ones; Home and End, and the
     ///   chords with Cmd or Ctrl, follow the platform (ADR-0485).
-    /// - A mouse or a pen drag selects; a finger scrolls the field and places
+    /// - A mouse or a pen drag selects, and a finger's after a double tap; any other finger scrolls the field and places
     ///   the caret with a tap.
     ///
     /// ```

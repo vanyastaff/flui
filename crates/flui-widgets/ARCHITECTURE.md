@@ -2177,8 +2177,8 @@ position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
 The same callback makes the contact go on by word: what the drag selected stays selected
-and grows word by word (`PressUnit`). A finger selects nothing more after it, since it is
-seldom still between down and up. The clicks after the second are counted in the field
+and grows word by word (`PressUnit`). A finger goes on as a long press of the word does, under
+the magnifier, once it has left the reach of a tap. The clicks after the second are counted in the field
 (`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
 counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
 Linux, and so on by platform (`PressUnit::of`).

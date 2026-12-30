@@ -31,6 +31,14 @@ pub(super) enum ContactMotion {
         anchor: (usize, usize),
         held_at: Option<Offset<f64>>,
     },
+    /// Goes on by word from the `word` a touch's double tap selected, as a long press of it
+    /// does ([`FieldHandles::word_drag_started`](super::handles::FieldHandles::word_drag_started)).
+    /// While it is within a tap's reach of `held_at`, where it went down, it moves nothing: a
+    /// finger is seldom still between down and up. `None` once it left that reach.
+    DragsWord {
+        word: (usize, usize),
+        held_at: Option<Offset<f64>>,
+    },
     /// Scrolls a field of many lines. It places the caret when it lifts within
     /// a tap's reach of `tap`, where it went down: `None` once it left that
     /// reach, and for a contact that caught the field still scrolling.

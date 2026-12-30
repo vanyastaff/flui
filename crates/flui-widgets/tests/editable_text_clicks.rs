@@ -11,7 +11,10 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::HeldPointer;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_view::ViewExt;
-use flui_widgets::{FieldLines, TextEditingController};
+use flui_widgets::{
+    Column, FieldLines, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
+    TextEditingController,
+};
 
 use crate::editable_text_lines::Scene;
 
@@ -443,5 +446,92 @@ pub(crate) fn a_press_taken_away_ends_the_run() {
     press(&mut scene, &mouse, 5);
     assert_eq!(scene.controller.selection(), 5..5);
     mouse.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// A finger that drags on from a double tap selects by word both ways and keeps the word it
+/// began in, in a field that scrolls its text too. One that only shifts within a tap's reach
+/// selects nothing more.
+///
+/// Red-check: end the contact's drag at the double tap.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -drag_anchor.set(drag_anchor.get().map(|drag| SelectionDrag {
+/// +drag_anchor.set(drag_anchor.get().filter(|drag| !drag.touch).map(|drag| SelectionDrag {
+/// ```
+/// Red-check: let any move select.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -if kind.is_some_and(|kind| left_tap(kind, from, position)) {
+/// +if kind.is_some_and(|kind| left_tap(kind, from, position) || from != position) {
+/// ```
+pub(crate) fn a_finger_drags_by_word_after_a_double_tap() {
+    for lines in [FieldLines::ONE, FieldLines::many(..)] {
+        let mut scene = Scene::on(TargetPlatform::Android, "one two three four", lines);
+        let finger = HeldPointer::touch();
+
+        press(&mut scene, &finger, 6);
+        press_again(&mut scene, &finger, 6);
+        assert_eq!(scene.controller.selection(), 4..7);
+        let down = scene.before(6);
+        finger.move_to(&mut scene.t, LogicalPoint::new(down.x + 12.0, down.y));
+        assert_eq!(scene.controller.selection(), 4..7, "within a tap's reach");
+        for (to, selected, caret) in [(15, 4..18, 18), (10, 4..13, 13), (1, 0..7, 0)] {
+            let at = scene.before(to);
+            finger.move_to(&mut scene.t, at);
+            assert_eq!(scene.controller.selection(), selected, "at {to}");
+            assert_eq!(scene.controller.caret_byte_offset(), caret, "at {to}");
+        }
+        finger.release(&mut scene.t);
+        assert_eq!(scene.controller.selection(), 0..7, "the release keeps it");
+        scene.t.finish();
+    }
+}
+
+/// The drag of a double tap is the field's in a page that scrolls, while a finger that only
+/// drags over the field scrolls the page.
+pub(crate) fn a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls() {
+    let page = ScrollController::new();
+    let mut scene = Scene::with(
+        "one two\nthree four\nfive six\nseven\neight\nnine",
+        Some(TargetPlatform::Android),
+        |field| field.lines(FieldLines::many(..)),
+        |field| {
+            let rows = Column::new((field, SizedBox::height(600.0)));
+            SizedBox::height(200.0)
+                .child(
+                    SingleChildScrollView::new()
+                        .controller(page.clone())
+                        .child(rows),
+                )
+                .boxed()
+        },
+    );
+    let finger = HeldPointer::touch();
+    press(&mut scene, &finger, 5);
+    press_again(&mut scene, &finger, 5);
+    for to in [9, 20, 36] {
+        let at = scene.before(to);
+        finger.move_to(&mut scene.t, at);
+    }
+    assert_eq!(scene.controller.selection(), 4..39);
+    for to in [20, 9] {
+        let at = scene.before(to);
+        finger.move_to(&mut scene.t, at);
+    }
+    assert_eq!(scene.controller.selection(), 4..13);
+    finger.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(page.pixels(), 0.0, "the page stays");
+
+    scene.t.pump_for(Duration::from_secs(1));
+    press(&mut scene, &finger, 36);
+    for to in [20, 5] {
+        let at = scene.before(to);
+        finger.move_to(&mut scene.t, at);
+    }
+    finger.release(&mut scene.t);
+    assert!(page.pixels() > 20.0, "the page scrolls: {}", page.pixels());
+    assert_eq!(scene.controller.selection(), 4..13);
     scene.t.finish();
 }
