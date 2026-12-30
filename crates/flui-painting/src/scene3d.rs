@@ -37,7 +37,7 @@ pub use alpha::AlphaMode;
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
 pub use environment_map::EnvironmentMap;
-pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
+pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES, ModelFile3d, NeededFile3d};
 pub use light::{MAX_PUNCTUAL_LIGHTS, PointLight3d, PunctualLight3d, SpotLight3d};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
 pub use mesh_joints::{MAX_VERTEX_JOINTS, MeshJoints, VertexJoints};

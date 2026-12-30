@@ -15,6 +15,8 @@ pub(crate) enum SharedTarget {
         bounds: Rect<f64>,
         /// The pixels of each layer, its own first. None of them meet.
         parts: SmallVec<[PixelBox; 1]>,
+        /// How many texels the textures of what lies inside those layers hold together.
+        texels: f64,
     },
     /// The target of an earlier layer, at this place among the items around both. Its own content is
     /// drawn there, and its quad where the layer stands.

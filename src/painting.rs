@@ -21,7 +21,7 @@ pub use flui_layer::{
     ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, TrackError, TrackTime, TransformTrack,
 };
 /// 3D scenes a `Scene3dView` paints and picks from (ADR-0436): meshes, PBR materials, lights,
-/// cameras, the `.glb` loader and the raycast a pick answers with.
+/// cameras, the loader of glTF files and the raycast a pick answers with.
 pub use flui_painting::scene3d;
 pub use flui_painting::{
     Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit, BoxShape, FittedSizes, TextSizing,

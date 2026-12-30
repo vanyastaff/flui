@@ -319,9 +319,9 @@ pub(super) struct ComposingState {
 /// # Left and right
 ///
 /// The methods named `left` and `right` step by offset: `left` toward the
-/// text's start, `right` toward its end. `EditableText` maps the Left and
-/// Right keys onto them by the field's line direction, so in a right-to-left
-/// field the Left key calls the `right` methods.
+/// text's start, `right` toward its end. In an `EditableText` the Left and Right
+/// keys name sides of the screen: a caret goes over the text painted there, and
+/// the end of a selection toward the start or the end by how its paragraph reads.
 ///
 /// # Character unit
 ///

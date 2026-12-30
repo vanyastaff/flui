@@ -247,9 +247,7 @@ impl Order<'_> {
             return;
         }
         self.make_room(texels);
-        let pixels = self.on.pixels;
-        let sides = (pixels.right - pixels.left, pixels.bottom - pixels.top);
-        let attachment = (sides.0 as u32, sides.1 as u32);
+        let attachment = self.on.pixels.size();
         let joins = (self.filters.as_mut())
             .is_some_and(|open| open.join(&mut filter, self.items, attachment));
         let begun = (!joins).then(|| OpenSheet::begin(&mut filter, content));
