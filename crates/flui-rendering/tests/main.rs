@@ -145,6 +145,8 @@ mod strategies;
 mod structural_invalidation;
 #[path = "subtree_removal.rs"]
 mod subtree_removal;
+#[path = "taken_subtrees.rs"]
+mod taken_subtrees;
 #[path = "text_context.rs"]
 mod text_context;
 #[path = "transform_to.rs"]

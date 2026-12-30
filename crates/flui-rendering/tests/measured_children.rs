@@ -534,7 +534,7 @@ pub(crate) fn draw_line(ctx: &mut PaintContext<'_, Variable>, top: f64) {
 }
 
 /// Paints a node's children and nothing of its own.
-fn only_children(ctx: &mut PaintContext<'_, Variable>) {
+pub(crate) fn only_children(ctx: &mut PaintContext<'_, Variable>) {
     ctx.paint_children();
 }
 

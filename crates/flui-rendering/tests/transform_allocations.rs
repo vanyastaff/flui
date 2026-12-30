@@ -5,7 +5,9 @@ use std::hint::black_box;
 
 use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
-use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding, RenderRepaintBoundary};
+use flui_objects::{
+    RenderClipRect, RenderColoredBox, RenderOpacity, RenderPadding, RenderRepaintBoundary,
+};
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner, testing::SceneHost};
@@ -866,4 +868,44 @@ fn a_reading_place_grows_nothing() {
         let (spent, ()) = HeapCounts::during(|| place.enter_content_before(0, 0));
         assert_eq!(spent.allocations, 0, "into the content at depth {depth}");
     }
+}
+
+/// A repaint that repeats, as a hover down a list does, files where its rows lie in the room the
+/// repaint before it left (ADR-0617): once two of them have lists, the next ask the heap for what
+/// one without a list does.
+///
+/// Fails where a list is dropped with its content and not reused.
+#[test]
+fn a_repeated_repaint_reuses_its_list_of_subtrees() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let root =
+        owner.set_root_render_object(Box::new(Mounted::new(RenderClipRect::new(Clip::HardEdge))));
+    let mut attach = |parent, object: Box<dyn flui_rendering::traits::RenderObject<_>>| {
+        owner
+            .insert_child_render_object(parent, object)
+            .expect("the parent is in the tree")
+    };
+    let column = attach(root, Box::new(Stacked));
+    let rows = [(); 40].map(|()| attach(column, Box::new(RenderColoredBox::red(4.0, 4.0))));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(400.0, 400.0))));
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("the tree paints");
+
+    let mut repaint = |row| {
+        owner.mark_needs_paint(row);
+        let before = HeapCounts::now();
+        scene.run_frame(&mut owner).expect("the row paints");
+        HeapCounts::now().allocations - before.allocations
+    };
+    let requests = [0, 1, 2, 3, 4, 5, 6, 7].map(|row| repaint(rows[row]));
+    let taken = owner.probes().subtrees_taken;
+    assert!(
+        taken >= 5 * 39,
+        "the rows beside the marked one are taken: {taken}"
+    );
+    let first = requests[0];
+    assert!(
+        requests[4..].iter().all(|&later| later <= first),
+        "the repaints asked for {requests:?}"
+    );
 }

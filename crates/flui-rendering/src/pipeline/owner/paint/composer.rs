@@ -21,7 +21,8 @@ use super::{
     own_reach::OwnReach,
     reach::Reach,
     records::{BoundaryRecord, FrameRecord, Placed, RecordedFollowers, Refreshed, StagedScene},
-    scratch::{ComposerScratch, EffectSlotPool},
+    scratch::ComposerScratch,
+    subtree_runs::{SubtreeRun, SubtreeRuns},
 };
 use crate::context::{AbandonedRecording, FragmentOp, FragmentScope};
 
@@ -47,30 +48,31 @@ pub(super) struct BoundaryBuild {
     /// Where this content's part of the pass's `regrown` begins: the ones before it are the
     /// outer contents'.
     regrown: usize,
+    /// Where the subtrees of the children under its clips lie in it (ADR-0617).
+    runs: SubtreeRuns,
 }
 
 impl BoundaryBuild {
     fn new(
         boundary: Option<RenderId>,
         serial: u64,
-        open: DisplayList,
         previous: Option<PreviousChunks>,
+        previous_runs: Option<&SubtreeRuns>,
         builder: ContentBuilder,
-        mut effect_slots: Vec<(RenderId, EffectSlots)>,
-        regrown: usize,
+        work: &mut ComposerScratch,
     ) -> Self {
-        effect_slots.clear();
         Self {
             boundary,
             serial,
             builder,
-            open,
+            open: std::mem::take(&mut work.open),
             open_run: None,
-            effect_slots,
+            effect_slots: work.effect_slot_vecs.take(),
             followers: SmallVec::new(),
             children: SmallVec::new(),
             previous,
-            regrown,
+            regrown: work.regrown.len(),
+            runs: SubtreeRuns::after(previous_runs, || work.run_lists.take()),
         }
     }
 
@@ -80,10 +82,10 @@ impl BoundaryBuild {
         node: SceneNodeId,
         placed: Placed,
         reach: Reach,
-        effect_pool: &mut EffectSlotPool,
+        work: &mut ComposerScratch,
     ) -> BoundaryRecord {
         let effect_slots = if self.effect_slots.is_empty() {
-            effect_pool.give_back(self.effect_slots);
+            work.effect_slot_vecs.give_back(self.effect_slots);
             None
         } else {
             Some(self.effect_slots)
@@ -127,6 +129,7 @@ pub(super) struct ComposerMark {
     regrown: usize,
     followers: usize,
     children: usize,
+    runs: u32,
 }
 
 /// Where the pass stood before a repaint boundary was served and placed, spent by
@@ -190,6 +193,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             placed: std::mem::take(&mut work.placed),
             stale: std::mem::take(&mut work.stale),
             orphans: std::mem::take(&mut work.orphans),
+            runs: std::mem::take(&mut work.content_runs),
             ..StagedScene::default()
         };
         Self {
@@ -339,34 +343,22 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     /// Begins the content of `boundary`, `None` for the frame node, over
     /// the content it published before, whose unchanged chunks it keeps
-    /// unless this pass keeps none.
+    /// unless this pass keeps none, and where the subtrees in that one lay.
     pub(super) fn begin_boundary(
         &mut self,
         boundary: Option<RenderId>,
-        previous: Option<&Arc<BoundaryContent>>,
+        previous: Option<(&Arc<BoundaryContent>, Option<&SubtreeRuns>)>,
     ) {
         let serial = self.next_serial;
         self.next_serial = serial
             .checked_add(1)
             .expect("BUG: a pass begins fewer than 2^64 contents");
-        let previous = previous
-            .filter(|_| self.keep_chunks)
-            .map(|content| PreviousChunks::new(serial, content));
-        let effect_slots = self.work.effect_slot_vecs.take();
-        let open = std::mem::take(&mut self.work.open);
-        self.work.builds.push(BoundaryBuild::new(
-            boundary,
-            serial,
-            open,
-            previous,
-            self.writer.content_builder(),
-            effect_slots,
-            self.work.regrown.len(),
-        ));
-    }
-
-    pub(super) fn effect_slot_pool(&mut self) -> &mut EffectSlotPool {
-        &mut self.work.effect_slot_vecs
+        let previous = previous.filter(|_| self.keep_chunks);
+        let runs = previous.and_then(|(_, runs)| runs);
+        let previous = previous.map(|(content, _)| PreviousChunks::new(serial, content));
+        let builder = self.writer.content_builder();
+        let build = BoundaryBuild::new(boundary, serial, previous, runs, builder, self.work);
+        self.work.builds.push(build);
     }
 
     /// Ends the innermost content, its open run sealed.
@@ -380,6 +372,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.regrown.truncate(build.regrown);
         // Its last run was sealed, which emptied it.
         self.work.open.take_room(&mut build.open);
+        if !build.runs.says_nothing() {
+            // Of a boundary a take-back made the pass paint twice, the last paint counts.
+            let runs = std::mem::take(&mut build.runs);
+            self.staged.runs.insert(build.boundary, runs);
+        } else if !self.staged.runs.is_empty() {
+            self.staged.runs.remove(&build.boundary);
+        }
         build
     }
 
@@ -573,13 +572,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             regrown,
             followers: build.followers.len(),
             children: build.children.len(),
+            runs: build.runs.len(),
         }
     }
 
-    /// Drops what was replayed into the innermost content since `mark`: the
+    /// Drops what was replayed into the innermost content since `mark` for `child`: the
     /// paint of a subtree no part of which shows through the clips around it
     /// (ADR-0490 §3). A boundary it slotted or a follower it pushed would show.
-    pub(super) fn leave_out(&mut self, mark: ComposerMark) {
+    /// `as_kept` is what it is for [`Self::file_subtree`].
+    pub(super) fn leave_out(&mut self, child: RenderId, mark: ComposerMark, as_kept: bool) {
         let build = self
             .work
             .builds
@@ -614,6 +615,14 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             }
         }
         self.writer.truncate(&mut build.builder, mark.content);
+        build.runs.truncate(mark.runs);
+        // So a clean child is left out again without a walk.
+        build.runs.push(SubtreeRun {
+            child,
+            start: position(&build.builder.mark()),
+            chunks: as_kept.then_some(0),
+            inside: 0,
+        });
         // An index a record made before the mark took since names an entry
         // the truncation dropped; a record made since goes whole below.
         for at in self.work.regrown.drain(mark.regrown..) {
@@ -624,6 +633,72 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         for (owner, _) in build.effect_slots.drain(mark.effect_slots..) {
             self.work.effect_owner.remove(&(build.serial, owner));
         }
+    }
+
+    /// Files what the walk of `child` since `mark` left in the innermost content: the next repaint
+    /// takes it from there (ADR-0617). `as_kept` says that the reach kept of the child tells what of
+    /// it showed, and so all a walk would.
+    pub(super) fn file_subtree(&mut self, child: RenderId, mark: &ComposerMark, as_kept: bool) {
+        self.seal_picture();
+        let build = self.build();
+        let entries = build.builder.entries_since(&mark.content);
+        let plain = as_kept
+            && build.children.len() == mark.children
+            && !build.builder.has_effects_since(&mark.content);
+        let run = SubtreeRun {
+            child,
+            start: position(&mark.content),
+            chunks: u32::try_from(entries.len()).ok().filter(|_| plain),
+            inside: build.runs.len() - mark.runs,
+        };
+        build.runs.push(run);
+    }
+
+    /// Appends the subtree of `child`, which draws what it drew when the content being replaced was
+    /// painted, from that content: a walk of it would learn what is kept of it. `false`, and nothing
+    /// appended, where that content does not hold it as chunks alone.
+    ///
+    /// The open run is sealed by the caller's mark.
+    pub(super) fn take_subtree(&mut self, owner: &PipelineOwner, child: RenderId) -> bool {
+        self.build().runs.meet_standing();
+        self.try_take(owner, child).is_some()
+    }
+
+    fn try_take(&mut self, owner: &PipelineOwner, child: RenderId) -> Option<()> {
+        let lineage = self.writer.current().id().lineage();
+        let build = self.work.builds.last_mut()?;
+        debug_assert!(build.open_run.is_none(), "BUG: the open run is sealed");
+        let previous = build.previous.as_mut()?;
+        let runs = owner.subtree_runs.get(&build.boundary)?;
+        let (at, run) = runs.find(&mut previous.runs_read, child)?;
+        // Where the child is walked, those inside it are asked next.
+        let after = std::mem::replace(&mut previous.runs_read, at - run.inside as usize);
+        let first = run.start as usize;
+        let end = first + run.chunks? as usize;
+        let entries = previous.content.entries().get(first..end)?;
+        let is_kept = |entry: &Entry| matches!(entry, Entry::Chunk { chunk, .. } if chunk.version().lineage() == lineage);
+        if !entries.iter().all(is_kept) {
+            return None;
+        }
+        let start = position(&build.builder.mark());
+        for entry in entries {
+            let Entry::Chunk { chunk, .. } = entry else {
+                continue;
+            };
+            // A second paint of the owner in the content goes on from here.
+            let (_, ordinal) = self
+                .work
+                .ordinals
+                .entry((build.serial, chunk.owner()))
+                .or_default();
+            *ordinal = chunk.ordinal() + 1;
+            build.builder.chunk(Arc::clone(chunk));
+        }
+        build.runs.take_again(runs, at, start);
+        self.counts.layers_reused += entries.len() as u64;
+        previous.runs_read = after;
+        previous.cursor = end;
+        Some(())
     }
 
     /// Merges a sealed run of `visit`'s paint while keeping its canvas clips
@@ -975,4 +1050,9 @@ fn discard_run(
     let mut content = BoundaryContent::builder();
     content.chunk(writer.chunk(owner, 0, version, run));
     writer.discard(content.finish_shared());
+}
+
+/// The position of the next entry of a content that stands at `mark`, as a run keeps it.
+fn position(mark: &ContentMark) -> u32 {
+    u32::try_from(mark.entries()).expect("BUG: a boundary's entries are indexed by u32")
 }

@@ -1297,6 +1297,14 @@ pub struct ContentMark {
     open: usize,
 }
 
+impl ContentMark {
+    /// How many entries the content held: the position of the next one.
+    #[must_use]
+    pub fn entries(&self) -> usize {
+        self.entries
+    }
+}
+
 /// Builds a [`BoundaryContent`] in paint order: an effect opens a scope the
 /// entries after it sit in until it is closed.
 #[derive(Debug, Default)]
@@ -1374,6 +1382,12 @@ impl ContentBuilder {
     #[must_use]
     pub fn entries_since(&self, mark: &ContentMark) -> &[Entry] {
         self.entries.get(mark.entries..).unwrap_or_default()
+    }
+
+    /// Whether an effect was opened since `mark` was taken.
+    #[must_use]
+    pub fn has_effects_since(&self, mark: &ContentMark) -> bool {
+        self.layers.len() != mark.layers
     }
 
     /// Drops every entry added since `mark` was taken, which leaves the content as it stood

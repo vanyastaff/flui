@@ -1086,7 +1086,9 @@ quadrants.
 
 ### A repainted boundary keeps the chunks that owe no paint or draw the same
 
-**Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
+**Rule (ADR-0304 §2):** a repaint reruns the `paint` of every render object in the
+boundary that it neither leaves out (ADR-0490) nor takes with its subtree from the
+content it replaces (ADR-0617, `pipeline/owner/paint/subtree_runs.rs`), but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
 published before at the same owner and ordinal when the paint that sealed it
 is clean, or when the run it sealed draws as that chunk does

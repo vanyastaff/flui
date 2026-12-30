@@ -138,8 +138,8 @@ Chosen option: 1, because it meets the paint budget with no declaration from a r
 keeps the scene a function of the tree. Option 2 is the stronger design for a page scrolled far
 past a first paint of every row, and it stays open as a later step: it needs the mapped rect the
 transform case of this option lacks. Option 7 is not rejected: it is the step for the clean
-children this option still walks, no record decides it yet, and it is listed in
-[gaps](../gaps.md#a-repaint-walks-every-clean-render-object-that-is-in-view-or-under-no-clip).
+children this option still walks, which ADR-0617 proposes for those under a clip; the others are listed in
+[gaps](../gaps.md#a-repaint-walks-the-clean-render-objects-under-no-clip-and-those-that-hold-a-layer).
 
 ### §1 A painted subtree returns its reach
 

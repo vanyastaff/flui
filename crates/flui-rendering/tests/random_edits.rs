@@ -849,7 +849,7 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
     let labels: Vec<&'static str> = (0..400)
         .map(|item| &*Box::leak(format!("item {item}").into_boxed_str()))
         .collect();
-    let (mut hidden, mut boundaries) = (0, 0);
+    let (mut hidden, mut boundaries, mut taken) = (0, 0, 0);
     for seed in 0..LONG.end {
         let mut retained = Retained::mount(seed, labels.clone());
         for frame in 0..FRAMES {
@@ -891,7 +891,9 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
             }
             retained.log.push_str(" frame;");
         }
+        taken += retained.owner.probes().subtrees_taken;
     }
+    assert!(taken > 1500, "the runs take clean subtrees: {taken}");
     assert!(
         hidden > 200 && boundaries > 2 * hidden,
         "the runs both show boundaries and hide them: {hidden} of {boundaries} hidden"

@@ -44,6 +44,8 @@ pub struct PipelineProbes {
     /// Children a paint walk came to one by one, whatever it did with them. Those a paint steps over by
     /// blocks (ADR-0490 §5) are not among them, and no other count tells the two apart.
     pub children_looked_at: u64,
+    /// Clean subtrees a repaint took from the content it replaces without walking them (ADR-0617).
+    pub subtrees_taken: u64,
 }
 
 impl PipelineProbes {
@@ -65,6 +67,7 @@ impl PipelineProbes {
             children_looked_at: self
                 .children_looked_at
                 .saturating_sub(before.children_looked_at),
+            subtrees_taken: self.subtrees_taken.saturating_sub(before.subtrees_taken),
         }
     }
 }
@@ -77,6 +80,7 @@ pub(crate) struct ProbeTotals {
     hit_test_nodes_visited: Cell<u64>,
     hit_test_child_rects_read: Cell<u64>,
     children_looked_at: Cell<u64>,
+    subtrees_taken: Cell<u64>,
 }
 
 impl ProbeTotals {
@@ -100,6 +104,11 @@ impl ProbeTotals {
         bump(&self.children_looked_at);
     }
 
+    /// A repaint took a clean subtree from the content it replaces.
+    pub(crate) fn subtree_taken(&self) {
+        bump(&self.subtrees_taken);
+    }
+
     fn read(&self, leaders: &LeaderWatchTotals, followers_read: u64) -> PipelineProbes {
         PipelineProbes {
             render_objects_created: self.render_objects_created.get(),
@@ -108,6 +117,7 @@ impl ProbeTotals {
             leaders_read: leaders.leaders_read.get(),
             followers_read,
             children_looked_at: self.children_looked_at.get(),
+            subtrees_taken: self.subtrees_taken.get(),
         }
     }
 }

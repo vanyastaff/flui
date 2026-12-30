@@ -90,6 +90,7 @@ impl PipelineOwner {
             leader_watches: std::rc::Rc::default(),
             popups: Vec::new(),
             boundary_records: FxHashMap::default(),
+            subtree_runs: FxHashMap::default(),
             follower_boundaries: FxHashSet::default(),
             scene_frame: None,
             staged_scene: None,

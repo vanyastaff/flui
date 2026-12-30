@@ -110,9 +110,10 @@ How a measure learns the ink of a painter whose drawing is costly to build, besi
 
 Chosen options: 1, because it is the only one that draws nothing for a hidden subtree and still
 reads the bound of its ink from the code that would draw it, and 10 within it, because the bound then stands
-in that code, around the drawing it speaks of, and both walks count the same. Option 6 is not rejected: it is
-the step for the clean children in view, and it is listed in
-[gaps](../gaps.md#a-repaint-walks-every-clean-render-object-that-is-in-view-or-under-no-clip).
+in that code, around the drawing it speaks of, and both walks count the same. Option 6 is not rejected:
+[ADR-0617](ADR-0617-a-repaint-takes-a-clean-subtree-from-the-content-it-replaces.md) proposes it for the clean
+children in view, and what it leaves is listed in
+[gaps](../gaps.md#a-repaint-walks-the-clean-render-objects-under-no-clip-and-those-that-hold-a-layer).
 
 ### §1 A subtree has a reach
 
