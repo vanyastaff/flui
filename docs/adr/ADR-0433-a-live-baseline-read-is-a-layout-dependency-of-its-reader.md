@@ -157,7 +157,10 @@ marks the reader whether or not the line moved. A container that reads its child
 report its own (a column, a wrap) is such a reader too, whatever its alignment: it is laid out once
 more when a builder below it runs for the first time.
 
-Removing or detaching a subtree evicts its records with its poison records.
+Removing a subtree evicts its records with its poison records. A detached one takes them along: its
+boxes keep the geometry those reads gave them, and a box that takes the constraints it had is
+served, so a reader below it does not read again where the subtree is attached. The records of the
+roots are dropped, since their readers are the parents they left.
 
 ### §3 Multi-child objects select the line their layout exposes
 
@@ -199,6 +202,9 @@ that policy is not adopted.
   size, directly under the reader and under a forwarding `RenderConstrainedBox`, and holds that
   the reader places the new line, that a move lays out the leaf and the reader and nothing
   else, twice, and that a relayout of the leaf that keeps the line lays out the leaf alone.
+- `baseline_reads::a_moved_subtree_keeps_its_marks_and_the_baselines_read_inside_it` moves a subtree
+  to another parent, whole and split off a batch, and holds that a line moved before, during or
+  after the move reaches its reader.
 - `family_first_that_fits`, `a_walk_that_recovers_nothing_marks_nothing_above_its_root` and
   `rejected_text_layout_is_fallible_through_queries_and_frames` hold the boundary work option 1
   would have spent.

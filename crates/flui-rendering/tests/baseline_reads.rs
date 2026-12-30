@@ -4,14 +4,14 @@
 
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::{Leaf, RenderId, Single};
-use flui_objects::RenderConstrainedBox;
+use flui_objects::{RenderConstrainedBox, RenderFlex};
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::BoxParentData,
     storage::RenderNode,
-    testing::{FrameRun, Probe, RenderTester, box_node},
+    testing::{FrameRun, Probe, RenderTester, TreeNode, append_child, box_node},
     traits::{RenderBox, TextBaseline},
 };
 
@@ -250,5 +250,118 @@ pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
             1,
             "a move after the record was taken lays out the leaf alone ({case})"
         );
+    }
+}
+
+/// A leaf the reader aligns, below a box that takes the same constraints wherever `label` is
+/// put: a layout of `label` serves that box, and neither the reader nor the leaf is entered.
+fn aligned_leaf(label: &'static str, leaf: &'static str) -> TreeNode {
+    let tight = || {
+        box_node(Mounted::new(RenderConstrainedBox::new(
+            BoxConstraints::tight(Size::new(SIDE, LINE + SIDE)),
+        )))
+    };
+    tight().label(label).child(
+        tight().child(
+            box_node(BaselineAligner {
+                tight: true,
+                kind: TextBaseline::Alphabetic,
+                reads: true,
+            })
+            .child(
+                box_node(MovableBaseline {
+                    baseline: 30.0,
+                    kind: TextBaseline::Alphabetic,
+                })
+                .label(leaf),
+            ),
+        ),
+    )
+}
+
+/// A subtree attached under another parent keeps the marks and the baseline reads inside it: a
+/// leaf whose line moved before, during or after the move lays its reader out again, also where
+/// the subtree was split off a batch, and in what stays of that batch.
+#[test]
+fn a_moved_subtree_keeps_its_marks_and_the_baselines_read_inside_it() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Marked {
+        Before,
+        WhileDetached,
+        After,
+    }
+    for marked in [Marked::Before, Marked::WhileDetached, Marked::After] {
+        for split in [false, true] {
+            let row = |label| box_node(Mounted::new(RenderFlex::row())).label(label);
+            let mut run = RenderTester::mount(
+                row("root")
+                    .child(
+                        row("batch")
+                            .child(aligned_leaf("moved", "moved leaf"))
+                            .child(aligned_leaf("stays", "stays leaf")),
+                    )
+                    .child(row("to")),
+            )
+            .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+            .run_frame();
+            let (root, batch, moved, to) = (
+                run.id("root"),
+                run.id("batch"),
+                run.id("moved"),
+                run.id("to"),
+            );
+            let leaves = [run.id("moved leaf"), run.id("stays leaf")];
+            let move_lines = |run: &mut FrameRun| {
+                for leaf in leaves {
+                    run.update::<MovableBaseline>(leaf, |leaf| leaf.baseline = 12.0);
+                }
+            };
+
+            if marked == Marked::Before {
+                move_lines(&mut run);
+            }
+            let owner = run.owner_mut();
+            let parts = if split {
+                let mut rest = owner
+                    .detach_render_subtrees(&[batch])
+                    .expect("attached subtree");
+                let part = owner
+                    .split_detached_render_subtrees(&mut rest, &[moved])
+                    .expect("the batch holds it");
+                vec![(root, batch, rest), (to, moved, part)]
+            } else {
+                let part = owner
+                    .detach_render_subtrees(&[moved])
+                    .expect("attached subtree");
+                vec![(to, moved, part)]
+            };
+            if marked == Marked::WhileDetached {
+                move_lines(&mut run);
+            }
+            for (parent, child, token) in parts {
+                append_child(run.owner_mut(), parent, child);
+                run.owner_mut()
+                    .attach_render_subtrees(token)
+                    .expect("the same subtree under a live parent");
+            }
+            run.pump();
+            if marked == Marked::After {
+                let before = run.owner().counters();
+                move_lines(&mut run);
+                run.pump();
+                assert_eq!(
+                    run.owner().counters().since(before).nodes_laid_out,
+                    4,
+                    "each leaf and its reader laid out (split: {split})"
+                );
+            }
+            for leaf in leaves {
+                assert_eq!(
+                    node(&run, leaf).offset(),
+                    Offset::new(0.0, LINE - 12.0),
+                    "the reader puts the moved line on its own (marked {marked:?}, split: {split})"
+                );
+            }
+        }
     }
 }
