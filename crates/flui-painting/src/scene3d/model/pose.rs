@@ -90,6 +90,14 @@ impl ModelPose3d {
     ///     ModelPose3d::lerp_part(&trunk, walk, figure.part("Head")?, 1.0)
     /// }
     /// ```
+    ///
+    /// Of a part inside another that was mixed before it, `t` is the way on from there: the trunk at a
+    /// quarter and then the chest at a half is a chest at five eighths. For a chest at a half,
+    /// mix it at 1 with the [`lerp`](Self::lerp) of the two at a half.
+    ///
+    /// A mesh with a skin stands where its joints do, and its morph weights go with the node that holds the
+    /// mesh. Many files hold the mesh beside the joints, so the part of the head turns the head, and the
+    /// part of the mesh's own node gives it the smile.
     #[must_use]
     pub fn lerp_part(a: &Self, b: &Self, part: ModelPart3d<'_>, t: f64) -> Option<Self> {
         if !Arc::ptr_eq(&a.model, part.model) {

@@ -25,7 +25,7 @@ const MAX_SCENE_LIGHTS: usize = 1_024;
 /// The nodes of a file's scene and what they hold, the instances of `scene` not yet put in their place.
 pub(super) struct Placed {
     pub(super) scene: Scene3d,
-    /// Each after the one that holds it, and before any that this one does not.
+    /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`: one of `nodes`, or a skin by its index in the file.
     pub(super) held: Vec<Held>,

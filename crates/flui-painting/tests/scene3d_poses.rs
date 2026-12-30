@@ -224,8 +224,8 @@ fn a_mix_allocates_once_for_any_number_of_nodes() {
     }
 }
 
-/// A part of a model goes by another pose with every node it holds, and the rest stays in the first pose: the
-/// nodes before the part, those after it and the shape of a mesh held outside it.
+/// A part of a model goes by another pose with every node it holds, and the rest stays in the first pose:
+/// the nodes before the part and those after it.
 ///
 /// `body` holds `arm`, which holds `hand`, and `leg`.
 ///
@@ -295,37 +295,81 @@ fn a_part_of_a_model_goes_by_another_pose() {
     );
 }
 
-/// The shape of a mesh goes with the part that holds it.
+/// The shape of a mesh goes with the part that holds it, by itself or through another node, and the meshes
+/// before the part and after it keep theirs.
 ///
-/// Red-check: every shape goes with every part
+/// Red-check: every shape after the part goes with it
 /// ```diff
 /// src/scene3d/model/pose.rs
 /// -            if nodes.contains(node) {
-/// +            if !nodes.is_empty() || nodes.contains(node) {
+/// +            if *node >= nodes.start {
+/// ```
+///
+/// Red-check: the shape goes with the first node of the part alone
+/// ```diff
+/// src/scene3d/model/pose.rs
+/// -            if nodes.contains(node) {
+/// +            if *node == nodes.start {
 /// ```
 #[test]
 fn a_shape_goes_with_the_part_that_holds_it() {
-    let nodes = r#"{"children":[1,2]},{"name":"still","mesh":0},{"name":"smile","mesh":0}"#;
+    let nodes =
+        r#"{"children":[1,2,4]},{"mesh":0},{"name":"head","children":[3]},{"mesh":0},{"mesh":0}"#;
     let mut file = two_targets(nodes, "");
     let times = file.push(1, SCALAR, &[0.0]);
     let shown = file.push(2, SCALAR, &[1.0, 0.5]);
-    let targets = [of(1, "weights"), of(2, "weights")];
+    let targets = [1, 3, 4].map(|node| of(node, "weights"));
     file.animate(
-        "both",
+        "all",
         &targets
             .each_ref()
             .map(|target| (target.as_str(), times, shown, "")),
     );
     let model = file.read().expect("the model reads");
-    let smile = model.part("smile").expect("a node of the file");
-    let mixed = ModelPose3d::lerp_part(&model.pose(), &pose(&model, "both"), smile, 0.5);
+    let head = model.part("head").expect("a node of the file");
+    let mixed = ModelPose3d::lerp_part(&model.pose(), &pose(&model, "all"), head, 0.5);
     let scene = mixed.expect("one model").scene();
     // The mesh is of two primitives, and the first has the targets.
-    let weights = [0, 2].map(|at| {
+    let weights = [0, 2, 4].map(|at| {
         let weights = scene.instances()[at].weights.as_ref();
         weights.expect("a mesh with targets").weights().to_vec()
     });
-    assert_eq!(weights, [vec![0.0, 0.0], vec![0.5, 0.25]]);
+    assert_eq!(weights, [vec![0.0, 0.0], vec![0.5, 0.25], vec![0.0, 0.0]]);
+}
+
+/// Of two parts with one name, each is found in the part that holds it, and nowhere else.
+///
+/// Red-check: a part is looked for to the end of the model
+/// ```diff
+/// src/scene3d/model/part.rs
+/// -        (self.root + 1..self.root().end).map(move |root| Self { model, root })
+/// +        (self.root + 1..model.nodes.len()).map(move |root| Self { model, root })
+/// ```
+#[test]
+fn a_part_is_found_in_the_one_that_holds_it() {
+    let nodes = r#"{"name":"body","children":[1,2,4]},{"name":"head"},{"name":"left","children":[3]},
+        {"name":"hand","mesh":0},{"name":"right","children":[5]},{"name":"hand","mesh":0}"#;
+    let mut file = File::new(nodes);
+    let times = file.push(1, SCALAR, &[0.0]);
+    let up = file.push(1, VEC3, &[0.0, 4.0, 0.0]);
+    let targets = [3, 5].map(|node| of(node, "translation"));
+    let channels = targets
+        .each_ref()
+        .map(|target| (target.as_str(), times, up, ""));
+    file.animate("up", &channels);
+    let model = file.read().expect("the model reads");
+    let raised = |hand: Option<ModelPart3d<'_>>| {
+        let hand = hand.expect("a hand");
+        let mixed = ModelPose3d::lerp_part(&model.pose(), &pose(&model, "up"), hand, 1.0);
+        let scene = mixed.expect("one model").scene();
+        [0, 1].map(|at| place(&scene, at)[1])
+    };
+    let inside = |of: &str| model.part(of).expect("a node of the file").part("hand");
+
+    assert_eq!(raised(model.part("hand")), [4.0, 0.0]);
+    assert_eq!(raised(inside("left")), [4.0, 0.0]);
+    assert_eq!(raised(inside("right")), [0.0, 4.0]);
+    assert!(inside("head").is_none() && inside("hand").is_none());
 }
 
 /// A part of one model is none of another's pose.

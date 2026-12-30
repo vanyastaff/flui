@@ -47,7 +47,7 @@ pub struct Model3d {
 pub(super) struct ModelParts {
     /// The scene without the lights of the model, its instances not yet put in their place.
     pub(super) scene: Scene3d,
-    /// Each node after the one that holds it, and before any that this one does not.
+    /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`.
     pub(super) held: Vec<Held>,

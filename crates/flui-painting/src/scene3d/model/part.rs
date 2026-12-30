@@ -21,6 +21,18 @@ impl<'a> ModelPart3d<'a> {
         self.root().name.as_deref()
     }
 
+    /// The parts inside this one, each before those it holds.
+    pub fn parts(&self) -> impl ExactSizeIterator<Item = Self> + use<'a> {
+        let model = self.model;
+        (self.root + 1..self.root().end).map(move |root| Self { model, root })
+    }
+
+    /// The first part called `name` inside this one: the hand of this arm, where each arm has a `Hand`.
+    #[must_use]
+    pub fn part(&self, name: &str) -> Option<Self> {
+        self.parts().find(|part| part.name() == Some(name))
+    }
+
     pub(super) fn nodes(&self) -> Range<usize> {
         self.root..self.root().end
     }
@@ -31,13 +43,15 @@ impl<'a> ModelPart3d<'a> {
 }
 
 impl Model3d {
-    /// The parts of the model, one for each of its nodes, a part before those it holds.
+    /// The parts of the model, one for each node of the file's scene, a part before those it holds. A file
+    /// without nodes is one part without a name.
     pub fn parts(&self) -> impl ExactSizeIterator<Item = ModelPart3d<'_>> {
         let model = &self.parts;
         (0..model.nodes.len()).map(move |root| ModelPart3d { model, root })
     }
 
-    /// The first part called `name`.
+    /// The first of [`parts`](Self::parts) called `name`. Where several parts have the name, ask the part
+    /// that holds the one meant: [`ModelPart3d::part`].
     #[must_use]
     pub fn part(&self, name: &str) -> Option<ModelPart3d<'_>> {
         self.parts().find(|part| part.name() == Some(name))
