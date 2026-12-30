@@ -78,7 +78,8 @@ impl<'a> BlockedNavigation<'a> {
         Self { from, to, cause }
     }
 
-    /// Current top location before the navigation edit, if any.
+    /// The location the edit leaves, if any: the one on top, or that of the
+    /// covered page [`PageHandle::dismiss`] takes off.
     #[must_use]
     pub const fn from(&self) -> Option<&'a RoutePath> {
         self.from

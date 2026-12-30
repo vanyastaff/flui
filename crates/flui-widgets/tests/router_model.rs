@@ -240,15 +240,20 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 /// What follows a sign-out: the guard closes the top page and is asked again, with a popup left open
-/// over that page or under it now and then.
+/// over that page or under it now and then, or with a page under it that holds.
 fn sign_out() -> impl Strategy<Value = Vec<Step>> {
-    let popup = option::of((any::<u8>(), option::of(place())));
-    (popup, verdict()).prop_map(|(popup, verdict)| {
-        let mut steps = Vec::new();
-        if let Some((part, cover)) = popup {
-            steps.push(Step::Popup(part));
-            steps.extend(cover.map(|page| Step::Edit(Edit::Push(page))));
-        }
+    let push = |page| Step::Edit(Edit::Push(page));
+    let left = prop_oneof![
+        2 => Just(Vec::new()),
+        1 => (any::<u8>(), option::of(place())).prop_map(move |(part, cover)| {
+            let popup = [Step::Popup(part)];
+            popup.into_iter().chain(cover.map(push)).collect()
+        }),
+        1 => place().prop_map(move |cover| {
+            vec![Step::Rest, Step::Hold(u8::MAX, true), push(cover)]
+        }),
+    ];
+    (left, verdict()).prop_map(|(mut steps, verdict)| {
         steps.extend([Step::Close(u8::MAX, verdict), Step::Recheck(None)]);
         steps
     })
@@ -391,8 +396,8 @@ impl Chain {
     }
 }
 
-/// What a page that holds is told of an edit it blocked: from where, to where and by what.
-type Blocked = (Option<RoutePath>, Option<RoutePath>, BlockerCause);
+/// Who was told of an edit it blocked: which page, from where, to where and by what.
+type Blocked = (Id, Option<RoutePath>, Option<RoutePath>, BlockerCause);
 
 /// The identity of an entry, or of a run.
 type Id = usize;
@@ -546,7 +551,7 @@ impl Model {
             .into_iter()
             .flatten()
             .filter(|id| self.holds.contains(id));
-        let blocked = holds.map(|_| (from.clone(), to.map(Place::to_path), cause));
+        let blocked = holds.map(|id| (id, from.clone(), to.map(Place::to_path), cause));
         let before = self.blocked.len();
         self.blocked.extend(blocked);
         if self.blocked.len() > before {
@@ -692,7 +697,7 @@ impl Model {
 
     /// Takes the first entry the guard does not allow off with those above it, and goes where it
     /// is sent, unless that is the bottom one: the Router then opens on its floor.
-    fn recheck(&mut self, rules: &Rules) -> Recheck {
+    fn recheck(&mut self, rules: &Rules, reached: &Reached) -> Recheck {
         let stopped = rules.stops(self.stack.iter().map(|entry| &entry.route));
         let (at, verdict) = match stopped {
             None if self.stack.is_empty() => (0, &Verdict::Refuse),
@@ -716,6 +721,15 @@ impl Model {
         let Verdict::Redirect(to) = verdict else {
             return Recheck::Cut;
         };
+        let holds = |top: &Entry| {
+            [Some(top.id), top.run]
+                .iter()
+                .flatten()
+                .any(|id| self.holds.contains(id))
+        };
+        reached
+            .sent_over_hold
+            .reach_if(self.stack.last().is_some_and(holds));
         let mut chain = Chain::default();
         let goes = chain
             .follow(&from, to)
@@ -853,7 +867,7 @@ impl ViewState<Content> for ContentState {
             }
             _ => SizedBox::new(10.0, 10.0).boxed(),
         };
-        let (holds, seen) = (Rc::clone(&self.holds), Rc::clone(&self.seen));
+        let (holds, seen, number) = (Rc::clone(&self.holds), Rc::clone(&self.seen), self.number);
         NavigationBlocker::<Place>::new(content)
             .when_fn(move |_| {
                 if holds.get() {
@@ -865,7 +879,7 @@ impl ViewState<Content> for ContentState {
             .on_blocked(move |_ctx, blocked| {
                 let (from, to) = (blocked.from().cloned(), blocked.to().cloned());
                 let mut told = seen.blocked.borrow_mut();
-                told.push((from, to, blocked.cause()));
+                told.push((number, from, to, blocked.cause()));
             })
     }
 
@@ -1064,7 +1078,14 @@ impl App {
     /// The parts of the model that hold at once.
     fn agrees_with(&self, model: &mut Model) {
         let told = self.seen.blocked.take();
-        assert_eq!(told, std::mem::take(&mut model.blocked), "what was blocked");
+        let expected: BTreeSet<_> = std::mem::take(&mut model.blocked)
+            .into_iter()
+            .map(|(page, from, to, cause)| (self.known[&page], from, to, cause))
+            .map(|told| format!("{told:?}"))
+            .collect();
+        assert_eq!(told.len(), expected.len(), "each was told once: {told:?}");
+        let told: BTreeSet<_> = told.iter().map(|told| format!("{told:?}")).collect();
+        assert_eq!(told, expected, "what was blocked");
         assert_eq!(self.router.stack(), model.routes());
         let top = model.stack.last();
         assert_eq!(self.router.current(), top.map(|top| top.route.clone()));
@@ -1105,6 +1126,8 @@ struct Reached {
     blocked: Goal,
     covered_blocked: Goal,
     both_blocked: Goal,
+    sent_over_hold: Goal,
+    last_held: Goal,
     refused: Goal,
     looped: Goal,
     cut: Goal,
@@ -1284,6 +1307,10 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 let Some((id, range)) = chosen(*part, &pages).cloned() else {
                     continue;
                 };
+                let holds = |entry: &Entry| model.holds.contains(&entry.own_page());
+                reached
+                    .last_held
+                    .reach_if(range.len() == model.stack.len() && model.stack.iter().any(holds));
                 let goes = range.len() < model.stack.len() && {
                     let entries = &model.stack[range.clone()];
                     let last = entries.last().expect("a page is of an entry");
@@ -1382,7 +1409,7 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
                 }
                 let popups = model.popups.clone();
                 let rules = model.rules.borrow().clone();
-                let did = model.recheck(&rules);
+                let did = model.recheck(&rules, reached);
                 let answer = match &run {
                     Some((_, handle)) => handle.recheck(),
                     None => app.router.recheck(),
@@ -1444,6 +1471,9 @@ fn a_router_does_what_the_model_of_its_stack_says() {
         blocked: goals.must("a page blocked an edit"),
         covered_blocked: goals.must("a covered page blocked its dismissal"),
         both_blocked: goals.must("a page and its shell blocked one edit"),
+        sent_over_hold: goals
+            .must("the guard, asked again, sent the Router on over a page that holds"),
+        last_held: goals.must("the last page was dismissed as it held"),
         refused: goals.must("the guard refused a navigation"),
         looped: goals.must("the guard sent a navigation in a loop"),
         cut: goals.must("the guard, asked again, took pages off"),

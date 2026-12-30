@@ -11,13 +11,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::matcher::{exists, gone};
-use flui_testing::scenario::{Tester, find};
+use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     BlockerCause, BlockerDecision, Guard, NavigationBlocker, Nested, Outlet, PageHandle,
-    PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouterError,
+    PageTransitions, ParallaxPageTransition, PopOutcome, PopScope, PopupRoute, Recheck, Restore,
+    RouterError,
 };
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -236,7 +238,8 @@ fn unsaved_in(
     )
     .restore(Restore::new(stack))
     .guard(move |change| guard(change.to()));
-    let mut t = Tester::mount(router);
+    let transitions = PageTransitions::new(router).page(Rc::new(ParallaxPageTransition::new()));
+    let mut t = Tester::mount(transitions);
     t.settle();
     (t, page)
 }
@@ -309,13 +312,19 @@ fn a_rechecks_redirect_asks_no_blocker() {
 /// The last page of a Router stays whatever is asked of it, so its blocker does
 /// not hear of an edit that takes nothing.
 #[test]
-fn the_blocker_of_the_last_page_hears_of_no_dismissal() {
-    let (t, page) = unsaved_in(vec![AppRoute::Draft], |_| Guard::Allow);
+fn the_blocker_of_the_last_page_hears_of_no_edit() {
+    let (mut t, page) = unsaved_in(vec![AppRoute::Draft], |_| Guard::Allow);
     let own = page.handle.take().expect("the page has a handle");
     let router = page.router.take().expect("the page read its router");
 
     assert_eq!(own.dismiss(), Ok(false));
     assert_eq!(router.pop(), Ok(false));
+    let finger = HeldPointer::touch();
+    let at = |x| LogicalPoint::new(x, 150.0);
+    finger.press(&mut t, at(4.0));
+    finger.sweep(&mut t, &[at(120.0), at(260.0), at(520.0)]);
+    finger.release(&mut t);
+    t.settle();
 
     assert!(page.asked.borrow().is_empty());
     assert_eq!(router.stack(), [AppRoute::Draft]);

@@ -403,6 +403,19 @@ fn a_blocker_holds_the_shell_of_the_branch_shown() {
     );
 }
 
+/// The page a slot of `Branches` shows alone does not leave by its handle, so
+/// its blocker does not hear of that.
+#[test]
+fn the_blocker_of_a_slots_only_page_hears_of_no_dismissal() {
+    let mut app = App::keeping(&["/user/7"]);
+    app.push("/user/3");
+    app.seen.blocks.set(true);
+    let page = app.page("user/3/");
+    assert_eq!(page.dismiss(), Ok(false));
+    assert_eq!(app.seen.blocked.get(), 0);
+    assert_eq!(app.stack(), ["/user/7", "/user/3"]);
+}
+
 /// An edit that changes only the `#[query]` of the bottom entry of a branch
 /// builds its shell from the new one.
 #[test]

@@ -1569,6 +1569,12 @@ impl NavigatorHandle {
         })
     }
 
+    /// Whether [`take_off`](Self::take_off) refuses `id`: it is the last page a Router
+    /// shows here.
+    pub(crate) fn keeps_last_page(&self, id: RouteId) -> bool {
+        self.removes_last_page(&self.shared.history.borrow_mut(), id)
+    }
+
     /// Pop the top route with no result.
     ///
     /// The popped route's future resolves with its `current_result()` fallback, or
@@ -2205,7 +2211,7 @@ impl NavigatorHandle {
         if self.user_gesture_in_progress() {
             return false;
         }
-        if !self.swipe_takes_one_entry(route) || self.page_stack_would_block_pop(route) {
+        if !self.swipe_takes_one_entry(route) {
             return false;
         }
         // The veto is *this* route's own, not the top of the stack's —
@@ -2219,6 +2225,10 @@ impl NavigatorHandle {
             )
         };
         if is_first || will_handle_pop_internally != Some(false) || vetoes_pop != Some(false) {
+            return false;
+        }
+        // Asked last: a swipe nothing would leave by is not a blocker's to hold.
+        if self.page_stack_would_block_pop(route) {
             return false;
         }
         self.route_modal(route)
