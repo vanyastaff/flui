@@ -833,6 +833,10 @@ mod tests {
     ///
     /// Red-check: return from `RecordTarget::seal` for an empty segment
     /// without clearing its clip table, and the last intern panics.
+    /// ```diff
+    /// src/record/batches.rs
+    /// -            self.segment.clip_table.clear();
+    /// ```
     #[test]
     fn a_full_clip_table_of_an_empty_segment_takes_the_next_clip() {
         let clip = |x: f32| {

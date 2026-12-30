@@ -92,6 +92,7 @@ mod socket;
 #[cfg(any(target_os = "linux", windows))]
 mod spoken;
 mod steps;
+mod time_line;
 mod trace;
 mod trace_bounds;
 mod trace_codegen;

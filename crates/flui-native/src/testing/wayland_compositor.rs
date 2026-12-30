@@ -532,6 +532,9 @@ pub enum Step {
     /// Remove the output at this place of the offer, with no `leave` to the
     /// surfaces on it.
     RemoveOutput(usize),
+    /// Remove the seat ([`Offer::seat`]), with no `leave` to what its pointer, keyboard or drag
+    /// is on.
+    RemoveSeat,
     /// The seat's pointer enters the toplevel's surface at this point.
     PointerEnter {
         /// Logical x on the surface.
@@ -541,6 +544,9 @@ pub enum Step {
     },
     /// The seat's keyboard enters the toplevel's surface.
     KeyboardEnter,
+    /// The modifiers the seat's keyboard holds down are these, as an XKB mask, whichever surface
+    /// it is on, or none.
+    Modifiers(u32),
     /// The seat's keyboard moves from the toplevel's surface to a popup's, as it does when one
     /// grabs.
     KeyboardEnterPopup {
@@ -1169,6 +1175,8 @@ struct Compositor {
     dragged_over: bool,
     /// The surface the pointer is on.
     pointed: Option<WlSurface>,
+    /// The seat, until it is removed.
+    seat: Option<GlobalId>,
     outputs: Vec<OutputSlot>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
@@ -1199,9 +1207,8 @@ impl Compositor {
         if let Some(version) = offer.gestures {
             display.create_global::<Self, ZwpPointerGesturesV1, ()>(version, ());
         }
-        if let Some(version) = offer.seat {
-            display.create_global::<Self, WlSeat, ()>(version, ());
-        }
+        let seat =
+            (offer.seat).map(|version| display.create_global::<Self, WlSeat, ()>(version, ()));
         if offer.tablet {
             display.create_global::<Self, ZwpTabletManagerV2, ()>(1, ());
         }
@@ -1258,6 +1265,7 @@ impl Compositor {
             data_devices: Vec::new(),
             dragged_over: false,
             pointed: None,
+            seat,
             outputs,
             pointers: Vec::new(),
             keyboards: Vec::new(),
@@ -1387,6 +1395,11 @@ impl Compositor {
                     display.remove_global::<Self>(global);
                 }
             }
+            Step::RemoveSeat => {
+                if let Some(global) = self.seat.take() {
+                    display.remove_global::<Self>(global);
+                }
+            }
             Step::PointerEnter { x, y } => {
                 let serial = self.next_serial();
                 let Some(toplevel) = &self.toplevel else {
@@ -1452,6 +1465,12 @@ impl Compositor {
                 for keyboard in &self.keyboards {
                     keyboard.enter(serial, &toplevel.surface, Vec::new());
                     keyboard.modifiers(serial, 0, 0, 0, 0);
+                }
+            }
+            Step::Modifiers(depressed) => {
+                let serial = self.next_serial();
+                for keyboard in &self.keyboards {
+                    keyboard.modifiers(serial, depressed, 0, 0, 0);
                 }
             }
             Step::KeyboardEnterPopup { popup } => {

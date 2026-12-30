@@ -56,6 +56,19 @@ fn holds_centre(star: &[(f64, f64)], even_odd: bool, x: u32, y: u32) -> Option<b
 /// Red-check: leave `TileVertex::pieces` without `HARD`, and the first frame has soft edges; have
 /// `clamp` answer for the point in `pathCoverage`, and the frame at four samples does; let
 /// `record_measured_run` join the two runs of tiles, and the neighbour gets no four-sample pass.
+/// ```diff
+/// src/record/path_tiles.rs
+/// -            vertex.pieces |= HARD;
+/// ```
+/// ```diff
+/// src/shaders/include/path_coverage.wgsl
+/// -    let point = in_reach + PATH_TIE * half_box;
+/// +    let point = nearest + PATH_TIE * half_box;
+/// ```
+/// ```diff
+/// src/record/command_ir.rs
+/// -                && self.path_geometry(&previous.kind) == self.path_geometry(&run)
+/// ```
 #[test]
 fn a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws() {
     let Some(mut bench) = Bench::new("hard tiles") else {
@@ -138,6 +151,11 @@ fn a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws() {
 /// pixel of it once: half transparent, they leave neither a gap nor a darker line.
 ///
 /// Red-check: put the point at the centre in `pathCoverage`, and both have the line.
+/// ```diff
+/// src/shaders/include/path_coverage.wgsl
+/// -    let point = in_reach + PATH_TIE * half_box;
+/// +    let point = in_reach;
+/// ```
 #[test]
 fn of_two_hard_paths_that_meet_through_centres_one_has_the_pixel() {
     let Some(mut bench) = Bench::new("hard tiles that meet") else {
@@ -173,6 +191,11 @@ fn of_two_hard_paths_that_meet_through_centres_one_has_the_pixel() {
 ///
 /// Red-check: draw the tiles of the stroke at its own width in `DrawBatcher::draw_path`, and it
 /// misses columns.
+/// ```diff
+/// src/record/batches/paths.rs
+/// -        let whole_pixels = (!paint.anti_alias).then(|| effective_stroke_paint(paint, state));
+/// +        let whole_pixels = false.then(|| effective_stroke_paint(paint, state));
+/// ```
 #[test]
 fn a_hard_stroke_thinner_than_a_pixel_has_no_gaps() {
     let Some(mut bench) = Bench::new("thin hard stroke") else {

@@ -1073,3 +1073,40 @@ pub(crate) fn a_hidden_window_keeps_no_popup_asked_for_meanwhile() {
     assert_eq!(ended, [Ended::Popup(1), Ended::Popup(0), Ended::Toplevel]);
     no_errors(&session);
 }
+
+/// A drag over a window whose seat the compositor removes leaves the window, which no `leave`
+/// tells it of: the drop area it lit goes dark.
+///
+/// Red-check: keep the drag until the next one enters.
+/// ```diff linux
+/// src/drag/linux/wayland.rs
+/// -failure.contain(|| self.leave_with_the_seat());
+/// ```
+pub(crate) fn a_drag_ends_with_its_seat() {
+    let session = open(Offer::default().seat(7).drags());
+    let drags = |session: &Session| -> Vec<&'static str> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::Input(PlatformInput::DragDrop(event)) => Some(event),
+                _ => None,
+            })
+            .map(|event| match event {
+                DragDropEvent::Entered { .. } => "entered",
+                DragDropEvent::Moved { .. } => "moved",
+                DragDropEvent::Exited { .. } => "exited",
+                DragDropEvent::Dropped { .. } => "dropped",
+            })
+            .collect()
+    };
+    session.compositor.play(Step::DragEnter {
+        popup: None,
+        x: 5.0,
+        y: 6.0,
+    });
+    session.turn_until("the drag", |session| drags(session) == ["entered"]);
+    session.compositor.play(Step::RemoveSeat);
+    session.turn_until("the drag to leave", |session| {
+        drags(session) == ["entered", "exited"]
+    });
+    no_errors(&session);
+}

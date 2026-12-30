@@ -459,6 +459,11 @@ mod tests {
     /// One axis magnified leaves the other's texels alone: no point is added along it.
     ///
     /// Red-check: compare the longer step with `1.0` in `TexelRead::new`.
+    /// ```diff
+    /// src/record/texel_read.rs
+    /// -        if longer < 1.0 + 1e-4 {
+    /// +        if longer < 1.0 {
+    /// ```
     #[test]
     fn an_image_at_its_own_size_reads_its_own_texels() {
         for side in 1..=512_u32 {
@@ -493,8 +498,18 @@ mod tests {
     /// Halving an image reads its second level alone, and a scale between two levels both,
     /// each by its share.
     ///
-    /// Red-check: read the next level for a share under `LEAST_SHARE`, or keep the nearer one
-    /// for a share that close to the whole.
+    /// Red-check: read the next level for a share under `LEAST_SHARE`.
+    /// ```diff
+    /// src/record/texel_read.rs
+    /// -        let mut far = (share >= LEAST_SHARE).then(|| after(level, near)).flatten();
+    /// +        let mut far = (share > 0.0).then(|| after(level, near)).flatten();
+    /// ```
+    /// Red-check: keep the nearer level for a share that close to the whole.
+    /// ```diff
+    /// src/record/texel_read.rs
+    /// -            && share > 1.0 - LEAST_SHARE
+    /// +            && share > 1.0
+    /// ```
     #[test]
     fn a_minified_image_reads_the_two_levels_about_its_scale() {
         let whole = [0.0, 0.0, 256.0, 256.0];
@@ -506,8 +521,9 @@ mod tests {
                 [quad, quad],
             ))
         };
-        // The last two stand off a level by the rounding of a quad drawn far from the origin.
-        for (quad, level) in [(128.0, 1), (64.0, 2), (32.0, 3), (128.01, 1), (127.99, 1)] {
+        // The last two stand off a level by less than `LEAST_SHARE` and more than a step of a share,
+        // as the rounding of a quad drawn far from the origin leaves them.
+        for (quad, level) in [(128.0, 1), (64.0, 2), (32.0, 3), (128.05, 1), (127.95, 1)] {
             assert_eq!(
                 at(quad),
                 Unpacked {
@@ -573,6 +589,13 @@ mod tests {
     /// the crop alone, for every crop of every size.
     ///
     /// Red-check: halve the bounds of `TexelWindow::halved` instead, and an odd size fails.
+    /// ```diff
+    /// src/record/texel_read.rs
+    /// -            let start = first.div_ceil(2);
+    /// -            let past = (end + 2).saturating_sub(reach) / 2;
+    /// +            let start = first / 2;
+    /// +            let past = end / 2;
+    /// ```
     #[test]
     fn a_crop_of_the_next_level_holds_only_what_the_crop_holds() {
         for size in 1..=40 {

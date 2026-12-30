@@ -105,7 +105,7 @@ These crates compose the rendering and platform substrate largely without knowin
 | `examples/showcase` | The README's screens and hero, held as goldens, operated and filmed by its `showcase_it` suite (`--features golden`) |
 | `examples/host_loop` | An application with a loop and a `wgpu` device of its own that shows a FLUI interface through `flui-embed` ([ADR-0554](adr/ADR-0554-an-application-that-runs-its-own-loop-turns-an-interface-and-draws-it-on-its-own-device.md)) |
 | `tools/desktop-mcp` | MCP server that drives desktop apps from the outside (windows, screenshots, UI Automation, real input) for agent testing |
-| `tools/flui-inspector` | The window `flui inspect` opens beside a running app: its trees joined to each other, its picture with what a click hits, the properties of a node, and its last frames with what led to each; or, with `--trace`, the steps of a recorded driver session with the window before and after each; built on the facade and `flui-driver` |
+| `tools/flui-inspector` | The window `flui inspect` opens beside a running app: its trees joined to each other, its picture with what a click hits, the properties of a node, its last frames with what led to each, and the time line of its work while it records one; or, with `--trace`, the steps of a recorded driver session with the window before and after each; built on the facade and `flui-driver` |
 | `tools/test-desktop` | The program nextest starts each Windows test through, on a desktop of its own (ADR-0355) |
 | `tools/red-checks` | Applies the break that a test's `Red-check:` diff names and runs the test, which must fail ([testing](testing.md#a-break-a-test-names)) |
 

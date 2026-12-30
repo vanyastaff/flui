@@ -105,6 +105,12 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
 /// frame leaves: a patch at another scale would stand out of the picture around it.
 ///
 /// Red-check: judge the magnification over `FramePainter::clip_bounds`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -.largest_scale(viewport)
+/// +.largest_scale(self.clip_bounds())
+/// ```
 #[test]
 fn a_projective_layers_scale_does_not_follow_its_clip() {
     let map_under = |clip: Rect<f64>| {
@@ -194,6 +200,12 @@ fn a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check() 
 /// its derivatives over the same quads of pixels, wherever the layer shows.
 ///
 /// Red-check: round the move to whole pixels in `FramePainter::open_projection`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -let origin = pivot + 2.0 * ((shown - pivot) / 2.0).round();
+/// +let origin = pivot + (shown - pivot).round();
+/// ```
 #[test]
 fn a_projective_layers_input_moves_by_an_even_number_of_pixels() {
     let (device, queue) = crate::tests::support::test_device_and_queue("Projective move");
@@ -219,6 +231,18 @@ fn a_projective_layers_input_moves_by_an_even_number_of_pixels() {
 /// as large as any of its plane does. Under a scale outside the layer the box is as much larger.
 ///
 /// Red-check: leave the extent out of `FramePainter::open_projection`, or the transform outside.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -PlaneMap::Projective(plane) => self.open_projection(plane, layer.extent()),
+/// +PlaneMap::Projective(plane) => self.open_projection(plane, None),
+/// ```
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -let part = projection.shown_part(viewport, Some((device, held)))?;
+/// +let part = projection.shown_part(viewport, Some((DMat3::IDENTITY, held)))?;
+/// ```
 #[test]
 fn a_projective_layer_is_drawn_as_large_as_its_box_shows() {
     let (device, queue) = crate::tests::support::test_device_and_queue("Projective extent");
@@ -285,6 +309,14 @@ fn a_projective_layer_is_drawn_as_large_as_its_box_shows() {
 /// where the window shows it: what the filter reads lies about that, not about the corner.
 ///
 /// Red-check: lay `input_limit` about `origin` in `FramePainter::open_projection`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -let input_limit = Rect::from_ltrb(
+/// +let _ = middle;
+/// +let middle = origin;
+/// +let input_limit = Rect::from_ltrb(
+/// ```
 #[test]
 fn a_projective_layer_whose_box_begins_far_off_is_drawn_where_it_shows() {
     let shown_with = |extent: Rect<f64>| {
@@ -330,6 +362,13 @@ fn a_projective_layer_whose_box_begins_far_off_is_drawn_where_it_shows() {
 /// the near one.
 ///
 /// Red-check: lay `input_limit` about the middle alone in `FramePainter::open_projection`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -middle.clamp(nearest - reach, nearest + reach)
+/// +let _ = (nearest, reach);
+/// +middle
+/// ```
 #[test]
 fn a_projective_layer_too_long_for_a_texture_keeps_its_near_end() {
     let support_of = |length: f64| {

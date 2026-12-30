@@ -78,10 +78,20 @@ fn frame(gpu: &Gpu, painter: &mut FramePainter, scene: &flui_layer::Scene) -> (G
 /// first frame creates the shadow, scene and material groups; a warm frame
 /// creates none.
 ///
-/// Red-check: give every instance a batch of its own in
-/// `InstanceBatcher::push` and the thousand-cube frame draws about 2 000
-/// calls more; drop the cache lookup in `BindGroupCache::material` and the
-/// warm frame creates a group.
+/// Red-check: give every instance a batch of its own in `InstanceBatcher::push` and the
+/// thousand-cube frame draws about 2 000 calls more.
+/// ```diff
+/// src/replay/scene3d/batches.rs
+/// - let index = *self.batch_index.entry(key).or_insert(next);
+/// + let index = next;
+/// ```
+/// Red-check: drop the cache lookup in `BindGroupCache::material` and the warm frame creates a
+/// group.
+/// ```diff
+/// src/replay/scene3d/bindings.rs
+/// - if let Some(cached) = self.materials.get_mut(material) {
+/// + if let Some(cached) = self.materials.get_mut(material).filter(|_| false) {
+/// ```
 #[test]
 fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
     let Some(gpu) = gpu_or_skip() else {
@@ -126,8 +136,20 @@ fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
 /// A frame of ten scenes, two for each of five environment maps, one with a sun that casts and one
 /// without, makes its groups once: a warm frame creates none, however many maps it shows.
 ///
-/// Red-check: bind the stand-in for every map and the cold frame makes eight groups fewer; keep
-/// four scene groups and the warm frame makes ten anew.
+/// Red-check: bind the stand-in for every map and the cold frame makes eight groups fewer.
+/// ```diff
+/// src/replay/scene3d/pbr.rs
+/// - environment: environment.unwrap_or(fallbacks.no_environment),
+/// + environment: fallbacks.no_environment,
+/// ```
+/// Red-check: keep four scene groups and the warm frame makes ten anew.
+/// ```diff
+/// src/replay/scene3d/bindings.rs
+/// + if self.scene.len() >= 4 {
+/// +     self.scene.clear();
+/// + }
+///   self.scene.insert(
+/// ```
 #[test]
 fn a_warm_frame_of_five_environments_creates_no_bind_group() {
     let Some(gpu) = gpu_or_skip() else {
@@ -215,9 +237,13 @@ fn lit_quads(count: usize) -> flui_layer::Scene {
 /// accumulation draw and the resolve, whatever the count. Point and spot
 /// lights add no pass and no draw.
 ///
-/// Red-check: give every instance a batch of its own in
-/// `InstanceBatcher::push` and the thousand-quad frame draws about 1 000
-/// calls more.
+/// Red-check: give every instance a batch of its own in `InstanceBatcher::push` and the
+/// thousand-quad frame draws about 1 000 calls more.
+/// ```diff
+/// src/replay/scene3d/batches.rs
+/// - let index = *self.batch_index.entry(key).or_insert(next);
+/// + let index = next;
+/// ```
 #[test]
 fn a_thousand_lit_half_translucent_instances_draw_once_per_batch_per_pass() {
     let Some(gpu) = gpu_or_skip() else {
@@ -277,8 +303,16 @@ fn viewports_of_six_sizes(eye_x: f64) -> flui_layer::Scene {
 /// A frame of 3D viewports of any number of sizes draws them into the textures
 /// the frame before it drew them into (ADR-0542 §2).
 ///
-/// Red-check: bound the attachments the passes share at four entries and
-/// every frame creates the twelve of these scenes anew.
+/// Red-check: bound the attachments the passes share at four entries and every frame creates them
+/// anew.
+/// ```diff
+/// src/resources/pass_attachments.rs
+/// + if self.entries.len() >= 4 {
+/// +     let gone = self.entries.remove(0);
+/// +     self.held_bytes = self.held_bytes.saturating_sub(gone.bytes);
+/// + }
+///   self.entries.push(Entry {
+/// ```
 #[test]
 fn a_warm_frame_of_many_viewport_sizes_creates_no_texture() {
     let Some(gpu) = gpu_or_skip() else {
@@ -305,6 +339,11 @@ fn a_warm_frame_of_many_viewport_sizes_creates_no_texture() {
 /// be seen: of the six faces of a cube looked at square, one; with double-sided faces, all.
 ///
 /// Red-check: answer `true` for every surface in `surfaces_seen`.
+/// ```diff
+/// src/replay/scene3d/visibility.rs
+/// - *seen = *seen || scene.may_show(instance, aspect);
+/// + *seen = true;
+/// ```
 #[test]
 fn a_face_turned_away_from_the_camera_draws_no_surface() {
     let Some(gpu) = gpu_or_skip() else {

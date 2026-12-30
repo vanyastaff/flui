@@ -870,6 +870,12 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
 /// without the boxes (ADR-0461 §4).
 ///
 /// Red-check: admit the depth through `take` and the path draws at one sample.
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -            .take_spare_attachment(ctx.viewport_size, OCCLUDER_DEPTH, Samples::One);
+/// +            .take_pass_attachments(ctx.viewport_size.0, ctx.viewport_size.1, [OCCLUDER_DEPTH], Samples::One)
+/// +            .map(|[view]| view);
+/// ```
 #[test]
 fn a_granted_early_z_depth_refuses_no_later_pass() {
     let Some((device, queue)) =

@@ -114,6 +114,11 @@ fn three_frames(scenes: [&Scene; 3]) -> ([u64; 3], usize) {
 /// full frame a track that moves most of the window forces runs no 3D pass over it.
 ///
 /// Red-check: drop the lookup in `prepare_scene3d` and the third frame renders.
+/// ```diff
+/// src/replay/scene3d/pbr.rs
+/// -                .look_up(key, scene)
+/// +                .look_up(key, scene).filter(|_| false)
+/// ```
 #[test]
 fn a_still_scene_runs_no_pass_on_a_track_frame() {
     let (mut context, [slot]) = offscreen_slots();
@@ -139,6 +144,11 @@ fn a_still_scene_runs_no_pass_on_a_track_frame() {
 ///
 /// Red-check: note the open frame's renders as the previous ones on every commit,
 /// walked or not, and the third walk renders again.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        if std::mem::take(&mut self.walked) {
+/// +        if std::mem::take(&mut self.walked) | true {
+/// ```
 #[test]
 fn a_still_scene_runs_no_pass_under_overlapping_damage() {
     let (mut context, slot, _window, _refused) =
@@ -198,8 +208,13 @@ fn a_still_scene_runs_no_pass_under_overlapping_damage() {
 /// A scene built again each frame with the same content keys alike and hits: the key
 /// holds the content hash, and a hit compares the scenes by `PartialEq`, not by id.
 ///
-/// Red-check: key the image by the scene's id, or compare the kept scene by pointer,
-/// and the rebuilt scene never hits.
+/// Red-check: compare the kept scene by pointer alone, and the rebuilt scene never
+/// hits.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        std::ptr::eq(Arc::as_ptr(&self.scene), scene) || *self.scene == *scene
+/// +        std::ptr::eq(Arc::as_ptr(&self.scene), scene)
+/// ```
 #[test]
 fn an_equal_rebuilt_scene_hits() {
     let scenes = [0, 1, 2].map(|_| drawing(&quad_scene(0.0)));
@@ -212,6 +227,13 @@ fn an_equal_rebuilt_scene_hits() {
 /// A scene whose camera moved since it was kept misses and renders.
 ///
 /// Red-check: answer any kept image whatever its key, and the moved camera hits.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        if let Some(image) = self.kept.get_mut(key)
+/// -            && image.shows(scene)
+/// -        {
+/// +        if let Some(image) = self.kept.values_mut().next() {
+/// ```
 #[test]
 fn a_changed_camera_renders_again() {
     let still = drawing(&quad_scene(0.0));
@@ -225,6 +247,11 @@ fn a_changed_camera_renders_again() {
 ///
 /// Red-check: leave the logical size out of `SceneImageKey`, and the image of the old
 /// logical size is handed back.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -            logical: (viewport.logical.0.to_bits(), viewport.logical.1.to_bits()),
+/// +            logical: (0, 0),
+/// ```
 #[test]
 fn a_new_logical_size_renders_again() {
     let scene3d = quad_scene(0.0);
@@ -241,6 +268,11 @@ fn a_new_logical_size_renders_again() {
 /// A scene whose camera moves every frame renders every frame and keeps nothing.
 ///
 /// Red-check: admit an image on its first render and the slot keeps one each frame.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        if !self.previous.contains(&key) {
+/// +        if false {
+/// ```
 #[test]
 fn an_orbiting_scene_is_never_admitted() {
     let (mut context, [slot]) = offscreen_slots();
@@ -258,6 +290,11 @@ fn an_orbiting_scene_is_never_admitted() {
 ///
 /// Red-check: keep an image when it is admitted rather than at the commit and the
 /// failed frame leaves one keyed.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        self.admitted.push((key, image));
+/// +        self.kept.insert(key, image);
+/// ```
 #[test]
 fn a_failed_frame_keys_nothing() {
     let (mut context, [slot]) = offscreen_slots();
@@ -285,6 +322,19 @@ fn a_failed_frame_keys_nothing() {
 /// Red-check: leave the open frame's admissions in place when it unwinds, and the next
 /// frame finds the unwound one's image and keys it without a render; leave the lent
 /// cache with the torn painter, and the slot forgets the noted render and keeps nothing.
+/// ```diff
+/// src/painter.rs
+/// -            .discard();
+/// +            ;
+/// ```
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        scene_images::take_back(&mut self.slots, &mut painter);
+/// +        if drawn.is_some() {
+/// +            scene_images::take_back(&mut self.slots, &mut painter);
+/// +        }
+///          #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+/// ```
 #[test]
 fn an_unwound_frame_keys_nothing() {
     let (mut context, [slot]) = offscreen_slots();
@@ -314,8 +364,22 @@ fn an_unwound_frame_keys_nothing() {
 /// not be loaded, of any of its three maps, or instances past what the frame buffer
 /// holds. Each renders on every frame.
 ///
-/// Red-check: drop any one of the `complete` checks in `prepare_scene3d`, and its scene
-/// is kept by the second frame.
+/// Red-check: take a material map that did not load, or instances cut to the frame
+/// buffer, as complete, and the scene is kept by the second frame.
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -                complete &= loaded.is_some();
+/// +                let _ = loaded.is_some();
+/// ```
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -            complete &= image.is_none() || view.is_some();
+/// ```
+/// ```diff
+/// src/replay/scene3d/pbr.rs
+/// -        let complete = drawn.len() == scene.instances().len()
+/// +        let complete = true
+/// ```
 #[test]
 fn an_incomplete_render_is_never_kept() {
     let (mut context, _factory) = noop_context();
@@ -387,6 +451,11 @@ fn an_incomplete_render_is_never_kept() {
 /// the frame it shows change.
 ///
 /// Red-check: let every scene take part and the surface scene is kept.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -                    _ => false,
+/// +                    _ => true,
+/// ```
 #[test]
 fn a_scene_with_a_display_list_surface_is_never_kept() {
     let mut surface = Canvas::new();
@@ -412,6 +481,11 @@ fn a_scene_with_a_display_list_surface_is_never_kept() {
 /// Red-check: lend every slot's cache with none drawing, so frames draw with the
 /// painter's own, and the slots' frames overwrite each other's renders: nothing is
 /// admitted.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        scene_images::lend(&mut self.slots, painter, Some(slot));
+/// +        scene_images::lend(&mut self.slots, painter, None);
+/// ```
 #[test]
 fn two_windows_keep_their_own_images() {
     let (mut context, slots) = offscreen_slots::<2>();
@@ -438,6 +512,12 @@ fn two_windows_keep_their_own_images() {
 /// scene renders again.
 ///
 /// Red-check: let the cache evict nothing and the scene hits after the eviction.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        while released < need {
+/// +        while released < 0 {
+///              let Some(oldest) = self
+/// ```
 #[test]
 fn a_budget_eviction_renders_the_scene_again() {
     let (mut context, [slot]) = offscreen_slots();
@@ -465,6 +545,21 @@ fn a_budget_eviction_renders_the_scene_again() {
 /// Red-check: drop the count in `note_clamped` and the reports count none; drop the
 /// slot's warned flag and every frame warns; drop the material surface's count in
 /// `record_spatial_draw` and each frame counts two.
+/// ```diff
+/// src/replay/scene3d.rs
+/// -        .count_viewports_clamped(u64::from(textures));
+/// +        ;
+/// ```
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        !std::mem::replace(&mut self.clamp_warned, true)
+/// +        !self.clamp_warned
+/// ```
+/// ```diff
+/// src/painter/scene3d.rs
+/// -            clamped = clamped.saturating_add(smaller);
+/// +            let _ = smaller;
+/// ```
 #[test]
 fn a_clamped_scene_is_counted_each_frame_and_warned_once() {
     let warnings = Arc::new(AtomicUsize::new(0));
@@ -543,6 +638,16 @@ fn counted_bytes(context: &mut GpuContext) -> u64 {
 ///
 /// Red-check: report a cache's kept bytes as none, or size the key's image wrong, and
 /// the holder reads another count.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        report.held(kind, MemoryClass::Cache, cache.kept_bytes);
+/// +        report.held(kind, MemoryClass::Cache, 0);
+/// ```
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        u64::from(self.px.0) * u64::from(self.px.1) * texel
+/// +        u64::from(self.px.0) * u64::from(self.px.1)
+/// ```
 #[test]
 fn the_ledger_counts_the_kept_images_under_their_holder() {
     let (mut context, slots) = offscreen_slots::<2>();
@@ -562,6 +667,15 @@ fn the_ledger_counts_the_kept_images_under_their_holder() {
 ///
 /// Red-check: answer `memory()` and the give-back through a painter alone, and the
 /// slot's image is neither counted nor released.
+/// ```diff
+/// src/gpu_context.rs
+/// -        self.reclaim_unlent_scene_images(level);
+/// ```
+/// ```diff
+/// src/gpu_context/scene_images.rs
+/// -        self.with_unlent_scene_images(|ledger, caches| ledger.measure(&mut [caches]))
+/// +        None
+/// ```
 #[test]
 fn a_torn_painter_leaves_the_kept_images_counted_and_reclaimable() {
     let scene = drawing(&quad_scene(0.0));
@@ -635,6 +749,20 @@ fn evict_oldest_image(context: &mut GpuContext) {
 /// Red-check: take the newest image in `evict_oldest_in`, and the image kept last goes
 /// first; leave a hit's use tick or the cache's draw tick unstamped, and the image hit
 /// last goes first.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -            .min();
+/// +            .max();
+/// ```
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -            image.used = self.now;
+/// ```
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -            cache.now = now;
+/// +            let _ = (cache, now);
+/// ```
 #[test]
 fn eviction_takes_the_image_used_longest_ago_across_slots() {
     let scenes = [drawing(&quad_scene(0.0)), drawing(&quad_scene(0.5))];
@@ -661,6 +789,15 @@ fn eviction_takes_the_image_used_longest_ago_across_slots() {
 ///
 /// Red-check: leave a hit's use tick unstamped and the image in use ages out and
 /// renders again; give the cache no idle age and the unused image stays.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -            image.used = self.now;
+/// ```
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -    (class == MemoryClass::Cache).then_some(IDLE_EVICTION_DRAWS)
+/// +    None
+/// ```
 #[test]
 fn an_idle_image_ages_out_and_one_in_use_stays() {
     let (mut context, [slot]) = offscreen_slots();
@@ -693,6 +830,21 @@ fn an_idle_image_ages_out_and_one_in_use_stays() {
 ///
 /// Red-check: drop a detached cache without handing its bytes to the ledger, in
 /// `detach`, in the take-back or in `retire_unlent_cache`, and nothing retires.
+/// ```diff
+/// src/gpu_context.rs
+/// -                painter.scene_images_mut().drop_detached(scene_images);
+/// +                drop(scene_images);
+/// ```
+/// ```diff
+/// src/gpu_context/scene_images.rs
+/// -            None => painter.scene_images_mut().drop_detached(cache),
+/// +            None => drop(cache),
+/// ```
+/// ```diff
+/// src/gpu_context/scene_images.rs
+/// -            Some(ledger) => cache.retire_on(ledger),
+/// +            Some(_) => drop(cache),
+/// ```
 #[test]
 fn a_detached_slots_images_retire_through_the_ledger() {
     let (mut context, slots) = offscreen_slots::<2>();
@@ -755,6 +907,10 @@ fn a_detached_slots_images_retire_through_the_ledger() {
 ///
 /// Red-check: keep a slot's scene images when it leaves its device, and the image of
 /// the old device stays kept.
+/// ```diff
+/// src/gpu_context/slots.rs
+/// -        self.scene_images = SceneImageCache::default();
+/// ```
 #[test]
 fn a_new_device_drops_the_kept_images() {
     let (mut context, [slot]) = offscreen_slots();
@@ -779,9 +935,14 @@ fn a_new_device_drops_the_kept_images() {
 /// reconfigure owes (ADR-0477 §3).
 ///
 /// Red-check: drop `record.scene_images.clear()` from
-/// `GpuContext::set_display_color` and `headroom` from `SceneImageKey::of`,
-/// and the frame after the reconfigure composites the old headroom's image
-/// with zero 3D passes.
+/// `GpuContext::set_display_color`, and the slot keeps the old headroom's image
+/// after the headroom changed.
+/// ```diff
+/// src/gpu_context.rs
+/// -                    record.scene_images.clear();
+///                  }
+///                  configured
+/// ```
 #[test]
 fn a_change_of_headroom_drops_kept_scene3d_images() {
     use flui_painting::paint::{
@@ -908,6 +1069,14 @@ fn a_change_of_headroom_drops_kept_scene3d_images() {
 /// Red-check: leave `record.scene_images` intact on `release` and guard
 /// `restore`'s clear with `before.is_some_and(...)`, and the kept `h = 2`
 /// image survives `release -> set_display_color(4.0) -> restore`.
+/// ```diff
+/// src/gpu_context.rs
+///              window.release();
+/// -            record.scene_images.clear();
+/// @@
+/// -        let headroom_changed = before != window.headroom();
+/// +        let headroom_changed = before.is_some_and(|prev| window.headroom() != Some(prev));
+/// ```
 #[test]
 fn release_and_restore_with_new_headroom_drops_kept_scene3d_images() {
     use flui_painting::paint::{

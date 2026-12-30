@@ -174,9 +174,30 @@ fn white_paint(shader: &Shader) -> Paint {
 /// they were drawn in, take one pass with them and no clip mask, and a second frame binds the
 /// groups the first one made.
 ///
-/// Red-check: leave out `ShaderFill` in `run_clip`'s `reads_slot` and the clip takes a mask; make
-/// `PassKind::beside` refuse `Fills` beside `Any` and each fill takes a pass; drop `keep_tiled`
-/// or `keep_of_program` and the second frame makes groups.
+/// Red-check: say in `run_clip` that a fill reads no slot and the clip takes a mask.
+/// ```diff
+/// src/replay/flush/run_clip.rs
+/// -        DrawRun::ShaderFill(_) => true,
+/// +        DrawRun::ShaderFill(_) => false,
+/// ```
+/// Red-check: make `PassKind::beside` refuse `Fills` beside `Any` and each fill takes a pass.
+/// ```diff
+/// src/replay/flush/ordered.rs
+/// -            (Self::SteppedFills, _) | (_, Self::SteppedFills) => None,
+/// +            (Self::SteppedFills, _) | (_, Self::SteppedFills) => None,
+/// +            (Self::Fills, Self::Any) | (Self::Any, Self::Fills) => None,
+/// ```
+/// Red-check: drop `keep_tiled` and the second frame makes groups.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -        self.image_bindings
+/// -            .keep_tiled(read, loaded.generation, textures.clone());
+/// ```
+/// Red-check: drop `keep_of_program` and it makes them too.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -        self.image_bindings.keep_of_program(read, textures.clone());
+/// ```
 #[test]
 fn fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups() {
     let Some(mut frames) = Frames::new() else {
@@ -240,6 +261,11 @@ fn fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups
 ///
 /// Red-check: leave the scissor uncut in `ShaderFill::under` and the ring about the box, which its
 /// quad reaches into, is erased.
+/// ```diff
+/// src/record/command_ir/shader_fills.rs
+/// -            self.scissor = Some(self.scissor.map_or(pixels, |cut| cut.intersection(pixels)));
+/// +            let _ = pixels;
+/// ```
 #[test]
 fn a_fill_that_replaces_leaves_the_pixels_beside_its_box() {
     let Some(mut frames) = Frames::new() else {
@@ -286,7 +312,21 @@ fn a_fill_that_replaces_leaves_the_pixels_beside_its_box() {
 /// under a blend that goes with the pass, one that keeps the coverage apart and one that reads
 /// the destination.
 ///
-/// Red-check: leave `clip` out of the uniforms a fill writes and the corners are filled.
+/// Red-check: leave `clip` out of the uniforms an image's fill writes and its corners are filled.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -                .bits(),
+/// -            ],
+/// -            clip: fill.clip,
+/// +                .bits(),
+/// +            ],
+/// +            clip: crate::record::clip_slot::ClipSlot::NONE,
+/// ```
+/// Red-check: leave it out of a program's and its corners are.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -        host.clip = fill.clip;
+/// ```
 #[test]
 fn a_fill_is_cut_by_a_slot_as_by_a_mask() {
     let Some(mut frames) = Frames::new() else {
@@ -333,8 +373,21 @@ fn a_fill_is_cut_by_a_slot_as_by_a_mask() {
 /// A stroke by a shader that crosses itself covers each pixel once, over the fill before it and
 /// under the fill after it, all three recorded side by side.
 ///
-/// Red-check: let `DrawSegment::record_measured_run` join runs whose `fill_pass` differs, or
-/// `PassKind::beside` put `SteppedFills` beside `Fills`, and the crossing is covered twice.
+/// Red-check: let `DrawSegment::record_measured_run` join runs whose `fill_pass` differs, and the
+/// crossing is covered twice.
+/// ```diff
+/// src/record/command_ir.rs
+/// -            self.fill_pass(&previous.kind) == self.fill_pass(&run)
+/// -                && self.edge_blend(&previous.kind) == self.edge_blend(&run)
+/// +            self.edge_blend(&previous.kind) == self.edge_blend(&run)
+/// ```
+/// Red-check: let `PassKind::beside` put `SteppedFills` beside `Fills`, and it is too.
+/// ```diff
+/// src/replay/flush/ordered.rs
+/// -            (Self::SteppedFills, _) | (_, Self::SteppedFills) => None,
+/// +            (Self::SteppedFills, Self::Fills) | (Self::Fills, Self::SteppedFills) => Some(Self::Fills),
+/// +            (Self::SteppedFills, _) | (_, Self::SteppedFills) => None,
+/// ```
 #[test]
 fn a_shaders_stroke_covers_once_between_two_fills() {
     let Some(mut frames) = Frames::new() else {
@@ -378,8 +431,13 @@ fn a_shaders_stroke_covers_once_between_two_fills() {
 /// A program masks a layer as a gradient of its colour does, the edges of a box between pixels
 /// among them, and in a pass over the layer alone: no copy of what the layer holds.
 ///
-/// Red-check: leave the mask out of `whole_pixels` in `DrawBatcher::push_shader_fill` and each
-/// mode that keeps its coverage apart copies the layer.
+/// Red-check: leave the mask out of `whole_pixels` in `ShaderFill::under` and each mode that keeps its
+/// coverage apart copies the layer.
+/// ```diff
+/// src/record/command_ir/shader_fills.rs
+/// -        if self.is_mask() {
+/// +        if self.is_mask() && false {
+/// ```
 #[test]
 fn a_program_masks_a_layer_as_a_gradient_does_without_a_copy() {
     let Some(mut frames) = Frames::new() else {
@@ -425,8 +483,13 @@ fn a_program_masks_a_layer_as_a_gradient_does_without_a_copy() {
 /// A program that asks for a row past those its draw was given reads zero, not what the draw
 /// after it wrote.
 ///
-/// Red-check: take the bound out of `flui_uniform` in `fragment_program_host.wgsl` and the
-/// program reads the box of the second fill.
+/// Red-check: take the bound out of `flui_uniform` in `fragment_program_host.wgsl` and the program
+/// reads the box of the second fill.
+/// ```diff
+/// src/shaders/fragment_program_host.wgsl
+/// -    if (index >= flui_host.flags.y) {
+/// +    if (index >= 100000u) {
+/// ```
 #[test]
 fn a_program_reads_zero_past_its_own_uniforms() {
     let Some(mut frames) = Frames::new() else {
@@ -460,9 +523,23 @@ fn a_program_reads_zero_past_its_own_uniforms() {
 /// Frames of flat fills under modes, clips and boxes drawn at random look the same whether an
 /// image, a program or a gradient gives the colour.
 ///
-/// Red-check: say of a fill with round corners that it covers whole pixels
-/// (`ShaderFill::pixels_of_its_box`), or give a program's box the bounds it was recorded with, and
-/// frames differ.
+/// Red-check: say of a fill with round corners that it covers whole pixels, and frames differ.
+/// ```diff
+/// src/record/command_ir/shader_fills.rs
+/// -        if !square || !matches!(self.geometry, ShaderFillGeometry::Box) {
+/// +        let _ = square;
+/// +        if !matches!(self.geometry, ShaderFillGeometry::Box) {
+/// ```
+/// Red-check: give a program's box the bounds it was recorded with, and they differ too.
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+/// -                Self::dispatch_shader_fill(target.segment, state, bounds, paint, geometry, fill);
+/// +                let bounds = match fill {
+/// +                    ShaderFillPaint::Program { .. } => recorded,
+/// +                    _ => bounds,
+/// +                };
+/// +                Self::dispatch_shader_fill(target.segment, state, bounds, paint, geometry, fill);
+/// ```
 #[test]
 fn fills_drawn_at_random_look_as_gradients_do() {
     let Some(mut frames) = Frames::new() else {
@@ -526,8 +603,23 @@ fn fills_drawn_at_random_look_as_gradients_do() {
 /// A program fills the pixels its box is fitted to, as a gradient of its colour does, while its
 /// `uv` stays over the box that was drawn.
 ///
-/// Red-check: hand `dispatch_shader_fill` the recorded bounds for a program and the sides of the
-/// box are half covered; leave `uv_box` at the whole of the bounds and `uv` moves with them.
+/// Red-check: hand `dispatch_shader_fill` the recorded bounds for a program and the sides of the box
+/// are half covered.
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+/// -                Self::dispatch_shader_fill(target.segment, state, bounds, paint, geometry, fill);
+/// +                let bounds = match fill {
+/// +                    ShaderFillPaint::Program { .. } => recorded,
+/// +                    _ => bounds,
+/// +                };
+/// +                Self::dispatch_shader_fill(target.segment, state, bounds, paint, geometry, fill);
+/// ```
+/// Red-check: leave `uv_box` at the whole of the bounds and `uv` moves with them.
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+/// -            Shader::Fragment(program) => Some(program_over(bounds, recorded, program)),
+/// +            Shader::Fragment(program) => Some(program_over(bounds, bounds, program)),
+/// ```
 #[test]
 fn a_programs_box_is_fitted_to_the_grid_and_its_uv_is_not() {
     let Some(mut frames) = Frames::new() else {

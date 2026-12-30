@@ -314,6 +314,11 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
 /// path on both devices.
 ///
 /// Red-check: take the coverage out of a mode's weight in `fragment_weighted.wgsl`.
+/// ```diff
+/// src/shaders/include/fragment_weighted.wgsl
+/// -    sources.destination_weight = vec4<f32>(1.0 - coverage) + coverage * weight;
+/// +    sources.destination_weight = weight;
+/// ```
 fn every_mode_drawn_in_place_matches_the_coverage_correct_definition(
     native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
@@ -806,6 +811,11 @@ fn cropped_fragment_clip_origin_matches_attachment(
 /// coverage: on a device that blends from two sources and on one that does not.
 ///
 /// Red-check: draw `SourceFactor::DestinationAlpha` with the state of `SourceFactor::One`.
+/// ```diff
+/// src/pipelines/variants.rs
+/// -            SourceFactor::DestinationAlpha => wgpu::BlendFactor::DstAlpha,
+/// +            SourceFactor::DestinationAlpha => wgpu::BlendFactor::One,
+/// ```
 fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
     native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
@@ -868,6 +878,16 @@ fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
 ///
 /// Red-check: isolate at one sample in `draw_tess_apart` or in `draw_gradients_apart`, and an
 /// edge pixel is whole or none.
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -            TessellatedEdges::from_present(batch.edges == TessEdges::Free),
+/// +            TessellatedEdges::Absent,
+/// ```
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -                    TessellatedEdges::from_present(run.mesh.is_some()),
+/// +                    TessellatedEdges::Absent,
+/// ```
 fn an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass(
     native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
@@ -884,9 +904,10 @@ fn an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass(
                 &Paint::fill(Color::rgba(200, 120, 60, 200)).with_anti_alias(false),
             );
             if is_masked {
-                // Two rounded clips are past what one slot holds.
-                for (inset, radius) in [(0.0, 4.0), (-0.5, 3.0)] {
-                    let cut = Rect::from_xywh(2.0, 2.0, 32.5, 44.0).inflate(inset, inset);
+                // Two rounded clips are past what one slot holds where each cuts the shape: one by
+                // its side, the other by a corner.
+                for (right, radius) in [(34.5, 4.0), (36.0, 16.0)] {
+                    let cut = Rect::from_ltrb(2.0, 2.0, right, 46.0);
                     canvas.clip_rrect_with(
                         RRect::from_rect_circular(cut, radius),
                         ClipOp::Intersect,

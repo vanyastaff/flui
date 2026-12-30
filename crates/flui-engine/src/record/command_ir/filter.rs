@@ -828,6 +828,12 @@ mod tests {
     /// map shrinks while it enlarges the other included.
     ///
     /// Red-check: charge the area of the input.
+    /// ```diff
+    /// src/record/command_ir/filter.rs
+    /// -        (mean * frame.width() * frame.height()).ceil() as usize
+    /// +        let _ = mean;
+    /// +        (self.input_limit.width() * self.input_limit.height()).ceil() as usize
+    /// ```
     #[test]
     fn a_projective_pass_is_charged_the_samples_it_takes() {
         let output = FilterFrame {

@@ -91,9 +91,14 @@ fn recorded_and_hit(counters: &RasterCounters) -> (u64, u64) {
 /// leaves the recording cache's other entries: each frame evicts the image
 /// the frame before drew and still replays every static chunk.
 ///
-/// Red-check: advance the recording epoch in `FramePainter::follow_eviction`
-/// when the texture cache lost a placement, and every frame records the
-/// static chunks again.
+/// Red-check: advance the recording epoch in `FramePainter::follow_eviction` when
+/// the texture cache lost a placement, and every frame records the static chunks
+/// again.
+/// ```diff
+/// src/painter/memory.rs
+///                  .retain_placed_image_bindings(self.resources.texture_cache());
+/// +            self.recording_cache.advance_epoch();
+/// ```
 #[test]
 fn an_image_animated_over_a_full_budget_keeps_the_other_recordings() {
     const STATIC: u32 = 8;
@@ -172,10 +177,18 @@ fn an_image_animated_over_a_full_budget_keeps_the_other_recordings() {
 /// The ledger's order evicts the image no frame drew longest first: not the
 /// one drawn first, which a later frame drew again.
 ///
-/// Red-check: let `TextureCache::evict` take every entry older than the
-/// current draw, newest first, rather than those before the tick the order
-/// names, and the image drawn last goes. Either half alone keeps the order:
-/// the ledger names the oldest tick, and the cache sorts its candidates.
+/// Red-check: let `TextureCache::evict` take every entry older than the current
+/// draw, newest first, rather than those before the tick the order names, and the
+/// image drawn last goes. Either half alone keeps the order: the ledger names the
+/// oldest tick, and the cache sorts its candidates.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -            .filter(|(_, t)| t.last_used < before)
+/// +            .filter(|(_, t)| t.last_used < self.now)
+/// @@
+/// -        stale.sort_short_by_key(|(tick, _)| *tick);
+/// +        stale.sort_short_by_key(|(tick, _)| std::cmp::Reverse(*tick));
+/// ```
 #[test]
 fn the_image_not_drawn_longest_is_evicted_first() {
     const IMAGE_SIDE: u32 = 300;
@@ -221,10 +234,18 @@ fn the_image_not_drawn_longest_is_evicted_first() {
 /// alone charges its whole page. When the budget evicts the icon the page
 /// goes, with its charge and the replay's shared bind group over it.
 ///
-/// Red-check: leave the atlas pages out of `TextureCache::memory_bytes`,
-/// and the icon charges nothing; drop the page step from
-/// `ImageBindGroupCache::retain_placed`, and the evicted page's bind group
-/// stays.
+/// Red-check: leave the atlas pages out of `TextureCache::memory_bytes`, and the
+/// icon charges nothing; drop the page step from
+/// `ImageBindGroupCache::retain_placed`, and the evicted page's bind group stays.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -        self.standalone_bytes.saturating_add(self.atlas_bytes)
+/// +        self.standalone_bytes
+/// ```
+/// ```diff
+/// src/replay/flush.rs
+/// -        self.atlas_pages.retain(|page, _| cache.holds_page(*page));
+/// ```
 #[test]
 fn an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it() {
     let Some(mut capture) = capture() else {
@@ -282,8 +303,12 @@ fn an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it() {
 /// recorded again, and draws the image: on an atlas page, whose old texels
 /// another image took, and as a standalone texture uploaded anew.
 ///
-/// Red-check: let `TextureCache::retain` check only that each key is
-/// placed, and the recording replays rather than recording again.
+/// Red-check: let `TextureCache::retain` check only that each key is placed, and
+/// the recording replays rather than recording again.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -                .filter(|cached| cached.generation == generation)
+/// ```
 #[test]
 fn a_recording_over_an_image_placed_again_records_again_and_draws_it() {
     for (row, side) in [("atlas", 8_u32), ("standalone", 300)] {
@@ -343,8 +368,13 @@ fn a_recording_over_an_image_placed_again_records_again_and_draws_it() {
 /// before it, under a new generation. Either way the frame draws what a
 /// fresh renderer draws.
 ///
-/// Red-check: splice in `FramePainter::begin_chunk` whatever
-/// `GlyphAtlas::retain` answers, and the recording replays the old texels.
+/// Red-check: splice in `FramePainter::begin_chunk` whatever `GlyphAtlas::retain`
+/// answers, and the recording replays the old texels.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -                && self.glyph_atlas.retain(recording.glyph_placements())
+/// +                && (self.glyph_atlas.retain(recording.glyph_placements()) || true)
+/// ```
 #[test]
 fn a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again() {
     let word = |canvas: &mut Canvas, top: f64| {
@@ -404,8 +434,13 @@ fn a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again()
 /// The replay takes an image's texture only at the generation its draw was
 /// recorded against: another placement of the same image answers nothing.
 ///
-/// Red-check: drop the generation filter from `TextureCache::get_at`, and
-/// the old generation answers the new placement.
+/// Red-check: drop the generation filter from `TextureCache::get_at`, and the old
+/// generation answers the new placement.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -            .filter(|cached| cached.generation == generation)?;
+/// +            .filter(|_| true)?;
+/// ```
 #[test]
 fn a_draw_of_another_placement_takes_no_texture() {
     let Some(mut capture) = capture() else {
@@ -438,8 +473,14 @@ fn a_draw_of_another_placement_takes_no_texture() {
 /// 16 MiB charge and its shared bind group, even while another atlas page
 /// keeps a live entry.
 ///
-/// Red-check: release `atlas_pages` only when no atlas entries remain on any
-/// page, and the emptied first page stays charged at 32 MiB total.
+/// Red-check: release an atlas page only when no atlas entry remains on any page,
+/// and the emptied first page stays charged.
+/// ```diff
+/// src/resources/texture_cache.rs
+///          self.atlas_full[levels as usize] = false;
+/// -        if self.atlas_pages[page_idx].is_empty() {
+/// +        if self.atlas_pages.iter().all(TextureAtlas::is_empty) {
+/// ```
 #[test]
 fn an_emptied_atlas_page_is_released_individually_while_another_page_keeps_live_entries() {
     const ENTRY_SIDE: u32 = 256;
@@ -552,9 +593,13 @@ fn an_emptied_atlas_page_is_released_individually_while_another_page_keeps_live_
 /// before `create_texture`, leaves the cache clean, and uploads once the
 /// budget rises.
 ///
-/// Red-check: skip `ledger.admit` in `TextureCache::load_inner`, and
-/// the frame allocates the texture past the hard limit instead of returning
+/// Red-check: upload a standalone image without asking the ledger, and the frame
+/// allocates the texture past the hard limit instead of returning
 /// `Error::PreparedResourceLimit`.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -        admit_ledger(ledger, "standalone image texture bytes", total_admit as u64)?;
+/// ```
 #[test]
 fn texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache() {
     let Some(mut capture) = capture() else {

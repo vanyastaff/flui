@@ -518,9 +518,22 @@ mod tests {
     /// first error of the window with its message, and counts the later
     /// ones without keeping them.
     ///
-    /// Red-check: drop the `first.is_none()` guard and the window closes with
-    /// the last error; swap two arms of the kind match and a row names the
-    /// other fault.
+    /// Red-check: drop the `first.is_none()` guard and the window closes with the
+    /// last error.
+    /// ```diff
+    /// src/device/frame_errors.rs
+    /// -                    Some(window) if window.thread == thread && window.first.is_none() => {
+    /// +                    Some(window) if window.thread == thread => {
+    /// ```
+    ///
+    /// Red-check: swap two arms of the kind match and a row names the other fault.
+    /// ```diff
+    /// src/device/frame_errors.rs
+    /// -            wgpu::Error::OutOfMemory { .. } => GpuFault::OutOfMemory,
+    /// -            wgpu::Error::Validation { .. } => GpuFault::Validation,
+    /// +            wgpu::Error::OutOfMemory { .. } => GpuFault::Validation,
+    /// +            wgpu::Error::Validation { .. } => GpuFault::OutOfMemory,
+    /// ```
     #[test]
     fn the_handler_keeps_the_first_error_by_its_kind_and_counts_the_rest() {
         for (first, then) in [
@@ -554,8 +567,12 @@ mod tests {
     /// instead of reading every frame clean. A domain that shares the
     /// first's record is not displaced.
     ///
-    /// Red-check: mark nothing when wgpu drops a handler and the first
-    /// domain opens its frame.
+    /// Red-check: mark nothing when wgpu drops a handler and the first domain
+    /// opens its frame.
+    /// ```diff
+    /// src/device/frame_errors.rs
+    /// -        self.0.state.lock().displaced = true;
+    /// ```
     #[test]
     fn a_second_record_on_a_device_displaces_the_first() {
         use crate::device::domain::{DeviceDomain, DomainError, PreparedIrLimits};
