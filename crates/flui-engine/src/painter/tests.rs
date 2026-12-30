@@ -54,6 +54,7 @@ mod reading_quads;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;
+mod scene_pictures;
 mod shown_contents;
 mod solid_parts;
 mod solid_shader;

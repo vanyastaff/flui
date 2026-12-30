@@ -1226,7 +1226,8 @@ falls behind has the overflow counted and the next line that fits is preceded by
 (`SemanticsOwner::derive_locator_wire`, ADR-0497). A
 `element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
-no match is `not_found` (retry when it appears), and a strict pick that matches several is
+while nothing matches it is held as a gesture is, and answers `not_found` (retry when it appears) at
+its deadline, and a strict pick that matches several is
 `ambiguous` with the outlines of up to 10 candidates. An actionability job runs three steps, none inside another's borrow: the semantics owner
 says where the pointer would land (`actionability_point`), the render tree's pointer hit-test runs
 there (render objects are user code, so never under a semantics borrow), and the owner reads the
@@ -1258,7 +1259,8 @@ appeared, capped at 256 entries with `truncated`. A presentation that closes fir
 owed reading with the effect its handler answered, and `readback_failed` when a
 snapshot was asked for. A gesture's answer waits in the same place for the frame after its input
 or its semantics action, and carries the end of its act's promise (the deadline, and the time its
-input takes to play past it): an owner turn without a frame a frame's time past it answers it
+input takes to play past it; for a semantics action, which has run, a second from then in a window
+that draws and no time in one that does not): an owner turn without a frame a frame's time past it answers it
 without the reading (`UiRuntime::expire_act_reads`), and that instant wakes the owner, so a window
 that stops drawing after the input played still answers by the deadline; in a window that draws,
 the drain that opens a host's wake leaves the reading to that wake's frame (`Frameless`, below).
@@ -1447,6 +1449,12 @@ lease in its role, opened on the window's first call (`Leases` in `agent/dispatc
 counts a gesture's act timeout and the time its input plays in the reply's deadline
 (`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
+
+`element.perform_action` is held the same way until its element is there, for its own timeout, and then
+asked of it at once: a screen reader does an action without a look at whether a pointer would reach the
+element, so none of a gesture's checks are made. It takes a place among the held acts while it is asked,
+so a window that holds its most refuses it (`Checks::Attached`; pinned by
+`a_command_waits_for_its_element` in `flui-testing`).
 
 **Acts that type.** `element.type_text`, and `element.press_keys` with a target, are held as a
 gesture is, and then until their target holds the keyboard focus (`agent_typing.rs`, ADR-0400 §2).

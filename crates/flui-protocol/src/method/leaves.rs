@@ -106,6 +106,8 @@ vocabulary! {
         Attach => "attach",
         /// Naming a file of the application's machine for it to read or write.
         Files => "files",
+        /// Taking or refusing what a run of the tests would change in the files they hold.
+        References => "references",
     }
 }
 

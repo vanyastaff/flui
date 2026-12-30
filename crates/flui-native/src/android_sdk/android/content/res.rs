@@ -16,16 +16,6 @@ bind_java_type! {
 }
 
 bind_java_type! {
-    pub ConfigurationApi24 => "android.content.res.Configuration",
-    type_map = {
-        crate::android_sdk::android::os::LocaleListApi24 => "android.os.LocaleList",
-    },
-    methods {
-        fn get_locales() -> crate::android_sdk::android::os::LocaleListApi24,
-    },
-}
-
-bind_java_type! {
     pub ConfigurationApi31 => "android.content.res.Configuration",
     fields {
         font_weight_adjustment: jint,

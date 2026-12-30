@@ -5,8 +5,8 @@ use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_painting::{
     CommandValues,
     scene3d::{
-        Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MorphTarget3d, MorphWeights3d,
-        PbrMaterial, Scene3d, SkinPose3d, Vertex3d, VertexJoints, VertexOffset3d,
+        Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MeshJoints, MorphTarget3d,
+        MorphWeights3d, PbrMaterial, Scene3d, SkinPose3d, Vertex3d, VertexJoints, VertexOffset3d,
     },
 };
 
@@ -173,7 +173,7 @@ fn a_normal_turns_with_its_target() {
 /// ```
 #[test]
 fn joints_bend_what_the_targets_made() {
-    let joints = vec![VertexJoints::whole(0); 4];
+    let joints: MeshJoints = std::iter::repeat_n(VertexJoints::whole(0), 4).collect();
     let targets = sheet().morph_targets().to_vec();
     let plain = Mesh3d::quad(1.0, 1.0);
     let joints_first = plain.with_joints(joints.clone()).expect("a joint each");
@@ -210,7 +210,7 @@ fn joints_bend_what_the_targets_made() {
 #[test]
 fn the_box_of_a_changed_mesh_holds_all_of_it() {
     let pose = SkinPose3d::new([Matrix4::rotation_y(0.8) * Matrix4::scaling(1.0, -2.0, 1.0)]);
-    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = sheet().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let jointed = jointed.expect("a joint for each vertex");
     for weights in [[0.0, 0.0], [1.0, 1.0], [-3.0, 0.5], [2.0, -1.0]] {
         let still = shown(&weights);
@@ -326,7 +326,7 @@ fn a_list_reads_apart_by_the_shape_of_what_it_shows() {
         flui_painting::testing::record(|canvas| canvas.draw_scene3d(VIEW, seen(instance.clone())))
     };
     let turned = |angle: f64| SkinPose3d::new([Matrix4::rotation_x(angle)]);
-    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = sheet().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let jointed = jointed.expect("a joint for each vertex");
     let first = jointed.morph_targets()[..1].to_vec();
     let first = jointed
@@ -386,7 +386,7 @@ fn all_corners(position: [f32; 3], normal: [f32; 3]) -> MorphTarget3d {
 fn weights_past_the_numbers_of_a_shader_are_not_finite() {
     assert!(seen(shown(&[1e37, 1e37])).is_finite());
     assert!(!seen(shown(&[0.0, 3e38])).is_finite());
-    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = sheet().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let jointed = jointed.expect("a joint for each vertex");
     let small = SkinPose3d::new([Matrix4::scaling(1e-10, 1e-10, 1e-10)]);
     let small = |weight| seen(shown_of(jointed.clone(), &[0.0, weight]).posed(small.clone()));

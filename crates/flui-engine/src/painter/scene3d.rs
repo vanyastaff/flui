@@ -79,6 +79,7 @@ pub(crate) fn record_spatial_draw(
         logical_size,
         pixel_exact: quad.is_pixel_exact,
         clamped,
+        shown_as: None,
         scissor: None,
         clip: None,
     });

@@ -370,6 +370,8 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "glass_lens.rs"]
+mod glass_lens;
 #[path = "golden_store.rs"]
 mod golden_store;
 #[path = "host_faces_oracle.rs"]
@@ -422,6 +424,8 @@ mod scene3d_contract;
 mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_draco.rs"]
+mod scene3d_glb_draco;
 #[path = "scene3d_glb_layout.rs"]
 mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
@@ -432,6 +436,10 @@ mod scene3d_glb_maps;
 mod scene3d_glb_packed;
 #[path = "scene3d_glb_quantized.rs"]
 mod scene3d_glb_quantized;
+#[path = "scene3d_gltf_files.rs"]
+mod scene3d_gltf_files;
+#[path = "scene3d_mesh_tree.rs"]
+mod scene3d_mesh_tree;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
@@ -506,6 +514,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "shared_text.rs"]
 mod shared_text;
+#[path = "side_steps.rs"]
+mod side_steps;
 #[path = "skip_ink.rs"]
 mod skip_ink;
 #[path = "soft_hyphen.rs"]

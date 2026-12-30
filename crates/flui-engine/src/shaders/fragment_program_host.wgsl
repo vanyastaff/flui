@@ -119,7 +119,7 @@ fn flui_image_grad(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> 
     if (slot >= 4u) {
         return vec4<f32>(0.0);
     }
-    let held = flui_host.slots[slot];
+    let held = &flui_host.slots[slot];
     if ((held.slot_flags.z & SLOT_BOUND) == 0u) {
         return vec4<f32>(0.0);
     }

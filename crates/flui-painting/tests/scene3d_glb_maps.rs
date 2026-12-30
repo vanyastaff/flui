@@ -4,7 +4,8 @@ use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
     scene3d::{
-        AlphaMode, GlbError, MaterialMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, TextureWrap,
+        AlphaMode, GlbError, MaterialMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SecondMaps,
+        TextureWrap,
     },
 };
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -363,7 +364,7 @@ fn the_maps_of_a_file_lie_at_two_pairs_of_coordinates() {
             "{stated:?}"
         );
         assert_eq!(
-            material.second_uvs,
+            material.second_maps.maps,
             at_second.iter().copied().collect(),
             "{stated:?}"
         );
@@ -528,8 +529,8 @@ fn a_target_goes_along_the_map_of_the_normals() {
 /// Red-check: the sampler of the last map counts
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
-/// +        self.sampling = Some(sampling.copied().unwrap_or_default());
+/// -        self.sampling.get_or_insert(sampling);
+/// +        self.sampling = Some(sampling);
 /// ```
 ///
 /// Red-check: an axis a file says nothing of overrides what an interface needs
@@ -555,6 +556,23 @@ fn a_file_states_how_its_maps_are_read() {
         r#"{"occlusionTexture":{"index":0},"emissiveTexture":{"index":1},"emissiveFactor":[1,1,1]}"#,
     );
     assert_eq!(glow.wrap, stated, "the glow comes before the occlusion");
+
+    // Those at the second coordinates are read as the first of them says.
+    let of = |first: usize, second: usize| {
+        let at = r#""texCoord":1"#;
+        let material = load(&format!(
+            r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{first}}}}},
+            "normalTexture":{{"index":{second},{at}}},"occlusionTexture":{{"index":{first},{at}}}}}"#
+        ));
+        assert!(material.occlusion_texture.is_some());
+        (material.wrap, material.second_maps)
+    };
+    let both = SecondMaps::new([MaterialMap::Normal, MaterialMap::Occlusion]);
+    let ends = both
+        .wrap(TextureWrap::Clamp, TextureWrap::Mirror)
+        .pixelated(true);
+    assert_eq!(of(0, 1), ([None; 2], ends), "the second has a sampler");
+    assert_eq!(of(1, 0), (stated, both), "the second has none");
 
     for refused in [
         r#"{"wrapS":1}"#,

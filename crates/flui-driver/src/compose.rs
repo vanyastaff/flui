@@ -204,7 +204,9 @@ where
         return Ok(None);
     };
     let mut params = params.clone();
-    params.options_mut().via = Some(via);
+    let options = params.options_mut();
+    options.via = Some(via);
+    options.timeout_ms = named_timeout_ms(driver, options.timeout_ms);
     let value = serde_json::to_value(&params).map_err(|error| {
         Error::invalid_argument(format!(
             "the parameters of `{}` did not serialize: {error}",
@@ -531,6 +533,13 @@ pub(crate) fn timeout_of(driver: &Driver, options: &GestureOptions) -> Duration 
         .map_or(driver.timeout, Duration::from_millis)
 }
 
+/// The timeout an act the app holds is sent with: the one it `named`, or the session's where that is not
+/// the app's own.
+fn named_timeout_ms(driver: &Driver, named: Option<u64>) -> Option<u64> {
+    let session = u64::try_from(driver.timeout.as_millis()).unwrap_or(u64::MAX);
+    named.or_else(|| (session != GestureOptions::DEFAULT_TIMEOUT_MS).then_some(session))
+}
+
 /// The path an action with `forms`, played by `player`, takes under `requested` (the session's
 /// policy when `None`). The one rule for every gesture: one the driver composes asks it before it
 /// performs, one it hands to the app's agent before it is sent ([`agent_via`]).
@@ -608,7 +617,9 @@ fn act_through(
     let mut outcome = match (path, semantic, aim.element) {
         (InputPath::Semantic, Some(action), Some(element)) => driver
             .agent::<method::ElementPerformAction>(
-                ActParams::new(element, action).snapshot(options.snapshot),
+                ActParams::new(element, action)
+                    .timeout_ms(0)
+                    .snapshot(options.snapshot),
                 Duration::ZERO,
             )?,
         (InputPath::Os, ..) => {
@@ -759,25 +770,28 @@ pub(crate) fn scroll_into_view(
     let timeout = timeout_of(driver, &params.options);
     let element = resolve(driver, &params.target, timeout)?;
     let mut outcome = driver.agent::<method::ElementPerformAction>(
-        ActParams::new(element, ActionName::ScrollIntoView).snapshot(params.options.snapshot),
+        ActParams::new(element, ActionName::ScrollIntoView)
+            .timeout_ms(0)
+            .snapshot(params.options.snapshot),
         Duration::ZERO,
     )?;
     outcome.element = Some(element);
     Ok(outcome)
 }
 
-/// `element.perform_action` for the action or the command `params` name, once the element is there: it need not be
-/// actionable, as it need not be for an assistive technology. It has no other path, so a call that
-/// requires one is refused by [`choose_path`].
-pub(crate) fn semantics_action(
-    driver: &mut Driver,
-    mut params: ActParams,
-    options: &GestureOptions,
-) -> Result<ActOutcome> {
-    choose_path(driver, options.via, Forms::SEMANTIC, Player::Driver)?;
-    let within = timeout_of(driver, options);
-    params.target = resolve(driver, &params.target, within)?.into();
-    driver.agent::<method::ElementPerformAction>(params, Duration::ZERO)
+/// What an `element.perform_action` is sent with: `params`, and the session's timeout where they name none.
+/// The app does it as an assistive technology asks, and no other way, so a session that requires another
+/// path is refused here.
+pub(crate) fn semantics_params(driver: &Driver, mut params: Value) -> Result<Value> {
+    choose_path(driver, None, Forms::SEMANTIC, Player::Agent)?;
+    let absent = |named: &Value| named.get("timeout_ms").is_none_or(Value::is_null);
+    if absent(&params)
+        && let Some(session) = named_timeout_ms(driver, None)
+        && let Some(fields) = params.as_object_mut()
+    {
+        fields.insert("timeout_ms".to_owned(), session.into());
+    }
+    Ok(params)
 }
 
 /// `element.type_text`: give the field the focus, select what it holds when the text replaces it,

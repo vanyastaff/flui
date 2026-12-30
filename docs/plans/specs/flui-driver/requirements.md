@@ -30,7 +30,7 @@ platform. How it is built (crates, wire types, lanes) is the design's business.
 1. writes one Rust test that finds a button by its role and name, presses it and waits until the
    counter reads 1. The same function runs headless in CI on a virtual clock through
    `flui_testing::Headless`, and against the real app on Windows, macOS, Linux, an Android device,
-   the iOS Simulator and Chrome through `flui_driver::Device`, with no change but the connection;
+   the iOS Simulator and Chrome through `flui_driver::Driver`, with no change but the connection;
 2. chooses how input arrives: a semantics action, framework-level synthetic input or real OS
    input. Then reads from the result which path the input actually took and whether the app
    observed it;
@@ -94,7 +94,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   `flui_protocol::client::Connection`. The target kinds are headless (in-process,
   `flui_testing::Headless`; not a lane of `flui-driver`), Windows, macOS, Linux X11, Linux
   Wayland, Android device or emulator over `adb`, iOS Simulator and Chrome (each a
-  `flui_driver::Device`). Code written against one target compiles and runs against any other.
+  `flui_driver::Driver`). Code written against one target compiles and runs against any other.
 - **R2.** The driver launches an example or binary on any target (build, install, start) and can
   also attach to one already running. A launched target is ended when its session ends, including
   when the driver panics or is killed.
@@ -481,8 +481,8 @@ needs none of them. Everything comes in the box.
   - **Visual and layout review:** `flui test --review` shows every golden and layout a run found to differ
     or to be new, but for the first golden of a crate, whose `goldens.toml` a bless writes, with its numbers and
     the files of before, after and difference, and each is
-    accepted or refused alone, which writes the reference or leaves it (ADR-0610). A page with the pictures
-    side by side, the same for a model, and the inspector's review view join on it. This is
+    accepted or refused alone, which writes the reference or leaves it (ADR-0610). `--page` writes the pictures
+    side by side as one HTML file, and a model has the same by the rows `references.*` (ADR-0610 §6, §7). This is
     Chromatic's and Percy's review loop, local and in git.
   - **Reports for CI:** JUnit XML of a test run for any CI (`flui test --junit`), and the exit code and
     `--min-score` of a check.

@@ -34,6 +34,7 @@ mod measurement;
 mod paint;
 mod placeholders;
 mod probe;
+mod side_step;
 mod sizing;
 
 use placeholders::PlaceholderRects;

@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-30 (§4, §7: what a call after a wait brings about is not missed, since the app says that the wait is queued; a wait no window queues is refused within `reply_timeout`)
+- **Revised:** 2026-12-30 (§9: the authority `references` of [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §6, held by what the adapter lists since its rows open no connection)
 - **Revised:** 2026-12-30 (§1, §2, §3, §6: the hold `emulation` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§7, §9: a session starts with every authority and a front end takes away what was not granted, checked by `Driver`, there being no `Device`; an authority granted for no listed tool is refused at the start; what `session.close` does over MCP; what `app.launch` starts, and who ends it)
 - **Revised:** 2026-12-28 (§1, §3, §9: the hold `dialog` and the authority `files` of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
@@ -508,6 +510,8 @@ vocabulary! {
         Attach => "attach",
         /// Giving the application a path of its machine (ADR-0558).
         Files => "files",
+        /// Taking and refusing what the tests of the project would change in its files (ADR-0610).
+        References => "references",
     }
 }
 
@@ -590,7 +594,8 @@ gesture when it is one, and marked `// not generated:` when it is not, never sen
 parameters.
 
 - **Withdrawal.** A request the conversation stops waiting for, because its budget
-  (`reply_timeout` plus what the window may hold it for) ran out, a `cancel` named it or its client
+  (`reply_timeout` until it goes to its window, and with what the window may hold it for from
+  there) ran out, a `cancel` named it or its client
   went, is withdrawn by one atomic step on the request's `Claim`, which the owner's taking of the
   command races. When the owner had not taken it, it never runs, whatever its row, and the
   answer is `timeout` with no `effect` and retry `soon`: nothing reached the app. When the
@@ -722,7 +727,7 @@ pub struct ServiceConfig { /* … */ pub epoch: Epoch }
   Both stay below 2^32 (`RecordingNumber`, `SubscriptionNumber`); past it the start is refused
   `busy`, retry `never`. A hold is found only through the lease that holds it: from any other it
   is `unknown_handle`.
-- `flui_driver::Device` does not dial again: a connection is one conversation with one run,
+- `flui_driver::Driver` does not dial again: a connection is one conversation with one run,
   so the handles a Rust test holds cannot outlive their run, and carry no mark.
 - A match of two epochs by chance has probability 2^-32 for each replaced run, and then only a
   handle whose number also names something live is taken.
@@ -793,10 +798,20 @@ epoch of the run it last reached (§5).
 - **A wait holds up no other call.** A conversation is answered one request at a time, so a wait over a
   kept connection would hold every call until it ends, among them the one that brings about what it waits
   for. A row of the group `wait` reads and leaves nothing: it goes over an observer connection of its
-  own, on a thread of its own, once every call before it was answered, and those after it are made as
-  soon as it is asked for. The two go over two connections, which nothing orders in the app: what
-  happens once and leaves no state behind, an event or a state shorter than a frame, can be missed by a
-  wait asked for just before the act that makes it. At most three are under way: a page's relay takes
+  own, on a thread of its own, once every call before it was answered, and those after it are made once
+  the app says that it is queued. Two connections order nothing by themselves, and a wait counts no event
+  from before it: a call after the wait could emit the event the wait is for before the app took the wait
+  in, whose lease on the window is still to be opened. So a request may ask to be told
+  (`"tells_queued": true`), and the app writes `{"queued": 7}` once, when the call stands in the inbox of
+  its window's runtime. That inbox is one queue for every lease, so what any client asks of the window
+  from then on is taken after it. The word takes the one turn in which the owner opens the wait's lease; an
+  owner that takes none has the wait refused at `reply_timeout` (§4), whatever time the wait is for, and the
+  calls behind it go on. A request answered without a window, or before the line was due, gets its answer
+  alone. Another window has a runtime and an inbox of its own, so an act in one can still overtake a wait in
+  another ([gaps](../gaps.md#a-wait-of-flui-mcp-can-miss-what-a-call-in-another-window-emits-once)). Rejected: a cursor the
+  client hands to the wait, which needs a log of the events of every window kept for clients that may never ask; and
+  several requests at once in one conversation, which gives up the order an act and a read behind it have
+  (ADR-0288 §4). At most three are under way: a page's relay takes
   eight clients, `flui run` and the adapter keep two each, and one is left to a person. One past them is
   made when one ends, and lets those behind it by. Where no connection more is to be had and one is kept,
   the wait goes over that one, and is then a call like the others: over the one that reads, or, the one
@@ -946,7 +961,7 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   it held, counted with the events dropped (`Driver::take_events`), and the next reaches it. A line
   the connection cannot read may have been an event, so it ends a conversation with a sink. The
   adapter's sink is the file append above; `flui record`'s writes the row to its output, holding
-  at most 16 MiB of those that come before the command has read the header; a `Device` built with none
+  at most 16 MiB of those that come before the command has read the header; a `Driver` built with none
   keeps `Events`, the ring of 1024 that drops the oldest and counts it.
 - **A filter is refused when it can select nothing,** by a subscription and by a wait whose
   condition names it, however deep. An event sent unasked (`events.gap`, `recording.row`,
@@ -968,7 +983,7 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow launch,files; os and attach once a tool needs one
+    pub authorities: Vec<Authority>, // --allow launch,files,references; os and attach once a tool needs one
     pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8); not built
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
@@ -990,6 +1005,8 @@ pub struct Grant {
   included. The `os` path of a gesture is a parameter of a core row: with no lane it is
   refused `not_supported`, capability `os_input`, at the lane's seam for every row that plays
   input, and the listed schema of `via` leaves `os` out.
+- The rows of the group `references` go over no connection: the adapter answers them from the project
+  (ADR-0610 §6). One whose authority was not granted is not listed, and the adapter calls no tool it does not list.
 - A person is offered the authorities a tool of the server needs, and no other. One granted where no
   listed tool needs it (`--allow files` without `--caps control`) is refused as the server starts,
   naming the tools that do.
@@ -1304,6 +1321,7 @@ names one that exists.
 | A handler leaves what its `change` says | `every_holding_row_leaves_what_its_change_says`, the `session.holds` delta of each row for each change it can return, from an empty lease and from one that holds every kind (a sequence that lifts a held key included), a refused call included of each kind whose handler can refuse one: in `flui-runtime` for the agent's rows and in `flui-driver` for a `Driver` row; `flui-runtime`'s `an_act_stopped_mid_play_lets_go_of_what_it_pressed` and `an_act_cut_short_keeps_what_its_lease_held_before_it`, a failure part of the way |
 | A request is withdrawn when its client stops waiting, and runs only when the owner had taken it | `flui-runtime`'s `a_withdrawn_request_the_owner_had_not_taken_never_runs`, a tap and a `clock.set` release among them, answered with no `effect`; `a_withdrawn_request_the_owner_had_taken_runs_and_says_it_may_have`; `a_request_whose_client_went_before_the_owner_took_it_never_runs`; `a_request_withdrawn_before_its_turn_is_answered_at_once`; `withdrawn_requests_count_against_the_queue_until_the_owner_takes_them`, a cancel and resend loop that never holds more than `Limits::queue` commands; `a_cancelled_wait_frees_the_conversation_for_the_next_request` |
 | A call is sent again only when it repeats, at each of the five readers, or when another run refused it unlooked at (ADR-0502 §3) | `flui-protocol`'s `a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets`, over the table with parameters of each change; `flui-runtime`'s `a_start_past_its_deadline_is_made_when_it_is_asked_again` and `a_stop_past_its_deadline_keeps_its_report`; `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` and `a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats`, through each of the driver's paths; the MCP adapter's `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` and `an_act_that_may_have_run_is_not_made_again`; `flui-testing`'s `an_in_process_timeout_answers_by_repeats`; `flui-driver`'s `codegen_writes_a_call_that_does_not_repeat`, a `recording.start` written and a read left out, and `codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols`; ADR-0395's `a_report_past_its_deadline_may_be_sent_again` and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, which exist and stay |
+| What a call after a wait brings about is not missed | `flui-runtime`'s `an_act_asked_once_a_wait_is_queued_emits_what_the_wait_is_for` and `a_request_that_did_not_ask_or_needs_no_window_is_only_answered`; `flui-driver`'s `a_call_after_a_wait_is_made_once_the_app_queued_the_wait` |
 | A client's cancel reaches the request it names, and its caller waits a moment at most | `flui-runtime`'s `a_cancel_that_comes_too_late_changes_nothing`; `flui-driver`'s `an_interrupt_withdraws_the_call_under_way_and_refuses_the_ones_after_it`, `a_call_over_a_page_is_withdrawn`, `a_wait_in_this_process_ends_as_its_caller_stops`, `a_budget_that_ends_withdraws_the_call`, `a_cancelled_request_is_not_answered` and `a_call_cancelled_while_no_app_answers_is_never_made`; `flui-cli`'s `ctrl_c_withdraws_the_commands_request_and_exits_130`, `an_answer_that_crosses_ctrl_c_is_printed_and_exits_130`, `a_command_told_to_stop_does_not_wait_for_its_reader`, `a_drive_session_forwards_a_cancel_only_for_its_clients_own_request`, `a_drive_session_withdraws_the_call_of_a_client_that_went`, `an_interrupted_drive_session_does_not_wait_for_a_call_that_goes_on` and `a_reload_nobody_waits_for_is_made_only_when_the_loop_had_taken_it` |
 | A wait holds up no call after it, and is asked for after those before it | `flui-driver`'s `a_wait_holds_up_no_call_after_it`, `a_wait_is_asked_for_in_its_turn`, `a_wait_too_many_lets_the_others_by`, `a_wait_an_app_has_no_room_for_is_a_call_like_the_others`, `a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one`, `a_wait_that_lost_the_connection_that_acts_takes_no_seat`, `a_wait_made_anew_is_made_before_the_calls_after_it`, `a_wait_outlives_a_restart_of_the_app`, `a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before`, `a_wait_does_not_make_the_other_connections_idle`, `a_wait_does_not_keep_the_server` and `a_trace_holds_a_wait_where_it_was_made`; `a_wait_reads_and_leaves_nothing`, over the table |
 | A client hears that a call goes on, no faster than it reads | `flui-driver`'s `a_client_is_told_that_a_call_goes_on` and `a_client_that_left_is_not_told_that_a_wait_goes_on` |

@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use flui_foundation::panic::{FirstPanic, catch};
 
-use crate::connection::{Call, EVENT_ROOM, Events, Reply, TRACE_EVENT_ROOM, Transport};
+use crate::connection::{Call, EVENT_ROOM, Events, OnceQueued, Reply, TRACE_EVENT_ROOM, Transport};
 use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::lane::{Lane, LaneWorker};
@@ -102,6 +102,8 @@ pub struct Driver {
     interrupts: Vec<Interrupt>,
     /// Whether the call being made is answered rather than withdrawn once one is raised.
     outlasts_interrupts: bool,
+    /// Whom the next call to the agent tells once the app queued it.
+    queued: Option<OnceQueued>,
     pub(crate) timeout: Duration,
     /// The trace being recorded, between `start_trace` and `finish_trace`.
     trace: Option<TraceWriter>,
@@ -371,6 +373,7 @@ impl Driver {
             reply_budget,
             interrupts: Vec::new(),
             outlasts_interrupts: false,
+            queued: None,
             timeout: DEFAULT_TIMEOUT,
             trace: None,
             command_depth: 0,
@@ -411,7 +414,7 @@ impl Driver {
         self
     }
 
-    /// How long an action may take to find its element actionable when the call names no timeout, and an
+    /// How long an action may take to find its element (actionable, for a gesture) when the call names no timeout, and an
     /// expectation of a tester over the driver to hold; 5 s when not set.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
@@ -682,11 +685,37 @@ impl Driver {
         method: &str,
         params: Value,
     ) -> Result<(Value, Option<Vec<u8>>)> {
+        self.call_queued(method, params, None)
+    }
+
+    /// As [`Self::call_with_payload`] of a method the app answers by one call, and `tell` runs once the app
+    /// queued that call for its window. Where the app answers without queueing it, and where the call is
+    /// refused unsent, `tell` is dropped.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn call_telling_queued(
+        &mut self,
+        method: &str,
+        params: Value,
+        tell: impl FnOnce() + Send + 'static,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
+        self.call_queued(method, params, Some(OnceQueued::new(tell)))
+    }
+
+    fn call_queued(
+        &mut self,
+        method: &str,
+        params: Value,
+        queued: Option<OnceQueued>,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
         let mut payload = None;
         let output = self.command(row.name, params, |driver, params| {
-            let reply = driver.dispatch_value(row, params)?;
+            // Set here, past what a trace asks of the app before the command.
+            driver.queued = queued;
+            let reply = driver.dispatch_value(row, params);
+            driver.queued = None;
+            let reply = reply?;
             if let Some(pixels) = &reply.payload {
                 driver.trace_payload(&reply.result, pixels);
             }
@@ -755,6 +784,11 @@ impl Driver {
                         format!("the app's agent does not serve `{}`", row.name),
                     ));
                 }
+                let params = if row.name == method::ElementPerformAction::NAME {
+                    crate::compose::semantics_params(self, params)?
+                } else {
+                    params
+                };
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, holds)
@@ -840,6 +874,7 @@ impl Driver {
             budget,
             interrupts,
             outlasts_interrupts: self.outlasts_interrupts,
+            queued: self.queued.take(),
         };
         self.connection
             .call(call)

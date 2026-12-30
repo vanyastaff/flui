@@ -48,11 +48,12 @@ extension point, and plugin authors cannot define layer types — the accepted t
 
 Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 48 B with
 the parts of a text range behind `Arc`, `Opacity` at 40 B with its optional track behind `Arc`,
-`ColorFilter` at 8 B and `ImageFilter` at 24 B with a filter shared from whoever states it, and
+`ColorFilter` at 8 B and `ImageFilter` at 24 B with a filter shared from whoever states it, `ClipRRect` and
+`ClipSuperellipse` at 56 B with corners other than four round ones of one radius behind `Arc`, and
 `Transform` at 64 B storing 2D affine matrices inline in `[f64; 6]` and general 3D matrices behind
-`Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a rectangle clip, an
-opacity or a filter update or a 2D transform tick allocates nothing; the eight larger clip, mask,
-backdrop, follower, annotation and surface payloads sit behind `Arc` so `Layer` and `Effect` fit
+`Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a clip to a rectangle or a card, an
+opacity or a filter update or a 2D transform tick allocates nothing; the seven larger path clip, mask,
+backdrop, follower, annotation, surface and popup payloads sit behind `Arc` so `Layer` and `Effect` fit
 in one 64 B cache line on 64-bit targets and clone without heap allocation. Pinned by compile-time
 assertions and `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 

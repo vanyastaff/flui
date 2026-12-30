@@ -317,8 +317,9 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
 #[test]
 fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
     // Four rows are cut: of ten render nodes each where a row is three texts, of fifty where it is a
-    // shelf of cards, five of them in the window.
-    const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 20)];
+    // shelf of cards, five of them in the window. A shelf that comes into the window tells of its six
+    // cards past the side besides: a reader stops at its edge (ADR-0483 §7).
+    const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 26)];
     const COUNTS: [[&str; 2]; 4] = [
         ["column_described", "column_delivered"],
         ["list_described", "list_delivered"],

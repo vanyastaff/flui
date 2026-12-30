@@ -171,7 +171,9 @@ outside and without a scissor.
   to implement since its patent was dedicated to the public domain in March 2026.
 - Bad, because both need a new pipeline: Slug a per-glyph band structure and a curve-evaluation
   fragment shader, Vello a compute rasterizer FLUI does not have; hinting at small sizes is lost
-  either way. Slug is the candidate to replace the field route if fields prove too soft.
+  either way. Slug is the candidate to replace the field route if fields prove too soft:
+  a field of 48 texels per em follows a glyph's outline to 0.04 of a texel in Roboto (0.4 of a
+  pixel at 480 px), and to 0.25 in a face as thin as Inter Thin, whose strokes are a texel wide.
 
 ## More information
 

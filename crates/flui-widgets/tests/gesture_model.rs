@@ -423,13 +423,13 @@ fn step() -> impl Strategy<Value = Step> {
     let finger = any::<u8>();
     let near = -60_i8..60;
     let plain = prop_oneof![
-        Just(Plain::Tap),
-        Just(Plain::TwoTaps),
-        Just(Plain::Hold),
-        Just(Plain::Across),
-        Just(Plain::Down),
-        Just(Plain::Pair),
-        Just(Plain::Pinch),
+        1 => Just(Plain::Tap),
+        1 => Just(Plain::TwoTaps),
+        1 => Just(Plain::Hold),
+        1 => Just(Plain::Across),
+        1 => Just(Plain::Down),
+        3 => Just(Plain::Pair),
+        3 => Just(Plain::Pinch),
     ];
     prop_oneof![
         5 => (finger, any::<u8>(), any::<u8>()).prop_map(|(it, x, y)| Step::To(it, x, y)),
@@ -440,7 +440,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (any::<u8>(), slots()).prop_map(|(at, slots)| Step::Slots(at, slots)),
         1 => Just(Step::Away),
         1 => Just(Step::Rest),
-        4 => (any::<u8>(), plain, any::<bool>())
+        6 => (any::<u8>(), plain, any::<bool>())
             .prop_map(|(at, plain, mouse)| Step::Plain(at, plain, mouse)),
     ]
 }
@@ -747,6 +747,22 @@ impl<'a> Run<'a> {
 fn nested_detectors_tell_what_the_model_of_their_gestures_says() {
     let goals = Goals::new();
     let reached = Reached::at_least(1, &goals);
+    // Two fingers at once over a detector that takes them are rare among the random cases.
+    let (pair, scale) = (
+        Slots {
+            pair: true,
+            ..Slots::default()
+        },
+        Slots {
+            scale: true,
+            ..Slots::default()
+        },
+    );
+    for (slots, plain) in [(pair, Plain::Pair), (scale, Plain::Pinch)] {
+        let mut run = Run::open([Slots::default(), slots, Slots::default()], &reached);
+        run.follow(&Step::Plain(1, plain, false));
+        run.tester.finish();
+    }
     proptest!(ProptestConfig::with_cases(cases(256)), |(
         slots in [slots(), slots(), slots()],
         steps in vec(step(), 1..25),

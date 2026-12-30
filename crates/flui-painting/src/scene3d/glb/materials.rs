@@ -1,18 +1,25 @@
-//! The materials a `.glb` lists, with the images its binary chunk holds.
+//! The materials a glTF file lists, with their images.
+
+use std::collections::BTreeMap;
 
 use super::super::{
     alpha::AlphaMode,
     scene::PbrMaterial,
-    second_uvs::{MaterialMap, MaterialMaps},
+    second_uvs::{MaterialMap, MaterialMaps, SecondMaps},
     texture_wrap::TextureWrap,
 };
 use super::{
     GlbError,
     buffers::Buffers,
     coordinates::Coordinates,
+    files,
     json::{JsonObject, JsonValue, extension, whole_number},
+    reference,
 };
-use crate::{paint::Image, styling::linear_to_srgb};
+use crate::{
+    paint::{Image, KTX2_MAGIC},
+    styling::linear_to_srgb,
+};
 
 /// How a file has a texture read, of what [`PbrMaterial`] can say. How it goes away is not taken: FLUI always mixes
 /// texels there.
@@ -83,9 +90,7 @@ impl Textures {
             .map(sampling)
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            images: (list("images").iter())
-                .map(|item| embedded_image(item, buffers))
-                .collect(),
+            images: read_images(list("images"), buffers),
             sources: list("textures").iter().map(source).collect(),
             samplings,
         })
@@ -115,8 +120,8 @@ struct Maps<'a> {
     textures: &'a Textures,
     /// Those of the first map the material names.
     coordinates: Option<Coordinates>,
-    /// Those of the first map that is read at others.
-    second: Option<Coordinates>,
+    /// Those of the first map that is read at others, and its sampling.
+    second: Option<(Coordinates, Sampling)>,
     /// The maps read at the second.
     at_second: MaterialMaps,
     /// That of the first map.
@@ -137,12 +142,17 @@ impl Maps<'_> {
             return Ok(Taken::Nothing);
         };
         let coordinates = Coordinates::read(info)?;
-        let sampling = self.textures.samplings.get(texture);
-        (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
+        let sampling = self
+            .textures
+            .samplings
+            .get(texture)
+            .copied()
+            .unwrap_or_default();
+        self.sampling.get_or_insert(sampling);
         let first = self.coordinates.get_or_insert_with(|| coordinates.clone());
         let mut has_a_place = *first == coordinates;
         if let (false, Some(map)) = (has_a_place, map) {
-            let second = self.second.get_or_insert_with(|| coordinates.clone());
+            let (second, _) = (self.second).get_or_insert_with(|| (coordinates.clone(), sampling));
             has_a_place = *second == coordinates;
             if has_a_place {
                 self.at_second = self.at_second.with(map);
@@ -182,18 +192,76 @@ impl Default for FileMaterial {
     }
 }
 
-/// The image `item` holds in the file, and `None` for one it only points to.
-fn embedded_image(item: &JsonValue, buffers: &Buffers<'_>) -> Option<Image> {
-    let view = item.as_obj()?.get("bufferView")?.as_usize()?;
-    let bytes = buffers.view(view)?;
-    let blocks = Image::from_ktx2_bytes(bytes).ok();
+/// The images `list` holds or names, and `None` for one that is not at hand or cannot be read. A view and a file
+/// many of them name are decoded once, however a URI spells the path.
+/// The pictures past [`MAX_PICTURE_BYTES`] are left out.
+fn read_images(list: &[JsonValue], buffers: &Buffers<'_>) -> Vec<Option<Image>> {
+    let files = buffers.files();
+    let mut decoded = BTreeMap::new();
+    let mut room = MAX_PICTURE_BYTES;
+    let images = list.iter().map(|item| {
+        let view = item.as_obj()?.get("bufferView");
+        let view = view.and_then(JsonValue::as_usize);
+        let place = match (view, files::uri(item)) {
+            (Some(view), _) => ImagePlace::View(view),
+            (None, None) => return None,
+            (None, Some(uri)) if reference::is_embedded(uri) => {
+                return image_of(&files.named(uri)?, &mut room);
+            }
+            (None, Some(uri)) => ImagePlace::Beside(files.path(uri)?),
+        };
+        let image = decoded
+            .entry(place)
+            .or_insert_with_key(|place| match place {
+                ImagePlace::View(view) => image_of(buffers.view(*view)?, &mut room),
+                ImagePlace::Beside(path) => image_of(files.at(path)?, &mut room),
+            });
+        image.clone()
+    });
+    images.collect()
+}
+
+/// Bytes that several images may name.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ImagePlace {
+    View(usize),
+    /// The path of a file beside this one.
+    Beside(String),
+}
+
+/// The most bytes the pictures of a file may take together, four for each texel or as many as blocks have: 2 GiB, and
+/// 1 GiB where a program can address no more than four. A picture of a few kilobytes may stand for 256 MiB, and many
+/// images may each name it by a view of its own.
+const MAX_PICTURE_BYTES: u64 = if cfg!(target_pointer_width = "32") {
+    1 << 30
+} else {
+    1 << 31
+};
+
+/// The picture `bytes` are, which takes what it has decoded from `room` before it is, and `None` for one that cannot
+/// be read or takes more than there is.
+fn image_of(bytes: &[u8], room: &mut u64) -> Option<Image> {
+    let mut take = |size: u64| {
+        *room = room.checked_sub(size)?;
+        Some(())
+    };
+    if bytes.starts_with(&KTX2_MAGIC) {
+        take(bytes.len() as u64)?;
+        return Image::from_ktx2_bytes(bytes).ok();
+    }
     #[cfg(feature = "decode")]
-    let blocks = blocks.or_else(|| Image::decode_as_stored(bytes).ok());
-    blocks
+    {
+        let header = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+        let (width, height) = header.ok()?.into_dimensions().ok()?;
+        take((u64::from(width) * u64::from(height)).saturating_mul(4))?;
+        Image::decode_as_stored(bytes).ok()
+    }
+    #[cfg(not(feature = "decode"))]
+    None
 }
 
 /// The image of the texture `item`: a plain one, or the `KTX2` one of `KHR_texture_basisu`.
-fn source(item: &JsonValue) -> Option<usize> {
+pub(super) fn source(item: &JsonValue) -> Option<usize> {
     let texture = item.as_obj()?;
     let named = |of: &JsonObject| of.get("source").and_then(JsonValue::as_usize);
     named(texture).or_else(|| named(extension(texture, "KHR_texture_basisu")?))
@@ -291,12 +359,19 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
             (sampling.wrap).map(|wrap| Some(wrap).filter(|wrap| *wrap != TextureWrap::Repeat));
         material.pixelated = sampling.pixelated;
     }
-    material.second_uvs = maps.at_second;
+    if let Some((_, sampling)) = &maps.second {
+        let Sampling { wrap, pixelated } = *sampling;
+        material.second_maps = SecondMaps {
+            maps: maps.at_second,
+            wrap,
+            pixelated,
+        };
+    }
     material.unlit = extension(stated, "KHR_materials_unlit").is_some();
     Ok(FileMaterial {
         material,
         coordinates: maps.coordinates.unwrap_or_default(),
-        second: maps.second,
+        second: maps.second.map(|(coordinates, _)| coordinates),
     })
 }
 

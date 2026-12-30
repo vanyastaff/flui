@@ -10,7 +10,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (the Rust front end and the `headless` feature are replaced; the plan is
+  (a test is written through `Tester`; the plan is
   [testing-platform](../testing-platform/tasks.md))
 - **Base:** `main` @ `0afed8f`.
 - **Names:** the methods, tiers and tools here are spelled as
@@ -30,7 +30,7 @@
 | FD6 | Synthetic input, input journal, recording taps | done | #2291, #2294, #2295, #2298, #2301, #2305, #2307, #2311, #2313 |
 | FD7 | Agent server in `flui-app` | done | `crates/flui-app/src/app/agent/served/`, `served/tests.rs` |
 | FD8 | Presented-frame capture | done | `a_conversation_sends_the_pixels_its_answer_announces` (`crates/flui-runtime/tests/contracts/agent_screenshot.rs`), `the_apps_capture_is_the_rows_behind_its_answer` (`crates/flui-driver/tests/pixels.rs`), `a_payload_reaches_the_client_as_the_frame_it_is` (the browser relay) |
-| FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface was replaced by `Device` under `flui_testing::Tester`, moved to testing-platform TP18 |
+| FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface gave way to `flui_testing::Tester` over `Driver`, `expect` and the element handles removed |
 | FD10 | Pixels and trace | done | #2948; `crates/flui-driver/tests/pixels.rs`, `trace.rs` |
 | FD11 | Windows lane | done | `crates/flui-driver/tests/windows_lane.rs`; device runs: `docs/gaps.md` |
 | FD12 | Chrome lane | done | `crates/flui-driver/tests/chrome_lane.rs`; device runs: `docs/gaps.md` |
@@ -47,7 +47,7 @@
 | FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`); near-miss edges and waivers are missing |
 | FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
 | FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; the sections without `held_nightly`, and a check that the named tests ran, are missing |
-| FD26 | Self-contained: review of changed references | partly | ADR-0610: `flui test --review` (`crates/flui-cli/src/commands/test/review.rs`); the review for a model and the page of pictures are missing |
+| FD26 | Self-contained: review of changed references | partly | ADR-0610: `crates/flui-driver/src/references.rs`, `tests/references.rs`; `flui test --review`, `flui drive references`, `references_*` of `flui mcp`; the driver's own pixel baselines and the JUnit property of an unverified reference are missing |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
 | FD28 | Migration onto `Inspect`; `Diagnosticable` deleted | done | #2163, #2168 |
 | FD29 | Tracing conventions and one span stream | done | #2184, #2189 |
@@ -287,19 +287,13 @@ graph LR
 
 - **Changes:**
   - built (ADR-0610): what differs from a golden or a layout waits in one store
-    (`flui_foundation::testing::references`), and `flui test --review` shows, takes and refuses each change;
-  - left: the review for a model and with pictures, over the same store: the rows `references.list`,
-    `references.show`, `references.accept` and `references.refuse`, the two that write served by MCP only
-    under the grant `flui mcp --allow references`; `flui drive references` on them; the inspector's
-    Review view; one HTML page with before, after and difference (`flui test --review --page FILE`), with
-    no script, no address but `data:` and a size cap; in the JUnit file of `flui test`, a property for each
-    reference a passing test could not verify;
+    (`flui_foundation::testing::references`), which `flui_driver::references` reads for `flui test --review`,
+    its page (`--page FILE`), `flui drive references` and the rows `references.*`, the two that write listed
+    by `flui mcp` only under `--allow references`;
   - left: the driver's own pixel baselines (`pixels/baseline.rs`) leave their candidates in that store,
-    and their variable and `.new.png` files go.
-- **Done when:**
-  - a model lists and sees what waits, and takes nothing without the grant;
-  - the page holds no script and no address, and a test's words are text on it;
-  - no `.new.png` is written.
+    and their variable and `.new.png` files go;
+  - left: in the JUnit file of `flui test`, a property for each reference a passing test could not verify.
+- **Done when:** no `.new.png` is written, and a passing test that verified nothing says so in the JUnit file.
 
 ### FD30. Creation sites and tree context on errors
 

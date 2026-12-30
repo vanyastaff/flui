@@ -9,7 +9,10 @@ use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::CursorRequest;
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
-use super::{Children, Hit, Pose, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
+use super::{
+    Children, Hit, Leaves, Pose, Presented, Render, RenderConfig, Room, Shown, SubtreeAnchor,
+    Targets,
+};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects, TextBaseline};
@@ -78,6 +81,9 @@ type Paint<T> =
 /// Where the line of a box is, by [`Hooks::line`].
 type LineOf<T> = fn(&T, TextBaseline) -> Line;
 
+/// Where the line of a box is in what its layout left, by [`Hooks::kept_line`].
+type KeptLine<T> = fn(&<<T as RenderConfig>::Left as Leaves>::Value, TextBaseline) -> Option<f64>;
+
 /// What cuts a node with its child, by [`Hooks::clip`] or [`Hooks::clip_in_paint`], or the child
 /// alone, by [`Hooks::clip_child`].
 type ClipOf<T> = fn(&Shown<'_, T>) -> Option<PaintClip>;
@@ -120,6 +126,9 @@ pub(super) type HitAt<T> = fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>;
 /// The accessible parts of what a node draws, by [`Hooks::semantics_regions`].
 type RegionsOf<T> = fn(&Shown<'_, T>) -> SemanticsRegions;
 
+/// How a box placed its children in runs, by [`Hooks::in_runs`].
+type RunsOf<T> = fn(&Shown<'_, T>) -> Option<Runs>;
+
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 
@@ -157,6 +166,7 @@ pub struct Hooks<T: Render> {
     pub(super) boundary: Option<Boundary>,
     pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Option<LineOf<T>>,
+    pub(super) kept_line: Option<KeptLine<T>>,
     pub(super) present: Option<Present<T>>,
     pub(super) transform: Option<TransformOf<T>>,
     pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
@@ -169,7 +179,7 @@ pub struct Hooks<T: Render> {
     pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
     pub(super) in_sequence: Option<fn(&T) -> Option<Axis>>,
-    pub(super) in_runs: Option<fn(&T) -> Runs>,
+    pub(super) in_runs: Option<RunsOf<T>>,
     pub(super) holds_children: bool,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
@@ -197,6 +207,7 @@ impl<T: Render> Hooks<T> {
         boundary: None,
         popup: None,
         line: None,
+        kept_line: None,
         present: None,
         transform: None,
         same_room: None,
@@ -430,6 +441,20 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn line(mut self, hook: fn(&T, TextBaseline) -> Line) -> Self {
         self.line = Some(hook);
+        self
+    }
+
+    /// How far below the top of the box the line of text of a kind is, read from what the layout gave to
+    /// [`Cx::keep`](super::Cx::keep), for a box that knows its line once it is laid out: the one that the
+    /// cells of a table's first row share. A question about the line runs the body and reads what it
+    /// leaves. In place of [`line`](Self::line): a type with both does not compile. Of a type without
+    /// `#[keeps(..)]` the hook is never called, and the box has no line.
+    ///
+    /// A question places no child laid by [`Kid::overlay`](super::Kid::overlay), so the line does not follow
+    /// from what the body learns there.
+    #[must_use]
+    pub const fn kept_line(mut self, hook: KeptLine<T>) -> Self {
+        self.kept_line = Some(hook);
         self
     }
 
@@ -677,12 +702,14 @@ impl<T: Render> Hooks<T> {
 
     /// States that the layout places the children in runs that lie one after another, as [`Runs`] says
     /// and none over another. It may leave out children after some of them, and place the last child
-    /// anywhere. A hit test then finds the child under a position by a search (ADR-0440).
+    /// anywhere. A hit test then finds the child under a position by a search (ADR-0440). `None` says that
+    /// the last layout did not: a box that learns it from its children keeps the answer
+    /// ([`Cx::keep`](super::Cx::keep)).
     ///
     /// The hook answers for the last layout, as [`in_sequence`](Self::in_sequence) does. Beside
     /// [`only_drawn`](Self::only_drawn) each child is asked in turn.
     #[must_use]
-    pub const fn in_runs(mut self, hook: fn(&T) -> Runs) -> Self {
+    pub const fn in_runs(mut self, hook: fn(&Shown<'_, T>) -> Option<Runs>) -> Self {
         self.in_runs = Some(hook);
         self
     }
@@ -852,6 +879,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("boundary", &self.boundary)
             .field("popup", &self.popup.is_some())
             .field("line", &self.line.is_some())
+            .field("kept_line", &self.kept_line.is_some())
             .field("present", &self.present.is_some())
             .field("transform", &self.transform.is_some())
             .field("same_room", &self.same_room.is_some())

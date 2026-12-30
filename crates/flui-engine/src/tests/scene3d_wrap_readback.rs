@@ -50,8 +50,8 @@ fn brightest(pixel: [u8; 4]) -> char {
 /// Red-check: a texture always repeats
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -                wrap: material.effective_wrap(),
-/// +                wrap: [flui_painting::scene3d::TextureWrap::Repeat; 2],
+/// -        wrap: material.effective_wrap(),
+/// +        wrap: [flui_painting::scene3d::TextureWrap::Repeat; 2],
 /// ```
 ///
 /// Red-check: the axes take the place of one another

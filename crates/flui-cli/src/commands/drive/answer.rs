@@ -4,6 +4,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use flui_driver::rows::Row;
+use flui_driver::untrusted_text::acts_on_text;
 use flui_protocol::session::RunMark;
 use flui_protocol::window::{CaptureSource, Screenshot};
 use serde::de::DeserializeOwned;
@@ -47,15 +48,33 @@ pub(super) fn to_stdout(text: &str) -> CliResult<()> {
     }
 }
 
-/// `answer` as text: elements as their lines, anything else as indented JSON.
+/// `answer` as text that does nothing to a terminal: elements as their lines, anything else as indented JSON.
 fn text(row: &Row, mut answer: Value, run: Option<RunMark>) -> String {
     if let Some(lines) = row.text(&answer, run, usize::MAX) {
-        return lines;
+        return without_effects(&lines);
     }
     row.qualify(&mut answer, run);
     let mut whole = serde_json::to_string_pretty(&answer).expect("BUG: JSON serializes");
     whole.push('\n');
-    whole
+    without_effects(&whole)
+}
+
+/// `text` with each character a terminal acts on, which JSON lets a string hold, as JSON may write it
+/// instead: `\u202e`. The line ends are the text's own.
+fn without_effects(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' || !acts_on_text(c) {
+            plain.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            let _ = write!(plain, "\\u{unit:04x}");
+        }
+    }
+    plain
 }
 
 fn read<T: DeserializeOwned>(answer: &Value) -> serde_json::Result<T> {
@@ -75,6 +94,20 @@ fn image_text(file: &Path, shot: &Screenshot) -> String {
 mod tests {
     use super::*;
     use flui_protocol::session::Epoch;
+
+    /// What a test or an app wrote is still the same JSON, and nothing in it reaches the terminal.
+    #[test]
+    fn what_a_terminal_acts_on_is_written_out() {
+        let row = |name| Row::find(name).expect("a method of the table");
+        let summary = "a\u{1b}[2J\u{7f}\u{9b}31m\u{202e}b\n\"é";
+        let said = json!({ "summary": summary });
+        let shown = text(row("references.show"), said.clone(), None);
+        assert_eq!(
+            shown,
+            "{\n  \"summary\": \"a\\u001b[2J\\u007f\\u009b31m\\u202eb\\n\\\"é\"\n}\n"
+        );
+        assert_eq!(serde_json::from_str::<Value>(&shown).ok(), Some(said));
+    }
 
     /// The text `flui mcp` answers with, whole, since a shell has no context to spare; what holds
     /// no element is its JSON. Either names the run its handles are of, where a run gave it.

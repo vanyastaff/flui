@@ -3,6 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
+use super::overflow_bar::{assert_line, with_baseline};
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Point, Rect, Size};
 use flui_layer::{Layer, PlanePart};
 use flui_objects::{
@@ -16,7 +17,7 @@ use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, box_node, inspect, update_render_object,
 };
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::{Motion, TextBaseline};
 
 const COLORS: [Color; 3] = [Color::RED, Color::GREEN, Color::BLUE];
 const PLANES: [fn(f64, f64) -> RenderColoredBox; 3] = [
@@ -102,6 +103,8 @@ pub(super) fn harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_n
     );
     assert_eq!(drawn(&run), [1, 2, 0]);
     assert_eq!(hit(&run, 50.0, 30.0), Some(0));
+    let met = [run.id("0"), run.root()];
+    assert_eq!(run.hit(50.0, 30.0), met, "the planes behind it are not met");
 
     // Turned to its back, the nearest is the farthest.
     let places = [20.0, -20.0, 0.0].map(|z| shown(away(z))).to_vec();
@@ -257,6 +260,32 @@ pub(super) fn harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer()
     );
     assert_eq!(drawn(&run), [1, 0], "they are whole again");
     assert_eq!(parts(&run), [[0_u32; 0]; 0]);
+}
+
+/// A space stands in a line of text by the highest baseline of its planes, each in the middle of the space;
+/// how a plane is turned changes nothing.
+pub(super) fn harness_space_3d_has_the_highest_baseline_of_its_planes() {
+    let places = vec![
+        shown(away(20.0)),
+        shown(Matrix4::rotation_y(0.6)),
+        shown(away(0.0)),
+    ];
+    let space = || {
+        box_node(RenderSpace3d::new(places.clone()).with_perspective(Some(600.0)))
+            .child(with_baseline(30.0, 60.0, Some(50.0)))
+            .child(with_baseline(40.0, 40.0, Some(12.0)))
+            .child(with_baseline(20.0, 10.0, None))
+    };
+    let loose = BoxConstraints::loose(Size::new(400.0, 400.0));
+    // The second lies 10 down in a space 60 high.
+    assert_line(
+        "three",
+        space(),
+        loose,
+        TextBaseline::Alphabetic,
+        Some(22.0),
+    );
+    assert_line("three", space(), loose, TextBaseline::Ideographic, None);
 }
 
 /// The boxes the layers with a camera state, which say how large each plane is drawn.

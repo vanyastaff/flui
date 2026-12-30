@@ -39,7 +39,7 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
-- **Revised:** 2026-12-30 (§1: of the reserved names `references` takes the place of `baseline`, and `device` and `report` go, by [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §5)
+- **Revised:** 2026-12-30 (§1: the group `references` of [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §6; of the reserved names `baseline`, `device` and `report` go, by its §5)
 - **Revised:** 2026-12-30 (§1, §6: the group `emulation` and the audit `audit.text_scale` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md), and `Environment::emulated`)
 - **Revised:** 2026-12-29 (§6: `app.memory`, what the application holds on its heap)
 - **Revised:** 2026-12-29 (§1: the group `layout` of [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
@@ -171,6 +171,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | `overlay` | instrument | what development tools draw over a window | `show_build_status` |
 | `perf` | instrument | frame performance over a span | `start`, `stop`, `expect` |
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
+| `references` | subject | the files a project holds its tests to, as its runs would change them (ADR-0610) | `list`, `show`, `accept`, `refuse` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
 | `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; `text_scale` (ADR-0605) and the spec's `alternatives`, which act |
 | `layout` | examination (`LayoutReading`) | where an element stands and by whose doing ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | `explain` |
@@ -183,7 +184,7 @@ record that lands its first row:
 |-------|-----|
 | `os` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection` |
 | `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
-| `pixels`, `references`, `trace`, `explore` | the driver spec's facilities |
+| `pixels`, `trace`, `explore` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
 
@@ -821,8 +822,8 @@ shipped server have it until the record named in "Context" decides it.
 ### Confirmation
 
 Two changes built this record: the names, events and conventions with protocol 0.43, and
-`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95, `app.check` with 0.97, and
-`emulation.set_preferences` and `audit.text_scale` with 0.101.
+`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95, `app.check` with 0.97,
+`emulation.set_preferences` and `audit.text_scale` with 0.101, and `references` with 0.103.
 `docs/gaps.md` has a bullet for the `Tester` verb table of §3, one for §5 and one for the version of the
 application in §6.
 

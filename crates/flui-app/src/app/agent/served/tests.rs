@@ -756,7 +756,8 @@ fn reads_the_counter_and_taps_it_by_element_and_by_locator() {
         let missing = ActParams::new(
             Target::Locator(Locator::named("Decrement")),
             ActionName::Invoke,
-        );
+        )
+        .timeout_ms(50);
         let reply = client.call(
             "element.perform_action",
             serde_json::to_value(missing).expect("serializes"),
