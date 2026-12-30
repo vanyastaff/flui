@@ -151,7 +151,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => (text(), weighted(0.4, (text(), text())))
             .prop_map(|(at, swap)| Step::Remove(at, swap)),
         1 => text().prop_map(Step::Keep),
-        2 => (text(), text()).prop_map(|(from, to)| Step::Swap(from, to)),
+        3 => (text(), text()).prop_map(|(from, to)| Step::Swap(from, to)),
     ]
 }
 
@@ -820,15 +820,25 @@ impl<'a> Run<'a> {
                 }
             }
             Step::Remove(at, swap) => {
-                // With two that change places, one that holds an end goes, where there is one.
+                // With two that change places, one that holds an end goes and two of the others
+                // that are selected swap, where there are any.
                 let end = self.ends.filter(|_| swap.is_some());
                 let end = end.map(|(anchor, focus)| if at % 2 == 0 { anchor } else { focus });
                 let at = end.and_then(|(name, _)| self.rank(name)).unwrap_or(at);
                 if at < texts.len() {
-                    texts.remove(at);
-                    if let Some((from, to)) = swap.filter(|&(from, to)| from.max(to) < texts.len())
-                    {
-                        texts.swap(from, to);
+                    let (gone, _) = texts.remove(at);
+                    if let Some((from, to)) = swap {
+                        let covered = self.covered().into_iter();
+                        let selected: Vec<usize> = covered
+                            .filter(|(name, part)| *name != gone && !part.is_empty())
+                            .filter_map(|(name, _)| texts.iter().position(|it| it.0 == name))
+                            .collect();
+                        if let &[first, .., last] = &*selected {
+                            let from = selected[from % selected.len()];
+                            texts.swap(from, if from == last { first } else { last });
+                        } else if from.max(to) < texts.len() {
+                            texts.swap(from, to);
+                        }
                     }
                     self.show(texts);
                 }
