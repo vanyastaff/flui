@@ -109,6 +109,11 @@ fn a_bent_mesh_keeps_its_colours() {
             "a bent wall",
         );
     }
+    let [blue, red] = [10, 150].map(|x| pixel_at(&bent, 160, x, 50));
+    assert!(
+        blue[2] > 2 * blue[0] && red[0] > 2 * red[2],
+        "{blue:?} and {red:?}"
+    );
 }
 
 /// A cut-out ends where its vertices let through less than its cutoff, and so does its shadow: it is drawn as a
