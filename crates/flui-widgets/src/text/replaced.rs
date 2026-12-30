@@ -80,9 +80,9 @@ impl Replaced {
         self.0.clear();
     }
 
-    /// Whether a write put the working copy's byte `at` there.
-    pub(super) fn wrote(&self, at: usize) -> bool {
-        self.0.iter().any(|stretch| stretch.written.contains(&at))
+    /// Where the working copy holds what was written, in the order of the text.
+    pub(super) fn written(&self) -> impl DoubleEndedIterator<Item = Range<usize>> {
+        self.0.iter().map(|stretch| stretch.written.clone())
     }
 
     /// `original`, the value the lock opened with, once each stretch replaced its place in it by

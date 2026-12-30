@@ -12,6 +12,9 @@
 //! What a composition stands for in the committed text while it lasts is the ledger's
 //! (`CompositionLedger`), and the letters that join a step of the history are `editing_model`'s:
 //! neither is said again here.
+//!
+//! Left out: placeholders (`editing_value`), an obscured field, whether a composition hides the
+//! caret, and where the selection stands after an undo, which the model takes from the field.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -46,8 +49,10 @@ enum Edit {
 enum Step {
     /// The input method edits the document under one lock.
     Session(Vec<Edit>),
-    /// The input method puts in a text with line breaks, under a lock of its own.
-    Breaks(u8, u8, &'static str),
+    /// The input method puts in texts with line breaks, under one lock.
+    Breaks(Vec<(u8, u8, &'static str)>),
+    /// The input method selects a stretch, then deletes it and leaves the caret at a place.
+    Cut(u8, u8, u8),
     SetText(&'static str),
     InsertStr(&'static str),
     SetSelection(u8, u8),
@@ -61,7 +66,9 @@ enum Step {
 
 /// Every character here is a cluster of its own; one is a surrogate pair.
 const TEXTS: [&str; 7] = ["a", "b", "ab", " ", "\u{1F468}", "a\u{1F468}b", ""];
-const BREAKS: [&str; 5] = ["\n", "\r\n", "\r", "a\nb", "a\r\nb\rc"];
+/// What the application puts in: a break of its own stays in a field of one line too.
+const SET: [&str; 7] = ["", "a", "a\u{1F468}b", "\n", "a\nb", "\n\nab", "ab\n"];
+const BREAKS: [&str; 7] = ["\n", "\r\n", "\r", "\n\r", "a\nb", "a\r\nb\rc", "b\n"];
 
 fn edit() -> impl Strategy<Value = Edit> {
     let text = || select(&TEXTS[..]);
@@ -75,18 +82,24 @@ fn edit() -> impl Strategy<Value = Edit> {
     ]
 }
 
+/// A text with breaks, or one without beside them.
+fn broken() -> impl Strategy<Value = &'static str> {
+    prop_oneof![3 => select(&BREAKS[..]), 1 => select(&TEXTS[..])]
+}
+
 fn step() -> impl Strategy<Value = Step> {
     let text = || select(&TEXTS[..]);
     prop_oneof![
         10 => vec(edit(), 1..4).prop_map(Step::Session),
-        2 => (any::<(u8, u8)>(), select(&BREAKS[..])).prop_map(|((a, b), with)| Step::Breaks(a, b, with)),
-        1 => text().prop_map(Step::SetText),
+        1 => any::<(u8, u8, u8)>().prop_map(|(a, b, at)| Step::Cut(a, b, at)),
+        3 => vec((any::<u8>(), any::<u8>(), broken()), 1..4).prop_map(Step::Breaks),
+        2 => select(&SET[..]).prop_map(Step::SetText),
         1 => text().prop_map(Step::InsertStr),
         2 => any::<(u8, u8)>().prop_map(|(a, b)| Step::SetSelection(a, b)),
         2 => select(vec!['a', 'c']).prop_map(Step::Type),
         2 => Just(Step::Backspace),
-        2 => Just(Step::Undo),
-        1 => Just(Step::Redo),
+        3 => Just(Step::Undo),
+        3 => Just(Step::Redo),
         1 => Just(Step::Blur),
     ]
 }
@@ -152,6 +165,34 @@ impl Doc {
         self.caret = range.start + with.len();
         self.anchor = self.caret;
         self.text.splice(range, with);
+    }
+
+    /// The document once the breaks of its `written` characters are gone, in a field of one line,
+    /// or are each a line feed. A place inside a `\r\n` is after the break.
+    fn admitted(&self, written: &[bool], one_line: bool) -> Self {
+        let mut text = Vec::new();
+        // Where each place of the old text is in the new one.
+        let mut places = vec![0];
+        for (at, &letter) in self.text.iter().enumerate() {
+            let breaks = written[at] && matches!(letter, '\r' | '\n');
+            let ends_a_pair =
+                at > 0 && written[at - 1] && self.text[at - 1] == '\r' && letter == '\n';
+            if !breaks {
+                text.push(letter);
+            } else if !one_line && !ends_a_pair {
+                text.push('\n');
+            }
+            places.push(text.len());
+        }
+        Self {
+            text,
+            anchor: places[self.anchor],
+            caret: places[self.caret],
+            composed: self
+                .composed
+                .as_ref()
+                .map(|it| places[it.start]..places[it.end]),
+        }
     }
 
     /// What a session of the store reads.
@@ -232,8 +273,11 @@ struct Reached {
     composed_over: Goal,
     cut_short: Goal,
     broken: Goal,
+    broken_over: Goal,
+    deleted_before: Goal,
     left_composing: Goal,
     undone: Goal,
+    redone: Goal,
 }
 
 struct Run<'a> {
@@ -298,6 +342,7 @@ impl<'a> Run<'a> {
     /// Makes `edits` under one lock, on the store and on the model beside it.
     fn session(&mut self, edits: &[Edit]) {
         let (mut doc, edits, step) = (self.doc.clone(), edits.to_vec(), format!("{edits:?}"));
+        let (before, told) = (self.doc.clone(), self.method.told.get());
         let over = self.reached.composed_over.clone();
         let cut = self.reached.cut_short.clone();
         let method = Rc::clone(&self.method);
@@ -311,6 +356,17 @@ impl<'a> Run<'a> {
             doc
         });
         self.doc = end.expect("nothing holds the lock");
+        assert_eq!(
+            self.method.told.get(),
+            told,
+            "an input method hears of its own edits"
+        );
+        let selected = before.selected();
+        let mut deleted = before.text.clone();
+        deleted.drain(selected.clone());
+        self.reached.deleted_before.reach_if(
+            !selected.is_empty() && self.doc.text == deleted && self.doc.caret < selected.start,
+        );
     }
 
     fn edit(doc: &mut Doc, session: &mut dyn TextStoreEdit, edit: Edit, over: &Goal, cut: &Goal) {
@@ -369,25 +425,30 @@ impl<'a> Run<'a> {
         cut.reach_if(composing && doc.composed.is_none() && !matches!(edit, Edit::EndComposition));
     }
 
-    fn breaks(&mut self, a: u8, b: u8, with: &'static str) {
-        let range = self.doc.span(a, b);
-        let at = self.doc.range(&range);
-        let method = Rc::clone(&self.method);
+    /// Makes `writes` under one lock. As the lock is let go the field takes the breaks of what was
+    /// written as its lines allow, and every other break stays.
+    fn breaks(&mut self, writes: &[(u8, u8, &'static str)]) {
+        let (mut doc, method) = (self.doc.clone(), Rc::clone(&self.method));
+        let (writes, step) = (writes.to_vec(), format!("{writes:?}"));
+        let over = self.reached.broken_over.clone();
         let end = self.store.edit_now(move |session| {
-            let done = session.replace(at, with).map(|_| ());
+            let mut written = vec![false; doc.text.len()];
+            for (a, b, with) in writes {
+                let range = doc.span(a, b);
+                let place = doc.range(&range);
+                session.replace(place, with).expect("a place in the text");
+                over.reach_if(with.contains("\r\n") && doc.text[range.clone()].contains(&'\n'));
+                written.splice(range.clone(), with.chars().map(|_| true));
+                doc.replace(range, with);
+                assert_eq!(Doc::seen(&*session), doc.shown(), "in {step}");
+            }
             // It holds what it wrote until it is told of what the field took.
-            *method.copy.borrow_mut() = Doc::seen(&*session);
-            done
+            *method.copy.borrow_mut() = doc.shown();
+            (doc, written)
         });
-        end.expect("nothing holds the lock")
-            .expect("a place in the text");
-        let taken = if self.lines.is_one() {
-            with.replace(['\r', '\n'], "")
-        } else {
-            with.replace("\r\n", "\n").replace('\r', "\n")
-        };
-        self.doc.replace(range, &taken);
-        self.reached.broken.reach_if(taken != with);
+        let (doc, written) = end.expect("nothing holds the lock");
+        self.doc = doc.admitted(&written, self.lines.is_one());
+        self.reached.broken.reach_if(self.doc.text != doc.text);
     }
 
     fn key(&mut self, key: Key) -> bool {
@@ -409,7 +470,11 @@ impl<'a> Run<'a> {
         let mut owner_is_told = true;
         match *step {
             Step::Session(ref edits) => self.session(edits),
-            Step::Breaks(a, b, with) => self.breaks(a, b, with),
+            Step::Breaks(ref writes) => self.breaks(writes),
+            Step::Cut(a, b, at) => {
+                self.session(&[Edit::Select(a, b)]);
+                self.session(&[Edit::Insert(""), Edit::Select(at, at)]);
+            }
             Step::SetText(text) => {
                 owner_is_told = false;
                 self.controller.set_text(text);
@@ -461,7 +526,11 @@ impl<'a> Run<'a> {
                     "a step taken back in a composition"
                 );
                 if moved {
-                    self.reached.undone.reach_if(true);
+                    let goal = match step {
+                        Step::Undo => &self.reached.undone,
+                        _ => &self.reached.redone,
+                    };
+                    goal.reach_if(true);
                     self.adopt();
                 }
             }
@@ -555,7 +624,10 @@ impl<'a> Run<'a> {
     fn finish(mut self) {
         self.follow(&Step::Blur);
         let (end, first) = (self.controller.text(), self.since[0].clone());
+        let taken_back = self.controller.can_redo();
+        let mut undone = 0;
         while self.controller.undo() {
+            undone += 1;
             let text = self.controller.text();
             assert!(
                 self.since.contains(&text),
@@ -564,13 +636,12 @@ impl<'a> Run<'a> {
             );
         }
         assert_eq!(self.controller.text(), first, "undone to the first");
-        while self.controller.redo() {}
-        // A step that was taken back before the end is made again too.
-        let last = self.controller.text();
-        assert!(
-            self.since.contains(&last),
-            "made again to {last:?}, not {end:?}"
-        );
+        for _ in 0..undone {
+            assert!(self.controller.redo(), "a step taken back is made again");
+        }
+        assert_eq!(self.controller.text(), end, "made again to the end");
+        // A step that was taken back before the end is still there to make again.
+        assert_eq!(self.controller.redo(), taken_back);
     }
 }
 
@@ -580,11 +651,14 @@ impl<'a> Run<'a> {
 fn a_mounted_field_tells_each_side_what_the_model_holds() {
     let goals = Goals::new();
     let reached = Reached {
-        composed_over: goals.must("a text that stood in the field was composed again"),
+        composed_over: goals.must("a composition was set over a text"),
         cut_short: goals.must("an edit of the input method ended its composition"),
         broken: goals.must("a field took other line breaks than it was given"),
+        broken_over: goals.must("a `\r\n` was written over a break"),
+        deleted_before: goals.must("a deletion left the caret before it"),
         left_composing: goals.must("the focus left a field that composed"),
         undone: goals.must("a step was taken back"),
+        redone: goals.must("a step was made again"),
     };
     proptest!(ProptestConfig::with_cases(cases(512)), |(many: bool, steps in vec(step(), 1..14))| {
         let lines = if many { FieldLines::many(1..=4) } else { FieldLines::ONE };
@@ -612,28 +686,44 @@ fn units(start: usize, end: usize) -> Utf16Range {
     Utf16Range::try_new(Utf16Offset::new(start), Utf16Offset::new(end)).expect("ordered")
 }
 
-/// A `\r\n` written where a break ends the old text is one break, though the texts before and after
-/// end alike in the middle of it; a `\r` written before a break of the field is a break of its own.
+/// The field takes the breaks of what was written and of nothing else, also where the written text
+/// is like the text around it: a `\r\n` over a break is one, a `\r` before a break of the field is
+/// a break of its own, and the field keeps its own between two writes.
 #[test]
-fn a_break_written_over_a_break_is_one() {
-    for (lines, range, with, text, caret) in [
-        (FieldLines::many(..), units(0, 2), "\r\n", "\nb", 1),
-        (FieldLines::many(..), units(1, 2), "\r\n", "a\nb", 2),
-        (FieldLines::many(..), units(1, 1), "\r", "a\n\nb", 2),
-        (FieldLines::ONE, units(0, 2), "\r\n", "b", 0),
-    ] {
-        let (_harness, controller, store) = field(lines, "a\nb");
-        let written = store.edit_now(move |session| session.replace(range, with).map(|_| ()));
-        written.expect("a lock").expect("a place in the text");
-        assert_eq!(controller.text(), text, "{with:?} at {range:?}");
-        assert_eq!(
-            controller.caret_byte_offset(),
-            caret,
-            "{with:?} at {range:?}"
-        );
+fn a_field_takes_the_breaks_of_what_was_written_alone() {
+    type Write = (usize, usize, &'static str);
+    let many = FieldLines::many(..);
+    let one = FieldLines::ONE;
+    let rows: [(FieldLines, &str, &'static [Write], &str, usize); 11] = [
+        (many, "a\nb", &[(0, 2, "\r\n")], "\nb", 1),
+        (many, "a\nb", &[(1, 2, "\r\n")], "a\nb", 2),
+        (many, "a\nb", &[(1, 1, "\r")], "a\n\nb", 2),
+        (many, "a\nb", &[(1, 1, "\r"), (3, 4, "c")], "a\n\nc", 4),
+        (many, "\n\nx", &[(0, 0, "\n\r")], "\n\n\n\nx", 2),
+        (many, "a\rb", &[(1, 2, "\r\n")], "a\nb", 2),
+        (one, "a\nb", &[(0, 2, "\r\n")], "b", 0),
+        (one, "a\nb", &[(0, 2, "\n")], "b", 0),
+        (one, "a\nb", &[(1, 1, "\n")], "a\nb", 1),
+        // The document is as it was before the field takes the break out.
+        (one, "ab\n", &[(2, 3, "\n")], "ab", 2),
+        (one, "a\nb", &[(0, 0, "\n"), (4, 4, "\n")], "a\nb", 3),
+    ];
+    for (lines, before, writes, text, caret) in rows {
+        let (_harness, controller, store) = field(lines, before);
+        let written = store.edit_now(move |session| {
+            for &(start, end, with) in writes {
+                session
+                    .replace(units(start, end), with)
+                    .expect("a place in the text");
+            }
+        });
+        written.expect("a lock");
+        let row = format!("{writes:?} in {before:?}, {lines:?}");
+        assert_eq!(controller.text(), text, "{row}");
+        assert_eq!(controller.caret_byte_offset(), caret, "{row}");
         // A write that leaves the text as it was is no step.
-        assert_eq!(controller.undo(), text != "a\nb");
-        assert_eq!(controller.text(), "a\nb", "{with:?} at {range:?} undone");
+        assert_eq!(controller.undo(), text != before, "{row}");
+        assert_eq!(controller.text(), before, "{row} undone");
     }
 }
 

@@ -1658,7 +1658,8 @@ over a drag, whose taker it leaves open. A new slot of the detector is a field o
 `crates/flui-widgets/tests/field_model.rs` holds a mounted `EditableText` to a document that an input method, the
 keyboard, the application and the focus edit in turn. After each step the text store answers the model's text,
 selection and composition. The input method's copy, kept from its own edits and from what the observer is told, is
-that document, and the text the owner got from `on_changed` is the committed one. At the end every step is undone and
+that document, and the text the owner got from `on_changed` is the committed one. Of the breaks the input method writes the field takes
+what its lines allow, and keeps every break of the application. At the end every step is undone and
 made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
 
 ### A deep run of the models

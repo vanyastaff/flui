@@ -222,7 +222,7 @@ impl Step {
             removed: selected.len(),
             inserted: written.len(),
         };
-        // A caret at the start or before it is after a deletion: nothing was typed there.
+        // A caret that is not after what was typed there, or stands where all was deleted.
         if selected.is_empty()
             || after.caret <= selected.start
             || after.anchor != after.caret
