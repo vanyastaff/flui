@@ -379,20 +379,23 @@ under a registered reveal ancestor. Explicit bounds and authored occlusion keep
 their exclusion behavior; viewport paint clipping alone does not make a reveal
 target hidden in the native accessibility tree. Content past a viewport is off
 screen all the same, as Flutter marks it `isHidden`: a formed node publishes
-`clips_children`, AccessKit's form of that flag, when each of its children lies
-under a paint clip inside its rect and has an area, and everything below each
-child, merged content included, lies inside the rect of the node above it.
+`clips_children`, AccessKit's form of that flag, when each of its children has
+an area, what the paint clips leave of them lies inside its rect, everything
+shown below each child, merged content included, lies inside the rect of the
+node above it, and a child is past the clip or the clip itself inside the rect.
 AccessKit's filter then leaves a child wholly outside the node out of
 navigation, except the first one past each edge, which a reader moves to in
-order to reveal it; containment makes whatever it leaves out lie outside the
-clip, however the filter flattens the tree, and the agent's `visible` check
-narrows by every such ancestor. A subtree whose containment changed is assembled
-together with the nodes above it. The clip a node lies under is
+order to reveal it; nothing it leaves out is shown, however the filter flattens
+the tree, and the agent's `visible` check narrows by every such ancestor. The
+clip may reach past the rect, as that of a list below a header or inside padding
+does, and stand below the node, as that of a scroll view does. A subtree whose
+containment changed, or of which the clips began to leave something or nothing,
+is assembled together with the nodes above it. The clip a node lies under is
 paint's own clip, less the room a pinned header takes: `describe_approximate_paint_clip`
 reports none where paint clips nothing, as a viewport whose content fits it does,
 and a viewport narrows it by a pinned header's room, as Flutter's viewport does,
-so a row wholly behind a translucent pinned header counts as past the edge. A list that fills only part of its viewport
-keeps the flag off ([gaps](../../docs/gaps.md#a-list-that-fills-part-of-its-viewport-publishes-its-whole-cache-to-a-screen-reader)); the root never publishes it. Assembly retains both clipped
+so a row wholly behind a translucent pinned header counts as past the edge. An empty child
+keeps the flag off ([gaps](../../docs/gaps.md#an-empty-cell-keeps-the-rows-past-a-tables-edge-within-a-screen-readers-reach)); the root never publishes it. Assembly retains both clipped
 publication geometry and unclipped reveal geometry, both in the node's own space, paired with
 the ancestor's published scroll position. Callback snapshots leave the owner
 borrow before invocation or retirement; delivery belongs to `SemanticsOwner`.
