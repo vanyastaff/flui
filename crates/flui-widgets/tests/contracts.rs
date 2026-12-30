@@ -351,6 +351,10 @@ fn undo_and_redo() {
                     as fn(),
             ),
             (
+                "editable_text_history::a_word_typed_over_a_selection_is_one_step",
+                crate::editable_text_history::a_word_typed_over_a_selection_is_one_step,
+            ),
+            (
                 "editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo",
                 crate::editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo,
             ),
