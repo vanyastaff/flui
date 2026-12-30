@@ -1054,7 +1054,7 @@ fn a_form_submitted_with_errors_takes_the_focus_to_the_first() {
 /// ```
 /// ```diff
 /// src/form/mod.rs
-/// -        while !places.iter().all(|place| inside(place, scope.as_focus_node())) {
+/// -        while !(places.iter()).all(|place| inside(place, scope.as_focus_node())) {
 /// +        while false {
 /// ```
 /// ```diff
@@ -1108,7 +1108,7 @@ fn the_first_error_is_the_one_tab_visits_first() {
         t.tap(&find::button("Send"));
         let first = Find::from_locator(Locator::role(Role::TextInput).name("First"));
         t.expect(&first, matcher::focused());
-        let said = t.read(&first).description.clone();
+        let said = t.read(&first).description;
         assert_eq!(said.as_deref(), Some("First is required"), "{case}");
         t.finish();
     }

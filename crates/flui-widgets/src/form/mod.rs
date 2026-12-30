@@ -246,10 +246,7 @@ impl FormHandle {
         // A section of the form may be a scope of its own: the order is that of the scope around
         // every such field.
         let mut scope = places.first()?.enclosing_scope()?;
-        while !places
-            .iter()
-            .all(|place| inside(place, scope.as_focus_node()))
-        {
+        while !(places.iter()).all(|place| inside(place, scope.as_focus_node())) {
             scope = scope.as_focus_node().enclosing_scope()?;
         }
         (scope.sorted_traversal_order(None).into_iter()).find_map(|node| {
