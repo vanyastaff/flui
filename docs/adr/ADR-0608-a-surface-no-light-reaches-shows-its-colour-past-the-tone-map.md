@@ -45,9 +45,8 @@ Chosen: option 1.
 
 `PbrMaterial::unlit` is a field and a setter beside `double_sided`. The shader reads it where it reads where the
 finish is found, and answers the base colour, which is the factor times the texture and the colours of the vertices,
-encoded for the target. The metal, the roughness, the glow, the normals and the occlusion count
-for nothing. The alpha, the cut-out and the
-order of blending are those of any surface (ADR-0583), and it casts a shadow and takes none.
+encoded for the target. The metal, the roughness, the glow, the normals and the occlusion count for nothing. The alpha,
+the cut-out and the order of blending are those of any surface (ADR-0583), and it casts a shadow and takes none.
 
 A `.glb` that names `KHR_materials_unlit` for a material sets it, and `encode_single_mesh_glb` writes it. The renderer
 of the Khronos samples shows such a surface without its tone map as well.
