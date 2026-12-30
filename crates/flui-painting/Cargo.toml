@@ -48,6 +48,8 @@ bytemuck = { workspace = true, optional = true }
 # BC7, ETC2 and ASTC 4x4 blocks decoded to RGBA8 on the CPU (feature
 # `ktx2-software-decode`).
 texture2ddecoder = { workspace = true, optional = true }
+# Meshes of a glTF file packed by Draco (feature `draco`).
+draco-core = { workspace = true, optional = true }
 # `goldens.toml` beside a crate's golden images (feature `pixels`).
 toml = { workspace = true, optional = true }
 tracing = { workspace = true }
@@ -89,6 +91,8 @@ smol_str = { workspace = true }
 naga = { workspace = true }
 
 [dev-dependencies]
+# `tests/scene3d_glb_draco.rs`: packs the meshes it reads.
+draco-core = { workspace = true, features = ["encoder", "edgebreaker_valence_encode"] }
 # `testing::heap::CountingAllocator`, the global allocator of the test target and the fuzz target.
 flui-foundation = { workspace = true, features = ["testing"] }
 # Colour property tests and the compile-fail suite.
@@ -111,7 +115,7 @@ tempfile = { workspace = true }
 # Self dev-dependency that turns the off-by-default `testing` feature on for
 # this crate's own integration tests, so `tests/*.rs` can reach the harness.
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
-flui-painting = { path = ".", features = ["testing", "decode", "pixels"] }
+flui-painting = { path = ".", features = ["testing", "decode", "pixels", "draco"] }
 
 # libFuzzer's runtime, for the fuzz target below. Named under `cfg(fuzzing)`,
 # which only `.cargo/fuzz.toml` sets, so no other build compiles it.
@@ -162,6 +166,10 @@ decode = [
 # matching block compression (ADR-0431). Off by default: it links a block
 # decoder the release sizes in `perf/size.toml` do not hold.
 ktx2-software-decode = ["dep:texture2ddecoder"]
+
+# draco: the meshes of a `.glb` or a `.gltf` packed as `KHR_draco_mesh_compression` says are read (ADR-0618). Off
+# by default: an application whose own files are not packed so has no use for the decoder.
+draco = ["dep:draco-core"]
 
 # pixels: the pixel metric (`pixels::compare_rgba8`) and the golden store
 # (`pixels::GoldenStore`: references as lossless PNGs beside a `goldens.toml`

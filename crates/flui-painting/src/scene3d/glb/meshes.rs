@@ -7,6 +7,8 @@ use super::super::{
     second_uvs::MaterialMap,
     skin::VertexJoints,
 };
+#[cfg(feature = "draco")]
+use super::draco;
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
     buffers::Buffers,
@@ -82,6 +84,15 @@ impl Allowance {
         Ok(())
     }
 
+    /// What one more primitive may have.
+    #[cfg(feature = "draco")]
+    fn room(&self) -> draco::Room {
+        draco::Room {
+            vertices: self.vertices.min(MAX_MESH_VERTICES),
+            indices: self.indices.min(MAX_MESH_INDICES),
+        }
+    }
+
     fn take_vertices(&mut self, count: usize) -> Result<(), GlbError> {
         if count == 0 || count > MAX_MESH_VERTICES {
             return Err(GlbError::InvalidAccessor);
@@ -101,7 +112,7 @@ impl Allowance {
 /// The meshes `root` lists, in its order. A primitive of points or lines is left out.
 pub(super) fn read_meshes(
     root: &JsonObject,
-    buffers: &Buffers<'_>,
+    buffers: &mut Buffers<'_>,
     materials: &[FileMaterial],
 ) -> Result<Vec<Parts>, GlbError> {
     let meshes = root.get("meshes").and_then(JsonValue::as_arr);
@@ -155,10 +166,14 @@ fn read_triangles(
     primitive: &JsonObject,
     names: &[JsonValue],
     uvs: &Uvs<'_>,
-    buffers: &Buffers<'_>,
+    buffers: &mut Buffers<'_>,
     allowance: &mut Allowance,
 ) -> Result<Mesh3d, GlbError> {
     allowance.take_primitive()?;
+    #[cfg(feature = "draco")]
+    let unpacked = draco::unpack(primitive, buffers, &allowance.room())?;
+    #[cfg(feature = "draco")]
+    let primitive = unpacked.as_ref().unwrap_or(primitive);
     let attributes = primitive.get("attributes").and_then(JsonValue::as_obj);
     let attributes = attributes.ok_or(GlbError::InvalidAccessor)?;
     let named = |name: &str| whole_number(attributes, name);

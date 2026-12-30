@@ -1,0 +1,95 @@
+//! The triangles of a primitive packed by Draco, as [`KHR_draco_mesh_compression`][khr] says. `draco-core` unpacks
+//! them (ADR-0618), and the feature `draco` brings it.
+//!
+//! [khr]: https://github.com/KhronosGroup/glTF/blob/748284ce8a88a147e7369ac404963d561a80b44f/extensions/2.0/Khronos/KHR_draco_mesh_compression/README.md
+
+use draco_core::{DataType, DecodeLimits, Mesh, MeshDecoder, PointAttribute};
+
+use super::{
+    GlbError,
+    buffers::{BYTE, Buffers, FLOAT, SHORT, UNSIGNED_BYTE, UNSIGNED_INT, UNSIGNED_SHORT, Unpacked},
+    json::{JsonObject, JsonValue, extension, whole_number},
+};
+
+pub(super) const EXTENSION: &str = "KHR_draco_mesh_compression";
+
+/// The most vertices and indices a primitive may still have.
+pub(super) struct Room {
+    pub(super) vertices: usize,
+    pub(super) indices: usize,
+}
+
+/// `primitive` with its indices and the attributes it has packed in accessors of `buffers` over what they unpack to,
+/// and `None` for one that packs nothing.
+///
+/// A packed mesh may have more vertices than the accessors of the file state: Draco splits one at a seam of its
+/// attributes. So the count, the parts of a vector and the type of a number are those of the packed mesh, and only
+/// whether a whole number is a share of the largest is what the accessor says.
+pub(super) fn unpack(
+    primitive: &JsonObject,
+    buffers: &mut Buffers<'_>,
+    room: &Room,
+) -> Result<Option<JsonObject>, GlbError> {
+    let Some(stated) = extension(primitive, EXTENSION) else {
+        return Ok(None);
+    };
+    let view = whole_number(stated, "bufferView")?.and_then(|view| buffers.view(view));
+    let limits = DecodeLimits::default()
+        .with_max_points(room.vertices as u64)
+        .with_max_faces((room.indices / 3) as u64)
+        .with_max_decoded_bytes(buffers.unpacked_room() as u64);
+    let mesh = view.and_then(|stream| MeshDecoder::new().decode_bytes(stream, limits).ok());
+    let mesh = mesh.ok_or(GlbError::InvalidAccessor)?;
+
+    let named = |object: &JsonObject| {
+        let attributes = object.get("attributes").and_then(JsonValue::as_obj);
+        attributes.cloned().ok_or(GlbError::InvalidAccessor)
+    };
+    let (packed, mut attributes) = (named(stated)?, named(primitive)?);
+    for (name, accessor) in &mut attributes {
+        // One of an application's own is read by none here.
+        let Some(id) = packed.get(name).filter(|_| !name.starts_with('_')) else {
+            continue;
+        };
+        let id = id.as_u32().ok_or(GlbError::InvalidAccessor)?;
+        let attribute = mesh.attribute_by_unique_id(id);
+        let elements = attribute.and_then(|attribute| elements(&mesh, attribute));
+        let normalized = accessor
+            .as_usize()
+            .is_some_and(|at| buffers.is_normalized(at));
+        let elements = elements.ok_or(GlbError::InvalidAccessor)?;
+        *accessor = JsonValue::Num(buffers.add(elements, normalized)? as f64);
+    }
+    let corners = mesh.faces().iter().flatten();
+    let indices = Unpacked {
+        bytes: corners.flat_map(|point| point.0.to_le_bytes()).collect(),
+        component_type: UNSIGNED_INT,
+        components: 1,
+        count: 3 * mesh.num_faces(),
+    };
+    let indices = JsonValue::Num(buffers.add(indices, false)? as f64);
+
+    let mut primitive = primitive.clone();
+    primitive.insert("attributes".to_owned(), JsonValue::Obj(attributes));
+    primitive.insert("indices".to_owned(), indices);
+    Ok(Some(primitive))
+}
+
+/// The values of `attribute` for each vertex of `mesh`, and `None` for numbers no accessor has.
+fn elements(mesh: &Mesh, attribute: &PointAttribute) -> Option<Unpacked> {
+    let component_type = match attribute.data_type() {
+        DataType::Int8 => BYTE,
+        DataType::Uint8 => UNSIGNED_BYTE,
+        DataType::Int16 => SHORT,
+        DataType::Uint16 => UNSIGNED_SHORT,
+        DataType::Uint32 => UNSIGNED_INT,
+        DataType::Float32 => FLOAT,
+        _ => return None,
+    };
+    Some(Unpacked {
+        bytes: attribute.read_packed_bytes(mesh.num_points()).ok()?,
+        component_type,
+        components: usize::from(attribute.num_components()),
+        count: mesh.num_points(),
+    })
+}
