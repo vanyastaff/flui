@@ -1144,7 +1144,7 @@ fn unit_is_one_tab_stop() {
 /// src/focus/traversal.rs
 /// -        if !unit || inside {
 /// +        if true {
-///              stack.extend(node.children().into_iter().rev());
+///              stack.extend(node.children().rev());
 ///          }
 /// -        if !inside {
 /// +        if true {
