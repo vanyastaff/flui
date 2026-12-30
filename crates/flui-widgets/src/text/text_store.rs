@@ -1170,15 +1170,19 @@ fn combine_range_rect(start: Rect, end: Rect, boxes: Rect) -> Rect {
     )
 }
 
-/// The local rect of a rendered byte range: the caret at its start when it
-/// is empty; otherwise the span between the carets at its two ends, as tall
-/// as the range's boxes.
+/// The local rect of a rendered byte range: the caret there when it is empty,
+/// the field's own as it is painted; otherwise the span between the carets at
+/// its two ends, as tall as the range's boxes.
 ///
 /// The horizontal extent comes from caret positions, not the glyph boxes, so
 /// a rect query and a point query ([`rendered_offset_at`]) agree even inside
 /// a cluster the shaper drew as several glyphs sharing one byte range, where
 /// the boxes of a sub-range span every glyph of the cluster.
 fn local_rect(editable: &RenderEditable, rendered: Range<usize>) -> Option<Rect> {
+    let painted = editable.caret_position();
+    if rendered.is_empty() && painted.offset == rendered.start {
+        return editable.caret_rect_at(painted);
+    }
     let start = editable.local_rect_for_range(rendered.start..rendered.start)?;
     if rendered.is_empty() {
         return Some(start);

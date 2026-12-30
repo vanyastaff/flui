@@ -1701,3 +1701,31 @@ fn a_placeholder_leaves_the_caret_beside_it() {
     field.harness.tick();
     assert_eq!(painted_caret(&field), TextPosition::upstream(3));
 }
+
+/// The platform finds the caret where the field paints it, not at the other end of a run that
+/// turns there.
+///
+/// Red-check: answer the caret's place at the text after it.
+/// ```diff
+/// src/text/text_store.rs
+/// -if rendered.is_empty() && painted.offset == rendered.start {
+/// +if false {
+/// ```
+#[test]
+fn a_platform_finds_the_caret_where_it_is_painted() {
+    let mut field = Field::new("\u{5D0}\u{5D1}");
+    field.controller.set_caret_byte_offset(0);
+    field.controller.insert_str("abc");
+    field.harness.tick();
+    let left = |at: usize| {
+        let store = field.store();
+        let rect = store.read_now(move |session| session.rect_for_range(units(at..at)));
+        rect.expect("a free store reads at once")
+            .expect("the field is laid out")
+            .bounds
+            .left()
+    };
+    // The caret is at the left of the Hebrew, whose first letter is at its right.
+    let (after_abc, inside_hebrew) = (left(3), left(4));
+    assert!(after_abc < inside_hebrew, "{after_abc}, {inside_hebrew}");
+}
