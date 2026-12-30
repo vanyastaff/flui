@@ -405,7 +405,7 @@ fn the_counter_is_used_by_ear_through_talkback() {
     assert!(
         adb.shell("dumpsys window windows")
             .contains("FLUI screen reader frame"),
-        "the node TalkBack is on has a frame"
+        "the window of the frame around TalkBack's node is up"
     );
     talkback.press(Key::Enter);
     mcp.read_until(&events, "count of 1", |tree| {

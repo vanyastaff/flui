@@ -743,7 +743,14 @@ impl AndroidLoop {
                         }
                         InputEvent::KeyEvent(key) => {
                             if self.java_view.composing() && self.input.edits_text(key) {
-                                self.java_view.input_method().key_declined(&*window);
+                                // What the input method reported before it
+                                // declined the key is text the key acts after.
+                                self.deliver_view_events();
+                                if self.java_view.composing()
+                                    && !self.java_view.input_method().key_declined(&*window)
+                                {
+                                    return InputStatus::Handled;
+                                }
                             }
                             if let Some(platform_input) =
                                 self.input.key(&self.app, key, self.java_view.composing())

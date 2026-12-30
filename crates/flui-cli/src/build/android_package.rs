@@ -219,12 +219,7 @@ impl BuildTools {
         if spec.locales.is_some() || !spec.theme.is_empty() {
             let compiled = work_dir.join("resources.zip");
             let mut compile = Command::new(&self.aapt2);
-            compile
-                .arg("compile")
-                .args(spec.locales)
-                .args(spec.theme)
-                .arg("-o")
-                .arg(&compiled);
+            compile.args(compile_args(spec, &compiled));
             process::run(&mut compile).await?;
             link.arg(&compiled);
         }
@@ -403,6 +398,23 @@ fn tag_has_attr(tag_attrs: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// `aapt2 compile` of the resources `spec` carries, into `compiled`.
+fn compile_args(spec: &PackageSpec<'_>, compiled: &Path) -> Vec<OsString> {
+    let resources = spec.locales.into_iter();
+    let resources = resources.chain(spec.theme.iter().map(PathBuf::as_path));
+    let mut args = vec![OsString::from("compile")];
+    args.extend(resources.map(|file| native_separators(file).into_os_string()));
+    args.extend([OsString::from("-o"), compiled.as_os_str().to_owned()]);
+    args
+}
+
+/// `path` written with this system's separator throughout: `aapt2` reads a
+/// resource's type off the directory it lies in, and on Windows splits a path
+/// at `\` alone.
+fn native_separators(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 /// The manifest `aapt2` links: the scaffolded one with the application id
@@ -652,6 +664,47 @@ mod tests {
         let shared = args.len() - ["-A", "work/assets"].len();
         assert_eq!(bundled[..shared], args[..shared]);
         assert_eq!(bundled[shared..], ["--proto-format", "--output-to-dir"]);
+    }
+
+    /// The theme the manifest names is compiled with the languages and
+    /// without, each file under a path whose directory `aapt2` can read.
+    #[test]
+    fn the_theme_is_compiled_whatever_the_languages() {
+        let signing = SigningKey::Debug {
+            keystore: PathBuf::from("debug.keystore"),
+            for_release: false,
+        };
+        let theme = [
+            PathBuf::from("res/values/flui_theme.xml"),
+            PathBuf::from("res/values-night/flui_theme.xml"),
+        ];
+        let languages = Path::new("res/xml/flui_locales.xml");
+        let native = |path: &str| path.replace('/', std::path::MAIN_SEPARATOR_STR);
+        for locales in [None, Some(languages)] {
+            let spec = PackageSpec {
+                manifest: Path::new("AndroidManifest.xml"),
+                package: "com.example.notes",
+                native_libs: &[],
+                dex: &[],
+                min_sdk: 26,
+                version_code: 1,
+                version_name: "1.0.0",
+                signing: &signing,
+                assets: &[],
+                locales,
+                theme: &theme,
+            };
+            let mut expected = vec!["compile".to_owned()];
+            expected.extend(locales.map(|_| native("res/xml/flui_locales.xml")));
+            expected.extend([
+                native("res/values/flui_theme.xml"),
+                native("res/values-night/flui_theme.xml"),
+                "-o".to_owned(),
+                "resources.zip".to_owned(),
+            ]);
+            let expected: Vec<_> = expected.into_iter().map(OsString::from).collect();
+            assert_eq!(compile_args(&spec, Path::new("resources.zip")), expected);
+        }
     }
 
     /// The manifest `aapt2` links names the package and keeps the libraries

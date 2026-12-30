@@ -1089,13 +1089,20 @@ mod input {
             }
         }
 
-        fn key_declined(&self, window: &dyn ActivityWindow) {
-            if let Some(input) = input_of(window)
-                && let Some(store) = input.focused()
-                && let Err(error) = mirror_host::complete(&*input, &store)
-            {
+        fn key_declined(&self, window: &dyn ActivityWindow) -> bool {
+            let Some(input) = input_of(window) else {
+                return true;
+            };
+            let Some(store) = input.focused() else {
+                return true;
+            };
+            if let Err(error) = mirror_host::complete(&*input, &store) {
                 tracing::debug!(?error, "the composition a key ends was not committed");
+                return true;
             }
+            input
+                .focused()
+                .is_some_and(|served| std::ptr::addr_eq(Rc::as_ptr(&served), Rc::as_ptr(&store)))
         }
     }
 

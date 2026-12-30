@@ -33,7 +33,6 @@ Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
 Landroid/content/pm/ActivityInfo;->screenOrientation:I
 Landroid/content/pm/PackageManager;->getActivityInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ActivityInfo;
 Landroid/content/res/Configuration;->fontWeightAdjustment:I
-Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
 Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
 Landroid/content/res/Configuration;->uiMode:I
 Landroid/content/res/Resources$Theme;->resolveAttribute(ILandroid/util/TypedValue;Z)Z
@@ -53,6 +52,7 @@ Landroid/os/BaseBundle;->putBoolean(Ljava/lang/String;Z)V
 Landroid/os/BaseBundle;->putLong(Ljava/lang/String;J)V
 Landroid/os/CancellationSignal;-><init>()V
 Landroid/os/CancellationSignal;->cancel()V
+Landroid/os/LocaleList;->getDefault()Landroid/os/LocaleList;
 Landroid/os/LocaleList;->toLanguageTags()Ljava/lang/String;
 Landroid/os/PersistableBundle;-><init>()V
 Landroid/os/PowerManager;->isPowerSaveMode()Z

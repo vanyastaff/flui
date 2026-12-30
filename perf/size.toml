@@ -10,11 +10,11 @@
 counter_element_bytes = 140656
 counter_release_bytes = 25201856
 counter_wasm_bytes = 16769201
-crates_android = 229
+crates_android = 236
 crates_linux = 278
-crates_macos = 212
+crates_macos = 219
 crates_wasm32 = 181
-crates_windows = 217
+crates_windows = 224
 
 # The counter's machine code on Linux by crate, when `counter_release_bytes` was
 # set: `size` prints the growth beside each, so a rise names its crate. No crate
