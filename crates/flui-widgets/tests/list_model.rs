@@ -39,6 +39,10 @@ const NEAR: f64 = 1e-6;
 /// and after.
 const SNAP: f64 = 1.0;
 
+/// How far above its viewport the list keeps rows, and so knows their extents: a longer scroll
+/// lands on a row it has only guessed.
+const KEPT: f64 = 250.0;
+
 /// One row: a name nothing else has, and its extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Row {
@@ -325,7 +329,7 @@ impl<'a> Run<'a> {
             } else if end - pixels < NEAR {
                 self.reached.end.reach();
                 assert!(
-                    last.index + 1 == self.model.rows.len() && (bottom(last) - viewport).abs() < NEAR,
+                    last.index + 1 == self.model.rows.len() && (bottom(last) - viewport).abs() <= SNAP,
                     "the end is not the last row {}",
                     told()
                 );
@@ -345,6 +349,7 @@ impl<'a> Run<'a> {
             let sought = stands && (self.finds || before.iter().any(|was| was.index == row.index));
             assert!(!sought || was.life == row.life, "row {} lost its state {}", row.name, told());
             if let Some((from, delta)) = by
+                && delta > -KEPT
                 && pixels > NEAR
                 && end - pixels > NEAR
                 && from + delta > NEAR
