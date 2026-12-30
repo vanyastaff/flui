@@ -393,4 +393,23 @@ fn two_pagers_that_follow_each_other_agree_without_room() {
     t.replace_root(both(WINDOW));
     t.settle();
     assert_eq!(pagers.each_ref().map(PageController::page), [Some(2.0); 2]);
+
+/// Pages that are all in sight leave no turn to offer.
+///
+/// Red-check: offer the next page wherever there is one.
+/// ```diff
+/// src/scroll/page_view.rs
+/// -            .filter(|page| *page < pages && controller.has_way()),
+/// +            .filter(|page| *page < pages),
+/// ```
+#[test]
+fn a_pager_with_all_its_pages_in_sight_offers_no_turn() {
+    let controller = on(0, 0.25);
+    let mut laid = lay_out(pager(&controller, 3, WINDOW), tight(WINDOW, WINDOW));
+    laid.enable_semantics();
+    laid.tick();
+    assert_eq!(turns(&laid), [""; 0]);
+    laid.pump_widget(pager(&controller, 5, WINDOW));
+    laid.tick();
+    assert_eq!(turns(&laid), ["Next page"], "one is out of sight now");
 }
