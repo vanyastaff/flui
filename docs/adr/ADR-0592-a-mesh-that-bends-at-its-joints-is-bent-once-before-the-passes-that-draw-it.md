@@ -171,4 +171,4 @@ bent indices in all, what the largest mesh has, since a small file may place one
 
 - Good, because the engine does not change at all.
 - Bad, because a new `Mesh3d` in each frame hashes its vertices, builds a tree for rays and is a new entry of the
-  mesh cache, in each frame, where option 1 costs that thread a bend for each ray.
+  mesh cache, in each frame, where option 1 costs that thread what each ray comes near.
