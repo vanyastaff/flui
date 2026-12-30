@@ -349,6 +349,11 @@ taken back: every one is a frame of the tree, and a wave of an `InkWell`, which 
 raster side moved, took one midway as its fade-in ended. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
 It travels the path a settlement does and adds no lock.
 
+The report is made once and told to the nodes in view. The pipeline keeps its tick
+(`SettledTracks`), and a node that a later scene brings back with a track settled by then is told
+once that scene is applied: its settled track would else stay, and bound its layer by the whole
+way of the motion.
+
 `try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A
 spring is released with that velocity. A curve adds a carry term, `c · d · u(1 − u)²` for
 progress `u` over duration `d`, where `c` is the old velocity less the curve's own at its start:
@@ -396,6 +401,8 @@ end times the span, takes that slope away, so the value arrives with no velocity
   `a_tick_cut_on_a_raster_thread_asks_its_window_for_a_frame`: the frame owed after a cut.
 - `flui-engine` `tracks::a_frame_that_shows_its_tracks_at_rest_says_so`: the report of a scene that no
   tick saw settle (§6), and `tracks::a_track_that_rests_beside_an_endless_one_is_told_once`.
+- `flui-widgets` `motion_tracks::a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown`: the
+  report a node missed (§6).
 - `flui-layer` `a_repeating_track_is_even_however_long_it_runs`, and `flui-widgets`
   `motion::a_shimmer_sweeps_with_no_frame_of_the_tree` and
   `motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace`: the motion without end (§1, §2).
