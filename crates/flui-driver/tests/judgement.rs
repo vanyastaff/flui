@@ -9,6 +9,16 @@ fn a_check_that_did_not_pass_says_why() {
         let times = json!({ "p50": 4.0, "p90": 6.0, "p95": 7.5, "p99": 12.0, "max": 20.0 });
         json!({ "verdict": verdict, "median": { "frames": 3, "frame_time": times } })
     };
+    let checked = |with: Value| {
+        let part = json!({ "earned": 1, "of": 1, "says": "" });
+        let mut report = json!({
+            "score": 100, "verdict": "good", "steps": 9, "screens": 2,
+            "failures": part, "speed": part, "screen": part, "memory": part,
+        });
+        let with = with.as_object().expect("the fields it has").clone();
+        report.as_object_mut().expect("a report").extend(with);
+        report
+    };
     let table = [
         (
             "wait.until",
@@ -44,6 +54,32 @@ fn a_check_that_did_not_pass_says_why() {
             "app.reload",
             json!({ "outcome": { "failed": { "diagnostics": [], "omitted": 0 } }, "elapsed_ms": 4 }),
             Some("the build failed"),
+        ),
+        ("app.check", checked(json!({})), None),
+        (
+            "app.check",
+            checked(json!({ "found": [{
+                "what": "three is too many", "steps": ["tap Increment"], "is_minimal": true,
+                "failed": 3, "runs": 3,
+            }] })),
+            Some("the check found a failure: three is too many"),
+        ),
+        (
+            "app.check",
+            checked(json!({ "cut_short": "the app did not start again" })),
+            Some("the check was cut short: the app did not start again"),
+        ),
+        (
+            "app.check",
+            checked(json!({ "since": { "score": 90, "is_worse": false, "says": [] } })),
+            None,
+        ),
+        (
+            "app.check",
+            checked(
+                json!({ "since": { "score": 90, "is_worse": true, "says": ["new defect: x"] } }),
+            ),
+            Some("the check found what the last one had not: `since` names it"),
         ),
         (
             "app.explore",
@@ -96,7 +132,10 @@ fn a_check_that_did_not_pass_says_why() {
 fn an_unreadable_answer_passes_no_check() {
     let checks = ROWS.iter().filter(|row| {
         matches!(row.method().group(), "wait" | "audit")
-            || matches!(row.name, "perf.expect" | "app.reload" | "app.explore")
+            || matches!(
+                row.name,
+                "perf.expect" | "app.reload" | "app.explore" | "app.check"
+            )
     });
     for row in checks {
         assert!(unmet(row.name, &Value::Null).is_some(), "{}", row.name);

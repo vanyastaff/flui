@@ -2188,30 +2188,43 @@ fn dispatch_wheel_distance(
     y: f64,
     modifiers: flui_platform::input::keyboard::Modifiers,
 ) {
+    dispatch_scroll_step(laid, unit, x, y, modifiers, None);
+}
+
+fn dispatch_scroll_step(
+    laid: &LaidOut,
+    unit: flui_platform::input::pointer::ScrollUnit,
+    x: f64,
+    y: f64,
+    modifiers: flui_platform::input::keyboard::Modifiers,
+    phase: Option<flui_platform::input::pointer::ScrollPhase>,
+) {
     use flui_platform::input::pointer::{
         PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
         ScrollEvent,
     };
-    laid.dispatch_pointer_event(&PointerEvent::Scroll(
-        ScrollEvent::new(
-            PointerSource::new(
-                PointerId::try_from(1_u64).expect("pointer"),
-                PointerKind::Mouse,
-            ),
-            flui_platform::EventTime::from_nanos(1),
-            PointerPosition::try_new(flui_foundation::geometry::Point::new(150.0, 100.0))
-                .expect("point"),
-            ScrollDelta::try_new(unit, x, y).expect("finite wheel distance"),
-        )
-        .with_modifiers(modifiers),
-    ));
+    let mut event = ScrollEvent::new(
+        PointerSource::new(
+            PointerId::try_from(1_u64).expect("pointer"),
+            PointerKind::Mouse,
+        ),
+        flui_platform::EventTime::from_nanos(1),
+        PointerPosition::try_new(flui_foundation::geometry::Point::new(150.0, 100.0))
+            .expect("point"),
+        ScrollDelta::try_new(unit, x, y).expect("finite wheel distance"),
+    )
+    .with_modifiers(modifiers);
+    event.phase = phase;
+    laid.dispatch_pointer_event(&PointerEvent::Scroll(event));
 }
 
 pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::pointer::WheelPreferencesSource;
     use flui_platform::{
-        WheelPreferences, WheelStep, input::keyboard::Modifiers, input::pointer::ScrollUnit,
+        WheelPreferences, WheelStep,
+        input::keyboard::Modifiers,
+        input::pointer::{ScrollPhase, ScrollUnit},
     };
     use flui_widgets::WheelScrollDistances;
 
@@ -2312,6 +2325,29 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
             if axis == Axis::Vertical { 17.0 } else { 19.0 },
             "pixel control"
         );
+        // Shift turns a wheel's step, not the fingers' own.
+        for (phase, vertical, horizontal) in
+            [(None, 0.0, 17.0), (Some(ScrollPhase::Changed), 17.0, 0.0)]
+        {
+            scroll.jump_to(0.0).expect("no build is running");
+            dispatch_scroll_step(
+                &laid,
+                ScrollUnit::Pixels,
+                0.0,
+                17.0,
+                Modifiers::SHIFT,
+                phase,
+            );
+            assert_eq!(
+                scroll.pixels(),
+                if axis == Axis::Vertical {
+                    vertical
+                } else {
+                    horizontal
+                },
+                "Shift with a step of phase {phase:?}: {axis:?}"
+            );
+        }
 
         // Different live sources begin with identical values. A replacement
         // must retain the new authority even when the old writer changes later.

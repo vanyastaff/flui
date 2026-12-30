@@ -88,6 +88,7 @@ use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemPreferences, Window
 use crate::host_window::HostWindow;
 use crate::owner::watch::Watch;
 use flui_platform::PlatformInput;
+use flui_platform::input::keyboard::Modifiers;
 use flui_platform::{DisplayId, DisplaySnapshot, FrameRateHint};
 use objc2_quartz_core::CADisplayLink;
 use objc2_ui_kit::{UIEvent, UIHoverGestureRecognizer, UIScreen, UITouch, UIView};
@@ -184,13 +185,15 @@ pub(crate) trait ViewTouches {
     ) -> Vec<PlatformInput>;
 
     /// What an indirect `gesture` in recognizer state `state` at view point
-    /// `location` carries; `stamp` as for [`hover`](Self::hover).
+    /// `location` carries with `modifiers` held; `stamp` as for
+    /// [`hover`](Self::hover).
     fn trackpad(
         &mut self,
         gesture: TrackpadGesture,
         state: isize,
         location: (f64, f64),
         stamp: Option<f64>,
+        modifiers: Modifiers,
     ) -> Vec<PlatformInput>;
 
     /// What the locked mouse's motion by `delta` (right and down positive,

@@ -207,7 +207,7 @@ impl<'a> Explore<'a> {
         self
     }
 
-    /// Take no step once `lasting` of the wall clock went by. A failure found is still shortened, by
+    /// Take no step once `lasting` of the wall clock went by. A failure found is shortened beside that time, by
     /// the [runs](Self::runs) that takes or [for as long](Self::shortening_for) as is allowed.
     pub const fn lasting(mut self, lasting: Duration) -> Self {
         self.lasting = Some(lasting);
@@ -401,7 +401,7 @@ impl<'a> Explore<'a> {
     /// What is wrong with the app is no error: it is in [`Exploration::found`], and where something was found before
     /// such an error, the error is told beside it ([`Exploration::cut_short`]).
     pub fn run(mut self) -> Result<Exploration> {
-        let began = Instant::now();
+        let mut began = Instant::now();
         let mut search = Search {
             rng: Rng::with_seed(self.seed),
             map: Map::default(),
@@ -424,7 +424,11 @@ impl<'a> Explore<'a> {
         let cut_short = loop {
             let taken = search.taken;
             let ran = self.one_run(&mut search, began);
-            if let Err(error) = ran.and_then(|()| self.shorten_all(&mut search)) {
+            let shortens = Instant::now();
+            let shortened = ran.and_then(|()| self.shorten_all(&mut search));
+            // What a failure takes to shorten is no part of the time the steps have.
+            began += shortens.elapsed();
+            if let Err(error) = shortened {
                 self.keep_all(&mut search);
                 break Some(error);
             }

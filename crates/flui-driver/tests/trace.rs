@@ -1072,10 +1072,15 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "measurement",
         "numbering",
         "region",
-        // What an exploration came to, which a run answers and no trace of an app holds.
+        // What an exploration or a check came to, which a run answers and no trace of an app holds.
         "cut_short",
         "element",
+        "how",
+        "leaks",
+        "notes",
         "refused",
+        "rule",
+        "says",
         "silent",
         "steps",
         "test",
