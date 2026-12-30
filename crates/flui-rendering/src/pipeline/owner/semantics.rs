@@ -479,7 +479,9 @@ impl<'f> PendingSemanticsNode<'f> {
     ///
     /// A child with an empty or non-finite rect keeps the flag off: AccessKit
     /// counts a child with no area as outside its clipping parent and drops
-    /// it unless a sibling next to it lies inside.
+    /// it unless a sibling next to it lies inside. For the same reason one child at
+    /// least is shown: where none is, no child has such a sibling, and a reader would
+    /// find nothing to move to.
     fn form(mut self) -> SemanticsChild<'f> {
         let label_in_parts = !self.label_parts.is_empty();
         if label_in_parts {
@@ -504,7 +506,7 @@ impl<'f> PendingSemanticsNode<'f> {
             .all(|child| child.may_be_left_out_of(&self.rect));
         let contained = self.absorbed_inside && !holds_popup && holds_all_shown;
         let clips_children = holds_all_shown
-            && !self.children.is_empty()
+            && self.children.iter().any(SemanticsChild::is_shown)
             && (self.clip_inside || self.children.iter().any(|child| !child.is_shown()));
         let arena = *self.children.allocator();
         let node = BuiltSemanticsNode {

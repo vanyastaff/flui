@@ -385,7 +385,7 @@ screen all the same, as Flutter marks it `isHidden`: a formed node publishes
 `clips_children`, AccessKit's form of that flag, when each of its children has
 an area, what the paint clips leave of them lies inside its rect, everything
 shown below each child, merged content included, lies inside the rect of the
-node above it, and a child is past the clip or the clip itself inside the rect.
+node above it, one child at least is shown, and a child is past the clip or the clip itself inside the rect.
 AccessKit's filter then leaves a child wholly outside the node out of
 navigation, except the first one past each edge, which a reader moves to in
 order to reveal it; nothing it leaves out is shown, however the filter flattens

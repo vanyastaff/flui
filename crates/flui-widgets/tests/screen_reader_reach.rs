@@ -10,6 +10,7 @@
 
 use crate::common::{LaidOut, lay_out, loose};
 use flui_foundation::testing::goals::Goals;
+use flui_semantics::SemanticsRole;
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
     ClipRect, Column, CustomScrollView, ListView, MergeSemantics, Semantics, SingleChildScrollView,
@@ -435,6 +436,51 @@ fn a_reader_stops_at_the_first_row_past_the_edge() {
         assert!(
             rows(false).len() > expected.len(),
             "{holder:?}: more rows are built past the edge than a reader reaches"
+        );
+    }
+}
+
+/// Where the clip leaves nothing of any child of a node, a reader still finds them: AccessKit
+/// keeps a child past the edge only beside one in view. The edge falls in the room above the
+/// text of a list's last row, and a scroll view opens on content that says nothing.
+#[test]
+fn a_reader_reaches_what_lies_past_the_edge_where_nothing_beside_it_is_in_view() {
+    let line = |label: &str| {
+        Semantics::new()
+            .container(true)
+            .label(label.to_owned())
+            .child(SizedBox::new(VIEWPORT, 20.0))
+            .boxed()
+    };
+    let spaced = |space: f64, last: BoxedView| {
+        Column::new(vec![SizedBox::new(VIEWPORT, space).boxed(), last]).boxed()
+    };
+    let last_row = Semantics::new()
+        .container(true)
+        .role(SemanticsRole::ListItem)
+        .child(spaced(16.0, line("last")))
+        .boxed();
+    let first = Semantics::new()
+        .container(true)
+        .label("first")
+        .child(SizedBox::new(VIEWPORT, 90.0))
+        .boxed();
+    let screens = [
+        ("a padded last row", vec![first, last_row]),
+        ("silent content first", vec![spaced(150.0, line("last"))]),
+    ];
+    for (name, rows) in screens {
+        let mut laid = lay_out(
+            SizedBox::new(VIEWPORT, VIEWPORT)
+                .child(SingleChildScrollView::new().child(Column::new(rows))),
+            loose(400.0),
+        );
+        laid.enable_semantics();
+        laid.tick();
+        let reached = reached(&laid, true);
+        assert!(
+            reached.iter().any(|label| label == "last"),
+            "{name}: {reached:?}"
         );
     }
 }
