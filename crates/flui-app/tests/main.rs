@@ -735,6 +735,11 @@ fn app_run() {
                 "app_run::a_run_ends_with_its_last_connection",
                 app_run::a_run_ends_with_its_last_connection as fn(),
             ),
+            (
+                "app_run::a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit",
+                app_run::a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit
+                    as fn(),
+            ),
         ],
     );
 }

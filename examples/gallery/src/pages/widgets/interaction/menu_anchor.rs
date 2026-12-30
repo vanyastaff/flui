@@ -48,7 +48,7 @@ impl ViewState<Exporter> for ExporterState {
         let chosen = self.chosen;
         let mut anchor = MenuAnchor::new(|menu, _ctx| {
             let label = if menu.is_open() { "Close" } else { "Export" };
-            RawButton::new(SizedBox::new(96.0, 36.0).child(
+            RawButton::new(SizedBox::new(104.0, 44.0).child(
                 ColoredBox::new(swatch::SUBJECT).child(Center::new().child(Text::new(label))),
             ))
             .on_pressed(move |ctx| menu.toggle(ctx))
@@ -139,7 +139,7 @@ impl ViewState<Notes> for NotesState {
         let ruler = self.ruler;
         let on = ruler.get(ctx);
         let anchor = MenuAnchor::new(|menu, _ctx| {
-            RawButton::new(SizedBox::new(96.0, 36.0).child(
+            RawButton::new(SizedBox::new(104.0, 44.0).child(
                 ColoredBox::new(swatch::SUBJECT).child(Center::new().child(Text::new("Notes"))),
             ))
             .on_pressed(move |ctx| menu.toggle(ctx))

@@ -369,7 +369,8 @@ impl AgentWindow {
 }
 
 /// One client's standing in one window, from [`AgentWindow::lease`]: the calls it asks and
-/// everything they leave in the window (held input, a clock rate, a perf span, recordings,
+/// everything they leave in the window (held input, a clock rate, who answers its dialogs, the
+/// preferences it emulates, a perf span, recordings,
 /// subscriptions, the build status it reported) are the lease's, and its end lets all of it go
 /// in one owner turn (ADR-0421 §1, §2).
 ///

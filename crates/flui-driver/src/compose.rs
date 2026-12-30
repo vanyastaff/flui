@@ -30,7 +30,9 @@ use flui_protocol::act::{
     ActOutcome, ActParams, Actionability, ActionabilityCheck, ActionabilityParams, Effect,
     EffectKind,
 };
-use flui_protocol::error::{ErrorCode, HandleKind};
+use flui_protocol::audit::{AuditReport, TextScaleParams};
+use flui_protocol::client::{CallError, audit_text_scale};
+use flui_protocol::error::{ErrorCode, ErrorObject, HandleKind, Retry};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::gestures::{self, Aim as Landing, Defaults};
 use flui_protocol::input::{
@@ -52,7 +54,7 @@ use serde_json::Value;
 
 use self::focus::{Focus, FocusBy};
 use crate::driver::Driver;
-use crate::error::{Error, Result};
+use crate::error::{Awaited, Error, Result};
 
 mod os;
 
@@ -60,6 +62,7 @@ mod focus;
 
 /// The wire names of the methods composed here.
 const COMPOSED: &[&str] = &[
+    method::AuditTextScale::NAME,
     method::ElementDoubleTap::NAME,
     method::ElementDragTo::NAME,
     method::ElementFling::NAME,
@@ -234,6 +237,7 @@ pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Re
         method::ElementTypeText::NAME => run(name, params, |p| type_text(driver, p)),
         method::ElementPressKeys::NAME => run(name, params, |p| press_keys(driver, p)),
         method::InputPerformActions::NAME => run(name, params, |p| perform(driver, p)),
+        method::AuditTextScale::NAME => run(name, params, |p| text_scale(driver, &p)),
         method::SessionCapabilities::NAME => {
             run(name, params, |_: Empty| Ok(driver.capabilities()))
         }
@@ -269,6 +273,24 @@ fn run<P: DeserializeOwned, O: Serialize>(
     })?;
     serde_json::to_value(body(params)?).map_err(|error| Error::Protocol {
         message: format!("the output of `{name}` did not serialize: {error}"),
+    })
+}
+
+/// `audit.text_scale` over the window `params` names, by the loop every connection runs
+/// (`flui_protocol::client::audit_text_scale`).
+fn text_scale(driver: &mut Driver, params: &TextScaleParams) -> Result<AuditReport> {
+    let audited = driver.connected_to(params.window, |driver| {
+        audit_text_scale(&mut *driver, params)
+    });
+    audited.map_err(|error| match error {
+        CallError::Failed(error) => Error::from_wire(error),
+        CallError::Unanswered { may_have_run, .. } => Error::Timeout {
+            awaited: Awaited::Agent,
+            effect: may_have_run.then(|| Effect::new(EffectKind::MayHaveRun)),
+            message: "the app did not answer a call the audit makes".to_owned(),
+            retry: Retry::Never,
+        },
+        other => Error::from_wire(ErrorObject::new(ErrorCode::Platform, other.to_string())),
     })
 }
 

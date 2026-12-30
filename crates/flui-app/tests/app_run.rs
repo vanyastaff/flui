@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use flui_app::testing::AppRun;
 use flui_app::{AppConfig, AppHandle, Application, ExitPolicy};
 use flui_native::testing::HeadlessPlatform;
+use flui_painting::TextSizingKind;
 use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
 use flui_protocol::client::{Connection as _, FRAME, VirtualClock as _};
 use flui_protocol::report::{Outcome, UnpassedCheck};
@@ -20,11 +21,12 @@ use flui_protocol::wait::Condition;
 use flui_runtime::frame_failure::{FrameFailureHandler, FrameFailureHandlerFactory};
 use flui_scheduler::{AsyncDriver, TaskToken, TimerHandle};
 use flui_testing::scenario::{Tester, find, matcher};
+use flui_view::environment::MediaQuery;
 use flui_view::{
     BuildContext, IntoView, LifecycleContext, NewWindow, OpenWindow, RebuildHandle, RebuildReason,
-    StatefulView, ViewExt as _, ViewState, Windows,
+    StatefulView, StatelessView, ViewExt as _, ViewState, Windows,
 };
-use flui_widgets::{AnimatedOpacity, Column, RawButton, Text};
+use flui_widgets::{AnimatedOpacity, AnimatedSize, Center, Column, RawButton, Text};
 
 /// How long the timer of the button "Later" takes: far longer than a test may.
 const LATER: Duration = Duration::from_secs(4);
@@ -578,4 +580,36 @@ pub(crate) fn the_applications_own_handler_still_hears_its_failures() {
             ("left_behind".to_owned(), true)
         ]
     );
+}
+
+/// A box that follows the size of its text, and breaks as it comes to rest at the authored size after a
+/// larger one: frames after the one the text is given back in.
+#[derive(Clone, StatelessView)]
+struct BreaksOnReturn(Rc<Cell<bool>>);
+
+impl StatelessView for BreaksOnReturn {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let sizing = MediaQuery::text_sizing_of(ctx)
+            .expect("the window tells its sizing")
+            .kind();
+        let is_large = matches!(sizing, TextSizingKind::Linear(factor) if factor > 1.0);
+        let was_large = self.0.replace(is_large);
+        let returns = was_large && !is_large;
+        Center::new().child(
+            AnimatedSize::new()
+                .on_end(move |_| assert!(!returns, "the return broke"))
+                .child(Text::new("Save")),
+        )
+    }
+}
+
+/// The audit gives the window back the text it had, and an application that panics in the frames of that
+/// fails the audit, though every scale of it passed: no call after it would say so.
+pub(crate) fn a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit() {
+    let run = AppRun::start(Application::new(), BreaksOnReturn(Rc::default()));
+    let mut t = Tester::attach_any(run);
+    let error = t
+        .try_audit_text_scale(&[2.0])
+        .expect_err("the view broke once the scale was judged");
+    assert!(error.to_string().contains("the return broke"), "{error}");
 }

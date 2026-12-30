@@ -44,7 +44,7 @@
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
 | FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `Explore::audits` in `crates/flui-driver/src/explore/defects.rs`; `no_alternative` (ADR-0596). Not judged: siblings that share a name or their bounds (R38) |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
-| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; near-miss edges, waivers and `audit.text_scale` are missing |
+| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`); near-miss edges and waivers are missing |
 | FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
 | FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
 | FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
@@ -249,7 +249,7 @@ graph LR
   - the per-platform target-size profiles with the ATF exemptions;
   - contrast at the WCAG large-text thresholds (24 px, 18.66 px bold), the ratio compared exactly;
   - `hit_region`, `duplicate_bounds`, `duplicate_name`, optional `non_text_contrast`;
-  - `audit.text_scale` through the preferences override;
+  - built: `audit.text_scale` over `emulation.set_preferences` (ADR-0605), `Tester::audit_text_scale`;
   - `benches/layout_defects/` with `cargo xtask layout-benchmark`.
 - **Done when:**
   - one rule table covers each fixture with a planted violation and its corrected twin, the twin

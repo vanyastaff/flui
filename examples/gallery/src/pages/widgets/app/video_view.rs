@@ -107,7 +107,7 @@ impl ViewState<Moving> for MovingState {
         } else {
             Row::new((
                 SizedBox::new(128.0, 72.0).child(picture(&self.video)),
-                Text::new("The same film in a line"),
+                Flexible::new(Text::new("The same film in a line")),
             ))
             .spacing(8.0)
             .boxed()

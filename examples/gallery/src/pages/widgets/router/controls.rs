@@ -59,7 +59,7 @@ fn route_link_story() -> BoxedView {
                 .boxed()
         }
     });
-    stage::ground(140.0, router)
+    stage::ground(176.0, router)
 }
 
 fn blocker_story() -> BoxedView {
@@ -80,7 +80,7 @@ fn blocker_story() -> BoxedView {
             .child(Text::new(format!("Item {id}")))
             .boxed(),
     });
-    stage::ground(140.0, router)
+    stage::ground(176.0, router)
 }
 
 fn adaptive_scene_story() -> BoxedView {
@@ -106,7 +106,7 @@ fn adaptive_scene_story() -> BoxedView {
         DemoRoute::Home,
         DemoRoute::Detail { id: 7 },
     ]));
-    stage::ground(140.0, router)
+    stage::ground(176.0, router)
 }
 
 pub(super) const PAGE: Page = Page {

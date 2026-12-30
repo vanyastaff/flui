@@ -246,6 +246,13 @@ impl EndChecks {
                 None,
             )
         }));
+        unpassed.extend(report.text_scales_not_checked.iter().map(|skipped| {
+            UnpassedCheck::cannot_verify(
+                format!("audit at text scale {}", skipped.scale),
+                skipped.reason.clone(),
+                None,
+            )
+        }));
         unpassed
     }
 }

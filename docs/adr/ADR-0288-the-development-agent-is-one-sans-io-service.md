@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2026-12-30 (§11: when a start is `busy` for an emulated window, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Supersedes in part:** [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §1,
   where the server lives: the conversation is `flui-runtime`'s, and `flui-app` keeps the desktop
   transport and the launch; and §6's endpoint thread that "waits a bounded time": nothing waits,
@@ -289,7 +290,8 @@ drain and after the rows admitted before it; when the window it was started on c
 the runtime goes. `record.stop` answers `{rows, lost_rows, complete}` once the `end` row is
 written, and a recording that ended by itself is held, with what it came to, until `record.stop`
 names it. The lease ending removes the tap with no row. A runtime holds at most 8 recordings
-and a lease 4; one past either is answered `busy`. The recording's
+and a lease 4; one past either is answered `busy`. So is any start while a window of the runtime is
+emulated, since no row says so and a replay would lay out another screen (ADR-0605 §2). The recording's
 number is its lease's: `record.stop` through another lease is answered `unknown_handle`,
 kind `recording`.
 
