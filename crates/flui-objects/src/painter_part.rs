@@ -109,7 +109,8 @@ impl PainterPlace {
 impl RenderConfig for PainterPlace {
     type Recall = ();
 
-    /// Takes over the painter of `next`. A comparison that panics leaves both as they are.
+    /// Takes over the painter of `next`, and stops listening to the one it replaces. A comparison
+    /// that panics leaves both as they are.
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
         let impact = match (&self.part, &next.part) {
             (None, None) => return RenderUpdateImpact::NONE,
@@ -120,6 +121,13 @@ impl RenderConfig for PainterPlace {
             _ => PAINTER_MARKS,
         };
         std::mem::swap(&mut self.part, &mut next.part);
+        // The two often share a listenable: the one replaced leaves it before the other joins, or the
+        // list of its listeners grows past the one it has room for.
+        let mut failure = FirstPanic::new();
+        if let Some(replaced) = &mut next.part {
+            replaced.silence(&mut failure);
+        }
+        failure.resume();
         impact
     }
 
