@@ -60,6 +60,8 @@ impl From<Color> for VertexColor3d {
 pub(super) struct VertexColors {
     colors: Arc<[VertexColor3d]>,
     content_hash: u64,
+    /// Whether one of them lets through less than all of the alpha.
+    translucent: bool,
 }
 
 impl VertexColors {
@@ -73,14 +75,20 @@ impl VertexColors {
         }
         let mut hasher = FxHasher::default();
         colors.hash(&mut hasher);
+        let translucent = colors.iter().any(|color| color.0[3] < u16::MAX);
         Ok(Self {
             colors: Arc::from(colors),
             content_hash: hasher.finish(),
+            translucent,
         })
     }
 
     pub(super) fn colors(&self) -> &[VertexColor3d] {
         &self.colors
+    }
+
+    pub(super) const fn are_translucent(&self) -> bool {
+        self.translucent
     }
 
     pub(super) const fn content_hash(&self) -> u64 {

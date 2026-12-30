@@ -310,6 +310,15 @@ impl Mesh3d {
         self.colors.as_ref().map(VertexColors::colors)
     }
 
+    /// Whether the [colours](Self::colors) of the vertices let through less than all of the alpha somewhere. A surface
+    /// of [`AlphaMode::Painted`](super::AlphaMode::Painted) then blends over what is behind it.
+    #[must_use]
+    pub fn has_translucent_colors(&self) -> bool {
+        self.colors
+            .as_ref()
+            .is_some_and(VertexColors::are_translucent)
+    }
+
     /// The share of alpha the colours of the vertices give the point `hit`, one where the mesh has none.
     pub(super) fn alpha_at(&self, hit: &MeshHit) -> f32 {
         let Some(colors) = self.colors() else {

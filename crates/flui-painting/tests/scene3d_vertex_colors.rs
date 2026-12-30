@@ -159,6 +159,13 @@ fn a_file_states_the_colours_of_its_vertices() {
 }
 
 /// A mesh written as a `.glb` has its colours, and reads as it was.
+///
+/// Red-check: green is written where blue is read
+/// ```diff
+/// src/scene3d/glb/writer.rs
+/// -                    [blue[0], blue[1], alpha[0], alpha[1]],
+/// +                    [green[0], green[1], alpha[0], alpha[1]],
+/// ```
 #[test]
 fn colours_are_written_as_they_are() {
     let mesh = Mesh3d::quad(1.0, 1.0)

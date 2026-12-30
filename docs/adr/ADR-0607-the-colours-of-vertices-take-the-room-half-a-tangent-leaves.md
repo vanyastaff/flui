@@ -71,7 +71,8 @@ The shader multiplies it in, in linear light, after the triangle has mixed it. T
 `AlphaMode` speaks of. A cut-out ends where the product meets its cutoff, with an edge as smooth as that of a
 texture, and its shadow and a ray end there too. The levels of a texture after the first hold how much of it is
 there at the cutoff of the material (ADR-0585), so there the vertices leave out what they take below the cutoff,
-and do not thin out the rest. Whether a surface of `AlphaMode::Painted` or `Blend` is translucent as a whole stays
+and do not thin out the rest. A surface of `AlphaMode::Painted` with a vertex that is not opaque is drawn as one with a
+texture is: after the solid ones, from the farthest. Whether one of `Painted` or `Blend` is translucent as a whole stays
 with its material.
 
 ### §4 A `.glb` brings them
@@ -96,7 +97,9 @@ lets a reader leave, are not read.
   `a_ray_goes_through_what_the_vertices_leave_out`; `scene3d_glb_packed`: `a_filter_is_turned_back`.
 - `flui-engine`'s `scene3d_vertex_colors_readback`: `a_colour_of_vertices_is_that_of_their_surface`,
   `a_bent_mesh_keeps_its_colours`, `a_cut_out_ends_where_its_vertices_say`, `the_edge_vertices_make_is_smooth`,
-  `the_vertices_of_a_far_cut_out_count`; `a_tangent_keeps_its_direction`, and the assertion that a vertex has 48
+  `the_vertices_of_a_far_cut_out_count`, `a_cutoff_of_nothing_leaves_nothing_out`,
+  `what_is_behind_translucent_vertices_shows`, `a_colour_ends_at_its_vertices`; `a_tangent_keeps_its_direction`,
+  and the assertion that a vertex has 48
   bytes.
 
 ## Pros and cons of the options

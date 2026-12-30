@@ -356,7 +356,9 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
     let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
-    let base_linear = srgbToLinear(in.base_color.rgb) * in.color.rgb * tex_linear;
+    // A pixel the triangle covers beside its middle mixes the colours past those of the vertices.
+    let vertex_color = clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let base_linear = srgbToLinear(in.base_color.rgb) * vertex_color * tex_linear;
     // A cut-out covers a sample or does not, and its shape is drawn by who calls.
     let alpha = select(clamp(in.base_color.a * in.color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
@@ -535,7 +537,8 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
     // The levels after the first know nothing of the vertices.
     let over = whole - in.factors.z;
     let let_through = select(select(0.0, 1.0, over >= 0.0), clamp(over / vertex_change + 0.5, 0.0, 1.0), vertex_change > 1e-6);
-    return share * mix(1.0, let_through, texel.past);
+    // From a cutoff of nothing on, all of the surface is there.
+    return select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
 }
 
 // The part of a pixel's samples a cut-out covers. Devices turn an alpha into samples each in its own

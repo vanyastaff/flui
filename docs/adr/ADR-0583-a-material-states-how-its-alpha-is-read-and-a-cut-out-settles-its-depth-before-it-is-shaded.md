@@ -89,7 +89,7 @@ At four samples the cut-outs are drawn twice in that pass:
 
 1. Their depth, with no colour written. The pipeline has alpha to coverage on, and the shader answers
    `(alpha - cutoff) / ramp + 0.5`, where `ramp` is how much the alpha changes in a pixel, at most twice
-   the way from the cutoff to zero or to the base alpha, which is that of a full texel. So an empty
+   the way from the cutoff to zero or to the alpha of a full texel, and what the vertices change in the pixel beside. So an empty
    texel covers nothing and a full one covers all; where the alpha does not change it is compared with
    the cutoff.
 2. Their light, with an alpha of one, where the depth is equal. A pixel whose coverage is zero is
