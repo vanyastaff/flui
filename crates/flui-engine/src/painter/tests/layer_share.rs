@@ -910,7 +910,8 @@ fn a_gradient_in_a_layer_keeps_its_noise() {
         .with_font_size(64.0)
         .with_gradient(LinearGradient::horizontal(colors));
     let (text, fill) = shaped_and_filled(&FontCollection::new(), TextSpan::styled("HE", style));
-    let draws: [(&str, &dyn Fn(&mut FramePainter)); 7] = [
+    type Draw<'a> = &'a dyn Fn(&mut FramePainter);
+    let draws: [(&str, Draw<'_>); 7] = [
         ("linear", &|painter| painter.draw_rect(area, &linear)),
         ("radial", &|painter| painter.draw_rect(area, &radial)),
         ("sweep", &|painter| painter.draw_rect(area, &sweep)),
