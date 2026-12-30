@@ -10,7 +10,8 @@
 //! or a socket is refused unopened), without blocking, and judges what the
 //! descriptor holds (ADR-0360 §2): its final path (`F_GETPATH`, which names
 //! the file every link the open followed led to) must pass the floor
-//! (`runs_when_opened`), must not be a Unix executable, and must not be an
+//! (`runs_when_opened`), must not be a program (a file with an execute bit whose
+//! name gives it no document's type, `types_as_a_document`), and must not be an
 //! application bundle, as Launch Services' `NSURLIsApplicationKey` says;
 //! the URL is resolved to a file reference URL while `verify_opened_at_path`
 //! confirms `final_path` still names the open descriptor's inode, and that
@@ -31,8 +32,9 @@ use crate::apple::{ErrorCode, errno, failure};
 /// say. Only a regular file or a folder is ever opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OpenedKind {
-    /// A regular file; `executable` when any of its execute bits is set,
-    /// which makes Launch Services run it in Terminal.
+    /// A regular file; `executable` when any of its execute bits is set and it
+    /// does not type as a document ([`types_as_a_document`]), which makes
+    /// Launch Services run it in Terminal.
     Regular { executable: bool },
     /// A folder; `application` when Launch Services calls it an
     /// application bundle, which opening launches.
@@ -53,6 +55,24 @@ pub(super) fn judge(final_path: &Path, kind: OpenedKind) -> Result<(), LaunchErr
     } else {
         Ok(())
     }
+}
+
+/// Whether `identifier`, a file's uniform type, is a document's: a type its
+/// name's extension is declared with. A name that says nothing of a file gives
+/// it a bare type, a Unix executable's when it has an execute bit, or a type
+/// made up for its unknown extension (`dyn.…`).
+///
+/// An execute bit alone says nothing: exFAT and FAT keep none, and macOS shows
+/// every file of such a volume with it.
+pub(super) fn types_as_a_document(identifier: Option<&str>) -> bool {
+    const UNTYPED: [&str; 4] = [
+        "public.data",
+        "public.item",
+        "public.content",
+        "public.unix-executable",
+    ];
+    identifier
+        .is_some_and(|identifier| !identifier.starts_with("dyn.") && !UNTYPED.contains(&identifier))
 }
 
 /// The error a file system call on the request's path answered.
@@ -240,7 +260,7 @@ mod appkit {
 
     use super::{
         OpenedKind, OpenedType, judge, open_for_judging, path_error, snapshot_ancestors,
-        verify_opened_at_path,
+        types_as_a_document, verify_opened_at_path,
     };
     use crate::apple::ErrorCode;
     use crate::apple::{PATH_MAX, error_code, file_url};
@@ -298,6 +318,23 @@ mod appkit {
         )))
     }
 
+    /// Whether the file at `url` has a document's type.
+    #[expect(
+        deprecated,
+        reason = "its successor, NSURLContentTypeKey, is macOS 11 and a symbol the floor's Foundation lacks"
+    )]
+    fn is_typed_document(url: &NSURL) -> bool {
+        // SAFETY: Foundation's resource key constants live for the process.
+        let key = unsafe { objc2_foundation::NSURLTypeIdentifierKey };
+        let identifier = url
+            .resourceValuesForKeys_error(&NSArray::from_slice(&[key]))
+            .ok()
+            .and_then(|values| values.objectForKey(key))
+            .and_then(|identifier| identifier.downcast::<NSString>().ok())
+            .map(|identifier| identifier.to_string());
+        types_as_a_document(identifier.as_deref())
+    }
+
     /// Whether Launch Services calls the folder at `url` an application.
     fn is_application(url: &NSURL) -> bool {
         // SAFETY: Foundation's resource key constants live for the process.
@@ -339,7 +376,9 @@ mod appkit {
             return Err(LaunchError::NotADocument);
         }
         let kind = match opened {
-            OpenedType::Regular { executable } => OpenedKind::Regular { executable },
+            OpenedType::Regular { executable } => OpenedKind::Regular {
+                executable: executable && !is_typed_document(&url),
+            },
             OpenedType::Folder => OpenedKind::Folder {
                 application: is_application(&url),
             },
@@ -409,7 +448,7 @@ mod tests {
     use flui_platform::SystemFailure;
     use flui_platform::launch::LaunchError;
 
-    use super::{OpenedKind, judge, path_error};
+    use super::{OpenedKind, judge, path_error, types_as_a_document};
     use crate::apple::{ErrorCode, errno};
 
     /// A named pipe a writer waits on, named like a document, is refused
@@ -584,6 +623,20 @@ mod tests {
         ];
         for (path, kind, expected) in cases {
             assert_eq!(judge(Path::new(path), kind), expected, "{path} {kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_execute_bit_makes_a_program_only_of_a_file_no_name_types() {
+        for (identifier, document) in [
+            (Some("com.adobe.pdf"), true),
+            (Some("public.plain-text"), true),
+            (Some("public.unix-executable"), false),
+            (Some("public.data"), false),
+            (Some("dyn.ah62d4rv4ge81k3u"), false),
+            (None, false),
+        ] {
+            assert_eq!(types_as_a_document(identifier), document, "{identifier:?}");
         }
     }
 

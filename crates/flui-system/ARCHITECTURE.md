@@ -460,7 +460,8 @@ place nor become the controlling terminal), and what the descriptor holds is exa
 resolved to a file reference URL (`fileReferenceURL`, refusing `NotADocument` if none can be made),
 and `verify_opened_at_path` confirms that the leaf, its ancestor directories and the open
 descriptor's kind and link count are unchanged before judging: the name floor (`runs_when_opened`),
-an execute bit on a regular file, and a folder Launch Services calls an application
+an execute bit on a file whose type is no document's (the bit alone is on every file of an exFAT or FAT
+volume), and a folder Launch Services calls an application
 (`NSURLIsApplicationKey`) are `NotADocument`; only then is the file reference URL handed to
 `openURL:`, while the file is still open. Reveal is
 `activateFileViewerSelectingURLs:` once the path exists; trash is `NSFileManager`
@@ -624,6 +625,9 @@ container's, and the folders a container does not hold none. The system's name i
   and in upper case, a file name as written and in both cases, `*` for a filter of every file. The
   folder a dialog opens in is a hint the portal may not use, and the file chooser has no option
   for hidden files, so a request that asks for them keeps the user's own toggle.
+- An open judges the file it opened: a desktop entry by its final name, and a program by an execute
+  bit on contents that begin as one (ELF, or `#!`). The bit alone says nothing: Linux shows every file
+  of an exFAT or NTFS drive with it, and a copy made from there keeps it.
 - A file dialog the portal ended "in some other way" (response `2`) is a cancel: GTK's backend up to
   1.15 and GNOME's up to 45 answer it for a dialog closed by Escape or its title bar. The portal
   answers the same for a backend that failed, so such a failure reads as a cancel too.
