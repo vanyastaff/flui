@@ -88,8 +88,7 @@ pressure lets them go with the engine's other scratch.
 
 The dither is interleaved gradient noise (J. Jimenez, SIGGRAPH 2014) in place of the Bayer matrix: two
 `fract` and a dot product, where the matrix took twenty operations on integers. Over any 8 by 8 pixels
-its rounding error averages to at most 1/16 of a step. The noise reaches 0.5/256, short of the half
-step, so a colour that eight bits hold is written as it is on every adapter.
+its rounding error averages to at most 1/16 of a step.
 
 ### Consequences
 

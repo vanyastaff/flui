@@ -8,9 +8,7 @@ use flui_animation::__runtime::VsyncDriver;
 use flui_animation::{MotionClock, MotionOverride};
 use flui_foundation::geometry::Offset;
 use flui_layer::{DecorationTrack, TrackTime};
-use flui_objects::{
-    RenderAnimatedDecoratedBox, RenderColoredBox, RenderContainer, RenderDecoratedBox,
-};
+use flui_objects::{RenderAnimatedDecoratedBox, RenderContainer, RenderDecoratedBox};
 use flui_painting::DrawOp;
 use flui_painting::styling::{
     Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
@@ -278,7 +276,9 @@ fn contained(t: &mut Tester) -> (Option<BoxDecoration>, bool, f64) {
         (node.decoration().cloned(), track)
     });
     let (_, (held, track)) = boxes.pop().expect("a container");
-    let child = frame.only::<RenderColoredBox>().expect("a child");
+    let child = frame
+        .only::<Mounted<RenderDecoratedBox>>()
+        .expect("a child");
     let width = child.rect().expect("laid out").width();
     match (track, at) {
         (Some(track), Some(at)) => (Some(track.decoration_at(at)), true, width),
