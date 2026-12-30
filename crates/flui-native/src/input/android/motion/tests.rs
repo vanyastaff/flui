@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use crate::input::android::motion::{
     AndroidMotion, Axes, DeviceCapabilities, DeviceDiscovery, EXIT_GRACE, Motion, MotionAction,
-    PointerFacts, SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE, SOURCE_TOUCHSCREEN, Tool, axis, button,
-    native_buttons, native_device, native_sensors, needs_device_query, pen_angles, pointer_kind,
-    touch_exploration,
+    PointerFacts, SOURCE_MOUSE, SOURCE_MOUSE_RELATIVE, SOURCE_TOUCHPAD, SOURCE_TOUCHSCREEN, Tool,
+    axis, button, native_buttons, native_device, native_sensors, needs_device_query, pen_angles,
+    pointer_kind, touch_exploration,
 };
 use crate::input::assembly::{Assembled, ContactRegistry, NativeCancel, NativeClock, PenAngles};
 use flui_foundation::geometry::DevicePixelRatio;
@@ -65,6 +65,8 @@ fn decoder() -> AndroidMotion {
 struct Feed {
     motion: AndroidMotion,
     now: Instant,
+    /// Whether the system configured the device again since the last event.
+    reconfigured: bool,
 }
 
 impl Feed {
@@ -72,6 +74,7 @@ impl Feed {
         Self {
             motion: decoder(),
             now: Instant::now(),
+            reconfigured: false,
         }
     }
 
@@ -83,13 +86,24 @@ impl Feed {
         buttons: u32,
         pointers: &[PointerFacts<'_>],
     ) -> Assembled {
+        let mut found = sensing(source);
+        if let DeviceDiscovery::Present { replaced, .. } = &mut found {
+            *replaced = std::mem::take(&mut self.reconfigured);
+        }
         self.motion.decode(
             &Motion {
                 device: 4,
                 source,
                 action,
                 action_index: 0,
-                action_button: 0,
+                action_button: if matches!(
+                    action,
+                    MotionAction::ButtonPress | MotionAction::ButtonRelease
+                ) {
+                    buttons
+                } else {
+                    0
+                },
                 buttons,
                 canceled: false,
                 modifiers: Modifiers::NONE,
@@ -98,7 +112,7 @@ impl Feed {
             },
             SCALE,
             &|_, _| None,
-            sensing(source),
+            found,
             self.now,
         )
     }
@@ -996,4 +1010,228 @@ fn android_motion_translation() {
             ),
         ],
     );
+}
+
+/// `events` as the raw motions among them (each its movement and the place it
+/// rests at, in logical pixels) and the other verbs.
+fn moved_and_done(events: &[PlatformInput]) -> (Vec<Moved>, Vec<String>) {
+    let motions = events
+        .iter()
+        .filter_map(PlatformInput::as_pointer)
+        .filter_map(|event| match event {
+            PointerEvent::RawMotion(raw) => Some((
+                (raw.delta.x(), raw.delta.y()),
+                raw.position.map(|at| (at.get().x, at.get().y)),
+            )),
+            _ => None,
+        })
+        .collect();
+    (motions, verbs(events))
+}
+
+/// A raw motion's movement, and the place its pointer rests at.
+type Moved = ((f64, f64), Option<(f64, f64)>);
+
+/// The system ends the hover and configures the device again as it gives the
+/// pointer capture (`CursorInputMapper::configureOnPointerCapture`): the locked
+/// mouse still rests where it was, so its motion and its clicks reach what is
+/// there. A mouse that never hovered the window rests nowhere.
+///
+/// Red-check: forget the place with the device's old description.
+/// ```diff
+/// src/input/android.rs
+/// -                if discovery == DeviceDiscovery::Removed {
+/// +                if discovery != DeviceDiscovery::Unavailable {
+/// ```
+#[test]
+fn a_mouse_captured_out_of_its_hover_rests_where_it_was() {
+    let mouse = |axes| [pointer(0, Tool::Mouse, axes)];
+    let mut feed = Feed::new();
+    let place = mouse(at(40.0, 20.0));
+    feed.event(SOURCE_MOUSE, MotionAction::HoverMove, 1, 0, &place);
+    feed.event(SOURCE_MOUSE, MotionAction::HoverExit, 2, 0, &place);
+    feed.reconfigured = true;
+
+    let counts = mouse(at(3.0, -1.0));
+    let moved = feed.event(SOURCE_MOUSE_RELATIVE, MotionAction::Move, 3, 0, &counts);
+    let (motions, _) = moved_and_done(&moved);
+    assert_eq!(motions, [((3.0, -1.0), Some((20.0, 10.0)))]);
+    let pressed = feed.event(
+        SOURCE_MOUSE_RELATIVE,
+        MotionAction::Down,
+        4,
+        button::PRIMARY,
+        &mouse(at(0.0, 0.0)),
+    );
+    assert_eq!(verbs(&pressed).len(), 1, "one press: {pressed:?}");
+
+    let mut unseen = Feed::new();
+    let moved = unseen.event(SOURCE_MOUSE_RELATIVE, MotionAction::Move, 1, 0, &counts);
+    assert_eq!(
+        moved_and_done(&moved),
+        (vec![((3.0, -1.0), None)], Vec::new())
+    );
+}
+
+/// A captured touchpad says where its fingers are on itself: a finger's step
+/// is the locked pointer's motion and never a touch in the window, a finger
+/// that lands again starts from there, and two fingers together move nothing
+/// unless the touchpad is pressed.
+///
+/// Red-check: read the touchpad as fingers on the window.
+/// ```diff
+/// src/input/android.rs
+/// -            if [SOURCE_MOUSE_RELATIVE, SOURCE_TOUCHPAD]
+/// +            if [SOURCE_MOUSE_RELATIVE]
+/// ```
+#[test]
+fn a_captured_touchpad_moves_the_locked_pointer() {
+    let finger = |id, x, y| pointer(id, Tool::Finger, at(x, y));
+    let mut feed = Feed::new();
+    let place = [finger(0, 40.0, 20.0)];
+    feed.event(SOURCE_MOUSE, MotionAction::HoverMove, 1, 0, &place);
+    feed.event(SOURCE_MOUSE, MotionAction::HoverExit, 2, 0, &place);
+    feed.reconfigured = true;
+
+    let rest = Some((20.0, 10.0));
+    let entered = ["leave 1", "move 2"].map(String::from).to_vec();
+    let one = button::PRIMARY;
+    for (step, action, buttons, fingers, expected) in [
+        (
+            "a finger lands",
+            MotionAction::Down,
+            0,
+            vec![finger(0, 900.0, 500.0)],
+            (vec![], entered),
+        ),
+        (
+            "it moves",
+            MotionAction::Move,
+            0,
+            vec![finger(0, 907.0, 498.0)],
+            (vec![((7.0, -2.0), rest)], vec![]),
+        ),
+        (
+            "a second lands",
+            MotionAction::PointerDown,
+            0,
+            vec![finger(1, 300.0, 300.0), finger(0, 907.0, 498.0)],
+            (vec![], vec![]),
+        ),
+        (
+            "both move",
+            MotionAction::Move,
+            0,
+            vec![finger(1, 310.0, 300.0), finger(0, 917.0, 498.0)],
+            (vec![], vec![]),
+        ),
+        (
+            "the touchpad is pressed",
+            MotionAction::ButtonPress,
+            one,
+            vec![finger(1, 310.0, 300.0), finger(0, 917.0, 498.0)],
+            (vec![], vec!["down 2".to_owned()]),
+        ),
+        (
+            "one drags as the other holds it",
+            MotionAction::Move,
+            one,
+            vec![finger(1, 315.0, 304.0), finger(0, 917.0, 498.0)],
+            (vec![((5.0, 4.0), rest)], vec![]),
+        ),
+        (
+            "it is let go",
+            MotionAction::ButtonRelease,
+            one,
+            vec![finger(1, 315.0, 304.0), finger(0, 917.0, 498.0)],
+            (vec![], vec!["up 2".to_owned()]),
+        ),
+        (
+            "the last finger lifts",
+            MotionAction::Up,
+            0,
+            vec![finger(0, 917.0, 498.0)],
+            (vec![], vec![]),
+        ),
+        (
+            "a finger lands elsewhere",
+            MotionAction::Down,
+            0,
+            vec![finger(0, 100.0, 100.0)],
+            (vec![], vec![]),
+        ),
+        (
+            "and moves from there",
+            MotionAction::Move,
+            0,
+            vec![finger(0, 101.0, 100.0)],
+            (vec![((1.0, 0.0), rest)], vec![]),
+        ),
+    ] {
+        let events = feed.event(SOURCE_TOUCHPAD, action, 3, buttons, &fingers);
+        assert_eq!(moved_and_done(&events), expected, "{step}: {events:?}");
+    }
+}
+
+/// A gamepad's stick, a rotary encoder and a trackball state how far they
+/// moved, not a place: none of them is a pointer at the window's corner.
+///
+/// Red-check: read every source as a pointer.
+/// ```diff
+/// src/input/android.rs
+/// -            if motion.source & SOURCE_CLASS_POINTER == 0 {
+/// +            if motion.source == 0 {
+/// ```
+#[test]
+fn a_source_with_no_place_in_the_window_is_no_pointer() {
+    const SOURCE_JOYSTICK: u32 = 0x0100_0010;
+    const SOURCE_ROTARY_ENCODER: u32 = 0x0040_0000;
+    const SOURCE_TRACKBALL: u32 = 0x0001_0004;
+    for (source, action) in [
+        (SOURCE_JOYSTICK, MotionAction::Move),
+        (SOURCE_ROTARY_ENCODER, MotionAction::Scroll),
+        (SOURCE_TRACKBALL, MotionAction::Down),
+        (SOURCE_TRACKBALL, MotionAction::Move),
+    ] {
+        let mut feed = Feed::new();
+        let stick = [pointer(0, Tool::Unknown, at(0.5, -0.25))];
+        let events = feed.event(source, action, 1, 0, &stick);
+        assert_eq!(
+            moved_and_done(&events),
+            (Vec::new(), Vec::new()),
+            "{action:?} from {source:#x}"
+        );
+    }
+}
+
+/// The system sends a key beside a mouse's Back and Forward button, and the key
+/// is the press: the button is none, or one click would go back twice.
+///
+/// Red-check: deliver Back as a button too.
+/// ```diff
+/// src/input/android.rs
+/// -            button::PRIMARY => Some(PointerButton::PRIMARY),
+/// +            button::BACK => Some(PointerButton::BACK),
+/// +            button::PRIMARY => Some(PointerButton::PRIMARY),
+/// ```
+#[test]
+fn a_mouse_back_button_is_left_to_its_key() {
+    let mut feed = Feed::new();
+    let mouse = [pointer(0, Tool::Mouse, at(40.0, 20.0))];
+    feed.event(SOURCE_MOUSE, MotionAction::HoverMove, 1, 0, &mouse);
+    for side in [button::BACK, button::FORWARD] {
+        for action in [MotionAction::ButtonPress, MotionAction::ButtonRelease] {
+            let events = feed.event(SOURCE_MOUSE, action, 2, side, &mouse);
+            assert_eq!(verbs(&events), Vec::<String>::new(), "{action:?} of {side}");
+        }
+        assert_eq!(native_buttons(side, false), PointerButtons::NONE);
+    }
+    let pressed = feed.event(
+        SOURCE_MOUSE,
+        MotionAction::ButtonPress,
+        3,
+        button::SECONDARY,
+        &mouse,
+    );
+    assert_eq!(verbs(&pressed).len(), 1, "another button is one press");
 }
