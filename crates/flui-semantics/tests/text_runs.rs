@@ -700,3 +700,100 @@ fn blocks_that_are_no_text_are_refused() {
         Err(TextRunError::EmptyBlock { run: 1 })
     );
 }
+
+/// A field that holds its blocks as they were and names their runs anew tells of the runs under
+/// their new names, each linked to the ones on its line on both sides.
+#[test]
+fn runs_named_anew_are_told_though_their_blocks_stand() {
+    let mut source = SemanticsIdentitySource::default();
+    let line = TextBlock::try_new(vec![
+        run("one ", 0, 0, TextDirection::Ltr),
+        run("two\n", 4, 0, TextDirection::Ltr),
+    ])
+    .expect("two runs of one line");
+    let blocks = [line, block(&["ten"])];
+    let caret = TextRunPosition::new(0, 0);
+    let mut named = || -> Vec<Arc<[SemanticsRegionId]>> {
+        vec![
+            identities(&mut source, 2).into(),
+            identities(&mut source, 1).into(),
+        ]
+    };
+    let (before, after) = (named(), named());
+    let first = text_of(&blocks, &before, caret);
+    let (mut fixture, received) = fields(|c| c.set_text_content(first), |_| {});
+    let renamed = text_of(&blocks, &after, caret);
+    fixture
+        .rebuild(2, &[], |c| c.set_text_content(renamed))
+        .flush();
+    assert_eq!(
+        told(&received),
+        published(after.iter().flat_map(|ids| &**ids))
+    );
+    let received = received.borrow();
+    let last = received.last().expect("an update was published");
+    let node = |id: SemanticsRegionId| {
+        let id = NodeId(id.accessibility_id().as_u64());
+        let node = last.nodes.iter().find(|(told, _)| *told == id);
+        (id, &node.expect("the run is told").1)
+    };
+    let (one, two, ten) = (node(after[0][0]), node(after[0][1]), node(after[1][0]));
+    assert_eq!(one.1.next_on_line(), Some(two.0));
+    assert_eq!(two.1.previous_on_line(), Some(one.0));
+    assert_eq!(
+        (one.1.previous_on_line(), two.1.next_on_line()),
+        (None, None)
+    );
+    assert_eq!(
+        (ten.1.previous_on_line(), ten.1.next_on_line()),
+        (None, None)
+    );
+}
+
+/// A move carries each block, and one that would put any edge of any run past the finite is
+/// refused; so is a list of identities a block too short, though the text has as many in all.
+#[test]
+fn a_text_is_moved_whole_and_named_block_by_block() {
+    let content = |rects: [Rect; 2]| {
+        let block = |rect| {
+            let one = run("one\n", 0, 0, TextDirection::Ltr);
+            let wide = TextRunParts::new("", 4, 1, TextDirection::Ltr, rect);
+            let last = TextRun::try_new(wide).expect("an empty run");
+            TextBlock::try_new(vec![one, last]).expect("contiguous")
+        };
+        TextContent::of_blocks(rects.map(|rect| (block(rect), Offset::ZERO)))
+            .expect("two blocks of two lines")
+    };
+    let small = Rect::from_ltwh(0.0, 20.0, 1.0, 20.0);
+    let text = content([small, small]);
+    let moved = text
+        .transformed(&Matrix4::translation(3.0, -5.0, 0.0))
+        .expect("a finite move");
+    for (was, is) in text.runs().zip(moved.runs()) {
+        assert_eq!(
+            is.rect(),
+            was.rect().translate_offset(Offset::new(3.0, -5.0))
+        );
+    }
+    let far = 1.5e308;
+    for (rect, by) in [
+        (Rect::from_ltrb(-far, 0.0, 0.0, 1.0), (-far, 0.0)),
+        (Rect::from_ltrb(0.0, -far, 1.0, 0.0), (0.0, -far)),
+        (Rect::from_ltrb(0.0, 0.0, far, 1.0), (far, 0.0)),
+        (Rect::from_ltrb(0.0, 0.0, 1.0, far), (0.0, far)),
+    ] {
+        let text = content([small, rect]);
+        let moved = text.transformed(&Matrix4::translation(by.0, by.1, 0.0));
+        assert_eq!(moved, None, "{rect:?} by {by:?}");
+    }
+
+    let mut source = SemanticsIdentitySource::default();
+    let lists = [3, 1].map(|count| identities(&mut source, count).into());
+    assert_eq!(
+        text.with_run_identities(lists.into()),
+        Err(TextRunError::IdentityCountMismatch {
+            runs: 4,
+            identities: 4
+        })
+    );
+}
