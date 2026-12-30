@@ -48,7 +48,7 @@ impl DrawBatcher {
     /// snapped to the device grid with quarter-pixel `SubpixelBin`s. Under a
     /// moving scale or rotation, a
     /// rotated, sheared or non-uniform transform, or above that size, vector
-    /// glyphs are canonical 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`)
+    /// glyphs are 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`, or finer: ADR-0620)
     /// placed at exact floating-point coordinates, so a zoom or a spin asks
     /// the atlas for the same keys on every frame. A colour glyph keeps its
     /// colour image on either route; on the device grid a colour glyph of a

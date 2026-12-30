@@ -61,7 +61,7 @@ fn letter(across: i16, style: TextStyle) -> (TextPainter, f64, Option<Shader>) {
             } => {
                 let shader = match fill {
                     GlyphFill::Gradient(gradient) => Some(gradient.shader().clone()),
-                    _ => None,
+                    GlyphFill::Color(_) => None,
                 };
                 let baseline = paragraph
                     .runs()
@@ -122,7 +122,7 @@ fn a_thin_letter_drawn_large_lies_where_its_outline_does() {
             path.close();
             for turn in [0.0, 0.1] {
                 let text = drawn(&renderer, turn, |canvas| {
-                    painter.paint(canvas, Offset::ZERO)
+                    painter.paint(canvas, Offset::ZERO);
                 });
                 let outline = drawn(&renderer, turn, |canvas| canvas.draw_path(&path, &paint));
                 let (mut inked, mut whole) = (0, 0);
