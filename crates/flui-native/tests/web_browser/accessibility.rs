@@ -66,7 +66,8 @@ export function semanticsTree() {
 export function hostOpacity() { return getComputedStyle(host()).opacity; }
 export function clickNode(id) { document.querySelector(`[data-flui-id="${id}"]`).click(); }
 export function clickText(text) {
-    [...host().querySelectorAll('flui-node')].find(element => element.textContent === text).click();
+    // The last match is the innermost, the element a reader's cursor is on.
+    [...host().querySelectorAll('flui-node')].findLast(element => element.textContent === text).click();
 }
 // The host's box, the canvas's client box and the increment button's in the viewport, each [left, top,
 // width, height].
