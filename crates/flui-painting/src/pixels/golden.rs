@@ -523,7 +523,7 @@ impl GoldenStore {
         run: &AdapterIdentity,
         frame: &GoldenFrame<'_>,
     ) -> Result<GoldenOutcome, GoldenError> {
-        let room = if *run == self.adapter {
+        let room: Option<Room> = if *run == self.adapter {
             None
         } else if self.likeness.is_some() {
             self.likeness

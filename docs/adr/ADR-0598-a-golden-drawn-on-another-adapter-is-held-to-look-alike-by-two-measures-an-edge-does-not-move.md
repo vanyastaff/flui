@@ -90,7 +90,7 @@ from. Nothing drawn on another adapter is ever blessed.
 | Adreno of a Galaxy S21, Vulkan | 5 | 1.4 |
 | llvmpipe of Mesa 25.2.8, Vulkan | 2 | 3.5 |
 
-A picture moved by a pixel drifts by 13 or more. Faded by a twentieth, it lies 8 or more beyond, and with red
+A picture moved by a pixel drifts by 10 or more. Faded by a twentieth, it lies 8 or more beyond, and with red
 and blue exchanged 10 or more.
 
 ### Consequences
@@ -98,8 +98,9 @@ and blue exchanged 10 or more.
 - Good, because a golden fails on the card that draws it wrong, on a contributor's machine and in the
   nightly run on Metal and Direct3D 12.
 - Bad, because a defect fainter than the limits passes on every adapter but the named one: a gradient off by
-  three levels, or, within the range of the neighbours, less than four pixels of full contrast in a
-  square of 16 (a dot of two pixels by two, moved by one).
+  three levels, or, within the range of the neighbours, up to four pixels of full contrast in a square of
+  16 (a dot of two pixels by two, moved by one). An edge that lost its smoothness is seen from about 70% of
+  the full contrast on.
 - Bad, because a change of the rendering that is right fails on a contributor's own card until the new
   references, which only the named adapter draws, are in the change; it was skipped before.
 - Neutral, because Metal is not among the adapters measured.
