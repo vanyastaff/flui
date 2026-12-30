@@ -542,7 +542,7 @@ pub(crate) fn texts_that_change_places_take_their_part_of_the_selection() {
 /// ```diff
 /// src/text/selection_area/mod.rs
 /// -        self.ordered().iter().all(follows)
-/// +        self.ordered().iter().all(follows) && given.next().is_none()
+/// +        self.ordered().len() == self.parts_order.borrow().len()
 /// ```
 pub(crate) fn a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in() {
     let page = |hides: bool| {
@@ -565,7 +565,6 @@ pub(crate) fn a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in() {
 
     let shown = Scene::app(page(false), &scene.heard, &scene.controller);
     scene.t.replace_root(shown);
-    scene.t.pump();
     assert_eq!(scene.painted("two"), Some(0..3));
     scene.t.finish();
 }

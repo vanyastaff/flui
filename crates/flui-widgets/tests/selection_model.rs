@@ -98,7 +98,8 @@ enum Step {
     Clear,
     Reword(usize, usize),
     Insert(usize, usize),
-    /// A text goes, and two of the others may change places in the same build.
+    /// A text goes. Two of the others may change places in the same build: then the text of an end
+    /// goes.
     Remove(usize, Option<(usize, usize)>),
     /// Every text but one goes.
     Keep(usize),
@@ -819,10 +820,13 @@ impl<'a> Run<'a> {
                 }
             }
             Step::Remove(at, swap) => {
+                // With two that change places, one that holds an end goes, where there is one.
+                let end = self.ends.filter(|_| swap.is_some());
+                let end = end.map(|(anchor, focus)| if at % 2 == 0 { anchor } else { focus });
+                let at = end.and_then(|(name, _)| self.rank(name)).unwrap_or(at);
                 if at < texts.len() {
                     texts.remove(at);
-                    if let Some((from, to)) = swap
-                        && from.max(to) < texts.len()
+                    if let Some((from, to)) = swap.filter(|&(from, to)| from.max(to) < texts.len())
                     {
                         texts.swap(from, to);
                     }

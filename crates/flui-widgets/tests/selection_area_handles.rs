@@ -361,7 +361,8 @@ pub(crate) fn a_handle_goes_to_the_text_the_selection_ends_in_after_new_words() 
     scene.t.replace_root(page("ab"));
     scene.settle();
     assert_eq!(paragraphs(&mut scene.t)[1].selection, Some(0..1));
-    let whole = shifted(last.along(width_of("ab")), 0.0, grip);
+    // Past the end of the line, so the touch goes further than a tap may.
+    let whole = shifted(to, 80.0, grip);
     scene.touch_drag(shifted(to, 0.0, grip), whole);
     assert_eq!(paragraphs(&mut scene.t)[1].selection, Some(0..2));
     scene.t.finish();

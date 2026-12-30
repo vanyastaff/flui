@@ -2341,7 +2341,7 @@ and from the render tree, by one module for each question:
   text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
   or the place beside the nested text that holds the end. The bytes are derived again in the build
   that rewords the text or moves the nested one, before the paragraph reads them. After a frame
-  that let a text in, moved one, reworded one with widgets or, by a layout, put two in another
+  that let a text in, moved one, reworded one with widgets or one that has a part or, by a layout, put two in another
   order, the parts are given anew from the
   order of that frame.
 
@@ -2349,7 +2349,7 @@ A change that is one of these adds its case to the module that owns the question
 hidden" in the pointer, the copy or a key, or a byte range kept beside the part, is a second owner.
 
 **Tests:** `selection_model.rs`, `selection_area_nested.rs`, `selection_area_input.rs`,
-`selection_area_controller.rs` and `selection_area.rs`.
+`selection_area_handles.rs`, `selection_area_controller.rs` and `selection_area.rs`.
 
 ## Forms
 
