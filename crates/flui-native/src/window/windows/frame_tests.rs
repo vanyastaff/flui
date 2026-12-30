@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::Size;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{
     FrameEpoch, FrameLatency, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId,
     SurfaceGeneration, UiRuntimeId,
@@ -345,15 +346,18 @@ fn a_window_is_gone_with_its_loop() {
 fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
     let (drawn, presented) = (Drawn::default(), Drawn::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
+    // When the last frame began, which the window's thread says itself: this one may wake late.
+    let begun = Arc::new(CrossThreadMutex::new(Instant::now()));
     let (result, started) = std::sync::mpsc::channel();
     run(
         {
-            let presented = presented.clone();
+            let (presented, begun) = (presented.clone(), Arc::clone(&begun));
             move |_, owner| {
                 let told = chain.told(FrameLatency::Balanced);
                 let period = Rc::new(Cell::new(None));
                 let gpu = Rc::clone(&period);
                 let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                    *begun.lock() = Instant::now();
                     let frame = frame(presented.count() + 1);
                     target.frame_sent_notify(frame);
                     target.pre_present_notify(Some(frame), SwapChainStatistics::None);
@@ -381,9 +385,10 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
                     // the next one is due after the refresh, not after the sleep.
                     std::thread::sleep(refresh.saturating_duration_since(Instant::now()));
                     refresh = (refresh + every).max(Instant::now());
-                    let before = presented.count();
+                    let (before, let_go) = (presented.count(), Instant::now());
                     chain.shows_one();
-                    presented.wait_for(before + 1)
+                    presented.wait_for(before + 1);
+                    begun.lock().saturating_duration_since(let_go)
                 })
                 .collect();
             let learned = &mut waits[70..];
