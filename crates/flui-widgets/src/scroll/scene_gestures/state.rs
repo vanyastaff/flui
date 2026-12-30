@@ -14,6 +14,7 @@ use flui_interaction::gesture::{
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::{events::PointerEvent, pointer::WheelPreferencesProvider};
+use flui_objects::StackFit;
 use flui_platform::TargetPlatform;
 use flui_platform::input::pointer::TouchpadHoldPhase;
 use flui_platform::{
@@ -21,28 +22,29 @@ use flui_platform::{
     input::pointer::{PanZoomEvent, PanZoomPhase, ScrollEvent},
 };
 use flui_rendering::pipeline::PipelineCell;
-use flui_scheduler::PostFrameHandle;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 
 use super::alternatives::{AlternativesMount, PanAction, ZoomAction};
 use super::input::{PanAxis, WheelScaleGate, ZoomIntent};
 use super::mounted::{MountedScene, align_to_axis, dominant_axis};
+use super::reveal::SceneReveal;
 use super::rules::{SceneRules, SceneStep};
 use super::run::Motion;
 use super::semantics::scene_semantics;
 use super::zoom::{double_tap, wheel_zoom};
 use super::{SceneEvent, SceneGestures};
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::scroll::nested::{NestedScrollScope, ScrollDevice, ScrollEndReason};
 use crate::{
-    Actions, AnimatedBuilder, Focus, GestureDetector, Listener, Shortcuts, SingleActivator,
-    TransformSlot,
+    Actions, AnimatedBuilder, Focus, GestureDetector, Listener, Positioned, Shortcuts,
+    SingleActivator, Stack, TransformSlot,
 };
 use flui_view::environment::{GestureArenaScope, VsyncScope};
 
 /// Persistent state for [`SceneGestures`].
-pub(crate) struct SceneGesturesState<R: SceneRules> {
+pub struct SceneGesturesState<R: SceneRules> {
     pub(super) core: Rc<MountedScene<R>>,
     /// The node the arrow keys reach this scene through, from a focused row
     /// inside it.
@@ -51,11 +53,12 @@ pub(crate) struct SceneGesturesState<R: SceneRules> {
     /// cancelled instead of released here.
     pub(super) _key_cancel: FocusNodeRegistration,
     pub(super) writer: WriterSource,
-    pub(super) post_frame: Option<PostFrameHandle>,
     pub(super) controller: DrivenController,
     /// Identity only: the driven controller owns the registry seat.
     pub(super) clock: Option<Vsync>,
     pub(super) wheel_preferences: Option<WheelPreferencesProvider>,
+    /// Brings what takes the focus in the scene into the view of it.
+    pub(super) reveal: Rc<SceneReveal<R>>,
 }
 
 impl<R: SceneRules> std::fmt::Debug for SceneGesturesState<R> {
@@ -84,7 +87,7 @@ impl<R: SceneRules> ViewState<SceneGestures<R>> for SceneGesturesState<R> {
             self.core.run.stop(ScrollEndReason::Cancelled);
         }
         *self.core.pipeline.borrow_mut() = incoming;
-        self.post_frame = ctx.post_frame_handle();
+        drop(self.core.post_frame.replace(ctx.post_frame_handle()));
         self.writer = ctx.writer_source();
         let leaf = &self.core.leaf;
         *leaf.parent.borrow_mut() = NestedScrollScope::parent_of(ctx);
@@ -119,7 +122,10 @@ impl<R: SceneRules> ViewState<SceneGestures<R>> for SceneGesturesState<R> {
                 drop(hold);
             }
         }
-        if !same_place || old.rules != view.rules || !old.input.moves_as(&view.input) {
+        let changed = old.rules != view.rules || !old.input.moves_as(&view.input);
+        let run = core.run.run.borrow().clone();
+        let goes_on = same_place && run.is_some_and(|run| run.outlives_its_rules());
+        if !same_place || (changed && !goes_on) {
             core.run.stop(ScrollEndReason::Cancelled);
         }
     }
@@ -133,6 +139,7 @@ impl<R: SceneRules> ViewState<SceneGestures<R>> for SceneGesturesState<R> {
     }
 
     fn build(&self, view: &SceneGestures<R>, ctx: &dyn BuildContext) -> impl IntoView {
+        drop(self.reveal.parent.replace(FocusRevealScope::of(ctx)));
         let core = Rc::clone(&self.core);
         let mount = AlternativesMount {
             alternatives: view.alternatives.clone(),
@@ -198,7 +205,6 @@ impl<R: SceneRules> SceneGesturesState<R> {
     )]
     pub(super) fn content(&self, view: &SceneGestures<R>) -> BoxedView {
         let core = Rc::clone(&self.core);
-        let post_frame = self.post_frame.clone();
         let input = view.input;
 
         // -- Contacts and the native pinch (one transform slot) --------
@@ -207,10 +213,12 @@ impl<R: SceneRules> SceneGesturesState<R> {
             let core = &start_core;
             // A gesture that catches a snap-back continues from where the
             // scene shows.
-            core.run.stop(ScrollEndReason::Preempted);
-            core.catch_stretch();
-            // The gesture holds the scene until its end or cancel.
-            core.take_hold();
+            core.controller().hand_over(|| {
+                core.preempt();
+                core.catch_stretch();
+                // The gesture holds the scene until its end or cancel.
+                core.take_hold();
+            });
             core.gesture.reset();
             core.gesture
                 .pan_start_local
@@ -240,6 +248,8 @@ impl<R: SceneRules> SceneGesturesState<R> {
         let update_core = Rc::clone(&core);
         let on_update = move |ctx: &mut EventContext<'_>, details: ScaleUpdateDetails| {
             let core = &update_core;
+            // Sent somewhere since the last step: the fingers have it.
+            core.controller().retire();
             let input = core.input.get();
             let from = core.controller().place();
             let gesture = &core.gesture;
@@ -298,7 +308,6 @@ impl<R: SceneRules> SceneGesturesState<R> {
         };
 
         let end_core = Rc::clone(&core);
-        let end_post_frame = post_frame.clone();
         let on_end = move |ctx: &mut EventContext<'_>, details: ScaleEndDetails| {
             let core = &end_core;
             // Let go below, once a run has the scene, so that nobody hears of a rest between them.
@@ -326,11 +335,10 @@ impl<R: SceneRules> SceneGesturesState<R> {
                         core,
                         Motion::Release(stretch),
                         sequence.map(|(sequence, _)| sequence),
-                        end_post_frame.clone(),
                     );
                 } else if native {
                     if input.pan_enabled {
-                        core.run.start(core, velocity, None, end_post_frame.clone());
+                        core.run.start(core, velocity, None);
                     }
                 } else if let Some((sequence, held)) = sequence {
                     let own = Offset::new(
@@ -338,8 +346,7 @@ impl<R: SceneRules> SceneGesturesState<R> {
                         if held[1] { velocity.dy } else { 0.0 },
                     );
                     let own = if input.pan_enabled { own } else { Offset::ZERO };
-                    core.run
-                        .start(core, own, Some(sequence), end_post_frame.clone());
+                    core.run.start(core, own, Some(sequence));
                 }
             });
             drop(hold);
@@ -362,14 +369,13 @@ impl<R: SceneRules> SceneGesturesState<R> {
         let on_cancel = move |ctx: &mut EventContext<'_>| {
             let core = &cancel_core;
             let hold = core.hold.take();
-            core.run.stop(ScrollEndReason::Cancelled);
+            core.run.cancel();
             core.gesture.reset();
             core.gesture.native.set(false);
             core.leaf.cancel();
             let stretch = core.stretch();
             if !stretch.is_rest() {
-                core.run
-                    .snap_back(core, Motion::Release(stretch), None, post_frame.clone());
+                core.run.snap_back(core, Motion::Release(stretch), None);
             }
             drop(hold);
             if let Some(on_event) = core.on_event() {
@@ -462,10 +468,6 @@ impl<R: SceneRules> SceneGesturesState<R> {
         if input.scale_enabled || input.rotation_enabled {
             told |= PointerGestures::MULTIPOINT;
         }
-        // With scaling off a double tap does no more than a command, which offers itself while it applies.
-        if input.double_tap_zoom && input.scale_enabled {
-            told |= PointerGestures::DOUBLE_TAP;
-        }
         let mut recognized = GestureDetector::new()
             .told_gestures(told)
             .behavior(HitTestBehavior::Opaque)
@@ -478,22 +480,27 @@ impl<R: SceneRules> SceneGesturesState<R> {
                     .on_end(on_end)
                     .on_cancel(on_cancel),
             );
+        // Mounted whether it hears a double tap or not, and with something over the scene or not:
+        // the state of what is in the scene outlives a change of either.
+        let mut scene = GestureDetector::new()
+            .behavior(HitTestBehavior::Opaque)
+            .child(view.scene.clone());
         if input.double_tap_zoom {
-            let hint_core = Rc::clone(&core);
-            let tap_core = Rc::clone(&core);
+            // On the scene alone: a tap on what lies over it waits for no second one.
+            scene = double_tapped(&core, scene);
+            // A trackpad's smart zoom is the same gesture, and holds back no tap.
             let zoom_core = Rc::clone(&core);
-            recognized = recognized
-                .on_double_tap_down(move |_ctx, details| {
-                    hint_core.focal_hint.set(Some(details.local_position));
-                })
-                .on_double_tap(move |ctx| double_tap(&tap_core, ctx))
-                // A trackpad's smart zoom is the same gesture.
-                .on_smart_zoom(move |ctx, details| {
-                    zoom_core.focal_hint.set(Some(details.local_position));
-                    double_tap(&zoom_core, ctx);
-                });
+            recognized = recognized.on_smart_zoom(move |ctx, details| {
+                zoom_core.focal_hint.set(Some(details.local_position));
+                double_tap(&zoom_core, ctx);
+            });
         }
-        let recognized = recognized.child(view.scene.clone());
+        let mut layers = vec![scene.boxed()];
+        layers.extend((view.over.clone()).map(|over| Positioned::fill(over).boxed()));
+        // The scene is laid out as it is alone.
+        let layers = Stack::new(layers).fit(StackFit::Passthrough);
+        let reveal = Rc::clone(&self.reveal) as SharedRevealTarget;
+        let recognized = recognized.child(FocusRevealScope::new(reveal, layers));
 
         let down_core = Rc::clone(&core);
         let listener = Listener::new()
@@ -504,7 +511,7 @@ impl<R: SceneRules> SceneGesturesState<R> {
                         device: press.pointer.device,
                     }));
                 }
-                down_core.run.stop_friction();
+                down_core.controller().stop();
             })
             // Fingers resting on a touchpad stop the inertia, as a press does.
             .on_pointer_signal({
@@ -513,7 +520,7 @@ impl<R: SceneRules> SceneGesturesState<R> {
                     if let PointerEvent::TouchpadHold(hold) = dispatch.local
                         && hold.phase == TouchpadHoldPhase::Begin
                     {
-                        core.run.stop_friction();
+                        core.controller().stop();
                     }
                 }
             })
@@ -527,8 +534,10 @@ impl<R: SceneRules> SceneGesturesState<R> {
         if VsyncScope::same_registry(self.clock.as_ref(), incoming.as_ref()) {
             return;
         }
-        self.clock = incoming;
+        self.clock.clone_from(&incoming);
         let run = &self.core.run;
+        let outgoing = run.clock.replace(incoming);
+        drop(outgoing);
         run.clock_bound.set(false);
         run.stop(ScrollEndReason::Cancelled);
         let rebound = self.controller.rebind(self.clock.as_ref());
@@ -537,4 +546,25 @@ impl<R: SceneRules> SceneGesturesState<R> {
             tracing::error!(%error, "the gestures of a scene lost their frame registry");
         }
     }
+}
+
+/// `scene`, on which a double tap is what the rules of the scene make of it.
+fn double_tapped<R: SceneRules>(
+    core: &Rc<MountedScene<R>>,
+    scene: GestureDetector,
+) -> GestureDetector {
+    // With scaling off a double tap does no more than a command, which offers itself while it
+    // applies.
+    let told = if core.input.get().scale_enabled {
+        PointerGestures::DOUBLE_TAP
+    } else {
+        PointerGestures::NONE
+    };
+    let hint_core = Rc::clone(core);
+    let tap_core = Rc::clone(core);
+    (scene.told_gestures(told))
+        .on_double_tap_down(move |_ctx, details| {
+            hint_core.focal_hint.set(Some(details.local_position));
+        })
+        .on_double_tap(move |ctx| double_tap(&tap_core, ctx))
 }

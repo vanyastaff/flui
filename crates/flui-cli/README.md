@@ -315,7 +315,7 @@ lists the core ones, and `--caps` adds groups:
 | `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_memory` (what the app holds on its heap), `app_check` (a report with a score: failures, late frames, screen defects, memory that stays), `app_explore` (looks for what nobody tried, and audits each screen), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `emulation_set_preferences` (shows a window as for a user with larger text, a dark appearance, less motion or high contrast), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
-| `pixels` | `window_rendered_screenshot`; `references_list` and `references_show`: what the last runs of the tests would change in the project's goldens and layouts, each before, after and marked, with no app running; `references_accept` and `references_refuse`, where you allow them |
+| `pixels` | `window_rendered_screenshot`; `references_list` and `references_show`: what the last runs of the tests would change in the project's references (goldens, layouts, baselines of captures), each before, after and marked, with no app running; `references_accept` and `references_refuse`, where you allow them |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop`; `perf_read`, the time line of a span that asked for one: what each build, layout and paint of a frame took, in order |
 | `audit` | `audit_text_scale` (what of a window's layout breaks as its text grows, each defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole) |
@@ -335,7 +335,7 @@ starts nothing while a `flui run --agent` of yours serves the project. The app i
 under `flui run`.
 
 With `--caps pixels` a model sees what `flui test --review` would ask you of: `references_list` names each
-golden and layout a run would change, and `references_show` has the part of a picture that differs, before,
+reference a run would change, and `references_show` has the part of a picture that differs, before,
 after and marked in one image, or the lines of a text. No app has to run. Taking one stays yours, unless you
 add `--allow references`: then `references_accept` and `references_refuse` are listed, for changes the model
 names one by one and only when you ask for it. They name no path, write only what a test of this project left
@@ -590,24 +590,24 @@ connected to goes on as it was, one that keeps a single instance too: a process 
   those of the layer or the semantics node that belongs to it as well. The heading of each leads to it
   in its own tree. A node stays selected as you go from one tree to another.
 
-"Time line" in the bar shows the work of the window in place of the three panes, under the strip of
-its frames. While "Record" is on, the app times every build, layout and paint of the window, and the
-inspector draws them as nested bars on one axis of time, under the steps of the raster and the passes
-of the GPU of each frame. Where that work, without the raster and the GPU, goes on past the display's
-period, the chart is tinted. While "Follow" is on the chart shows the last frame that built, laid out
-or painted something, fit to the pane. A frame clicked in the strip is shown in its place, if it was
-recorded, until "Follow" is pressed. A wheel zooms around the pointer and a drag moves the chart; Page
-Down and Page Up go from one such frame to the next, passing over the turns of the window that had
-nothing to do, Home shows all that is still kept (the oldest frames go once a quarter of a million
-events are held) and End follows the app again.
+"Time line" in the bar shows the work of the window in place of the three panes, under the strip of its
+frames. While "Record" is on, the app times every build, layout and paint of the window, the passes over
+its tree, the semantics and the making of the scene, and the inspector draws them as nested bars on one
+axis of time, under the steps of the raster and the passes of the GPU of each frame. Where that work,
+without the raster and the GPU, goes on past the display's period, the chart is tinted. While "Follow"
+is on the chart shows the last frame that had something to do, fit to the pane. A frame clicked in the
+strip is shown in its place, if it was recorded, until "Follow" is pressed. A wheel zooms around the
+pointer and a drag moves the chart; Page Down and Page Up go from one such frame to the next, passing
+over the turns of the window that had nothing to do, Home shows all that is still kept (the oldest
+frames go once a quarter of a million events are held) and End follows the app again.
 
-Under the chart stand the bar under the pointer, or the one a click chose, with what it timed, how
-long it took, the frame it belongs to and, for a view, the line that created it; how the time of that
-bar's frame splits into build, layout, paint, raster and GPU, a redraw of it left out; and the five
-widgets or render objects that took the most of it by themselves, without what they held. With no bar
-pointed at or chosen the last two are of the last frame on the chart. What was recorded stays on the
-screen once "Record" is off, and the next recording begins an empty chart; an app that records nothing
-times nothing.
+Under the chart stand the bar under the pointer, or the one a click chose, with what it timed, how long
+it took, the frame it belongs to and, for a view, the line that created it; how the time of that bar's
+frame splits into build, layout, paint, semantics, the scene, the rest, raster and GPU, a redraw of it
+left out; and the seven widgets, render objects or passes that took the most of it by themselves,
+without what they held. With no bar pointed at or chosen the last two are of the last frame on the
+chart. What was recorded stays on the screen once "Record" is off, and the next recording begins an
+empty chart; an app that records nothing times nothing.
 
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A
@@ -906,7 +906,8 @@ flui test --goldens             # fail a golden this machine cannot verify, for 
   fixed file, still meets the tests beside it.
 - `--junit` writes the report of a run that failed too. One whose tests do not build, or that was
   stopped, holds an `<error>`, so that no CI service shows it as a pass. The report of an earlier run
-  is removed at the start.
+  is removed at the start. A golden that this machine could not verify is a property of the test that holds it,
+  `<property name="flui.unverified" value="tests/goldens/card.png"/>`: that test passed and verified nothing of it.
 
 ### Golden pictures
 
@@ -1443,7 +1444,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}`, `run.agent.taken {session}` | `run --agent` (`taken` where `flui mcp` asked for a run and another serves the project; `forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.waiting {changes, review}` (how many changes of goldens and layouts wait, and the command that shows them), `test.candidate {id, kind, reference, is_new, candidate, difference?, summary, held_by, trouble?}` (`--review`: one of them, with the files of what would be taken and of what differs, the tests that hold it in `held_by`, `[{test, secs_ago}]`, and why it cannot be taken as things are), `test.page {file}` (`--review`: a page was written there), `test.unreadable {slot, reason}` (`--review`: a directory of the store that cannot be read as a change, and why), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
+| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?, unverified?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; `unverified` the goldens it holds that this machine could not verify; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.waiting {changes, review}` (how many changes of references wait, and the command that shows them), `test.candidate {id, kind, reference, is_new, candidate, difference?, summary, held_by, trouble?}` (`--review`: one of them, with the files of what would be taken and of what differs, the tests that hold it in `held_by`, `[{test, secs_ago}]`, and why it cannot be taken as things are), `test.page {file}` (`--review`: a page was written there), `test.unreadable {slot, reason}` (`--review`: a directory of the store that cannot be read as a change, and why), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
 | `drive.answer {method, result, file?}` (`file`: where a screenshot, or the picture of a changed reference, went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |

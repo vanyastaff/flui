@@ -188,7 +188,7 @@ and costs nothing on a frame without a panic.
   again only when it carries an invalidation of its own: `laid_out`, `paint_changed` or
   `needs_composited_layer_update`. Otherwise it draws its fill without calling its paint.
   `needs_paint` alone does not retry: a descendant's mark sets it on every node up to the
-  boundary, and a sibling's repaint walks every inline node of its boundary.
+  boundary, and the paint of that boundary walks each of them.
 - **Marks keep reaching the node.** Since the flags clear before the decision, the node's own
   next mark finds it clean and reaches the scheduler. A descendant's mark need not reach it, since
   it retries nothing. A descendant left flagged inside the hole stays flagged until the node

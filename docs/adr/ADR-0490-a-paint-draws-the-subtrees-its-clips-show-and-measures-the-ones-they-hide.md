@@ -25,7 +25,8 @@
   measure takes in place of running it (§4, options 10 to 16, the third driver); and §4 names the paragraph
   whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4). 2026-12-25: a
   repaint steps over hidden children by blocks of 16 (§5). 2026-12-30: that larger box holds the paragraph's span
-  backgrounds and decorations too, whose count a measure does not tell (§4)
+  backgrounds and decorations too, whose count a measure does not tell (§4); and
+  option 6 is built beside the chosen ones (ADR-0304 §2)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -110,10 +111,9 @@ How a measure learns the ink of a painter whose drawing is costly to build, besi
 
 Chosen options: 1, because it is the only one that draws nothing for a hidden subtree and still
 reads the bound of its ink from the code that would draw it, and 10 within it, because the bound then stands
-in that code, around the drawing it speaks of, and both walks count the same. Option 6 is not rejected:
-[ADR-0617](ADR-0617-a-repaint-takes-a-clean-subtree-from-the-content-it-replaces.md) proposes it for the clean
-children in view, and what it leaves is listed in
-[gaps](../gaps.md#a-repaint-walks-the-clean-render-objects-under-no-clip-and-those-that-hold-a-layer).
+in that code, around the drawing it speaks of, and both walks count the same. Option 6 stands beside them for
+the clean children in view: [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
+§2 takes what such a child left over without a walk.
 
 ### §1 A subtree has a reach
 
@@ -741,8 +741,8 @@ the resize this record starts from, those of `crates/flui-widgets/perf/baseline/
 - Good, because it saves the walk of every clean child, in view or under no clip.
 - Bad, because it does nothing for a child that owes a paint, and the hidden rows stay in the
   content, where each patch and the engine's walk grow with the page.
-- Neutral, because it does not exclude option 1 and no record decides it: it needs one more rule,
-  where a subtree's entries, effect slots and child slots lie in the previous content.
+- Neutral, because it does not exclude option 1: it needs one more rule, where a subtree's entries, effect
+  slots and child slots lie in the previous content, which ADR-0304 §2 gives.
 
 ### 7. A repaint boundary per row, or a lazy list
 

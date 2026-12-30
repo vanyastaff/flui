@@ -328,6 +328,8 @@ mod run_depth;
 mod run_popups;
 #[path = "scene3d_view.rs"]
 mod scene3d_view;
+#[path = "scene_gestures.rs"]
+mod scene_gestures;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
 #[path = "scroll.rs"]
@@ -372,6 +374,8 @@ mod selection_area_nested;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_model.rs"]
+mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
 #[expect(

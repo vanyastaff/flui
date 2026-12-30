@@ -3,10 +3,9 @@
 
 use std::hint::black_box;
 
-use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding, RenderRepaintBoundary};
-use flui_painting::paint::Clip;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner, testing::SceneHost};
@@ -964,79 +963,5 @@ fn a_warm_repaint_past_boxes_that_draw_nothing_allocates_nothing() {
         repaint(&mut owner);
     }
     let (spent, ()) = HeapCounts::during(|| repaint(&mut owner));
-    assert_eq!((spent.allocations, spent.reallocations), (0, 0));
-}
-
-/// A [`Stacked`] that clips its children to its box as it paints.
-#[derive(Debug)]
-struct ClippedColumn;
-
-impl flui_foundation::inspect::Inspect for ClippedColumn {
-    fn kind(&self) -> &'static str {
-        "ClippedColumn"
-    }
-
-    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
-}
-
-impl flui_rendering::traits::RenderBox for ClippedColumn {
-    type Arity = flui_foundation::Variable;
-    type ParentData = flui_rendering::parent_data::BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut flui_rendering::context::BoxLayoutContext<
-            '_,
-            flui_foundation::Variable,
-            flui_rendering::parent_data::BoxParentData,
-        >,
-    ) -> flui_rendering::RenderResult<Size> {
-        Stacked.perform_layout(ctx)
-    }
-
-    fn paint(
-        &self,
-        ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Variable>,
-    ) {
-        let clip = Rect::from_origin_size(Point::ZERO, ctx.size());
-        ctx.with_clip_rect(
-            clip,
-            Clip::HardEdge,
-            flui_rendering::context::PaintContext::paint_children,
-        );
-    }
-}
-
-/// A repaint that repeats, as a hover down a list does, files where its rows lie in the room of the
-/// list before last (ADR-0617): a warm one asks the heap for nothing.
-///
-/// Fails where a list goes with its content: each repaint allocates the next.
-#[test]
-fn a_repeated_repaint_reuses_its_list_of_subtrees() {
-    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let column = owner.set_root_render_object(Box::new(ClippedColumn));
-    let rows = [(); 40].map(|()| {
-        owner
-            .insert_child_render_object::<BoxProtocol>(
-                column,
-                Box::new(RenderColoredBox::red(4.0, 4.0)),
-            )
-            .expect("the column is in the tree")
-    });
-    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(400.0, 400.0))));
-    let mut scene = SceneHost::new();
-    let mut repaint = |owner: &mut PipelineOwner, row| {
-        owner.mark_needs_paint(row);
-        let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
-        frame.expect("the frame paints");
-        scene.shown();
-    };
-    for row in &rows[..8] {
-        repaint(&mut owner, *row);
-    }
-    let before = owner.probes();
-    let (spent, ()) = HeapCounts::during(|| repaint(&mut owner, rows[8]));
-    let taken = owner.probes().since(before).subtrees_taken;
-    assert_eq!(taken, 39, "the rows beside the marked one are taken");
     assert_eq!((spent.allocations, spent.reallocations), (0, 0));
 }

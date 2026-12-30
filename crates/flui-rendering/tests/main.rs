@@ -145,8 +145,6 @@ mod strategies;
 mod structural_invalidation;
 #[path = "subtree_removal.rs"]
 mod subtree_removal;
-#[path = "taken_subtrees.rs"]
-mod taken_subtrees;
 #[path = "text_context.rs"]
 mod text_context;
 #[path = "transform_to.rs"]
@@ -185,6 +183,7 @@ mod configured_objects;
 mod one_body_layout;
 mod presented_child;
 mod several_children;
+mod taken_over;
 #[path = "tracked_values.rs"]
 mod tracked_values;
 mod transform_extents;

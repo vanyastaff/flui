@@ -10,12 +10,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::super::{AppliedScene, PipelineOwner};
-use super::{
-    AnchorFrame,
-    effect_layers::EffectSlots,
-    reach::Reach,
-    subtree_runs::{RunsOfContents, SubtreeRuns},
-};
+use super::{AnchorFrame, effect_layers::EffectSlots, reach::Reach, stretches::PaintSerial};
 
 /// The followers of a content just painted or already placed.
 #[derive(Clone, Debug, Default)]
@@ -33,6 +28,8 @@ pub(in crate::pipeline::owner) struct RecordedFollowers {
 /// would under its parent.
 #[derive(Debug)]
 pub(in crate::pipeline::owner) struct BoundaryRecord {
+    /// The paint that left the content.
+    pub(super) painted_in: PaintSerial,
     pub(super) node: SceneNodeId,
     pub(super) content: Arc<BoundaryContent>,
     pub(super) placed: Placed,
@@ -159,8 +156,10 @@ impl Placed {
 
 /// The frame node a pipeline publishes its root under: the device-pixel-ratio
 /// layer, and the root's slot or its inline paint.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::pipeline::owner) struct FrameRecord {
+    /// The paint that left the content.
+    pub(super) painted_in: PaintSerial,
     pub(super) node: SceneNodeId,
     pub(super) root: RenderId,
     pub(super) root_is_boundary: bool,
@@ -191,9 +190,6 @@ pub(in crate::pipeline::owner) struct StagedScene {
     /// Records whose reach a boundary served alone below them made stale.
     pub(super) reach_stale: Vec<RenderId>,
     pub(super) frame: Option<FrameRecord>,
-    /// Where the subtrees of the children lie in the contents the pass painted, of those that say so,
-    /// by boundary and `None` for the frame node.
-    pub(super) runs: RunsOfContents,
     /// Removed boundaries whose node is still named by a parent the pass did not
     /// republish.
     pub(super) orphans: Vec<Orphan>,
@@ -252,7 +248,6 @@ impl PipelineOwner {
             mut orphans,
             orphans_read,
             retires_abandoned,
-            mut runs,
             ops: _,
         } = staged;
         // Boundaries removed since the pass read the owner's list left their
@@ -276,8 +271,6 @@ impl PipelineOwner {
                     } else {
                         self.follower_boundaries.insert(id);
                     }
-                    let painted = (!runs.is_empty()).then(|| runs.remove(&Some(id))).flatten();
-                    self.keep_runs(Some(id), painted);
                     let replaced = self.boundary_records.insert(id, record);
                     self.let_go_of_record(replaced);
                 }
@@ -289,7 +282,6 @@ impl PipelineOwner {
                 }
                 None => {
                     self.follower_boundaries.remove(&id);
-                    self.keep_runs(Some(id), None);
                     let left = self.boundary_records.remove(&id);
                     self.let_go_of_record(left);
                 }
@@ -318,12 +310,6 @@ impl PipelineOwner {
         // left, retired every abandoned node it could still find.
         if frame.is_some() || retires_abandoned {
             self.abandoned_nodes.clear();
-        }
-        if frame.is_some() {
-            self.keep_runs(None, runs.remove(&None));
-        }
-        if let Some(scratch) = self.paint_scratch.as_mut() {
-            scratch.composer.recycle_runs(runs);
         }
         if let Some(frame) = frame
             && let Some(replaced) = self.scene_frame.replace(frame)
@@ -363,22 +349,6 @@ impl PipelineOwner {
         )
     }
 
-    /// Keeps where the subtrees lie in the content just committed for `boundary`, `None` for the frame
-    /// node, in place of what described the one it replaces.
-    ///
-    /// A composited-layer update commits none: it replaces layers and moves no entry.
-    fn keep_runs(&mut self, boundary: Option<RenderId>, runs: Option<SubtreeRuns>) {
-        let replaced = match runs {
-            Some(runs) => self.subtree_runs.insert(boundary, runs),
-            // Most contents have none, and nor does the owner.
-            None if self.subtree_runs.is_empty() => return,
-            None => self.subtree_runs.remove(&boundary),
-        };
-        if let (Some(replaced), Some(scratch)) = (replaced, self.paint_scratch.as_mut()) {
-            scratch.composer.run_lists.give_back(replaced.into_room());
-        }
-    }
-
     /// Takes back what the record of a boundary painted again, or no longer published, kept.
     fn let_go_of_record(&mut self, record: Option<BoundaryRecord>) {
         let Some(mut record) = record else {
@@ -398,7 +368,6 @@ impl PipelineOwner {
             placed,
             stale,
             orphans,
-            runs,
             ..
         } = staged;
         for mut refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
@@ -411,7 +380,6 @@ impl PipelineOwner {
         }
         if let Some(scratch) = self.paint_scratch.as_mut() {
             scratch.recycle_staged(records, placed, stale, orphans);
-            scratch.composer.recycle_runs(runs);
         }
     }
 
@@ -439,7 +407,6 @@ impl PipelineOwner {
     /// writer patches may still hold them, and only a `Retire` frees a node.
     pub(super) fn forget_scene(&mut self) {
         let frame = self.scene_frame.take().map(|frame| frame.node);
-        self.subtree_runs.clear();
         let boundaries = self.boundary_records.drain().map(|(_, record)| record.node);
         self.abandoned_nodes
             .extend(frame.into_iter().chain(boundaries));

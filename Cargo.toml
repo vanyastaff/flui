@@ -47,6 +47,7 @@ members = [
     # pkg: official packages, built on flui-sdk alone (ADR-0088)
     "crates/flui-material",   # Material Design theming and the M3 widget catalog
     "crates/flui-cupertino",  # Cupertino theming and widget family
+    "crates/flui-map",        # A map of tiles with markers (ADR-0613)
     "crates/flui-devtools",   # Profiler, timeline and inspector counters
     "crates/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
     "crates/flui-system",     # Capability crate: launcher and file dialogs (ADR-0154)
@@ -90,7 +91,7 @@ tiers = [
     "R",   # render machine: layer, rendering, objects, engine
     "K",   # spine and runtime: view, testing, widgets, runtime, sdk
     "H",   # hosts: platform backends, app runners, the CLI, the facade
-    "pkg", # official packages: material, cupertino, devtools, hot reload
+    "pkg", # official packages: material, cupertino, map, devtools, hot reload
 ]
 
 # The name of each tier letter, which docs/crates.md heads its sections with;
@@ -417,6 +418,7 @@ flui-webview = { path = "crates/flui-webview", version = "=0.1.0-dev" }
 flui-video = { path = "crates/flui-video", version = "=0.1.0-dev" }
 flui-material = { path = "crates/flui-material", version = "=0.1.0-dev" }
 flui-cupertino = { path = "crates/flui-cupertino", version = "=0.1.0-dev" }
+flui-map = { path = "crates/flui-map", version = "=0.1.0-dev" }
 flui-devtools = { path = "crates/flui-devtools", version = "=0.1.0-dev" }
 
 # === Shared GPU/Window dependencies ===
@@ -878,6 +880,7 @@ order = 5
 edge-exceptions = [
     { to = "flui-cupertino", exit = "ADR-0088", reason = "the optional `cupertino` catalog re-export" },
     { to = "flui-devtools", exit = "ADR-0088", reason = "the optional `devtools` re-export" },
+    { to = "flui-map", exit = "ADR-0088", reason = "the optional `map` re-export" },
     { to = "flui-material", exit = "ADR-0088", reason = "the optional `material` catalog re-export" },
 ]
 
@@ -914,6 +917,7 @@ flui-scheduler = { workspace = true }
 flui-testing = { workspace = true, optional = true }
 flui-material = { workspace = true, optional = true }
 flui-cupertino = { workspace = true, optional = true }
+flui-map = { workspace = true, optional = true }
 # Capability crates (ADR-0154 §8): the facade alone names them, each behind
 # the feature of its name under `flui::services`.
 flui-system = { workspace = true, optional = true }
@@ -994,6 +998,9 @@ default = []
 # import site rather than a mystery empty namespace.
 material = ["dep:flui-material"]
 cupertino = ["dep:flui-cupertino"]
+# `map` gives `flui::map`, a map of the tiles of a server the application names, and the client
+# that loads them.
+map = ["dep:flui-map", "http"]
 
 # === Icon faces (ADR-0397) ===
 # Each embeds one icon face for an application that draws with the family

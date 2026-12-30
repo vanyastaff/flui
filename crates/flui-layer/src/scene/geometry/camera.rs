@@ -167,4 +167,20 @@ mod tests {
         assert_eq!(any.shows(Reach::Nothing), Reach::Nothing);
         assert_eq!(any.shows(Reach::Unbounded), Reach::Unbounded);
     }
+
+    /// What crosses the camera's plane within the reach of a sample has no bound: it is not
+    /// behind the camera while a corner of it is in front.
+    #[test]
+    fn what_crosses_the_cameras_plane_has_no_bound() {
+        for (cell, out) in [
+            (3, Rect::from_ltrb(20.5, 0.0, 30.0, 10.0)),
+            (7, Rect::from_ltrb(0.0, 20.5, 10.0, 30.0)),
+        ] {
+            let mut layer = Matrix4::IDENTITY;
+            // The plane stands at 20 along the axis of `cell`, half a pixel short of `out`.
+            layer.m[cell] = -0.05;
+            let camera = Camera::of(&Matrix4::IDENTITY, &layer, 0.0);
+            assert_eq!(camera.shows(Reach::Rect(out)), Reach::Unbounded, "{out:?}");
+        }
+    }
 }

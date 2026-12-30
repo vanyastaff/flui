@@ -169,7 +169,10 @@ fn uneven(matrix: &Matrix4) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::track::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime, TransformTrack};
 
     /// A number past the range is no bound, not a box of nothing: `0 · inf` is not a number,
     /// and the least of it and another is the other.
@@ -187,5 +190,128 @@ mod tests {
             stretch: 1.0,
         };
         assert_eq!(turn.under(&flat), None, "a disc seen from its edge");
+    }
+
+    /// A motion seen through a map that turns, leans and stretches: offsets are the box of
+    /// their mapped corners, a centre moves with the map, and a turn reaches farther by as much
+    /// as the map takes one direction farther than another, measured over sampled directions.
+    #[test]
+    fn a_motion_seen_through_a_map_moves_as_the_map_takes_it() {
+        let turned = Matrix4::translation(40.0, 9.0, 0.0) * Matrix4::rotation_z(0.7);
+        let offsets = Rect::from_ltrb(-20.0, -7.0, 35.0, 11.0);
+        let about = Point::new(13.0, -5.0);
+        for map in [
+            turned,
+            Matrix4::skew_2d(0.6, 0.0),
+            Matrix4::skew_2d(0.0, -0.4),
+            Matrix4::scaling(-3.0, 0.5, 1.0),
+            turned * Matrix4::scaling(4.0, 1.0, 1.0),
+            Matrix4::scaling(0.3, 2.0, 1.0) * turned,
+        ] {
+            let origin = map.transform_point(0.0, 0.0);
+            let moved = |x: f64, y: f64| {
+                let (there_x, there_y) = map.transform_point(x, y);
+                (there_x - origin.0, there_y - origin.1)
+            };
+            let Some(Sweep::Offsets(mapped)) = Sweep::Offsets(offsets).under(&map) else {
+                panic!("offsets under {map:?} are bounded");
+            };
+            let corners = [
+                moved(offsets.left(), offsets.top()),
+                moved(offsets.right(), offsets.top()),
+                moved(offsets.left(), offsets.bottom()),
+                moved(offsets.right(), offsets.bottom()),
+            ];
+            let least = |a: f64, b: f64| a.min(b);
+            let most = |a: f64, b: f64| a.max(b);
+            let expected = [
+                corners.iter().map(|c| c.0).fold(f64::INFINITY, least),
+                corners.iter().map(|c| c.1).fold(f64::INFINITY, least),
+                corners.iter().map(|c| c.0).fold(f64::NEG_INFINITY, most),
+                corners.iter().map(|c| c.1).fold(f64::NEG_INFINITY, most),
+            ];
+            let found = [mapped.left(), mapped.top(), mapped.right(), mapped.bottom()];
+            for (found, expected) in found.into_iter().zip(expected) {
+                assert!((found - expected).abs() < 1e-9, "{map:?}: {mapped:?}");
+            }
+
+            let (x, y) = map.transform_point(about.x, about.y);
+            let there = Point::new(x, y);
+            assert_eq!(
+                Sweep::Toward(about).under(&map),
+                Some(Sweep::Toward(there)),
+                "{map:?}"
+            );
+            let (shortest, longest) =
+                (0..36_000).fold((f64::INFINITY, 0.0), |(low, high), step| {
+                    let angle = f64::from(step) * std::f64::consts::PI / 18_000.0;
+                    let (x, y) = moved(angle.cos(), angle.sin());
+                    (low.min(x.hypot(y)), f64::max(high, x.hypot(y)))
+                });
+            let turn = Sweep::Around {
+                about,
+                stretch: 2.0,
+            };
+            let Some(Sweep::Around { about, stretch }) = turn.under(&map) else {
+                panic!("a turn under {map:?} is bounded");
+            };
+            assert_eq!(about, there, "{map:?}");
+            let expected = 2.0 * longest / shortest;
+            assert!(
+                (stretch - expected).abs() < 1e-6 * expected,
+                "{map:?}: {stretch}, not {expected}"
+            );
+        }
+        let high = Point::new(0.0, 1e200);
+        let tall = Matrix4::scaling(1.0, 1e200, 1.0);
+        assert_eq!(Sweep::Toward(high).under(&tall), None);
+        let mut perspective = Matrix4::IDENTITY;
+        perspective.m[3] = 0.001;
+        assert_eq!(Sweep::Toward(Point::ZERO).under(&perspective), None);
+    }
+
+    /// A tracked layer's sweep is told from where the layer rests: its offsets reach every place
+    /// of the slide from there, and a turn is told from the base alone.
+    #[test]
+    fn a_tracked_layer_sweeps_from_its_rest() {
+        let slide = |from, to| {
+            let track = CubicBezierTrack::try_new(
+                CubicBezier::LINEAR,
+                TrackTime::from_nanos(0),
+                Duration::from_millis(100),
+                from,
+                to,
+            );
+            MotionTrack::from(track.expect("a curve track"))
+        };
+        let base = Matrix4::translation(5.0, 6.0, 0.0);
+        let layer = TransformLayer::tracked(
+            base,
+            TransformTrack::translation(slide(10.0, 50.0), slide(-30.0, -5.0)),
+        );
+        let rest = layer.transform().as_translation().expect("a slide");
+        let ends = [0, 100_000_000].map(|nanos| {
+            let at = TrackTime::from_nanos(nanos);
+            let (x, y) = layer.sample(at).0.as_translation().expect("a slide");
+            (x - rest.0, y - rest.1)
+        });
+        assert_eq!(
+            layer.swept(),
+            Some((
+                Sweep::Offsets(Rect::from_ltrb(ends[0].0, ends[0].1, ends[1].0, ends[1].1)),
+                None
+            ))
+        );
+
+        let about = Point::new(3.0, 4.0);
+        let turning = TransformTrack::rotation(slide(0.5, 1.0), about);
+        let around = Sweep::Around {
+            about,
+            stretch: 1.0,
+        };
+        assert_eq!(
+            TransformLayer::tracked(base, turning).swept(),
+            Some((around, Some(base)))
+        );
     }
 }

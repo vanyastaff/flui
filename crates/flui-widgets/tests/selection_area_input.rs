@@ -852,12 +852,12 @@ fn width_of_aaaa() -> f64 {
 /// -        let covered = selection
 /// -            .as_ref()
 /// -            .and_then(|selection| self.covered(selection));
-/// -        if let Some(covered) = &covered {
+/// -        let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
 /// +        self.caret.set(caret);
 /// +        let covered = selection
 /// +            .as_ref()
 /// +            .and_then(|selection| self.covered(selection));
-/// +        if let Some(covered) = &covered {
+/// +        let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
 /// ```
 pub(crate) fn line_keys_keep_their_column_and_their_line() {
     let mut scene = Scene::over(Column::new((Text::new("abcdefghij\nx\nabcdefghij"),)).boxed());

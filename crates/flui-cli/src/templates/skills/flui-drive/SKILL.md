@@ -100,7 +100,8 @@ application does and survives the application restarting.
    under `since` what is new, and so does each after it until that is mended. What it did not see this time may be
    there still, and what it calls new may be old where the earlier check did not come to it. `afresh` takes the
    application as it is for the new measure. It takes `avoid` as `app_explore` does.
-15. When `flui test` ends with changes that wait, a golden or a layout no longer is what its test draws. With
+15. When `flui test` ends with changes that wait, a reference (a golden, a layout, the baseline of a capture) no longer is
+   what its test draws. With
    `--caps pixels`, `references_list` names each and `references_show` has what differs, before, after and marked;
    from a terminal it is `flui drive references list` and `show --id <id> -o shown.png`. A list that has `omitted`
    more goes on `after` the id of its last one. Neither needs the

@@ -62,8 +62,8 @@ pub(crate) fn a_hidden_child_that_owes_a_paint_is_measured_and_not_drawn() {
     stage.set_rise(3, 5.0);
     assert_eq!(
         work(&mut stage),
-        (1 + 3, 1),
-        "strip 4 is clean, so its reach is read"
+        (1, 1),
+        "what the shown strips drew is taken over, and strip 4 is clean, so its reach is read"
     );
     stage.set_rise(3, 0.0);
     stage.update_window(|window| window.scroll = 45.0);
@@ -326,20 +326,16 @@ pub(crate) fn a_hidden_child_is_measured_again_once_a_paint_could_bound_it() {
         });
     };
     places_its_ink(&mut stage, true);
-    let window_and_shown = 1 + 3;
-    assert_eq!(work(&mut stage), (window_and_shown + 1, 2));
+    let window = 1;
+    assert_eq!(work(&mut stage), (window + 3 + 1, 2));
     places_its_ink(&mut stage, false);
     assert_eq!(
         work(&mut stage),
-        (window_and_shown + 1, 0),
+        (window + 1, 0),
         "no measure answered for it while it placed its ink, so it is painted"
     );
     stage.owner.mark_needs_paint(last);
-    assert_eq!(
-        work(&mut stage),
-        (1, 1),
-        "the strips in view are taken as they are"
-    );
+    assert_eq!(work(&mut stage), (window, 1));
 }
 
 /// A child that shows nothing, as an opacity of 0 or a sliver out of view does, bounds the
@@ -362,9 +358,9 @@ pub(crate) fn a_hidden_row_with_an_invisible_child_is_measured() {
     let mut stage = Stage::of(root, strips);
     assert_eq!(work(&mut stage), (1 + 1, 1 + 1), "the row and its strip");
     stage.owner.mark_needs_paint(stage.window);
-    assert_eq!(work(&mut stage), (1 + 1, 0), "left out by a lookup");
+    assert_eq!(work(&mut stage), (1, 0), "left out by a lookup");
     stage.owner.mark_needs_paint(stage.strips[1]);
-    assert_eq!(work(&mut stage), (1 + 1, 1 + 1));
+    assert_eq!(work(&mut stage), (1, 1 + 1));
 
     let opacity = stage.labels.get("opacity").expect("it is labelled");
     update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
@@ -436,7 +432,7 @@ pub(crate) fn a_reach_too_far_to_keep_leaves_no_older_one() {
     stage.set_sunk(4, FAR_BELOW);
     assert_eq!(
         work(&mut stage),
-        (1 + 3, 1),
+        (1, 1),
         "the strip's box is hidden, so it is measured"
     );
     stage.update_window(|window| window.scroll = FAR_BELOW + 60.0);
@@ -723,10 +719,9 @@ pub(crate) fn a_row_that_asks_where_its_drawing_is_is_measured_under_its_own_cli
         (1 + 3, 1 + 2),
         "strip 3, the row, its strip"
     );
-    // The first repaint walks the window and the three strips in view, the second takes the strips.
-    for painted in [1 + 3, 1] {
+    for _ in 0..2 {
         stage.owner.mark_needs_paint(row);
-        assert_eq!(work(&mut stage), (painted, 2));
+        assert_eq!(work(&mut stage), (1, 2));
         assert_eq!(stage.owner.take_paint_panics().panics.len(), 0);
     }
 }
@@ -909,8 +904,12 @@ pub(crate) fn a_measure_of_a_row_walks_only_its_changed_children() {
     let mut stage = Stage::of(root, strips);
     assert_eq!(work(&mut stage).1, 1 + 3);
     stage.set_rise(1, 5.0);
-    assert_eq!(work(&mut stage), (1 + 1, 1 + 1), "the row and strip 1");
-    assert_eq!(stage.paints(), [1, 2, 1, 2], "strip 3 is in view");
+    assert_eq!(work(&mut stage), (1, 1 + 1), "the row and strip 1");
+    assert_eq!(
+        stage.paints(),
+        [1, 2, 1, 1],
+        "strip 3 is in view, and clean"
+    );
 }
 
 /// Ink farther than a kept reach holds leaves every row around it one that only a paint

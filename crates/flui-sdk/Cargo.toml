@@ -28,6 +28,8 @@ workspace = true
 # their tests; see ARCHITECTURE.md for how it was measured.
 [dependencies]
 flui-platform = { workspace = true }
+# `images`, the loader of pictures; the optional crate `flui-widgets/images` links too.
+flui-assets = { workspace = true, optional = true }
 flui-animation = { workspace = true }
 flui-foundation = { workspace = true }
 flui-view = { workspace = true }
@@ -59,6 +61,9 @@ flui-testing = { workspace = true }
 flui-rendering = { workspace = true, features = ["testing"] }
 
 [features]
+# `images`: the loader and decoder of pictures behind `Image::network`, for a package that shows
+# pictures of its own, as `flui-map` does.
+images = ["dep:flui-assets", "flui-widgets/images"]
 animation-diagnostics = ["flui-animation/diagnostics"]
 # Embed an icon face in the application, so every `FontCollection` holds it
 # (flui-painting, ADR-0397). A package whose widgets draw with the family turns

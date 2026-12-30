@@ -77,6 +77,122 @@ fn a_run_takes_verifies_or_goes_past_its_goldens() {
     assert!(!left.any(|name| name.to_string_lossy().starts_with("goldens-")));
 }
 
+/// The value of each property `flui.unverified` in the JUnit file `tests.xml` of `app`, after the name of its test.
+fn unverified_in_the_report(app: &Path) -> Vec<(String, String)> {
+    let xml = std::fs::read_to_string(app.join("tests.xml")).expect("a report");
+    let report = roxmltree::Document::parse(&xml).unwrap_or_else(|error| panic!("{error}: {xml}"));
+    (report.descendants())
+        .filter(|node| node.has_tag_name("property"))
+        .map(|property| {
+            assert_eq!(property.attribute("name"), Some("flui.unverified"), "{xml}");
+            let test = property.ancestors().nth(2).expect("a case");
+            let said = |of: roxmltree::Node<'_, '_>, name| {
+                let said = of.attribute(name).expect("an attribute");
+                said.to_owned()
+            };
+            (said(test, "name"), said(property, "value"))
+        })
+        .collect()
+}
+
+/// The program of [`HOLDS`] without its test: what it needs to say what a hold came to.
+fn log_of_a_hold() -> &'static str {
+    HOLDS.split("#[test]").next().expect("the function")
+}
+
+/// A CI service shows a test that this machine could not hold to its golden as passed, so the report names what
+/// it did not verify, and of no other test. Of a test that ran again it is what the last run did not verify.
+#[test]
+fn a_passing_test_says_in_the_report_what_it_did_not_verify() {
+    let holds = format!(
+        "{}{}",
+        log_of_a_hold(),
+        r#"
+#[test]
+fn holds() { log("unverified", "a&\"b\""); }
+#[test]
+fn verifies() { log("unverified", "kept"); log("matches", "kept"); }
+#[test]
+fn holds_nothing() {}
+#[test]
+fn passes_on_its_second_run() {
+    let is_first = std::fs::File::create_new("ran").is_ok();
+    log("unverified", if is_first { "first" } else { "second" });
+    assert!(!is_first);
+}
+"#
+    );
+    let app = package(&[("tests/holds.rs", &holds)]);
+    let ran = run(app.path(), &["--junit", "tests.xml", "--retries", "1"]);
+    assert_eq!(ran.code, Some(0), "{ran:#?}");
+    let mut told: Vec<_> = (ran.events("test.case").into_iter())
+        .filter(|case| !case["unverified"].is_null())
+        .map(|case| (&case["name"], &case["unverified"]))
+        .collect();
+    told.sort_by_key(|(name, _)| name.as_str());
+    let (quoted, second) = (picture("a&\"b\".png"), picture("second.png"));
+    assert_eq!(
+        told,
+        [
+            (&json!("holds"), &json!([quoted])),
+            (&json!("passes_on_its_second_run"), &json!([second])),
+        ]
+    );
+    // The run counts them all, whichever process said so.
+    assert_eq!(ran.only("test.goldens")["matching"], 1);
+
+    let mut properties = unverified_in_the_report(app.path());
+    properties.sort();
+    let said = |name: &str, value| (name.to_owned(), value);
+    assert_eq!(
+        properties,
+        [
+            said("holds", quoted),
+            said("passes_on_its_second_run", second)
+        ]
+    );
+}
+
+/// A program without the standard harness is one test of the report, and says so of itself. Where it prints a
+/// report of its own tests, none of them is said to be the one: the run alone names the reference.
+#[test]
+fn a_program_without_the_harness_says_what_it_did_not_verify() {
+    let own = format!(
+        "{}\nfn main() {{ log(\"unverified\", \"own\"); }}\n",
+        log_of_a_hold()
+    );
+    let reports = format!(
+        "{}\nfn main() {{\n    log(\"unverified\", \"reports\");\n    \
+         println!(\"\\nrunning 1 test\\ntest one ... ok\\n\");\n    \
+         println!(\"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\");\n}}\n",
+        log_of_a_hold()
+    );
+    let app = package(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [[test]]\nname = \"own\"\nharness = false\n\n\
+             [[test]]\nname = \"reports\"\nharness = false\n\n[workspace]\n",
+        ),
+        ("tests/own.rs", &own),
+        ("tests/reports.rs", &reports),
+    ]);
+    let ran = run(app.path(), &["--junit", "tests.xml"]);
+    assert_eq!(ran.code, Some(0), "{ran:#?}");
+    let mut cases: Vec<_> = (ran.events("test.case").into_iter())
+        .map(|case| (case["name"].as_str(), &case["unverified"]))
+        .collect();
+    cases.sort_by_key(|(name, _)| *name);
+    let held = json!([picture("own.png")]);
+    assert_eq!(cases, [(Some("one"), &json!(null)), (Some("own"), &held)]);
+    assert_eq!(
+        unverified_in_the_report(app.path()),
+        [("own".to_owned(), picture("own.png"))]
+    );
+    let of_the_run = ran.only("test.goldens")["unverified"].to_string();
+    assert!(of_the_run.contains("reports.png"), "{of_the_run}");
+}
+
 #[test]
 fn a_run_that_was_to_take_goldens_says_that_no_test_holds_one() {
     let app = package(&[("tests/holds.rs", "#[test]\nfn holds_none() {}\n")]);
@@ -87,8 +203,13 @@ fn a_run_that_was_to_take_goldens_says_that_no_test_holds_one() {
         [] as [&serde_json::Value; 0]
     );
     let warned = format!("{blessed:?}");
-    assert!(warned.contains("No test held a golden"), "{warned}");
-    assert!(!format!("{:?}", run(app.path(), &[])).contains("No test held a golden"));
+    assert!(
+        warned.contains("No test holds a result to a reference"),
+        "{warned}"
+    );
+    assert!(
+        !format!("{:?}", run(app.path(), &[])).contains("No test holds a result to a reference")
+    );
 }
 
 /// The store a run of `app` names to its tests.
@@ -553,6 +674,26 @@ fn a_model_is_shown_what_waits_and_takes_it_where_it_may() {
     let done = &taken["result"]["structuredContent"]["done"];
     assert_eq!(done[0]["reference"], "cart.jsonl", "{taken}");
     assert_eq!(reference(), "new");
+}
+
+/// What holds a capture or a frame to a file of the project is for the tests of an app: the program that ships
+/// reads the store of what differs, and has neither the writer nor anything else of a `testing` feature.
+#[test]
+fn the_program_that_ships_has_no_feature_of_the_tests() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["tree", "--locked", "--edges", "normal,features"])
+        .args(["--prefix", "none", "--package", "flui-cli"])
+        .output()
+        .expect("cargo runs");
+    let tree = String::from_utf8_lossy(&output.stdout);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        tree.contains("flui-driver feature \"mcp\""),
+        "{tree}{error}"
+    );
+    let of_the_tests = |line: &&str| line.contains("feature \"testing\"");
+    assert_eq!(tree.lines().find(of_the_tests), None);
 }
 
 /// `--page` writes one file and asks nothing, and what waits still fails a review nobody answers.

@@ -6,11 +6,15 @@ use flui_painting::paint::{
 };
 use flui_painting::styling::Color;
 
+use super::closure::{Closures, close_over};
+use super::region::Region;
+use super::sweep::Sweep;
 use super::{DamageMode, LayerDiffer};
 use crate::{
     BackdropFilterLayer, ClipRectLayer, ContentToken, DamageRect, DamageRegion, FollowerLayer,
-    FullReason, GroupComposite, Layer, LayerId, LayerLink, LayerNode, LeaderLayer, OffsetLayer,
-    OpacityLayer, PictureLayer, ResyncReason, StampedTree, TransformLayer,
+    FullReason, GroupComposite, ImageFilterLayer, Layer, LayerId, LayerLink, LayerNode,
+    LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, ResyncReason, StampedTree,
+    TransformLayer,
 };
 
 const SURFACE: (u32, u32) = (400, 400);
@@ -1063,4 +1067,53 @@ fn a_sheared_transform_backdrop_reads_on_the_surface() {
     differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     let region = differ.diff(&build(&ContentToken::mint(), &root), SURFACE);
     assert_eq!(partial(region), covering(78.0, 28.0, 222.0, 122.0));
+}
+
+/// Two motions over one effect compose inside out: what the inner one sweeps is what the outer
+/// one moves. A motion with no bound leaves the effect none.
+#[test]
+fn a_filter_under_two_motions_is_damaged_wherever_both_take_it() {
+    let dilate = Layer::from(ImageFilterLayer::new(ImageFilter::dilate(
+        FilterLength::new(2.0),
+    )));
+    let ink = Rect::from_ltrb(200.0, 200.0, 220.0, 220.0);
+    let outer = Sweep::Toward(Point::new(150.0, 150.0));
+    let inner = Sweep::Offsets(Rect::from_ltrb(0.0, 0.0, 60.0, 0.0));
+    // The spread ink slides to x = 282, is mirrored about the centre by the scale, and takes
+    // the three pixels a scale's box is loose by.
+    let swept = Rect::from_ltrb(15.0, 75.0, 285.0, 225.0);
+    let touched = damage_rect(Rect::from_ltrb(230.0, 200.0, 231.0, 201.0));
+
+    let mut closures = Closures::default();
+    closures.push_moving(
+        &dilate,
+        &Matrix4::IDENTITY,
+        ink,
+        &[Some(outer), Some(inner)],
+    );
+    let DamageRegion::Region(region) = close_over(
+        DamageRegion::Region(Region::new(touched)),
+        &closures,
+        SURFACE,
+    ) else {
+        panic!("a bounded motion");
+    };
+    assert_eq!(region.rects(), [damage_rect(swept)]);
+
+    let mut unbounded = Closures::default();
+    unbounded.push_moving(&dilate, &Matrix4::IDENTITY, ink, &[None]);
+    assert_eq!(
+        close_over(
+            DamageRegion::Region(Region::new(touched)),
+            &unbounded,
+            SURFACE
+        ),
+        DamageRegion::Full(FullReason::Unbounded)
+    );
+}
+
+fn damage_rect(rect: Rect<f64>) -> DamageRect {
+    DamageRect::try_covering(rect, SURFACE)
+        .expect("finite")
+        .expect("on the surface")
 }

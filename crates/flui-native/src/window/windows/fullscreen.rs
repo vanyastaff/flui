@@ -11,7 +11,7 @@ use windows::Win32::{
 };
 
 use super::mode::NativeMode;
-use super::proc::{to_workspace, with_window_context};
+use super::proc::{WindowContext, to_workspace, with_window_context};
 use super::set::restore_rectangle;
 use super::window::WindowsWindow;
 
@@ -326,6 +326,77 @@ impl WindowsWindow {
         });
         if entered.is_none() {
             tracing::warn!(handle = ?hwnd, "cannot enter fullscreen: no usable window context");
+        }
+    }
+}
+
+impl WindowContext {
+    /// Put the fullscreen window `hwnd` over the whole of the monitor it is
+    /// on: the monitor's size, place or scale changed under it, or changed
+    /// while the window was minimized. Win32 moves no window for that but a
+    /// maximized one.
+    pub(super) fn cover_monitor(&self, hwnd: HWND) {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        };
+
+        if !self.mode.get().is_fullscreen() {
+            return;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut window = RECT::default();
+        // SAFETY: `info`, with `cbSize` set, and `window` are stack locals the
+        // calls fill; the monitor handle comes from the live window.
+        let read = unsafe {
+            GetWindowRect(hwnd, &raw mut window).is_ok()
+                && GetMonitorInfoW(
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                    &raw mut info,
+                )
+                .as_bool()
+        };
+        let monitor = info.rcMonitor;
+        if !read || window == monitor {
+            return;
+        }
+        // The size limits do not apply to a fullscreen window.
+        self.limits_waived.set(true);
+        // SAFETY: plain integer and flag arguments on the live window, with
+        // `None` as the documented no-op z-order handle.
+        let moved = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                monitor.left,
+                monitor.top,
+                monitor.right.saturating_sub(monitor.left),
+                monitor.bottom.saturating_sub(monitor.top),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+        self.limits_waived.set(false);
+        if let Err(error) = moved {
+            tracing::warn!(handle = ?hwnd, ?error, "a fullscreen window does not cover its monitor");
+        }
+    }
+
+    /// The displays changed: read them again, cover the monitor a fullscreen window is on, and
+    /// publish the window as they place it now. A change of another monitor alone can move the
+    /// corner this window's position is measured from.
+    pub(super) fn follow_displays(&self, hwnd: HWND) {
+        self.displays_post.taken();
+        if let Err(error) = self.displays.snapshot() {
+            tracing::warn!(%error, "the displays could not be read after they changed");
+        }
+        self.cover_monitor(hwnd);
+        if self.still_owns(hwnd) {
+            self.publish_window_state(hwnd);
         }
     }
 }

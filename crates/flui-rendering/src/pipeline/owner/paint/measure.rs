@@ -22,8 +22,6 @@ use crate::storage::RenderNode;
 pub(super) enum Look {
     /// The clips hide all of it: this is what a walk of it learned.
     Hidden(Walked),
-    /// It may show, and it owes no paint since the walk that learned this of it.
-    Stands(Walked),
     /// It may show.
     MayShow,
     /// It may show, and what was learned of it spent the paint flags of the nodes below it.
@@ -51,8 +49,6 @@ impl PipelineOwner {
         if let Some(kept) = composer.work.reach.kept(child_id, owes, origin, cull) {
             return if kept.reach.hidden_by(cull) {
                 Look::Hidden(kept)
-            } else if !owes {
-                Look::Stands(kept)
             } else {
                 Look::MayShow
             };
@@ -133,6 +129,7 @@ impl PipelineOwner {
             inside,
         } = recorded;
         let PaintSite {
+            around,
             origin,
             space,
             anchor,
@@ -202,6 +199,7 @@ impl PipelineOwner {
                         anchor,
                         placed_as_before: false,
                         cull,
+                        around,
                     };
                     let measured =
                         self.measure_child(composer, child_id, child, site, children, inputs);
