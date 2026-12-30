@@ -331,7 +331,8 @@ struct Shown {
 struct Scroll {
     from: f64,
     to: f64,
-    /// The end the list knew then. An offset past it is cut there, or not, as the list learns more.
+    /// The end the list knew then. An offset near it is cut there or later, as the list learns
+    /// the rows of its end.
     end: f64,
 }
 
@@ -654,8 +655,9 @@ impl<'a> Run<'a> {
             let sought = self.shape.holds_both(was.index, row.index)
                 && (self.shape.finds || before.iter().any(|was| was.index == row.index))
                 && scroll.is_none_or(|scroll| {
-                    if was.stuck {
-                        row.stuck
+                    if was.stuck || row.stuck {
+                        // Farther off the ends of the sections are guesses, and a jump may pass one.
+                        (!was.stuck || row.stuck) && (scroll.to - scroll.from).abs() < KEPT
                     } else {
                         scroll.keeps(was.top, extent, viewport)
                     }
@@ -673,7 +675,7 @@ impl<'a> Run<'a> {
             }) = scroll
                 && !was.stuck
                 && !row.stuck
-                && to <= known
+                && to + viewport <= known
                 && to - from > -KEPT
                 && pixels > NEAR
                 && last.index + 1 < self.model.rows.len()
