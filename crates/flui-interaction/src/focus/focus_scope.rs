@@ -2682,9 +2682,15 @@ impl FocusScopeNode {
             } else {
                 order.iter().rev().find(|node| in_scope(node))
             };
-            return target.map_or(ResolvedStep::None, |node| {
-                ResolvedStep::Focus(Rc::clone(node))
-            });
+            // A scope with nothing to enter ends where it begins, so `LeaveView` leaves from it. The
+            // scope around it is `linear_step`'s to enter.
+            let nothing = match self.traversal_edge_behavior() {
+                TraversalEdgeBehavior::LeaveView => ResolvedStep::Unfocus,
+                TraversalEdgeBehavior::ClosedLoop
+                | TraversalEdgeBehavior::ParentScope
+                | TraversalEdgeBehavior::Stop => ResolvedStep::None,
+            };
+            return target.map_or(nothing, |node| ResolvedStep::Focus(Rc::clone(node)));
         };
 
         let Some(position) = order.iter().position(|node| Rc::ptr_eq(node, current)) else {

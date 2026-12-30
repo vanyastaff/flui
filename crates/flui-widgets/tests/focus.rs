@@ -280,6 +280,19 @@ pub(crate) fn widget_scope_edge_configuration_reaches_the_tab_path() {
             _ => unreachable!("this row lists only the behaviors above"),
         }
     }
+
+    // A page with nothing to focus holds the focus itself, and Tab takes it out of the view.
+    let scope = FocusScopeNode::new();
+    let page = SizedBox::new(10.0, 10.0);
+    let harness = mount(
+        FocusScope::with_external_node(Rc::clone(&scope), page)
+            .edge_behavior(TraversalEdgeBehavior::LeaveView),
+    );
+    assert!(scope.set_first_focus() && scope.as_focus_node().has_primary_focus());
+    let _ = harness
+        .focus_manager()
+        .dispatch_key_event(&tab_event(false));
+    assert!(harness.focus_manager().primary_focus().is_none());
 }
 
 /// A root that can drop the focus subtree without changing its own type —
