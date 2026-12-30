@@ -2284,7 +2284,7 @@ fn scroll_semantics(
     // A control is named where its value and its focus are, on the position.
     let (view_label, position_label) = match (config.semantic_label.clone(), config.is_tab_stop) {
         (Some(label), true) => (None, label),
-        (label, _) => (label, position_label.to_owned()),
+        (label, _) => (label, String::from(position_label)),
     };
     if let Some(label) = view_label {
         semantics = semantics.label(label);
