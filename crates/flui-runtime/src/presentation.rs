@@ -52,6 +52,7 @@ mod debug_overlays;
 mod embedded_surfaces;
 mod frame_demand;
 mod frame_failure;
+mod frozen_picture;
 mod input;
 mod lost_content;
 mod motion;
@@ -62,6 +63,7 @@ pub(crate) use tracks::TracksRest;
 pub(crate) mod window_pace;
 
 pub(crate) use frame_failure::RECENT_SHOWN_CAP;
+pub(crate) use frozen_picture::FrozenPicture;
 
 fn format_millis(duration: Duration) -> String {
     format!("{:.1}ms", duration.as_secs_f64() * 1_000.0)
@@ -815,12 +817,8 @@ pub struct PresentationState {
     /// rebuild holds this presentation's frames until a new rebuild is asked
     /// for (ADR-0267).
     device_recovery: Cell<Option<crate::frame_failure::DeviceRecovery>>,
-    /// The user acted since the renderer's owner last asked, while the device rebuild was given
-    /// up ([`Self::note_user_act`]).
-    acted_without_device: Cell<bool>,
-    /// The screen still shows a picture from before a device rebuild was given up, whether or not
-    /// the application asked for another device since ([`Self::picture_is_frozen`]).
-    picture_frozen: Cell<bool>,
+    /// The picture left on the screen when that rebuild was given up, and what the user did over it.
+    frozen_picture: FrozenPicture,
     /// Last frame segment entered for this presentation. Written before the
     /// segment's probe and work so the value remains unwind-correct.
     segment_phase: FramePhaseMarker<SegmentPhase>,

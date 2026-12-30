@@ -626,7 +626,7 @@ impl RasterHost {
     pub(crate) fn window_deadline(&self, address: PresentationAddress) -> Option<Instant> {
         super::super::host::merge_wake_deadlines(
             self.rebuild_deadline(address),
-            self.return_deadline(crate::app::runner::run_now()),
+            self.return_deadline(address, crate::app::runner::run_now()),
         )
     }
 
@@ -641,16 +641,17 @@ impl RasterHost {
     ) -> Option<Instant> {
         super::super::host::merge_wake_deadlines(
             self.rebuild_deadline(address),
-            self.return_deadline(now).filter(|at| *at <= now),
+            self.return_deadline(address, now).filter(|at| *at <= now),
         )
     }
 
-    /// The return of a given-up device, which any window's frame moves on.
-    fn return_deadline(&self, now: Instant) -> Option<Instant> {
+    /// The return of a given-up device, which any window's frame moves on, and
+    /// the answer to the request of `address`'s application, which its own takes.
+    fn return_deadline(&self, address: PresentationAddress, now: Instant) -> Option<Instant> {
         self.placed
             .as_ref()
             .filter(|_| !self.executor_died())
-            .and_then(|placed| placed.return_deadline(now))
+            .and_then(|placed| placed.return_deadline(address, now))
     }
 
     /// The rebuild of a lost device and the surfaces the window is owed.

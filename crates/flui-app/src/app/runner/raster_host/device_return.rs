@@ -71,6 +71,8 @@ pub(super) struct DeviceReturn {
     /// The `RetryDevice` commands sent: while the executor served fewer, a
     /// device is on its way to it.
     sent: u64,
+    /// Every window is to be asked for a frame ([`DeviceReturn::take_news`]).
+    news: bool,
     /// Workers no longer waited for that may still ask the driver.
     hanging: Vec<WorkerRun>,
 }
@@ -131,6 +133,9 @@ impl DeviceReturn {
         if !matches!(health, DeviceHealth::GivenUp { .. }) {
             self.leave();
         } else if self.given_up.is_none() {
+            self.news = true;
+            // What ended while a device rendered says nothing of this one.
+            self.hanging.retain(|run| !run.has_ended());
             self.given_up = Some(GivenUp {
                 next: next_try(self.used, now),
                 acts_from: now,
@@ -150,24 +155,19 @@ impl DeviceReturn {
 
     /// The device is no longer given up: a try under way answers nobody.
     fn leave(&mut self) {
-        if let Some(GivenUp {
-            attempt: Attempt::Driver { worker, .. },
-            ..
-        }) = self.given_up.take()
-        {
+        let Some(waits) = self.given_up.take() else {
+            return;
+        };
+        self.news = true;
+        if let Attempt::Driver { worker, .. } = waits.attempt {
             self.hanging.push(worker.abandon());
         }
     }
 
-    /// The user did something that calls for a try; one under way is its answer.
+    /// The user did something that calls for a try. One during a try asks for
+    /// the next, should this one come to nothing.
     pub(super) fn act(&mut self) {
-        if let Some(
-            waits @ GivenUp {
-                attempt: Attempt::Waiting | Attempt::Surface(_),
-                ..
-            },
-        ) = &mut self.given_up
-        {
+        if let Some(waits) = &mut self.given_up {
             waits.act = true;
         }
     }
@@ -192,15 +192,31 @@ impl DeviceReturn {
         })
     }
 
-    /// When a window's frame next has something to do for the return, `now`
-    /// for at once; `None` while only the executor, an act or the application
-    /// moves it.
-    pub(super) fn deadline(&self, placed: &Placed, now: Instant) -> Option<Instant> {
+    /// Whether every window is to be asked for a frame since this was last
+    /// asked, whichever window's frame moved the return on: the device was
+    /// given up or is given up no longer, or an application's request failed.
+    /// Told once.
+    pub(super) fn take_news(&mut self) -> bool {
+        std::mem::take(&mut self.news)
+    }
+
+    /// When a frame of `address`'s window next has something to do for the
+    /// return, `now` for at once; `None` while only the executor, an act or
+    /// the application moves it.
+    pub(super) fn deadline(
+        &self,
+        placed: &Placed,
+        address: PresentationAddress,
+        now: Instant,
+    ) -> Option<Instant> {
         let Some(waits) = &self.given_up else {
             // The waits start at the frame that sees the give-up.
             return matches!(placed.sender.device().health, DeviceHealth::GivenUp { .. })
                 .then_some(now);
         };
+        if waits.refused.contains(&address) {
+            return Some(now);
+        }
         let act = waits.act.then_some(waits.acts_from);
         match &waits.attempt {
             Attempt::Driver { worker, .. } if worker.has_ended() => Some(now),
@@ -223,33 +239,37 @@ impl DeviceReturn {
     }
 
     /// Take the answer that came, move the try on, and start the one that is
-    /// due.
+    /// due. A panic of the platform's or the driver's code on the way is a
+    /// failed try, and goes on to the caller.
     pub(super) fn turn<F>(&mut self, mut turn: Turn<'_, F>)
     where
         F: FnMut(&mut Placed, RasterCommand) -> Result<SendOutcome, RasterSendError>,
     {
-        let hung = self.hanging.len();
-        self.hanging.retain(|run| !run.has_ended());
-        let answers_again = self.hanging.len() < hung;
         let Some(waits) = &mut self.given_up else {
             return;
         };
-        if answers_again && let Some(next) = &mut waits.next {
-            *next = (*next).min(waits.acts_from);
-        }
         let attempt = std::mem::replace(&mut waits.attempt, Attempt::Waiting);
         let came = match attempt {
             Attempt::Waiting => return self.start_due(&turn),
             Attempt::Sent => {
-                let retries = turn.placed.sender.device().retries;
-                if retries.served < self.sent {
+                // One reading: the health belongs to the count beside it.
+                let device = turn.placed.sender.device();
+                if device.retries.served < self.sent {
                     waits.attempt = Attempt::Sent;
                     return;
+                }
+                if !matches!(device.health, DeviceHealth::GivenUp { .. }) {
+                    // Adopted since this turn began.
+                    return self.observe(device.health, turn.now);
                 }
                 // Served and still given up: its adoption panicked.
                 Err(Failed::NotAdopted)
             }
-            Attempt::Surface(step) => Ok(DriverAnswer::Adapters(step)),
+            Attempt::Surface(step) => {
+                // The act that asked for this step is answered by it.
+                waits.act = false;
+                Ok(DriverAnswer::Adapters(step))
+            }
             Attempt::Driver { mut worker, until } => {
                 let mut caught = FirstPanic::new();
                 match caught.contain(|| worker.try_answer()) {
@@ -266,30 +286,48 @@ impl DeviceReturn {
                 }
             }
         };
-        let moved = came.and_then(|answer| match answer {
-            DriverAnswer::Device(device) => turn.send(device.into_probe()),
-            DriverAnswer::Adapters(step) => turn.present(step),
+        let now = turn.now;
+        self.settle(now, || {
+            came.and_then(|answer| match answer {
+                DriverAnswer::Device(device) => turn.send(device.into_probe()),
+                DriverAnswer::Adapters(step) => turn.present(step),
+            })
         });
-        match moved {
-            Ok(attempt) => {
+    }
+
+    /// Record where `step`, run on the owner, brought the try; one that
+    /// panicked failed, and its panic is resumed once that is recorded.
+    fn settle(&mut self, now: Instant, step: impl FnOnce() -> Result<Attempt, Failed>) {
+        let mut caught = FirstPanic::new();
+        match caught.contain(step) {
+            Some(Ok(attempt)) => {
                 if matches!(attempt, Attempt::Sent) {
                     self.sent += 1;
                 }
                 if let Some(waits) = &mut self.given_up {
-                    waits.act = false;
                     waits.attempt = attempt;
                 }
             }
-            Err(failed) => self.failed(failed, turn.now),
+            Some(Err(failed)) => self.failed(failed, now),
+            None => {
+                caught.contain(|| self.failed(Failed::OwnerStep, now));
+            }
         }
+        caught.resume();
     }
 
     /// Start the try that is due: the application's, an act's past its pause,
-    /// or the clock's.
+    /// or the clock's, which a worker that ended brings forward.
     fn start_due<F>(&mut self, turn: &Turn<'_, F>) {
+        let hung = self.hanging.len();
+        self.hanging.retain(|run| !run.has_ended());
+        let answers_again = self.hanging.len() < hung;
         let Some(waits) = &mut self.given_up else {
             return;
         };
+        if answers_again && let Some(next) = &mut waits.next {
+            *next = (*next).min(waits.acts_from);
+        }
         let now = turn.now;
         let timed = waits.next.is_some_and(|next| now >= next);
         if waits.asked.is_empty() && !timed && !(waits.act && now >= waits.acts_from) {
@@ -299,15 +337,15 @@ impl DeviceReturn {
             self.used += 1;
         }
         waits.act = false;
-        let started = if self.hanging.len() >= HANGING_WORKERS {
-            Err(Failed::Hanging)
-        } else {
-            first_step(turn.factory, &turn.placed.redraws).map_err(Failed::NoDevice)
-        };
-        match started {
-            Ok(worker) => waits.attempt = driver(worker, now),
-            Err(failed) => self.failed(failed, now),
-        }
+        let held = self.hanging.len();
+        self.settle(now, || {
+            if held >= HANGING_WORKERS {
+                return Err(Failed::Hanging);
+            }
+            first_step(turn.factory, &turn.placed.redraws)
+                .map(|worker| driver(worker, now))
+                .map_err(Failed::NoDevice)
+        });
     }
 
     /// The try came to nothing: the next delay runs from here, and so does an
@@ -323,6 +361,7 @@ impl DeviceReturn {
         let asked = std::mem::take(&mut waits.asked);
         let told = !asked.is_empty();
         waits.refused.extend(asked);
+        self.news |= told;
         failed.log(told);
     }
 }
@@ -355,28 +394,33 @@ where
     }
 
     /// Ask a window that gives a surface which adapters present to it, and the
-    /// driver for a device on them; with no such window the step waits.
-    fn present(&mut self, step: SurfaceStep) -> Result<Attempt, Failed> {
-        let window = self
+    /// driver for a device on them; with no such window the step waits. A
+    /// window that is going away gives none, and the next is asked.
+    fn present(&mut self, mut step: SurfaceStep) -> Result<Attempt, Failed> {
+        let windows: Vec<_> = self
             .placed
             .slots
             .values()
-            .find(|slot| slot.available)
-            .map(|slot| (slot.slot, Arc::clone(&slot.surface_target)));
-        let Some((slot, window)) = window else {
-            return Ok(Attempt::Surface(step));
-        };
-        if ONE_PRODUCER {
-            (self.send)(self.placed, RasterCommand::Release { slot }).map_err(Failed::Refused)?;
-            self.placed.turn_executor();
+            .filter(|slot| slot.available)
+            .map(|slot| (slot.slot, Arc::clone(&slot.surface_target)))
+            .collect();
+        for (slot, window) in windows {
+            if ONE_PRODUCER {
+                (self.send)(self.placed, RasterCommand::Release { slot })
+                    .map_err(Failed::Refused)?;
+                self.placed.turn_executor();
+            }
+            step = match step.over(&window) {
+                Ok(next) => {
+                    return next
+                        .run_on_worker(wake_of(&self.placed.redraws))
+                        .map(|worker| driver(worker, self.now))
+                        .map_err(Failed::NoDevice);
+                }
+                Err(step) => step,
+            };
         }
-        match step.over(&window) {
-            Ok(next) => next
-                .run_on_worker(wake_of(&self.placed.redraws))
-                .map(|worker| driver(worker, self.now))
-                .map_err(Failed::NoDevice),
-            Err(step) => Ok(Attempt::Surface(step)),
-        }
+        Ok(Attempt::Surface(step))
     }
 }
 
@@ -393,6 +437,8 @@ enum Failed {
     Panicked(FirstPanic),
     /// The executor took no device.
     Refused(RasterSendError),
+    /// The platform's or the driver's code panicked in the step the owner runs.
+    OwnerStep,
     /// The device sent was not adopted.
     NotAdopted,
 }
@@ -413,6 +459,7 @@ impl Failed {
                 format!("asking the driver panicked: {text}")
             }
             Self::Refused(error) => error.to_string(),
+            Self::OwnerStep => "the owner's step of the try panicked".to_owned(),
             Self::NotAdopted => "the executor did not adopt the device".to_owned(),
         };
         if asked {

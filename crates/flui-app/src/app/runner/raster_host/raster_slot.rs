@@ -407,11 +407,23 @@ impl RasterSlot {
     }
 
     /// The deadline this window's own frame serves, for its wake's dirty
-    /// gate at `now`: [`RasterHost::frame_deadline`](super::RasterHost::frame_deadline).
+    /// gate at `now`: [`RasterHost::frame_deadline`](super::RasterHost::frame_deadline),
+    /// and now when the device was given up, or is given up no longer, in
+    /// another window's frame: this one's runtime learns of it in its own.
     pub(crate) fn frame_deadline(&self) -> Option<Instant> {
         let address = self.address;
+        let gives_up = |health: DeviceHealth| matches!(health, DeviceHealth::GivenUp { .. });
         self.host
-            .try_read(|host| host.frame_deadline(address, crate::app::runner::run_now()))
+            .try_read(|host| {
+                let now = crate::app::runner::run_now();
+                let unheard = !self.renderer_dead
+                    && !host.executor_died()
+                    && gives_up(host.device_health()) != gives_up(self.device);
+                super::super::host::merge_wake_deadlines(
+                    unheard.then_some(now),
+                    host.frame_deadline(address, now),
+                )
+            })
             .flatten()
     }
 

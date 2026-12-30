@@ -345,13 +345,14 @@ impl RasterHost {
                 },
             });
         });
-        let refused = returning.take_refusal(address);
         placed.device_return = returning;
-        // The turn that made room ran under the window's frame: its panic is
-        // the frame's to report, resumed here as any turn's is.
         made_room.absorb(caught);
+        made_room.contain(|| placed.spread_news());
+        // What ran under the window's frame is the frame's to report, resumed
+        // here as any turn's panic is. The refusal is taken after it, so a
+        // frame that unwinds leaves it for the next.
         resume_unless_unwinding(made_room);
-        refused
+        placed.device_return.take_refusal(address)
     }
 
     /// The user acted in one of the windows ([`Placed::user_acted`]).
@@ -362,12 +363,14 @@ impl RasterHost {
     }
 
     /// Follow the executor's record after a turn, so the waits for a device it
-    /// just gave up on start now.
+    /// just gave up on start now, and the other windows hear of a give-up or a
+    /// return their own frames did not see.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn follow_device(&mut self, now: web_time::Instant) {
         if let Some(placed) = self.placed.as_mut() {
             let health = placed.sender.device().health;
             placed.device_return.observe(health, now);
+            placed.spread_news();
         }
     }
 
@@ -461,14 +464,30 @@ impl Placed {
         debug_assert!(!self.is_given_up(), "BUG: the web gives no device up here");
     }
 
-    /// When a window's frame next has something to do for the return of a
-    /// given-up device; `now` for at once.
-    pub(super) fn return_deadline(&self, now: web_time::Instant) -> Option<web_time::Instant> {
+    /// Ask every window for a frame when the return has something each is to
+    /// see ([`DeviceReturn::take_news`](super::device_return::DeviceReturn::take_news)).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spread_news(&mut self) {
+        if self.device_return.take_news() {
+            self.redraws.wake();
+        }
+    }
+
+    /// When a frame of `address`'s window next has something to do for the
+    /// return of a given-up device; `now` for at once.
+    pub(super) fn return_deadline(
+        &self,
+        address: PresentationAddress,
+        now: web_time::Instant,
+    ) -> Option<web_time::Instant> {
         #[cfg(not(target_arch = "wasm32"))]
-        let deadline = self.device_return.deadline(self, now);
+        let deadline = self.device_return.deadline(self, address, now);
         // Never given up there (`is_given_up`).
         #[cfg(target_arch = "wasm32")]
-        let deadline = self.is_given_up().then_some(now);
+        let deadline = {
+            let _ = address;
+            self.is_given_up().then_some(now)
+        };
         deadline
     }
 }

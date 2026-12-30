@@ -9,10 +9,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{ManualClock, MonotonicClock};
-use flui_interaction::events::{Code, make_down_event, make_scroll_event, make_up_event};
+use flui_interaction::events::{
+    Code, make_down_event, make_move_event, make_pinch_gesture_event, make_scroll_event,
+    make_up_event,
+};
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_platform::EventTime;
 use flui_platform::PlatformInput;
-use flui_platform::input::pointer::PointerKind;
+use flui_platform::input::pointer::{
+    ButtonChange, PanZoomPhase, PanZoomTransform, PointerButton, PointerEvent, PointerKind,
+    PointerPress, PointerSignal, ScrollPhase,
+};
 use flui_runtime::frame_failure::{
     DeviceRecovery, FailureDisposition, FrameFailureHandler, FrameFailureKind,
 };
@@ -385,20 +392,36 @@ struct Frozen {
     cancels: Rc<Cell<usize>>,
     signals: Rc<Cell<usize>>,
     keys: Rc<Cell<usize>>,
+    pinches: Rc<Cell<usize>>,
+    moves: Rc<Cell<usize>>,
+    /// The pointers over the button.
+    hovers: Rc<Cell<usize>>,
 }
 
 impl Frozen {
     /// A window that shows its button on a device that still renders.
     fn shown() -> Self {
-        let [taps, cancels, signals, keys] = std::array::from_fn(|_| Rc::new(Cell::new(0)));
+        let [taps, cancels, signals, keys, pinches, moves, hovers] =
+            std::array::from_fn(|_| Rc::new(Cell::new(0)));
         let count = |counter: &Rc<Cell<usize>>| {
             let counter = Rc::clone(counter);
             move || counter.set(counter.get() + 1)
         };
-        let [tapped, cancelled, signalled, pressed] = [&taps, &cancels, &signals, &keys].map(count);
+        let [
+            tapped,
+            cancelled,
+            signalled,
+            pressed,
+            pinched,
+            moved,
+            entered,
+        ] = [&taps, &cancels, &signals, &keys, &pinches, &moves, &hovers].map(count);
+        let left = Rc::clone(&hovers);
         let button = flui_widgets::Listener::new()
             .on_pointer_cancel(move |_, _| cancelled())
             .on_pointer_signal(move |_, _| signalled())
+            .on_pointer_pan_zoom_update(move |_, _| pinched())
+            .on_pointer_move(move |_, _| moved())
             .child(
                 flui_widgets::GestureDetector::new()
                     .on_tap(move |_| tapped())
@@ -407,12 +430,17 @@ impl Frozen {
                     )),
             );
         let mut lost = Lost::showing(
-            &flui_widgets::Focus::new(button)
-                .autofocus(true)
-                .on_key_event(move |_, _| {
-                    pressed();
-                    flui_interaction::focus::KeyEventResult::Handled
-                }),
+            &flui_widgets::Focus::new(
+                flui_widgets::MouseRegion::new()
+                    .on_enter(move |_, _, _| entered())
+                    .on_exit(move |_, _, _| left.set(left.get() - 1))
+                    .child(button),
+            )
+            .autofocus(true)
+            .on_key_event(move |_, _| {
+                pressed();
+                flui_interaction::focus::KeyEventResult::Handled
+            }),
         );
         lost.device.lost = false;
         lost.wait_out_the_backoff();
@@ -423,6 +451,9 @@ impl Frozen {
             cancels,
             signals,
             keys,
+            pinches,
+            moves,
+            hovers,
         }
     }
 
@@ -455,6 +486,27 @@ impl Frozen {
         self.send(PlatformInput::Pointer(
             make_up_event(AT, PointerKind::Touch).expect("finite touch"),
         ));
+    }
+
+    /// A trackpad's scroll packet in `phase`, `at` milliseconds of the event timeline.
+    fn scroll(&self, phase: ScrollPhase, at: u64) {
+        let event = make_scroll_event(AT, Offset::new(0.0, 20.0)).expect("finite scroll");
+        let PointerEvent::Scroll(mut scroll) = event else {
+            panic!("a scroll: {event:?}");
+        };
+        scroll.time = EventTime::from_nanos(at * 1_000_000);
+        self.send(PlatformInput::Pointer(PointerEvent::Scroll(
+            scroll.with_phase(phase),
+        )));
+    }
+
+    fn pinch(&self, phase: PanZoomPhase) {
+        let event = make_pinch_gesture_event(AT, 0.5).expect("finite pinch");
+        let PointerEvent::PanZoom(mut pinch) = event else {
+            panic!("a pinch: {event:?}");
+        };
+        pinch.phase = phase;
+        self.send(PlatformInput::Pointer(PointerEvent::PanZoom(pinch)));
     }
 }
 
@@ -528,4 +580,148 @@ fn a_key_reaches_a_window_without_a_device() {
     ));
     assert_eq!(window.keys.get(), 1);
     assert!(window.lost.runtime.take_primary_user_act());
+}
+
+/// A trackpad gesture that was under way over the frozen picture goes nowhere to its end, its
+/// momentum included, also past the return, and the next one is heard. A pinch counts from its
+/// start, so the rest of one would jump.
+#[test]
+fn a_gesture_under_way_is_dropped_to_its_end_past_the_return() {
+    let mut window = Frozen::shown();
+    window.scroll(ScrollPhase::Began, 0);
+    window.scroll(ScrollPhase::Changed, 10);
+    let heard = window.signals.get();
+    assert!(heard > 0, "the button hears a scroll");
+    window.give_up();
+    window.scroll(ScrollPhase::Changed, 20);
+    window.return_the_device();
+    window.scroll(ScrollPhase::Changed, 30);
+    window.scroll(ScrollPhase::Ended, 40);
+    window.scroll(ScrollPhase::MomentumBegan, 50);
+    window.scroll(ScrollPhase::MomentumChanged, 60);
+    window.pinch(PanZoomPhase::Update(
+        PanZoomTransform::try_new(2.0, 0.0).expect("finite"),
+    ));
+    assert_eq!(window.signals.get(), heard);
+    assert_eq!(window.pinches.get(), 0);
+
+    window.scroll(ScrollPhase::Began, 70);
+    window.scroll(ScrollPhase::Changed, 80);
+    assert!(window.signals.get() > heard, "the next scroll");
+    window.pinch(PanZoomPhase::Start);
+    window.pinch(PanZoomPhase::Update(
+        PanZoomTransform::try_new(2.0, 0.0).expect("finite"),
+    ));
+    assert!(window.pinches.get() > 0, "the next pinch");
+}
+
+/// A platform may begin a scroll without saying so: one that comes long after the scroll that was
+/// cut is another.
+#[test]
+fn a_scroll_long_after_the_cut_one_is_another() {
+    let mut window = Frozen::shown();
+    window.give_up();
+    window.scroll(ScrollPhase::Changed, 10);
+    window.return_the_device();
+    window.scroll(ScrollPhase::Changed, 2_000);
+    assert_eq!(window.signals.get(), 0);
+    window.scroll(ScrollPhase::Changed, 5_100);
+    assert!(window.signals.get() > 0);
+}
+
+/// The pointer that leaves a frozen window aims at nothing: what it hovered hears it, so nothing
+/// stays highlighted after the return.
+#[test]
+fn a_pointer_that_leaves_a_frozen_window_hovers_nothing() {
+    let mut window = Frozen::shown();
+    window.send(PlatformInput::Pointer(
+        make_move_event(AT, PointerKind::Mouse).expect("finite"),
+    ));
+    window.lost.runtime.mark_primary_needs_full_repaint();
+    window.lost.run_frame();
+    assert_eq!(window.hovers.get(), 1, "the button is hovered");
+    window.give_up();
+    let mouse = make_move_event(AT, PointerKind::Mouse).expect("finite");
+    let PointerEvent::Move(motion) = mouse else {
+        panic!("a move: {mouse:?}");
+    };
+    window.send(PlatformInput::Pointer(PointerEvent::Leave(
+        PointerSignal::new(motion.pointer, motion.current().time),
+    )));
+    window.return_the_device();
+    assert_eq!(window.hovers.get(), 0);
+}
+
+/// A button held since the frozen picture is refused to its end: another button pressed meanwhile
+/// on the next picture acts on nothing.
+#[test]
+fn a_button_pressed_during_a_refused_contact_reaches_nothing() {
+    let mut window = Frozen::shown();
+    window.give_up();
+    let down = make_down_event(AT, PointerKind::Mouse).expect("finite");
+    let PointerEvent::Down(press) = down.clone() else {
+        panic!("a press: {down:?}");
+    };
+    window.send(PlatformInput::Pointer(down));
+    window.return_the_device();
+    let second = PointerPress::new(
+        press.pointer,
+        PointerButton::SECONDARY,
+        press.buttons(),
+        press.sample,
+    );
+    window.send(PlatformInput::Pointer(PointerEvent::ButtonChange(
+        ButtonChange::Pressed(second),
+    )));
+    assert_eq!(window.moves.get(), 0);
+}
+
+/// Text an input method sends and an action of assistive technology are acts too, the latter also
+/// when the node it names is gone.
+#[test]
+fn text_and_an_assistive_action_ask_for_a_device() {
+    let window = Frozen::shown();
+    window.give_up();
+    window.send(PlatformInput::Ime(flui_platform::ImeEvent::Enabled));
+    assert!(!window.lost.runtime.take_primary_user_act());
+    window.send(PlatformInput::Ime(flui_platform::ImeEvent::Commit(
+        "a".to_owned(),
+    )));
+    assert!(window.lost.runtime.take_primary_user_act(), "text");
+    window.lost.runtime.enter(|runtime| {
+        runtime.dispatch_accessibility(
+            runtime.presentation_id(),
+            &accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: accesskit::NodeId(9_999),
+                data: None,
+            },
+        );
+    });
+    assert!(window.lost.runtime.take_primary_user_act(), "an action");
+}
+
+/// Pointer input held for a commit when the device is given up is dropped with the picture it
+/// aimed at, and a renderer found dead ends the freeze.
+#[test]
+fn a_held_tap_is_dropped_and_a_dead_renderer_unfreezes() {
+    let mut window = Frozen::shown();
+    window.lost.device.lost = true;
+    window.lost.runtime.mark_primary_needs_full_repaint();
+    window.lost.run_frame();
+    window.down();
+    window.up();
+    assert_eq!(window.taps.get(), 0, "held for the commit");
+    window.give_up();
+    window.lost.device.lost = false;
+    window.return_the_device();
+    assert_eq!(window.taps.get(), 0);
+
+    window.give_up();
+    (window.lost.runtime).note_primary_device_recovery(Some(DeviceRecovery::Dead));
+    window.lost.run_frame();
+    window.down();
+    window.up();
+    assert_eq!(window.taps.get(), 1);
 }

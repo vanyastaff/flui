@@ -423,8 +423,8 @@ impl UiRuntime {
     ) {
         let presentation = self.presentations.primary();
         let previous = presentation.replace_device_recovery(recovery);
-        let was_frozen = presentation.picture_is_frozen();
-        presentation.follow_frozen_picture(recovery);
+        let was_frozen = presentation.frozen_picture().is_frozen();
+        presentation.frozen_picture().follow(recovery);
         let was_abandoned =
             previous.is_some_and(crate::frame_failure::DeviceRecovery::is_abandoned);
         let abandons = recovery.is_some_and(crate::frame_failure::DeviceRecovery::is_abandoned);
@@ -478,7 +478,7 @@ impl UiRuntime {
     // `mark_primary_needs_full_repaint`.
     #[must_use]
     pub fn take_primary_user_act(&self) -> bool {
-        self.presentations.primary().take_user_act()
+        self.presentations.primary().frozen_picture().take_act()
     }
 
     /// Ask for a new device for every lost GPU device whose rebuild was given
