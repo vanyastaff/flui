@@ -1,5 +1,5 @@
 //! The colours of the vertices of a mesh: what they are, what they make of a mesh, and those of a `.glb`
-//! (ADR-0605).
+//! (ADR-0607).
 
 use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_painting::{

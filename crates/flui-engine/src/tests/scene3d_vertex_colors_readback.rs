@@ -1,4 +1,4 @@
-//! GPU readbacks of the colours of the vertices of a mesh, against materials of those colours (ADR-0605).
+//! GPU readbacks of the colours of the vertices of a mesh, against materials of those colours (ADR-0607).
 
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{

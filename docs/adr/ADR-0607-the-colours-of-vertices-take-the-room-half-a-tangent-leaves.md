@@ -1,4 +1,4 @@
-# ADR-0605: The colours of vertices take the room half a tangent leaves
+# ADR-0607: The colours of vertices take the room half a tangent leaves
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30

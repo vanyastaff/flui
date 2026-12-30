@@ -50,6 +50,7 @@ mod background;
 mod close;
 mod debug_overlays;
 mod embedded_surfaces;
+pub(crate) mod emulated;
 mod frame_demand;
 mod frame_failure;
 mod input;
@@ -460,6 +461,8 @@ pub(crate) struct FailureRetry {
 pub struct PresentationState {
     id: PresentationId,
     pub(super) media_query: Rc<crate::media_query_root::MediaQuerySource>,
+    /// The preferences set for this window in its host's place, over what the host reports.
+    pub(super) emulation: emulated::Emulation,
     /// The platform whose conventions this presentation's tree follows.
     pub(super) platform: flui_platform::TargetPlatform,
     /// Presentation-local projection of the host's accepted interaction policy.

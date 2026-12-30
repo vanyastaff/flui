@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Revised:** 2026-12-29: §1, painted batches are drawn from the farthest; §2, the matrices
   of the shadow views lie in the region (ADR-0573); §2 and §3, cards too are instances with kept groups.
-  2026-12-30: the count of vertex attributes (ADR-0605).
+  2026-12-30: the count of vertex attributes (ADR-0607).
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
 - **Superseded-by:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
@@ -137,7 +137,7 @@ two targets; where those formats cannot multisample, a scene with translucent in
   exact back-to-front blend draws, and the weight is tuned for `[0, 1]` depth.
 - Bad, because a material group holds its textures alive until it goes idle or the cache sheds it.
 - Neutral, because the PBR pipeline uses 15 of the 16 vertex attributes every backend guarantees, one of them
-  the colour of ADR-0605;
+  the colour of ADR-0607;
   per-instance data beyond these ten vectors needs option 3, behind a WebGL2 fallback.
 
 ### Confirmation

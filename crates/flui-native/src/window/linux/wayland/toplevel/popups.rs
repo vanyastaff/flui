@@ -793,6 +793,16 @@ pub(crate) mod tests {
     /// anchor, which keeps a pixel.
     ///
     /// Red-check: leave the geometry's origin out of either.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel/popups.rs
+    /// -    let (y, height) = along(anchor.top(), anchor.bottom(), geometry.y, geometry.height);
+    /// +    let (y, height) = along(anchor.top(), anchor.bottom(), 0.0, geometry.height);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel/popups.rs
+    /// -        f64::from(y) + parent.y,
+    /// +        f64::from(y),
+    /// ```
     #[test]
     fn places_count_from_the_window_geometry() {
         let geometry = client_frame::Rect {

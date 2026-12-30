@@ -515,6 +515,10 @@ mod surrogates {
 
     /// 😀 is `D83D DE00`. Red-check: decode each keystroke's units alone, and a
     /// pair sent as two packets types nothing.
+    /// ```diff
+    /// src/input/windows/keys.rs
+    /// -        (Some(high), Some(low)) if LOW.contains(low) => wm_char_text(&[&[high], whole].concat()),
+    /// ```
     #[test]
     fn halves_that_come_apart_are_joined() {
         /// The half kept for the next message, and the text typed.

@@ -120,24 +120,32 @@ impl Driving {
             )
     }
 
-    /// Makes a hold of every kind, two of a kind that has numbers.
-    fn fill(&mut self) {
+    /// Makes a hold of every kind, two of a kind that has numbers, for a call of a row that names
+    /// `kind`. A recording does not start in a window that is emulated (ADR-0605 §2), so the
+    /// lease holds no emulation for a row of recordings.
+    fn fill(&mut self, kind: Hold) {
         let window = self.window;
+        let recorded = json!(RecordParams::input(Some(window)).beside_calls());
+        let left_out = (kind == Hold::Recording).then_some(Hold::Emulation);
         for (method, params) in [
             ("input.inject", pressing(window)),
             ("clock.set", clock(window, &json!({ "rate": 0.5 }))),
             ("perf.start", json!({ "window": window, "timeline": true })),
-            ("recording.start", json!(RecordParams::input(Some(window)))),
-            ("recording.start", json!(RecordParams::input(Some(window)))),
+            ("recording.start", recorded.clone()),
+            ("recording.start", recorded),
             ("events.subscribe", frames(window)),
             ("events.subscribe", frames(window)),
             ("overlay.show_build_status", failed_build(window)),
             ("dialog.set_answerer", answerer(window, "client")),
+            ("emulation.set_preferences", larger_text(window)),
         ] {
-            let _ = result_of(self.ask(method, &params));
+            let row = method::find(method).expect("a row of the table");
+            if left_out.is_none() || row.leaves.hold() != left_out {
+                let _ = result_of(self.ask(method, &params));
+            }
         }
         let held = self.holds();
-        for kind in KINDS {
+        for kind in KINDS.into_iter().filter(|kind| Some(*kind) != left_out) {
             assert_ne!(without(held.clone(), kind), held, "one {kind:?} is held");
         }
     }
@@ -154,6 +162,11 @@ fn clock(window: WindowId, request: &Value) -> Value {
 /// Who answers what the application asks in `window`.
 fn answerer(window: WindowId, answerer: &str) -> Value {
     json!({ "window": window, "answerer": answerer })
+}
+
+/// The window's text at twice its size, and nothing else of the user's preferences.
+fn larger_text(window: WindowId) -> Value {
+    json!({ "window": window, "preferences": { "text_scale": 2.0 } })
 }
 
 fn failed_build(window: WindowId) -> Value {
@@ -243,12 +256,13 @@ fn without(mut holds: WindowHolds, kind: Hold) -> WindowHolds {
         Hold::Subscription => holds.subscriptions = none.subscriptions,
         Hold::Overlay => holds.build_status = none.build_status,
         Hold::Dialog => holds.dialogs = none.dialogs,
+        Hold::Emulation => holds.emulated = none.emulated,
         kind => panic!("a kind this test does not know: {kind:?}"),
     }
     holds
 }
 
-const KINDS: [Hold; 7] = [
+const KINDS: [Hold; 8] = [
     Hold::Input,
     Hold::Clock,
     Hold::Span,
@@ -256,6 +270,7 @@ const KINDS: [Hold; 7] = [
     Hold::Subscription,
     Hold::Overlay,
     Hold::Dialog,
+    Hold::Emulation,
 ];
 
 /// What `holds` says of `kind` alone.
@@ -350,6 +365,16 @@ const CALLS: &[Call] = &[
     call("element.type_text", SUCCEEDS, |_| {
         at("Field", json!({ "text": "Ada" }))
     }),
+    call(
+        "emulation.set_preferences",
+        SUCCEEDS,
+        |held| json!({ "window": held.window, "preferences": { "brightness": "dark" } }),
+    ),
+    call(
+        "emulation.set_preferences",
+        SUCCEEDS,
+        |held| json!({ "window": held.window, "preferences": {} }),
+    ),
     call("events.subscribe", SUCCEEDS, |held| frames(held.window)),
     call(
         "events.unsubscribe",
@@ -428,7 +453,7 @@ fn every_holding_row_leaves_what_its_change_says() {
         for (is_full, refused) in [false, true].into_iter().zip(call.refused) {
             let mut driving = Driving::new();
             if is_full {
-                driving.fill();
+                driving.fill(kind);
             }
             let before = driving.holds();
             let params = (call.params)(&before);

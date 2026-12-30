@@ -1067,6 +1067,18 @@ fn navigation_and_layout_contracts() {
             app_bar::a_title_stands_clear_of_the_edge_and_its_neighbours,
         ),
         (
+            "app_bar::a title grows with the text and stays on one line in the bar",
+            app_bar::a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar,
+        ),
+        (
+            "app_bar::a title stops at the toolbar however the text is sized",
+            app_bar::a_title_stops_at_the_toolbar_however_the_text_is_sized,
+        ),
+        (
+            "app_bar::a title is told of no inset the bar took",
+            app_bar::a_title_is_told_of_no_inset_the_bar_took,
+        ),
+        (
             "app_bar::actions without a title stay at the end edge",
             app_bar::actions_without_a_title_stay_at_the_end_edge,
         ),

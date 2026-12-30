@@ -153,6 +153,10 @@ mod tests {
     /// A step contained inside an entry is logged with its panic's text, so
     /// the first failure is never a generic line. Red-check: log without the
     /// text.
+    /// ```diff
+    /// src/owner/panic_boundary.rs
+    /// -            panic = flui_foundation::panic::payload_text(&*payload),
+    /// ```
     #[test]
     fn a_contained_callback_is_logged_with_its_text() {
         let (recorder, seen) = Recorder::recording();

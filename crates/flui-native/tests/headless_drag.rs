@@ -186,6 +186,11 @@ impl Desktop {
 /// The double refuses a request begun by a press the window no longer holds,
 /// as a Win32 window does, and starts one whose press it holds. Red-check:
 /// start without reading the press.
+/// ```diff
+/// src/drag/headless.rs
+/// -if request.press().is_some_and(|press| !self.held.holds(press)) {
+/// +if false {
+/// ```
 fn a_request_from_a_press_the_window_does_not_hold_is_refused() {
     let desktop = desktop(Some(COPY));
     let mint = IdMint::<PressId>::new();

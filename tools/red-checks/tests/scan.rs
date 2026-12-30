@@ -272,6 +272,6 @@ fn a_diff_names_the_system_that_builds_its_code() {
     assert!(refused.contains("not `win32`"), "{refused}");
     assert_eq!(
         in_words("/// Red-check: count one.\n/// ```diff macos\n"),
-        []
+        [0_usize; 0]
     );
 }

@@ -900,6 +900,11 @@ pub(crate) mod support {
         /// A window reports a covering while no compositing manager runs, and
         /// says it cannot once one does: the server reads a redirected window
         /// unobscured. Red-check: keep `Native` whatever the compositing.
+        /// ```diff
+        /// src/window/linux/x11.rs
+        /// -capabilities.reports_occlusion = if support.composited {
+        /// +capabilities.reports_occlusion = if false {
+        /// ```
         #[test]
         fn a_compositing_manager_takes_away_the_covering_report() {
             let support = WindowManagerSupport::read(WindowManager::Extended, &[], &ATOMS);
@@ -918,6 +923,16 @@ pub(crate) mod support {
         /// manager, which shows the frame at a later pass of its own. Red-check:
         /// answer `Native` whatever the compositing, or before a present names
         /// its frame.
+        /// ```diff
+        /// src/window/linux/x11.rs
+        /// -(true, true) => WindowCapability::Emulated,
+        /// +(true, true) => Native,
+        /// ```
+        /// ```diff
+        /// src/window/linux/x11.rs
+        /// -(false, _) => Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+        /// +(false, _) => Native,
+        /// ```
         #[test]
         fn a_window_reports_presentation_once_a_present_names_its_frame() {
             let support = WindowManagerSupport::read(WindowManager::Extended, &[], &ATOMS);

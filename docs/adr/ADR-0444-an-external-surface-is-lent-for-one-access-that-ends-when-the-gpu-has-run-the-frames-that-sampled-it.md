@@ -96,7 +96,7 @@ Chosen option: 5, because it is the only one that meets the bar on every backend
 pinned wgpu exposes. It takes option 4's model, an access with a begin and an end, and replaces
 the fence `EndAccess` returns by the fact the engine already tracks: the queue has run the
 submissions. Option 2 saves more power and stays owed
-([gaps](../gaps.md#video-and-external-content-never-reach-an-os-compositor-layer)).
+([gaps](../gaps.md#an-external-texture-never-reaches-an-os-compositor-layer)).
 
 ### §1. A producer lends a surface through its texture's registration
 

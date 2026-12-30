@@ -1,4 +1,4 @@
-//! The colours of the vertices of a mesh (ADR-0605).
+//! The colours of the vertices of a mesh (ADR-0607).
 
 use std::{
     hash::{Hash, Hasher},

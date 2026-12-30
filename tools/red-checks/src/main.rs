@@ -106,6 +106,18 @@ fn main() -> Result<ExitCode> {
             Some(tree) => tree,
             none => none.insert(Tree::of_checkout(root)?),
         };
+        let breaks: Vec<_> = (chosen.iter())
+            .map(|(_, named, test)| (named, test.as_str()))
+            .collect();
+        let alone = tree.judge_together(&sources.package, &breaks, |place, verdict| {
+            println!("{}: {verdict}", chosen[place].0);
+            proofs += 1;
+        })?;
+        if alone.is_empty() {
+            continue;
+        }
+        println!("{} of {} alone", alone.len(), chosen.len());
+        let chosen: Vec<_> = alone.iter().map(|&place| &chosen[place]).collect();
         let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
         tests.sort_unstable();
         tests.dedup();

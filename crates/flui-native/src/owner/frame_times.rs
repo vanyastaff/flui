@@ -236,9 +236,25 @@ mod tests {
     /// A frame counts from when it was to start until the GPU is done with it, whichever
     /// thread presents it, whatever comes between, and once.
     /// Red-check: count the GPU's time from the present, where the frame before it was
-    /// still being drawn, and the second frame took 6 ms less; take a tick's present for
-    /// the frame's, and it took 10 more; measure one that waited for its window's size, and
-    /// the frames after a resize start too early.
+    /// still being drawn, and the second frame took 6 ms less.
+    /// ```diff
+    /// src/owner/frame_times.rs
+    /// -                let began = (self.gpu_done).map_or(presented, |free| free.max(presented));
+    /// +                let began = presented;
+    /// ```
+    /// Or take a tick's present for the frame's, and it took 10 more.
+    /// ```diff
+    /// src/owner/frame_times.rs
+    /// -        self.frames[place].presented.get_or_insert(now);
+    /// +        self.frames[place].presented = Some(now);
+    /// ```
+    /// Or measure one that waited for its window's size, and the frames after a resize start
+    /// too early.
+    /// ```diff
+    /// src/owner/frame_times.rs
+    ///  pub(crate) fn leaves_out_started(&mut self) {
+    /// -        self.frames.retain(|frame| frame.stamp.is_some());
+    /// ```
     #[test]
     fn a_frame_takes_until_the_gpu_is_done_with_it() {
         type Row<'a> = (&'a str, &'a [Told], &'a [(u32, u64)]);
@@ -384,6 +400,12 @@ mod tests {
 
     /// Where the GPU has no clock, a frame counts until its present, a few frames later.
     /// Red-check: wait for the word of the GPU, and no frame is measured.
+    /// ```diff
+    /// src/owner/frame_times.rs
+    /// -        if presented.count() > AWAIT_GPU {
+    /// -            self.oldest_done(None);
+    /// -        }
+    /// ```
     #[test]
     fn a_gpu_without_a_clock_is_not_waited_for() {
         let told: Vec<_> = (1..=9)
@@ -400,6 +422,12 @@ mod tests {
 
     /// Frames of which none is presented, as a covered window's, are not kept.
     /// Red-check: keep each until a later one is presented.
+    /// ```diff
+    /// src/owner/frame_times.rs
+    /// -        if self.frames.len() == KEPT {
+    /// -            self.frames.remove(0);
+    /// -        }
+    /// ```
     #[test]
     fn frames_that_are_not_presented_are_given_up() {
         let unseen = (1..100).flat_map(|frame| [Starts(frame * 10), Drawn(frame)]);
@@ -408,8 +436,13 @@ mod tests {
         assert_eq!(measured(&told), [(100, 7)]);
     }
 
-    /// Red-check: take a time by the frame's epoch alone where the window's application
-    /// was started again and counts from one.
+    /// Red-check: take the GPU's time of a frame it does not name, as of one of an application
+    /// that was started again and counts from one.
+    /// ```diff
+    /// src/owner/frame_times.rs
+    /// -            frame.presented.is_some() && frame.stamp.is_some_and(|stamp| stamp.epoch == time.epoch)
+    /// +            frame.presented.is_some() && frame.stamp.is_some()
+    /// ```
     #[test]
     fn a_time_of_a_frame_nobody_knows_is_not_taken() {
         assert_eq!(measured(&[Gpu(1, 4), Starts(0), Drawn(1), Gpu(1, 4)]), []);

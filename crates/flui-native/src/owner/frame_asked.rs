@@ -56,6 +56,11 @@ mod tests {
     /// A frame asked for again keeps its first time until it starts.
     /// Red-check: keep the newest time, and a frame that a busy thread kept waiting seems
     /// to have been asked for just now.
+    /// ```diff
+    /// src/owner/frame_asked.rs
+    /// -        self.since.fetch_min(since, Ordering::Release);
+    /// +        self.since.store(since, Ordering::Release);
+    /// ```
     #[test]
     fn a_frame_asked_for_again_keeps_its_first_time() {
         let asked = FrameAsked::default();

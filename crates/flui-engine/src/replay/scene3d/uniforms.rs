@@ -4,7 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use flui_painting::scene3d::{Mesh3d, Vertex3d, VertexColor3d};
 
-/// A vertex of a mesh. The tangent is of shorts, which leaves room for the colour (ADR-0605).
+/// A vertex of a mesh. The tangent is of shorts, which leaves room for the colour (ADR-0607).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(super) struct GpuVertex3d {

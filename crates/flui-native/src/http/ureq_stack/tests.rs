@@ -45,6 +45,20 @@ fn drain(connection: &mut dyn Connection) -> Result<Vec<u8>, HttpError> {
 /// late abort shuts the next request down); give an agent back whatever ended
 /// its request (the aborted agent fails the next request); never give one
 /// back (each request opens a connection of its own).
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -                    if let Some(agent) = self.slot.take() {
+/// +                    if let Some(agent) = self.slot.0.lock().clone() {
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// +                    self.pool.give_back(self.origin.clone(), self.agent.clone());
+///                      return Err(failure(&Error::from(error)));
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -                        self.pool.give_back(std::mem::take(&mut self.origin), agent);
+/// ```
 #[test]
 fn an_agent_goes_back_to_the_pool_only_when_its_body_ended_unaborted() {
     let server = Server::start(answer);
@@ -94,6 +108,19 @@ fn an_agent_goes_back_to_the_pool_only_when_its_body_ended_unaborted() {
 ///
 /// Red-check: leave `http_status_as_error` on (the 404 is an error); drop the
 /// request's body.
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            .http_status_as_error(false)
+/// +            .http_status_as_error(true)
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            outgoing = outgoing.header(CONTENT_LENGTH, request.body.as_bytes().len());
+/// +            outgoing = outgoing.header(CONTENT_LENGTH, 0_usize);
+/// @@
+/// -            body: request.body.clone(),
+/// +            body: RequestBody::default(),
+/// ```
 #[test]
 fn a_request_carries_its_parts_and_any_status_answers() {
     let server = Server::start(answer);
@@ -204,6 +231,32 @@ impl Resolver for Asked {
 /// Red-check: ask the system each time; keep the addresses for ever, or for
 /// whatever server is asked for; pass the limit of a proxy's connect on; fail
 /// with the system.
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            && now.duration_since(known.since) < NAME_KEPT
+/// +            && false
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            && now.duration_since(known.since) < NAME_KEPT
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            && Some(&known.server) == server.as_ref()
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -        _timeout: NextTimeout,
+/// +        timeout: NextTimeout,
+/// @@
+/// -        let asked = self.system.resolve(uri, config, NextTimeout::default());
+/// +        let asked = self.system.resolve(uri, config, timeout);
+/// ```
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            (Err(_), Some(known)) => known.addresses,
+/// +            (Err(error), Some(_)) => return Err(error),
+/// ```
 #[test]
 fn an_agent_asks_for_a_name_once_a_minute() {
     let names = Names::<Asked>::default();
@@ -242,6 +295,11 @@ fn an_agent_asks_for_a_name_once_a_minute() {
 ///
 /// Red-check: read an I/O error by its kind alone (a certificate error reads
 /// as a failed connection).
+/// ```diff linux
+/// src/http/ureq_stack.rs
+/// -            if let Some(tls) = tls_failure(io) {
+/// +            if let Some(tls) = None::<&rustls::Error> {
+/// ```
 #[test]
 fn ureq_errors_map_to_what_the_caller_can_act_on() {
     use std::io::{Error as Io, ErrorKind};

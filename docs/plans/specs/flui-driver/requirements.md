@@ -422,9 +422,9 @@ of guessing from pixels.
   `suppressed` with its reason, never dropped. The thresholds are configurable per app, and an app
   can waive a finding on a node by identifier and rule, with a reason.
 - **R41a.** **`audit.text_scale`** re-lays out a window at larger text scales (default 1.0, 1.5
-  and 2.0, and the platform's largest accessibility size) and reports text that becomes clipped or
-  left out, and content that no longer fits. Apple's `dynamicType`/`textClipped` audits and Android's
-  font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
+  and 2.0) and reports text that becomes clipped or left out, and content that no longer fits, each
+  defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole (ADR-0605 §3). Apple's `dynamicType`/`textClipped`
+  audits and Android's font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
 - **R41b.** The planted-defect fixtures of the layout rules are published as a **benchmark**: each
   defect with its corrected twin, plus a `cargo xtask` harness that runs FLUI's lint over them. Its
   documentation reports what a screenshot-only check catches on the same set, so the claim that

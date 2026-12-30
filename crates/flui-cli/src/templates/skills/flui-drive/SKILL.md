@@ -59,6 +59,9 @@ application does and survives the application restarting.
    Do not measure a distance on it: `layout_explain` with an element answers how far its label is off the
    centre and how large the gaps to its neighbours are, and which padding, alignment or spacing did it,
    with the line to change. With `to` it answers where one element stands against another.
+   Where the person started the server with `--caps audit`, `audit_text_scale` says what of the layout breaks for a
+   user with larger text, each defect once with the smallest scale that shows it, or with none where a
+   smaller one was not judged whole. It looks at what is mounted now.
 8. After editing the sources, `app_reload` rebuilds and applies the build, and says whether it
    failed and why. Then `window_layout_shifts` answers in a few lines what moved on the screen since before that
    reload, each change of a distance or a size once: check that it is what you meant and nothing else.
