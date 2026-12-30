@@ -937,8 +937,8 @@ pub(crate) fn scrollable_fling_advances_offset_past_release() {
 /// Red-check:
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        let animated = failure.contain(|| self.fling.animate_with_at_once(simulation));
-/// +        let animated = failure.contain(|| self.fling.animate_with(simulation));
+/// -                self.fling.animate_with_at_once(simulation)
+/// +                self.fling.animate_with(simulation)
 /// ```
 pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
     let controller = ScrollController::new();
