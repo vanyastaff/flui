@@ -202,6 +202,71 @@ pub(crate) fn a_retargeted_track_keeps_value_and_velocity() {
     }
 }
 
+/// A spring is its stiffness and damping over its mass: one four times as heavy, stiff and damped moves alike.
+#[test]
+fn a_heavy_spring_moves_as_a_light_one_a_quarter_as_stiff() {
+    let from = TrackSample {
+        value: 20.0,
+        velocity: -300.0,
+    };
+    for ratio in [0.4, 1.0, 2.5] {
+        let [heavy, light] = [4.0, 1.0].map(|mass| {
+            let damping = ratio * 2.0 * 10.0 * mass;
+            let spring = Spring::try_new(mass, 100.0 * mass, damping).expect("a spring");
+            spring_track(spring, from, 120.0, 0.5)
+        });
+        assert_eq!(heavy.settles_at(), light.settles_at(), "{ratio}");
+        for millis in (0..1_000).step_by(50).map(f64::from) {
+            let [heavy, light] = [heavy, light].map(|track| track.evaluate(after(millis)));
+            let off = (heavy.value - light.value).abs() + (heavy.velocity - light.velocity).abs();
+            assert!(off < 1e-9, "{ratio} at {millis}: {heavy:?} {light:?}");
+        }
+    }
+}
+
+/// A curve that goes on from a motion leaves at its velocity and arrives with none, whatever slopes its ends
+/// have; what it takes over widens its extent by what it throws the value and no more.
+#[test]
+fn a_curve_that_goes_on_leaves_at_the_velocity_it_took_and_lands_at_rest() {
+    let steep = CubicBezier::try_new(0.3, 0.6, 0.7, 0.4).expect("a curve");
+    let length = Duration::from_millis(400);
+    let going_on = |velocity, to| {
+        let from = TrackSample {
+            value: 10.0,
+            velocity,
+        };
+        CubicBezierTrack::try_continuing_from(steep, START, length, from, to)
+    };
+    for velocity in [300.0, -300.0, 0.0] {
+        let track = going_on(velocity, 90.0).expect("a track");
+        let first = track.evaluate(START).velocity;
+        assert!((first - velocity).abs() < 1e-9, "{first}");
+        let last = track.evaluate(after(399.999)).velocity;
+        assert!(last.abs() < 0.01, "{last} as it lands from {velocity}");
+        // Its own slopes are 2 at both ends: 400 a second it does not leave at, and 160 of its way that it
+        // does not land with.
+        let most = 4.0 / 27.0 * ((velocity - 400.0_f64).abs() * 0.4 + 160.0);
+        let (least, greatest) = track.extent();
+        assert!(least >= 10.0 - most - 1e-9, "{least} from {velocity}");
+        assert!(greatest <= 90.0 + most + 1e-9, "{greatest} from {velocity}");
+    }
+    // Thrown up from where it returns to: a third of the way there, by 4/27 of what the velocity covers.
+    let (least, greatest) = going_on(300.0, 10.0).expect("a track").extent();
+    assert_eq!(least, 10.0);
+    assert!((greatest - 10.0 - 120.0 * 4.0 / 27.0).abs() < 1e-9);
+
+    assert_eq!(going_on(f64::NAN, 90.0), Err(TrackError::NonFinite));
+    assert_eq!(going_on(0.0, f64::NAN), Err(TrackError::NonFinite));
+}
+
+/// Rounds longer than a second go so much slower.
+#[test]
+fn a_round_moves_as_fast_as_its_way_over_its_period() {
+    let round = RepeatTrack::try_new(START, Duration::from_secs(4), 10.0, 90.0).expect("a round");
+    let at = round.evaluate(after(1_000.0));
+    assert_eq!((at.value, at.velocity), (30.0, 20.0));
+}
+
 /// Where both coordinates of a curve stand still at an end, a control point on the end point, the speed there
 /// is that of the values beside it.
 #[test]
@@ -1494,6 +1559,9 @@ mod lens {
         let wide = Corners::all(Radius::elliptical(f64::INFINITY, 10.0));
         let corner = over(GlassLens::with_corners(wide)).corners.top_left;
         assert!(corner.x > 1e9 && corner.y == 10.0, "{corner:?}");
+        let tall = Corners::all(Radius::elliptical(10.0, f64::INFINITY));
+        let corner = over(GlassLens::with_corners(tall)).corners.top_left;
+        assert!(corner.x == 10.0 && corner.y > 1e9, "{corner:?}");
     }
 }
 
@@ -2270,6 +2338,13 @@ mod lines {
                     assert_eq!(reach.union(&drawn), reach, "{figure:?} at {at}: {drawn:?}");
                 }
             }
+            // And no wider than the whole line: a tick would repaint what never moves.
+            let whole = if is_level {
+                Rect::from_ltwh(7.0, 9.0, 100.0, 4.0)
+            } else {
+                Rect::from_ltwh(7.0, 9.0, 40.0, 40.0)
+            };
+            assert_eq!(reach, whole, "{figure:?}");
             assert!(layer.moves_between(after(100), after(200)));
             assert!(!layer.moves_between(after(100), after(1100)));
             assert!(!layer.moves_between(after(800), after(900)));
