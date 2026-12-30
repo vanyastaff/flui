@@ -1488,7 +1488,7 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
         for left in [area.left() - 9.0, area.left() + 31.0] {
             let half = Rect::from_xywh(left, area.top(), 32.0, area.height());
             fading_with(painter, half, |painter| {
-                fading(painter, half.inflate(-6.0, -6.0), 0.5)
+                fading(painter, half.inflate(-6.0, -6.0), 0.5);
             });
         }
     };

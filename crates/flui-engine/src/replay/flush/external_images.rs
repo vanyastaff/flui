@@ -272,22 +272,21 @@ impl ExternalImages {
         let graph: &FrameGraph = ctx.replay_resources.frame_graph();
         let scene = match &image.texture {
             ExternalSource::Content(content, _) => {
-                (self.scenes.iter_mut()).find(|scene| scene.content == *content)
+                (self.scenes.iter()).position(|scene| scene.content == *content)
             }
             _ => None,
         };
-        let made = if let Some(scene) = scene {
-            scene.is_bound = true;
-            Some((
-                MadeTexture::Scene(scene.content),
-                scene.image.view().clone(),
-                scene.holds,
-            ))
+        let target;
+        let made = if let Some(at) = scene {
+            self.scenes[at].is_bound = true;
+            let scene = &self.scenes[at];
+            let texture = MadeTexture::Scene(scene.content);
+            Some((texture, scene.image.view(), scene.holds))
+        } else if let Some((step, holds)) = graph.shown(&image.texture) {
+            target = graph.target(step);
+            Some((MadeTexture::Graph(step.texture()), &target.view, holds))
         } else {
-            (graph.shown(&image.texture)).map(|(step, holds)| {
-                let view = graph.target(step).view.clone();
-                (MadeTexture::Graph(step.texture()), view, holds)
-            })
+            None
         };
         let Some((texture, view, holds)) = made else {
             return Ok(None);
@@ -316,7 +315,7 @@ impl ExternalImages {
                 ctx.device,
                 &ctx.pipelines.texture_bind_group_layout,
                 "Beneath Segment Binding",
-                (sampler, &view),
+                (sampler, view),
                 range,
             );
             self.made.insert(place, (key, binding));
