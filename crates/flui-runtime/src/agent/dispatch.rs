@@ -140,6 +140,8 @@ pub(super) struct Running {
     repeats: bool,
     /// Whether its client withdrew it.
     is_cancelled: bool,
+    /// Whether its client was told that the window holds it.
+    is_said_parked: bool,
     work: Work,
     /// What it left queued with the windows' owner when it was withdrawn.
     pub(super) left: Withdrawn,
@@ -219,6 +221,14 @@ impl Running {
         let why = why?;
         let was_taken = self.withdraw(leases);
         Some(Err(let_go(why, was_taken, self.repeats)))
+    }
+
+    /// Whether the window has begun to hold it as a wait: true once, for the line that says so.
+    pub(super) fn parks_now(&mut self) -> bool {
+        let parks = !self.is_said_parked
+            && matches!(&self.work, Work::Window(answer) if answer.is_parked());
+        self.is_said_parked |= parks;
+        parks
     }
 
     /// Withdraws what it asked of the windows; whether an owner had taken any of it.
@@ -361,6 +371,7 @@ pub(super) fn start(
         window: routed.window,
         repeats: routed.repeats,
         is_cancelled: false,
+        is_said_parked: false,
         work: routed.work,
         left: Withdrawn::default(),
     }
@@ -503,6 +514,10 @@ trait WindowAnswer: Send {
     /// Whether the call went to the window: false while it waits for the lease.
     fn is_sent(&self) -> bool;
 
+    /// Whether the window holds the call and answers it later, as it said by the last
+    /// [`Self::poll`]'s registration or since.
+    fn is_parked(&self) -> bool;
+
     /// Withdraws the call; `None` when it was still waiting for the lease, and was never sent.
     fn withdraw(self: Box<Self>) -> Option<Withdrawal>;
 
@@ -534,6 +549,10 @@ where
 {
     fn is_sent(&self) -> bool {
         self.answer.is_some()
+    }
+
+    fn is_parked(&self) -> bool {
+        self.answer.as_ref().is_some_and(AgentAnswer::is_parked)
     }
 
     fn withdraw(self: Box<Self>) -> Option<Withdrawal> {

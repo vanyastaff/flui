@@ -265,6 +265,13 @@ impl Session {
             if self.answered.is_none() {
                 let Some(outcome) = running.poll(&mut self.leases, &mut self.payloads, now, waker)
                 else {
+                    if running.parks_now()
+                        && let Some(line) = encode(&Line::Parked {
+                            parked: running.id.clone(),
+                        })
+                    {
+                        self.push(Frame::Line(line), false);
+                    }
                     return;
                 };
                 self.answered = Some(outcome);

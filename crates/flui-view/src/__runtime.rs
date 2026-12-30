@@ -33,7 +33,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::task::Waker;
@@ -284,7 +284,7 @@ pub struct Reply<T> {
     tx: SyncSender<Result<T, ErrorObject>>,
     /// The asker's answer holds the other end: once it is dropped nobody
     /// takes the answer.
-    asker: Weak<()>,
+    asker: Weak<Asker>,
     /// Shared by every clone: woken on a send, and when the last clone drops.
     wake: Arc<WakeOnDrop>,
 }
@@ -327,6 +327,18 @@ impl<T> Reply<T> {
         }
     }
 
+    /// Tell the asker that the owner holds the request and answers it later. Sent once the request is
+    /// where the owner's next look finds it, so what happens after it is seen by it; the wake it
+    /// runs is contained, as a [`Self::send`]'s.
+    pub fn parked(&self) {
+        // An asker that went has nobody to tell.
+        if let Some(asker) = self.asker.upgrade() {
+            asker.is_parked.store(true, Ordering::Release);
+            drop(asker);
+            self.wake.0.wake();
+        }
+    }
+
     /// Whether anyone can still take the answer.
     #[must_use]
     pub fn is_awaited(&self) -> bool {
@@ -339,6 +351,21 @@ impl<T> fmt::Debug for Reply<T> {
         f.debug_struct("Reply")
             .field("awaited", &self.is_awaited())
             .finish_non_exhaustive()
+    }
+}
+
+/// The asker's end of one call: held by its answer alone, so a reply finds it gone once nobody
+/// takes the answer.
+#[derive(Default)]
+pub(crate) struct Asker {
+    /// Whether the owner said that it holds the call ([`Reply::parked`]). Set on the owner's thread and
+    /// read on the asker's.
+    is_parked: AtomicBool,
+}
+
+impl Asker {
+    pub(crate) fn is_parked(&self) -> bool {
+        self.is_parked.load(Ordering::Acquire)
     }
 }
 
@@ -416,7 +443,7 @@ impl fmt::Debug for WakeSlot {
 /// method (a lease's open).
 pub fn reply_pair<T>() -> (Reply<T>, AgentAnswer<T>) {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let asker = Arc::new(());
+    let asker = Arc::<Asker>::default();
     let wake = Arc::new(WakeSlot::default());
     let reply = Reply {
         tx,

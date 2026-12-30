@@ -176,7 +176,11 @@ impl UiRuntime {
             if_panics.set(AgentError::Panicked);
             self.request_agent_frame_for(state);
         }
+        // Said once it is parked: a client makes the call that brings about what it waits for behind this
+        // (ADR-0421 §7).
+        let reply = pending.reply.clone();
         state.agent_waits.borrow_mut().push(pending);
+        reply.parked();
     }
 
     /// Evaluates every parked wait whose condition holds without reading settledness: after the

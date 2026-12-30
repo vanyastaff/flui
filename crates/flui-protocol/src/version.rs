@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 102);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 103);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,6 +523,15 @@ pub const BREAKING: &[Break] = &[
         // The kinds of hold gain a value a client reads alone (`emulation`): an app speaking 0.101 refuses
         // older clients, which do not know it. The preferences of `window.environment` say what the window
         // was told, by its host or, where `emulated` stands, by its driver.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 103),
+        adr: "ADR-0421",
+        // The lines an app sends gain one a client reads alone (`parked`): an app speaking 0.103 refuses
+        // older clients, which take it for no line of the protocol.
         renamed: &[],
         removed: &[],
         required: &[],

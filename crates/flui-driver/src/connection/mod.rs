@@ -17,7 +17,7 @@ pub(crate) mod socket;
 pub(crate) mod waiting;
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Cancel, Greeting, Request, RequestId, ServerLine};
@@ -70,6 +70,8 @@ pub(crate) struct Call {
     pub(crate) interrupts: Vec<Interrupt>,
     /// Whether one that is raised does not withdraw it, and only leaves it a moment to be answered in.
     pub(crate) outlasts_interrupts: bool,
+    /// Who hears that the app holds it, as it does a wait.
+    pub(crate) once_parked: Option<OnceParked>,
 }
 
 impl Call {
@@ -255,6 +257,7 @@ impl PendingReply {
         };
         Ok(match line {
             ServerLine::Hello { hello } => Heard::Hello(hello),
+            ServerLine::Parked { parked } if waited(&parked) => Heard::Parked,
             ServerLine::Event(event) => Heard::Event(event),
             ServerLine::Answered { id, result } if waited(&id) => {
                 // A result's `blob` announces a payload whatever the method (ADR-0238 §2).
@@ -287,6 +290,8 @@ pub(crate) enum Heard {
     Answer(Result<Reply>),
     /// An event.
     Event(Event),
+    /// The app holds the request waited for, a wait, and answers it later.
+    Parked,
     /// A late answer to an earlier request or its payload, an answer whose payload is still to
     /// come, or a line of a newer app's this driver does not know.
     Other,
@@ -391,6 +396,56 @@ pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> 
         };
     }
     flui_protocol::for_each_method!(rows)
+}
+
+/// Who hears, once, that the app holds a call and answers it later: from then on it sees what
+/// another call brings about (ADR-0421 §7). A call that is answered at once, or fails, says nothing
+/// here: its end does.
+///
+/// An app that does not take the call within its reply bound is not waited for longer: its owner's
+/// thread is busy, and has the call in its inbox by then, before whatever is asked next.
+pub(crate) struct OnceParked {
+    /// When the app has had its reply bound to take the call.
+    by: Instant,
+    tell: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl OnceParked {
+    /// `tell` hears it, or `within` from now at the latest.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn new(within: Duration, tell: Box<dyn FnOnce() + Send>) -> Self {
+        Self {
+            by: Instant::now() + within.min(MAX_BUDGET),
+            tell: Some(tell),
+        }
+    }
+
+    /// The app holds the call.
+    fn hear(&mut self) {
+        if let Some(tell) = self.tell.take() {
+            tell();
+        }
+    }
+
+    /// Tells it where the app has had its time.
+    fn look(&mut self) {
+        if Instant::now() >= self.by {
+            self.hear();
+        }
+    }
+
+    /// Until when to wait at most before the next [`Self::look`]; `None` once it was told.
+    fn next_look(&self) -> Option<Instant> {
+        self.tell.is_some().then_some(self.by)
+    }
+}
+
+impl std::fmt::Debug for OnceParked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnceParked")
+            .field("is_told", &self.tell.is_none())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Who takes a connection's events as they come, on the thread that reads them.
@@ -506,6 +561,7 @@ mod tests {
                 budget: Duration::from_millis(5),
                 interrupts: Vec::new(),
                 outlasts_interrupts: false,
+                once_parked: None,
             };
             let Error::Timeout {
                 effect: ran, retry, ..

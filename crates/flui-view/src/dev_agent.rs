@@ -76,7 +76,8 @@ use flui_protocol::{
 };
 
 use crate::__runtime::{
-    AgentPort, Claim, LeaseEnd, LeaseId, LeaseLines, WakeOnDrop, WakeSlot, WindowCall, reply_pair,
+    AgentPort, Asker, Claim, LeaseEnd, LeaseId, LeaseLines, WakeOnDrop, WakeSlot, WindowCall,
+    reply_pair,
 };
 
 /// A development tool that serves the application's windows to an agent,
@@ -153,7 +154,7 @@ pub struct AgentAnswer<T> {
     rx: Receiver<Result<T, ErrorObject>>,
     /// Held while someone can take the answer; the owner's reply holds it
     /// weakly.
-    _asker: Arc<()>,
+    asker: Arc<Asker>,
     taken: bool,
     /// Woken when the answer can be taken.
     wake: Arc<WakeSlot>,
@@ -196,13 +197,13 @@ impl QueuedCall {
 impl<T> AgentAnswer<T> {
     pub(crate) fn new(
         rx: Receiver<Result<T, ErrorObject>>,
-        asker: Arc<()>,
+        asker: Arc<Asker>,
         wake: Arc<WakeSlot>,
         queued: QueuedCall,
     ) -> Self {
         Self {
             rx,
-            _asker: asker,
+            asker,
             taken: false,
             wake,
             claim: Arc::default(),
@@ -233,6 +234,14 @@ impl<T> AgentAnswer<T> {
     /// answer after registering, so one that arrived first is not missed.
     pub fn register(&self, waker: &Waker) {
         self.wake.register(waker);
+    }
+
+    /// Whether the owner holds the call and answers it later, as it said by then: a wait. What
+    /// happens in the window from here on is seen by it. [`Self::register`]ed wakers are woken as it is
+    /// said, so look after registering.
+    #[must_use]
+    pub fn is_parked(&self) -> bool {
+        self.asker.is_parked()
     }
 
     /// The answer, if the owner has sent it; `None` while it has not, and

@@ -92,7 +92,7 @@ impl Calls {
     }
 
     /// Makes the call of `turn`, whose end is an [`Event::Made`]. The one before it ended, or stands
-    /// apart since its [`Event::Asked`].
+    /// apart since its [`Event::Parked`].
     pub(super) fn make(&self, turn: Turn) {
         if let Some(to_make) = &self.to_make {
             // A thread that ended says so by an event of its own, which ends the server.

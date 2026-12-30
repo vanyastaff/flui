@@ -290,7 +290,7 @@ impl SocketConnection {
                 Heard::Hello(hello) => return Ok(*hello),
                 Heard::Answer(Err(refused)) => return Err(NotMet::Refused(refused)),
                 Heard::Event(event) => self.events.push(event),
-                Heard::Answer(Ok(_)) | Heard::Other => {}
+                Heard::Answer(Ok(_)) | Heard::Parked | Heard::Other => {}
             }
         }
     }
@@ -408,12 +408,13 @@ impl Wire for SocketConnection {
 }
 
 impl Transport for SocketConnection {
-    fn call(&mut self, call: Call) -> Result<Reply> {
+    fn call(&mut self, mut call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
         let until = Instant::now() + call.longest();
         self.send(line, until)
             .map_err(|why| Error::process_gone(why, None))?;
-        waiting::answer(self, id, &call, until)
+        let once_parked = call.once_parked.take();
+        waiting::answer(self, id, &call, once_parked, until)
     }
 
     fn ended(&mut self) -> Option<String> {

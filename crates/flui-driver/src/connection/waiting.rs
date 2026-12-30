@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use flui_protocol::events::Event;
 use flui_protocol::framing::Frame;
 
-use super::{Call, Heard, PendingReply, Reply, broken_off, cancel_line, unanswered};
+use super::{Call, Heard, OnceParked, PendingReply, Reply, broken_off, cancel_line, unanswered};
 use crate::error::{Error, Result};
 
 /// How long a call its caller stopped waiting for waits for the app to say whether it had begun:
@@ -84,7 +84,14 @@ pub(crate) trait Wire {
 /// Waits for the answer to `call`, sent over `wire` as request `id`, until `until`, or a moment
 /// past its caller's own end of waiting. An app that did not answer by then reads the withdrawal
 /// behind the request, so one that was stopped does not run, as it goes on, what nobody waits for.
-pub(crate) fn answer(wire: &mut impl Wire, id: u64, call: &Call, until: Instant) -> Result<Reply> {
+/// `once_parked` is the call's, taken out of it.
+pub(crate) fn answer(
+    wire: &mut impl Wire,
+    id: u64,
+    call: &Call,
+    mut once_parked: Option<OnceParked>,
+    until: Instant,
+) -> Result<Reply> {
     let mut patience = Patience::with(call, until);
     let mut awaited = PendingReply::answer_to(id);
     let mut is_withdrawn = false;
@@ -93,9 +100,19 @@ pub(crate) fn answer(wire: &mut impl Wire, id: u64, call: &Call, until: Instant)
             wire.withdraw(&cancel_line(id)?);
             is_withdrawn = true;
         }
-        match wire.receive(patience.next_look()) {
+        let mut next_look = patience.next_look();
+        if let Some(parked) = &mut once_parked {
+            parked.look();
+            next_look = parked.next_look().map_or(next_look, |at| next_look.min(at));
+        }
+        match wire.receive(next_look) {
             Ok(Some(frame)) => match awaited.hear(frame)? {
                 Heard::Answer(answer) => return answer,
+                Heard::Parked => {
+                    if let Some(parked) = &mut once_parked {
+                        parked.hear();
+                    }
+                }
                 Heard::Event(event) => wire.keep(event),
                 Heard::Hello(_) => {
                     return Err(Error::Protocol {
@@ -149,7 +166,7 @@ mod tests {
         /// What request 7, `call`, comes to; how long that took.
         fn fail(&mut self, call: &Call) -> (Error, Duration) {
             let until = self.begun + call.longest();
-            let failed = answer(self, 7, call, until).expect_err("no answer came");
+            let failed = answer(self, 7, call, None, until).expect_err("no answer came");
             (failed, self.begun.elapsed())
         }
 
@@ -201,6 +218,7 @@ mod tests {
             budget,
             interrupts,
             outlasts_interrupts: false,
+            once_parked: None,
         }
     }
 

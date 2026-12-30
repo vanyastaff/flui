@@ -59,6 +59,13 @@ fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
             ServerLine::refusal(ErrorObject::new(ErrorCode::Version, "old")),
         ),
         (
+            "a wait the app holds",
+            json!({"parked": 7}),
+            ServerLine::Parked {
+                parked: RequestId::Number(7),
+            },
+        ),
+        (
             "an event",
             json!({"event": "window.frame", "params": {"window": "w2", "frame": 7, "presented": true}}),
             ServerLine::Event(frame),
@@ -100,6 +107,11 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
         (
             "a result and an error",
             r#"{"id":1,"result":1,"error":{"code":"busy","message":"m","retry":"never"}}"#,
+            "names several",
+        ),
+        (
+            "a wait held and answered in one",
+            r#"{"parked":1,"result":1}"#,
             "names several",
         ),
         (

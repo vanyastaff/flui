@@ -106,6 +106,7 @@ no binary frame either.
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 → {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
+← {"parked":7}                            (the window holds the wait 7, and sees what comes from here on; its answer comes later)
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
 ```
 

@@ -25,7 +25,7 @@ pub(super) struct Waits {
 }
 
 impl Waits {
-    /// The waits that tell `events` as the app is asked, and what they came to.
+    /// The waits that tell `events` as the app holds them, and what they came to.
     pub(super) fn new(events: SyncSender<Event>) -> Self {
         let (ends, ended) = mpsc::channel();
         Self {
@@ -82,14 +82,19 @@ impl Drop for End {
     }
 }
 
-/// Waits, and tells `events` as the app is asked and what it came to.
+/// Waits, and tells `events` as the app holds the wait and what it came to.
 fn wait(turn: Turn, mut connection: Driver, events: &SyncSender<Event>) {
     let Turn { ticket, mut call } = turn;
     let run = connection.hello().epoch.mark();
     let ask = |connection: &mut Driver, params| {
         let params = session::with_a_window(connection, run, call.row, params)?;
-        // A server that is gone lets no call go on.
-        let _ = events.send(Event::Asked(ticket));
+        // The next call may bring about what this waits for, once and for no longer than a frame, and
+        // goes over another connection, which nothing in the app orders with this one.
+        let events = events.clone();
+        connection.tell_once_parked(move || {
+            // A server that is gone lets no call go on.
+            let _ = events.send(Event::Parked(ticket));
+        });
         connection.call_with_payload(call.row.name, params)
     };
     let answered = call.arguments.for_run(Some(run)).map(|params| {

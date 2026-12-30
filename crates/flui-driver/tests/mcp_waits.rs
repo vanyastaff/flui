@@ -42,20 +42,35 @@ fn tapped() -> Reply {
     Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
 }
 
-/// An app that answers each request once it is told with what, having said that it was asked for it.
+/// An app that answers each request once it is told with what, having said that it was asked for it. It
+/// holds each wait at once, as an app does.
 struct Held {
     asked: Receiver<String>,
     answers: Sender<Reply>,
+}
+
+/// `script`, for an app that holds a wait as it is asked for one: the script runs once it said so.
+fn holding_waits(
+    mut script: impl FnMut(&str, &Value) -> Reply + Send + 'static,
+) -> impl FnMut(&str, &Value) -> Reply + Send + 'static {
+    let mut is_held = false;
+    move |name, params| {
+        is_held = name.starts_with("wait.") && !is_held;
+        if is_held {
+            return Reply::Parked;
+        }
+        script(name, params)
+    }
 }
 
 impl Held {
     fn app() -> (ScriptedAgent, Self) {
         let (asks, asked) = mpsc::channel();
         let (answers, told) = mpsc::channel();
-        let agent = app(move |name, _| {
+        let agent = app(holding_waits(move |name, _| {
             let _ = asks.send(name.to_owned());
             told.recv_timeout(LIMIT).unwrap_or(Reply::Close)
-        });
+        }));
         (agent, Self { asked, answers })
     }
 
@@ -80,10 +95,10 @@ impl Held {
 /// An app whose waits end only as they are withdrawn; and what says that it was asked for one.
 fn never() -> (ScriptedAgent, Receiver<()>) {
     let (asks, asked) = mpsc::channel();
-    let agent = app(move |_, _| {
+    let agent = app(holding_waits(move |_, _| {
         let _ = asks.send(());
         Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "let go"))
-    });
+    }));
     (agent, asked)
 }
 
@@ -130,21 +145,29 @@ fn a_wait_holds_up_no_call_after_it() {
 }
 
 /// The calls before a wait may be what makes it false: an agent that acts and then waits means the
-/// window as the act left it. Those after it are made once the app is asked to wait, and not while it
-/// is only connected to.
+/// window as the act left it. Those after it may bring about what it waits for, once and for no longer
+/// than a frame: they are made once the app says that it holds the wait, and not while it is only
+/// connected to, or only asked.
+///
+/// Fails if the calls after it are let go on as the app is asked.
 #[test]
 fn a_wait_is_asked_for_in_its_turn() {
     let (acts, act) = Held::app();
     let (asks, asked) = mpsc::channel();
-    let (shows, shown) = mpsc::channel::<()>();
+    let (goes_on, told) = mpsc::channel::<()>();
     let methods: Vec<&str> = METHODS.iter().map(|row| row.name).collect();
+    let mut is_held = false;
     let script = move |name: &str, _: &Value| {
+        if is_held {
+            return Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "let go"));
+        }
         let _ = asks.send(name.to_owned());
+        let _ = told.recv_timeout(LIMIT);
         if name == "window.list" {
-            let _ = shown.recv_timeout(LIMIT);
             return Reply::Result(json!({ "windows": ["w1"] }));
         }
-        Reply::ErrorOnceWithdrawn(ErrorObject::new(ErrorCode::Timeout, "let go"))
+        is_held = true;
+        Reply::Parked
     };
     let waits = ScriptedAgent::start(&methods, Box::new(script)).expect("it binds its endpoint");
     let mut client = Client::start(Grant::default(), vec![acts, waits]);
@@ -158,15 +181,39 @@ fn a_wait_is_asked_for_in_its_turn() {
 
     act.answer(tapped());
     answered(&client, first);
-    assert_eq!(asked.recv_timeout(LIMIT).as_deref(), Ok("window.list"));
-    act.is_asked_nothing(&mut client);
-
-    shows.send(()).expect("the app starts");
-    assert_eq!(asked.recv_timeout(LIMIT).as_deref(), Ok("wait.until"));
+    for before in ["window.list", "wait.until"] {
+        assert_eq!(asked.recv_timeout(LIMIT).as_deref(), Ok(before));
+        act.is_asked_nothing(&mut client);
+        goes_on.send(()).expect("the app goes on");
+    }
     act.is_asked("element.tap");
     act.answer(tapped());
     answered(&client, second);
     client.write(cancelled(wait));
+}
+
+/// A wait the app answers at once, or refuses, is held nowhere: its end lets the next call go on.
+#[test]
+fn a_wait_that_is_not_held_lets_the_next_call_go_on_with_its_end() {
+    let refused = || {
+        Reply::Error(ErrorObject::new(
+            ErrorCode::Busy,
+            "it holds as many as it takes",
+        ))
+    };
+    for (ends, is_error) in [(satisfied as fn() -> Reply, false), (refused, true)] {
+        let agents = vec![app(move |_, _| ends()), app(|_, _| tapped())];
+        let mut client = Client::start(Grant::default(), agents);
+        let wait = client.send("tools/call", &wait());
+        let tap = client.send("tools/call", &tap());
+        let ended = client.answer();
+        assert_eq!(
+            (&ended["id"], &ended["result"]["isError"]),
+            (&json!(wait), &json!(is_error)),
+            "{ended}"
+        );
+        answered(&client, tap);
+    }
 }
 
 /// An app has room for so many conversations. A wait past those the server takes is made once one of

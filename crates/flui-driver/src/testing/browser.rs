@@ -8,6 +8,7 @@
 //! input commands are acknowledged, and a [`BrowserScript`] may answer any command otherwise. Every command
 //! is recorded in a [`BrowserLog`].
 
+use std::convert::Infallible;
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +20,7 @@ use flui_protocol::envelope::{ClientLine, Greeting, ServerLine};
 use flui_protocol::session::Capabilities;
 use serde_json::{Value, json};
 
-use super::{Held, Reply, Script, announced, not_meant_for, only_run, scripted_hello};
+use super::{Held, Reply, Script, announced, not_meant_for, only_run, scripted, scripted_hello};
 use crate::Driver;
 use crate::error::{Error, Result};
 use crate::lane::chrome::devtools::{MAX_MESSAGE, Session};
@@ -443,7 +444,13 @@ impl Page {
         if let Some(unmeant) = not_meant_for(only_run(), &request) {
             return vec![text(&ServerLine::answer(request.id, Err(unmeant)))];
         }
-        match (self.agent)(&request.method, &request.params) {
+        let mut parked = Vec::new();
+        let agent = &mut self.agent;
+        let Ok(reply) = scripted(&request, agent, |line| {
+            parked.push(text(&line));
+            Ok::<(), Infallible>(())
+        });
+        let mut lines = match reply {
             Reply::Result(result) => vec![text(&ServerLine::answer(request.id, Ok(result)))],
             Reply::Error(error) => vec![text(&ServerLine::answer(request.id, Err(error)))],
             Reply::ResultThenClose(result) => {
@@ -478,7 +485,10 @@ impl Page {
                 self.held.hold(request.id, error);
                 Vec::new()
             }
+            Reply::Parked => unreachable!("BUG: `scripted` asks on past it"),
             Reply::Close => vec![None],
-        }
+        };
+        parked.append(&mut lines);
+        parked
     }
 }

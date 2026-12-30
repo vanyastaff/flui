@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use web_time::Instant;
 
 use crate::agent_wire::{
-    Counter, greeted, leased, line, listed_window, service, shown, shown_in, transmitted,
+    Counter, greeted, greeted_as, leased, line, listed_window, service, shown, shown_in,
+    transmitted,
 };
 
 /// A frame, which every wait of these tests outlasts.
@@ -124,9 +125,14 @@ impl ViewState<Awaiting> for AwaitingState {
 
 /// A wait for something that never happens.
 fn wait_for_ever(window: &str) -> Value {
+    wait_for(window, EventName::WindowClosed)
+}
+
+/// A wait of an hour for an event of `name`.
+fn wait_for(window: &str, name: EventName) -> Value {
     let window = window.parse::<WindowId>().expect("a window's handle");
-    let never = Condition::Event(EventFilter::new(EventName::WindowClosed));
-    json!(WaitParams::new(window, never).timeout_ms(3_600_000))
+    let event = Condition::Event(EventFilter::new(name));
+    json!(WaitParams::new(window, event).timeout_ms(3_600_000))
 }
 
 /// `answer` says that the request changed nothing and may be asked again.
@@ -269,7 +275,7 @@ fn a_cancelled_wait_frees_the_conversation_for_the_next_request() {
     let tap = tap();
     send(&mut session, 2, "element.perform_action", &tap, now, &waker);
     let said = transmitted(&mut session);
-    assert!(said.is_empty(), "the wait goes on: {said:?}");
+    assert_eq!(said, [json!({ "parked": 1 })], "the wait goes on");
 
     cancel(&mut session, 1, now, &waker);
     let answered = transmitted(&mut session);
@@ -280,6 +286,64 @@ fn a_cancelled_wait_frees_the_conversation_for_the_next_request() {
     let tapped = answer(&mut session, &mut host, 2, now, &waker);
     assert!(tapped.get("result").is_some(), "{tapped}");
     assert_eq!(presses.load(Ordering::SeqCst), 1);
+}
+
+/// A window that holds a wait says so once, when it holds it and not as it is asked: an event that comes
+/// once, brought about over another conversation behind that line, ends the wait (ADR-0421 §7).
+///
+/// Fails if the line is written before the wait is parked, twice, or not at all.
+#[test]
+fn a_wait_that_is_held_says_so_before_the_event_it_waits_for() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, presses) = shown(&service);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut acts = greeted(&service, now, &waker);
+    let window = listed_window(&mut acts, &mut host, now, &waker);
+    let mut waits = greeted_as(&service, now, &waker, Some("observer")).0;
+    let wait = wait_for(&window, EventName::InputEntryAdded);
+    send(&mut waits, 1, "wait.until", &wait, now, &waker);
+    let said = transmitted(&mut waits);
+    assert!(said.is_empty(), "the window has not taken it: {said:?}");
+
+    let mut said = Vec::new();
+    for _ in 0..4 {
+        let _ = host.pump(FRAME);
+        waits.poll(now, &waker);
+        said.append(&mut transmitted(&mut waits));
+    }
+    assert_eq!(said, [json!({ "parked": 1 })]);
+
+    let tap = json!({ "window": window, "locator": { "name": "Go" } });
+    send(&mut acts, 2, "element.tap", &tap, now, &waker);
+    let ended = answer(&mut waits, &mut host, 1, now, &waker);
+    assert_eq!(ended["result"]["end"], "satisfied", "{ended}");
+    assert_eq!(presses.load(Ordering::SeqCst), 1);
+}
+
+/// A wait the window answers as it takes it is held nowhere, and no other call is: the answer is the one
+/// line written for either.
+#[test]
+fn a_call_that_is_not_held_says_nothing_before_its_answer() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    let there = json!({ "window": window, "condition": { "appears": { "name": "Go" } } });
+    let snapshot = json!({ "window": window });
+    for (id, method, params) in [(1, "wait.until", &there), (2, "window.snapshot", &snapshot)] {
+        send(&mut session, id, method, params, now, &waker);
+        let mut said = Vec::new();
+        for _ in 0..4 {
+            let _ = host.pump(FRAME);
+            session.poll(now, &waker);
+            said.append(&mut transmitted(&mut session));
+        }
+        assert_eq!(said.len(), 1, "{method}: {said:?}");
+        assert!(said[0].get("result").is_some(), "{method}: {said:?}");
+    }
 }
 
 /// A `cancel` is read ahead of the requests that wait: one whose turn has not come is answered

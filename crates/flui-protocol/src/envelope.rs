@@ -6,6 +6,7 @@
 //! ← {"hello":{"protocol":"0.28","epoch":"3k7f2m9","app":{…},…}}  ServerLine::Hello
 //! → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}        Request
 //! → {"cancel":7}                      the client waits for it no longer:     Cancel
+//! ← {"parked":7}                      the wait is under way in the app:      ServerLine::Parked
 //! ← {"id":7,"result":{…}}                                                    ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                        ServerLine::Failed
 //! ← {"error":{…}}                    a refusal that answers no request:      ServerLine::Failed
@@ -16,7 +17,7 @@
 //! representation: a client writes a method's typed parameters, and a server reads them as its
 //! JSON library's value until it knows the method. This crate names no JSON library.
 //!
-//! A [`ServerLine`] is told apart by its keys: `hello`, `event`, `error` or `result`, exactly one
+//! A [`ServerLine`] is told apart by its keys: `hello`, `parked`, `event`, `error` or `result`, exactly one
 //! of them. A line naming none, or several, is refused with a message that says so. An event line
 //! names its `event` before its `params`, as every app writes it. Keys a reader does not know are
 //! ignored, so a newer app's additions read in an older client. Every line is a JSON object: a
@@ -209,6 +210,15 @@ pub enum ServerLine<R> {
         /// The protocol the app speaks on this connection, the app and what it can do.
         hello: Box<HelloReply>,
     },
+    /// The app holds a wait and answers it later: `{"parked": 7}` (ADR-0421 §7). What happens in the
+    /// window from here on is seen by it, so a client that acts over another connection to bring about
+    /// what it waits for sends the act behind this line. It answers nothing: the request's one answer
+    /// is still to come, and a wait that is answered at once has none of these before it. A server that
+    /// makes its calls in turns, such as a drive session, holds no wait beside another call and says none.
+    Parked {
+        /// The request that waits.
+        parked: RequestId,
+    },
     /// An event a subscription selected: `{"event": "window.frame", "params": {…}}`.
     Event(Event),
     /// A request that failed, or a refusal that answers none: `{"id": …, "error": {…}}`.
@@ -286,7 +296,7 @@ impl<R> ServerLine<R> {
         match self {
             Self::Failed { id, .. } => id.as_ref(),
             Self::Answered { id, .. } => Some(id),
-            Self::Hello { .. } | Self::Event(_) => None,
+            Self::Hello { .. } | Self::Parked { .. } | Self::Event(_) => None,
         }
     }
 }
@@ -313,6 +323,7 @@ mod read {
     #[serde(field_identifier, rename_all = "snake_case")]
     enum Key {
         Hello,
+        Parked,
         Id,
         Error,
         Result,
@@ -334,11 +345,14 @@ mod read {
         type Value = ServerLine<R>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a server line: an object naming `hello`, `event`, `error` or `result`")
+            f.write_str(
+                "a server line: an object naming `hello`, `parked`, `event`, `error` or `result`",
+            )
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut hello: Option<HelloReply> = None;
+            let mut parked: Option<RequestId> = None;
             let mut id: Option<Option<RequestId>> = None;
             let mut error: Option<ErrorObject> = None;
             let mut result: Option<R> = None;
@@ -347,6 +361,7 @@ mod read {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Hello => once(&mut hello, "hello", map.next_value()?)?,
+                    Key::Parked => once(&mut parked, "parked", map.next_value()?)?,
                     Key::Id => once(&mut id, "id", map.next_value()?)?,
                     Key::Error => once(&mut error, "error", map.next_value()?)?,
                     Key::Result => once(&mut result, "result", map.next_value()?)?,
@@ -367,6 +382,7 @@ mod read {
             }
             let named = [
                 hello.is_some(),
+                parked.is_some(),
                 kind.is_some(),
                 error.is_some(),
                 result.is_some(),
@@ -376,12 +392,15 @@ mod read {
             .count();
             if named > 1 {
                 return Err(de::Error::custom(
-                    "a server line names one of `hello`, `event`, `error` and `result`; this one \
-                     names several",
+                    "a server line names one of `hello`, `parked`, `event`, `error` and `result`; \
+                     this one names several",
                 ));
             }
             if let Some(hello) = hello {
                 return Ok(ServerLine::hello(hello));
+            }
+            if let Some(parked) = parked {
+                return Ok(ServerLine::Parked { parked });
             }
             if kind.is_some() {
                 // Every event carries params.
@@ -400,8 +419,8 @@ mod read {
                 return Ok(ServerLine::Answered { id, result });
             }
             Err(de::Error::custom(
-                "a server line names one of `hello`, `event`, `error` and `result`; this one \
-                 names none",
+                "a server line names one of `hello`, `parked`, `event`, `error` and `result`; this \
+                 one names none",
             ))
         }
     }

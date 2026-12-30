@@ -554,6 +554,9 @@ pub enum Reply {
     /// With this error once its client withdraws it, and not before (ADR-0421 §4): a wait that
     /// never holds, say.
     ErrorOnceWithdrawn(ErrorObject),
+    /// By saying that it holds the request, a wait, and answers it later (ADR-0421 §7), then asking the
+    /// script for the same request again, which says with what.
+    Parked,
     /// By closing the connection, unanswered.
     Close,
 }
@@ -842,7 +845,11 @@ fn serve(
                 });
             let reply = match refused {
                 Some(refused) => Reply::Error(refused),
-                None => script.lock()(&request.method, &request.params),
+                None => scripted(
+                    &request,
+                    |method, params| script.lock()(method, params),
+                    |line| write_line(writing, &line, written),
+                )?,
             };
             match reply {
                 Reply::Result(result) => ServerLine::answer(request.id, Ok(result)),
@@ -878,6 +885,7 @@ fn serve(
                     held.hold(request.id, error);
                     continue;
                 }
+                Reply::Parked => unreachable!("BUG: `scripted` asks on past it"),
                 Reply::Close => return Ok(()),
             }
         } else {
@@ -909,6 +917,23 @@ fn serve(
                 thread::sleep(hold);
                 return Ok(());
             }
+        }
+    }
+}
+
+/// What `script` answers `request` with in the end, having `say`ed the line for each [`Reply::Parked`]
+/// before it.
+fn scripted<E>(
+    request: &Request<Value>,
+    mut script: impl FnMut(&str, &Value) -> Reply,
+    mut say: impl FnMut(ServerLine<Value>) -> std::result::Result<(), E>,
+) -> std::result::Result<Reply, E> {
+    loop {
+        match script(&request.method, &request.params) {
+            Reply::Parked => say(ServerLine::Parked {
+                parked: request.id.clone(),
+            })?,
+            reply => return Ok(reply),
         }
     }
 }

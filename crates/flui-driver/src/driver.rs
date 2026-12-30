@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use flui_foundation::panic::{FirstPanic, catch};
 
-use crate::connection::{Call, EVENT_ROOM, Events, Reply, TRACE_EVENT_ROOM, Transport};
+use crate::connection::{Call, EVENT_ROOM, Events, OnceParked, Reply, TRACE_EVENT_ROOM, Transport};
 use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::lane::{Lane, LaneWorker};
@@ -102,6 +102,8 @@ pub struct Driver {
     interrupts: Vec<Interrupt>,
     /// Whether the call being made is answered rather than withdrawn once one is raised.
     outlasts_interrupts: bool,
+    /// Who hears that the app holds the next call, a wait.
+    once_parked: Option<OnceParked>,
     pub(crate) timeout: Duration,
     /// The trace being recorded, between `start_trace` and `finish_trace`.
     trace: Option<TraceWriter>,
@@ -371,6 +373,7 @@ impl Driver {
             reply_budget,
             interrupts: Vec::new(),
             outlasts_interrupts: false,
+            once_parked: None,
             timeout: DEFAULT_TIMEOUT,
             trace: None,
             command_depth: 0,
@@ -726,6 +729,14 @@ impl Driver {
         self.interrupts.push(interrupt);
     }
 
+    /// Have `tell` hear that the app holds the next call, a wait, or that it had its reply bound to
+    /// take it: from then on it sees what another connection's call brings about. A call that ends
+    /// before that tells nothing.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn tell_once_parked(&mut self, tell: impl FnOnce() + Send + 'static) {
+        self.once_parked = Some(OnceParked::new(self.reply_budget, Box::new(tell)));
+    }
+
     /// Whether whoever waits for the calls being made has stopped.
     pub(crate) fn is_interrupted(&self) -> bool {
         self.interrupts.iter().any(Interrupt::is_raised)
@@ -845,6 +856,7 @@ impl Driver {
             budget,
             interrupts,
             outlasts_interrupts: self.outlasts_interrupts,
+            once_parked: self.once_parked.take(),
         };
         self.connection
             .call(call)

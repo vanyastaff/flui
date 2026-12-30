@@ -637,6 +637,11 @@ impl<T> ReplySender<T> {
     pub(crate) fn is_awaited(&self) -> bool {
         self.reply.is_awaited()
     }
+
+    /// Tells the asker that the request is held and answered later.
+    pub(super) fn parked(&self) {
+        self.reply.parked();
+    }
 }
 
 impl<T> std::fmt::Debug for ReplySender<T> {
