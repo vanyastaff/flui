@@ -5,7 +5,8 @@
 - **Revised:** 2026-12-24 (a frame has no compositing phase,
   [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md); the names of the hit, region and semantics
   hooks in §6), 2026-12-29 (the memory is named by an attribute, §1; §5 and §7 say what a settled
-  memory and an edit of the tree by a listener do)
+  memory and an edit of the tree by a listener do), 2026-12-30 (`hit_over_child`, `hit_under_child` and
+  `semantics_regions` in §6, and what a source or a comparison that panics leaves)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -320,6 +321,9 @@ forwards it: its method is `#[doc(hidden)]`.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
   Values a node reads together are one source: a surface's fill, shadow and elevation implement `Source`
   as one value, equal when each paints alike, which listens once to each object they are read from.
+  A source that panics as it is listened to keeps no other from its subscription, and the panic goes on
+  once every source is listened to and what the update changed is marked. An update that panics before
+  all is compared listens to what it brought, and marks a layout and the semantics.
 - **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
   raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
   when its mark is drained: before the layout of a frame, once for all the ticks until then, and before
@@ -363,6 +367,7 @@ forwards it: its method is `#[doc(hidden)]`.
 | `offstage` | none: the node paints and shows nothing, is not hit and leaves its descendants out of the semantics; its child is laid out as it would be shown, and the node takes the least room, whatever scroll correction the child asked for |
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
 | `hit_shape`, `hit_self`, `hit_child`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; the part `hit_test_children` asks the child in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
+| `hit_over_child`, `hit_under_child` | `hit_test` of a box that draws over its child or under it: whether the node is hit there before the child is asked, and where the child is not, each with the cursor over the position. The two say all of where the node itself is hit, so a type with one has neither `hit` nor `hit_self`. Of a box alone |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
 | `bounds_no_hits` | the child of a box is asked outside its size, where it lies: the node adds no bound, as if it were not there. In both trees |
 | `targets` | the same: `RenderObject::targets` answers in one value what an entry of a hit path carries, the pointer, scroll, pan-zoom and smart zoom targets, the mouse region, the cursor and the metadata |
@@ -373,9 +378,9 @@ forwards it: its method is `#[doc(hidden)]`.
 | `clip_child` | `hit_test_children` and `describe_approximate_paint_clip` of a box whose own paint reaches past the clip of its child, a surface that casts a shadow: the `paint` hook, without which the type does not compile, opens the clip itself, and this one cuts the child's hits and what assistive technology is told of it, neither at `Clip::None`. Of the three clip hooks the last one holds. Of a box alone |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform`: one matrix over the place of the child, or `None` for a child shown nowhere. The picture, the coordinates and, unless it says otherwise, the hits follow it; a plain move has no layer. Of a box alone, whose kind of children knows the place, and without `paint`, `only_drawn` and `clip_in_paint` |
-| `transform` | the same three, `own_move` and `skip_paint`: one `Pose` of the whole box, its own paint included. It holds the matrix the box rests under, the `TransformTrack` that draws the way there where there is one, in place of the matrix and never over it, and whether hits follow the picture. A plain move at rest has no layer unless the pose keeps one, any other matrix and every track one, inside the opacity and the filter of `effects`; a collapsed matrix is neither painted nor hit. A hit reads the track at the time it asks about, a query that names no time where it rests. A node that draws nothing itself and has no child has no such layer. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `clip_child`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
+| `transform` | the same three, `own_move` and `skip_paint`: one `Pose` of the whole box, its own paint included. It holds the matrix the box rests under, the `TransformTrack` that draws the way there where there is one, in place of the matrix and never over it, and whether hits follow the picture. A plain move at rest has no layer unless the pose keeps one, any other matrix and every track one, inside the opacity and the filter of `effects`; a collapsed matrix is neither painted nor hit. A hit reads the track at the time it asks about, a query that names no time where it rests. A node that draws nothing itself and has no child has no such layer. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `clip_child`, `popup`, `hit_area`, `semantics`, `semantics_regions`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
 | `order` | none: a paint order other than the child order |
-| `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
+| `semantics`, `semantics_regions`, `excludes_semantics` | `describe_semantics_configuration`, `semantics_regions`, `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
 | `only_drawn` | `visits_child_for_semantics` and the part of `hit_test` that passes a child over: a child in a slot is a part of the picture alone, painted, neither hit nor presented |
 | `inspect` | `inspect_layout`, given `Shown`: what the hooks compute from the last layout |

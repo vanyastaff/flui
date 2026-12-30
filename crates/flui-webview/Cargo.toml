@@ -48,6 +48,75 @@ windows = { workspace = true, features = [
 ] }
 windows-numerics = { workspace = true }
 
+# A page in a web view of WebKit's.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = { workspace = true }
+flui-foundation = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSGeometry",
+    "NSKeyValueObserving",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSURLAuthenticationChallenge",
+    "NSURLCredential",
+    "NSURLError",
+    "NSURLProtectionSpace",
+    "NSURLRequest",
+    "NSURLResponse",
+    "NSURLSession",
+] }
+objc2-web-kit = { workspace = true, features = [
+    "std",
+    "WKBackForwardList",
+    "WKBackForwardListItem",
+    "WKContentWorld",
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKNavigationResponse",
+    "WKPreferences",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataStore",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSDragging",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSUserInterfaceItemIdentification",
+    "NSView",
+    "NSWindow",
+] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { workspace = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "UIResponder",
+    "UIScrollView",
+    "UIView",
+] }
+
 [dev-dependencies]
 # Reads the crate's own `[package.metadata.flui.capability]`.
 toml = { workspace = true }
@@ -69,12 +138,29 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+# `WebKit`'s engine over a window, on a Mac (`tests/webkit.rs`).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+flui-platform = { workspace = true, features = ["testing"] }
+libtest-mimic = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSRunningApplication",
+] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSRunLoop"] }
+
 [lints]
 workspace = true
 
 [[test]]
 name = "webview_it"
 path = "tests/main.rs"
+
+[[test]]
+name = "webkit"
+path = "tests/webkit.rs"
+harness = false
 
 [package.metadata.docs.rs]
 all-features = true

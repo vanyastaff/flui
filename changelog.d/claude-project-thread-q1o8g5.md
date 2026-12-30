@@ -96,6 +96,9 @@
   it, and the hook `inspect`, what the last layout left for a snapshot.
 - **`flui-rendering`**: `constraints::SliverFrame`, which reads a hit position of a sliver in the
   coordinates it paints in, and `PaintClip::is_empty`.
+- **`flui-rendering`**: the hooks `hit_over_child` and `hit_under_child`, where a box that draws over its
+  child or under it is hit itself, with the cursor there, and `semantics_regions`, the parts of its picture
+  assistive technology is told of.
 
 ### Changed
 
@@ -233,6 +236,9 @@
 - **`flui-rendering`**: `RenderObject::inspect_layout` is given the size of the node; that of `RenderBox`
   and of `RenderSliver` is as it was. The bounds `PaintClip::approximate_bounds` gives of a path that is a
   value are the path's, in place of the whole box.
+- **`flui-objects`**: `RenderCustomPaint` is a configuration, mounted as
+  `Mounted::new(RenderCustomPaint::new(painter, foreground_painter, preferred_size))` and changed by
+  `Mounted::update`.
 
 ### Fixed
 
@@ -284,9 +290,13 @@
   along an axis without an end, not an infinite one.
 - **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
   no baseline.
+- **`flui-rendering`**: an object a render object listens to that panics as it is listened to no longer
+  leaves the others of that node unheard, nor the node showing what it was before the update.
 
 ### Removed
 
+- **`flui-objects`**: the setters `set_painter`, `set_foreground_painter` and `set_preferred_size` of
+  `RenderCustomPaint`.
 - **`flui-objects`**: the setters of `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
   `RenderPhysicalShape`. The builders of the first are `with_clip_behavior`, `with_overlap_behavior` and
   `with_border_radius`.

@@ -9,7 +9,7 @@ use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, RRect,
 use flui_painting::glyphs::Synthesis;
 use flui_painting::paint::Path;
 use flui_painting::styling::{Color, Shadow};
-use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::typography::{TextDecoration, TextSpan, TextStyle};
 use flui_painting::{
     BlurSigma, BoxShadowSide, BoxShape, Canvas, DamageExtent, DisplayList, DrawCommand, DrawOp,
     EdgePlacement, MeasuringCanvas, PayloadId, RecordingCanvas, RefusedOps, paint::Paint,
@@ -3195,5 +3195,47 @@ fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
             2 * dropped,
             "{name}"
         );
+    }
+}
+
+/// A measure adds the backgrounds and the lines beside a text's glyphs as one box where a drawing
+/// records each: the count and the box after them are a drawing's to answer, in both walks.
+pub(crate) fn a_count_of_what_is_beside_glyphs_is_told_of() {
+    use flui_painting::{FontCollection, TextContext};
+
+    let styles = [
+        TextStyle::new().with_decoration(TextDecoration::UNDERLINE),
+        TextStyle::new().with_background_color(Color::GREEN),
+    ];
+    let mut ctx = TextContext::new(&FontCollection::new());
+    for style in styles {
+        let words = "a link of enough words to take several lines ";
+        let mut text = flui_painting::TextPainter::new()
+            .with_text(TextSpan::styled(words, style))
+            .with_text_direction(flui_foundation::TextDirection::Ltr);
+        // The lines stand where Parley put them at the first two widths, and are counted at the last.
+        for width in [200.0, 150.0, 100.0] {
+            text.layout(&mut ctx, 0.0, width).expect("lays out");
+            let paint = |canvas: &mut Canvas, asks: bool| {
+                text.paint(canvas, Offset::ZERO);
+                if asks {
+                    let _ = canvas.len();
+                }
+            };
+            for asks in [false, true] {
+                let mut measuring = MeasuringCanvas::new();
+                paint(measuring.start_at(Offset::ZERO), asks);
+                assert_eq!(measuring.take().drawn_blind, !asks, "measured at {width}");
+            }
+        }
+        for asks in [false, true] {
+            let mut recording = RecordingCanvas::new();
+            let canvas = recording.start_at(Offset::ZERO);
+            text.paint(canvas, Offset::ZERO);
+            if asks {
+                let _ = canvas.len();
+            }
+            assert_eq!(recording.take().drawn_blind, !asks);
+        }
     }
 }

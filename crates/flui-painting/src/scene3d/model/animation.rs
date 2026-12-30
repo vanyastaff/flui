@@ -54,7 +54,7 @@ impl Track {
     }
 }
 
-fn mix<const N: usize>(from: [f64; N], to: [f64; N], part: f64) -> [f64; N] {
+pub(super) fn mix<const N: usize>(from: [f64; N], to: [f64; N], part: f64) -> [f64; N] {
     std::array::from_fn(|at| from[at].mul_add(1.0 - part, to[at] * part))
 }
 

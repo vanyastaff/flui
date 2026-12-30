@@ -2,7 +2,9 @@
 //! decision 16): a mount point and a loader. The page holds no canvas; the
 //! host makes its own root in the body when the module starts. It asks to
 //! cover the whole display (`viewport-fit=cover`), so the host reads the
-//! safe area from `env(safe-area-inset-*)`; its `<base href>` resolves the
+//! safe area from `env(safe-area-inset-*)`, and for the system's text scale
+//! (`text-scale`), which the host then reads as a preference and a browser no
+//! longer applies as page zoom; its `<base href>` resolves the
 //! module, the stylesheet and the manifest from the deployment's base path
 //! whatever address the page is served at, so an application can be hosted
 //! under a sub-path and answer a deep link with the same page (which
@@ -510,6 +512,7 @@ pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String 
     <meta charset="UTF-8">
     {{{{flui_base}}}}
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="text-scale" content="scale">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="{{{{flui_title}}}}">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">{description}{theme}
@@ -627,6 +630,10 @@ mod tests {
             (
                 "viewport-fit=cover",
                 "the display covered, so the safe area reads",
+            ),
+            (
+                r#"<meta name="text-scale" content="scale">"#,
+                "the text scale asked for, so the host reads the system's",
             ),
             (
                 r#"<link rel="manifest" href="manifest.json">"#,

@@ -23,7 +23,7 @@ use flui_platform::transfer::data::{
 use flui_platform::{DragDropEvent, PlatformInput};
 use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSDragOperation, NSPasteboard, NSPasteboardWriting, NSView, NSWindow};
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSString, NSURL};
@@ -62,6 +62,12 @@ define_class!(
         #[unsafe(method(draggingSourceOperationMask))]
         fn mask(&self) -> NSDragOperation {
             self.ivars().mask.get()
+        }
+
+        /// Another application's drag has no source here.
+        #[unsafe(method_id(draggingSource))]
+        fn source(&self) -> Option<Retained<AnyObject>> {
+            None
         }
 
         #[unsafe(method_id(draggingPasteboard))]

@@ -6,7 +6,8 @@ use flui_foundation::PopupId;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::inspect::Fields;
 use flui_interaction::events::PointerKind;
-use flui_semantics::SemanticsConfiguration;
+use flui_interaction::pointer::CursorRequest;
+use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
 use super::{Children, Hit, Pose, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
@@ -91,6 +92,13 @@ type TransformOf<T> = fn(&Shown<'_, T>) -> Option<Pose>;
 /// What the last layout of a node left that its geometry does not say, by [`Hooks::inspect`].
 type InspectOf<T> = fn(&Shown<'_, T>, &mut Fields<'_>);
 
+/// Whether a part of the node is hit at a position, and the cursor over it, by
+/// [`Hooks::hit_over_child`] and [`Hooks::hit_under_child`].
+pub(super) type HitAt<T> = fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>;
+
+/// The accessible parts of what a node draws, by [`Hooks::semantics_regions`].
+type RegionsOf<T> = fn(&Shown<'_, T>) -> SemanticsRegions;
+
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 
@@ -114,7 +122,9 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 /// A hook is a function of its arguments alone: it is asked outside a paint too, and its answer
 /// is kept until an update of the configuration marks what the hook feeds. The hooks of a hit
 /// test ([`hit`](Self::hit), [`hit_shape`](Self::hit_shape), [`hit_self`](Self::hit_self),
-/// [`hit_child`](Self::hit_child), [`hit_area`](Self::hit_area), [`targets`](Self::targets)) are
+/// [`hit_child`](Self::hit_child), [`hit_over_child`](Self::hit_over_child),
+/// [`hit_under_child`](Self::hit_under_child), [`hit_area`](Self::hit_area),
+/// [`targets`](Self::targets)) are
 /// asked at every one instead, so a
 /// field that feeds them alone marks nothing.
 pub struct Hooks<T: Render> {
@@ -134,6 +144,8 @@ pub struct Hooks<T: Render> {
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_child: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) hit_over_child: Option<HitAt<T>>,
+    pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
@@ -143,6 +155,7 @@ pub struct Hooks<T: Render> {
     pub(super) visits: Option<fn(&Shown<'_, T>, usize) -> bool>,
     pub(super) only_drawn: Option<fn(&T, usize) -> bool>,
     pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
+    pub(super) semantics_regions: Option<RegionsOf<T>>,
     pub(super) excludes_semantics: Option<fn(&T) -> bool>,
     pub(super) reading_rank: Option<fn(&T) -> i32>,
     pub(super) identity: Option<fn(&T) -> Option<&SubtreeAnchor>>,
@@ -168,6 +181,8 @@ impl<T: Render> Hooks<T> {
         hit_shape: None,
         hit_self: None,
         hit_child: None,
+        hit_over_child: None,
+        hit_under_child: None,
         outside: Outside::Misses,
         hit_area: None,
         targets: None,
@@ -177,6 +192,7 @@ impl<T: Render> Hooks<T> {
         visits: None,
         only_drawn: None,
         semantics: None,
+        semantics_regions: None,
         excludes_semantics: None,
         reading_rank: None,
         identity: None,
@@ -470,7 +486,8 @@ impl<T: Render> Hooks<T> {
     /// shown: [`present`](Self::present), [`clip`](Self::clip),
     /// [`clip_in_paint`](Self::clip_in_paint), [`clip_child`](Self::clip_child),
     /// [`popup`](Self::popup), [`hit_area`](Self::hit_area),
-    /// [`semantics`](Self::semantics), [`adds_regions`](Self::adds_regions),
+    /// [`semantics`](Self::semantics), [`semantics_regions`](Self::semantics_regions),
+    /// [`adds_regions`](Self::adds_regions),
     /// [`claims_presses`](Self::claims_presses) and [`passes_presses`](Self::passes_presses). It
     /// serves a box tree alone. Anything else does not compile.
     #[must_use]
@@ -540,6 +557,53 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn hit_child(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
         self.hit_child = Some(hook);
+        self
+    }
+
+    /// Whether the node is hit at a position in its own coordinates before its child is asked, and the
+    /// cursor over it there: what the node draws over its child and takes the pointer by. `None`
+    /// goes on to the child. The answer is the node's entry alone, and what lies below is not
+    /// asked.
+    ///
+    /// ```
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_interaction::events::CursorIcon;
+    /// # use flui_interaction::pointer::CursorRequest;
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// /// Takes the pointer along its right edge, over the child.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderGrip {}
+    ///
+    /// impl Render for RenderGrip {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_over_child(|shown, at| {
+    ///         let cursor = CursorRequest::Show(CursorIcon::EwResize.into());
+    ///         (at.dx > shown.size.width - 4.0).then_some(cursor)
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// With this hook or with [`hit_under_child`](Self::hit_under_child) the two say all of where the
+    /// node itself is hit, so the type has neither [`hit`](Self::hit) nor
+    /// [`hit_self`](Self::hit_self). A sliver is hit in its hit test extent, so it has neither of the
+    /// two. Anything else does not compile.
+    #[must_use]
+    pub const fn hit_over_child(
+        mut self,
+        hook: fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>,
+    ) -> Self {
+        self.hit_over_child = Some(hook);
+        self
+    }
+
+    /// As [`hit_over_child`](Self::hit_over_child), but asked where the child is not hit: what the node
+    /// draws under its child. `None` lets the position through.
+    #[must_use]
+    pub const fn hit_under_child(
+        mut self,
+        hook: fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>,
+    ) -> Self {
+        self.hit_under_child = Some(hook);
         self
     }
 
@@ -645,6 +709,16 @@ impl<T: Render> Hooks<T> {
         self
     }
 
+    /// Describes the parts of what the node draws that assistive technology reaches one by one, in the
+    /// node's own coordinates, and where they are read against its child
+    /// ([`RenderObject::semantics_regions`](crate::traits::RenderObject::semantics_regions)).
+    /// A field that changes them marks the semantics. Without the hook, there are none.
+    #[must_use]
+    pub const fn semantics_regions(mut self, hook: fn(&Shown<'_, T>) -> SemanticsRegions) -> Self {
+        self.semantics_regions = Some(hook);
+        self
+    }
+
     /// Whether assistive technology loses the node's descendants, which stay presented
     /// otherwise. A field that changes the answer marks the semantics. Without the hook, it
     /// keeps them.
@@ -722,6 +796,8 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("hit_shape", &self.hit_shape.is_some())
             .field("hit_self", &self.hit_self.is_some())
             .field("hit_child", &self.hit_child.is_some())
+            .field("hit_over_child", &self.hit_over_child.is_some())
+            .field("hit_under_child", &self.hit_under_child.is_some())
             .field("outside", &self.outside)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
@@ -731,6 +807,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("visits", &self.visits.is_some())
             .field("only_drawn", &self.only_drawn.is_some())
             .field("semantics", &self.semantics.is_some())
+            .field("semantics_regions", &self.semantics_regions.is_some())
             .field("excludes_semantics", &self.excludes_semantics.is_some())
             .field("reading_rank", &self.reading_rank.is_some())
             .field("identity", &self.identity.is_some())

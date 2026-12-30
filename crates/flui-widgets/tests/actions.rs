@@ -54,11 +54,22 @@ fn press(harness: &Harness, field: &Rc<FocusNode>) -> bool {
 /// Nearest-scope-first with the typed payload delivered: the inner
 /// binding shadows the outer, and the intent's field reaches the closure.
 ///
-/// Red-check: resolve from the raw own-map instead of the layered chain —
-/// the outer counter moves and the inner assertion flips.
+/// Red-check: where a chain encloses the scope, provide it without the scope's
+/// own bindings; the outer counter moves and the inner assertion flips.
 ///
 /// FLUI has one dispatch path (no replaceable `ActionDispatcher`, ADR-0023
 /// deferred).
+/// ```diff
+/// src/interaction/actions.rs
+/// -        values.value(EnclosingActions(layered_chain(
+/// -            EnclosingActions::depend_on(ctx),
+/// -            Rc::clone(&self.own),
+/// -        )));
+/// +        let own = Rc::clone(&self.own);
+/// +        values.value(EnclosingActions(
+/// +            EnclosingActions::depend_on(ctx).unwrap_or_else(|| layered_chain(None, own)),
+/// +        ));
+/// ```
 pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
     let outer_sum = Arc::new(AtomicUsize::new(0));
     let inner_sum = Arc::new(AtomicUsize::new(0));
@@ -138,6 +149,11 @@ pub(crate) fn a_refused_write_in_a_callback_action_is_reported_not_panicked() {
 /// with what it binds now.
 ///
 /// Red-check: read the enclosing chain in `Actions::provide` with no dependency on it.
+/// ```diff
+/// src/interaction/actions.rs
+/// -            EnclosingActions::depend_on(ctx),
+/// +            ctx.get::<EnclosingActions, _>(|enclosing| enclosing.0.clone()),
+/// ```
 #[test]
 fn an_inner_scope_follows_the_bindings_of_one_above_built_again_alone() {
     struct Unbound;

@@ -11,6 +11,7 @@ use flui_painting::DrawCommandBuf;
 use flui_protocol::client::Connection as _;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::DrawOp;
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::{GlobalKey, ViewExt as _};
 use flui_sdk::widgets::{Row, SizedBox, TickerMode};
 use flui_testing::fixture::Constrain;
@@ -318,7 +319,7 @@ fn mount_one(indicator: CupertinoActivityIndicator) -> Tester {
 fn laid_out_size(t: &mut Tester) -> (f64, f64) {
     let size = t
         .frame()
-        .only::<RenderCustomPaint>()
+        .only::<Mounted<RenderCustomPaint>>()
         .expect("the indicator paints through one painter")
         .size
         .expect("the painter is laid out");

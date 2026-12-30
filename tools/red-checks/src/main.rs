@@ -7,13 +7,16 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
-use red_checks::{Part, Sources, Tree};
+use red_checks::{Earlier, Part, Sources, Tree};
 
 /// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
 #[derive(Debug, Parser)]
 struct Options {
     /// Only the breaks whose package, file or function has this in its name.
     filter: Option<String>,
+    /// Only the breaks written or changed since the branch left this commit.
+    #[arg(long, value_name = "COMMIT")]
+    since: Option<String>,
     /// Name the breaks and run none.
     #[arg(long)]
     list: bool,
@@ -28,6 +31,11 @@ fn main() -> Result<ExitCode> {
         .ancestors()
         .nth(2)
         .context("the checkout this was built from")?;
+    let earlier = options
+        .since
+        .as_deref()
+        .map(|commit| Earlier::at(root, commit))
+        .transpose()?;
     let mut packages = Vec::new();
     for sources in Sources::of_checkout(root)? {
         let package = sources.package.display().to_string();
@@ -42,6 +50,12 @@ fn main() -> Result<ExitCode> {
                 .filter
                 .as_ref()
                 .is_some_and(|filter| !label.contains(filter))
+            {
+                continue;
+            }
+            if earlier
+                .as_ref()
+                .is_some_and(|earlier| earlier.has(&sources.package, &named))
             {
                 continue;
             }

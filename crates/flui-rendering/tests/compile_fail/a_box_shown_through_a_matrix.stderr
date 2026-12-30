@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, `clip_child`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` or `passes_presses` hook: those are read where the box lies, not where the matrix shows it
+error[E0080]: evaluation panicked: a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, `clip_child`, `popup`, `hit_area`, `semantics`, `semantics_regions`, `adds_regions`, `claims_presses` or `passes_presses` hook: those are read where the box lies, not where the matrix shows it
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
@@ -11,7 +11,7 @@ error[E0080]: evaluation panicked: a render object with a `transform` hook has n
   | |                     || (T::HOOKS.present.is_none()
   | |                         && matches!(T::HOOKS.cut, Cut::Nothing)
 ... |
-  | |                  shows it"
+  | |                  where the matrix shows it"
   | |             );
   | |_____________- in this macro invocation
 
