@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use super::{
     mesh::Vertex3d,
-    morph::{MorphTargets, MorphWeights3d},
+    morph::{Extent, MorphTargets, MorphWeights3d},
     scene::MeshInstance3d,
     skin::{MeshSkin, SkinPose3d},
 };
@@ -15,19 +15,16 @@ impl MeshInstance3d {
     /// vertex where its targets and its pose take it.
     #[must_use]
     pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        let moved = self.changes();
-        let moved = moved.map(|(targets, weights)| targets.extent(weights));
+        let changed = self.changes();
+        let reach = |(low, high): ([f32; 3], [f32; 3])| {
+            let made = (low.map(f64::from), high.map(f64::from));
+            changed.map_or(made, |(targets, weights)| targets.reach(made, weights))
+        };
         if let Some((skin, pose)) = self.bends() {
-            return skin.bounds(pose, moved.unwrap_or_default());
+            return skin.bounds(pose, reach);
         }
-        let (mut low, mut high) = self.mesh.bounds();
-        if let Some((least, most)) = moved {
-            for axis in 0..3 {
-                low[axis] = (f64::from(low[axis]) + least[axis]) as f32;
-                high[axis] = (f64::from(high[axis]) + most[axis]) as f32;
-            }
-        }
-        (low, high)
+        let (low, high) = reach(self.mesh.bounds());
+        (low.map(|end| end as f32), high.map(|end| end as f32))
     }
 
     /// Whether its vertices stand elsewhere than [`Mesh3d::vertices`](super::Mesh3d::vertices) has them:
@@ -52,15 +49,19 @@ impl MeshInstance3d {
         }))
     }
 
-    /// Whether each vertex, where it is shown and on its way there, has a place an `f32` holds.
+    /// Whether each vertex has a place an `f32` holds where it is shown, and where its targets take it before
+    /// its joints do.
     pub(super) fn has_finite_vertices(&self) -> bool {
+        let is_finite = |(low, high): Extent| {
+            let mut ends = low.into_iter().chain(high);
+            ends.all(|end| (end as f32).is_finite())
+        };
         let (low, high) = self.bounds();
         let (made_low, made_high) = self.mesh.bounds();
-        let made = made_low.iter().chain(&made_high);
-        let made = made.fold(0.0_f64, |far, end| far.max(f64::from(*end).abs()));
-        let way = self.changes();
-        let way = way.map_or(0.0, |(targets, weights)| targets.way(weights));
-        low.iter().chain(&high).all(|part| part.is_finite()) && ((made + way) as f32).is_finite()
+        let made = (made_low.map(f64::from), made_high.map(f64::from));
+        let changes = self.changes();
+        is_finite((low.map(f64::from), high.map(f64::from)))
+            && changes.is_none_or(|(targets, weights)| is_finite(targets.reach(made, weights)))
     }
 
     /// The vertices as they are shown, before `transform`.

@@ -104,7 +104,7 @@ impl Model3d {
     /// # Errors
     /// What [`Scene3d::from_glb_bytes`] refuses, and an animation that glTF does not allow: keys whose
     /// times do not rise, as many values as fit no interpolation, a rotation of no length, two channels
-    /// for one property of a node, or one for a node placed by a matrix.
+    /// for one property of a node, or one that moves, turns or scales a node placed by a matrix.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         read(bytes, animations::read_animations)
     }

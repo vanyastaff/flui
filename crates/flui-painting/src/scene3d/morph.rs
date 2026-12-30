@@ -51,6 +51,10 @@ impl MorphTarget3d {
         let moves = |offset: &VertexOffset3d| offset.parts().any(|part| part != 0.0);
         let mut offsets: Vec<_> = offsets.into_iter().filter(moves).collect();
         offsets.sort_by_key(|offset| offset.vertex);
+        if !offsets.is_sorted_by(|a, b| a.vertex < b.vertex) {
+            let of_vertices = offsets.chunk_by(|a, b| a.vertex == b.vertex);
+            offsets = of_vertices.map(added_up).filter(moves).collect();
+        }
         Self {
             name: None,
             offsets: offsets.into(),
@@ -74,6 +78,22 @@ impl MorphTarget3d {
     #[must_use]
     pub fn offsets(&self) -> &[VertexOffset3d] {
         &self.offsets
+    }
+}
+
+/// The sum of `offsets`, which are one vertex's.
+fn added_up(offsets: &[VertexOffset3d]) -> VertexOffset3d {
+    let sum = |part: fn(&VertexOffset3d) -> [f32; 3]| {
+        [0, 1, 2].map(|axis| {
+            let parts = offsets.iter().map(|offset| f64::from(part(offset)[axis]));
+            parts.sum::<f64>() as f32
+        })
+    };
+    VertexOffset3d {
+        vertex: offsets[0].vertex,
+        position: sum(|offset| offset.position),
+        normal: sum(|offset| offset.normal),
+        tangent: sum(|offset| offset.tangent),
     }
 }
 
@@ -158,28 +178,21 @@ impl MorphTargets {
             target.offsets.len().hash(&mut hasher);
             let mut low = [f64::INFINITY; 3];
             let mut high = [f64::NEG_INFINITY; 3];
-            let mut stated = 0;
-            for of_vertex in target.offsets.chunk_by(|a, b| a.vertex == b.vertex) {
-                stated += 1;
-                let mut moved = [0.0_f64; 3];
-                for offset in of_vertex {
-                    offset.vertex.hash(&mut hasher);
-                    for part in offset.parts() {
-                        if !part.is_finite() {
-                            return Err(MeshError::NonFiniteAttribute);
-                        }
-                        (part + 0.0).to_bits().hash(&mut hasher);
+            for offset in &*target.offsets {
+                offset.vertex.hash(&mut hasher);
+                for part in offset.parts() {
+                    if !part.is_finite() {
+                        return Err(MeshError::NonFiniteAttribute);
                     }
-                    for (moved, by) in moved.iter_mut().zip(offset.position) {
-                        *moved += f64::from(by);
-                    }
+                    (part + 0.0).to_bits().hash(&mut hasher);
                 }
                 for axis in 0..3 {
-                    low[axis] = low[axis].min(moved[axis]);
-                    high[axis] = high[axis].max(moved[axis]);
+                    let by = f64::from(offset.position[axis]);
+                    low[axis] = low[axis].min(by);
+                    high[axis] = high[axis].max(by);
                 }
             }
-            if stated < vertices.len() {
+            if target.offsets.len() < vertices.len() {
                 // One that is not stated goes nowhere.
                 low = low.map(|end| end.min(0.0));
                 high = high.map(|end| end.max(0.0));
@@ -201,10 +214,10 @@ impl MorphTargets {
         self.content_hash
     }
 
-    /// How far a vertex goes at least and at most where the targets are shown by `weights`.
-    pub(super) fn extent(&self, weights: &MorphWeights3d) -> Extent {
-        let mut low = [0.0; 3];
-        let mut high = [0.0; 3];
+    /// The box around the vertices between `low` and `high` where the targets take them, as far as `weights`
+    /// show each. It adds what [`Self::moved`] adds, in the same order and precision, so a rounded sum of a
+    /// vertex lies in it too.
+    pub(super) fn reach(&self, (mut low, mut high): Extent, weights: &MorphWeights3d) -> Extent {
         for (extent, &weight) in self.extents.iter().zip(weights.weights()) {
             let weight = f64::from(weight);
             for axis in 0..3 {
@@ -221,43 +234,42 @@ impl MorphTargets {
         self.shown(weights).next().is_some()
     }
 
-    /// How far from where it was made a vertex may be on its way, the targets shown by `weights` added one
-    /// after another: of two that take it far apart the sum alone may be near.
-    pub(super) fn way(&self, weights: &MorphWeights3d) -> f64 {
-        let farthest = |(low, high): &Extent| {
-            let ends = low.iter().chain(high);
-            ends.fold(0.0_f64, |far, end| far.max(end.abs()))
-        };
-        let weighted = self.extents.iter().zip(weights.weights());
-        let ways = weighted.map(|(extent, &weight)| farthest(extent) * f64::from(weight).abs());
-        ways.sum()
-    }
-
     /// `vertices`, those of the mesh, where the targets take them. It costs the vertices and the offsets of
     /// the targets shown.
     pub(super) fn moved(&self, vertices: &[Vertex3d], weights: &MorphWeights3d) -> Vec<Vertex3d> {
-        let mut moved = vertices.to_vec();
+        let made = |vertex: &Vertex3d| {
+            let [x, y, z, _] = vertex.tangent;
+            [vertex.position, vertex.normal, [x, y, z]].map(|of| of.map(f64::from))
+        };
+        // No sum of offsets, each an `f32` times an `f32`, is past an `f64`.
+        let mut sums: Vec<[[f64; 3]; 3]> = vertices.iter().map(made).collect();
         for (target, weight) in self.shown(weights) {
+            let weight = f64::from(weight);
             for offset in &*target.offsets {
-                let vertex = &mut moved[offset.vertex as usize];
+                let [position, normal, tangent] = &mut sums[offset.vertex as usize];
                 for axis in 0..3 {
-                    vertex.position[axis] += weight * offset.position[axis];
-                    vertex.normal[axis] += weight * offset.normal[axis];
-                    vertex.tangent[axis] += weight * offset.tangent[axis];
+                    position[axis] += weight * f64::from(offset.position[axis]);
+                    normal[axis] += weight * f64::from(offset.normal[axis]);
+                    tangent[axis] += weight * f64::from(offset.tangent[axis]);
                 }
             }
         }
-        for (moved, vertex) in moved.iter_mut().zip(vertices) {
+        let moved = |(vertex, sum): (&Vertex3d, [[f64; 3]; 3])| {
             // One that no target moves stays as it was made, whatever the length of its normal.
-            if moved == vertex {
-                continue;
+            if sum == made(vertex) {
+                return *vertex;
             }
-            moved.normal = unit(moved.normal, vertex.normal);
-            let along = |[x, y, z, _]: [f32; 4]| [x, y, z];
-            let [x, y, z] = unit(along(moved.tangent), along(vertex.tangent));
-            moved.tangent = [x, y, z, vertex.tangent[3]];
-        }
-        moved
+            let [position, normal, tangent] = sum;
+            let [x, y, z, hand] = vertex.tangent;
+            let [x, y, z] = unit(tangent, [x, y, z]);
+            Vertex3d {
+                position: position.map(|part| part as f32),
+                normal: unit(normal, vertex.normal),
+                tangent: [x, y, z, hand],
+                ..*vertex
+            }
+        };
+        vertices.iter().zip(sums).map(moved).collect()
     }
 
     /// The targets that `weights` show, and the weight of each.
@@ -271,10 +283,16 @@ impl MorphTargets {
 }
 
 /// `vector` at a length of one, or `otherwise` where it has none.
-pub(super) fn unit(vector: [f32; 3], otherwise: [f32; 3]) -> [f32; 3] {
-    let length = vector.iter().map(|part| part * part).sum::<f32>().sqrt();
-    if length > 0.0 && length.is_finite() {
-        vector.map(|part| part / length)
+pub(super) fn unit(vector: [f64; 3], otherwise: [f32; 3]) -> [f32; 3] {
+    // The greatest part first, so that no square of a small or a great one is lost.
+    let greatest = vector
+        .iter()
+        .fold(0.0_f64, |most, part| most.max(part.abs()));
+    let vector = vector.map(|part| part / greatest);
+    let length = vector.iter().map(|part| part * part).sum::<f64>().sqrt();
+    // No number where the vector has no length or holds one that is none.
+    if length.is_finite() {
+        vector.map(|part| (part / length) as f32)
     } else {
         otherwise
     }
