@@ -102,8 +102,8 @@ enum Waits {
     Yes,
     /// The focus went from it elsewhere: it waits again once it holds the focus itself.
     Left,
-    /// Out of the tree, where one that Tab skips came to take the focus: the scope asked for it if
-    /// it remembers it.
+    /// Out of the tree, where one came that Tab skips, which the scope asked for if it remembers it,
+    /// or where the way to one was cleared with nothing said to the scope.
     Perhaps,
 }
 
@@ -218,12 +218,17 @@ impl Model {
         }
     }
 
-    /// The focus went to `node`: the scopes around it have what they waited for.
+    /// The focus went to `node`.
     fn hold(&mut self, node: usize) {
         self.primary = Some(node);
         if self.waits[node] == Waits::Left {
             self.waits[node] = Waits::Yes;
         }
+        self.settle_around(node);
+    }
+
+    /// A focus on `node`, for a moment even, is what the scopes around it waited for.
+    fn settle_around(&mut self, node: usize) {
         let mut around = self.parent[node];
         while let Some(scope) = around {
             self.waits[scope] = Waits::No;
@@ -245,6 +250,17 @@ impl Model {
         Held::By(Some(node))
     }
 
+    /// `node` was taken out of a tree that barred what is in it: a scope there that waits asks only
+    /// once something else changes.
+    fn free_what_was_barred(&mut self, node: usize) {
+        for scope in std::iter::once(node).chain(self.order(node)) {
+            let mut below = self.order(scope).into_iter();
+            if self.waits[scope] == Waits::Yes && below.any(|it| !is_scope(it) && self.takes(it)) {
+                self.waits[scope] = Waits::Perhaps;
+            }
+        }
+    }
+
     /// A scope that waits out of the tree asks for one as soon as one can take the focus.
     fn settle_what_waits_outside(&mut self) {
         for node in 0..NODES {
@@ -260,7 +276,8 @@ impl Model {
                 continue;
             }
             self.asked[scope] = false;
-            if below.iter().any(|&it| self.tab_stop(it)) {
+            let stops = below.iter().any(|&it| self.tab_stop(it));
+            if stops && self.waits[scope] == Waits::Yes {
                 self.waits[scope] = Waits::No;
             } else {
                 self.waits[scope] = Waits::Perhaps;
@@ -272,6 +289,7 @@ impl Model {
         }
     }
 }
+
 /// What a listener reads of its node.
 type Read = (bool, bool, bool, bool);
 
@@ -437,9 +455,7 @@ impl Tree {
                     }
                 }
                 expected = model.asked_to_hold(it, false);
-                for scope in model.ancestors(it).collect::<Vec<_>>() {
-                    model.waits[scope] = Waits::No;
-                }
+                model.settle_around(it);
             }
             return Some(expected);
         }
@@ -459,6 +475,7 @@ impl Tree {
         let before = model.clone();
         let parent = model.parent[node].take().expect("a live node has a parent");
         model.children[parent].retain(|&child| child != node);
+        model.free_what_was_barred(node);
         let held = before
             .primary
             .filter(|&held| held == node || before.below(held, node))?;
