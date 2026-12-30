@@ -17,7 +17,7 @@ use flui_view::EventContext;
 use super::line_keys::admitted;
 use super::{CompositionCommit, EditObserver};
 use crate::interaction::actions::{
-    Action, ActionOutcome, CopySelectionTextIntent, PasteTextIntent,
+    Action, ActionOutcome, CopySelectionTextIntent, CutInFieldIntent, PasteTextIntent,
 };
 use crate::text::controller::TextEditingController;
 use crate::text::primary_selection::PrimarySelectionOwner;
@@ -49,6 +49,17 @@ pub(super) struct ClipboardTextAction {
     pub(super) commit: CompositionCommit,
 }
 
+impl Action<CutInFieldIntent> for ClipboardTextAction {
+    fn is_enabled(&self, _intent: &CutInFieldIntent) -> bool {
+        self.admits_edit()
+    }
+
+    fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &CutInFieldIntent) -> ActionOutcome {
+        self.copy(CopySelectionTextIntent::Cut);
+        ActionOutcome::Performed
+    }
+}
+
 impl ClipboardTextAction {
     /// Whether the field takes an edit from the clipboard now: it is enabled,
     /// mounted (its focus attachment is attached) and holds the primary
@@ -57,7 +68,7 @@ impl ClipboardTextAction {
     /// technology's included, focuses the field it opens on), so an edit
     /// that arrives at a field without it is refused, at its start and at
     /// its answer alike.
-    fn admits_edit(&self) -> bool {
+    pub(super) fn admits_edit(&self) -> bool {
         let attachment = self.attachment.borrow().clone();
         let node = self.focus_node.borrow().clone();
         self.enabled.get()

@@ -23,7 +23,8 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::events::PointerId;
 use flui_interaction::focus::{
-    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition, KeyEventHandler,
+    FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition,
+    KeyEventHandler, KeyEventResult,
 };
 use flui_interaction::pointer::PressProbe;
 use flui_interaction::text_input::{ClientToken, ClipboardHandle, TextInputHandle};
@@ -40,8 +41,9 @@ use flui_view::prelude::*;
 
 use crate::interaction::actions::{
     ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
-    CopySelectionTextIntent, DismissIntent, EnclosingActions, FocusRecord, PasteTextIntent,
-    SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action, layered_chain,
+    CopySelectionTextIntent, CutInFieldIntent, DismissIntent, EnclosingActions, FocusRecord,
+    PasteTextIntent, SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action,
+    layered_chain,
 };
 use crate::scroll::ScrollReveal;
 use crate::support::command_modifiers;
@@ -85,7 +87,7 @@ use clipboard::{ClipboardTextAction, claim_primary};
 pub(super) use edit_observer::EditObserver;
 use field_semantics::FieldSemantics;
 pub(crate) use key_handler::is_word_jump_modifier;
-use key_handler::{KeptByTheField, KeyRules, build_key_handler};
+use key_handler::{KeptByTheField, KeyRules, build_key_handler, is_field_cut};
 pub(super) use line_keys::admitted;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
@@ -227,7 +229,7 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 ///
 /// The field answers [`CopySelectionTextIntent`] and [`PasteTextIntent`] on
 /// its own focus node — the chain a `Shortcuts` resolves an intent against
-/// when this field holds the primary focus — so the Ctrl/Cmd+C, X and V
+/// when this field holds the primary focus — so the clipboard
 /// bindings [`DefaultFocusTraversal`](crate::DefaultFocusTraversal) installs
 /// under every application root ([`app_root`](crate::app_root)) reach it.
 /// Its actions are layered over the chain visible at its position, and are
@@ -1115,6 +1117,8 @@ impl EditableTextState {
             self.key_rules(),
         );
         let edits = self.edit_observer();
+        let cut = self.clipboard_action();
+        let platform = Rc::clone(&self.platform);
         let store = self.text_store.clone();
         let handles = Rc::downgrade(&self.touch_handles);
         let lines = Rc::clone(&self.lines);
@@ -1149,7 +1153,10 @@ impl EditableTextState {
                     command_modifiers(event.modifiers),
                 );
             let result = calls.run(|| {
-                if submits {
+                if is_field_cut(event, platform.get()) && cut.admits_edit() {
+                    cut.copy(CopySelectionTextIntent::Cut);
+                    KeyEventResult::Handled
+                } else if submits {
                     handler(event)
                 } else {
                     edits.around(|| handler(event))
@@ -1320,6 +1327,7 @@ impl EditableTextState {
             enclosing.clone(),
             Rc::new(vec![
                 erased_action::<CopySelectionTextIntent>(action.clone()),
+                erased_action::<CutInFieldIntent>(action.clone()),
                 erased_action::<PasteTextIntent>(action),
                 erased_action::<SelectAllTextIntent>(self.select_all_action()),
                 erased_action::<TextHistoryIntent>(self.history_action()),

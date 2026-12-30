@@ -13,7 +13,7 @@ use flui_painting::text_boundaries::{next_lettered_word_end, previous_lettered_w
 use flui_painting::typography::TextPosition;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
-    ImeComposition, Key, KeyPress, KeyState, Modifiers, NamedKey,
+    ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 use flui_platform::text::store::{EnterAction, TextInputOptions};
 use flui_view::prelude::*;
@@ -120,6 +120,19 @@ pub(crate) fn is_word_jump_modifier(modifiers: Modifiers, platform: TargetPlatfo
         .all(|modifier| modifiers.contains(modifier) == required.contains(modifier))
 }
 
+/// Whether `event` is Shift+Delete outside macOS and iOS, a cut of the field's. The field takes
+/// it itself, before a `Shortcuts` around it: a file list's "delete for good" is that chord too,
+/// and must not run while a name is edited, with nothing to cut either.
+pub(super) fn is_field_cut(event: &KeyEvent, platform: TargetPlatform) -> bool {
+    let modifiers = command_modifiers(event.modifiers);
+    !is_apple(platform)
+        && event.key == Key::Named(NamedKey::Delete)
+        && matches!(event.state, KeyState::Down(_))
+        && event.composition != ImeComposition::Active
+        && modifiers.contains(Modifiers::SHIFT)
+        && !has_any_command_modifier(modifiers)
+}
+
 /// Whether an arrow chord is left to the enclosing route: exactly Alt, no
 /// Shift, outside Apple. See [`is_word_jump_modifier`]'s `# DEFERRED`.
 #[inline]
@@ -159,14 +172,6 @@ impl KeyRules {
         }
         // The platform the field followed at its last build.
         let platform = self.platform.get();
-        // Shift+Delete cuts there: `DefaultFocusTraversal` binds it, as the clipboard's letters.
-        if key == NamedKey::Delete
-            && !is_apple(platform)
-            && modifiers.contains(Modifiers::SHIFT)
-            && !has_any_command_modifier(modifiers)
-        {
-            return KeyEventResult::Ignored;
-        }
         let direction = self.direction.get();
         if let Some(result) = self
             .line_keys
@@ -213,9 +218,9 @@ impl KeyRules {
             // the selection, and the two are not the same operation with a
             // flag: unmodified, an arrow collapses a selection to its edge and
             // stops there; modified, it steps the extent from wherever it is
-            // and leaves the anchor. Ctrl/Alt raises
-            // the granularity from character to WORD without changing that
-            // axis: the two modifiers compose independently.
+            // and leaves the anchor. Ctrl/Alt raises the granularity from
+            // character to WORD, and a word is counted past a selection: from
+            // the caret, or on Apple platforms from its near end.
             //
             // The controller steps by offset: its `left` is toward the text's
             // start. Left and Right name sides of the line, so under a

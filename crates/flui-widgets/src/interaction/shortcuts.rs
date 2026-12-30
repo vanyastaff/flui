@@ -36,8 +36,8 @@ use flui_view::{EventContext, EventOutcome};
 
 use super::actions::{
     Actions, ActivateIntent, ActivationPressIntent, AppleTextKey, AppleTextKeyIntent, BackIntent,
-    CopySelectionTextIntent, DirectionalFocusAction, DirectionalFocusIntent, DismissIntent,
-    EnclosingActions, Intent, NextFocusAction, NextFocusIntent, PasteTextIntent,
+    CopySelectionTextIntent, CutInFieldIntent, DirectionalFocusAction, DirectionalFocusIntent,
+    DismissIntent, EnclosingActions, Intent, NextFocusAction, NextFocusIntent, PasteTextIntent,
     PreviousFocusAction, PreviousFocusIntent, SelectAllTextIntent, ShowContextMenuIntent,
     TextHistoryIntent, chain_at, platform_at, resolve,
 };
@@ -621,12 +621,13 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// | unmodified arrows | [`DirectionalFocusIntent`] | yes |
 /// | Menu, Shift+F10 (Control+Enter on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
 ///
-/// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS), and Ctrl+Insert, Shift+Delete and
-/// Shift+Insert outside those two, copy, cut and paste in
+/// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS), and outside those two Ctrl+Insert and
+/// Shift+Insert, copy, cut and paste in
 /// the focused text field ([`CopySelectionTextIntent`], [`PasteTextIntent`]),
 /// and Ctrl+A (Cmd+A on Apple platforms) selects all its text
 /// ([`SelectAllTextIntent`]). Ctrl+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo
 /// ([`TextHistoryIntent`]; Cmd+Z and Cmd+Shift+Z on Apple platforms).
+/// Shift+Delete cuts in a text field alone, outside macOS and iOS.
 ///
 /// The chords that differ by platform (select all, the clipboard, undo, back and
 /// the context menu) follow the
@@ -696,7 +697,8 @@ enum ClipboardBinding {
 }
 
 /// The clipboard chords `platform` uses: Cmd on macOS and iOS, Control
-/// everywhere else, and there the older Ctrl+Insert, Shift+Delete and Shift+Insert too.
+/// everywhere else, and there the older Ctrl+Insert and Shift+Insert too. Shift+Delete is
+/// [`CutInFieldIntent`]'s.
 fn clipboard_activators(platform: TargetPlatform) -> Vec<(SingleActivator, ClipboardBinding)> {
     let chord = |key: &str| command_activator(platform, key);
     let mut chords = vec![
@@ -707,10 +709,6 @@ fn clipboard_activators(platform: TargetPlatform) -> Vec<(SingleActivator, Clipb
     if !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
         let insert = SingleActivator::named(NamedKey::Insert);
         chords.push((insert.clone().control(), ClipboardBinding::Copy));
-        chords.push((
-            SingleActivator::named(NamedKey::Delete).shift(),
-            ClipboardBinding::Cut,
-        ));
         chords.push((insert.shift(), ClipboardBinding::Paste));
     }
     chords
@@ -946,7 +944,7 @@ impl ConventionBindings {
 }
 
 /// [`DefaultFocusTraversal`]'s bindings whose chords differ by platform:
-/// select all and the clipboard on the command modifier, back, and the
+/// select all, the clipboard and history, back, and the
 /// context menu.
 fn convention_bindings(platform: TargetPlatform) -> Vec<Binding> {
     let once = |activator: SingleActivator| activator.allow_repeats(false);
@@ -981,6 +979,9 @@ fn text_bindings(platform: TargetPlatform) -> Vec<Binding> {
         for (activator, intent) in apple_text_activators() {
             bindings.push((activator, Rc::new(intent)));
         }
+    } else {
+        let cut = SingleActivator::named(NamedKey::Delete).shift();
+        bindings.push((cut, Rc::new(CutInFieldIntent)));
     }
     bindings
 }

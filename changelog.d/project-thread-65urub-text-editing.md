@@ -12,7 +12,8 @@
 
 ### Fixed
 
-- Shift+Delete outside macOS and iOS deleted the selected text without putting it on the
-  clipboard.
+- Shift+Delete in a text field outside macOS and iOS deleted the selection, or the character after
+  the caret, without putting anything on the clipboard. It cuts, and with nothing it may cut
+  (nothing selected, a hidden text) it deletes nothing.
 - Option+Shift with an arrow on macOS and iOS stops where the selection began when it takes the
   selection back, by word and by paragraph.

@@ -1017,13 +1017,14 @@ pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_metho
 
 /// Shift+Delete cuts, Control+Insert copies and Shift+Insert pastes outside Apple, whose fields
 /// have no such chords: Shift+Delete there deletes the next character. With nothing selected
-/// Shift+Delete takes nothing.
+/// Shift+Delete deletes nothing, nor does it in a field that hides its text, and neither goes on
+/// to a shortcut around the field.
 ///
-/// Red-check: let the field answer Shift+Delete.
+/// Red-check: let the key go on as Delete.
 /// ```diff
-/// src/text/editable_text/key_handler.rs
-/// -            && modifiers.contains(Modifiers::SHIFT)
-/// +            && modifiers.is_empty()
+/// src/text/editable_text.rs
+/// -                if is_field_cut(event, platform.get()) && cut.admits_edit() {
+/// +                if false {
 /// ```
 pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
     use flui_interaction::events::NamedKey;
@@ -1057,10 +1058,21 @@ pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
         press(&mut harness, NamedKey::Delete, Modifiers::SHIFT);
         assert_eq!(controller.text(), "ad", "{platform:?}");
         assert_eq!(harness.clipboard().text().as_deref(), Some("bc"));
-        press(&mut harness, NamedKey::Delete, Modifiers::SHIFT);
+        assert!(
+            press(&mut harness, NamedKey::Delete, Modifiers::SHIFT),
+            "{platform:?}: kept by the field"
+        );
         assert_eq!(controller.text(), "ad", "{platform:?}: nothing selected");
         press(&mut harness, NamedKey::Insert, Modifiers::SHIFT);
         assert_eq!(controller.text(), "abcd", "{platform:?}");
+
+        let hidden = TextEditingController::with_text("abcd");
+        let (mut harness, _node) =
+            mount_field_on(&hidden, |field| field.obscure_text(true), platform);
+        hidden.set_selection(0, 2);
+        assert!(press(&mut harness, NamedKey::Delete, Modifiers::SHIFT));
+        assert_eq!(hidden.text(), "abcd", "{platform:?}: hidden");
+        assert_eq!(harness.clipboard().text(), None);
     }
 
     let controller = TextEditingController::with_text("abcd");
