@@ -1071,10 +1071,10 @@ empty file when it passes. No pull request and no push to `main` runs the job: i
 every night and on request (`gh workflow run Perf --ref <branch>`,
 [ADR-0572](adr/ADR-0572-the-perf-baselines-are-held-over-main-every-night-and-a-miss-names-its-commit.md)).
 A miss over main keeps the issue "Perf counts moved on main" open, with each scenario's
-differences and the first commit at which it misses. `tools/perf-culprit.sh` finds that commit: it
-runs the check at commits between the last run that passed and the one that missed, halving the
+differences, the largest first, and for the counts the first commit at which it misses.
+`tools/perf-culprit.sh` finds that commit: it runs the check at commits after the one that last
+wrote the scenario's file, or after the last run that passed where that is later, halving the
 range on what the `.check` files say, and the same search runs locally:
-
 ```bash
 PERF_CULPRIT_RUN='FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf' \
   tools/perf-culprit.sh <a commit that held> <one that misses> <scenario>...
@@ -1098,7 +1098,7 @@ under `valgrind --tool=callgrind`, collecting only inside that one window, and
 holds the count to the file's `instructions` line, which may rise 3% and pass
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §3).
 A missing valgrind fails the hold. The `perf-gates` job of `perf.yml` runs the perf
-targets that way, in release, on request only; it owns the `instructions` lines
+targets that way, in release, every night and on request; it owns the `instructions` lines
 and `perf-counts` owns the rest, at opt-level 0, and each run writes the
 other's lines back unchanged. Release and opt-level 0 do different work for the
 same frame, so no line is compared across the two. Instructions are blessed on
