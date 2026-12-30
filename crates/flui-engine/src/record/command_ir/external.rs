@@ -94,8 +94,8 @@ pub(crate) struct PlacedQuad {
     reads_beneath: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
-    /// The one shape that cuts it, and the chain it is of.
-    clip: Option<(ClipSlot, ClipChain)>,
+    /// The one shape that cuts it, or none where only a mask can, and the chain it is of.
+    clip: Option<(Option<ClipSlot>, ClipChain)>,
 }
 
 pub(crate) type PlacedQuads = SmallVec<[PlacedQuad; 1]>;
@@ -145,7 +145,7 @@ impl SealedSegment {
                 blend: BlendMode::SrcOver,
                 reads_beneath: false,
                 coloring: ImageColoring::PLAIN,
-                clip: slot.map(|slot| (slot, chain)),
+                clip: slot.map(|slot| (Some(slot), chain)),
                 lens: op.lens.as_ref(),
                 scissor: op.scissor,
             };
@@ -281,7 +281,8 @@ impl<'a> Mixed<'a> {
 
 impl PlacedQuad {
     /// The quad over `bounds` of a content mixed and cut as `over` says, cut to the pixels of `on`: none where it
-    /// writes no pixel. `None` where a mask cuts it, which takes a pass of its own.
+    /// writes no pixel. `None` where the clip has no finite bounds, which replay reports, and where a filter would
+    /// colour what a copy is mixed with.
     fn of(
         bounds: Rect<f64>,
         over: Mixed<'_>,
@@ -306,10 +307,8 @@ impl PlacedQuad {
             return Some(PlacedQuads::new());
         };
         let (form, slot) = chain.map_or((ClipForm::Scissor, None), |chain| chain.cut_over(output));
-        if form == ClipForm::Mask {
-            return None;
-        }
-        let is_cut_smoothly = form == ClipForm::Slot && chain.is_some_and(ClipChain::has_antialias);
+        let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
+        let is_cut_smoothly = is_cut && chain.is_some_and(ClipChain::has_antialias);
         let reads_beneath = !on.sources.draws_in_place(blend)
             || (is_cut_smoothly && !never_clamps && on.sources.needs_portable(blend));
         // A layer has a colour filter or a mode of its own, and the shader that mixes reads no filter.
@@ -321,7 +320,7 @@ impl PlacedQuad {
             blend,
             reads_beneath,
             coloring,
-            clip: slot.zip(chain.cloned()),
+            clip: (chain.filter(|_| is_cut)).map(|chain| (slot, chain.clone())),
         }]))
     }
 }
@@ -334,7 +333,8 @@ struct Quad<'a> {
     reads_beneath: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
-    clip: Option<(ClipSlot, &'a ClipChain)>,
+    /// As [`PlacedQuad::clip`].
+    clip: Option<(Option<ClipSlot>, &'a ClipChain)>,
     lens: Option<&'a PaneLens>,
     scissor: ScissorRect,
 }
@@ -392,14 +392,15 @@ impl DrawSegment {
             single_coverage_steps: 0,
             ink: Some(PixelBox::EMPTY),
             form: ClipForm::Scissor,
+            shares_copy: false,
         }
     }
 
     /// Adds `quad` to the ones `run` draws, and answers whether it did: not where the table of clips
     /// has no room for the shape that cuts it.
     fn push_quad(&mut self, quad: Quad<'_>, run: &mut RecordedRun) -> bool {
-        let Some(clip) = (quad.clip).map_or(Some(0), |(slot, _)| self.clip_table.intern(slot))
-        else {
+        let slot = quad.clip.and_then(|(slot, _)| slot);
+        let Some(clip) = slot.map_or(Some(0), |slot| self.clip_table.intern(slot)) else {
             return false;
         };
         let read = if quad.reads_beneath {
@@ -429,11 +430,12 @@ impl DrawSegment {
         run.kind = run.kind.with_range(quads);
         run.reach_further(Some(PixelBox::of(quad.output)));
         // Replay reads the clip of each quad. The run tells that one of them is cut smoothly, by
-        // the first such.
-        if let Some((_, chain)) = quad.clip
+        // the first such. One that a mask cuts is a run of its own.
+        if let Some((slot, chain)) = quad.clip
             && !run.is_cut_smoothly()
         {
-            (run.form, run.clip) = (ClipForm::Slot, chain.clone());
+            let form = slot.map_or(ClipForm::Mask, |_| ClipForm::Slot);
+            (run.form, run.clip) = (form, chain.clone());
         }
         true
     }

@@ -741,6 +741,9 @@ pub(crate) struct RecordedRun {
     /// then on, of a chain whose shapes hold a draw whole, what the others make
     /// ([`DrawSegment::name_what_cuts`]).
     pub(crate) form: crate::record::clip_chain::ClipForm,
+    /// Whether its quads read the copy taken for the reading run before it: that lies next to it, and none of
+    /// the quads of both is on another.
+    pub(crate) shares_copy: bool,
 }
 
 impl RecordedRun {
@@ -1456,6 +1459,7 @@ impl DrawSegment {
                         as u16,
                     ink,
                     form: clip.form(),
+                    shares_copy: false,
                 },
             );
         }

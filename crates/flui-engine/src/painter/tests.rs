@@ -15,6 +15,7 @@ mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
 mod command_transform;
+mod cut_by_a_path;
 mod dashes;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;
