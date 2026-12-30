@@ -1,5 +1,7 @@
 //! What a segment's time went to, with nothing in it counted twice.
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use flui_protocol::timeline::WorkKind;
@@ -31,6 +33,9 @@ pub struct Breakdown {
     pub gpu_us: f64,
     /// The pieces of work, the one that took the most time of its own first.
     pub shares: Vec<Share>,
+    /// What the engine did, by the names of its steps and passes, the one that took the most time
+    /// first.
+    pub steps: Vec<StepShare>,
 }
 
 /// One kind of work on one subject, which a segment did once or more: a render object type that was
@@ -85,6 +90,34 @@ impl Longest {
     }
 }
 
+/// One step of the raster or one pass of the GPU by its name, which the frames had once or more.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StepShare {
+    /// Which of the two it is.
+    pub lane: Lane,
+    /// The step's name, or the pass's label.
+    pub name: Arc<str>,
+    /// How often it was done.
+    pub times: u32,
+    /// How long it took in all.
+    pub spent_us: f64,
+    /// The one that took the longest.
+    pub longest: LongestStep,
+}
+
+/// The one step of several that took the longest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LongestStep {
+    /// The number of the segment it is of.
+    pub segment: u64,
+    /// Its place among the [`steps`](Segment::steps) of that segment.
+    pub step: usize,
+    /// How long it took.
+    pub spent_us: u64,
+}
+
 /// One of the [`bars`](Segment::bars) of a segment, as [`Segment::in_order`] lists it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -101,6 +134,7 @@ impl Breakdown {
     pub fn of<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Self {
         let mut told = Self::default();
         let mut shares: FxHashMap<Key, Share> = FxHashMap::default();
+        let mut steps: FxHashMap<(Lane, &str), StepShare> = FxHashMap::default();
         for segment in segments {
             for (at, (bar, place)) in segment.bars.iter().zip(places(&segment.bars)).enumerate() {
                 *match bar.kind {
@@ -130,11 +164,31 @@ impl Breakdown {
                     share.spent_us += bar.spent_us;
                 }
             }
-            for step in segment.first_steps() {
+            for (at, step) in segment.steps.iter().enumerate() {
+                if step.set != 0 {
+                    continue;
+                }
                 *match step.lane {
                     Lane::Raster => &mut told.raster_us,
                     Lane::Gpu => &mut told.gpu_us,
                 } += step.spent_us as f64;
+                let longest = LongestStep {
+                    segment: segment.number,
+                    step: at,
+                    spent_us: step.spent_us,
+                };
+                let share = (steps.entry((step.lane, &*step.name))).or_insert_with(|| StepShare {
+                    lane: step.lane,
+                    name: Arc::clone(&step.name),
+                    times: 0,
+                    spent_us: 0.0,
+                    longest,
+                });
+                share.times += 1;
+                share.spent_us += step.spent_us as f64;
+                if longest.spent_us > share.longest.spent_us {
+                    share.longest = longest;
+                }
             }
         }
         told.shares = shares.into_values().collect();
@@ -143,6 +197,11 @@ impl Breakdown {
             (other.own_us.total_cmp(&one.own_us)).then_with(|| {
                 (one.kind.name(), one.subject).cmp(&(other.kind.name(), other.subject))
             })
+        });
+        told.steps = steps.into_values().collect();
+        told.steps.sort_unstable_by(|one, other| {
+            (other.spent_us.total_cmp(&one.spent_us))
+                .then_with(|| (one.lane, &one.name).cmp(&(other.lane, &other.name)))
         });
         told
     }

@@ -614,12 +614,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             within: around.of,
             start: start.since(around.now),
             len,
-            spot: Some(spot),
             walked,
             left_by: serial,
             walked_in: serial,
         };
-        self.work.reach.stretches.keep(child, stretch);
+        self.work.reach.stretches.keep(child, stretch, spot);
     }
 
     /// Copies `left`, the stretch of `child`, out of the content published before, where it
