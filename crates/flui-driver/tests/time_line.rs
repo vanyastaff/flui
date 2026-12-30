@@ -556,8 +556,8 @@ fn inputs_are_told_on_the_axis_of_the_work() {
 /// Red-check:
 /// ```diff
 /// src/time_line/input.rs
-/// -                let led = told.inputs.filter(|_| told.presented);
-/// +                let led = told.inputs;
+/// -                    return self.lose(told.frame);
+/// +                    return false;
 /// ```
 #[test]
 fn an_input_is_told_with_the_first_frame_that_presented_after_it() {

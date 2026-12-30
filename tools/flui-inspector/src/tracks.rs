@@ -629,7 +629,7 @@ mod tests {
     /// Red-check:
     /// ```diff
     /// src/tracks.rs
-    /// -                short = Some((from, most.max(level.bytes)));
+    /// -                short = Some((from, most));
     /// +                let _ = (from, most);
     /// ```
     #[test]
