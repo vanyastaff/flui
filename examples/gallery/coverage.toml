@@ -410,6 +410,7 @@ support = [
     "TextAnchor",
     "TextAnchorGeometry",
     "TextAnchorObserverState",
+    "TextCut",
     "TextEditingController",
     "TextHistoryIntent",
     "TickerModeState",

@@ -12,7 +12,7 @@ use flui_interaction::pointer::{HitTestResult, InteractionLane};
 use flui_layer::{Layer, LayerLink};
 use flui_objects::{
     AnchoredText, FocusRingStyle, RenderConstrainedBox, RenderParagraph, SemanticsActionRoute,
-    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    ShownLinksListener, TextCutListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
@@ -795,4 +795,95 @@ fn hiding_a_hyphen_lays_the_paragraph_out_again() {
     let again = changed.set_hyphens(Hyphens::Hidden);
     assert_eq!(again, RenderUpdateImpact::NONE);
     assert_eq!(widths(changed), hidden);
+}
+
+/// A box cuts its text where an ellipsis stands for some of it, the line limit drops some or the
+/// edge clips some: not where the text is drawn past the box, nor where only white space is.
+pub(super) fn harness_paragraph_is_cut_by_what_leaves_some_of_it_out() {
+    let text = TextSpan::new("alpha beta gamma");
+    let whole = natural(&text);
+    let narrow = Size::new(whole.width / 2.0, whole.height);
+    let low = Size::new(whole.width, whole.height / 2.0);
+    let roomy = Size::new(400.0, 400.0);
+    for overflow in EVERY {
+        let clips = overflow != TextOverflow::Visible;
+        let line = || unwrapped(text.clone(), overflow);
+        let limited = unwrapped(TextSpan::new("alpha\nbeta"), overflow).with_max_lines(Some(1));
+        let ended = |end: &str| {
+            let text = format!("alpha beta gamma{end}");
+            unwrapped(TextSpan::new(text), overflow).with_max_lines(Some(1))
+        };
+        let blank = unwrapped(TextSpan::new("\u{a0}\u{a0}\u{a0}\u{a0}"), overflow);
+        for (case, paragraph, most, expected) in [
+            ("room", line(), whole, false),
+            ("narrow", line(), narrow, clips),
+            ("low", line(), low, clips),
+            ("line limit", limited, roomy, true),
+            ("white space", blank, Size::new(2.0, whole.height), false),
+            ("line break", ended("\n"), whole, false),
+            (
+                "an empty line below the box",
+                unwrapped(TextSpan::new("alpha beta gamma\n"), overflow),
+                whole,
+                false,
+            ),
+            ("empty lines", ended("\n \n\n"), whole, false),
+            ("words after them", ended("\n\nbeta"), whole, true),
+        ] {
+            assert!(
+                !paragraph.is_cut(most),
+                "{overflow:?}, {case}: not laid out"
+            );
+            let run = shown(paragraph, most);
+            let size = run.box_geometry(run.id("text"));
+            of_paragraph(&run, |paragraph| {
+                assert_eq!(paragraph.is_cut(size), expected, "{overflow:?}, {case}");
+            });
+        }
+    }
+}
+
+/// The listener hears whether the text is cut from the first layout and from each that changes it,
+/// a turn from `Visible` to `Clip` included, which keeps the lines. One set later hears it too, and
+/// one taken away hears nothing more.
+pub(super) fn harness_paragraph_tells_whether_it_is_cut() {
+    let listener = || {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let listener = TextCutListener::new({
+            let heard = Rc::clone(&heard);
+            move |is_cut| heard.borrow_mut().push(is_cut)
+        });
+        (heard, listener)
+    };
+    let (first, second) = (listener(), listener());
+    let text = TextSpan::new("alpha beta gamma");
+    let whole = natural(&text);
+    let mut paragraph = unwrapped(text.clone(), TextOverflow::Visible);
+    let _ = paragraph.set_cut_listener(Some(first.1.clone()));
+    let mut run = shown(paragraph, Size::new(whole.width / 2.0, whole.height));
+    let id = run.id("text");
+    let mut change = |change: &mut dyn FnMut(&mut RenderParagraph) -> RenderUpdateImpact| {
+        update_render_object::<RenderParagraph>(run.owner_mut(), id, |paragraph| change(paragraph));
+        run.pump();
+    };
+    assert_eq!(*first.0.borrow(), [false], "drawn past its box");
+    change(&mut |paragraph| paragraph.set_overflow(TextOverflow::Clip));
+    assert_eq!(*first.0.borrow(), [false, true], "clipped");
+    change(&mut |paragraph| paragraph.set_overflow(TextOverflow::Ellipsis));
+    assert_eq!(*first.0.borrow(), [false, true], "cut as it was");
+    change(&mut |paragraph| paragraph.set_text(TextSpan::new("a")));
+    assert_eq!(*first.0.borrow(), [false, true, false], "a text that fits");
+
+    change(&mut |paragraph| {
+        let same = paragraph.set_cut_listener(Some(first.1.clone()));
+        assert_eq!(same, RenderUpdateImpact::NONE, "the listener it has");
+        paragraph.set_cut_listener(Some(second.1.clone()))
+    });
+    assert_eq!(*second.0.borrow(), [false], "another listener");
+    change(&mut |paragraph| {
+        assert_eq!(paragraph.set_cut_listener(None), RenderUpdateImpact::NONE);
+        paragraph.set_text(text.clone())
+    });
+    assert_eq!(*second.0.borrow(), [false], "taken away");
+    assert_eq!(first.0.borrow().len(), 3, "replaced");
 }

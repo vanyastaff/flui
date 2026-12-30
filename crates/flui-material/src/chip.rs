@@ -36,8 +36,8 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::IconData;
 use flui_sdk::widgets::{
-    BoundPress, ConstrainedBox, CustomPaint, DefaultTextStyle, Flexible, Icon, IconTheme,
-    IconThemeData, Intent, Opacity, Padding, Press, Row, WidgetState, WidgetStates,
+    BoundPress, ConstrainedBox, CustomPaint, DefaultTextLimits, DefaultTextStyle, Flexible, Icon,
+    IconTheme, IconThemeData, Intent, Opacity, Padding, Press, Row, WidgetState, WidgetStates,
     WidgetsLocalizations,
 };
 use flui_sdk::{
@@ -976,13 +976,11 @@ fn build_chip_row(
         children.push(leading);
     }
     children.push(
-        Flexible::new(
-            Padding::new(label_padding).child(
-                DefaultTextStyle::new(label_style, label)
-                    .max_lines(1)
-                    .overflow(TextOverflow::Ellipsis),
-            ),
-        )
+        Flexible::new(Padding::new(label_padding).child(DefaultTextLimits::new(
+            1,
+            TextOverflow::Ellipsis,
+            DefaultTextStyle::new(label_style, label),
+        )))
         .boxed(),
     );
     if let Some(delete) = delete {

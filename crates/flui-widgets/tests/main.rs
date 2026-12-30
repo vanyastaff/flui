@@ -416,6 +416,7 @@ mod tap_region;
 #[path = "text.rs"]
 mod text;
 mod text_anchor;
+mod text_cut;
 #[path = "text_field.rs"]
 mod text_field;
 #[path = "text_field_widget.rs"]

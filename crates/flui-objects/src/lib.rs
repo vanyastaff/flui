@@ -123,7 +123,7 @@ pub use interaction::{
 // --- flat re-exports (text) ---
 pub use text::{
     AnchoredText, FieldLines, LineMove, LineStep, RenderEditable, RenderIcon, RenderParagraph,
-    ShownLinksListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
+    ShownLinksListener, TextCutListener, TextLeader, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 
 // --- flat re-exports (image) ---
