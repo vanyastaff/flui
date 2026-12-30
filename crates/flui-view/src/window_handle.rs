@@ -377,7 +377,8 @@ impl WindowHandle {
     /// that cannot show it clears to instead. White until set.
     ///
     /// A fact of the window's frames, not a command to the window: it takes
-    /// effect on every platform and never reaches the window system.
+    /// effect on every platform. The system bars of a phone draw the icons that are seen on it, until
+    /// the content asks for others with an `AnnotatedRegion`.
     ///
     /// # Errors
     /// [`WindowClosed`] once the window has closed.
