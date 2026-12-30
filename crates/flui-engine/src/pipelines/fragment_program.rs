@@ -1329,6 +1329,11 @@ mod tests {
     ///
     /// Red-check: make the shader anew for each pipeline in
     /// `FragmentProgramPipelines::fragment_program`.
+    /// ```diff
+    /// src/pipelines/fragment_program.rs
+    /// -                of_program.find(|(held, _)| held.0 == key.0 && held.2.module() == geometry.module())
+    /// +                of_program.find(|_| false)
+    /// ```
     #[test]
     fn a_program_drawn_under_two_modes_is_compiled_once() {
         let device = crate::tests::support::noop_device();
@@ -1366,8 +1371,29 @@ mod tests {
     /// What is said of the pipeline of a program nobody registered is said once the cache holds
     /// it: a subscriber that panics costs the event alone, not a build in every frame.
     ///
-    /// Red-check: call `answered` in `FragmentProgramPipelines::fragment_program` before the
-    /// pipeline is inserted.
+    /// Red-check: call `answered` in `FragmentProgramPipelines::fragment_program`
+    /// before the pipeline is inserted.
+    /// ```diff
+    /// src/pipelines/fragment_program.rs
+    /// -            self.fragment_pipelines.insert(
+    /// -                key,
+    /// -                CachedFragmentPipeline {
+    /// -                    pipeline,
+    /// -                    shader,
+    /// -                    last_used: serial,
+    /// -                },
+    /// -            );
+    /// -            request.answered(Found::Built);
+    /// +            request.answered(Found::Built);
+    /// +            self.fragment_pipelines.insert(
+    /// +                key,
+    /// +                CachedFragmentPipeline {
+    /// +                    pipeline,
+    /// +                    shader,
+    /// +                    last_used: serial,
+    /// +                },
+    /// +            );
+    /// ```
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_subscriber_hears_of_a_programs_pipeline_the_cache_has() {

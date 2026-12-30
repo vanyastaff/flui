@@ -52,6 +52,19 @@ fn saturation(amount: f32) -> LayerFilter {
 ///
 /// Red-check: leave `coloring` out of the quad `PendingOpacityLayer::placed_quads` answers, or
 /// take a matrix and leave the blend before it out.
+///
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -        PlacedQuad::of(self.bounds, over, coloring.faded(self.opacity), on)
+/// +        let _ = coloring;
+/// +        PlacedQuad::of(self.bounds, over, ImageColoring::PLAIN.faded(self.opacity), on)
+/// ```
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -                    ImageSourceFilter::mode_then_matrix(color, blend_mode, &matrix)
+/// +                    ImageSourceFilter::matrix(&matrix)
+/// ```
 #[test]
 fn a_quad_filters_a_layer_as_a_pass_of_its_own_does() {
     let mut chains: Vec<LayerFilterChain> = vec![
@@ -125,6 +138,12 @@ fn a_quad_filters_a_layer_as_a_pass_of_its_own_does() {
 /// A page of layers of other filters is one target and one pass over the page.
 ///
 /// Red-check: drop `coloring` where two layers join (`layer_share::join`).
+///
+/// ```diff
+/// src/record/layer_share.rs
+///      two.shared = Some(SharedTarget::Of(earlier));
+/// +    two.coloring = None;
+/// ```
 #[test]
 fn a_page_of_filtered_layers_takes_two_passes() {
     let mut stage = Stage::new(SIZE);
@@ -167,6 +186,13 @@ fn a_page_of_filtered_layers_takes_two_passes() {
 /// the blur leaves clear, which is more than the blur's texture holds.
 ///
 /// Red-check: leave the test of transparent black out of `FilterOp::color_in_its_quad`.
+///
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -        if matrix.modifies_transparent_black() {
+/// -            return;
+/// -        }
+/// ```
 #[test]
 fn a_matrix_after_a_blur_is_the_quads_unless_it_colours_transparency() {
     let half = ColorMatrix::opacity(UnitAmount::new(0.5));

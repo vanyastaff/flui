@@ -250,7 +250,12 @@ mod tests {
     /// The two parts of a box meet without a seam: each pixel is shaded once, and most of a card
     /// is its middle. The middle of a frame is not shaded.
     ///
-    /// Red-check: name a corner of the middle where the ring has none.
+    /// Red-check: name a wrong corner in a triangle of the middle and pixels are shaded twice.
+    /// ```diff
+    /// src/replay/quad.rs
+    /// -    20, 16, 17,  20, 17, 21,
+    /// +    20, 16, 18,  20, 17, 21,
+    /// ```
     #[test]
     fn a_box_shades_each_pixel_once_and_the_edge_of_few() {
         for turn in [0.0, 0.2, 0.785] {
@@ -294,6 +299,21 @@ mod tests {
     /// or more, a frame from 512, and none whose middle is less than 8 pixels across.
     ///
     /// Red-check: change `BOX_MIDDLE_AREA` or `BAND_MIDDLE_AREA` twofold, or `BOX_MIDDLE_SIDE` to 6.
+    /// ```diff
+    /// src/shaders/include/box_parts.wgsl
+    /// -const BOX_MIDDLE_AREA: f32 = 1024.0;
+    /// +const BOX_MIDDLE_AREA: f32 = 2048.0;
+    /// ```
+    /// ```diff
+    /// src/shaders/include/box_parts.wgsl
+    /// -const BAND_MIDDLE_AREA: f32 = 512.0;
+    /// +const BAND_MIDDLE_AREA: f32 = 1024.0;
+    /// ```
+    /// ```diff
+    /// src/shaders/include/box_parts.wgsl
+    /// -const BOX_MIDDLE_SIDE: f32 = 8.0;
+    /// +const BOX_MIDDLE_SIDE: f32 = 6.0;
+    /// ```
     #[test]
     fn a_small_or_narrow_box_is_drawn_whole() {
         for (width, height, stroke_width, is_divided) in [

@@ -163,6 +163,15 @@ mod tests {
     ///
     /// Red-check: drop the payload on the worker instead of handing it over
     /// and the panic never reaches the taker.
+    /// ```diff
+    /// src/device/worker.rs
+    /// -                if let Err(mpsc::SendError(Err(caught))) = hand_over.send(answer) {
+    /// -                    drop(caught);
+    /// -                }
+    /// +                if answer.is_ok() {
+    /// +                    let _ = hand_over.send(answer);
+    /// +                }
+    /// ```
     #[test]
     fn a_worker_hands_over_its_answer_or_its_panic_and_wakes_the_executor() {
         let (wake, woken) = answered();
@@ -197,8 +206,13 @@ mod tests {
     /// A request dropped before it answered holds nobody: the drop returns at
     /// once, and the worker's late answer is dropped with it.
     ///
-    /// Red-check: join the worker in `Drop` and the drop waits for the
+    /// Red-check: wait for the worker's answer in `Drop` and the drop waits for the
     /// driver.
+    /// ```diff
+    /// src/device/worker.rs
+    /// -        if let Ok(Err(caught)) = self.answer.try_recv() {
+    /// +        if let Ok(Err(caught)) = self.answer.recv() {
+    /// ```
     #[test]
     fn a_request_nobody_waits_for_holds_nobody() {
         let (wake, woken) = answered();

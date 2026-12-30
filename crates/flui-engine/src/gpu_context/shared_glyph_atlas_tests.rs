@@ -39,6 +39,11 @@ const LOWER: &str = "abcdefghijklmnopqrst";
 /// Ten glyphs neither [`UPPER`] nor [`LOWER`] draws.
 const DIGITS: &str = "0123456789";
 
+/// More glyphs than one tile of a [`GROWABLE`] page holds, so that a tile stands full while a later
+/// one is written. The two share none, and neither has any of [`DIGITS`].
+const MANY_UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!?&%$#@+=*";
+const MANY_LOWER: &str = "abcdefghijklmnopqrstuvwxyz()[]{}<>/;";
+
 /// Frames a window stays idle while the other draws: more than the 128
 /// frames Skia lets an atlas go unused (`kAtlasRecentlyUsedCount`), an age
 /// past which a rule of age-out eviction would take the idle window's glyphs.
@@ -259,28 +264,39 @@ fn region(rect: Rect<f64>) -> DamageRegion {
 /// fit it apart. The first frame that needs room grows the page, so no glyph
 /// is evicted and none is rasterized a second time.
 ///
-/// Red-check: evict every glyph the current frame has not used before
-/// growing, and B's first frame evicts A's glyphs instead of growing the
-/// page, and the later frames of either window rasterize the glyphs the
-/// other's frame evicted.
+/// Red-check: take the tiles read longest ago before growing the page, and B's
+/// first frame evicts A's glyphs instead, so the later frames of either window
+/// rasterize the glyphs the other's frame evicted.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -            let Some(grown) = self.grid.grown(self.most) else {
+/// -                break self.unread_longest(size, frame, kept)?;
+/// -            };
+/// +            if let Some(place) = self.unread_longest(size, frame, kept) {
+/// +                break place;
+/// +            }
+/// +            let Some(grown) = self.grid.grown(self.most) else {
+/// +                return None;
+/// +            };
+/// ```
 #[test]
 fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once() {
     let mut atlas = SharedAtlas::new(GROWABLE);
     let mut a = atlas.window(ScriptedAcquire::Success);
     let mut b = atlas.window(ScriptedAcquire::Success);
-    let upper = atlas.glyphs(UPPER);
-    let lower = atlas.glyphs(LOWER);
+    let upper = atlas.glyphs(MANY_UPPER);
+    let lower = atlas.glyphs(MANY_LOWER);
 
     let first = atlas.draw(&mut a, &upper, full());
     assert_eq!(
         (first.misses, first.color_grows),
-        (20, 1),
+        (36, 1),
         "A's glyphs fit the page alone"
     );
     let second = atlas.draw(&mut b, &lower, full());
     assert_eq!(
         (second.misses, second.evictions, second.color_grows),
-        (20, 0, 1),
+        (36, 0, 1),
         "B's frame grows the page and evicts none of A's glyphs"
     );
     for round in 0..8 {
@@ -298,7 +314,7 @@ fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_
     let churn = atlas.churn();
     assert_eq!(
         (churn.misses, churn.evictions, churn.color_grows),
-        (40, 0, 2),
+        (72, 0, 2),
         "each glyph rasterized once, and a page made for each window's"
     );
 }
@@ -309,18 +325,43 @@ fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_
 /// retires the recordings the context keeps. Window A stays idle for many
 /// of B's frames first, so a glyph's age plays no part either.
 ///
-/// Red-check: evict before growing every glyph that went unused for 128
-/// frames, and B's first frame of its own glyphs evicts A's, which retires
-/// A's recording, so A records its frame again and rasterizes its glyphs;
-/// evict every glyph the current frame has not used, and B's first frame
-/// does the same.
+/// Red-check: evict before growing every tile that went unused for 128 frames,
+/// and B's first frame of its own glyphs evicts A's, which retires A's recording,
+/// so A records its frame again and rasterizes its glyphs; evict what the current
+/// frame has not used, and B's first frame does the same.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -            let Some(grown) = self.grid.grown(self.most) else {
+/// -                break self.unread_longest(size, frame, kept)?;
+/// -            };
+/// +            if let Some(place) = self.unread_longest(size, frame, kept)
+/// +                && self.on(place.cells()).all(|(_, tile)| tile.frame + 128 <= frame)
+/// +            {
+/// +                break place;
+/// +            }
+/// +            let Some(grown) = self.grid.grown(self.most) else {
+/// +                return None;
+/// +            };
+/// ```
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -            let Some(grown) = self.grid.grown(self.most) else {
+/// -                break self.unread_longest(size, frame, kept)?;
+/// -            };
+/// +            if let Some(place) = self.unread_longest(size, frame, kept) {
+/// +                break place;
+/// +            }
+/// +            let Some(grown) = self.grid.grown(self.most) else {
+/// +                return None;
+/// +            };
+/// ```
 #[test]
 fn the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit() {
     let mut atlas = SharedAtlas::new(GROWABLE);
     let mut a = atlas.window(ScriptedAcquire::Success);
     let mut b = atlas.window(ScriptedAcquire::Success);
-    let upper = atlas.glyphs(UPPER);
-    let lower = atlas.glyphs(LOWER);
+    let upper = atlas.glyphs(MANY_UPPER);
+    let lower = atlas.glyphs(MANY_LOWER);
     let digits = atlas.glyphs(DIGITS);
     let blank = blank();
 
@@ -338,7 +379,7 @@ fn the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_p
     );
     assert_eq!(
         (overflow.misses, overflow.evictions, overflow.color_grows),
-        (20, 0, 1),
+        (36, 0, 1),
         "B's glyphs grew the page and evicted none of A's"
     );
 
@@ -361,8 +402,16 @@ fn the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_p
 /// the ordinary windows draw from: it takes neither their glyphs nor their
 /// recordings, and draws its own again from what it placed.
 ///
-/// Red-check: make a new atlas where the font source changes, and each of
-/// the frames after the first two rasterizes its glyphs again.
+/// Red-check: forget a source's glyphs where the font source changes to it, as a
+/// new atlas would, and the frames after the first two rasterize glyphs again.
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -            self.source = at;
+/// -            if forget {
+/// +            let changed = self.source != at;
+/// +            self.source = at;
+/// +            if forget || changed {
+/// ```
 #[test]
 fn a_lent_scene_and_a_window_that_draw_in_turn_keep_their_glyphs() {
     let mut atlas = SharedAtlas::new(GROWABLE);
@@ -392,10 +441,23 @@ fn a_lent_scene_and_a_window_that_draw_in_turn_keep_their_glyphs() {
 /// Text of one window that overflows the page leaves the same glyphs without
 /// room out of every frame, for no other glyph's sake.
 ///
-/// Red-check: drop a glyph at the limit instead of making room, and B's
-/// glyphs are dropped, so its next frame rasterizes them again; make room
-/// after every frame that drops one, and the overflowing text evicts glyphs
-/// in each.
+/// Red-check: drop a glyph at the limit instead of making room, and B's glyphs
+/// are dropped, so its next frame rasterizes them again; make room after every
+/// frame that drops one, and the overflowing text evicts glyphs in each.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -                break self.unread_longest(size, frame, kept)?;
+/// +                return None;
+/// ```
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// +        if dropped.texels > 0 {
+/// +            for at in 0..self.tiles.len() {
+/// +                self.evict(TileId(at as u8), gone);
+/// +            }
+/// +        }
+///          let since = draw.before(RECENT_DRAWS);
+/// ```
 #[test]
 fn at_the_page_limit_a_frame_takes_older_tiles_and_drops_only_what_its_own_leave_no_room_for() {
     let mut atlas = SharedAtlas::new(HOLDS_ONE_WINDOW);
@@ -441,9 +503,27 @@ fn at_the_page_limit_a_frame_takes_older_tiles_and_drops_only_what_its_own_leave
 /// The context says so of the window's slot until that frame, for the executor
 /// to ask for it.
 ///
-/// Red-check: owe nothing for the glyphs left out, and the next frame draws
-/// the corner alone; keep the answer of the frame before, and the second
-/// frame's image is said to lack glyphs.
+/// Red-check: owe nothing for the glyphs left out, and the next frame draws the
+/// corner alone; keep the answer of the frame before, and the second frame's
+/// image is said to lack glyphs.
+/// ```diff
+/// src/painter.rs
+/// -        self.glyph_atlas.owes_repaint()
+/// +        false
+/// ```
+/// ```diff
+/// src/frame/protocol.rs
+/// -        self.owes_redraw = if painter.owes_entries(is_partial) {
+/// -            Some(RedrawOwed::Entries)
+/// -        } else {
+/// -            painter.owes_glyphs().then_some(RedrawOwed::Glyphs)
+/// -        };
+/// +        self.owes_redraw = self.owes_redraw.or(if painter.owes_entries(is_partial) {
+/// +            Some(RedrawOwed::Entries)
+/// +        } else {
+/// +            painter.owes_glyphs().then_some(RedrawOwed::Glyphs)
+/// +        });
+/// ```
 #[test]
 fn the_frame_after_one_that_left_glyphs_out_draws_them() {
     // Sixteen cells of four glyphs.
@@ -490,8 +570,13 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
 
 /// An offscreen slot says the same of its image, over whole frames.
 ///
-/// Red-check: answer `None` for `ContextSlot::Offscreen`, and the second
-/// frame is said to be whole.
+/// Red-check: answer `None` for `ContextSlot::Offscreen`, and the second frame is
+/// said to be whole.
+/// ```diff
+/// src/gpu_context/slots.rs
+/// -            Self::Offscreen(slot) => slot.owes_redraw(),
+/// +            Self::Offscreen(_) => None,
+/// ```
 #[test]
 fn an_offscreen_slot_says_which_of_its_frames_left_glyphs_out() {
     let mut atlas = SharedAtlas::new(400);
@@ -514,8 +599,15 @@ fn an_offscreen_slot_says_which_of_its_frames_left_glyphs_out() {
 /// and presented once more runs two passes, each its own atlas frame, and
 /// the second rasterizes nothing.
 ///
-/// Red-check: close the atlas frame once per window frame instead of once
-/// per pass, and the frame closes one atlas frame.
+/// Red-check: close the atlas frame once per window frame instead of once per
+/// pass, and the frame closes one atlas frame.
+/// ```diff
+/// src/painter/memory.rs
+/// -        self.glyph_atlas.end_frame();
+/// @@
+///      pub(crate) fn close_draw_memory(&mut self) {
+/// +        self.glyph_atlas.end_frame();
+/// ```
 #[test]
 fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
     let mut atlas = SharedAtlas::new(GROWABLE);
@@ -593,10 +685,10 @@ fn draw_offscreen(context: &mut GpuContext, slot: SlotId, scene: &Scene) {
 /// read back after B's frame, A's pixels equal A's frame drawn on a context
 /// of its own.
 ///
-/// Red-check: write an evicted slot's new glyph into the page before the
-/// submission that read its old glyph has run, and A's pixels show B's
-/// glyphs. No change to the engine can make wgpu do that: the test holds the
-/// adapter it runs on to wgpu's queue order.
+/// A write of an evicted slot's new glyph that ran before the submission that
+/// read its old glyph would put B's glyphs in A's pixels. No change to the engine
+/// can make wgpu do that: the test holds the adapter it runs on to wgpu's queue
+/// order.
 #[test]
 fn at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evicted() {
     let Some(mut alone) = adapter_context_or_skip(HOLDS_ONE_WINDOW) else {
@@ -649,6 +741,11 @@ fn at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evic
 /// glyphs all have room is entered once.
 ///
 /// Red-check: answer the first draw of `WindowRenderer::present` alone.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// -        if self.context.owes_redraw(self.slot) == Some(RedrawOwed::Glyphs) {
+/// +        if false {
+/// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_test_s_window_draws_the_glyphs_left_out() {

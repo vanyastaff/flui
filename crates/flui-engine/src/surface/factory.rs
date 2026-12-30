@@ -264,7 +264,18 @@ mod tests {
     /// would fail with `SurfaceCreation` instead.
     ///
     /// Red-check: drop the display comparison from `checked_target` and the
-    /// three foreign rows fail with `SurfaceCreation`.
+    /// rows of another screen and window system fail with `SurfaceCreation`.
+    /// ```diff
+    /// src/surface/factory.rs
+    /// -    match display.display_handle() {
+    /// -        Ok(ours) if ours.as_raw() == theirs => Ok(leased),
+    /// -        Ok(_) | Err(_) => Err(Error::SurfaceOnForeignDisplay),
+    /// -    }
+    /// +    match display.display_handle() {
+    /// +        Ok(_) => Ok(leased),
+    /// +        Err(_) => Err(Error::SurfaceOnForeignDisplay),
+    /// +    }
+    /// ```
     #[test]
     fn a_surface_on_a_foreign_display_is_refused_before_wgpu_sees_it() {
         let ours = Handle::Xlib(0);
@@ -321,6 +332,11 @@ mod tests {
     ///
     /// Red-check: make the instance wait whatever the host says, and each present
     /// of a Win32 window needs room twice.
+    /// ```diff
+    /// src/device/recipe.rs
+    /// -    let latency_waitable_object = if host_waits {
+    /// +    let latency_waitable_object = if false {
+    /// ```
     #[cfg(feature = "testing")]
     #[test]
     fn a_chains_room_is_waited_for_by_its_host_or_by_the_chain() {

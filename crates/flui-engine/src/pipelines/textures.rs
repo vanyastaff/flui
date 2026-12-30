@@ -352,7 +352,13 @@ mod tests {
 
     const ROUTES: [TexelRoute; 2] = [TexelRoute::Sampled, TexelRoute::Walked];
 
-    /// Red-check: leave the route out of the key of a cache, and a count or a comparison fails.
+    /// Red-check: leave the route out of the key of the isolation cache, and a count or a
+    /// comparison fails.
+    /// ```diff
+    /// src/pipelines/textures.rs
+    /// -            .entry((route, filtered))
+    /// +            .entry((TexelRoute::Sampled, filtered))
+    /// ```
     #[test]
     fn a_texture_pipeline_is_built_once_for_each_blend_and_route() {
         let device = crate::tests::support::noop_device();

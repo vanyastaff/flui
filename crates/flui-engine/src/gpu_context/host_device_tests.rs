@@ -164,6 +164,17 @@ fn fault_of(drawn: &Result<()>) -> Option<GpuFault> {
 /// Red-check: answer `true` from `DeviceWatch::takes` for a thread that
 /// carries no mark, and the application hears nothing; leave the mark of
 /// `EngineCall` in place on drop, and it hears the first error alone.
+/// ```diff
+/// src/device/watch.rs
+///          let Ok(Some(errors)) = errors else {
+/// -            return false;
+/// +            return true;
+/// ```
+/// ```diff
+/// src/device/watch.rs
+/// -            drop(CALLING.replace(before));
+/// +            drop(before);
+/// ```
 #[test]
 fn an_error_of_the_application_is_not_a_frames_fault() {
     let made = Made::new();
@@ -183,8 +194,6 @@ fn an_error_of_the_application_is_not_a_frames_fault() {
 
 /// An error the application raises on another thread while a frame is
 /// recorded is not the frame's either: no thread of the engine carries it.
-///
-/// Red-check: keep the engine's mark in a static in place of a thread local.
 #[test]
 fn an_error_raised_on_the_applications_thread_during_a_frame_is_its_own() {
     let made = Made::new();
@@ -206,8 +215,13 @@ fn an_error_raised_on_the_applications_thread_during_a_frame_is_its_own() {
 /// An error the engine's own work raised fails its frame, which is drawn
 /// again, and never reaches the application's handler.
 ///
-/// Red-check: leave `EngineCall` out of `GpuContext::draw_slot` and the frame
-/// is drawn over an object wgpu refused, whose error the application hears.
+/// Red-check: leave `EngineCall` out of `GpuContext::draw_slot` and the application
+/// hears the error of the frame's setup.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        let _engine = self.domain.enter();
+///          if let SlotDraw::Frame { .. } = draw
+/// ```
 #[test]
 fn an_error_of_a_frame_is_its_fault_and_not_the_applications() {
     let made = Made::new();
@@ -227,6 +241,11 @@ fn an_error_of_a_frame_is_its_fault_and_not_the_applications() {
 ///
 /// Red-check: write the error to no record in `DeviceWatch::takes`, and the
 /// refused pipeline stays in the device's table.
+/// ```diff
+/// src/device/watch.rs
+/// -        let _in_a_window = errors.record(error);
+/// +        let _ = (errors, error);
+/// ```
 #[test]
 fn a_pipeline_refused_once_is_built_again() {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -263,6 +282,11 @@ fn a_pipeline_refused_once_is_built_again() {
 ///
 /// Red-check: leave `EngineCall` out of `Shared::work` and the application
 /// hears of a pipeline it never asked for.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -        let _engine = self.domain.enter();
+///          let mut asker = Asker::default();
+/// ```
 #[test]
 fn a_refusal_on_a_warm_up_thread_is_the_engines() {
     let made = Made::new();
@@ -305,9 +329,23 @@ fn a_host_device_that_turns_the_warm_up_off_starts_none() {
 /// Every context on the device learns of it from the one that asked. It is found
 /// by the first frame of a context too, which sets its painter up.
 ///
-/// Red-check: note a refused submission as a fault without `finds_a_loss` in
-/// `DeviceDomain::submit`; mark the asking domain alone; or resume the panic
+/// Red-check: ask the device nothing in `DeviceDomain::finds_a_loss` and the draw reads a
+/// fault, not a loss; mark the asking domain alone; or resume the panic
 /// wgpu answers a mapping with (`GpuContext::unwound_with_the_device`).
+/// ```diff
+/// src/device/domain.rs
+/// -        let Some(watch) = &self.watch else {
+/// +        let Some(watch) = None::<&DeviceWatch> else {
+/// ```
+/// ```diff
+/// src/device/domain.rs
+/// -            watch.lost();
+/// ```
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -        if caught.contain(|| self.domain.finds_a_loss()) != Some(true) {
+/// +        if true {
+/// ```
 #[test]
 fn a_loss_no_callback_passed_on_is_answered_by_the_next_draw() {
     for has_drawn in [true, false] {
@@ -368,6 +406,18 @@ fn a_loss_reaches_every_context_and_the_application() {
 ///
 /// Red-check: mark the domain lost whenever `Queue::submit` answers `None`;
 /// or leave `note_refused_submission` out and the frame reads clean.
+/// ```diff
+/// src/device/domain.rs
+/// -        if index.is_none() && !self.uses_error_scopes && self.watch.is_some() {
+/// +        if index.is_none() {
+/// +            self.mark_lost();
+/// +        }
+/// +        if index.is_none() && !self.uses_error_scopes && self.watch.is_some() {
+/// ```
+/// ```diff
+/// src/device/domain.rs
+/// -            self.errors.note_refused_submission();
+/// ```
 #[test]
 fn an_invalid_submission_is_a_fault_and_not_a_loss() {
     let made = Made::new();
@@ -415,8 +465,15 @@ fn an_invalid_submission_is_a_fault_and_not_a_loss() {
 /// Two interfaces draw on one device from two threads at once: a fault of
 /// one is not the other's, and the application hears neither.
 ///
-/// Red-check: give both contexts one `FrameErrors` in
-/// `DeviceDomain::on_host_device`.
+/// Red-check: name one record in every mark (`DeviceDomain::enter`) and the faulted
+/// interface's frames read clean.
+/// ```diff
+/// src/device/domain.rs
+/// -                EngineCaller::new(watch.clone(), Arc::clone(&self.errors)).enter()
+/// +                static FIRST: std::sync::OnceLock<Arc<FrameErrors>> = std::sync::OnceLock::new();
+/// +                let errors = Arc::clone(FIRST.get_or_init(|| Arc::clone(&self.errors)));
+/// +                EngineCaller::new(watch.clone(), errors).enter()
+/// ```
 #[test]
 fn two_painters_share_one_device_and_its_watch() {
     let made = Made::new();
@@ -424,26 +481,39 @@ fn two_painters_share_one_device_and_its_watch() {
     let watch = application.installs(&made.device);
     let (healthy, faulted) = (drawn_on(made.lent(&watch)), drawn_on(made.lent(&watch)));
     let together = std::sync::Barrier::new(2);
-    std::thread::scope(|threads| {
+    // Each thread keeps what its frames answered until both are done: one that panicked at
+    // once would leave the other at the barrier for ever.
+    let (clean, refused) = std::thread::scope(|threads| {
         let together = &together;
-        threads.spawn(move || {
+        let clean = threads.spawn(move || {
             let (mut context, slot) = healthy;
-            for _ in 0..20 {
+            let frames = (0..20).map(|_| {
                 together.wait();
-                draw(&mut context, slot).expect("no fault of its own");
-            }
+                draw(&mut context, slot)
+            });
+            frames.collect::<Vec<_>>()
         });
-        threads.spawn(move || {
+        let refused = threads.spawn(move || {
             let (mut context, slot) = faulted;
-            for _ in 0..20 {
+            let frames = (0..20).map(|_| {
                 context.painter = None;
                 context.refuse_in_next_setup();
                 together.wait();
-                let drawn = draw(&mut context, slot);
-                assert_eq!(fault_of(&drawn), Some(GpuFault::Validation), "{drawn:?}");
-            }
+                draw(&mut context, slot)
+            });
+            frames.collect::<Vec<_>>()
         });
+        (
+            clean.join().expect("the healthy interface drew"),
+            refused.join().expect("the faulted interface drew"),
+        )
     });
+    for drawn in clean {
+        drawn.expect("no fault of its own");
+    }
+    for drawn in refused {
+        assert_eq!(fault_of(&drawn), Some(GpuFault::Validation), "{drawn:?}");
+    }
     assert_eq!(application.errors(), 0);
 }
 
@@ -453,6 +523,11 @@ fn two_painters_share_one_device_and_its_watch() {
 ///
 /// Red-check: read `FrameErrors::displaced` alone in
 /// `DeviceDomain::hears_nothing`.
+/// ```diff
+/// src/device/domain.rs
+/// -        self.errors.displaced() || self.watch.as_ref().is_some_and(DeviceWatch::is_displaced)
+/// +        self.errors.displaced()
+/// ```
 #[test]
 fn a_displaced_watch_draws_no_frame() {
     let made = Made::new();
@@ -526,6 +601,11 @@ fn a_lost_host_device_is_replaced_by_the_application_alone() {
 /// replaced, and draws once it has a size the device does take.
 ///
 /// Red-check: answer `Ok(true)` of a standing slot in `GpuContext`'s rebuild.
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -                    extent_within(max_dim, entry.target_format().1).map(|_| true)
+/// +                    Ok(true)
+/// ```
 #[test]
 fn a_standing_slot_past_the_next_devices_limit_is_named() {
     use flui_foundation::geometry::DeviceSize;
@@ -624,6 +704,11 @@ impl SideRecording for AsksTooMuch {
 /// What the encode worker is refused is the engine's, as on a warm-up thread.
 ///
 /// Red-check: spawn the worker without the mark of the thread that starts it.
+/// ```diff
+/// src/device/encode_worker.rs
+/// -    let caller = EngineCaller::current();
+/// +    let caller: Option<EngineCaller> = None;
+/// ```
 #[test]
 fn a_refusal_on_the_encode_worker_is_the_engines() {
     let made = Made::new();
@@ -645,6 +730,13 @@ fn a_refusal_on_the_encode_worker_is_the_engines() {
 /// the device: the panic goes on and nobody hears of a loss.
 ///
 /// Red-check: let `DeviceDomain::finds_a_loss` answer from the ledger.
+/// ```diff
+/// src/device/domain.rs
+/// +        if self.is_lost() {
+/// +            return true;
+/// +        }
+///          if !watch.is_lost() {
+/// ```
 #[test]
 fn a_panic_inside_a_submission_is_not_a_loss() {
     let made = Made::new();
@@ -663,11 +755,16 @@ fn a_panic_inside_a_submission_is_not_a_loss() {
             Vec::new(),
         )
         .expect("prepared");
-    made.queue
-        .on_submitted_work_done(|| panic!("the application's callback"));
+    // The poll before the submission runs the outer one; the inner one waits
+    // for the submission itself.
+    let queue = made.queue.clone();
+    made.queue.on_submitted_work_done(move || {
+        queue.on_submitted_work_done(|| panic!("the application's callback"));
+    });
     let mut caught = FirstPanic::new();
     let submitted = caught.contain(|| domain.submit(prepared).map(drop));
     drop(frame);
+    assert!(domain.is_lost(), "the panic closes the context");
     assert!(submitted.is_none(), "the callback ran in the submission");
 
     assert!(!context.unwound_with_the_device(&mut caught));
@@ -681,6 +778,12 @@ fn a_panic_inside_a_submission_is_not_a_loss() {
 /// having left its wake behind: every other context hears of the loss.
 ///
 /// Red-check: drop a wake outside `contain_os_entry` in `DeviceWatch::lost`.
+/// ```diff
+/// src/device/watch.rs
+///                  }
+/// -                release(wake);
+/// +                drop(wake);
+/// ```
 #[test]
 fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
     struct PanicsOnDrop;
@@ -724,6 +827,13 @@ fn a_wake_that_panics_as_it_drops_loses_no_other_contexts_loss() {
 ///
 /// Red-check: drop the entries that leave the list outside `release` in
 /// `DeviceWatch::tell_of_loss`.
+/// ```diff
+/// src/device/watch.rs
+/// -        left.into_iter()
+/// -            .filter_map(|(_, wake)| wake)
+/// -            .for_each(release);
+/// +        drop(left);
+/// ```
 #[test]
 fn the_wakes_of_contexts_gone_panic_past_the_one_that_asks() {
     struct PanicsOnDrop;

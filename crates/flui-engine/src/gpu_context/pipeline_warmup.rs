@@ -907,6 +907,11 @@ mod tests {
     ///
     /// Red-check: leave the backend out of `WarmUpExtent::of` and the no-op device, which says
     /// it is a processor, builds the likely alone.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        if is_processor && adapter.backend != wgpu::Backend::Noop {
+    /// +        if is_processor {
+    /// ```
     #[test]
     fn a_software_adapter_is_warmed_with_the_likely_alone() {
         use wgpu::{Backend, DeviceType};
@@ -949,6 +954,11 @@ mod tests {
     /// up to its bound, and OpenGL has one thread for either.
     ///
     /// Red-check: leave the backend out of `on_cores` and OpenGL builds on several.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        let cores = if backend == wgpu::Backend::Gl {
+    /// +        let cores = if false {
+    /// ```
     #[test]
     fn a_warm_up_takes_its_share_of_the_cores() {
         use wgpu::Backend::{Dx12, Gl, Vulkan};
@@ -974,6 +984,11 @@ mod tests {
     ///
     /// Red-check: take the front of the list in `Queue::next` and the second shape is built
     /// beside the first.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            if let Some(entry) = startable.and_then(|index| list.remove(index)) {
+    /// +            if let Some(entry) = list.pop_front() {
+    /// ```
     #[test]
     fn an_entry_waits_for_the_build_that_compiles_its_shaders() {
         let shape = |mode| {
@@ -1005,7 +1020,13 @@ mod tests {
     /// A shader compiled with no clip in it is not the same compiled with one: the first entry
     /// with a clip compiles it again, and the next waits for that.
     ///
-    /// Red-check: keep `Entry::shaders` in `Queue::compiled` and both start at once.
+    /// Red-check: let `Queue::next` take an entry's shaders as compiled whatever constant they
+    /// were compiled with and both start at once.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -                self.compiled.contains(&entry.stages())
+    /// +                self.compiled.iter().any(|done| done.shaders == shaders)
+    /// ```
     #[test]
     fn an_entry_waits_for_the_build_that_compiles_its_constant() {
         let gradient = |blend, depth| {
@@ -1034,6 +1055,11 @@ mod tests {
     /// built beside the frames, by as many as may.
     ///
     /// Red-check: answer `true` for `serves_the_rest` in `Queue::next` and all three go on.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        let serves_the_rest = self.threads <= limits.rest || self.threads == 0;
+    /// +        let serves_the_rest = true;
+    /// ```
     #[test]
     fn the_rest_is_left_to_fewer_threads() {
         let mut queue = Queue {
@@ -1057,6 +1083,16 @@ mod tests {
     ///
     /// Red-check: leave `save_now` out of `Queue::ends` and the first save comes with the
     /// sixty-fourth pipeline; leave `saving` out of `Queue::next` and two threads save.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        self.save_now |= self.unsaved > 0
+    /// +        let _ = self.unsaved > 0
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        if !self.saving
+    /// +        if true
+    /// ```
     #[test]
     fn the_cache_is_saved_after_the_likely_then_now_and_then_and_at_the_end() {
         let likely = frame(DeferredPipeline::LIKELY[0]);
@@ -1099,6 +1135,14 @@ mod tests {
         // An entry that was ready changes nothing the driver holds.
         queue.ends(first, Some(0));
         assert_eq!(queue.next(ONE_THREAD), Next::End);
+        // A save that comes due while another thread saves waits for it.
+        let mut saving = Queue {
+            saving: true,
+            unsaved: SAVE_EVERY,
+            threads: 2,
+            ..Queue::default()
+        };
+        assert_eq!(saving.next(ONE_THREAD), Next::End);
     }
 
     /// Every frame of a window needs one of the two pipelines that present it, whatever it
@@ -1106,6 +1150,11 @@ mod tests {
     /// go before both.
     ///
     /// Red-check: extend the likely list with them at its end and a rectangle comes first.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        if matches!(order, Order::Presentation(_)) {
+    /// +        if false {
+    /// ```
     #[test]
     fn what_presents_a_frame_is_built_first() {
         let (mut warmup, _domain) = warmup_on(ThreadLimits::NONE);
@@ -1128,6 +1177,25 @@ mod tests {
     ///
     /// Red-check: leave the thread count, `stopped` or the lists out of what `Shared::work` calls
     /// idle and a line is written where none is due; leave out `report_idle` and there is none.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -                        idle = !lost && !queue.stopped && queue.threads == 0 && queue.is_empty();
+    /// +                        idle = !lost && !queue.stopped && queue.is_empty();
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -                        idle = !lost && !queue.stopped && queue.threads == 0 && queue.is_empty();
+    /// +                        idle = !lost && queue.threads == 0 && queue.is_empty();
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -                        idle = !lost && !queue.stopped && queue.threads == 0 && queue.is_empty();
+    /// +                        idle = !lost && !queue.stopped && queue.threads == 0;
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -                        report_idle();
+    /// ```
     #[test]
     fn the_last_thread_says_that_everything_is_built() {
         let (mut warmup, _domain) = warmup_on(ThreadLimits::NONE);
@@ -1158,6 +1226,16 @@ mod tests {
     ///
     /// Red-check: leave `busy` out of the first sum in `Queue::threads_to_start` and the program
     /// gets no thread; leave it out of the second and nor does the second entry of the rest.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        let wanted = (busy + soon)
+    /// +        let wanted = soon
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            .max((busy + self.rest.len()).min(limits.rest));
+    /// +            .max(self.rest.len().min(limits.rest));
+    /// ```
     #[test]
     fn an_urgent_order_waits_for_no_busy_thread() {
         let [slow, next] = [DeferredPipeline::PathShadow, DeferredPipeline::ClipMasks].map(frame);
@@ -1197,6 +1275,17 @@ mod tests {
     ///
     /// Red-check: leave the sets as they are in `Shared::build` and the set with what was refused
     /// serves on; take the shaders in `Queue::ends` whatever came of the entry.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            asker.sets.clear();
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -        if let Some(built) = built {
+    /// -            self.compiled.insert(entry.stages());
+    /// +        self.compiled.insert(entry.stages());
+    /// +        if let Some(built) = built {
+    /// ```
     #[test]
     fn a_refusal_costs_the_sets_that_may_hold_it() {
         let (mut warmup, domain) = warmup_on(ThreadLimits::NONE);
@@ -1223,7 +1312,13 @@ mod tests {
     /// The threads leave a lost device alone: it refuses every create, and what is queued is the
     /// next device's.
     ///
-    /// Red-check: answer `false` for `lost` in `Shared::work` and the thread builds them all.
+    /// Red-check: answer `false` for `lost` in `Shared::work` and the thread builds what a first
+    /// frame may wait for.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            let lost = self.domain.is_lost();
+    /// +            let lost = false;
+    /// ```
     #[test]
     fn a_lost_device_ends_the_threads_with_the_queue_as_it_is() {
         let (mut warmup, domain) = warmup_on(ThreadLimits::NONE);
@@ -1242,6 +1337,11 @@ mod tests {
     ///
     /// Red-check: leave the queued programs in place in `PipelineWarmup::enqueue` and three
     /// registrations queue twenty-four entries.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -                .retain(|entry| entry.format() != Some(format));
+    /// +                .retain(|_| true);
+    /// ```
     #[test]
     fn a_program_is_queued_once_however_often_the_list_changes() {
         let (mut warmup, _domain) = warmup_on(ThreadLimits::NONE);
@@ -1267,6 +1367,26 @@ mod tests {
     /// Red-check: leave the lists as they are in `Drop` and unset `stopped` and the thread
     /// builds them all; leave the join out and the thread still holds the device; join without
     /// standing still for the thread and nobody releases the build.
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            queue.stopped = true;
+    /// -            for list in queue.lists_mut() {
+    /// -                list.clear();
+    /// -            }
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            let joined = crate::pulse::standing_still_for(&self.shared.pulse, || thread.join());
+    /// +            let joined: std::thread::Result<()> = {
+    /// +                drop(thread);
+    /// +                Ok(())
+    /// +            };
+    /// ```
+    /// ```diff
+    /// src/gpu_context/pipeline_warmup.rs
+    /// -            let joined = crate::pulse::standing_still_for(&self.shared.pulse, || thread.join());
+    /// +            let joined = thread.join();
+    /// ```
     #[test]
     fn a_dropped_warm_up_builds_nothing_more() {
         let (mut warmup, domain) = warmup_on(ONE_THREAD);

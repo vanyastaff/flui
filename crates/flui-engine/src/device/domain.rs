@@ -1091,6 +1091,11 @@ mod tests {
     ///
     /// Red-check: test `cost` instead of the frame's held charge plus `cost`
     /// in `Ledger::reserve` and the too-large request answers `Backpressure`.
+    /// ```diff
+    /// src/device/domain.rs
+    /// -            if frame_next.fits(self.limits.cost)
+    /// +            if cost.fits(self.limits.cost)
+    /// ```
     fn a_request_the_open_frame_cannot_hold_is_refused_for_good() {
         let unit = PreparedCost::objects(1);
         let ledger = Ledger::new(PreparedIrLimits {

@@ -199,9 +199,24 @@ impl Rig {
 /// tick; the tick at or past the settle time is the last, and the slot's record says the screen
 /// shows the scene at rest.
 ///
-/// Red-check: without the `tick` call in `RasterExecutor::step` the renders stop at the frame's
-/// own; without the settle branch the ticks never end; without the count in `settle_tick` the
-/// slot's record says that none was shown.
+/// Red-check: without the `tick` call in `RasterExecutor::step_with` the renders stop at the frame's own.
+/// ```diff
+/// src/executor.rs
+/// -            let ticked = self.tick(index, ticks, &mut first);
+/// +            let ticked = tracks::Ticked::default();
+/// ```
+/// Red-check: without the settle branch the ticks never end.
+/// ```diff
+/// src/executor/tracks.rs
+/// -                let rests = at >= tracked.settles;
+/// +                let rests = false;
+/// ```
+/// Red-check: without the count in `settle_tick` the slot's record says that none was shown.
+/// ```diff
+/// src/executor/tracks.rs
+/// -                    state.count_ticks(1, passed_over);
+/// +                    state.count_ticks(0, passed_over);
+/// ```
 #[test]
 fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     let mut rig = rig();
@@ -284,9 +299,25 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
 /// before the refresh it is seen at. The ticks go on from that refresh, each one interval later
 /// than the last, and a frame that comes after its refresh shows what a tick would by then.
 ///
-/// Red-check: read the clock alone in `Sampling::of`, and a frame drawn an interval after its
-/// time shows the next one's; draw a tick at its own time, and it comes before the frame is seen;
-/// sample the last frame without what the slot showed, and its tracks step back.
+/// Red-check: read the clock alone in `Sampling::of`, and a frame drawn an interval after its time
+/// shows the next one's.
+/// ```diff
+/// src/executor/tracks.rs
+/// -            Ticks::Due => track_now(clock, first).map(|now| cadence.tick_drawn_at(now)),
+/// +            Ticks::Due => track_now(clock, first),
+/// ```
+/// Red-check: draw a tick at its own time, and it comes before the frame is seen.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        self.cadence.drawn_from(self.cadence.tick_after(tick))
+/// +        self.cadence.tick_after(tick)
+/// ```
+/// Red-check: sample the last frame without what the slot showed, and its tracks step back.
+/// ```diff
+/// src/executor/turn.rs
+/// -        let sampling = Sampling::of(&frame, turn.slot.shows_tick(), ticks, &**clock, turn.first);
+/// +        let sampling = Sampling::of(&frame, None, ticks, &**clock, turn.first);
+/// ```
 #[test]
 fn a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen() {
     let mut rig = rig();
@@ -335,9 +366,25 @@ fn a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen() {
 /// An owner that turns the executor itself draws a moving scene in a frame of the window's that
 /// has none of its own, at that frame's time, and never beside a frame that has one.
 ///
-/// Red-check: draw the ticks due in every turn, and the turn before a frame draws the scene the
-/// frame draws again; sample a frame by the clock, and one that is late shows another time than
-/// its animations.
+/// Red-check: draw the ticks due in a turn that is no frame, and the turn before a frame draws the
+/// scene the frame draws again.
+/// ```diff
+/// src/executor/tracks.rs
+/// -            Ticks::Due => track_now(&**clock, first).and_then(|now| Some((now, tracked.due(now)?))),
+/// +            Ticks::Due | Ticks::None => {
+/// +                track_now(&**clock, first).and_then(|now| Some((now, tracked.due(now)?)))
+/// +            }
+/// @@
+/// -            Ticks::InFrame { .. } | Ticks::None => None,
+/// +            Ticks::InFrame { .. } => None,
+/// ```
+/// Red-check: sample a frame by the clock, and one that is late shows another time than its
+/// animations.
+/// ```diff
+/// src/executor/tracks.rs
+/// -            Ticks::None | Ticks::InFrame { .. } => Some(cadence.anchor()),
+/// +            Ticks::None | Ticks::InFrame { .. } => track_now(clock, first),
+/// ```
 #[test]
 fn an_owner_draws_the_tracks_in_its_windows_frames() {
     let mut rig = rig();
@@ -406,8 +453,18 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
 /// that turns the executor itself knows no display paces its next frame. The ticks and the frames
 /// it stood through are not late ones once the layer comes into view.
 ///
-/// Red-check: count such a tick among `ticks_presented`; leave `tracks_seen` where the last
-/// present had it, at a tick or at a frame, and the count of those passed over is not zero.
+/// Red-check: count such a tick among `ticks_presented`.
+/// ```diff
+/// src/executor.rs
+/// -            outcome.ticks_presented += usize::from(ticked.presented);
+/// +            outcome.ticks_presented += usize::from(ticked.drawn);
+/// ```
+/// Red-check: leave `tracks_seen` where the last present had it at a frame that presented nothing,
+/// and the count of those passed over is not zero.
+/// ```diff
+/// src/executor/turn.rs
+/// -                let _unseen = self.slot.shows_tracks(cadence, sampling.at, settles);
+/// ```
 #[test]
 fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
     let mut rig = rig();
@@ -452,6 +509,14 @@ fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
 ///
 /// Red-check: sample every frame by the clock in `Sampling::of`, and one with no track or no
 /// cadence is drawn at a time of its own.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        else {
+/// -            return Self::AT_REST;
+/// +        else {
+/// +            let at = track_now(clock, first).unwrap_or(TrackTime::REST);
+/// +            return Self { at, ..Self::AT_REST };
+/// ```
 #[test]
 fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
     let mut rig = rig();
@@ -512,11 +577,40 @@ enum Ending {
 /// only a panic or a GPU fault lets the painter go. The owner's next frame is drawn in full at
 /// its own tick.
 ///
-/// Red-check: with the generation check out of `tick` the resized slot keeps drawing the scene
-/// sized for the surface it no longer has; without the painter reset of a fault the GPU fault
-/// row keeps the painter epoch; end the ticks without a word, and an owner at rest never moves
-/// the tracks on; count from the scene the ticks draw, and those that nobody saw meanwhile are
-/// not told; count from what a hidden window showed, and those that nobody looked at are.
+/// Red-check: with the generation check out of `tick` the resized slot keeps drawing the scene sized
+/// for the surface it no longer has.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        if !slot.visibility.is_shown() || tracked.frame.stamp.surface_generation != slot.applied {
+/// +        if !slot.visibility.is_shown() {
+/// ```
+/// Red-check: without the painter reset of a fault the GPU fault row keeps the painter epoch.
+/// ```diff
+/// src/executor/draw.rs
+/// -                    shared.note_painter_reset();
+/// -                    escalate(slot, rebuilds, fault)
+/// +                    escalate(slot, rebuilds, fault)
+/// ```
+/// Red-check: end the ticks without a word, and an owner at rest never moves the tracks on.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        slot.inbox.lock().tracks_cut = true;
+/// ```
+/// Red-check: count only where the scene the ticks draw is still held, and those that nobody saw
+/// meanwhile are not told.
+/// ```diff
+/// src/executor/turn.rs
+/// -            passed_over: turn.passed_over(&frame, ending.status, &sampling),
+/// +            passed_over: turn.passed_over(&frame, ending.status, &sampling)
+/// +                * u64::from(previous.is_some()),
+/// ```
+/// Red-check: count from what a hidden window showed, and those that nobody looked at are told.
+/// ```diff
+/// src/executor/turn.rs
+/// -            if !visibility.is_shown() {
+/// -                self.slot.tracks_seen = None;
+/// +            if !visibility.is_shown() {
+/// ```
 #[test]
 fn a_tick_that_cannot_draw_ends_the_ticks() {
     for ending in [
@@ -708,8 +802,24 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
 /// shown. Until it is told, the owner keeps the track in its scene. It is told once, since a
 /// render object may keep a settled track.
 ///
-/// Red-check: report the rest only after a frame or a tick that showed the scene moving, and
-/// neither row is told; report it in each frame, and it is told twice.
+/// Red-check: report the rest only where a moving scene was held before the frame, and neither row is
+/// told.
+/// ```diff
+/// src/executor/turn.rs
+/// -        let spent = turn.show_tracks(frame, ending.status, &sampling);
+/// +        let shown_moving = sampling.settles.filter(|_| previous.is_some());
+/// +        let sampling = Sampling {
+/// +            settles: shown_moving,
+/// +            ..sampling
+/// +        };
+/// +        let spent = turn.show_tracks(frame, ending.status, &sampling);
+/// ```
+/// Red-check: report it in each frame, and it is told twice.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        let told = rests.is_some() && self.rest_told != rests;
+/// +        let told = rests.is_some();
+/// ```
 #[test]
 fn a_frame_that_shows_its_tracks_at_rest_says_so() {
     for hidden in [true, false] {
@@ -757,9 +867,23 @@ fn a_frame_that_shows_its_tracks_at_rest_says_so() {
 /// Beside a motion without end the other tracks still tell when they came to rest, at a tick or in a
 /// frame that shows it so, and the ticks go on: the scene as a whole never rests.
 ///
-/// Red-check: report only when every track of the scene rests, and neither row is told; leave the
-/// report out of `show_tracks`, and the frame is not; report without a look at what was told, and
-/// the next frame tells it again.
+/// Red-check: report only when every track of the scene rests, and neither row is told.
+/// ```diff
+/// src/executor/turn.rs
+/// -        let rests_at = (sampling.settles).and_then(|_| frame.scene.version().tracks_rest_at());
+/// +        let rests_at = sampling.settles;
+/// ```
+/// Red-check: leave the report out of `show_tracks`, and the frame is not.
+/// ```diff
+/// src/executor/turn.rs
+/// -        self.slot.tracks_rest(frame.stamp, sampling.at, rests_at);
+/// ```
+/// Red-check: report without a look at what was told, and the next frame tells it again.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        let told = rests.is_some() && self.rest_told != rests;
+/// +        let told = rests.is_some();
+/// ```
 #[test]
 fn a_track_that_rests_beside_an_endless_one_is_told_once() {
     for in_frame in [false, true] {
@@ -809,6 +933,13 @@ fn a_track_that_rests_beside_an_endless_one_is_told_once() {
 /// device, and a panic of that loss is the slot's held failure, in place of the tick's refusal.
 ///
 /// Red-check: drop the panic of the call after a tick's draw and the slot holds the refusal.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        if let Some(payload) = after {
+/// -            hold(&slot.inbox, SlotFailure::Panicked(payload), first);
+/// -        }
+/// +        drop(after);
+/// ```
 #[test]
 fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
     let refused = || {
@@ -854,8 +985,13 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
 /// The clock is the system's, so a host that suspends the raster thread for longer than a
 /// refresh leaves a gap in one attempt; the test asks for one attempt in five without one.
 ///
-/// Red-check: without `tick_due_in` in the thread's wait the thread sleeps until the next ring
-/// and the frame's own render is the only one.
+/// Red-check: without `tick_due_in` in the thread's wait the thread sleeps until the next ring and
+/// the frame's own render is the only one.
+/// ```diff
+/// src/executor/thread.rs
+/// -        let tick = tick_due_in(&executor, shared, &mut owed);
+/// +        let tick: Option<Duration> = None;
+/// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
@@ -923,9 +1059,25 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
 /// executor on the owner's thread, which draws a tick in a frame of the window's, asks
 /// nothing.
 ///
-/// Red-check: draw a tick whatever the answer, and the refused one is drawn; take a
-/// refused tick for passed, and its refresh shows nothing new; keep it as due, and the
-/// thread asks for it again at each turn.
+/// Red-check: draw a tick whatever the answer, and the refused one is drawn.
+/// ```diff
+/// src/executor/tracks.rs
+/// -            if !room {
+/// +            if !room && false {
+/// ```
+/// Red-check: take a refused tick for passed, and its refresh shows nothing new.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        self.asks_again = Some(soon.min(self.drawn_after(self.cadence.tick_drawn_at(now))));
+/// +        let _ = soon;
+/// +        self.passed = self.cadence.tick_drawn_at(now);
+/// ```
+/// Red-check: keep it as due, and the thread asks for it again at each turn.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        self.asks_again = Some(soon.min(self.drawn_after(self.cadence.tick_drawn_at(now))));
+/// +        let _ = soon;
+/// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
@@ -1011,9 +1163,24 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
 /// moves nothing, is drawn in full over what the ticks left. A panic of the notice is
 /// the owner's too, which is woken for it.
 ///
-/// Red-check: tell the window of no tick's end, and the hidden one keeps its room;
-/// end the ticks at the panic alone, and the next frame draws no damage; keep the
-/// panic of the notice without a word, and the owner sleeps over it.
+/// Red-check: tell the window of no tick's end, and the hidden one keeps its room.
+/// ```diff
+/// src/executor/tracks.rs
+/// -            shared.ask_backend(&mut caught, || backend.tick_not_presented(slot.id));
+/// ```
+/// Red-check: end the ticks at the panic alone, and the next frame draws no damage.
+/// ```diff
+/// src/executor/tracks.rs
+/// -                hold_panic(&slot.inbox, caught, first);
+/// -                slot.owe_full(RESET);
+/// +                hold_panic(&slot.inbox, caught, first);
+/// ```
+/// Red-check: keep the panic of the notice without a word, and the owner sleeps over it.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
+/// +        ticked.told |= after.is_some() || slot.inbox.lock().left_out.is_held();
+/// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_tick_with_room_ends_by_its_present_or_a_notice() {
@@ -1108,8 +1275,13 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
 /// release off as a frame does: the release is owed from the last tick drawn,
 /// not from the owner's last frame.
 ///
-/// Red-check: with `ticked.drawn` left out of the turn's draws the deadline
-/// stays at the frame's time while the ticks keep drawing.
+/// Red-check: with a tick's draw left out of the turn's draws the deadline stays at the frame's time
+/// while the ticks keep drawing.
+/// ```diff
+/// src/executor.rs
+/// -            drew |= serviced.rendered || ticked.rendered;
+/// +            drew |= serviced.rendered;
+/// ```
 #[test]
 fn a_tick_drawn_holds_the_idle_release_off() {
     use flui_foundation::MonotonicClock;
@@ -1133,8 +1305,24 @@ fn a_tick_drawn_holds_the_idle_release_off() {
 /// asked for no frame (ADR-0511 §2). The tick that shows the tracks at rest is the last: glyphs it
 /// leaves out are the owner's to ask for, and it wakes the owner.
 ///
-/// Red-check: ask for a moving scene too, and the frame or the first tick does; ask for no tick's
-/// glyphs, and the resting one leaves them out for good.
+/// Red-check: ask for a moving scene's frame too, and the frame does.
+/// ```diff
+/// src/executor/turn.rs
+/// -                ending.owes_redraw.filter(|_| sampling.moving.is_none()),
+/// +                ending.owes_redraw,
+/// ```
+/// Red-check: ask for a moving scene's tick too, and the first tick does.
+/// ```diff
+/// src/executor/tracks.rs
+/// -                        owes_redraw.filter(|_| rests),
+/// +                        owes_redraw,
+/// ```
+/// Red-check: ask for no tick's glyphs, and the resting one leaves them out for good.
+/// ```diff
+/// src/executor/tracks.rs
+/// -                        owes_redraw.filter(|_| rests),
+/// +                        owes_redraw.filter(|_| false),
+/// ```
 #[test]
 fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
     let mut rig = rig();
@@ -1157,8 +1345,13 @@ fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
 /// which is no failure of the slot, and the ticks go on (ADR-0540 §5). Once it is taken, a tick
 /// wakes nobody.
 ///
-/// Red-check: leave the panic held out of what `RasterExecutor::tick` tells the owner of and
-/// nobody is woken.
+/// Red-check: leave the panic held out of what `RasterExecutor::tick` tells the owner of and nobody
+/// is woken.
+/// ```diff
+/// src/executor/tracks.rs
+/// -        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_held();
+/// +        ticked.told |= after.is_some() || caught.is_held();
+/// ```
 #[test]
 fn a_panic_a_tick_was_drawn_without_wakes_the_owner() {
     let mut rig = rig();
