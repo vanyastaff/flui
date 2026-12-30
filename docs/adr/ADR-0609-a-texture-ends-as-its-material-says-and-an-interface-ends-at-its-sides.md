@@ -1,7 +1,7 @@
 # ADR-0609: A texture ends as its material says, and an interface ends at its sides
 
 - **Status:** Implemented (2026-12-30)
-- **Revised:** 2026-12-30: option 1 names the maps that lie at coordinates of their own ([ADR-0611](ADR-0611-a-mesh-has-two-sets-of-texture-coordinates-in-the-bytes-of-one.md)).
+- **Revised:** 2026-12-30: the maps at the second coordinates of a mesh are read in a way of their own ([ADR-0611](ADR-0611-a-mesh-has-two-sets-of-texture-coordinates-in-the-bytes-of-one.md)).
 - **Date:** 2026-12-30
 - **Related:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   (how an image is read),
@@ -37,7 +37,8 @@ the side of its texture and past it, and between two texels from near?
 
 ## Considered options
 
-1. The material says it, once for all its maps, and what it leaves out follows from what the texture is.
+1. The material says it, once for all its maps at one set of coordinates, and what it leaves out follows from what the
+   texture is.
 2. Each map says it.
 3. An `Image` says it.
 4. The shader folds the coordinates.
@@ -74,7 +75,7 @@ A ray finds the alpha of a cut-out by the same rule on the CPU, and a tap past t
 part that shows there (`PbrMaterial::surface_point`). A drag goes on over the copy it began on, the other way round on
 one that is turned: `Scene3d::surface_transform_at` maps that copy.
 
-A `.glb` brings the sampler of the first map of a material, in the order the reader takes the coordinates of its maps
+A `.glb` brings the sampler of the first map of a material, and that of the first at the second coordinates, in the order the reader takes the coordinates of its maps
 from (base colour, metal and roughness, normals, glow, occlusion). A number that names no wrap mode or no filter from
 near refuses the file, and so does a texture that names a sampler the file does not have. The filter a file asks for
 from afar is neither taken nor checked: the choice above holds for it too. An axis the file repeats is left unsaid, so
@@ -85,7 +86,8 @@ that an interface put on the model ends at its sides along it.
 - Good, because a leaf, a label and an interface have clean sides.
 - Good, because a picture of 16 by 16 squares needs no image of 1024 by 1024 to have hard ones.
 - Neutral, because a frame without either costs what it did: the same sampler, the same groups.
-- Bad, because a file whose maps differ in their sampler has that of the first for all.
+- Bad, because a file whose maps differ in their sampler, though they lie at the same coordinates, has that of the first
+  for all of them.
 
 ### Confirmation
 
@@ -102,8 +104,8 @@ that an interface put on the model ends at its sides along it.
 ### Option 1: the material, once
 
 - Good, because the maps of a material most often lie over one another, where a normal that repeats over a colour that
-  ends fits nothing. Those at the second coordinates of a mesh (ADR-0611) need not.
-- Good, because one sampler is bound, as before.
+  ends fits nothing. Those at the second coordinates of a mesh need not, and have their own (ADR-0611 §2).
+- Good, because an application says once what it means once.
 - Bad, because a file may say otherwise of each map.
 
 ### Option 2: each map

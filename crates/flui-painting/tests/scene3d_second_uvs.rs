@@ -57,9 +57,9 @@ fn a_material_names_the_maps_read_at_the_second_coordinates() {
         MaterialMap::Emissive,
         MaterialMap::Occlusion,
     ];
-    assert_eq!(PbrMaterial::default().second_uvs, MaterialMaps::default());
+    assert_eq!(PbrMaterial::default().second.maps, MaterialMaps::default());
     for map in all {
-        let named = PbrMaterial::default().at_second_uvs([map]).second_uvs;
+        let named = PbrMaterial::default().at_second_uvs([map]).second.maps;
         assert_eq!(
             all.map(|other| named.contains(other)),
             all.map(|other| other == map)
@@ -68,6 +68,7 @@ fn a_material_names_the_maps_read_at_the_second_coordinates() {
     }
     let two = PbrMaterial::default()
         .at_second_uvs([all[1], all[3], all[1]])
-        .second_uvs;
+        .second
+        .maps;
     assert_eq!(all.map(|map| two.contains(map)), [false, true, false, true]);
 }

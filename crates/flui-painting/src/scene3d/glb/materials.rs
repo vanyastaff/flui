@@ -3,7 +3,7 @@
 use super::super::{
     alpha::AlphaMode,
     scene::PbrMaterial,
-    second_uvs::{MaterialMap, MaterialMaps},
+    second_uvs::{MaterialMap, MaterialMaps, SecondMaps},
     texture_wrap::TextureWrap,
 };
 use super::{
@@ -115,8 +115,8 @@ struct Maps<'a> {
     textures: &'a Textures,
     /// Those of the first map the material names.
     coordinates: Option<Coordinates>,
-    /// Those of the first map that is read at others.
-    second: Option<Coordinates>,
+    /// Those of the first map that is read at others, and its sampling.
+    second: Option<(Coordinates, Sampling)>,
     /// The maps read at the second.
     at_second: MaterialMaps,
     /// That of the first map.
@@ -137,12 +137,17 @@ impl Maps<'_> {
             return Ok(Taken::Nothing);
         };
         let coordinates = Coordinates::read(info)?;
-        let sampling = self.textures.samplings.get(texture);
-        (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
+        let sampling = self
+            .textures
+            .samplings
+            .get(texture)
+            .copied()
+            .unwrap_or_default();
+        self.sampling.get_or_insert(sampling);
         let first = self.coordinates.get_or_insert_with(|| coordinates.clone());
         let mut has_a_place = *first == coordinates;
         if let (false, Some(map)) = (has_a_place, map) {
-            let second = self.second.get_or_insert_with(|| coordinates.clone());
+            let (second, _) = (self.second).get_or_insert_with(|| (coordinates.clone(), sampling));
             has_a_place = *second == coordinates;
             if has_a_place {
                 self.at_second = self.at_second.with(map);
@@ -291,12 +296,19 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
             (sampling.wrap).map(|wrap| Some(wrap).filter(|wrap| *wrap != TextureWrap::Repeat));
         material.pixelated = sampling.pixelated;
     }
-    material.second_uvs = maps.at_second;
+    if let Some((_, sampling)) = &maps.second {
+        let Sampling { wrap, pixelated } = *sampling;
+        material.second = SecondMaps {
+            maps: maps.at_second,
+            wrap,
+            pixelated,
+        };
+    }
     material.unlit = extension(stated, "KHR_materials_unlit").is_some();
     Ok(FileMaterial {
         material,
         coordinates: maps.coordinates.unwrap_or_default(),
-        second: maps.second,
+        second: maps.second.map(|(coordinates, _)| coordinates),
     })
 }
 

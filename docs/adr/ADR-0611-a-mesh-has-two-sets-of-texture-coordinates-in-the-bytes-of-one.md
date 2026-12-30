@@ -1,6 +1,7 @@
 # ADR-0611: A mesh has two sets of texture coordinates in the bytes of one
 
 - **Status:** Implemented (2026-12-30)
+- **Revised:** 2026-12-30: §2 gives the maps at the second coordinates a way of their own to be read.
 - **Date:** 2026-12-30
 - **Related:** [ADR-0607](ADR-0607-the-colours-of-vertices-take-the-room-half-a-tangent-leaves.md)
   (the bytes of a vertex on the device),
@@ -65,13 +66,23 @@ They stand beside the vertices, as the colours, joints and targets do, and stay 
 ```rust
 #[non_exhaustive]
 pub enum MaterialMap { MetallicRoughness, Normal, Emissive, Occlusion }
-pub struct PbrMaterial { /* … */ pub second_uvs: MaterialMaps }  // a set of `MaterialMap`
-impl PbrMaterial { pub fn at_second_uvs(self, maps: impl IntoIterator<Item = MaterialMap>) -> Self; }
+#[non_exhaustive]
+pub struct SecondMaps { pub maps: MaterialMaps, pub wrap: [TextureWrap; 2], pub pixelated: bool }
+impl SecondMaps { pub fn new(maps: impl IntoIterator<Item = MaterialMap>) -> Self; /* `wrap`, `pixelated` */ }
+impl<const N: usize> From<[MaterialMap; N]> for SecondMaps;
+pub struct PbrMaterial { /* … */ pub second: SecondMaps }
+impl PbrMaterial { pub fn at_second_uvs(self, maps: impl Into<SecondMaps>) -> Self; }
 ```
 
 The base colour is no `MaterialMap`: it is read at the first set, always. So what is transparent, where an interface
 lies on a surface and where a ray meets it depend on one set, and no code that asks for them changes. A map named on a
 mesh without a second set is read at the first.
+
+What the maps show past their sides and from near goes with the coordinates (ADR-0609): `wrap` and `pixelated` of the
+material are for the first, those of `SecondMaps` for the second. Bricks that repeat lie under shade that ends, and an
+interface that ends at its sides has bumps that repeat. A set repeats unless told otherwise, since no interface lies
+there. The engine binds a sampler for each map, seven in the shader of a surface where WebGPU and WebGL2 guarantee
+sixteen, so the choice adds no pipeline and no read of a texture.
 
 ### §3 A vertex on the device stays at 48 bytes
 
@@ -81,14 +92,14 @@ added, and the shadow of a cut-out goes on reading the first two. A normal keeps
 
 The choice of a map is a bit beside where the finish of a surface is found, in a part of the instance that was there. The
 shader picks the coordinates by `select`, which is no branch, so the steps a texture is read at stay in uniform control
-flow. Instances whose maps lie at different sets draw in one batch where they share the maps.
+flow. Instances whose maps lie at different sets draw in one batch where they share the maps and how those are read.
 
 ### §4 A `.glb` brings two pairs, whatever makes them
 
 What a map is read at is its set and its transform together. The first map of a material, in the order base colour,
 metallic-roughness, normal, emissive, occlusion, gives the first pair, and the first that differs gives the second; the
 reader applies the transforms, so a file that moves two maps of one set apart is shown right too. A map at a third pair
-is left out, and the glow it would have placed with it. Tangents the file does not state go along the pair the normal
+is left out, and the glow it would have placed with it. Each pair has the sampler of its first map. Tangents the file does not state go along the pair the normal
 map is read at. A primitive without the set a map names reads the corner of its picture there, at either pair.
 
 ### Consequences
@@ -99,9 +110,6 @@ map is read at. A primitive without the set a map names reads the corner of its 
 - Bad, because a normal is no longer exact to the bit of the file, and the vertex shader unfolds it.
 - Bad, because a material read from a file fits the meshes of that file: put on another mesh, its transforms are gone.
   That was so with one pair.
-- Bad, because both pairs are read by the one sampler of ADR-0609. A material whose colour ends at its sides cannot
-  have a detail that repeats at the second pair, and shade that lies once under bricks that repeat has a line of its
-  opposite side along the edge of its picture, unless the coordinates keep half a texel from it.
 
 ### Confirmation
 

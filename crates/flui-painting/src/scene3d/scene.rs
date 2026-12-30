@@ -30,7 +30,7 @@ use super::{
     mesh::Mesh3d,
     morph::MorphWeights3d,
     radiance::RadianceSh9,
-    second_uvs::{MaterialMap, MaterialMaps},
+    second_uvs::SecondMaps,
     skin::SkinPose3d,
     surface::LayerSurface,
     texture_wrap::{TextureWrap, Tile},
@@ -185,15 +185,16 @@ pub struct PbrMaterial {
     pub occlusion_strength: f32,
     /// What the alpha of the base colour means.
     pub alpha_mode: AlphaMode,
-    /// What the maps show past their sides, along `u` and along `v`. Along an axis that is `None` an image repeats and
-    /// a live surface ends in the texels of its side, so that one side of an interface does not mix with the other.
+    /// What the maps show past their sides, along `u` and along `v`, but for those of [`Self::second`], which say it
+    /// themselves. Along an axis that is `None` an image repeats and a live surface ends in the texels of its side, so
+    /// that one side of an interface does not mix with the other.
     pub wrap: [Option<TextureWrap>; 2],
-    /// Whether the texels of the maps stay squares with hard sides from near, for pixel art. They are mixed from
+    /// Whether the texels of the same maps stay squares with hard sides from near, for pixel art. They are mixed from
     /// one to the next otherwise, always as they go away, and always under a live surface, which is drawn as large as
     /// it is shown.
     pub pixelated: bool,
     /// The maps read at the [second set](Mesh3d::with_second_uvs) of texture coordinates of a mesh that has one.
-    pub second_uvs: MaterialMaps,
+    pub second: SecondMaps,
     /// Whether no light reaches the surface: it shows its base colour as it is, as a picture in the plane would,
     /// and [`Self::metallic`], [`Self::roughness`], [`Self::emissive`] and their maps, the normals and the
     /// occlusion count for nothing. It still casts a shadow.
@@ -221,7 +222,7 @@ impl Default for PbrMaterial {
             alpha_mode: AlphaMode::Painted,
             wrap: [None; 2],
             pixelated: false,
-            second_uvs: MaterialMaps::default(),
+            second: SecondMaps::default(),
             unlit: false,
             double_sided: false,
         }
@@ -419,11 +420,11 @@ impl PbrMaterial {
     ///
     /// // The shade a tool has baked for the whole of a room, over bricks that repeat.
     /// let wall = PbrMaterial::default().at_second_uvs([MaterialMap::Occlusion]);
-    /// assert!(wall.second_uvs.contains(MaterialMap::Occlusion));
+    /// assert!(wall.second.maps.contains(MaterialMap::Occlusion));
     /// ```
     #[must_use]
-    pub fn at_second_uvs(mut self, maps: impl IntoIterator<Item = MaterialMap>) -> Self {
-        self.second_uvs = maps.into_iter().collect();
+    pub fn at_second_uvs(mut self, maps: impl Into<SecondMaps>) -> Self {
+        self.second = maps.into();
         self
     }
 
@@ -1172,7 +1173,7 @@ impl ContentHasher {
             alpha_mode,
             wrap,
             pixelated,
-            second_uvs,
+            second,
             unlit,
             double_sided,
         } = &instance.material;
@@ -1199,7 +1200,7 @@ impl ContentHasher {
         self.alpha_mode(*alpha_mode);
         wrap.hash(&mut self.0);
         self.0.write_u8(u8::from(*pixelated));
-        second_uvs.hash(&mut self.0);
+        second.hash(&mut self.0);
         self.0.write_u8(u8::from(*unlit));
         self.0.write_u8(u8::from(*double_sided));
     }

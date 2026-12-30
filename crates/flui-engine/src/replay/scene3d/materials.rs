@@ -77,10 +77,7 @@ impl MaterialViews {
             view.as_ref().unwrap_or(fallback).clone()
         };
         MaterialBinding {
-            sampling: MaterialSampling {
-                wrap: material.effective_wrap(),
-                pixelated: material.shows_pixels(),
-            },
+            samplings: samplings(material, self),
             base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
@@ -183,6 +180,30 @@ pub(super) fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> Mes
     }
 }
 
+/// How the base colour of `material` is read, and each of the [`MAPS`]. A map it lacks is read as its base colour is,
+/// so that two materials that show the same bind the same.
+fn samplings(material: &PbrMaterial, views: &MaterialViews) -> [MaterialSampling; 5] {
+    let first = MaterialSampling {
+        wrap: material.effective_wrap(),
+        pixelated: material.shows_pixels(),
+    };
+    let second = MaterialSampling {
+        wrap: material.second.wrap,
+        pixelated: material.second.pixelated,
+    };
+    let of = |map, view: &Option<wgpu::TextureView>| match view {
+        Some(_) if material.second.maps.contains(map) => second,
+        _ => first,
+    };
+    [
+        first,
+        of(MaterialMap::MetallicRoughness, &views.metallic_roughness),
+        of(MaterialMap::Normal, &views.normal),
+        of(MaterialMap::Emissive, &views.emissive),
+        of(MaterialMap::Occlusion, &views.occlusion),
+    ]
+}
+
 /// How `pbr.wgsl` reads the maps of a surface. The first two bits say where its finish is: `0` in the factors of the
 /// material, `1` in its map too, `2` nowhere, for no light reaches it. Each of the next is one of [`MAPS`], read at
 /// the second coordinates.
@@ -192,7 +213,7 @@ fn map_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
         (false, Some(_)) => 1,
         (false, None) => 0,
     };
-    let second = |(at, &map)| u8::from(material.second_uvs.contains(map)) << (at + 2);
+    let second = |(at, &map)| u8::from(material.second.maps.contains(map)) << (at + 2);
     f32::from(
         MAPS.iter()
             .enumerate()
