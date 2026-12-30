@@ -17,6 +17,7 @@ use flui_painting::{Canvas, DrawOp, TextConstraints, TextPainter};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::context::PaintContext;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{TreeNode, box_node, update_render_object};
 
 use crate::measured_children::drawn;
@@ -343,11 +344,11 @@ impl CustomPainter for Untidy {
 
 fn painted_by(painter: impl CustomPainter, foreground: Option<Rc<dyn CustomPainter>>) -> TreeNode {
     let size = Size::new(100.0, 20.0);
-    box_node(RenderCustomPaint::new(
+    box_node(Mounted::new(RenderCustomPaint::new(
         Some(Rc::new(painter)),
         foreground,
         size,
-    ))
+    )))
 }
 
 /// A painter that shapes text inside a bounded drawing shapes it for the rows that show, and only

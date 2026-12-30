@@ -63,22 +63,21 @@ impl<T: Render> Mounted<T> {
     /// The replaced values are left in `next`. Their `Drop` is user code: drop `next` once the
     /// render tree is no longer borrowed and the impact is applied.
     pub fn update(&mut self, next: &mut T) -> RenderUpdateImpact {
-        // A comparison is user code. Where one panics after the anchor was replaced, the node is
-        // still named in the anchor its configuration holds by then. A source brought by such an
-        // update is not listened to until the next one: listening runs code of the source.
-        let update = Renaming {
-            from: self.node.as_ref().and_then(|_| self.anchor().cloned()),
-            mounted: self,
-        };
-        let impact = update.mounted.configuration.update(next);
-        drop(update);
+        let from = self.node.as_ref().and_then(|_| self.anchor().cloned());
+        // A comparison is user code. One that panics has taken over some fields and told of none:
+        // the node is due everything, by the name and the sources its configuration holds by then.
+        let mut failure = FirstPanic::new();
+        let judged = failure.contain(|| self.configuration.update(next));
+        let mut impact =
+            judged.unwrap_or(RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS);
+        if let Some(node) = &self.node {
+            SubtreeAnchor::hand_over(from.as_ref(), self.anchor(), node.id());
+        }
         // The draft that waits may name a listener the update has replaced.
-        let impact = if self.recall.void_draft() {
-            impact | RenderUpdateImpact::LAYOUT
-        } else {
-            impact
-        };
-        impact | self.listen()
+        if self.recall.void_draft() {
+            impact |= RenderUpdateImpact::LAYOUT;
+        }
+        self.listen(impact, failure)
     }
 
     /// Where the last layout placed the child.
@@ -147,7 +146,7 @@ impl<T: Render> Mounted<T> {
         // What it had asked for went with the tree it left.
         let has_asked = self.recall.has_asked();
         self.node = Some(node);
-        let impact = self.listen();
+        let impact = self.listen(RenderUpdateImpact::NONE, FirstPanic::new());
         self.mark(impact);
         if has_asked && let Some(node) = &self.node {
             // The node is in the tree by now, so its mark is taken.
@@ -194,13 +193,23 @@ impl<T: Render> Mounted<T> {
     }
 
     /// Listens, while the node is mounted, to each source of its configuration it does not hear,
-    /// and answers what the values read by that mark.
-    fn listen(&mut self) -> RenderUpdateImpact {
-        let mut impact = RenderUpdateImpact::NONE;
+    /// and answers `owed` with what the values read by that mark.
+    ///
+    /// Listening runs code of the source: one that panics keeps no other unheard. Where `failure`
+    /// holds a panic by the end, the marks, lost with the answer, are made before it goes on.
+    fn listen(&mut self, owed: RenderUpdateImpact, mut failure: FirstPanic) -> RenderUpdateImpact {
+        let mut impact = owed;
         if let Some(node) = &self.node {
-            self.configuration
-                .visit_watched(&mut |field| impact |= field.listen(node));
+            self.configuration.visit_watched(&mut |field| {
+                if let Some(read) = failure.contain(|| field.listen(node)) {
+                    impact |= read;
+                }
+            });
+            if failure.is_held() {
+                failure.contain(|| self.mark(impact));
+            }
         }
+        failure.resume();
         impact
     }
 
@@ -215,20 +224,6 @@ impl<T: Render> Mounted<T> {
         T::HOOKS
             .identity
             .and_then(|identity| identity(&self.configuration))
-    }
-}
-
-/// An update of a node named in `from`, which its drop names in the anchor the update left.
-struct Renaming<'a, T: Render> {
-    from: Option<SubtreeAnchor>,
-    mounted: &'a mut Mounted<T>,
-}
-
-impl<T: Render> Drop for Renaming<'_, T> {
-    fn drop(&mut self) {
-        if let Some(node) = &self.mounted.node {
-            SubtreeAnchor::hand_over(self.from.as_ref(), self.mounted.anchor(), node.id());
-        }
     }
 }
 

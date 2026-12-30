@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::{IdMint, NativeViewId};
+use flui_native::testing::appkit;
 use flui_painting::styling::{Color, OpaqueColor};
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::native_view::{
@@ -47,8 +48,11 @@ struct Shown {
 
 impl Shown {
     fn open() -> Self {
+        let fixture = popups::Shown::open().0;
+        // A window follows its views in turns of its owner.
+        appkit::serve_turns(&fixture.platform);
         Self {
-            fixture: popups::Shown::open().0,
+            fixture,
             ids: IdMint::new(),
         }
     }
@@ -75,7 +79,8 @@ impl Shown {
         self.ask(NativeViewCommand::Mount(NativeViewMount::new(
             view, source, FIELD,
         )));
-        assert!(run_until(|| self.heard(view) == [NativeViewEvent::Ready]));
+        let is_ready = run_until(|| self.heard(view) == [NativeViewEvent::Ready]);
+        assert!(is_ready, "the window heard {:?}", self.heard(view));
         let field = made.take().expect("the source ran");
         (view, field)
     }

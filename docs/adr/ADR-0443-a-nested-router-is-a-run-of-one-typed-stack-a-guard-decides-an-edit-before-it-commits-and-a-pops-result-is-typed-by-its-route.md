@@ -745,7 +745,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
 - **`recheck` never keeps a refused entry.** It is the whole Router's, from a run's handle too, a
   covered one included. The guard runs over the flat stack bottom to top and
   stops at the first entry it does not admit. That entry and every entry above it leave in one
-  edit, committed before any other user code runs, whatever comes next, and their pending results resolve to `None`. A `Refuse` leaves the
+  edit, committed before any other user code runs, whatever comes next, and their pending results resolve to `None`. The
+  popups of the page that is then on top go too, as in a `go`. A `Refuse` leaves the
   stack cut there (`Recheck::Cut`). A `Redirect(target)` then goes to `target` from the cut stack,
   as a `go`: admitted, it answers `Recheck::Redirected`; refused or looping, the cut stack stays as
   it is (`Recheck::Cut`) and the refusal is logged with its chain. When the first entry not
@@ -1052,6 +1053,7 @@ pub enum PopOutcome { Popped, Refused }
   `recheck_goes_where_the_first_entry_is_redirected`,
   `a_recheck_takes_the_pages_that_left_off_the_screen`,
   `a_recheck_cut_takes_the_popup_of_the_page_that_leaves`,
+  `a_recheck_cut_takes_the_popup_of_the_page_it_comes_down_to`,
   `a_page_that_fails_as_it_leaves_leaves_no_refused_page_behind`,
   `a_popup_that_fails_as_a_recheck_dismisses_it_keeps_no_refused_entry`,
   `a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack`,
