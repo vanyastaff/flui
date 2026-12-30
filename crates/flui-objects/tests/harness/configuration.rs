@@ -339,11 +339,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderPopup::new(id))).child(leaf())
     }),
     ("RenderSkeleton", || {
-        box_node(RenderSkeleton::new(
+        box_node(Mounted::new(RenderSkeleton::new(
             Color::rgb(200, 200, 200),
             Some(ShimmerBand::new(Color::rgb(250, 250, 250))),
-            held(0.5),
-        ))
+            Rc::new(held(0.5)),
+        )))
     }),
     ("RenderShimmerMask", || {
         box_node(Mounted::new(RenderShimmerMask::new(Rc::new(held(Some(

@@ -99,6 +99,8 @@
 - **`flui-rendering`**: the hooks `hit_over_child` and `hit_under_child`, where a box that draws over its
   child or under it is hit itself, with the cursor there, and `semantics_regions`, the parts of its picture
   assistive technology is told of.
+- **`flui-rendering`**: `()` as a kind of children, for a box that has none: its `BoxLayout` says its size,
+  and it is hit in all of it until its hit hooks say otherwise.
 
 ### Changed
 
@@ -239,6 +241,10 @@
 - **`flui-objects`**: `RenderCustomPaint` is a configuration, mounted as
   `Mounted::new(RenderCustomPaint::new(painter, foreground_painter, preferred_size))` and changed by
   `Mounted::update`.
+- **`flui-objects`**: `RenderSkeleton` is a configuration, mounted as
+  `Mounted::new(RenderSkeleton::new(base, band, phase))` with the animation in an `Rc`, and changed by
+  `Mounted::update`. Its builders `with_corner_radius`, `with_width_factor` and `with_sweep` stand in
+  place of the setters, and its getters but `phase` are gone.
 
 ### Fixed
 
@@ -292,6 +298,8 @@
   no baseline.
 - **`flui-rendering`**: an object a render object listens to that panics as it is listened to no longer
   leaves the others of that node unheard, nor the node showing what it was before the update.
+- **`flui-rendering`**: a mark an animation or a subscription makes while the host is asked for a frame
+  rides that frame. An animation that changed at each such request asked for another without end.
 
 ### Removed
 
