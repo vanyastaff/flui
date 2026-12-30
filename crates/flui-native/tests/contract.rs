@@ -396,6 +396,10 @@ mod native_windows {
             a_control_chord_is_named_by_the_layout,
         ),
         (
+            "print_screen_is_pressed_and_released",
+            print_screen_is_pressed_and_released,
+        ),
+        (
             "consumed_alt_space_withdraws_its_system_char",
             consumed_alt_space_withdraws_its_system_char,
         ),
@@ -2034,6 +2038,42 @@ mod native_windows {
     // arrives here and still reports Dead.
     fn dead_key_survives_a_transient_focus_loss() {
         dead_key_reports_dead(DeadKeyCase::FocusReturnsWhileHeld);
+    }
+
+    /// Print Screen, of which Windows sends the release alone, is a press and
+    /// a release; one a program sends whole is told once.
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn print_screen_is_pressed_and_released() {
+        use flui_platform::input::keyboard::{Key, KeyPress, KeyState, NamedKey};
+
+        let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let window = open_shown(&platform);
+        let hwnd = hwnd_of(&window);
+        let told = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = Rc::clone(&told);
+        window.handler.react_to_input(move |event| {
+            if let Some(event) = event.as_keyboard()
+                && event.key == Key::Named(NamedKey::PrintScreen)
+            {
+                observed.borrow_mut().push(event.state);
+            }
+            DispatchEventResult::resolved(true, false)
+        });
+        let once = [KeyState::Down(KeyPress::First), KeyState::Up];
+        for messages in [&[WM_KEYUP][..], &[WM_KEYDOWN, WM_KEYUP]] {
+            for &message in messages {
+                let up = if message == WM_KEYUP { 0b11 << 30 } else { 0 };
+                let key = LPARAM(1 | (0x37 << 16) | (1 << 24) | up);
+                // SAFETY: integer key data for the fixture's own HWND on this
+                // thread's queue.
+                unsafe { PostMessageW(Some(hwnd), message, WPARAM(0x2C), key) }
+                    .expect("queue key message");
+                pump_translated(hwnd);
+            }
+            assert_eq!(*told.borrow(), once, "{messages:x?}");
+            told.borrow_mut().clear();
+        }
+        window.close_now();
     }
 
     /// A Control chord on a punctuation key is named by what the thread's

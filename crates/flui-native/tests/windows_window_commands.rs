@@ -3524,7 +3524,7 @@ fn a_window_shows_the_cursor_it_is_asked_for() {
     use flui_platform::{Cursor, CursorIcon, CursorImage};
     use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_IBEAM,
+        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_HELP, IDC_IBEAM,
         LoadCursorW, WM_MOUSEMOVE, WM_SETCURSOR,
     };
 
@@ -3552,6 +3552,7 @@ fn a_window_shows_the_cursor_it_is_asked_for() {
     // SAFETY: a system cursor by its ordinal, which the system owns.
     let system = |ordinal| unsafe { LoadCursorW(None, ordinal) }.expect("a system cursor");
     assert_eq!(shown(CursorIcon::Text.into()), system(IDC_IBEAM));
+    assert_eq!(shown(CursorIcon::Help.into()), system(IDC_HELP));
     assert!(shown(Cursor::Hidden).is_invalid(), "no cursor is shown");
 
     let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");

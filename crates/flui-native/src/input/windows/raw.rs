@@ -776,6 +776,18 @@ pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> Plat
     )
 }
 
+/// The press of the Print Screen key whose release is `message`: Windows keeps
+/// the press for its screenshot and sends the release alone, as GLFW 3.4
+/// (`win32_window.c`, "Key down is not reported for the Print Screen key") and
+/// SDL 3 (`SDL_windowsevents.c`) answer with a press of their own.
+pub(super) fn print_screen_press(message: KeyMessage, time: u64) -> PlatformInput {
+    let press = KeyMessage {
+        repeat: false,
+        ..message
+    };
+    key_down_event(press, Keystroke::Text(None), time)
+}
+
 /// Convert WM_KEYUP to W3C KeyboardEvent.
 ///
 /// No `WM_CHAR` pairs with a keyup, so the key is always the virtual-key

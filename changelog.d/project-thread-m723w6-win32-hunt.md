@@ -8,3 +8,6 @@
 - **Windows**: a fullscreen window covers its monitor again after the monitor's resolution changes, also
   while the window is minimized; it kept its old size before.
 - **Windows**: `WindowCommand::Activate` takes a minimized window out of the taskbar.
+- **Windows**: `CursorIcon::Help` shows the system's help cursor instead of the arrow.
+- **Windows**: Print Screen is a press and a release; Windows tells the release alone, so a shortcut on
+  the key never fired.

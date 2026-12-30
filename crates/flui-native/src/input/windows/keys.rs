@@ -421,6 +421,12 @@ pub fn taken_by_input_method(vk_code: u16) -> bool {
     vk_code == vk::PROCESSKEY
 }
 
+/// Whether `vk_code` is the Print Screen key, which Windows tells the release
+/// of alone.
+pub fn is_print_screen(vk_code: u16) -> bool {
+    vk_code == vk::SNAPSHOT
+}
+
 /// Whether a key message whose virtual key is `vk_code` carries a UTF-16 unit a
 /// program typed (`SendInput` with `KEYEVENTF_UNICODE`) and no key.
 pub fn is_typed_unit(vk_code: u16) -> bool {
