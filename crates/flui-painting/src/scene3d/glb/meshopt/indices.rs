@@ -71,8 +71,12 @@ enum Corner {
     Stated,
 }
 
-/// The `count` corners of a list of triangles.
-pub(super) fn unpack_triangles(mut stream: Stream<'_>, count: usize) -> Option<Vec<u32>> {
+/// The `count` corners of a list of triangles, each index in `stride` bytes, two or four.
+pub(super) fn unpack_triangles(
+    mut stream: Stream<'_>,
+    count: usize,
+    stride: usize,
+) -> Option<Vec<u8>> {
     if stream.byte()? != TRIANGLES || !count.is_multiple_of(3) {
         return None;
     }
@@ -85,7 +89,7 @@ pub(super) fn unpack_triangles(mut stream: Stream<'_>, count: usize) -> Option<V
         vertices: Recent::new(),
     };
     let mut edges = Recent::new();
-    let mut indices = Vec::with_capacity(count);
+    let mut indices = Vec::with_capacity(count * stride);
     for code in codes {
         let (high, low) = (code >> 4, code & 0xF);
         let triangle = if high < 0xF {
@@ -111,7 +115,9 @@ pub(super) fn unpack_triangles(mut stream: Stream<'_>, count: usize) -> Option<V
         let [a, b, c] = triangle;
         edges.push((c, b));
         edges.push((a, c));
-        indices.extend(triangle);
+        for index in triangle {
+            indices.extend_from_slice(&index.to_le_bytes()[..stride]);
+        }
     }
     corners.data.is_read().then_some(indices)
 }
@@ -150,28 +156,24 @@ fn unshared(code: u8, common: &[u8], corners: &mut Corners<'_>) -> Option<[u32; 
     Some([index(first)?, index(second)?, index(third)?])
 }
 
-/// `count` indices of no order.
-pub(super) fn unpack_sequence(mut stream: Stream<'_>, count: usize) -> Option<Vec<u32>> {
+/// `count` indices of no order, each in `stride` bytes, two or four.
+pub(super) fn unpack_sequence(
+    mut stream: Stream<'_>,
+    count: usize,
+    stride: usize,
+) -> Option<Vec<u8>> {
     if stream.byte()? != SEQUENCE {
         return None;
     }
     stream.take_tail(4)?;
     let mut last = [0_u32; 2];
     // Each has a byte at least.
-    let mut indices = Vec::with_capacity(count.min(stream.0.len()));
+    let mut indices = Vec::with_capacity(count.min(stream.0.len()) * stride);
     for _ in 0..count {
         let stored = stream.varint()?;
         let last = &mut last[(stored & 1) as usize];
         *last = last.wrapping_add(signed(stored >> 1));
-        indices.push(*last);
+        indices.extend_from_slice(&last.to_le_bytes()[..stride]);
     }
     stream.is_read().then_some(indices)
-}
-
-/// `indices` in `stride` bytes each, two or four.
-pub(super) fn stored(indices: &[u32], stride: usize) -> Vec<u8> {
-    let bytes = indices.iter().map(|index| index.to_le_bytes());
-    bytes
-        .flat_map(|index| index.into_iter().take(stride))
-        .collect()
 }

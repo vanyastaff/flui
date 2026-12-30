@@ -30,10 +30,10 @@ type Component = fn(&[u8]) -> f32;
 /// may stand for thousands of zeros, and many views may name them.
 const MAX_UNPACKED_BYTES: usize = MAX_GLB_BYTES;
 
-/// The bytes of a view, and how far apart its elements stand where they are not packed.
+/// The bytes of a view, and how far apart its elements stand where that is not side by side.
 struct View<'a> {
     /// `None` for a view of what the file does not hold: a range past the end of its binary chunk, another
-    /// buffer, or elements packed as this reader does not know.
+    /// buffer, or elements that are packed otherwise than they say.
     bytes: Option<Cow<'a, [u8]>>,
     stride: Option<usize>,
 }
@@ -337,18 +337,21 @@ impl<'a> View<'a> {
         let offset = number("byteOffset")?.unwrap_or(0);
         let length = number("byteLength")?.ok_or(GlbError::MalformedChunk)?;
         let stride = number("byteStride")?;
-        let bytes = if let Some(packed) = Packed::read(view)? {
-            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
-            let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
-            left.and_then(|left| {
-                *unpacked = left;
-                packed.unpack(binary).map(Cow::Owned)
-            })
-        } else {
-            let is_in_file = number("buffer")?.unwrap_or(0) == 0;
-            let end = offset.checked_add(length).filter(|_| is_in_file);
-            let bytes = end.and_then(|end| binary.get(offset..end));
-            bytes.map(Cow::Borrowed)
+        let bytes = match Packed::read(view)? {
+            Some(packed) if packed.is_readable() => {
+                let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+                let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
+                left.and_then(|left| {
+                    *unpacked = left;
+                    packed.unpack(binary).map(Cow::Owned)
+                })
+            }
+            _ => {
+                let is_in_file = number("buffer")?.unwrap_or(0) == 0;
+                let end = offset.checked_add(length).filter(|_| is_in_file);
+                let bytes = end.and_then(|end| binary.get(offset..end));
+                bytes.map(Cow::Borrowed)
+            }
         };
         Ok(Self { bytes, stride })
     }

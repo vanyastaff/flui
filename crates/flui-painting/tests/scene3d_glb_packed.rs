@@ -11,6 +11,7 @@ use crate::scene3d_contract::build_glb;
 type Vertex = ([f32; 3], [f32; 2]);
 
 const KHR: &str = "KHR_meshopt_compression";
+const EXT: &str = "EXT_meshopt_compression";
 
 /// Four vertices of twelve bytes: a place of three shorts, two bytes, and two shorts of a texture coordinate.
 #[rustfmt::skip]
@@ -82,19 +83,30 @@ fn read(
     } else {
         String::new()
     };
-    let json = format!(
-        r#"{{"asset":{{"version":"2.0"}},"extensionsRequired":["KHR_mesh_quantization","{KHR}"],
-        "buffers":[{{"byteLength":{total}}},{{"byteLength":{length}}}],
-        "bufferViews":[{{"buffer":1,"byteLength":{length}{apart},"extensions":{{"{KHR}":{{"buffer":0,
+    let views = format!(
+        r#"{{"buffer":1,"byteLength":{length}{apart},"extensions":{{"{KHR}":{{"buffer":0,
         "byteLength":{bytes},"byteStride":{stride},"count":{count},{stated}}}}}}},
-        {{"buffer":0,"byteOffset":{bytes},"byteLength":3}}],
-        "accessors":[{accessors}],"meshes":[{{"primitives":[{primitive}]}}],
-        "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
-        total = bytes + 3,
+        {{"buffer":0,"byteOffset":{bytes},"byteLength":3}}"#,
         length = stride.saturating_mul(count),
     );
-    let binary = [packed, &[0, 1, 2]].concat();
-    let scene = Scene3d::from_glb_bytes(&build_glb(&json, &binary))?;
+    mesh_of(&views, &[packed, &[0, 1, 2]].concat(), primitive, accessors)
+}
+
+/// The mesh of `primitives` over `accessors` of `views` of `binary`, and of a second buffer the file leaves out.
+fn mesh_of(
+    views: &str,
+    binary: &[u8],
+    primitives: &str,
+    accessors: &str,
+) -> Result<Mesh3d, GlbError> {
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"extensionsRequired":["KHR_mesh_quantization"],
+        "buffers":[{{"byteLength":{length}}},{{"byteLength":268435456}}],"bufferViews":[{views}],
+        "accessors":[{accessors}],"meshes":[{{"primitives":[{primitives}]}}],
+        "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+        length = binary.len(),
+    );
+    let scene = Scene3d::from_glb_bytes(&build_glb(&json, binary))?;
     Ok(scene.instances()[0].mesh.clone())
 }
 
@@ -345,20 +357,13 @@ fn a_filter_is_turned_back() {
 }
 
 /// Packed bytes that end early or late, name what never was, or are of a kind this reader does not know refuse
-/// the file, and so does a view that would unpack to more than a file may have.
+/// the file.
 ///
 /// Red-check: what is left over is passed over
 /// ```diff
 /// src/scene3d/glb/meshopt/attributes.rs
 /// -    stream.is_read().then_some(elements)
 /// +    Some(elements)
-/// ```
-///
-/// Red-check: a view unpacks to whatever it states
-/// ```diff
-/// src/scene3d/glb/buffers.rs
-/// -            let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
-/// +            let left = left.map(|bytes| unpacked.saturating_sub(bytes));
 /// ```
 #[test]
 fn packed_bytes_that_do_not_fit_refuse_the_file() {
@@ -369,10 +374,10 @@ fn packed_bytes_that_do_not_fit_refuse_the_file() {
         for length in 0..packed.len() {
             assert_eq!(read(&packed[..length]), refused, "{length} bytes");
         }
-        // One more before the tail.
+        // One more before the tail, which has 32 bytes in version 0 and 24 in version 1.
         let mut long = packed.to_vec();
-        long.insert(packed.len() - 32.min(packed.len() - 24), 0);
-        long.insert(20, 0);
+        let tail = if packed[0] == 0xA0 { 32 } else { 24 };
+        long.insert(packed.len() - tail, 0);
         assert_eq!(read(&long), refused, "{} bytes", long.len());
     }
     for (packed, mode, count) in [
@@ -402,11 +407,147 @@ fn packed_bytes_that_do_not_fit_refuse_the_file() {
         r#""mode":"POINTS""#,
         r#""mode":"ATTRIBUTES","filter":"QUATERNION""#,
         r#""mode":"ATTRIBUTES","filter":"UNKNOWN""#,
+        r#""mode":"ATTRIBUTES","filter":5"#,
         r#""mode":"ATTRIBUTES","byteOffset":4000000000"#,
     ] {
         let read = vertices((VERTICES_1, stated), (12, 4), (5123, 8));
         assert_eq!(read.err(), refused, "{stated}");
     }
-    let huge = vertices((VERTICES_1, ATTRIBUTES), (12, 1 << 40), (5123, 8));
-    assert_eq!(huge.err(), refused);
+}
+
+/// A view is read as it is packed where the file holds that, and else as it is stated beside it for a reader
+/// that does not unpack.
+///
+/// Red-check: a view that is packed elsewhere is not read where it stands
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -            Some(packed) if packed.is_readable() => {
+/// +            Some(packed) => {
+/// ```
+///
+/// Red-check: every buffer is the one in the file
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -                let end = offset.checked_add(length).filter(|_| is_in_file);
+/// +                let end = offset.checked_add(length).filter(|_| is_in_file || length > 0);
+/// ```
+///
+/// Red-check: a view may have another length than its elements
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -                let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+/// +                let left = packed.unpacked_bytes().filter(|&bytes| bytes >= length);
+/// ```
+///
+/// Red-check: each view may unpack to as much as all of them
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -                    *unpacked = left;
+/// +                    *unpacked = left.max(*unpacked);
+/// ```
+#[test]
+fn a_view_is_read_where_the_file_holds_it() {
+    let binary = [VERTICES_1, &[1; 48], &[0, 1, 2]].concat();
+    let packed = VERTICES_1.len();
+    // The second vertex is at 300 packed, and at 257 as the file states it beside that.
+    let second = |before: &str, view: &str| {
+        let views = format!(
+            r#"{before}{{"byteOffset":{},"byteLength":3,"buffer":0}},{{"byteStride":12,{view}}}"#,
+            packed + 48
+        );
+        let at = usize::from(!before.is_empty());
+        let accessors = format!(
+            r#"{{"bufferView":{},"componentType":5123,"type":"VEC3","count":4}},
+            {{"bufferView":{at},"componentType":5121,"type":"SCALAR","count":3}}"#,
+            at + 1
+        );
+        let primitive = r#"{"attributes":{"POSITION":0},"indices":1}"#;
+        let mesh = mesh_of(&views, &binary, primitive, &accessors)?;
+        Ok(mesh.vertices()[1].position[0])
+    };
+    let extension = |name: &str, buffer: usize, more: &str| {
+        format!(
+            r#""extensions":{{"{name}":{{"buffer":{buffer},"byteLength":{packed},"byteStride":12,
+            "count":4,"mode":"ATTRIBUTES"{more}}}}}"#
+        )
+    };
+    let beside = format!(r#""buffer":0,"byteOffset":{packed},"byteLength":48"#);
+    let elsewhere = r#""buffer":1,"byteLength":48"#;
+    let refused = Err(GlbError::InvalidAccessor);
+    for (view, expected) in [
+        (format!("{elsewhere},{}", extension(KHR, 0, "")), Ok(300.0)),
+        (format!("{elsewhere},{}", extension(EXT, 0, "")), Ok(300.0)),
+        (format!("{beside},{}", extension(KHR, 0, "")), Ok(300.0)),
+        (format!("{beside},{}", extension(KHR, 1, "")), Ok(257.0)),
+        (
+            format!("{beside},{}", extension(KHR, 0, r#","filter":"COLOR""#)),
+            Ok(257.0),
+        ),
+        (
+            format!("{elsewhere},{}", extension(KHR, 1, "")),
+            refused.clone(),
+        ),
+        (elsewhere.to_owned(), refused.clone()),
+        (
+            format!(r#""buffer":1,"byteLength":47,{}"#, extension(KHR, 0, "")),
+            refused.clone(),
+        ),
+    ] {
+        assert_eq!(second("", &view), expected, "{view}");
+    }
+
+    // The views of a file unpack to 268435456 bytes together.
+    let view = format!("{elsewhere},{}", extension(KHR, 0, ""));
+    for (count, expected) in [(16_777_213, Ok(300.0)), (16_777_214, refused)] {
+        let before = format!(
+            r#"{{"buffer":1,"byteLength":{},"extensions":{{"{KHR}":{{"buffer":0,"byteLength":0,
+            "byteStride":16,"count":{count},"mode":"ATTRIBUTES"}}}}}},"#,
+            count * 16
+        );
+        assert_eq!(
+            second(&before, &view),
+            expected,
+            "{count} elements before it"
+        );
+    }
+}
+
+/// A few packed bytes stand for millions of indices, which a file may name for two primitives and not for more.
+///
+/// Red-check: each primitive may have as many as all of them
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -        self.indices = left.ok_or(GlbError::InvalidAccessor)?;
+/// +        self.indices = left.map(|_| self.indices).ok_or(GlbError::InvalidAccessor)?;
+/// ```
+#[test]
+fn indices_many_primitives_name_are_counted_for_each() {
+    const INDICES: usize = 3_145_728;
+    // A block of 256 zeros has a byte.
+    let blocks = INDICES / 4 / 256;
+    let mut packed = vec![0xAA; 1 + blocks + 24];
+    packed[0] = 0xA1;
+    packed[1 + blocks..].fill(0);
+    let views = format!(
+        r#"{{"buffer":1,"byteLength":{INDICES},"extensions":{{"{KHR}":{{"buffer":0,"byteLength":{},
+        "byteStride":4,"count":{},"mode":"ATTRIBUTES"}}}}}}"#,
+        packed.len(),
+        INDICES / 4
+    );
+    let accessors = format!(
+        r#"{{"componentType":5126,"type":"VEC3","count":3}},{{"componentType":5126,"type":"VEC4","count":3}},
+        {{"bufferView":0,"componentType":5121,"type":"SCALAR","count":{INDICES}}}"#
+    );
+    let primitive = r#"{"attributes":{"POSITION":0,"NORMAL":0,"TANGENT":1},"indices":2}"#;
+    let read = |count| {
+        mesh_of(
+            &views,
+            &packed,
+            &vec![primitive; count].join(","),
+            &accessors,
+        )
+    };
+    let mesh = read(2).expect("two of them are within the limit");
+    assert_eq!(mesh.indices().len(), INDICES);
+    assert_eq!(read(3).err(), Some(GlbError::InvalidAccessor));
 }

@@ -44,7 +44,8 @@ impl Packed {
             return Ok(None);
         };
         let needed = |name| whole_number(stated, name)?.ok_or(GlbError::MalformedChunk);
-        let text = |name| stated.get(name).and_then(JsonValue::as_str);
+        let mode = stated.get("mode").and_then(JsonValue::as_str);
+        let filter = stated.get("filter").map_or(Some("NONE"), JsonValue::as_str);
         let stride = needed("byteStride")?;
         Ok(Some(Self {
             is_in_file: needed("buffer")? == 0,
@@ -52,8 +53,15 @@ impl Packed {
             length: needed("byteLength")?,
             stride,
             count: needed("count")?,
-            codec: Codec::try_new(text("mode"), text("filter"), stride),
+            codec: mode
+                .zip(filter)
+                .and_then(|(mode, filter)| Codec::try_new(mode, filter, stride)),
         }))
+    }
+
+    /// Whether the file holds them in a way this reader knows. The view may state them as they are as well.
+    pub(super) fn is_readable(&self) -> bool {
+        self.is_in_file && self.codec.is_some()
     }
 
     /// How many bytes its elements have, and `None` for more than this target can address.
@@ -61,11 +69,9 @@ impl Packed {
         self.count.checked_mul(self.stride)
     }
 
-    /// Its elements out of the binary chunk. `None` where they are not packed as the extension says.
+    /// Its elements out of `binary`, the chunk that holds them. `None` where they are not packed as the extension
+    /// says.
     pub(super) fn unpack(&self, binary: &[u8]) -> Option<Vec<u8>> {
-        if !self.is_in_file {
-            return None;
-        }
         let end = self.offset.checked_add(self.length)?;
         let stream = Stream(binary.get(self.offset..end)?);
         match self.codec? {
@@ -76,26 +82,20 @@ impl Packed {
                 }
                 Some(elements)
             }
-            Codec::Triangles => {
-                let indices = indices::unpack_triangles(stream, self.count)?;
-                Some(indices::stored(&indices, self.stride))
-            }
-            Codec::Indices => {
-                let indices = indices::unpack_sequence(stream, self.count)?;
-                Some(indices::stored(&indices, self.stride))
-            }
+            Codec::Triangles => indices::unpack_triangles(stream, self.count, self.stride),
+            Codec::Indices => indices::unpack_sequence(stream, self.count, self.stride),
         }
     }
 }
 
 impl Codec {
     /// The codec `mode` and `filter` name where it takes elements of `stride` bytes.
-    fn try_new(mode: Option<&str>, filter: Option<&str>, stride: usize) -> Option<Self> {
+    fn try_new(mode: &str, filter: &str, stride: usize) -> Option<Self> {
         let filter = match filter {
-            None | Some("NONE") => None,
-            Some(name) => Some(Filter::try_new(name, stride)?),
+            "NONE" => None,
+            name => Some(Filter::try_new(name, stride)?),
         };
-        match (mode?, filter, stride) {
+        match (mode, filter, stride) {
             ("ATTRIBUTES", filter, 4..=256) if stride.is_multiple_of(4) => {
                 Some(Self::Attributes(filter))
             }
