@@ -485,8 +485,8 @@ pub(crate) fn a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_pain
     assert_eq!(stage.frame(), shown);
     assert_eq!(
         stage.paints(),
-        vec![2, 2, 2, 1, 1],
-        "the hidden strips are clean, so the repaint of the window skips them",
+        vec![1; STRIPS],
+        "every strip is clean, so the repaint of the window calls none",
     );
 }
 
@@ -663,7 +663,7 @@ pub(crate) fn a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent
     assert_eq!(stage.frame(), vec![far_at(0, 0.0)]);
     assert_eq!(
         stage.paints(),
-        vec![2, 1, 1, 1, 2],
+        vec![1, 1, 1, 1, 2],
         "the mark reached the window, which painted the changed strip and skipped the clean ones",
     );
 
@@ -847,7 +847,7 @@ pub(crate) fn a_clip_that_does_not_bound_the_children_hides_none_of_them() {
         assert_eq!(stage.frame(), all, "{label}");
         stage.owner.mark_needs_paint(stage.window);
         assert_eq!(stage.frame(), all, "{label}");
-        assert_eq!(stage.paints(), vec![2; STRIPS], "{label}");
+        assert_eq!(stage.paints(), vec![1; STRIPS], "{label}");
     }
 }
 
@@ -1044,8 +1044,8 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         );
         assert_eq!(
             stage.paints(),
-            [paints, paints, paints, 1, paints],
-            "the paint walked the strips in view and down to the opacity, and skipped strip 3 \
+            [1, 1, 1, 1, paints],
+            "the paint walked down to the opacity, and called no other strip \
              ({route:?})",
         );
     }
@@ -1208,8 +1208,8 @@ pub(crate) fn a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipp
     let _ = stage.frame();
     assert_eq!(
         stage.paints(),
-        vec![2, 2, 2, 1, 1],
-        "the group's repaint skips its hidden strips",
+        vec![1; STRIPS],
+        "the group's repaint calls no clean strip",
     );
 
     stage.update_window(|window| window.scroll = 70.0);
@@ -1771,8 +1771,8 @@ pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
     );
     assert_eq!(
         stage.paints(),
-        [2, 2, 2, 1, 3],
-        "strip 3 was laid out as before and is skipped, strip 4 is measured and then painted",
+        [1, 1, 1, 1, 3],
+        "the others were laid out as before and are not called, strip 4 is measured and then painted",
     );
 }
 
@@ -2268,15 +2268,15 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
     );
     assert_eq!(
         stage.paints(),
-        [2, 1, 2, 2, 2],
-        "the pass painted the hidden strip 0 for its opacity and the shown strips, then unwound",
+        [2, 1, 1, 2, 1],
+        "the pass painted the hidden strip 0 for its opacity and the marked strip, then unwound",
     );
 
     let (pictures, _, _) = frame_after_failures(&mut stage);
     assert_eq!(pictures, shown);
     assert_eq!(
         stage.paints(),
-        [3, 2, 3, 3, 3],
+        [3, 2, 2, 3, 2],
         "the retry walked every strip, the hidden ones included",
     );
 

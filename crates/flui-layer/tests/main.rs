@@ -55,6 +55,8 @@ mod scene_effect_update;
 mod scene_links;
 #[path = "scene_reclaim.rs"]
 mod scene_reclaim;
+#[path = "splice.rs"]
+mod splice;
 #[path = "texture_registry.rs"]
 mod texture_registry;
 #[path = "track.rs"]

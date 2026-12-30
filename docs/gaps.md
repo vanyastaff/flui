@@ -1031,14 +1031,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A node that a frame leaves out of view between the settling and its report is not told, so its track stays until another track of the scene comes to rest while the node is in view.
 - The entry closes when a node that comes back into view after its track settled takes the track out, with a test.
 
-### A repaint walks every clean render object that is in view or under no clip
-
-> **Environments:** all · **Who it hurts:** Apps with a large boundary that is mostly in view or under no clip (a canvas, a dense dashboard, a long unclipped column), where one changed node costs the paint of the others · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A repaint of a boundary runs the `paint` of every render object in it that a fragment clip does not hide ([ADR-0490](adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) option 6). A chunk whose paint records what it recorded before keeps its recording ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §2), which saves the engine's work and not the walk.
-- No record decides the reuse of a clean subtree's entries without walking it: which flags say it is clean, and where its entries, effect slots and child slots lie in the previous content.
-- The entry closes when a record decides it and a perf scenario holds the paints of one changed node among clean ones in view.
-
 ### A hidden row that holds a repaint boundary or a transform is painted to learn its reach
 
 > **Environments:** all · **Who it hurts:** Apps whose eager rows each hold a scroll view, a spinner, a texture or a turned or scaled child, on the first frame of the page and on each frame of a resize · **Parity:** [Quality bar](platform-parity.md#quality-bar)

@@ -1359,6 +1359,77 @@ impl ContentBuilder {
         self.push(|parent| Entry::Slot { node, parent })
     }
 
+    /// Adds the entries `range` of `from` under the open effect, as they stand there: what a
+    /// painter records again where nothing changed since it recorded them. The chunks are
+    /// shared, and each effect takes a copy of the layer `from` holds for it.
+    ///
+    /// The range is a run of whole siblings with everything under them.
+    ///
+    /// # Panics
+    ///
+    /// When the range is not one of `from`. In debug builds also when it cuts the scope of an
+    /// effect, or holds entries of more than one parent.
+    pub fn splice(&mut self, from: &BoundaryContent, range: std::ops::Range<usize>) {
+        let base = self.entries.len();
+        let under = self.open.last().copied();
+        let entries = &from.stream.entries[range.clone()];
+        debug_assert!(
+            range.end == from.stream.entries.len()
+                || (from.stream.entries[range.end].parent())
+                    .is_none_or(|parent| parent.get() < range.start),
+            "BUG: a splice takes whole scopes"
+        );
+        let outside = |parent: Option<EntryIndex>| parent.is_none_or(|at| at.get() < range.start);
+        debug_assert!(
+            entries.first().is_none_or(|first| {
+                (entries.iter().map(Entry::parent).filter(|&at| outside(at)))
+                    .all(|parent| parent == first.parent())
+            }),
+            "BUG: a splice takes the children of one parent"
+        );
+        let moved = |parent: Option<EntryIndex>| match parent {
+            Some(at) if at.get() >= range.start => {
+                Some(EntryIndex::at(at.get() - range.start + base))
+            }
+            _ => under,
+        };
+        // The effects of a stream ascend by entry, so those of the range stand side by side.
+        let effects = &from.stream.effects;
+        let mut effect = effects.partition_point(|effect| effect.entry.get() < range.start);
+        self.entries.reserve(entries.len());
+        for entry in entries {
+            self.entries.push(match entry {
+                Entry::Effect {
+                    owner,
+                    ordinal,
+                    parent,
+                } => {
+                    self.layers.push(from.layers.effect(effect).clone());
+                    effect += 1;
+                    Entry::Effect {
+                        owner: *owner,
+                        ordinal: *ordinal,
+                        parent: moved(*parent),
+                    }
+                }
+                Entry::Chunk { chunk, parent } => Entry::Chunk {
+                    chunk: Arc::clone(chunk),
+                    parent: moved(*parent),
+                },
+                Entry::Slot { node, parent } => Entry::Slot {
+                    node: *node,
+                    parent: moved(*parent),
+                },
+            });
+        }
+    }
+
+    /// The entries added so far.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
     /// Where the content stands, for [`Self::truncate`] to return to.
     #[must_use]
     pub fn mark(&self) -> ContentMark {

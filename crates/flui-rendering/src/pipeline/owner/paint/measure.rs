@@ -129,6 +129,7 @@ impl PipelineOwner {
             inside,
         } = recorded;
         let PaintSite {
+            around,
             origin,
             space,
             anchor,
@@ -198,6 +199,7 @@ impl PipelineOwner {
                         anchor,
                         placed_as_before: false,
                         cull,
+                        around,
                     };
                     let measured =
                         self.measure_child(composer, child_id, child, site, children, inputs);
