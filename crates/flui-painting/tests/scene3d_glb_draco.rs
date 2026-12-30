@@ -225,12 +225,21 @@ fn a_packed_primitive_that_does_not_read_refuses_the_file() {
     assert_eq!(read(BOX, r#"{"POSITION":2}"#), refused, "no such attribute");
     assert_eq!(read(BOX, r#"{"POSITION":-1}"#), refused, "no number");
     let after = format!(r#"{primitive},{{"attributes":{{"POSITION":2}},"indices":3}}"#);
-    let file = file(BOX, position, &after, &accessors, &[0], true);
+    let after = file(BOX, position, &after, &accessors, &[0], true);
     assert_eq!(
-        mesh_of(&file).err(),
+        mesh_of(&after).err(),
         refused,
         "accessors that are not there"
     );
+    // Accessor 2 would be the positions as they are unpacked.
+    for beside in [
+        r#""attributes":{"POSITION":0,"NORMAL":2}"#,
+        r#""attributes":{"POSITION":0},"targets":[{"POSITION":2}]"#,
+    ] {
+        let primitive = format!(r#"{{{beside},"indices":1,PACKED}}"#);
+        let file = file(BOX, position, &primitive, &accessors, &[0], true);
+        assert_eq!(mesh_of(&file).err(), refused, "{beside}");
+    }
 }
 
 /// The three corners of a triangle and the numbers of them, unpacked.
@@ -247,7 +256,7 @@ const TRIANGLE: &str = r#"{"bufferView":1,"componentType":5126,"type":"VEC3","co
 /// Red-check: a stream is read where the file holds the same unpacked
 /// ```diff
 /// src/scene3d/glb/draco.rs
-/// -    if !is_required && copies.all(|at| at.as_usize().is_some_and(|at| buffers.names_view(at))) {
+/// -    if !is_required && copies.all(|at| at.as_usize().is_some_and(|at| buffers.holds(at))) {
 /// +    if is_required && copies.all(|_| false) {
 /// ```
 #[test]
@@ -266,6 +275,15 @@ fn a_file_that_does_not_require_draco_is_read_from_its_unpacked_copy() {
         read(broken, TRIANGLE, true),
         refused,
         "the extension says to read the stream"
+    );
+    let sparse = r#"{"componentType":5126,"type":"VEC3","count":3,"sparse":{"count":1,
+        "indices":{"bufferView":1,"byteOffset":37,"componentType":5121},
+        "values":{"bufferView":1,"byteOffset":12}}},
+        {"bufferView":1,"byteOffset":36,"componentType":5121,"type":"SCALAR","count":3}"#;
+    assert_eq!(
+        read(broken, sparse, false),
+        Ok(3),
+        "a copy that is mostly zeros"
     );
     let no_copy = [floats("VEC3", 24), floats("SCALAR", 36)].join(",");
     assert_eq!(

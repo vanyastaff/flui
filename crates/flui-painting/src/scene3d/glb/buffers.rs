@@ -135,9 +135,9 @@ impl<'a> Buffers<'a> {
         self.accessor(at).is_ok_and(|accessor| accessor.normalized)
     }
 
-    /// Whether the accessor `at` is over bytes of the file.
+    /// Whether the file holds elements of the accessor `at`: in a view, or apart from one over zeros.
     #[cfg(feature = "draco")]
-    pub(super) fn names_view(&self, at: usize) -> bool {
+    pub(super) fn holds(&self, at: usize) -> bool {
         self.accessor(at)
             .is_ok_and(|accessor| accessor.view.is_some())
     }

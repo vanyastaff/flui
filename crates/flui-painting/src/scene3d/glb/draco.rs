@@ -42,8 +42,20 @@ pub(super) fn unpack(
     let copies =
         (attributes.iter()).filter_map(|(name, at)| packed.contains_key(name).then_some(at));
     let mut copies = copies.chain(primitive.get("indices"));
-    if !is_required && copies.all(|at| at.as_usize().is_some_and(|at| buffers.names_view(at))) {
+    if !is_required && copies.all(|at| at.as_usize().is_some_and(|at| buffers.holds(at))) {
         return Ok(None);
+    }
+
+    // One past those of the file would mean one of what is unpacked here.
+    let targets = primitive.get("targets").and_then(JsonValue::as_arr);
+    let targets = targets.unwrap_or_default().iter();
+    let moved = targets
+        .filter_map(JsonValue::as_obj)
+        .flat_map(JsonObject::values);
+    let [_, accessors] = buffers.held();
+    let mut named_by_file = attributes.values().chain(moved);
+    if named_by_file.any(|at| at.as_usize().is_none_or(|at| at >= accessors)) {
+        return Err(GlbError::InvalidAccessor);
     }
 
     let view = whole_number(stated, "bufferView")?.and_then(|view| buffers.view(view));
