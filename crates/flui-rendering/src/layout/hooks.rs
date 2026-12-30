@@ -515,7 +515,8 @@ impl<T: Render> Hooks<T> {
         self
     }
 
-    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`].
+    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`], and for a box with
+    /// no children (`()`) the node itself.
     #[must_use]
     pub const fn hit(mut self, hook: fn(&T) -> Hit) -> Self {
         self.hit = Some(hook);

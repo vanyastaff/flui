@@ -933,7 +933,7 @@ by its own offset from the anchor (`PaintContext::paint_anchor`), so placeholder
 cut windows out of one band without an offscreen group around them. The band
 starts one band-width before the anchor's leading edge and ends past its
 trailing edge, so a repeating phase has no seam. Given a `RepeatTrack`
-(`set_sweep`) it paints once: the band as it begins, over all of its way, behind a
+(`with_sweep`) it paints once: the band as it begins, over all of its way, behind a
 clip of the placeholder's shape, moved by the raster side
 (`PaintContext::draw_in_motion`, ADR-0439 §2). Without a band or without an
 anchor the skeleton paints its flat base colour. `RenderShimmerMask` uses the

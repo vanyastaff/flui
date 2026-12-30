@@ -245,4 +245,58 @@ mod tests {
         assert!(!cell.undelivered.get(), "and settled");
         assert_eq!(*cell.value.borrow(), 0.5, "a new reading is still refused");
     }
+
+    // The tree sliver's reveals read through this type as they tick. A sample accepted while its
+    // wake failed is delivered at the next notification, whatever that one reads: a value the
+    // owner refuses, or nothing, since the read panics.
+    #[test]
+    fn an_owed_delivery_is_retried_whatever_the_next_read_gives() {
+        for read in [|_| f64::NAN, |_: f64| -> f64 { panic!("the read fails") }] {
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&wakes);
+            let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+            let anchor = owner.insert(Box::new(crate::RenderColoredBox::red(10.0, 10.0))
+                as Box<dyn flui_rendering::traits::RenderObject<BoxProtocol>>);
+            let handle = owner
+                .local_render_invalidation_handle(anchor)
+                .expect("just-inserted id must be live");
+            let controller = AnimationController::builder(Duration::from_millis(100)).build();
+            let parent: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
+            let halves = Halves(read);
+            let animation = flui_animation::Animatable::animate(halves, parent);
+            let mut sample =
+                AnimationSample::new(ProxyAnimation::new(Rc::new(animation)), 0.0, |value| {
+                    value.is_finite()
+                });
+            sample.attach(&handle, RenderUpdateImpact::PAINT);
+            owner.set_on_need_visual_update(move || {
+                assert_ne!(
+                    counted.fetch_add(1, Ordering::SeqCst),
+                    0,
+                    "the first wake fails"
+                );
+            });
+            let turn = |to: f64| {
+                flui_foundation::panic::catch(|| {
+                    controller.set_value(to).expect("no build is running");
+                })
+            };
+            assert!(turn(0.4).is_err());
+            let _ = turn(0.9);
+            assert_eq!(wakes.load(Ordering::SeqCst), 2);
+            assert_eq!(sample.get(), 0.4);
+        }
+    }
+
+    /// Progress as it is up to a half, and past it what the function gives.
+    #[derive(Debug, Clone, Copy)]
+    struct Halves(fn(f64) -> f64);
+
+    impl flui_animation::Animatable for Halves {
+        type Value = f64;
+
+        fn transform(&self, t: f64) -> f64 {
+            if t > 0.5 { (self.0)(t) } else { t }
+        }
+    }
 }

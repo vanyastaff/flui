@@ -205,7 +205,7 @@ impl<T: Render> Mounted<T> {
         }
         T::HOOKS
             .hit
-            .map_or(Hit::CHILD, |hit| hit(self.configuration()))
+            .map_or(T::Children::HIT, |hit| hit(self.configuration()))
     }
 
     /// Whether the child in `slot` is a part of the picture alone.
