@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30: the vertices of a mesh have a part in the alpha (ADR-0607).
 - **Supersedes:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   §2 only for what is covered where a texture is read past its first level
 - **Related:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
@@ -66,12 +67,15 @@ The coverage of a pixel is then one ramp about a middle:
 
 ```wgsl
 let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
-let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+let narrow = 2.0 * min(cutoff, max(whole - cutoff, 0.0)) + vertex_change;
+let ramp = mix(min(change, narrow), whole, texel.past);
 let share = clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0);
 ```
 
-`whole` is the alpha of a full texel. Where `past` is nothing this is the edge of ADR-0583. Where it is
-one, it is the alpha itself, which is the share of the pixel that is there.
+`whole` is the alpha of a full texel and `vertex_change` how much the vertices change it in a pixel (ADR-0607 §3).
+Where `past` is nothing this is the edge of ADR-0583. Where it is
+one, it is the alpha itself over `whole`, which is the share of the pixel that is there, but where the vertices take
+`whole` below the cutoff of the material. From a cutoff of nothing on, all of the surface is there.
 
 ### §3 The shader says how many samples a share is
 

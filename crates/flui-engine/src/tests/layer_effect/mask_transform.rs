@@ -5,6 +5,11 @@ use super::*;
 ///
 /// Red-check: take the way back through a 4x4 inverse again in `end_shader_mask`, and at some of
 /// these scales its last bit is off, the map is refused and the whole frame is.
+/// ```diff
+/// src/painter/shader_mask.rs
+/// -            let Some(inverse) = affine.inverted() else {
+/// +            let Some(inverse) = Some(ValidatedAffine::try_new(matrix.inverse())?) else {
+/// ```
 pub(super) fn a_mask_draws_under_every_scale_and_turn(renderer: &HeadlessRenderer) {
     let half = f64::from(SIDE) / 2.0;
     for step in 0..40_u32 {

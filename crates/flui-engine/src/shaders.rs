@@ -941,6 +941,16 @@ mod tests {
     /// once: no piece holds a copy of another.
     ///
     /// Red-check: make `CLIP_CARRIED` one `ShaderText::Piece` of a `concat!` of its four files.
+    /// ```diff
+    /// src/shaders.rs
+    /// -const CLIP_CARRIED: ShaderText = assembly![SDF, CLIP_SHAPE, CLIP_MASK_READ, CLIP];
+    /// +const CLIP_CARRIED: ShaderText = ShaderText::Piece(concat!(
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/sdf.wgsl")),
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/clip_shape.wgsl")),
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/clip_mask_read.wgsl")),
+    /// +    include_str!(concat!(env!("OUT_DIR"), "/wgsl/include/clip.wgsl")),
+    /// +));
+    /// ```
     #[test]
     fn a_piece_of_a_shader_is_linked_once() {
         fn collect(text: ShaderText, pieces: &mut BTreeSet<&'static str>) {
@@ -1146,6 +1156,12 @@ mod tests {
     /// as the warm-up reaches the pipeline. Read each member where it is used.
     ///
     /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    /// ```diff
+    /// src/shaders/effects/color_chain.wgsl
+    /// -        if u.stages[i].kind == 1u {
+    /// +        let stage = u.stages[i];
+    /// +        if stage.kind == 1u {
+    /// ```
     #[test]
     fn no_shader_copies_a_matrix_out_of_an_indexed_array() {
         use wgpu::naga::{Expression, Function, Handle, Module, TypeInner};

@@ -41,6 +41,23 @@ fn fill(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
 /// Red-check: leave a part of `filters::blur::uniforms` out for a shared pass (the interior,
 /// where the source or the target begins), or join inputs that meet
 /// (`FilterOp::take_input_of`).
+///
+/// ```diff
+/// src/filters/blur.rs
+/// -let interior = if index == 0 || shared.is_some() {
+/// +let interior = if index == 0 {
+/// ```
+///
+/// ```diff
+/// src/filters/blur.rs
+/// -origin[axis] +=
+/// -shared.source_at[axis] as f32 - shared.target_at[axis] as f32 * scale[axis];
+/// ```
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -|| parts.iter().any(|one| one.is_drawn_on_by(part))
+/// ```
 #[test]
 fn blurs_in_one_sheet_look_as_in_their_own() {
     const SIZE: (u32, u32) = (200, 150);
@@ -194,6 +211,12 @@ fn pictures_on_each_other_have_inputs_of_their_own() {
 /// takes an input of its own.
 ///
 /// Red-check: leave the ink out of `InputPart::is_drawn_on_by`.
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -self.own.meets(other.ink) || self.ink.meets(other.own)
+/// +self.own.meets(other.own)
+/// ```
 #[test]
 fn a_picture_under_the_rest_of_a_cut_one_has_an_input_of_its_own() {
     let wide = Rect::from_xywh(20.0, 20.0, 400.0, 100.0);
@@ -220,6 +243,13 @@ fn a_picture_under_the_rest_of_a_cut_one_has_an_input_of_its_own() {
 /// sheet of their own, and one segment shows both.
 ///
 /// Red-check: leave the room out of `OpenSheet::join`.
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -if texels > room {
+/// -return false;
+/// -}
+/// ```
 #[test]
 fn blurs_of_many_texels_take_a_sheet_after_another() {
     let half = Rect::from_xywh(0.0, 0.0, 640.0, 200.0);
@@ -243,6 +273,12 @@ fn blurs_of_many_texels_take_a_sheet_after_another() {
 /// the one before, hold no more than the attachment together.
 ///
 /// Red-check: count what a picture blurs in `OpenSheet::join` in place of what its input grows by.
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -(grown, SheetInput::Of(holder))
+/// +(texels_of(op.fb_dim), SheetInput::Of(holder))
+/// ```
 #[test]
 fn an_input_counts_the_texels_between_its_pictures() {
     let small = |at: f64| Rect::from_xywh(at, at, 40.0, 40.0);
@@ -305,7 +341,37 @@ fn turned(
 /// fewer passes.
 ///
 /// Red-check: leave the place of the source or of the target out of `ResamplePlan::between`, or the size of the
-/// shared texture, or give `ResamplePlan::guard` no texel.
+/// shared texture.
+///
+/// ```diff
+/// src/record/resample.rs
+/// -map: glam::DMat3::from_translation(source_at)
+/// -* self.map
+/// +map: self.map
+/// ```
+///
+/// ```diff
+/// src/record/resample.rs
+/// -moved(self.decal, source_at)
+/// +self.decal
+/// ```
+///
+/// ```diff
+/// src/record/resample.rs
+/// -* self.map
+/// -* glam::DMat3::from_translation(-target_at),
+/// +* self.map,
+/// @@
+/// -let target_at = glam::DVec2::from(target_at.map(f64::from));
+/// +let _ = target_at;
+/// ```
+///
+/// ```diff
+/// src/record/resample.rs
+/// -source_size,
+/// +source_size: self.source_size,
+///  ..self
+/// ```
 #[test]
 fn mapped_pictures_in_one_sheet_look_as_in_their_own() {
     const SIZE: (u32, u32) = (240, 180);
@@ -390,6 +456,13 @@ fn mapped_pictures_in_one_sheet_look_as_in_their_own() {
 /// drawn twice as large as they are, as many of these here, fill more than one sheet of the size of the window.
 ///
 /// Red-check: leave the input where its parent draws it in `FramePainter::open_projection`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -let origin = pivot + 2.0 * ((shown - pivot) / 2.0).round();
+/// +let _ = shown;
+/// +let origin = pivot;
+/// ```
 #[test]
 fn turned_cards_share_their_textures_and_passes() {
     let mut stage = Stage::new(WINDOW);

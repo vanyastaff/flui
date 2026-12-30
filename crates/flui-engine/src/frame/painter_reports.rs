@@ -260,9 +260,23 @@ mod tests {
     /// frame of the slot reports, a committed one with what it did and a
     /// skipped one empty; a lent scene and an undelivered frame withhold.
     ///
-    /// Red-check: drop the `delivers_counters` arm and the `NotShown` rows
-    /// report; report a lent scene and its rows do; map a frame with no
-    /// committed pass to `Committed` and the skipped rows move the baseline.
+    /// Red-check: drop the `delivers_counters` arm and the `NotShown` rows report.
+    /// ```diff
+    /// src/frame/painter_reports.rs
+    /// -            SlotFrame::Managed if !outcome.delivers_counters() => Self::Withheld,
+    /// ```
+    /// Report a lent scene and its rows do.
+    /// ```diff
+    /// src/frame/painter_reports.rs
+    /// -            SlotFrame::Lent => Self::Withheld,
+    /// +            SlotFrame::Lent => recorded.map_or(Self::Empty, |recorded| Self::Committed(*recorded)),
+    /// ```
+    /// Map a frame with no committed pass to `Committed` and the skipped rows move the baseline.
+    /// ```diff
+    /// src/frame/painter_reports.rs
+    /// -                recorded.map_or(Self::Empty, |recorded| Self::Committed(*recorded))
+    /// +                Self::Committed(recorded.copied().unwrap_or_default())
+    /// ```
     #[test]
     fn a_window_frame_reports_only_when_its_counters_are_delivered() {
         let mut recorded = RasterCounters::default();

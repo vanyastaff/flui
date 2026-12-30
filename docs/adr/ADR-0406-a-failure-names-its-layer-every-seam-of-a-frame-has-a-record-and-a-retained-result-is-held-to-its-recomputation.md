@@ -651,7 +651,8 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   caching none: `each_wrong_prediction_is_refused_alone`,
   `a_parent_is_held_to_the_baseline_it_forwards` and
   `a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`); the catalog holds
-  every row's boxes to it, `every_box_predicts_its_own_layout` (`flui-objects`).
+  every row's boxes to it, `every_box_predicts_its_own_layout` and
+  `every_box_predicts_its_own_layout_under_any_constraints` (`flui-objects`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
   `FLUI_TEST_CAPTURE_EVERY` set, costs what it costs with the variable unset, and only its last
   step leaves a capture.

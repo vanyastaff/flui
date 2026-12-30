@@ -140,9 +140,19 @@ mod tests {
     /// no draw that names one, and is the whole run or larger than that. So no
     /// two of one kind follow each other, and none could join the next.
     ///
-    /// Red-check: with the draws without a slot counted from the start of their
-    /// stretch and not from the last draw with one, two small ones apart are cut
-    /// off; with `>=` for `>`, a draw of exactly the bound is.
+    /// Red-check: keep the area of the draws without a slot across one that names a
+    /// slot, and draws apart add up and are cut off.
+    /// ```diff
+    /// src/replay/flush/clip_stretch.rs
+    ///              let plain = self.plain.take();
+    /// +            self.plain = plain.map(|(_, area)| (self.end, area));
+    /// ```
+    /// Red-check: cut with `>=` for `>`, and a draw of exactly the bound is cut off.
+    /// ```diff
+    /// src/replay/flush/clip_stretch.rs
+    /// -        let ends = self.slots && before + area > MAX_PLAIN_AREA;
+    /// +        let ends = self.slots && before + area >= MAX_PLAIN_AREA;
+    /// ```
     #[test]
     fn draws_without_a_slot_are_split_off_where_they_are_large() {
         let kinds = [

@@ -568,6 +568,7 @@ impl X11Windows {
                 support,
                 scale,
                 hints_rescaled: false,
+                kept_through_rescale: None,
                 resize_increments: None,
                 aspect_ratio: None,
                 asks_attention: false,

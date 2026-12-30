@@ -160,6 +160,7 @@ fn read_triangles(
     let uvs = named(&set)?.map(|at| buffers.quantized::<2>(at));
     let uvs = uvs.transpose()?;
     let uvs = uvs.map(|uvs| coordinates.place(uvs));
+    let colors = named("COLOR_0")?.map(|at| buffers.colors(at)).transpose()?;
     let joints = named("JOINTS_0")?
         .map(|at| buffers.joints(at))
         .transpose()?;
@@ -172,6 +173,7 @@ fn read_triangles(
         uvs.as_ref().map(Vec::len),
         joints.as_ref().map(Vec::len),
         weights.as_ref().map(Vec::len),
+        colors.as_ref().map(Vec::len),
     ];
     if lengths.into_iter().flatten().any(|length| length != count) {
         return Err(GlbError::InvalidAccessor);
@@ -218,6 +220,10 @@ fn read_triangles(
         mesh
     } else {
         mesh.and_then(|mesh| mesh.with_morph_targets(targets))
+    };
+    let mesh = match colors {
+        Some(colors) => mesh.and_then(|mesh| mesh.with_colors(colors)),
+        None => mesh,
     };
     let mesh = mesh.map_err(|_| GlbError::InvalidAccessor)?;
     let (joints, weights) = match (joints, weights) {

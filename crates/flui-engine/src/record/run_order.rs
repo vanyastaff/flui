@@ -584,8 +584,19 @@ mod tests {
     /// the kind goes on to the later one, and no empty run is left where it was.
     /// It stays where it is when a draw between them covers it.
     ///
-    /// Red-check: with the last run kept in place, the circles are two runs; with
-    /// the run it leaves behind kept, there are three.
+    /// Red-check: with the last run kept in place, the circles are two runs.
+    /// ```diff
+    /// src/record/run_order.rs
+    /// -                if self.boxes.apart_since(last.since, last.place, last.ink) {
+    /// +                if false {
+    /// ```
+    ///
+    /// Red-check: with the run it leaves behind kept, there are three.
+    /// ```diff
+    /// src/record/run_order.rs
+    /// -        if moved {
+    /// +        if false {
+    /// ```
     #[test]
     fn a_run_goes_on_to_the_next_of_its_kind() {
         let over = Draw::Circle([48, 0, 8, 8]);
@@ -607,6 +618,11 @@ mod tests {
     ///
     /// Red-check: with one box around both, the cards and the titles after the
     /// first are runs of their own, four in place of two.
+    /// ```diff
+    /// src/record/run_order.rs
+    /// -                    for ink in [before, ink] {
+    /// +                    for ink in [before.union(ink)] {
+    /// ```
     #[test]
     fn a_run_that_goes_on_meets_nothing_between_its_draws() {
         let draws = [
@@ -779,6 +795,11 @@ mod tests {
     /// Red-check: measure the recording's runs with `ink_of`, and one recorded
     /// while an edge of the viewport cut it keeps the cut box where nothing
     /// cuts it.
+    /// ```diff
+    /// src/record/cache/capture.rs
+    /// -                ink: self.ink_under_no_scissor(&run),
+    /// +                ink: self.ink_of(&run),
+    /// ```
     #[test]
     fn a_spliced_run_holds_the_box_a_measurement_finds() {
         let draws = [
@@ -813,8 +834,19 @@ mod tests {
     /// so that none of its own runs names them, holds their box too: the run
     /// they join where they are spliced is measured again for none of it.
     ///
-    /// Red-check: with `grown_batch` left `None` no run draws the paths, and with
-    /// `grown_resident_batch` left `None` none draws the meshes.
+    /// Red-check: with `grown_batch` left `None` no run draws the paths.
+    /// ```diff
+    /// src/record/cache/capture.rs
+    /// -            grown_batch,
+    /// +            grown_batch: None,
+    /// ```
+    ///
+    /// Red-check: with `grown_resident_batch` left `None` none draws the meshes.
+    /// ```diff
+    /// src/record/cache/capture.rs
+    /// -            grown_resident_batch,
+    /// +            grown_resident_batch: None,
+    /// ```
     #[test]
     fn a_spliced_run_holds_the_box_of_draws_that_grew_a_batch() {
         for draw in [Draw::Path, Draw::Mesh] {
@@ -843,9 +875,27 @@ mod tests {
     /// move or after it, 2^20 pixels out. Drawn where it was recorded it is
     /// the mesh it was.
     ///
-    /// Red-check: with every box moved, however far `farthest` is, or with
-    /// the bound at 2^21, or the move left out of it, a moved mesh keeps the
-    /// box of where it was recorded, moved.
+    /// Red-check: with every box moved, however far `farthest` is, a moved mesh
+    /// keeps the box of where it was recorded, moved.
+    /// ```diff
+    /// src/record/cache/capture.rs
+    /// -            Some(by) if self.farthest + by.longest() < NEAR => ink.shifted(by),
+    /// +            Some(by) if self.farthest + by.longest() < f32::INFINITY => ink.shifted(by),
+    /// ```
+    ///
+    /// Red-check: put the bound at 2^21.
+    /// ```diff
+    /// src/record/cache/capture.rs
+    /// -        const NEAR: f32 = (1_u32 << 20) as f32;
+    /// +        const NEAR: f32 = (1_u32 << 21) as f32;
+    /// ```
+    ///
+    /// Red-check: leave the move out of the bound.
+    /// ```diff
+    /// src/record/cache/capture.rs
+    /// -            Some(by) if self.farthest + by.longest() < NEAR => ink.shifted(by),
+    /// +            Some(by) if self.farthest < NEAR => ink.shifted(by),
+    /// ```
     #[test]
     fn a_mesh_from_far_off_the_target_is_measured_where_it_lands() {
         const BOUND: f32 = 1_048_576.0;
@@ -882,6 +932,11 @@ mod tests {
     ///
     /// Red-check: compare the edges alone in `holds_ink`, and the debug check
     /// of `RunOrder::join` refuses the empty box.
+    /// ```diff
+    /// src/record/ink.rs
+    /// -        let slack = |edge: f32| SAMPLE + edge.abs() * f32::EPSILON;
+    /// +        let slack = |edge: f32| edge * 0.0;
+    /// ```
     #[test]
     fn a_run_that_rounds_over_the_edge_of_its_scissor_holds_nothing() {
         let recording = recording_after(&[], |segment| {
@@ -1082,6 +1137,11 @@ mod tests {
     /// them reads a mask or takes another blend.
     ///
     /// Red-check: with `cut_alike` true of a mask, the clip that is one joins.
+    /// ```diff
+    /// src/record/run_order.rs
+    /// -    match [last, next].map(|run| run.form == ClipForm::Mask) {
+    /// +    match [last, next].map(|_| false) {
+    /// ```
     #[test]
     fn a_run_joins_one_whose_clip_is_in_its_draws_and_of_its_blend() {
         let open = ClipChain::default();

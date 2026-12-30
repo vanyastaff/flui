@@ -4,11 +4,12 @@ use super::{PbrMaterial, SurfaceContent};
 use crate::paint::Image;
 
 /// How the alpha of a [`PbrMaterial`]'s base colour, its texture's times that
-/// of [`base_color`](PbrMaterial::base_color), is read.
+/// of [`base_color`](PbrMaterial::base_color) and that of the [colours of the mesh](super::Mesh3d::with_colors),
+/// is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum AlphaMode {
-    /// A painted surface: where its texture is not opaque it blends over what was drawn before it,
+    /// A painted surface: where its texture or its vertices are not opaque it blends over what was drawn before it,
     /// and a base colour whose own alpha is below one makes the whole of it translucent.
     #[default]
     Painted,
@@ -29,9 +30,10 @@ pub enum AlphaMode {
 }
 
 impl PbrMaterial {
-    /// Whether a surface of this material is there at `uv`, for a ray: everywhere but in the holes of a
+    /// Whether a surface of this material is there at `uv`, where its vertices let through `share` of its alpha,
+    /// for a ray: everywhere but in the holes of a
     /// cut-out, which are where the shader finds them from near.
-    pub(super) fn is_there(&self, uv: [f32; 2]) -> bool {
+    pub(super) fn is_there(&self, uv: [f32; 2], share: f32) -> bool {
         let AlphaMode::Cutout { cutoff } = self.alpha_mode else {
             return true;
         };
@@ -39,7 +41,7 @@ impl PbrMaterial {
             Some(SurfaceContent::Image(image)) => alpha_between_texels(image, uv).unwrap_or(1.0),
             Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_)) | None => 1.0,
         };
-        f64::from(self.base_color[3]) * texel >= f64::from(cutoff)
+        f64::from(self.base_color[3]) * f64::from(share) * texel >= f64::from(cutoff)
     }
 }
 

@@ -105,6 +105,12 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
 /// frame leaves: a patch at another scale would stand out of the picture around it.
 ///
 /// Red-check: judge the magnification over `FramePainter::clip_bounds`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -.largest_scale(viewport)
+/// +.largest_scale(self.clip_bounds())
+/// ```
 #[test]
 fn a_projective_layers_scale_does_not_follow_its_clip() {
     let map_under = |clip: Rect<f64>| {
@@ -194,6 +200,12 @@ fn a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check() 
 /// its derivatives over the same quads of pixels, wherever the layer shows.
 ///
 /// Red-check: round the move to whole pixels in `FramePainter::open_projection`.
+///
+/// ```diff
+/// src/painter/projective.rs
+/// -let origin = pivot + 2.0 * ((shown - pivot) / 2.0).round();
+/// +let origin = pivot + (shown - pivot).round();
+/// ```
 #[test]
 fn a_projective_layers_input_moves_by_an_even_number_of_pixels() {
     let (device, queue) = crate::tests::support::test_device_and_queue("Projective move");

@@ -168,8 +168,18 @@ fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
 /// and after it: no copy, no texture and, but for triangles of the application, a gradient over a
 /// path and the paths of a mode whose coverage no pipeline of one source keeps apart, one sample.
 ///
-/// Red-check: seal the segment after a draw of another mode than `SrcOver`, or answer
+/// Red-check: draw a shape under another mode than `SrcOver` apart, or answer
 /// `TessEdges::Free` for a rectangle on whole pixels.
+/// ```diff
+/// src/record/batches.rs
+/// -if !target.blends.draws_in_place(key.blend_mode()) {
+/// +if key.blend_mode() != BlendMode::SrcOver {
+/// ```
+/// ```diff
+/// src/record/batches/shapes.rs
+/// -crate::record::command_ir::TessEdges::OnPixels,
+/// +crate::record::command_ir::TessEdges::Free,
+/// ```
 #[test]
 fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
     for (sources, mut stage) in stages() {
@@ -229,7 +239,13 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
 /// An image, a filtered one and a layer need no copy of what is under
 /// them where the device draws their mode in place, whole or cut smoothly by a clip.
 ///
-/// Red-check: answer `mode.is_advanced()` for `reads_destination` in `replay/composite.rs`.
+/// Red-check: answer `mode.is_advanced()` for whether the quad of a layer reads what is beneath
+/// it.
+/// ```diff
+/// src/record/command_ir/external.rs
+/// +let reads_beneath = blend.is_advanced();
+///  if reads_beneath && coloring.filter.is_some() {
+/// ```
 #[test]
 fn a_layer_under_a_mode_drawn_in_place_copies_nothing() {
     for (sources, mut stage) in stages() {
@@ -272,6 +288,11 @@ fn a_layer_under_a_mode_drawn_in_place_copies_nothing() {
 /// under them and that part of their mode's result, under every mode.
 ///
 /// Red-check: leave `coverage` out of `destination_weight` in `include/fragment_weighted.wgsl`.
+/// ```diff
+/// src/shaders/include/fragment_weighted.wgsl
+/// -sources.destination_weight = vec4<f32>(1.0 - coverage) + coverage * weight;
+/// +sources.destination_weight = weight;
+/// ```
 #[test]
 fn a_clip_through_a_pixel_mixes_what_an_image_leaves_with_what_was_there() {
     let color = Color::rgba(200, 120, 60, 160);
@@ -333,8 +354,13 @@ fn a_clip_through_a_pixel_mixes_what_an_image_leaves_with_what_was_there() {
 /// rounded clip, leave what `Color::blend` gives for them one after another. The sampled pixels
 /// lie at least three pixels from every edge.
 ///
-/// Red-check: let a run join an earlier one past a draw of another mode, or draw two operations
-/// of one mode in one pass of their own.
+/// Red-check: let every run join an earlier one of its kind in `RunOrder::join`, those that read
+/// what is beneath them included.
+/// ```diff
+/// src/record/run_order.rs
+/// -let joins = joins(segment, &run.kind);
+/// +let joins = true;
+/// ```
 #[test]
 fn operations_of_every_mode_in_any_order_leave_what_color_blend_does() {
     const OPERATIONS: u32 = 10;
@@ -416,6 +442,13 @@ fn operations_of_every_mode_in_any_order_leave_what_color_blend_does() {
 /// of their kind under a smooth clip stay in the passes before and after it.
 ///
 /// Red-check: answer `EdgeBlend::Folded` for every mode, and each neighbour is isolated.
+/// ```diff
+/// src/record/command_ir.rs
+///  fn of(mode: BlendMode) -> Self {
+/// +if true {
+/// +return Self::Folded;
+/// +}
+/// ```
 #[test]
 fn a_draw_mixed_apart_takes_no_neighbour_into_passes_of_its_own() {
     for (sources, mut stage) in stages() {
@@ -492,6 +525,11 @@ fn the_triangles_of_a_mesh_blend_one_after_another() {
 /// A stroke that crosses itself blends once where it does, under a mode drawn in place.
 ///
 /// Red-check: answer `SingleCoverage::NotNeeded` for an opaque `Multiply` stroke.
+/// ```diff
+/// src/record/batches.rs
+/// -mode if mode == BlendMode::SrcOver || !blends.draws_in_place(mode) => {
+/// +mode if mode == BlendMode::SrcOver || mode == BlendMode::Multiply || !blends.draws_in_place(mode) => {
+/// ```
 #[test]
 fn a_stroke_that_crosses_itself_blends_once() {
     for (sources, mut stage) in stages() {
@@ -533,6 +571,11 @@ fn a_stroke_that_crosses_itself_blends_once() {
 /// on the edge of the clip is cleared by as many of them.
 ///
 /// Red-check: answer `false` in `is_mixed_alone`, and the first two are cleared as one.
+/// ```diff
+/// src/record/command_ir.rs
+/// -EdgeBlend::of(mode) != EdgeBlend::Folded
+/// +false
+/// ```
 #[test]
 fn copies_of_a_shape_mixed_apart_are_an_operation_each() {
     let round = |x: f64| {

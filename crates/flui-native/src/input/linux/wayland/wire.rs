@@ -488,7 +488,8 @@ pub enum SeatEvent {
         modifiers: Modifiers,
     },
     /// `seat`'s keyboard left its window: the modifiers it held no longer
-    /// reach the window, whose next readings carry none until it returns.
+    /// reach the window, whose next readings carry none until the compositor
+    /// tells them again, as the keyboard returns or before it does.
     KeyboardLeft(SeatKey),
     /// The compositor removed `seat`: every device of it goes, the
     /// sequences its devices held open ending as removed.
@@ -824,7 +825,8 @@ impl SeatAssembly {
     }
 
     /// What the keyboard of `device`'s seat holds; none for a device of no
-    /// seat announced, or of one whose keyboard is in no window.
+    /// seat announced, or of one the compositor told none since its keyboard
+    /// left a window.
     fn modifiers_of(&self, device: NativeDevice) -> Modifiers {
         self.seats
             .iter()

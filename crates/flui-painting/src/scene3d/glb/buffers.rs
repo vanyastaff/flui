@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use flui_foundation::geometry::Matrix4;
 
-use super::super::{mesh::MAX_MESH_INDICES, morph::unit};
+use super::super::{mesh::MAX_MESH_INDICES, morph::unit, vertex_color::VertexColor3d};
 use super::{
     GlbError, MAX_GLB_BYTES,
     json::{JsonObject, JsonValue, whole_number},
@@ -150,6 +150,23 @@ impl<'a> Buffers<'a> {
             return Err(GlbError::InvalidAccessor);
         }
         self.normalized(at)
+    }
+
+    /// The colours of vertices, of four shares or of three with all of its alpha: floats, or integers without a
+    /// sign.
+    pub(super) fn colors(&self, at: usize) -> Result<Vec<VertexColor3d>, GlbError> {
+        let accessor = self.accessor(at)?;
+        if matches!(accessor.component_type, BYTE | SHORT) {
+            return Err(GlbError::InvalidAccessor);
+        }
+        if accessor.components == 3 {
+            let colors = self.normalized(at)?.into_iter();
+            return Ok(colors
+                .map(|[red, green, blue]| VertexColor3d::linear([red, green, blue, 1.0]))
+                .collect());
+        }
+        let colors = self.normalized(at)?.into_iter();
+        Ok(colors.map(VertexColor3d::linear).collect())
     }
 
     /// Vectors of `N` parts, each a float or an integer whose largest is `1`: rotations, weights.

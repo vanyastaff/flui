@@ -64,6 +64,7 @@ pub mod session;
 pub mod steps;
 #[cfg(all(feature = "testing", any(unix, windows)))]
 pub mod testing;
+pub mod time_line;
 pub mod trace;
 mod window;
 

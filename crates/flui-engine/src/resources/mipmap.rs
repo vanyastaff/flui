@@ -395,8 +395,13 @@ mod tests {
     /// A pipeline one generator had to wait for is ready for every other of the device, and one
     /// generator asks the device's table once.
     ///
-    /// Red-check: make `MipmapPipeline::find` create its pipeline outside the table and the
-    /// second generator builds three.
+    /// Red-check: have each generator find its pipelines in a table of its own,
+    /// and the second generator builds three.
+    /// ```diff
+    /// src/resources/mipmap.rs
+    /// -            .get_or_init(|| kind.find(self.source.on_frame(device, &self.demanded)));
+    /// +            .get_or_init(|| kind.find(PipelineSource::default().on_frame(device, &self.demanded)));
+    /// ```
     #[test]
     fn a_generator_finds_the_pipelines_another_built() {
         // An encoder asks the device for its queue, which lives as long as this handle.
@@ -423,6 +428,11 @@ mod tests {
     /// The warm-up asks for the wide pipelines only where the adapter can draw with them.
     ///
     /// Red-check: drop the condition in `MipmapPipeline::later`.
+    /// ```diff
+    /// src/resources/mipmap.rs
+    /// -                .filter(move |_| can_mipmap_wide),
+    /// +                .filter(|_| true),
+    /// ```
     #[test]
     fn a_wide_pipeline_is_asked_for_ahead_only_where_it_can_be_drawn() {
         for can_mipmap_wide in [false, true] {

@@ -167,8 +167,9 @@ fn a_normal_turns_with_its_target() {
 /// Red-check: a mesh given joints has no targets
 /// ```diff
 /// src/scene3d/mesh.rs
-/// -        let morph = self.morph.clone();
-/// +        let morph = None;
+/// -            skin: Some(skin),
+/// +            skin: Some(skin),
+/// +            morph: None,
 /// ```
 #[test]
 fn joints_bend_what_the_targets_made() {

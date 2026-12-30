@@ -111,7 +111,18 @@ fn assert_rows(pixels: &[u8], what: &str, expected: impl Fn(u32, u32) -> f32) {
 ///
 /// Red-check: drop the square from `falloff` in `pbr.wgsl` (divide by the
 /// distance) and the point rows miss by tens of levels away from the
-/// centre; drop the square from `ramp * ramp` and the spot's edge brightens.
+/// centre.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        let falloff = window * window / max(distance_sq, 1e-4);
+/// +        let falloff = window * window / max(sqrt(distance_sq), 1e-4);
+/// ```
+/// Drop the square from `ramp * ramp` and the spot's edge brightens.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        let strength = nDotL * falloff * ramp * ramp;
+/// +        let strength = nDotL * falloff * ramp;
+/// ```
 #[test]
 fn point_and_spot_lights_fall_off_by_the_inverse_square_and_the_cone() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -171,8 +182,19 @@ fn point_and_spot_lights_fall_off_by_the_inverse_square_and_the_cone() {
 /// smooth one nearly all of it, a rough one less.
 ///
 /// Red-check: scale the specular by `f0` alone in `pbr.wgsl`
-/// (`let fr = f0;`) and both halves show `c`; swap the table's
-/// coordinates and the rough half reads the smooth half's terms.
+/// (`let fr = f0;`) and both halves show `c`.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let fr = f0 * dfg.x + vec3<f32>(dfg.y);
+/// +    let fr = f0;
+/// ```
+/// Swap the table's coordinates and the smooth half reads the terms of a
+/// rough one.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
+/// +    let dfg = textureSampleLevel(dfg_table, clamped_sampler, vec2<f32>(perceptual_roughness, nDotV), 0.0).rg;
+/// ```
 #[test]
 fn a_uniform_environment_reflects_its_radiance_scaled_by_the_dfg_table() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -220,6 +242,11 @@ fn a_uniform_environment_reflects_its_radiance_scaled_by_the_dfg_table() {
 ///
 /// Red-check: read the `x` coefficient with `d.z` in `evalRadianceSh` and
 /// both faces show `L(0,0)·Y(0,0)`.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let l1 = sh[1].xyz * (0.488603 * d.y) + sh[2].xyz * (0.488603 * d.z) + sh[3].xyz * (0.488603 * d.x);
+/// +    let l1 = sh[1].xyz * (0.488603 * d.y) + sh[2].xyz * (0.488603 * d.z) + sh[3].xyz * (0.488603 * d.z);
+/// ```
 #[test]
 fn spherical_harmonic_radiance_lights_each_face_by_its_normal() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -261,8 +288,27 @@ fn spherical_harmonic_radiance_lights_each_face_by_its_normal() {
 /// them, times the light's intensity and the DFG terms. In a room that is red toward `+X`, green
 /// toward `+Y` and blue behind the camera, the smoothest metal shows an edge and the roughest none.
 ///
-/// Red-check: read `n` in place of `r_dir` in `pbr.wgsl`; leave the intensity out; drop the
-/// `mipmap_filter` of the clamped sampler, which moves every roughness between two levels.
+/// Red-check: read `n` in place of `r_dir` in `pbr.wgsl`.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        env_reflected = textureSampleLevel(environment_map, clamped_sampler, r_dir, level).rgb
+/// +        env_reflected = textureSampleLevel(environment_map, clamped_sampler, n, level).rgb
+/// ```
+/// Leave the intensity out.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -            * scene_u.headroom.y;
+/// +            * 1.0;
+/// ```
+/// Drop the `mipmap_filter` of the clamped sampler, which moves every
+/// roughness between two levels.
+/// ```diff
+/// src/replay/scene3d/bindings.rs
+///  label: Some("FLUI Scene3d Trilinear Clamp Sampler"),
+///  mag_filter: wgpu::FilterMode::Linear,
+///  min_filter: wgpu::FilterMode::Linear,
+/// -mipmap_filter: wgpu::MipmapFilterMode::Linear,
+/// ```
 #[test]
 fn a_metal_mirrors_the_environment_map_at_its_roughness() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -369,8 +415,13 @@ fn three_sided_room() -> EnvironmentMap {
 /// byte for byte, and every cell's centre shows its analytic radiance, at
 /// half strength where it is translucent.
 ///
-/// Red-check: skip the punctual loop in `pbr.wgsl` (`counts.z` read as 0)
+/// Red-check: skip the punctual loop in `pbr.wgsl` (`counts.y` read as 0)
 /// and every cell is black.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -        if (i >= scene_u.counts.y) {
+/// +        if (i >= 0u) {
+/// ```
 #[test]
 fn a_thousand_instances_lit_by_point_and_spot_lights_draw_their_analytic_radiance() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
