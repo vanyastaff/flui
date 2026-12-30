@@ -1,7 +1,7 @@
 //! A lazy list on the screen against the rows it was given.
 //!
-//! [`ListView::builder`] builds the rows near its viewport, guesses the extents of the others and
-//! corrects its offset as it learns them. The model knows every extent, so it does not need the
+//! A lazy list builds the rows near its viewport, guesses the extents of the others where nothing tells
+//! it, and corrects its offset as it learns them. The model knows every extent, so it does not need the
 //! list's: after each frame at rest it holds what is shown to the rows themselves. They stand one
 //! after another in their order, at their own extents; they cover the viewport where there are
 //! enough of them; the first is at the top where the offset is at its start and the last at the

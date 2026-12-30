@@ -520,15 +520,17 @@ measured state.
 | Ownership and leaks | `DropLedger`, `Recorder<V>`, the teardown checks of §7 | `binding.dart:2638` |
 | Panics and containment | `try_*` returning `TestError::FrameFailed`; one channel | `takeException`; two channels there (#151965) |
 | Cost | `Tester::measure` over `flui_testing::perf::measure` and `perf::Baselines` (ADR-0396); `Tester::trace` on a device | `traceAction`, `integration_test.dart:350` |
-| Robustness | `<crate>::testing::strategy`; `model::Model` over `Tester<C>`; the same model as a fuzz body; mutation score (`gamma.toml`) | none |
+| Robustness | `<crate>::testing::strategy`; a `proptest` model of the feature over `Tester`, run at 64 times its cases at night; mutation score (`gamma.toml`) | none |
 
 `Recorder<V>` wraps a view and records its lifecycle calls (builds, state creations, disposals);
 it replaces `ProbeRoot`, `StateCreations` and the copied `Probe` views
 (masonry's `Recorder`, `masonry_testing/src/recorder_widget.rs`).
 A `strategy` module lives in the kit of the layer that owns the generated type (constraints and
 sizes in `flui_rendering::testing`, geometry in `flui_foundation::testing`), because a unit test
-below `flui-testing` cannot reach it (§8). A `Model` is a state machine of scenario steps with a
-reference model; a failure prints the seed that reproduces it.
+below `flui-testing` cannot reach it (§8). A model is a test file of the crate that owns the feature:
+its steps, its reference and what it compares are the feature's own, and what models share, the count
+of their cases and the states they must reach, is `flui_foundation::testing::goals`, so the kit has no
+trait for them.
 
 ### §6. A golden is the product renderer's frame on one named adapter
 
@@ -646,7 +648,7 @@ stated exceptions.
 
 `flui-testing` is laid out by claim: `scenario` (the `Tester`, its connections, `find`, the
 matchers, `gesture`, the diagnosis and teardown), `frame`, `audit`, `perf` and `heap` (ADR-0396's
-paths), `doubles`, `ownership`, `fixture`, and behind features `golden`, `model` and `conformance`
+paths), `doubles`, `ownership`, `fixture`, and behind features `golden` and `conformance`
 (the suites a backend or a store author runs, out of the default build and out of the facade).
 `flui::testing` re-exports all but `conformance`, with `rendering::RenderTester`. No crate is added
 and no proc-macro. The host's own tests become unit tests of the kit, since `HeadlessHost` is

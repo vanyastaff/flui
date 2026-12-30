@@ -1623,10 +1623,13 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
-`crates/flui-widgets/tests/list_model.rs` does it for a mounted `ListView::builder` whose rows have their
+`crates/flui-widgets/tests/list_model.rs` does it for a mounted lazy list: one that measures its rows, one told their
+heights, two of them in one scroll view, one of even rows and a grid of one column, with sticky headers where the list
+has them, and reversed. The rows have their
 own heights and keys. Scrolls, rows put in, taken out, moved and resized, and a viewport that changes come one
 a frame. At rest the offset lies in its range, the rows in sight follow one another with no gap and reach the
-ends, a scroll moved them by what was asked, and a row that stayed in sight kept its state.
+ends, a scroll moved them by what was asked, a header stood at the top until its section ended, and a row that stayed
+in sight kept its state.
 
 ### A deep run of the models
 

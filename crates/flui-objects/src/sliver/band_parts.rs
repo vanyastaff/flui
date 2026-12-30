@@ -15,6 +15,8 @@
 //!    this step alone when the band left it, stored in the offset index through the walk's own
 //!    extent rule, positioned at its stuck offset and shown last: it paints over the rows, is
 //!    hit before them and is read where it is painted.
+//!    A walk that returns a correction is laid out again, so the header outside the band is left
+//!    to that layout.
 //!
 //! No step commits on its own and one child is laid out by one rule: a header inside the band is
 //! the walk's, which this pass only moves; one outside it is the sticky step's, even when it is

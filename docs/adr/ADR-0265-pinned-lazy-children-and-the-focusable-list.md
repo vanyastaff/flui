@@ -105,6 +105,9 @@ band the sticky step lays it out under the band's child constraints and stores i
 or out, the sticky step places it at its stuck offset and shows it last, so it is painted over the
 rows and hit before them, and its extent is the list's `max_scroll_obstruction_extent`. Every
 other pinned child outside the band follows the rules above.
+Where the walk already returns a correction, the sticky step leaves a header outside the band to the
+layout that follows it: a header that moved the anchor back by as much would cancel the correction, and
+the rows would stay where the walk put them before the header was measured.
 
 ### §3 A focusable list is one Tab stop, and its row holds the pin
 
