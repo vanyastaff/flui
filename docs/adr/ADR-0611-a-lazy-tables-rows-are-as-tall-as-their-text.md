@@ -27,8 +27,8 @@ counts of ten ticks of a wheel of 250 px each:
 | --- | --- | --- | --- | --- |
 | fixed at 48, one line each | 7 533 | 680 | exact | in place after 1 frame |
 | by content, one line each | 7 585 | 680 | exact | in place after 1 frame |
-| by content, every third of two lines | 7 072 | 630 | within 12 px of 155 316 | in place after 1 frame |
-| by content, one line in the first half and two in the second | 7 585 | 680 | 143 256 at the top, 178 471 after both reveals, 161 346 in truth | in place after 2 frames |
+| by content, every third of three lines, 60 px | 7 072 | 630 | within 12 px of 155 316 | in place after 1 frame |
+| by content, one line in the first half and three in the second | 7 585 | 680 | 143 256 at the top, 178 471 after both reveals, 161 346 in truth | in place after 2 frames |
 
 The least favourable case is the last: after a jump over rows of another height the page's extent is
 11% too long or too short, so the scrollbar's thumb is that far off until the rows between are seen.
