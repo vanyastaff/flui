@@ -304,11 +304,7 @@ fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
         glass(painter, Rect::from_xywh(80.0, 60.0, 50.0, 30.0), None);
         painter.restore_layer();
     };
-    let pages: [(&str, &dyn Fn(&mut FramePainter)); 2] = [
-        ("past the edge", &past_the_edge),
-        ("around the layer", &around_the_layer),
-    ];
-    for (name, page) in pages {
+    let mut looks_as_apart = |name: &str, page: &dyn Fn(&mut FramePainter)| {
         let mut frame = |apart: bool| {
             let drawn = stage.frame(|painter| {
                 let graph = painter.replay_resources.frame_graph_mut();
@@ -319,7 +315,9 @@ fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
         };
         let worst = farthest(&frame(true), &frame(false));
         assert!(worst.0 <= 1, "{name}: {worst:?} levels off, x, y");
-    }
+    };
+    looks_as_apart("past the edge", &past_the_edge);
+    looks_as_apart("around the layer", &around_the_layer);
 }
 
 /// Panes that read one backdrop and lie too far apart to share a run of their filter blur in the passes

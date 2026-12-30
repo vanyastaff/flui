@@ -259,7 +259,7 @@ impl GpuReplay {
             let count = pass_target_sizes(pass, step, max_extent).len();
             let targets = &targets[next..next + count];
             next += count;
-            let Some(written) = chain::apply(
+            held = chain::apply(
                 chain::Pass {
                     filter: pass,
                     step: *step,
@@ -271,10 +271,7 @@ impl GpuReplay {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                 },
-            ) else {
-                return None;
-            };
-            held = written;
+            )?;
             if let Some(last) = targets.last() {
                 current = last.clone();
             }
