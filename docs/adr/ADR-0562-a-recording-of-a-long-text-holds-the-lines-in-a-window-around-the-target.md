@@ -99,6 +99,9 @@ impl ChunkRecording {
   recording in place would record one. A scroll of more than half a target in each frame does so on
   every frame.
 - Bad, because a long text under a filter that goes by all of its input is still recorded whole.
+- Bad, because a group around another whose letters all lie in the margin takes a target in the frame that
+  records them, and none in its replays. The pixels are the same, and the letters are not dropped: where the inner
+  layer is a chunk's own, its recording needs them.
 - Neutral, because only glyphs are left out: a chunk's shapes, images and paths are recorded whole.
 
 ### Confirmation

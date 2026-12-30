@@ -54,7 +54,7 @@ pub(super) struct OpacityGroup<'a> {
     pub(super) parent_scissor: ScissorRect,
     /// What of its content can come to the target ([`LayerCompositor::reads`]). A letter outside shows
     /// nowhere: a chunk being captured records some in a margin that its replay leaves out
-    /// (ADR-0562), and a group is drawn by one route in both frames.
+    /// (ADR-0562), and a group of letters and boxes is drawn by one route in both frames.
     ///
     /// [`LayerCompositor::reads`]: crate::record::compositor::LayerCompositor::reads
     pub(super) reads: ScissorRect,
