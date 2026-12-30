@@ -65,7 +65,7 @@ use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
 pub(super) use self::membership::SelectionMembership;
 use self::menu::AreaChain;
-use self::order::{Coverage, InlineHost};
+use self::order::{Coverage, InlineHost, Ordered};
 use super::primary_selection::PrimarySelectionOwner;
 use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
@@ -573,8 +573,8 @@ struct SelectionModel {
     post_frame: RefCell<Option<PostFrameHandle>>,
     /// Whether the selection is already to be settled after the frame.
     settle_pending: Cell<bool>,
-    /// The places in the registry of the texts, in the order the parts were last given in.
-    parts_order: RefCell<Vec<usize>>,
+    /// The texts in the order the parts were last given in.
+    parts_order: RefCell<Vec<SemanticsAnchor>>,
     /// Whether the order of the texts is looked at after the next frame.
     order_followed: Cell<bool>,
     /// Cleared when the area is disposed, so what was scheduled before then
@@ -692,9 +692,12 @@ impl SelectionModel {
             });
         }
         self.highlight(covered.as_ref(), &mut failure);
-        if let Some(this) = self.this.upgrade() {
-            this.follow_order();
-        }
+        // A frame whose drawing is suspended asks its host for the next one here.
+        failure.contain(|| {
+            if let Some(this) = self.this.upgrade() {
+                this.follow_order();
+            }
+        });
         // The claim reads the selection when another client asks, so it
         // answers with what the area holds selected then.
         failure.contain(|| {
@@ -865,11 +868,13 @@ impl SelectionModel {
         }
     }
 
-    /// Whether the texts are in the order they were last given their parts in.
+    /// Whether the texts follow each other as when they were last given their parts. One that is
+    /// not shown now is passed over and keeps its part for when it is back.
     fn is_in_order(&self) -> bool {
-        let order = self.ordered();
-        let order = order.iter().map(|text| text.index);
-        order.eq(self.parts_order.borrow().iter().copied())
+        let given = self.parts_order.borrow();
+        let mut given = given.iter();
+        let mut follows = |text: &Ordered| given.any(|it| *it == text.entry.anchor);
+        self.ordered().iter().all(|text| follows(text))
     }
 
     /// How many layouts the area's render tree has run; `None` while it is not to be read.
@@ -937,10 +942,10 @@ impl SelectionModel {
                 };
                 // The kept end bounds the highlight on one side; the departed
                 // end takes the other.
-                let length = ordered
-                    .rank_of(kept)
-                    .map_or(0, |rank| ordered[rank].text.len());
-                let kept_at = DocumentPosition::new(kept.text().clone(), kept.byte().min(length));
+                let edge = ordered.rank_of(kept).map_or(0, |rank| {
+                    text_boundaries::grapheme_floor(&ordered[rank].text, kept.byte())
+                });
+                let kept_at = DocumentPosition::new(kept.text().clone(), edge);
                 let kept_earlier = ordered.compare(&kept_at, first).is_le();
                 let moved = if kept_earlier { last } else { first };
                 if anchor_held {
@@ -981,7 +986,7 @@ impl SelectionModel {
         let mut by_entry: Vec<(Option<CoveredPart>, HandleEnds)> =
             entries.iter().map(|_| (None, (None, None))).collect();
         if let Some(covered) = covered {
-            let order = covered.order.iter().map(|text| text.index);
+            let order = covered.order.iter().map(|text| text.entry.anchor.clone());
             self.parts_order.replace(order.collect());
             for part in covered.highlighted() {
                 if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {

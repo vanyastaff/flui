@@ -225,7 +225,7 @@ struct Reached {
     end_left: Goal,
     both_left: Goal,
     drag_left: Goal,
-    reworded: Goal,
+    split: Goal,
     reordered: Goal,
     apple_end: Goal,
     ends_swapped: Goal,
@@ -680,11 +680,13 @@ impl<'a> Run<'a> {
     /// The application shows other texts.
     fn show(&mut self, texts: Vec<(u32, &'static str)>) {
         let highlighted = self.covered();
-        let (ends, reworded) = (self.ends, self.texts.len() == texts.len());
+        let (ends, runs_back) = (self.ends, self.runs_back());
         self.texts = texts;
         let area = app(&self.texts, self.direction, &self.controller, &self.heard);
         self.tester.replace_root(area);
-        self.reached.reworded.reach_if(reworded && ends.is_some());
+        let split = |end| self.snapped(end).is_some_and(|snapped| snapped.1 < end.1);
+        let inside = ends.is_some_and(|(a, b)| split(a) || split(b));
+        self.reached.split.reach_if(inside);
         let is_here = |(name, _): End| self.rank(name).is_some();
         let Some((anchor, focus)) = ends.filter(|&(a, b)| !is_here(a) || !is_here(b)) else {
             // A drag whose first text is gone goes on from the end that stays.
@@ -703,14 +705,10 @@ impl<'a> Run<'a> {
         let edges = left.first().zip(left.last());
         let ends = edges.map(|((first, start), (last, end))| {
             let (first, last) = ((*first, start.start), (*last, end.end));
-            let other = |kept: End| {
-                let earlier = self.place(kept) <= self.place(first);
-                if earlier { last } else { first }
-            };
             if anchor_here {
-                (anchor, other(anchor))
+                (anchor, if runs_back { first } else { last })
             } else if focus_here {
-                (other(focus), focus)
+                (if runs_back { last } else { first }, focus)
             } else if self.backward {
                 (last, first)
             } else {
@@ -891,7 +889,7 @@ fn a_selection_is_what_the_model_of_its_ends_says() {
         end_left: goals.must("the text of one end left and the other stayed"),
         both_left: goals.must("the texts of both ends left and one between them stayed"),
         drag_left: goals.must("the text a drag began in left under it"),
-        reworded: goals.must("texts were changed under a selection"),
+        split: goals.must("new words left an end inside a character or past them"),
         reordered: goals.must("two texts changed places under a selection of several"),
         apple_end: goals.must("a key to an end moved the end that did not move last"),
         ends_swapped: goals.must("the texts of the two ends changed places"),

@@ -359,6 +359,8 @@ impl ReadingOrder {
         };
         let part = |rank: usize| {
             let text = &self[rank];
+            // New words can have put a character around an end, which then stands before it.
+            let edge = |byte| text_boundaries::grapheme_floor(&text.text, byte);
             let (start, end) = (self.end_in(rank, from), self.end_in(rank, to));
             if start.is_none() || end.is_none() {
                 // Neither end is in it: it lies whole on one side of that end.
@@ -369,12 +371,12 @@ impl ReadingOrder {
             }
             let (start, from) = match start {
                 None => (0, Bound::Edge),
-                Some(End::In(byte)) => (byte, Bound::At(byte)),
+                Some(End::In(byte)) => (edge(byte), Bound::At(byte)),
                 Some(End::Beside(nested, byte)) => (byte + CHARACTER, Bound::Beside(nested)),
             };
             let (end, to) = match end {
                 None => (text.text.len(), Bound::Edge),
-                Some(End::In(byte)) => (byte, Bound::At(byte)),
+                Some(End::In(byte)) => (edge(byte), Bound::At(byte)),
                 Some(End::Beside(nested, byte)) => (byte, Bound::Beside(nested)),
             };
             if start > end {

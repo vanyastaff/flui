@@ -1677,9 +1677,14 @@ before. Three pointers drag while the rows are still on their way, and commands 
 rows too. At rest the rows stand in the model's order, and at every step the application was asked for the model's
 moves and no row's state was made twice.
 
+`crates/flui-widgets/tests/selection_model.rs` holds the selection of a `SelectionArea` to two ends, each a text and a
+byte. A mouse, the keys of Linux and macOS and a controller move them over texts of both directions, while the
+application rewords the texts, moves them, puts them in and takes them out. After each step the ends, the copy and what the
+listener was told are the model's, and at rest each text highlights its part of the copy.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
