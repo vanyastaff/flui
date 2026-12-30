@@ -200,7 +200,7 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
 
 /// The plain arrow of a page button stands in the middle of a toolbar taller than it.
 ///
-/// Red-check: take the `Center` out of `plain_look`.
+/// Red-check: take the `Center` out of `plain_button_look`.
 /// ```diff
 /// src/text/selection_menu/mod.rs
 /// -    let glyph = Center::new()
