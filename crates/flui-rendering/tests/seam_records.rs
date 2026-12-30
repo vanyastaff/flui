@@ -949,7 +949,7 @@ fn semantics_line(indent: &str, rect: &str, said: &[(&str, &str)]) -> String {
             .iter()
             .find(|(said, _)| said == name)
             .map_or(silent, |(_, value)| value);
-        line.push_str(&format!("  {name}={value}"));
+        line.extend(["  ", name, "=", value]);
     }
     line
 }
