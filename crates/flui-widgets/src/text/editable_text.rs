@@ -18,7 +18,7 @@ use std::{
     rc::Rc,
 };
 
-use flui_foundation::geometry::{Bounds, Offset, Point, Rect};
+use flui_foundation::geometry::{Bounds, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
 
@@ -234,12 +234,15 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 /// settles; it starts no selection. Elsewhere the capability is refused and a
 /// middle press is left to whatever else uses it.
 ///
+/// # Selecting with the pointer
+///
+/// A drag of a mouse or a pen selects. A double click selects a word and a third one a
+/// paragraph, a line on Linux and all of a field of one line, and a mouse drag from there
+/// goes on by as much. A click with Shift selects from where the selection began, on macOS
+/// and iOS from its farther end. A touch shows handles.
+///
 /// # Not supported
 ///
-/// - **Shift-click extension and triple-tap line selection**: both need a
-///   modifier or a click count on the pointer. A tap places the caret, a
-///   drag selects, a double tap selects a word, a touch shows handles, and
-///   Shift with a key extends the selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 #[derive(Clone, StatefulView)]
 pub struct EditableText {

@@ -215,7 +215,6 @@ impl EditableTextState {
         let down = {
             let settings = settings.clone();
             let presses = Rc::clone(&presses);
-            let resolve = resolve.clone();
             let place = place.clone();
             let focus_node = Rc::clone(&self.focus_node);
             let drag_anchor = Rc::clone(&drag_anchor);
@@ -466,18 +465,12 @@ impl EditableTextState {
     /// put the caret and the word-select visibly out of sync for the
     /// gesture's duration.
     ///
-    /// `drag_anchor` (the SAME cell `install_pointer_handlers` writes) is
-    /// cleared here after the word selection lands. `Listener`'s own `down`
-    /// handler already ran for this same contact (both layers see every
-    /// pointer event — see this method's `GestureDetector`-vs-`Listener`
-    /// doc above) and set the anchor to place the caret, and a touch
-    /// contact is essentially never perfectly still: the next `move`, still
-    /// on the same still-down second tap, would otherwise read that anchor
-    /// and call `set_selection(anchor, moved_to)` — collapsing the word
-    /// selection this method just made back down to a near-zero-byte range
-    /// anchored at the tap point. Clearing it makes that move a no-op
-    /// (`install_pointer_handlers`'s `moved` returns early with no anchor),
-    /// exactly like a move that arrived after a cancel.
+    /// `drag_anchor` (the SAME cell `install_pointer_handlers` writes) is changed
+    /// here once the word is selected. `Listener`'s own `down` handler already
+    /// ran for this same contact and recorded where it placed the caret, and
+    /// the next `move` would select from there by character, losing the word.
+    /// It goes on by word instead, and a touch, which is seldom still between
+    /// down and up, goes on by nothing: its record is cleared, as by a cancel.
     pub(super) fn wrap_double_tap_word_select(
         &self,
         child: impl IntoView,

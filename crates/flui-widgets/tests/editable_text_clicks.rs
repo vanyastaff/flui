@@ -116,12 +116,12 @@ pub(crate) fn a_third_click_in_a_field_of_one_line_selects_all_of_it() {
 
 /// A click later than the double-click interval, or away from the last, begins a run again.
 pub(crate) fn a_late_or_a_distant_click_begins_a_run_again() {
-    let text = "one two three four";
-    for (pause, at) in [(Duration::from_secs(2), 5), (BETWEEN, 15)] {
+    let text = "one two three four six";
+    for (pause, at) in [(Duration::from_secs(2), 1), (BETWEEN, 21)] {
         let mut scene = Scene::on(TargetPlatform::Windows, text, FieldLines::ONE);
         let mouse = HeldPointer::mouse();
-        press(&mut scene, &mouse, 5);
-        press_again(&mut scene, &mouse, 5);
+        press(&mut scene, &mouse, 1);
+        press_again(&mut scene, &mouse, 1);
         mouse.release(&mut scene.t);
         scene.t.pump_for(pause);
         press(&mut scene, &mouse, at);
