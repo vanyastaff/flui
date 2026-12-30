@@ -103,3 +103,32 @@ fn zz_probe() {
         }
     }
 }
+
+/// Variants of how the shader learns the size of the texture: 0 as it is, 1 of a named level, 2 through
+/// signed numbers, 3 a constant, 4 from the vertex stage, 5 shows the size over 1000 and half of `past`,
+/// 6 shows the steps of the coordinates.
+#[test]
+fn zz_variants() {
+    let texels = [[255, 0, 0, 200], [0, 255, 0, 100]];
+    for variant in 0..7 {
+        crate::device::shader::PROBE.store(variant, std::sync::atomic::Ordering::SeqCst);
+        let renderer = crate::tests::support::renderer_or_skip().expect("a device");
+        for quarters in 1..4 {
+            let (width, height, dark) = flat(quarters, 4, [[0, 0, 0, 200], [0, 0, 0, 100]]);
+            let material = cutout(Image::from_rgba8(width, height, dark), 0.5, [GLOW; 3]);
+            let [four, one] = [4, 1].map(|samples| area(&renderer, material.clone(), samples));
+            println!("variant {variant} quarters {quarters} | {four:.4} {one:.4}");
+        }
+        let (width, height, bytes) = flat(2, 4, texels);
+        let (wide, high, round) = leaves(0.5, 4.0, texels);
+        for (what, image) in [
+            ("flat 8", Image::from_rgba8(width, height, bytes.clone())),
+            ("flat 16", half_float_image(width, height, &bytes)),
+            ("leaves 8", Image::from_rgba8(wide, high, round)),
+        ] {
+            let [four, one] = [4, 1].map(|samples| sums(&renderer, image.clone(), samples));
+            println!("variant {variant} {what} | {four:.1?} | {one:.1?}");
+        }
+    }
+    crate::device::shader::PROBE.store(0, std::sync::atomic::Ordering::SeqCst);
+}

@@ -83,7 +83,7 @@ impl Shader {
     /// read: by wgpu, or by naga for bytecode.
     pub(crate) fn wgsl(&self) -> Cow<'_, str> {
         match &self.0.text {
-            Text::Engine(text) => text.wgsl(),
+            Text::Engine(text) => probed(text.wgsl()),
             Text::Program(wgsl) => Cow::Borrowed(wgsl),
         }
     }
@@ -153,4 +153,36 @@ impl Shaders {
     pub(super) fn forget(&self) {
         self.by_text.forget();
     }
+}
+
+/// The variant of `pbr.wgsl` a probe of issue 5178 asks for. Not to be merged.
+pub(crate) static PROBE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn probed(text: Cow<'_, str>) -> Cow<'_, str> {
+    const SIZE: &str = "let size = vec2<f32>(textureDimensions(base_color_tex));";
+    let variant = PROBE.load(std::sync::atomic::Ordering::SeqCst);
+    if variant == 0 || !text.contains(SIZE) {
+        return text;
+    }
+    let text = match variant {
+        1 => text.replace(SIZE, "let size = vec2<f32>(textureDimensions(base_color_tex, 0));"),
+        2 => text.replace(SIZE, "let size = vec2<f32>(vec2<i32>(textureDimensions(base_color_tex)));"),
+        3 => text.replace(SIZE, "let size = vec2<f32>(640.0, 400.0);"),
+        4 => text
+            .replace(SIZE, "let size = in.texels;")
+            .replace("@location(9) second_uv: vec2<f32>,\n", "@location(9) second_uv: vec2<f32>,\n@location(10) @interpolate(flat) texels: vec2<f32>,\n")
+            .replace("out.second_uv = in.uvs.zw;\n", "out.second_uv = in.uvs.zw;\nout.texels = vec2<f32>(textureDimensions(base_color_tex));\n"),
+        5 => text.replace(
+            "return shaded;\n",
+            "return vec4<f32>(vec2<f32>(textureDimensions(base_color_tex)) / 1000.0, 0.5 * texel.past, 1.0) + shaded * 1e-6;\n",
+        ),
+        _ => text.replace(
+            "return shaded;\n",
+            "return vec4<f32>(length(dpdx(in.uv)) * 100.0, length(dpdy(in.uv)) * 100.0, 0.5 * texel.past, 1.0) + shaded * 1e-6;\n",
+        ),
+    };
+    if let Err(error) = naga::front::wgsl::parse_str(&text) {
+        println!("{}", error.emit_to_string(&text));
+    }
+    Cow::Owned(text)
 }
