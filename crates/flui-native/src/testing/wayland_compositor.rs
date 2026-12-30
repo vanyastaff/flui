@@ -541,6 +541,9 @@ pub enum Step {
     },
     /// The seat's keyboard enters the toplevel's surface.
     KeyboardEnter,
+    /// The modifiers the seat's keyboard holds down are these, as an XKB mask, whichever surface
+    /// it is on, or none.
+    Modifiers(u32),
     /// The seat's keyboard moves from the toplevel's surface to a popup's, as it does when one
     /// grabs.
     KeyboardEnterPopup {
@@ -1452,6 +1455,12 @@ impl Compositor {
                 for keyboard in &self.keyboards {
                     keyboard.enter(serial, &toplevel.surface, Vec::new());
                     keyboard.modifiers(serial, 0, 0, 0, 0);
+                }
+            }
+            Step::Modifiers(depressed) => {
+                let serial = self.next_serial();
+                for keyboard in &self.keyboards {
+                    keyboard.modifiers(serial, depressed, 0, 0, 0);
                 }
             }
             Step::KeyboardEnterPopup { popup } => {
