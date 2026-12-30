@@ -4356,7 +4356,7 @@ other navigator places itself in the host list of the page it is built under
 (`navigator/back_root.rs`, `BackStacks`), and both are decided again in
 `did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
 `NavigationOp::Pop`, goes to the slot's root and descends from it: of the
-inner navigators of its top page that no hidden scope covers
+inner navigators of its top page whose pages their Router still holds and that no hidden scope covers
 (`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
 by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
 holds the focus goes first, then the rest by activation stamp, latest first.
