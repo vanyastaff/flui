@@ -19,6 +19,7 @@ use flui::painting::{CustomPaintContext, CustomPainter, TextConstraints, TextPai
 use flui::prelude::*;
 use flui::view::{SignalError, ValueKey};
 use flui::widgets::{DragSlot, Focus, FocusRing};
+use flui_driver::protocol::perf::short_type_name;
 use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Bar, Breakdown, Segment, Share};
 
@@ -32,9 +33,7 @@ use crate::ledger::Extent;
 use crate::look::Chosen;
 use crate::saving::Saved;
 use crate::tracks::Track;
-use crate::work::{
-    AXIS, Mark, ROW, Sheet, Shown, Take, row_of, short, tick_us, told_tick, told_time,
-};
+use crate::work::{AXIS, Mark, ROW, Sheet, Shown, Take, row_of, tick_us, told_tick, told_time};
 
 /// How much longer or shorter a pixel stands for after one notch of a wheel or one press of a
 /// key.
@@ -869,7 +868,10 @@ fn heaviest_of(
         rows.push(
             Row::new((
                 ColoredBox::new(ink).child(SizedBox::square(8.0)),
-                Expanded::new(line(short(sheet.name_of(share.subject)), colors.on_surface)),
+                Expanded::new(line(
+                    short_type_name(sheet.name_of(share.subject)),
+                    colors.on_surface,
+                )),
                 SizedBox::width(68.0).child(
                     Align::new(Alignment::CENTER_RIGHT)
                         .child(line(share.times.to_string(), colors.on_surface)),
@@ -1083,7 +1085,7 @@ impl Bars {
     fn name_on(&self, segment: &Segment, bar: &Bar, width: f64) -> String {
         let name = match (bar.kind, segment.frame) {
             (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
-            _ => short(self.sheet.name_of(bar.subject)),
+            _ => short_type_name(self.sheet.name_of(bar.subject)),
         };
         timed(&name, bar.spent_us, width)
     }

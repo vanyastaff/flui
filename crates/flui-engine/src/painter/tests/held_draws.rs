@@ -11,7 +11,8 @@ use crate::{
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, FontCollection, LineMesh, LineWidth, ShapedParagraph,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, LineMesh, LineWidth,
+    ShapedParagraph,
     paint::{
         BlendMode, Clip, FilterQuality, FragmentProgram, Image, ImageShader, Paint, Path, Shader,
         TextureId, TileMode,
@@ -69,7 +70,7 @@ impl Contents {
 }
 
 /// How many kinds of draws are drawn at random.
-pub(super) const KINDS: u32 = 22;
+pub(super) const KINDS: u32 = 23;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
 /// The kind that is a layer mixed with a copy of what is under it.
@@ -183,6 +184,20 @@ pub(super) fn draw(
             lines.line([[left, bottom], [right, top], [right, bottom], [left, top]]);
             let mesh = lines.finish().expect("points within reach");
             painter.draw_line_mesh(&mesh, &LineWidth::Local(3.0), color);
+        }
+        22 => {
+            let [left, top, right, bottom] =
+                [area.left(), area.top(), area.right(), area.bottom()].map(|side| side as f32);
+            let mut areas = AreaMesh::builder();
+            let middle = f32::midpoint(left, right);
+            let notched = [
+                [left, top],
+                [right, top],
+                [middle, bottom],
+                [middle, top + 1.0],
+            ];
+            areas.area(&[notched]).expect("points within reach");
+            painter.draw_area_mesh(&areas.finish(), color);
         }
         KEPT_APART => painter.draw_rect(area, &fill.with_blend_mode(BlendMode::Src)),
         _ => unreachable!("a kind past the last"),

@@ -54,7 +54,7 @@ fn arc(steps: u16) -> Vec<[f32; 2]> {
 }
 
 /// How far `(x, y)` is from the nearest of `points` in a row, under `map`.
-fn distance(points: &[[f32; 2]], map: &Matrix4, x: f64, y: f64) -> f64 {
+pub(super) fn distance(points: &[[f32; 2]], map: &Matrix4, x: f64, y: f64) -> f64 {
     let placed: Vec<glam::DVec2> = points
         .iter()
         .map(|&[x, y]| {
@@ -89,7 +89,7 @@ fn worst(drawn: &[[u8; 4]], points: &[[f32; 2]], map: &Matrix4, width: f64) -> (
 }
 
 /// The first pixel that is not the same in `a` and `b`, with both.
-fn first_difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> Option<(usize, [u8; 4], [u8; 4])> {
+pub(super) fn first_difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> Option<(usize, [u8; 4], [u8; 4])> {
     assert_eq!(a.len(), b.len());
     let mut pairs = a.iter().zip(b).enumerate();
     pairs.find_map(|(at, (a, b))| (a != b).then_some((at, *a, *b)))
@@ -102,8 +102,8 @@ fn first_difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> Option<(usize, [u8; 4], [u8
 /// Red-check: draw every segment over its neighbours, and joins are blended twice.
 /// ```diff
 /// src/shaders/line_mesh.wgsl
-/// -    return ShadedFragment(lines.color, select(0.0, covered, is_nearest) * clip_alpha);
-/// +    return ShadedFragment(lines.color, covered * clip_alpha);
+/// -    return ShadedFragment(pen.color, select(0.0, covered, is_nearest) * clip_alpha);
+/// +    return ShadedFragment(pen.color, covered * clip_alpha);
 /// ```
 #[test]
 fn a_line_is_its_distance_whatever_it_is_cut_into() {
@@ -455,6 +455,7 @@ fn lines_past_the_hard_limit_refuse_the_frame() {
 /// Red-check: take the vertices bound before the lines for those bound after.
 /// ```diff
 /// src/replay/flush/shader_fills.rs
+///                      points.bind(pass);
 /// -                    bound_vertices = None;
 /// ```
 #[test]

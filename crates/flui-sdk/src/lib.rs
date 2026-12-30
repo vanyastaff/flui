@@ -365,11 +365,18 @@ pub mod painting {
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
     pub use flui_painting::AlignmentGeometry;
+    pub use flui_painting::AreaMesh;
+    pub use flui_painting::AreaMeshBuilder;
+    pub use flui_painting::AreaMeshError;
     pub use flui_painting::BlurSigma;
     pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
     pub use flui_painting::EdgePlacement;
+    pub use flui_painting::LineMesh;
+    pub use flui_painting::LineMeshBuilder;
+    pub use flui_painting::LineMeshError;
+    pub use flui_painting::LineWidth;
     pub use flui_painting::LiveValue;
     pub use flui_painting::PaintField;
     pub use flui_painting::PaintRecord;
@@ -377,6 +384,8 @@ pub mod painting {
     pub use flui_painting::PaintValue;
     pub use flui_painting::RecordField;
     pub use flui_painting::TextSizing;
+    pub use flui_painting::WidthStops;
+    pub use flui_painting::WidthStopsError;
     pub use flui_painting::{paint, scene3d, styling, typography};
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
@@ -459,7 +468,8 @@ pub mod pipeline {
 
 /// The loader and decoder of pictures behind `Image::network`, for a package that keeps pictures
 /// of its own: an [`ImageCache`](images::ImageCache) with its own budget and its own places, and
-/// what a load of it needs. Requires the `images` feature.
+/// what a load of it needs; and the application's HTTP client, for what is loaded beside pictures.
+/// Requires the `images` feature.
 #[cfg(feature = "images")]
 pub mod images {
     pub use flui_assets::ImageCache;
@@ -476,8 +486,11 @@ pub mod images {
     pub use flui_platform::http::Http;
     pub use flui_platform::http::HttpCapability;
     pub use flui_platform::http::HttpError;
+    pub use flui_platform::http::HttpRequest;
+    pub use flui_platform::http::HttpResponse;
     pub use flui_platform::http::HttpUrl;
     pub use flui_platform::http::Keep;
+    pub use flui_platform::http::StatusCode;
 }
 
 /// Development hooks the facade does not expose.

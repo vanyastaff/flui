@@ -6,31 +6,9 @@
 // measures how far its pixel is from its own segment and from both beside it, and is empty where
 // one of those is nearer. A line cut into many short segments gives the picture it gives in one.
 //
-// Prepended with `include/clip.wgsl` and what it reads and `include/coverage_premultiplied.wgsl`,
-// and followed by the entry points of `include/fragment_folded.wgsl` and
+// Prepended with `include/clip.wgsl` and what it reads, `include/coverage_premultiplied.wgsl` and
+// `include/mesh_pen.wgsl`, and followed by the entry points of `include/fragment_folded.wgsl` and
 // `include/fragment_isolated.wgsl`.
-struct Viewport {
-    size: vec2<f32>,
-    root_origin: vec2<f32>,
-}
-
-@group(0) @binding(0)
-var<uniform> viewport: Viewport;
-
-struct LineMesh {
-    transform: vec4<f32>,
-    // Where the origin of the bounds lands, and that origin.
-    placed: vec4<f32>,
-    // Premultiplied.
-    color: vec4<f32>,
-    // In device pixels, half a pixel or more.
-    half_width: f32,
-    clip: ClipShape,
-}
-
-@group(2) @binding(0)
-var<uniform> lines: LineMesh;
-
 // The points past this in `x` are breaks (`LineMesh::BREAK`, `LineMesh::RING_BREAK`).
 const BREAKS: f32 = 1e30;
 
@@ -59,12 +37,6 @@ fn isBefore(a: vec2<f32>, b: vec2<f32>) -> bool {
     return a.x < b.x || (a.x == b.x && a.y < b.y);
 }
 
-// `point` in device pixels from the first texel of the pass.
-fn place(point: vec2<f32>) -> vec2<f32> {
-    let linear = mat2x2<f32>(lines.transform.xy, lines.transform.zw);
-    return linear * (point - lines.placed.zw) + (lines.placed.xy - viewport.root_origin);
-}
-
 @vertex
 fn vs_segment(
     @builtin(vertex_index) vertex: u32,
@@ -89,7 +61,7 @@ fn vs_segment(
     let long = length(way);
     let along = select(vec2<f32>(1.0, 0.0), way / max(long, 1e-6), long > 1e-6);
     // Half a pixel more than a smooth edge takes.
-    let reach = lines.half_width + 1.0;
+    let reach = pen.half_width + 1.0;
     let to_end = (vertex & 2u) != 0u;
     let to_left = (vertex & 1u) != 0u;
     let out_along = along * select(-reach, reach, to_end);
@@ -128,7 +100,7 @@ fn distanceTo(pixel: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, lines.clip);
+    let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, pen.clip);
     // The centre of the pixel and flat values alone: a place a card interpolates differs between
     // the two quads that share a join.
     let pixel = in.clip_position.xy;
@@ -140,6 +112,6 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let steps = floor(away * DISTANCE_STEPS);
     let steps_beside = floor(beside * DISTANCE_STEPS) + in.handicap;
     let is_nearest = all(steps_beside > vec2<f32>(steps));
-    let covered = clamp(lines.half_width + 0.5 - away, 0.0, 1.0);
-    return ShadedFragment(lines.color, select(0.0, covered, is_nearest) * clip_alpha);
+    let covered = clamp(pen.half_width + 0.5 - away, 0.0, 1.0);
+    return ShadedFragment(pen.color, select(0.0, covered, is_nearest) * clip_alpha);
 }

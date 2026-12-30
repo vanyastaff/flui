@@ -59,7 +59,7 @@ holds, in one process:
 
 | Track | Events | Category | Arguments |
 |---|---|---|---|
-| Frames | one for each segment | `frame` | its number, epoch and frame, what was lost, the heap, the GPU's memory |
+| Frames | one for each segment | `frame` | its number, epoch and frame, what was lost or not timed, the sets of the engine, the heap, the GPU's memory |
 | Input | an instant for each input | `input` | device, kind, the frame that followed it |
 | Work | one for each bar | the name of its `WorkKind` | segment, place in it, depth, subject, whether that has no name yet, where a view was created |
 | Raster, GPU | one for each step | `raster`, `gpu` | segment, which set of its frame |

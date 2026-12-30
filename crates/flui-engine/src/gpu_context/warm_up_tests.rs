@@ -953,18 +953,23 @@ fn wide_mipmap_scene() -> Scene {
 }
 
 fn line_mesh_scene() -> Scene {
-    use flui_painting::{LineMesh, LineWidth};
+    use flui_painting::{AreaMesh, LineMesh, LineWidth};
 
     let mut lines = LineMesh::builder();
     lines.line([[4.0, 4.0], [28.0, 20.0]]);
     let mesh = lines.finish().expect("a line within reach");
+    let mut areas = AreaMesh::builder();
+    (areas.area(&[[[4.0, 4.0], [28.0, 8.0], [10.0, 28.0]]])).expect("an area within reach");
+    let areas = areas.finish();
     picture(|canvas| {
         canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_area_mesh(&areas, Color::RED);
         canvas.clip_rrect(RRect::from_rect_circular(
             Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
             6.0,
         ));
         canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_area_mesh(&areas, Color::RED);
     })
 }
 

@@ -82,14 +82,25 @@ fn full() -> TimeLine {
         fact.spans = vec![TimedSpan::new(name, began, spent)];
         fact
     };
+    let mut passes = steps(4, FrameFactKind::Passes, "main pass", 60, 5);
+    passes.complete = Some(false);
     let mut answer = Timeline::new(500);
     answer.frames = vec![
         submitted,
         settled,
         steps(3, FrameFactKind::Steps, "encode", 20, 30),
-        steps(4, FrameFactKind::Passes, "main pass", 60, 5),
+        passes,
         steps(5, FrameFactKind::Steps, "encode", 90, 3),
     ];
+    read.take(TimelineJournal::Frames, answer);
+
+    // Facts were lost before this one, so nobody knows whether segment 2 presented anything.
+    let mut submitted = FrameFact::new(8, FrameFactKind::Submitted, 41);
+    submitted.segment = Some(4);
+    let mut answer = Timeline::new(500);
+    answer.period_us = Some(16_667);
+    answer.frames = vec![submitted];
+    answer.dropped = 2;
     read.take(TimelineJournal::Frames, answer);
 
     let input = |seq, device, kind, time_us| {
@@ -134,12 +145,14 @@ fn a_saved_time_line_reads_back_as_it_was_written() {
     }
     assert_eq!(opened.window(), read.window());
     assert_eq!(opened.origin_us(), read.origin_us());
-    assert_eq!((opened.dropped(), opened.untold()), (4, 3));
+    assert_eq!((opened.dropped(), opened.untold()), (6, 3));
 
     // The fixture holds what the sheet shows of a frame.
     let first = &segments(&read)[0];
     assert_eq!((first.frame, first.steps.len()), (Some(12), 3));
     assert_eq!(first.gpu_memory_bytes, Some(64 << 20));
+    assert_eq!((first.sets, first.lacks_passes), ([2, 1], true));
+    assert!(segments(&read)[1].may_have_been_submitted);
 }
 
 /// The events of the owners' work in the file of `read`: each one's name, and from when to when
@@ -271,6 +284,15 @@ fn small_steps_of_the_engine_are_drawn_one_after_another() {
     ];
     let mut answer = Timeline::new(500);
     answer.frames = vec![submitted, steps];
+    read.take(TimelineJournal::Frames, answer);
+
+    // Facts were lost before this one, so nobody knows whether segment 2 presented anything.
+    let mut submitted = FrameFact::new(8, FrameFactKind::Submitted, 41);
+    submitted.segment = Some(4);
+    let mut answer = Timeline::new(500);
+    answer.period_us = Some(16_667);
+    answer.frames = vec![submitted];
+    answer.dropped = 2;
     read.take(TimelineJournal::Frames, answer);
 
     let file: Value = serde_json::from_slice(&read.to_file()).expect("the file is JSON");

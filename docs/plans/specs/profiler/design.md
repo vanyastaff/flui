@@ -16,6 +16,7 @@ the file.
 | Reading | `flui-protocol` `perf.start { timeline }`, `perf.read`; `flui-runtime` `agent_perf` | three journals |
 | The time line of a client, and its file | `flui_driver::time_line` | the journals joined, added up, written and read |
 | The screen | `tools/flui-inspector` | the tab of the time line, the tables of a range, a saved file |
+| The sum | `flui_driver::time_line` (`perf.explain`) | what a span comes to, for a model (ADR-0603 §7) |
 
 ## The screen
 

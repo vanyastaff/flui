@@ -12,7 +12,7 @@
 | P4. Tables for a range: subjects by own time, call tree, event list, a summary by kind | done | P3 |
 | P5. Tracks of memory, GPU passes by label and input | done | P3 |
 | P6. Saving and opening a file, `flui inspect --profile` | done | P3 |
-| P7. Findings, also as JSON for `flui mcp` and `flui check` | open | P4 |
+| P7. Findings, also as JSON for `flui mcp` and `flui check` | open for the screen and `flui check`; `flui mcp` has `perf_explain` (ADR-0603 §7) | P4 |
 | P8. Function stacks from a sampler | open, only if P4 proves too coarse | P4 |
 
 ## P2: traps the design reads found

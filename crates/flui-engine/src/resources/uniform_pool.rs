@@ -48,7 +48,7 @@ pub(crate) const MESH_GRADIENT_UNIFORM_BYTES: u64 = 208;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const GRADIENT_PATCHES_UNIFORM_BYTES: u64 = 176;
 
-/// Size in bytes of `LineMesh` (`line_mesh.wgsl`), which
+/// Size in bytes of `MeshPen` (`include/mesh_pen.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const LINE_MESH_UNIFORM_BYTES: u64 = 160;
 
@@ -127,7 +127,7 @@ pub(crate) enum RingBlock {
     MeshGradient,
     /// A gradient over a grid of points, `GradientPatches`.
     GradientPatches,
-    /// The lines of a mesh, `LineMesh`.
+    /// The lines or the areas of a mesh, `MeshPen`.
     LineMesh,
     /// A draw of a fragment program, `FragmentProgramHost`, of which a draw
     /// writes the rows its program has.

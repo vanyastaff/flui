@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flui_driver::protocol::timeline::WorkKind;
-use flui_driver::time_line::{Bar, Lane, Segment, TimeLine};
+use flui_driver::protocol::perf::short_type_name;
+use flui_driver::protocol::timeline::{WorkKind, WorkSubject};
+use flui_driver::time_line::{Bar, Lane, Segment, TimeLine, subject_of};
 
 use crate::facts::frame::bytes;
 use crate::tracks::{Answer, Answered, Memory, Track, Tracks};
@@ -304,28 +305,6 @@ pub(crate) fn row_of(bar: &Bar) -> usize {
     }
 }
 
-/// `name` without the modules of its types: `Row<Vec<BoxedView>>` of
-/// `flui_widgets::flex::Row<alloc::vec::Vec<flui_view::BoxedView>>`, which is what a bar has room
-/// for.
-pub(crate) fn short(name: &str) -> String {
-    let mut short = String::with_capacity(name.len());
-    // The start of the path that is being read, in `short`.
-    let mut path = 0;
-    let mut letters = name.chars().peekable();
-    while let Some(letter) = letters.next() {
-        if letter == ':' && letters.peek() == Some(&':') {
-            letters.next();
-            short.truncate(path);
-        } else {
-            short.push(letter);
-            if !(letter.is_alphanumeric() || letter == '_') {
-                path = short.len();
-            }
-        }
-    }
-    short
-}
-
 /// How far apart the ticks of the ruler are where a pixel stands for `us_per_px`: one, two or five
 /// of a power of ten, at least 90 pixels.
 pub(crate) fn tick_us(us_per_px: f64) -> f64 {
@@ -552,7 +531,11 @@ impl Sheet {
                         (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
                         (WorkKind::Phase, None) => "frame".to_owned(),
                         (kind, _) => {
-                            format!("{} {}", kind.name(), short(self.name_of(bar.subject)))
+                            format!(
+                                "{} {}",
+                                kind.name(),
+                                short_type_name(self.name_of(bar.subject))
+                            )
                         }
                     },
                     value: told_time(bar.spent_us),
@@ -1081,16 +1064,6 @@ pub(crate) mod tests {
         assert_eq!(told_tick(12_300.0, 100.0), "12.3 ms");
         assert_eq!(told_tick(12_000.0, 1000.0), "12 ms");
         assert_eq!(told_tick(0.2, 0.1), "0.0002 ms");
-    }
-
-    /// A bar is named by its types without their modules.
-    #[test]
-    fn a_name_is_shortened_to_its_types() {
-        let long = "flui_widgets::flex::Row<alloc::vec::Vec<flui_view::BoxedView>>";
-        assert_eq!(short(long), "Row<Vec<BoxedView>>");
-        assert_eq!(short("RenderFlex"), "RenderFlex");
-        assert_eq!(short("(a::B, &c::D)"), "(B, &D)");
-        assert_eq!(short("frame"), "frame");
     }
 
     /// A time reads in the unit that keeps three digits of it.

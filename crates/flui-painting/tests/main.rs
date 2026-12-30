@@ -18,6 +18,8 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+#[path = "area_mesh.rs"]
+mod area_mesh;
 #[path = "caret_contract.rs"]
 mod caret_contract;
 

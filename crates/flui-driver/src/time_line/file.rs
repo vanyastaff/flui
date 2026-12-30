@@ -26,6 +26,7 @@ use serde_json::error::Category;
 use serde_json::value::RawValue;
 
 use super::breakdown::places;
+use super::step_names::StepNames;
 use super::{Bar, Input, Lane, Segment, Step, TimeLine, subject_of};
 use crate::{Error, Result};
 
@@ -81,6 +82,9 @@ struct About {
     window: WindowId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin_us: Option<u64>,
+    /// What the display gave the window for its next frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    period_us: Option<u64>,
     dropped: u64,
     untold: u64,
 }
@@ -129,6 +133,13 @@ struct OfSegment {
     heap_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_memory_bytes: Option<u64>,
+    /// Whether nobody knows that it presented nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_have_been_submitted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lacks_passes: bool,
+    #[serde(default)]
+    sets: [u32; 2],
 }
 
 /// What a bar was of.
@@ -321,6 +332,7 @@ impl TimeLine {
             flui_time_line: FORM,
             window: self.window,
             origin_us: self.origin_us,
+            period_us: self.period_us,
             dropped: self.dropped,
             untold: self.untold,
         });
@@ -375,6 +387,9 @@ impl TimeLine {
                 lost: segment.lost,
                 heap_bytes: segment.heap_bytes,
                 gpu_memory_bytes: segment.gpu_memory_bytes,
+                may_have_been_submitted: self.may_have_been_submitted(segment),
+                lacks_passes: segment.lacks_passes,
+                sets: segment.sets,
             },
         );
         for placed in segment.in_order() {
@@ -515,6 +530,7 @@ struct Reading {
     /// Each segment by its number, its bars with their places among them.
     segments: BTreeMap<u64, (Segment, Vec<(u64, Bar)>)>,
     subjects: BTreeMap<u64, Arc<WorkSubject>>,
+    step_names: StepNames,
     /// Their times from the making of the time line.
     inputs: Vec<Input>,
 }
@@ -570,6 +586,9 @@ impl Reading {
                 segment.lost = of.lost;
                 segment.heap_bytes = of.heap_bytes;
                 segment.gpu_memory_bytes = of.gpu_memory_bytes;
+                segment.may_have_been_submitted = of.may_have_been_submitted;
+                segment.lacks_passes = of.lacks_passes;
+                segment.sets = of.sets;
             }
             cat @ (OF_RASTER | OF_GPU) => {
                 let of: OfStep = args(event)?;
@@ -581,7 +600,7 @@ impl Reading {
                 let step = Step {
                     lane,
                     set: of.set,
-                    name: (&*event.name).into(),
+                    name: self.step_names.keep(&event.name),
                     began_us: ts as u64,
                     spent_us: dur as u64,
                 };
@@ -624,6 +643,8 @@ impl Reading {
     fn done(self, about: &About) -> TimeLine {
         let mut read = TimeLine::of(about.window);
         read.origin_us = about.origin_us;
+        read.period_us = about.period_us;
+        read.step_names = self.step_names;
         read.dropped = about.dropped;
         read.untold = about.untold;
         read.subjects = Arc::new(self.subjects.into_values().collect());

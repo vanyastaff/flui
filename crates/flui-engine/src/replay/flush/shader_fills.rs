@@ -84,6 +84,15 @@ pub(crate) enum PreparedFill {
         /// Group 2: what is this draw's own.
         block: DynamicUniformBinding,
     },
+    /// The triangles of an area mesh, which read nothing at group 1.
+    Area {
+        points: PreparedLines,
+        page: wgpu::Buffer,
+        /// Which indices of the page they are.
+        indices: Range<u32>,
+        /// Group 2: what is this draw's own.
+        block: DynamicUniformBinding,
+    },
 }
 
 /// The points of a line mesh, which a page of the line cache holds.
@@ -115,6 +124,30 @@ impl PreparedLines {
     }
 }
 
+/// What a fill by `pen` binds.
+fn prepare_mesh(fill: &ShaderFill, pen: LinePen, ctx: &mut ReplayContext<'_>) -> PreparedFill {
+    let place = fill.geometry.lines();
+    let Some(points) = place.and_then(|place| PreparedLines::of(place, ctx)) else {
+        return PreparedFill::Refused;
+    };
+    let ShaderFillGeometry::Area(place) = fill.geometry else {
+        let block = prepare_line_mesh(fill, pen, ctx);
+        return PreparedFill::Lines { points, block };
+    };
+    let triangles = ctx
+        .line_cache
+        .and_then(|cache| cache.placed_triangles(place));
+    let Some((page, indices)) = triangles.map(|(page, indices)| (page.clone(), indices)) else {
+        return PreparedFill::Refused;
+    };
+    PreparedFill::Area {
+        points,
+        page,
+        indices,
+        block: prepare_line_mesh(fill, pen, ctx),
+    }
+}
+
 /// The vertices a fill is drawn from.
 enum FillVertices<'a> {
     /// None: its vertex stage gives the corners of its box.
@@ -127,6 +160,8 @@ enum FillVertices<'a> {
     Tiles(PlacedTiles<'a>),
     /// The points of a line mesh, a segment an instance.
     Lines(&'a PreparedLines),
+    /// The points of an area mesh, and the page of the indices.
+    Area(&'a PreparedLines, &'a wgpu::Buffer),
 }
 
 /// Whose vertices and indices are bound, and with tiles the sheet of their pieces.
@@ -196,9 +231,14 @@ fn pipeline_of<'p>(
     let geometry = match &fill.paint {
         ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Patches(_) => return Ok(pipelines.gradient_patches(gpu, output)),
-        ShaderFillPaint::Pen(_) => return Ok(pipelines.line_mesh(gpu, output)),
+        ShaderFillPaint::Pen(_) => {
+            return Ok(match fill.geometry {
+                ShaderFillGeometry::Area(_) => pipelines.area_mesh(gpu, output),
+                _ => pipelines.line_mesh(gpu, output),
+            });
+        }
         _ => (fill.geometry.kind())
-            .expect("BUG: a gradient alone fills patches, and a pen alone draws lines"),
+            .expect("BUG: a gradient alone fills patches, and a pen alone draws lines and areas"),
     };
     let (program, program_use) = match &fill.paint {
         ShaderFillPaint::Image(_)
@@ -257,12 +297,7 @@ impl GpuReplay {
                     self.prepare_program_fill(fill, shader, ctx)?
                 }
                 ShaderFillPaint::Pen(pen) => {
-                    let place = fill.geometry.lines();
-                    let points = place.and_then(|place| PreparedLines::of(place, ctx));
-                    prepared.push(points.map_or(PreparedFill::Refused, |points| {
-                        let block = prepare_line_mesh(fill, *pen, ctx);
-                        PreparedFill::Lines { points, block }
-                    }));
+                    prepared.push(prepare_mesh(fill, *pen, ctx));
                     continue;
                 }
             };
@@ -439,7 +474,9 @@ impl GpuReplay {
             let (textures, block) = match prepared {
                 PreparedFill::Refused => continue,
                 PreparedFill::Drawn { textures, block } => (Some(textures), block),
-                PreparedFill::Lines { block, .. } => (None, block),
+                PreparedFill::Lines { block, .. } | PreparedFill::Area { block, .. } => {
+                    (None, block)
+                }
             };
             let Some(scissor) = scissor_texels(fill.scissor, *size, self.attachment_origin) else {
                 continue;
@@ -462,6 +499,18 @@ impl GpuReplay {
                         continue;
                     };
                     (0..4, FillVertices::Lines(points))
+                }
+                ShaderFillGeometry::Area(_) => {
+                    let PreparedFill::Area {
+                        points,
+                        page,
+                        indices,
+                        ..
+                    } = prepared
+                    else {
+                        continue;
+                    };
+                    (indices.clone(), FillVertices::Area(points, page))
                 }
                 ShaderFillGeometry::Mesh(indices) => {
                     (indices.clone(), FillVertices::Mesh(inputs.gradient_mesh))
@@ -508,6 +557,13 @@ impl GpuReplay {
                     points.bind(pass);
                     bound_vertices = None;
                     pass.draw(drawn, 0..points.segments);
+                }
+                FillVertices::Area(points, page) => {
+                    // Bound from the first of its points, since WebGL2 has no other first vertex.
+                    pass.set_vertex_buffer(0, points.page.slice(points.bytes.clone()));
+                    pass.set_index_buffer(page.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_vertices = None;
+                    pass.draw_indexed(drawn, 0, 0..1);
                 }
                 FillVertices::Mesh(buffers) => {
                     let buffers =
@@ -803,7 +859,8 @@ fn corners_or_placement(fill: &ShaderFill) -> ([f32; 4], f32) {
         ShaderFillGeometry::Box
         | ShaderFillGeometry::Mesh(_)
         | ShaderFillGeometry::Patches
-        | ShaderFillGeometry::Lines(_) => (fill.corner_radii, 0.0),
+        | ShaderFillGeometry::Lines(_)
+        | ShaderFillGeometry::Area(_) => (fill.corner_radii, 0.0),
         ShaderFillGeometry::Tiles(placed) => {
             let [x, y] = placed.origin;
             ([placed.unit, x, y, placed.lean.number()], 0.0)
@@ -875,7 +932,7 @@ fn prepare_gradient_patches(
     )
 }
 
-/// The block of a fill of lines by `pen`.
+/// The block of a fill of lines or of an area by `pen`.
 fn prepare_line_mesh(
     fill: &ShaderFill,
     pen: LinePen,
@@ -884,7 +941,7 @@ fn prepare_line_mesh(
     let [x, y] = fill.translate;
     let [left, top, _, _] = fill.bounds;
     let alpha = fill.opacity * pen.share();
-    let [red, green, blue] = pen.color.map(|channel| channel * alpha);
+    let [red, green, blue] = pen.color().map(|channel| channel * alpha);
     let uniforms = LineMeshUniforms {
         transform: fill.transform,
         placed: [x, y, left, top],

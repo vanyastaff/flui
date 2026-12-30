@@ -75,6 +75,7 @@ mod orca;
 #[cfg(any(unix, windows))]
 mod os_answers;
 mod page_launch;
+mod perf_explain;
 mod pixels;
 mod policy;
 mod press_arguments;

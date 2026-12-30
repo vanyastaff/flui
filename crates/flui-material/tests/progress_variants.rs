@@ -4,8 +4,7 @@
 //!
 //! The tests on the scenario tester read the window's frame registry through the causes it
 //! names: a ticker that runs keeps the window busy, and a controller registered but stopped asks
-//! for no frame, so it is not what they see. One test and one part of another stay on the widget
-//! harness, each naming the read the scenario tester lacks.
+//! for no frame, so it is not what they see.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
@@ -19,7 +18,7 @@ use flui_painting::DrawCommandBuf;
 use flui_painting::paint::PathCommand;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
-use flui_sdk::animation::{MotionOverride, Vsync};
+use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::{Point, Size};
 use flui_sdk::painting::DrawOp;
@@ -30,11 +29,8 @@ use flui_sdk::widgets::{
     Alternative, Column, ControlSpec, Directionality, GestureAlternatives, RefreshController,
     RefreshIndicator, RefreshIntent, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
 };
-use flui_testing::a11y::Role;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
-
-use crate::common::{LaidOut, lay_out_animated, tight};
 
 const WIDTH: f64 = 240.0;
 
@@ -66,24 +62,6 @@ fn mount(view: impl View, width: f64, height: f64, direction: TextDirection) -> 
         themed(view, direction),
         TestWindow::new(WindowSpec::new(width as u32, height as u32)),
     )
-}
-
-/// `view` laid out alone at `width` × `height` on the widget harness under a ticking scope,
-/// its first frame anchored at virtual time zero.
-fn lay_out_alone(
-    view: impl View,
-    width: f64,
-    height: f64,
-    direction: TextDirection,
-) -> (LaidOut, Vsync) {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), themed(view, direction)),
-        tight(width, height),
-        vsync.clone(),
-    );
-    laid.pump_for(Duration::ZERO);
-    (laid, vsync)
 }
 
 /// What the last frame drew.
@@ -156,16 +134,6 @@ fn announced(t: &mut Tester) -> Option<String> {
     let node = t.read(&find::role(WireRole::ProgressIndicator));
     assert_eq!(node.name.as_deref(), Some("Loading"), "the default label");
     node.value
-}
-
-/// As [`announced`], on the widget harness.
-fn announced_on(laid: &mut LaidOut) -> Option<String> {
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    let node = tree.find_by_label("Loading").expect("the default label");
-    assert_eq!(node.role(), Role::ProgressIndicator);
-    node.value().map(str::to_owned)
 }
 
 /// How far a 240 × 10 linear wave strays from its centre line.
@@ -336,46 +304,41 @@ pub fn linear_states_its_bound() {
 /// A determinate circular indicator: the active arc clockwise from 12 o'clock and the track
 /// round the rest, a gap of 4 dp plus a stroke (for the round caps) at each end, on the 18 dp
 /// circle through the stroke's centre; under reduced motion a new value shows at once.
-///
-/// Stays on the widget harness: it reads the node's numeric value and its maximum
-/// (`numeric_value`, `max_numeric_value`), and the scenario tester's node carries the value as
-/// its announced text alone.
 pub fn circular_determinate_arcs() {
     let (primary, track) = colors();
     let gap = 8.0 / 18.0;
-    let (mut laid, vsync) = lay_out_alone(
+    let mut t = mount(
         CircularProgressIndicator::new().value(Some(0.25)),
         40.0,
         40.0,
         TextDirection::Ltr,
     );
-    let active = arcs(&laid.draw_ops(), primary);
+    let drawn_now = drawn(&mut t);
+    let active = arcs(&drawn_now, primary);
     assert_eq!(active.len(), 1, "{active:?}");
     close(active[0].0, -FRAC_PI_2, "active start");
     close(active[0].1, FRAC_PI_2, "active sweep");
-    let rest = arcs(&laid.draw_ops(), track);
+    let rest = arcs(&drawn_now, track);
     assert_eq!(rest.len(), 1, "{rest:?}");
     close(rest[0].0, gap, "track start");
     close(rest[0].1, TAU - FRAC_PI_2 - 2.0 * gap, "track sweep");
-    assert_eq!(announced_on(&mut laid).as_deref(), Some("25%"));
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    assert_eq!(announced(&mut t).as_deref(), Some("25%"));
+    let tree = t.platform().accessibility_tree();
     let node = tree.find_by_label("Loading").expect("the default label");
     assert_eq!(node.raw().numeric_value(), Some(25.0), "a 0–100 range");
     assert_eq!(node.raw().max_numeric_value(), Some(100.0));
 
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_widget(VsyncScope::new(
-        vsync,
-        themed(
-            CircularProgressIndicator::new().value(Some(0.6)),
-            TextDirection::Ltr,
-        ),
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.replace_root(themed(
+        CircularProgressIndicator::new().value(Some(0.6)),
+        TextDirection::Ltr,
     ));
     close(
-        arcs(&laid.draw_ops(), primary)[0].1,
+        arcs(&drawn(&mut t), primary)[0].1,
         0.6 * TAU,
         "the value jumps",
     );
+    t.finish();
 }
 
 /// Every determinate variant draws a finite arc or bar and announces a finite percentage for
@@ -922,9 +885,6 @@ pub fn loading_indicator_morphs_on_a_spring() {
 
 /// Reduced motion and a missing ticking scope show the soft burst standing still,
 /// and request no frames.
-///
-/// The missing ticking scope stays on the widget harness: its subject is an indicator under a
-/// frame registry nothing ticks, and the scenario tester's window installs and ticks its own.
 pub fn loading_indicator_stands_still() {
     let (primary, _) = colors();
     let mut moving = mount(LoadingIndicator::new(), 48.0, 48.0, TextDirection::Ltr);
@@ -953,17 +913,19 @@ pub fn loading_indicator_stands_still() {
     );
     t.finish();
 
-    let mut unticked = lay_out_animated(
-        themed(LoadingIndicator::new(), TextDirection::Ltr),
-        tight(48.0, 48.0),
-        Vsync::new(),
+    let mut unticked = mount(
+        VsyncScope::detached(LoadingIndicator::new()),
+        48.0,
+        48.0,
+        TextDirection::Ltr,
     );
     unticked.pump_for(ms(300));
     assert_eq!(
-        loading_shape(&unticked.draw_ops(), primary),
+        loading_shape(&drawn(&mut unticked), primary),
         burst,
         "without a ticking scope"
     );
+    unticked.finish();
 }
 
 /// A determinate loading indicator morphs the circle into the soft burst with the value:
