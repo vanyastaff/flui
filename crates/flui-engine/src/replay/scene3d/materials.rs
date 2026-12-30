@@ -6,7 +6,7 @@ use std::num::NonZeroU8;
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, MeshInstance3d, PbrMaterial, SurfaceContent},
+    scene3d::{AlphaMode, MaterialMap, MeshInstance3d, PbrMaterial, SurfaceContent},
 };
 
 use crate::resources::{
@@ -178,20 +178,36 @@ pub(super) fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> Mes
             inst.material.emissive[0],
             inst.material.emissive[1],
             inst.material.emissive[2],
-            finish_reading(&inst.material, views),
+            map_reading(&inst.material, views),
         ],
     }
 }
 
-/// Where `pbr.wgsl` finds the finish of a surface: `0` in the factors of the material, `1` in its map too, `2`
-/// nowhere, for no light reaches it.
-const fn finish_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
-    match (material.unlit, &views.metallic_roughness) {
-        (true, _) => 2.0,
-        (false, Some(_)) => 1.0,
-        (false, None) => 0.0,
-    }
+/// How `pbr.wgsl` reads the maps of a surface. The first two bits say where its finish is: `0` in the factors of the
+/// material, `1` in its map too, `2` nowhere, for no light reaches it. Each of the next is one of [`MAPS`], read at
+/// the second coordinates.
+fn map_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
+    let finish = match (material.unlit, &views.metallic_roughness) {
+        (true, _) => 2,
+        (false, Some(_)) => 1,
+        (false, None) => 0,
+    };
+    let second = |(at, &map)| u8::from(material.second_uvs.contains(map)) << (at + 2);
+    f32::from(
+        MAPS.iter()
+            .enumerate()
+            .map(second)
+            .fold(finish, |all, bit| all | bit),
+    )
 }
+
+/// The maps that may be read at the second coordinates, in the order of their bits.
+const MAPS: [MaterialMap; 4] = [
+    MaterialMap::MetallicRoughness,
+    MaterialMap::Normal,
+    MaterialMap::Emissive,
+    MaterialMap::Occlusion,
+];
 
 /// The texture of `image` as the base colour of `material`. A texel of no alpha must not bleed its
 /// colour into its neighbours', but where it is seen the texture keeps the colour it stores.

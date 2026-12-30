@@ -436,6 +436,8 @@ mod scene3d_glb_quantized;
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
 mod scene3d_poses;
+#[path = "scene3d_second_uvs.rs"]
+mod scene3d_second_uvs;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
 #[path = "scene3d_vertex_colors.rs"]
