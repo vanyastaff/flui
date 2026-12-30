@@ -232,9 +232,19 @@ agree to 1/256 of a texel, are one tile that both show in their colours; each is
 before it. Tiles past the device's largest texture take another sheet, and so do those whose shapes are so unlike
 that more than half of one sheet, and more than 131 072 texels, would lie empty.
 
+**The blurs one segment shows share their passes.** The pictures whose chain is one blur go through it side by side
+(`record::blur_sheet`): what they hold is drawn in one pass, in one texture where the pictures lie apart, and each
+pass of the blurs writes one sheet with a tile for every picture, laid out like the shadows' (`record::sheet_layout`).
+A tile is a draw of its own, with its kernel and its uniforms, so pictures of any sigma and tile mode share: one whose
+blur takes fewer passes is done in the first of them. Past the first pass the shader clamps its reads to the tile it
+reads, as the sampler does at the edge of a texture. What a picture blurs has a texture without the margin a kernel
+reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs, and joins one of
+up to 256 by the rule of layers, where none draws on a pixel another blurs. The inputs of a sheet hold no more pixels
+together than the attachment, or are one: the picture past that begins another sheet, which the same segment shows.
+
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
 place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 cards blurred by a
-sigma of 6 is 97, in place of 145: each keeps the four its own blur takes, which leaves the enlargement to the page's
+sigma of 6 is five, in place of 145: one for what they hold, three for the blur, which leaves the enlargement to the page's
 draw (ADR-0506 §3).
 
 Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds

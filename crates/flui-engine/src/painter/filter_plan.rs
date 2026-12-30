@@ -274,8 +274,9 @@ impl<'a> Chain<'a> {
         Ok(stages)
     }
 
-    /// The frame each stage is drawn into: one for every run of stages with no map between them,
-    /// and none that carries the edges of its input on.
+    /// The frame each stage is drawn into: one for every run of stages with no map between them, no blur
+    /// that reads transparency past its input, which needs no texel around it, and none that carries the edges
+    /// of its input on.
     fn frames(
         &self,
         stages: &Stages,
@@ -283,7 +284,9 @@ impl<'a> Chain<'a> {
     ) -> Result<SmallVec<[FilterFrame; 5]>, Unplanned> {
         let mut frames = SmallVec::with_capacity(stages.len());
         let ends = (self.passes.iter().zip(&self.smears).enumerate()).filter_map(
-            |(index, (pass, &smears))| (pass.moves_its_input() || smears).then_some(index),
+            |(index, (pass, &smears))| {
+                (pass.moves_its_input() || smears || is_decal_blur(pass)).then_some(index)
+            },
         );
         for last in ends.chain([self.passes.len()]) {
             let frame = self.shared(frames.len(), last, stages, read_inside)?;
@@ -393,6 +396,17 @@ fn carries_its_edges_on(pass: &ImageFilterPass) -> bool {
         pass,
         ImageFilterPass::Blur {
             tile_mode: TileMode::Clamp,
+            ..
+        }
+    )
+}
+
+/// Whether `pass` is a blur that reads transparency past its input.
+fn is_decal_blur(pass: &ImageFilterPass) -> bool {
+    matches!(
+        pass,
+        ImageFilterPass::Blur {
+            tile_mode: TileMode::Decal,
             ..
         }
     )
@@ -568,8 +582,8 @@ mod tests {
         record::{command_ir::ImageFilterPass, resample::ResampleFilter},
     };
 
-    /// Passes write one frame up to a map and one past it, and so up to a blur that carries the edges of
-    /// its input on, where that has any.
+    /// Passes write one frame up to a map and one past it, and so up to a blur, but for one that carries on the edges of
+    /// an input that has none.
     #[test]
     fn a_map_ends_the_frame_the_passes_before_it_share() {
         let blur = |tile_mode| ImageFilterPass::Blur {
@@ -584,11 +598,11 @@ mod tests {
         };
         let decal = || blur(TileMode::Decal);
         let rows = [
-            (vec![decal(), decal()], [0, 0, 0].as_slice()),
-            (vec![decal(), shift(), decal()], &[0, 0, 1, 1]),
+            (vec![decal(), decal()], [0, 1, 2].as_slice()),
+            (vec![decal(), shift(), decal()], &[0, 1, 2, 3]),
             (vec![shift(), shift()], &[0, 1, 2]),
-            (vec![blur(TileMode::Clamp), decal()], &[0, 1, 1]),
-            (vec![decal(), blur(TileMode::Clamp)], &[0, 0, 1]),
+            (vec![blur(TileMode::Clamp), decal()], &[0, 1, 2]),
+            (vec![decal(), blur(TileMode::Clamp)], &[0, 1, 2]),
             (
                 vec![blur(TileMode::Clamp), blur(TileMode::Clamp)],
                 &[0, 1, 1],

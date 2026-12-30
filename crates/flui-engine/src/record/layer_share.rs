@@ -249,7 +249,7 @@ pub(crate) fn pixels_of(bounds: Rect<f64>) -> PixelBox {
     PixelBox::of(bounds).rounded_out()
 }
 
-fn are_cheaper_together(one: Rect<f64>, two: Rect<f64>) -> bool {
+pub(super) fn are_cheaper_together(one: Rect<f64>, two: Rect<f64>) -> bool {
     let area = |rect: Rect<f64>| rect.width() * rect.height();
     area(one.union(&two)) <= area(one) + area(two) + STARTING_PIXELS
 }

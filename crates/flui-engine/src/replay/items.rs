@@ -226,7 +226,7 @@ impl GpuReplay {
                     .and_then(|ahead| ahead.take_prepared(index));
                 self.replay_spatial(op, prepared, ctx, target)
             }
-            DrawItem::Filter(op) => self.replay_filter(op, ctx, target),
+            DrawItem::Filter(op) => self.replay_filter(op, &items[index..], ctx, target),
         }
     }
 }

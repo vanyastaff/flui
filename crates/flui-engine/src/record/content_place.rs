@@ -11,6 +11,7 @@ use smallvec::SmallVec;
 
 use super::{
     batches::SegmentPool,
+    blur_sheet::OpenBlurs,
     command_ir::{
         BackdropOp, DrawItem, DrawSegment, FilterOp, Onto, PathShadowOp, PendingOpacityLayer,
         PlacedQuads, SealedSegment, SharedTarget, ShownContent, ShownQuads, ShownShadow,
@@ -26,7 +27,7 @@ use super::{
 ///
 /// The textures of the contents one segment draws are held until it does. They are as many texels as the
 /// attachment has pixels at the most, or those of one content; of shadows the tiles are counted, whose
-/// sheet may leave as many empty ([`lay_out`](super::shadow_sheet::lay_out)). A target that several layers
+/// sheet may leave as many empty ([`lay_out`](super::sheet_layout::lay_out)). A target that several layers
 /// draw in comes beside them where a later segment shows it again: those that waited for a layer when that
 /// segment began, which `layer_share` bounds.
 pub(crate) fn place_contents(
@@ -68,6 +69,7 @@ pub(crate) fn place_contents(
         pool,
         next,
         sheet: None,
+        blurs: None,
     };
     for (at, item) in (held.start..).zip(part.drain(..)) {
         match item {
@@ -142,6 +144,8 @@ struct Order<'a> {
     next: &'a mut u32,
     /// The content of the first path shadow among what the open segment, or the next, draws.
     sheet: Option<ShownContent>,
+    /// The blurs among them whose passes the next may share.
+    blurs: Option<OpenBlurs>,
 }
 
 impl Order<'_> {
@@ -226,6 +230,8 @@ impl Order<'_> {
         }
     }
 
+    /// The blurs whose pictures are held together share their passes: the
+    /// first of them stands before all that show one.
     fn filter(&mut self, mut filter: Box<FilterOp>) {
         let Some(mut quads) = filter.placed_quads(self.on) else {
             self.apart(DrawItem::Filter(filter));
@@ -234,9 +240,33 @@ impl Order<'_> {
         filter.color_in_its_quad(&mut quads);
         let content = self.number();
         filter.shown_as = Some(content);
-        let (width, height) = filter.makes().size();
-        let texels = f64::from(width) * f64::from(height);
-        self.content(DrawItem::Filter(filter), content, quads, texels);
+        let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);
+        let texels = area(filter.makes().size());
+        if quads.is_empty() || !filter.only_blurs() {
+            self.content(DrawItem::Filter(filter), content, quads, texels);
+            return;
+        }
+        self.make_room(texels);
+        let (input, pixels) = (filter.input_texels(), self.on.pixels);
+        self.blurs = (self.blurs.take()).filter(|open| open.has_room_for(input, pixels.area()));
+        let mut begun = None;
+        let joins = if let Some(open) = &mut self.blurs {
+            let sides = (pixels.right - pixels.left, pixels.bottom - pixels.top);
+            open.join(&mut filter, self.items, (sides.0 as u32, sides.1 as u32))
+        } else {
+            begun = Some(OpenBlurs::begin(&mut filter, content));
+            false
+        };
+        let at = self.content(DrawItem::Filter(filter), content, quads, texels);
+        if let Some(mut open) = begun {
+            open.first = at;
+            self.blurs = Some(open);
+        }
+        if let Some(open) = &mut self.blurs
+            && !joins
+        {
+            open.holds_an_input(at);
+        }
     }
 
     /// The shadows whose textures are held together share their passes: the first of them stands before
@@ -303,6 +333,7 @@ impl Order<'_> {
     fn hold_none(&mut self) {
         self.count_afresh(0.0);
         self.sheet = None;
+        self.blurs = None;
         self.pool.shadow_tiles.clear();
     }
 
@@ -351,8 +382,8 @@ impl Order<'_> {
                 return true;
             }
             self.open = None;
-            // A sheet that goes on holds all its tiles until its last shadow is shown.
-            if self.sheet.is_none() {
+            // A sheet that goes on holds all its tiles until its last content is shown.
+            if self.sheet.is_none() && self.blurs.is_none() {
                 self.count_afresh(texels);
             }
         }

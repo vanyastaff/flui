@@ -8,12 +8,19 @@
 
 use bytemuck::cast_slice;
 use flui_painting::paint::{BlurAxis, LineStep, TileMode};
+use smallvec::SmallVec;
 
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
-    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
-    graph::PassTarget,
+    filters::pass::{
+        SingleSourceFilterPass, encode_single_source_filter, single_source_bind_group,
+    },
+    graph::{
+        FrameGraph, PassTarget,
+        frame::{BlurStage, StageId},
+    },
+    pixel_space::TexelRect,
     record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, Texels, line_taps},
     resources::uniform_pool::UniformPool,
 };
@@ -217,6 +224,80 @@ pub(crate) struct BlurEncoder<'a> {
     pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
 
+/// Where a pass reads and writes in textures that other blurs share.
+#[derive(Clone, Copy)]
+struct Shared {
+    /// Where its source begins, and the size of the texture around it.
+    source_at: [u32; 2],
+    source_size: (u32, u32),
+    /// Where its target begins.
+    target_at: [u32; 2],
+}
+
+/// What the shader reads for pass `index` of `plan`, drawn as `drawn`. Where it is `shared`, no read
+/// leaves its own part of the source.
+fn uniforms(
+    plan: &BlurPlan,
+    index: usize,
+    drawn: &Drawn<'_>,
+    shared: Option<Shared>,
+) -> blur::BlurUniforms {
+    let pass = &plan.passes()[index];
+    let (scale, mut origin) = pass.target.onto(pass.source);
+    let (width, height) = pass.source.size();
+    let interior_of = |[left, top, right, bottom]: [f32; 4]| {
+        let reach = drawn.reach;
+        [
+            left + 0.5 + reach[0],
+            top + 0.5 + reach[1],
+            right - 0.5 - reach[0],
+            bottom - 0.5 - reach[1],
+        ]
+    };
+    // Only the first pass reads the input, whose content the tile mode extends. The rest find every
+    // place on their source, past whose edge its last texel stands for all beyond it: the sampler
+    // clamps to the edge of a texture, and the shader to that of a part of one.
+    let mut content = plan.content();
+    let mut tile_mode = plan.tile_mode();
+    let mut size = (width, height);
+    if let Some(shared) = shared {
+        let [across, down] = shared.source_at.map(|at| at as f32);
+        if index == 0 {
+            let [left, top, right, bottom] = content;
+            content = [left + across, top + down, right + across, bottom + down];
+        } else {
+            content = [across, down, across + width as f32, down + height as f32];
+            tile_mode = TileMode::Clamp;
+        }
+        for axis in 0..2 {
+            origin[axis] +=
+                shared.source_at[axis] as f32 - shared.target_at[axis] as f32 * scale[axis];
+        }
+        size = shared.source_size;
+    }
+    let interior = if index == 0 || shared.is_some() {
+        interior_of(content)
+    } else {
+        [f32::MIN, f32::MIN, f32::MAX, f32::MAX]
+    };
+    blur::BlurUniforms::new(
+        scale,
+        origin,
+        content,
+        interior,
+        [1.0 / size.0 as f32, 1.0 / size.1 as f32],
+        drawn.direction,
+        encode_tile_mode(tile_mode),
+        u32::from(drawn.kernel.is_far),
+        drawn.kernel.centre,
+        0.0,
+        drawn
+            .kernel
+            .taps
+            .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
+    )
+}
+
 /// Encodes the passes of `plan` over `source` into `targets`, one a pass in
 /// its order, and returns what the last one holds.
 pub(crate) fn apply_blur(
@@ -240,43 +321,7 @@ pub(crate) fn apply_blur(
     let mut read = source;
     for (index, (pass, target)) in plan.passes().iter().zip(targets).enumerate() {
         let drawn = Drawn::of(pass, plan, pipeline);
-        let (scale, origin) = pass.target.onto(pass.source);
-        // Only the first pass reads the input, whose content the tile mode
-        // extends; the rest find every place on their source.
-        let interior = if index == 0 {
-            let reach = drawn.reach;
-            let [left, top, right, bottom] = plan.content();
-            [
-                left + 0.5 + reach[0],
-                top + 0.5 + reach[1],
-                right - 0.5 - reach[0],
-                bottom - 0.5 - reach[1],
-            ]
-        } else {
-            [f32::MIN, f32::MIN, f32::MAX, f32::MAX]
-        };
-        let (width, height) = pass.source.size();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a texture's side is far under 2^24 texels"
-        )]
-        let texel = [1.0 / width as f32, 1.0 / height as f32];
-        let uniform = blur::BlurUniforms::new(
-            scale,
-            origin,
-            plan.content(),
-            interior,
-            texel,
-            drawn.direction,
-            encode_tile_mode(plan.tile_mode()),
-            u32::from(drawn.kernel.is_far),
-            drawn.kernel.centre,
-            0.0,
-            drawn
-                .kernel
-                .taps
-                .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
-        );
+        let uniform = uniforms(plan, index, &drawn, None);
         encode_single_source_filter(
             SingleSourceFilterPass {
                 label: drawn.label,
@@ -295,6 +340,95 @@ pub(crate) fn apply_blur(
     }
     uniform_pool.end_batch();
     plan.result()
+}
+
+/// Encodes the passes of the blurs `graph` lowered as `stage`, each into its texture with a tile for
+/// every blur that has a part in it.
+pub(crate) fn apply_blurs(graph: &FrameGraph, stage: Option<StageId>, gpu: BlurEncoder<'_>) {
+    let BlurEncoder {
+        pipeline,
+        uniform_pool,
+        device,
+        encoder,
+    } = gpu;
+    let BlurStage {
+        inputs,
+        tiles,
+        sheets,
+    } = graph.blurs(stage);
+    uniform_pool.begin_batch();
+    let first_of = |pass: u32| sheets.partition_point(|sheet| sheet.pass < pass);
+    for (at, sheet) in sheets.iter().enumerate() {
+        let index = sheet.pass as usize;
+        let number = (at - first_of(sheet.pass)) as u32;
+        let mut draws = SmallVec::<[_; 4]>::new();
+        for tile in tiles
+            .iter()
+            .filter(|tile| (tile.places.get(index)).is_some_and(|place| place.sheet == number))
+        {
+            let (source, source_at) = match sheet.pass.checked_sub(1) {
+                None => (inputs[tile.input as usize], tile.input_at),
+                Some(before) => {
+                    let place = tile.places[index - 1];
+                    let sheet = &sheets[first_of(before) + place.sheet as usize];
+                    (sheet.step(), place.at)
+                }
+            };
+            let source = graph.target(source);
+            let pass = &tile.plan.passes()[index];
+            let drawn = Drawn::of(pass, &tile.plan, pipeline);
+            let size = source.texture.size();
+            let shared = Shared {
+                source_at,
+                source_size: (size.width, size.height),
+                target_at: tile.places[index].at,
+            };
+            let uniform = uniforms(&tile.plan, index, &drawn, Some(shared));
+            let bind_group = single_source_bind_group(
+                device,
+                drawn.label,
+                &pipeline.bind_group_layout,
+                &uniform_pool.alloc(cast_slice(&[uniform])),
+                &source.view,
+                &pipeline.sampler,
+            );
+            let [left, top] = shared.target_at;
+            let (width, height) = pass.target.size();
+            let written = TexelRect::try_new(left, top, width, height)
+                .expect("BUG: a pass of a blur writes a texel at least");
+            draws.push((drawn.label, drawn.pipeline, bind_group, written));
+        }
+        let Some(&(label, ..)) = draws.first() else {
+            continue;
+        };
+        encoder.count_bind_group_creations(draws.len() as u64);
+        let target = graph.target(sheet.step());
+        let mut pass = encoder.begin_named_pass(
+            label,
+            &wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: target.ops,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
+        // The triangle over all of clip space covers its tile and no more.
+        for (_, pipeline, bind_group, written) in &draws {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_viewport_rect(*written);
+            pass.set_scissor(*written);
+            pass.draw(0..3, 0..1);
+        }
+    }
+    uniform_pool.end_batch();
 }
 
 #[cfg(test)]

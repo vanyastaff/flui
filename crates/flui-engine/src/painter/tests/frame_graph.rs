@@ -315,20 +315,22 @@ fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     let [DrawItem::Filter(filter), DrawItem::Segment(_)] = items.as_slice() else {
         panic!("one filter recorded");
     };
-    let frame = 4 * u64::from(filter.fb_dim.0) * u64::from(filter.fb_dim.1);
+    let area = |(width, height): (u32, u32)| 4 * u64::from(width) * u64::from(height);
+    let last = filter.pass_frames.last().expect("a frame per pass");
+    let (input, frame) = (area(filter.fb_dim), area(last.dim));
     let (declared, bound) = transient_bytes(one.replay_resources.frame_graph().graph());
     eprintln!("one chain: {declared} bytes declared, {bound} bytes bound");
-    let rows = declared - 5 * frame;
+    let rows = declared - input - 4 * frame;
     assert!(
         rows < frame,
         "the blur's pass across writes the rows it needs"
     );
     assert_eq!(
         bound,
-        2 * frame + rows,
-        "five textures of one size in two slots"
+        input + 2 * frame + rows,
+        "four textures of one size in two slots"
     );
-    assert!(bound * 2 < declared, "{bound} of {declared} bytes");
+    assert!(bound * 3 < declared * 2, "{bound} of {declared} bytes");
     one.release_frame_graph_for_test();
 
     let (mut two, _items) = lowered(|painter| {

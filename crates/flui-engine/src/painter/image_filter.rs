@@ -154,6 +154,7 @@ impl FramePainter {
                 fb_origin: plan.input.origin,
                 fb_dim: plan.input.dim,
                 shown_as: None,
+                shared: None,
                 stage: None,
             })));
     }
