@@ -511,7 +511,7 @@ fn sent(method: &str, params: &Value, within: Option<Duration>, uses: &mut Uses)
     })
 }
 
-/// The gesture `method` as a call of the driver's window.
+/// The gesture `method` as an act of the driver's window.
 fn by_the_driver(
     method: &str,
     params: &Value,
@@ -519,23 +519,70 @@ fn by_the_driver(
     uses: &mut Uses,
 ) -> Option<String> {
     let gesture = Gesture::read(method, params, uses)?;
-    let element = match gesture.target {
-        Some(target) => format!(".locate({})", locator_code(target, uses)?),
+    let Some(target) = gesture.target else {
+        let keys = gesture.arguments.join(", ");
+        return Some(format!("driver.top_window()?.press_keys({keys})?;"));
+    };
+    let on = locator_code(target, uses)?;
+    let (row, params, made) = match (gesture.verb, gesture.arguments.as_slice()) {
+        ("tap", []) => ("ElementTap", "TapParams", format!("new({on})")),
+        ("double_tap", []) => ("ElementDoubleTap", "TapParams", format!("new({on})")),
+        ("long_press", []) => ("ElementLongPress", "LongPressParams", format!("new({on})")),
+        ("scroll_into_view", []) => {
+            let made = format!("new({on})");
+            ("ElementScrollIntoView", "ScrollIntoViewParams", made)
+        }
+        ("drag", []) => {
+            let to = locator_code(gesture.to?, uses)?;
+            ("ElementDragTo", "DragParams", format!("new({on}, {to})"))
+        }
+        ("swipe", [towards]) => (
+            "ElementSwipe",
+            "SwipeParams",
+            format!("new({on}, {towards})"),
+        ),
+        ("fling", [towards]) => (
+            "ElementFling",
+            "SwipeParams",
+            format!("new({on}, {towards})"),
+        ),
+        ("press_keys", [keys]) => {
+            let made = format!("on({on}, {})", keys.trim_start_matches('&'));
+            ("ElementPressKeys", "PressKeysParams", made)
+        }
+        ("type_text", [text]) => (
+            "ElementTypeText",
+            "TypeTextParams",
+            format!("new({on}, {text})"),
+        ),
+        ("type_text_with", [text, mode]) => {
+            let made = format!("new({on}, {text}).mode({mode})");
+            ("ElementTypeText", "TypeTextParams", made)
+        }
+        ("command", [call]) => (
+            "ElementPerformAction",
+            "ActParams",
+            format!("command({on}, {call})"),
+        ),
+        ("semantics_action_with", [action, given]) => {
+            let made = format!("new({on}, {action}).arguments({given})");
+            ("ElementPerformAction", "ActParams", made)
+        }
+        _ => return None,
+    };
+    let within = within.map(|within| u64::try_from(within.as_millis()).unwrap_or(u64::MAX));
+    let timeout = match within {
         None => String::new(),
+        Some(ms) if params == "ActParams" => format!(".timeout_ms({ms})"),
+        Some(ms) => {
+            uses.name("GestureOptions");
+            format!(".options(GestureOptions::default().timeout_ms({ms}))")
+        }
     };
-    let timeout = within
-        .filter(|_| gesture.target.is_some())
-        .map_or_default(|within| {
-            let ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
-            format!(".timeout(std::time::Duration::from_millis({ms}))")
-        });
-    let (verb, arguments) = match (gesture.verb, gesture.to) {
-        (_, Some(to)) => ("drag_to", locator_code(to, uses)?),
-        ("long_press", None) => ("long_press", "None".to_owned()),
-        (verb, None) => (verb, gesture.arguments),
-    };
+    uses.name("method");
+    uses.name(params);
     Some(format!(
-        "driver.top_window()?{element}{timeout}.{verb}({arguments})?;"
+        "driver.top_window()?.act::<method::{row}>({params}::{made}{timeout})?;"
     ))
 }
 
@@ -546,9 +593,7 @@ fn by_the_tester(method: &str, params: &Value, uses: &mut Uses) -> Option<String
     for element in [gesture.target, gesture.to].into_iter().flatten() {
         arguments.push(format!("&{}", find_code(element, uses)?));
     }
-    if !gesture.arguments.is_empty() {
-        arguments.push(gesture.arguments);
-    }
+    arguments.extend(gesture.arguments);
     let verb = match (gesture.verb, gesture.target) {
         ("press_keys", Some(_)) => "press_keys_on",
         (verb, _) => verb,
@@ -1047,8 +1092,8 @@ struct Gesture<'a> {
     target: Option<&'a Value>,
     /// The locator of the element it ends on.
     to: Option<&'a Value>,
-    /// What else it takes, as Rust.
-    arguments: String,
+    /// What else it takes, each as Rust.
+    arguments: Vec<String>,
 }
 
 impl<'a> Gesture<'a> {
@@ -1065,7 +1110,7 @@ impl<'a> Gesture<'a> {
                 .all(|key| key == "target" || allowed.contains(&key.as_str()))
         };
         let locator = |of: &str| -> Option<&'a Value> { fields.get(of)?.get("locator") };
-        let of = |verb: &'static str, arguments: String| -> Option<Self> {
+        let of = |verb: &'static str, arguments: Vec<String>| -> Option<Self> {
             Some(Self {
                 verb,
                 target: Some(locator("target")?),
@@ -1088,25 +1133,23 @@ impl<'a> Gesture<'a> {
                     verb: "press_keys",
                     target: None,
                     to: None,
-                    arguments: keys,
+                    arguments: vec![keys],
                 })
             }
-            method::ElementPressKeys::NAME if only(&["keys"]) => of("press_keys", keys()?),
-            method::ElementTap::NAME if only(&[]) => of("tap", String::new()),
-            method::ElementDoubleTap::NAME if only(&[]) => of("double_tap", String::new()),
-            method::ElementLongPress::NAME if only(&[]) => of("long_press", String::new()),
-            method::ElementScrollIntoView::NAME if only(&[]) => {
-                of("scroll_into_view", String::new())
-            }
+            method::ElementPressKeys::NAME if only(&["keys"]) => of("press_keys", vec![keys()?]),
+            method::ElementTap::NAME if only(&[]) => of("tap", Vec::new()),
+            method::ElementDoubleTap::NAME if only(&[]) => of("double_tap", Vec::new()),
+            method::ElementLongPress::NAME if only(&[]) => of("long_press", Vec::new()),
+            method::ElementScrollIntoView::NAME if only(&[]) => of("scroll_into_view", Vec::new()),
             method::ElementSwipe::NAME if only(&["direction"]) => {
-                of("swipe", direction(fields, uses)?)
+                of("swipe", vec![direction(fields, uses)?])
             }
             method::ElementFling::NAME if only(&["direction"]) => {
-                of("fling", direction(fields, uses)?)
+                of("fling", vec![direction(fields, uses)?])
             }
             method::ElementDragTo::NAME if only(&["to"]) => Some(Self {
                 to: Some(locator("to")?),
-                ..of("drag", String::new())?
+                ..of("drag", Vec::new())?
             }),
             method::ElementPerformAction::NAME if only(&["action", "command", "arguments"]) => {
                 let (verb, arguments) = operation(fields, uses)?;
@@ -1116,10 +1159,13 @@ impl<'a> Gesture<'a> {
                 let text = fields.get("text")?.as_str()?;
                 let mode = fields.get("mode").cloned().map(serde_json::from_value);
                 match mode.transpose().ok()?.unwrap_or_default() {
-                    TypeMode::Replace => of("type_text", format!("{text:?}")),
+                    TypeMode::Replace => of("type_text", vec![format!("{text:?}")]),
                     TypeMode::Insert => {
                         uses.name("TypeMode");
-                        of("type_text_with", format!("{text:?}, TypeMode::Insert"))
+                        {
+                            let mode = "TypeMode::Insert".to_owned();
+                            of("type_text_with", vec![format!("{text:?}"), mode])
+                        }
                     }
                     _ => None,
                 }
@@ -1140,7 +1186,7 @@ fn asks_for_a_path(params: &Value) -> bool {
 fn operation(
     fields: &serde_json::Map<String, Value>,
     uses: &mut Uses,
-) -> Option<(&'static str, String)> {
+) -> Option<(&'static str, Vec<String>)> {
     let action: ActionName = serde_json::from_value(fields.get("action")?.clone()).ok()?;
     let label = match fields.get("command") {
         Some(label) => Some(label.as_str()?),
@@ -1156,18 +1202,24 @@ fn operation(
     }
     match (action, label) {
         (ActionName::Command, Some(label)) if given.is_empty() => {
-            Some(("command", format!("{label:?}")))
+            Some(("command", vec![format!("{label:?}")]))
         }
         (ActionName::Command, Some(label)) => {
             uses.name("CommandCall");
-            Some(("command", format!("CommandCall::new({label:?}){given}")))
+            Some((
+                "command",
+                vec![format!("CommandCall::new({label:?}){given}")],
+            ))
         }
         (_, None) if action != ActionName::Command => {
             uses.name("ActionName");
             uses.name("ArgumentValues");
             Some((
                 "semantics_action_with",
-                format!("ActionName::{action:?}, ArgumentValues::new(){given}"),
+                vec![
+                    format!("ActionName::{action:?}"),
+                    format!("ArgumentValues::new(){given}"),
+                ],
             ))
         }
         _ => None,

@@ -17,7 +17,9 @@ use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::snapshot::{Snapshot, SnapshotReading};
 use flui_driver::protocol::tree::{ElementRef, WindowId};
 use flui_driver::testing::{LaneLog, Reply, ScriptedAgent, ScriptedLane};
-use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation, Result};
+use flui_driver::{
+    DragParams, Driver, Error, GestureOptions, InputPath, InputPolicy, Isolation, Result, TapParams,
+};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::keyboard::Modifiers;
 use serde_json::{Value, json};
@@ -528,9 +530,10 @@ fn an_act_reads_back_what_changed() {
     let outcome = session
         .driver
         .window(window())
-        .element(element("w1/e1"))
-        .snapshot(Snapshot::Delta)
-        .tap()
+        .act::<method::ElementTap>(
+            TapParams::new(element("w1/e1"))
+                .options(GestureOptions::default().snapshot(Snapshot::Delta)),
+        )
         .expect("the tap went out");
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
     let Some(SnapshotReading::Delta(delta)) = &outcome.snapshot else {
@@ -575,9 +578,10 @@ fn an_act_reads_back_what_changed() {
     let outcome = session
         .driver
         .window(window())
-        .element(element("w1/e1"))
-        .snapshot(Snapshot::Delta)
-        .tap()
+        .act::<method::ElementTap>(
+            TapParams::new(element("w1/e1"))
+                .options(GestureOptions::default().snapshot(Snapshot::Delta)),
+        )
         .expect("the tap went out");
     assert_eq!(outcome.effect.kind, EffectKind::Ran);
     assert!(outcome.snapshot.is_none() && outcome.readback_failed);
@@ -595,16 +599,20 @@ fn an_element_that_moved_since_it_was_aimed_at_is_not_pressed_where_it_was() {
         elements_at: [first.to_vec(), second.iter().map(|x| x + 100.0).collect()],
         ..App::tapped()
     };
+    fn options(force: bool) -> GestureOptions {
+        let options = GestureOptions::default();
+        if force { options.forced() } else { options }
+    }
     type Call = fn(&mut Session, bool) -> Result<ActOutcome>;
     let tap: Call = |session, force| {
         let mut window = session.driver.window(window());
-        let element = window.element(element("w1/e1"));
-        if force { element.force() } else { element }.tap()
+        let tap = TapParams::new(element("w1/e1")).options(options(force));
+        window.act::<method::ElementTap>(tap)
     };
     let drag: Call = |session, force| {
         let mut window = session.driver.window(window());
-        let from = window.element(element("w1/e1"));
-        if force { from.force() } else { from }.drag_to(element("w1/e2"))
+        let drag = DragParams::new(element("w1/e1"), element("w1/e2")).options(options(force));
+        window.act::<method::ElementDragTo>(drag)
     };
     let rows = [
         ("a tap on what stays", tap, STAYS, STAYS, None),

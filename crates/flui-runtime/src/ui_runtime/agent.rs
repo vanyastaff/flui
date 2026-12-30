@@ -1761,7 +1761,8 @@ impl UiRuntime {
     ///
     /// An act's reading carries `act_ends`, the instant its act's promise runs
     /// out on the presentation's clock (its deadline, and the time its input
-    /// takes to play past it): an owner turn without a frame a frame's time
+    /// takes to play past it; for a semantics action, how long the frame that
+    /// takes its reading may be in coming): an owner turn without a frame a frame's time
     /// past it ([`STEP`]) answers without the reading
     /// ([`Self::expire_act_reads`]), unless a frame of the same wake follows
     /// it in a window that draws, whose end takes the reading

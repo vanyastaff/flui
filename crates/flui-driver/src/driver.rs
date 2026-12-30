@@ -411,7 +411,7 @@ impl Driver {
         self
     }
 
-    /// How long an action may take to find its element actionable when the call names no timeout, and an
+    /// How long an action may take to find its element (actionable, for a gesture) when the call names no timeout, and an
     /// expectation of a tester over the driver to hold; 5 s when not set.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
@@ -755,6 +755,11 @@ impl Driver {
                         format!("the app's agent does not serve `{}`", row.name),
                     ));
                 }
+                let params = if row.name == method::ElementPerformAction::NAME {
+                    crate::compose::semantics_params(self, params)?
+                } else {
+                    params
+                };
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, holds)
