@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::capability::{ForwardToken, WayBack};
 use flui_platform::{
@@ -541,7 +542,8 @@ impl X11Windows {
             record: RefCell::new(Record {
                 title: options.title.clone(),
                 constraints,
-                resizable: options.resizable,
+                fixed: (!options.resizable).then(|| Size::new(i32::from(width), i32::from(height))),
+                limits_lifted: false,
                 // No title bar of the application's here yet: one asked for
                 // opens with the system's frame.
                 frame: options.frame,

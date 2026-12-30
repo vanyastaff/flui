@@ -432,7 +432,13 @@ fn fp1616(value: i32) -> f64 {
 struct Record {
     title: String,
     constraints: SizeConstraints,
-    resizable: bool,
+    /// The content size the window is held at, in device pixels, where the
+    /// user cannot resize it.
+    fixed: Option<Size<i32>>,
+    /// The limits in `WM_NORMAL_HINTS` leave the window free to cover the
+    /// screen: a window manager keeps a window of a fixed size out of a mode
+    /// that has another, and in one it was fixed in.
+    limits_lifted: bool,
     /// The frame the window was last asked for: the window manager's
     /// decorations are on for the system's alone.
     frame: WindowFrame,
@@ -741,6 +747,9 @@ impl X11Window {
                 tracing::debug!(%error, "cannot set an X11 window's size hints");
             }
         }
+        if !self.closed.get() {
+            self.hold_the_size_of_the_mode();
+        }
         // The window manager takes back its own mark, and the client its hint
         // (ICCCM §4.1.2.4).
         if seen && !self.closed.get() {
@@ -888,7 +897,7 @@ impl X11Window {
                 .with_visible(visible)
                 .with_title(Some(record.title.clone()))
                 .with_constraints(record.constraints)
-                .with_resizable(record.resizable)
+                .with_resizable(record.fixed.is_none())
                 .with_frame(record.frame)
                 .with_display(display.map(DisplayFrame::display))
                 .with_popup_area(popup_area);
@@ -1062,7 +1071,12 @@ impl X11Window {
         };
         let (frame, scale, content, resizable) = {
             let record = self.record.borrow();
-            (record.frame, record.scale, record.content, record.resizable)
+            (
+                record.frame,
+                record.scale,
+                record.content,
+                record.fixed.is_none(),
+            )
         };
         let titled = match frame {
             WindowFrame::AppTitleBar(_) => true,
@@ -1255,6 +1269,7 @@ impl X11Window {
         let states = self.atoms.states;
         let current = self.mode_now();
         self.expect_mode(mode);
+        self.hold_the_size_of_the_mode();
         let minimized = current == WindowMode::Minimized;
         match mode {
             WindowMode::Minimized => self.send_to_root(ClientMessageEvent::new(
@@ -1428,6 +1443,13 @@ impl X11Window {
                 states.maximized_vert,
             );
         }
+        // Before the request, which a window manager holds between the limits
+        // it reads.
+        let fixed = self.record.borrow().fixed.is_some();
+        if fixed {
+            self.record.borrow_mut().fixed = Some(Size::new(i32::from(width), i32::from(height)));
+            self.write_size_hints(None);
+        }
         self.xcb()
             .configure_window(
                 self.xid,
@@ -1440,9 +1462,6 @@ impl X11Window {
         if let Ok(content) = WindowExtent::try_new(Size::new(logical(width), logical(height))) {
             let mut record = self.record.borrow_mut();
             record.normal.ask(|normal| resized(normal, content));
-        }
-        if !self.record.borrow().resizable {
-            self.write_size_hints(None);
         }
         Ok(())
     }

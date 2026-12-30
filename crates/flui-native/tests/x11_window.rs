@@ -121,6 +121,14 @@ mod cases {
             "a_decorated_window_is_placed_and_measured_by_its_frame",
             a_decorated_window_is_placed_and_measured_by_its_frame,
         ),
+        (
+            "a_window_of_a_fixed_size_takes_the_size_it_is_asked_for",
+            a_window_of_a_fixed_size_takes_the_size_it_is_asked_for,
+        ),
+        (
+            "a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it",
+            a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it,
+        ),
         ("the_x11_window_conforms", the_x11_window_conforms),
         (
             "a_window_names_itself_to_a_portal_by_its_xid",
@@ -2962,6 +2970,73 @@ mod cases {
             .expect("a window shows");
         fixture.settle();
         assert!(fixture.window.state().visible, "shown again");
+    }
+
+    /// A window the user cannot resize takes the size its application asks
+    /// for: the limits it is held at move with the request, since a window
+    /// manager holds every request between them (Mutter, KWin).
+    fn a_window_of_a_fixed_size_takes_the_size_it_is_asked_for() {
+        let mut fixture = X11Fixture::open_with_options(
+            WindowOptions::default()
+                .title("fixed")
+                .size(flui_platform::WindowExtent::try_new(Size::new(400.0, 300.0)).expect("one"))
+                .resizable(false),
+            RecordingWindowHandler::new(),
+        );
+        let asked = Size::new(520.0, 260.0);
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetSize(
+                flui_platform::WindowExtent::try_new(asked).expect("an extent"),
+            ))
+            .expect("a window is resized");
+        assert_eq!(held_between(&fixture), Some(((520, 260), (520, 260))));
+        fixture.settle();
+        assert_eq!(fixture.window.state().content_size, asked);
+        assert_eq!(held_between(&fixture), Some(((520, 260), (520, 260))));
+    }
+
+    /// A window of a fixed size covers the screen when it is asked to and
+    /// returns to its own size, not the screen's, whichever came first: a
+    /// window manager keeps a window whose limits leave it one size out of a
+    /// mode that has another, or in one it was fixed in (KWin, Xfwm).
+    fn a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it() {
+        use WindowCommand::{SetMode, SetResizable};
+        for mode in [WindowMode::Maximized, WindowMode::Fullscreen] {
+            for commands in [
+                [SetResizable(false), SetMode(mode)],
+                [SetMode(mode), SetResizable(false)],
+            ] {
+                let case = format!("{commands:?}");
+                let mut fixture = X11Fixture::open("fixed, over the screen");
+                for command in commands {
+                    fixture.window.admit_and_apply(command).expect("applied");
+                    fixture.settle();
+                }
+                assert_eq!(fixture.window.state().mode, mode, "{case}");
+                assert_eq!(held_between(&fixture), None, "{case}");
+                fixture
+                    .window
+                    .admit_and_apply(SetMode(WindowMode::Normal))
+                    .expect("applied");
+                fixture.settle();
+                let state = fixture.window.state();
+                assert_eq!(state.mode, WindowMode::Normal, "{case}");
+                assert_eq!(state.content_size, Size::new(400.0, 300.0), "{case}");
+                let own = (400, 300);
+                assert_eq!(held_between(&fixture), Some((own, own)), "{case}");
+            }
+        }
+    }
+
+    /// The least and the greatest content size `WM_NORMAL_HINTS` holds the
+    /// window between.
+    fn held_between(fixture: &X11Fixture) -> Option<((i32, i32), (i32, i32))> {
+        let hints = x11rb::properties::WmSizeHints::get_normal_hints(&fixture.server, fixture.xid)
+            .expect("request")
+            .reply()
+            .expect("the hints")?;
+        hints.min_size.zip(hints.max_size)
     }
 
     /// A `SetMode` the window manager carries out in several answers changes

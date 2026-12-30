@@ -5,16 +5,22 @@
 //! `_NET_WM_STATE_DEMANDS_ATTENTION`), its title (`_NET_WM_NAME`, `WM_NAME`),
 //! its icon (`_NET_WM_ICON`) and its decorations (`_MOTIF_WM_HINTS`).
 
+use std::time::Instant;
+
+use x11rb::connection::Connection as _;
 use x11rb::errors::ConnectionError;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
 use flui_foundation::geometry::Size;
-use flui_platform::{WindowIcon, WindowLevel};
+use flui_platform::{WindowIcon, WindowLevel, WindowMode};
 
-use super::super::hints::{motif_hints, net_wm_icon, resize_steps, size_limits, wm_hints};
+use super::super::hints::{
+    SizeLimits, motif_hints, net_wm_icon, resize_steps, size_limits, wm_hints,
+};
 use super::super::mode::with_level;
+use super::super::placement::device_extent;
 use super::{StateAction, X11Window};
 
 impl X11Window {
@@ -29,21 +35,71 @@ impl X11Window {
             })
     }
 
+    /// The content size the window has in normal mode, in device pixels: what
+    /// it was last asked for or read at there, whatever mode it is in now.
+    pub(super) fn normal_content(&self) -> Size<i32> {
+        let normal = self.record.borrow().normal.geometry();
+        normal
+            .and_then(|normal| {
+                let (content, scale) = (normal.content_size(), self.scale());
+                Some(Size::new(
+                    i32::from(device_extent(content.width(), scale)?),
+                    i32::from(device_extent(content.height(), scale)?),
+                ))
+            })
+            .unwrap_or_else(|| self.content_device())
+    }
+
+    /// The window covers the screen, or was asked to and waits for it: no
+    /// size it is held at stands until it is back in normal mode. A minimized
+    /// window keeps what stood before, the mode it comes back in.
+    fn covers_the_screen(&self) -> bool {
+        let covering = |mode| matches!(mode, WindowMode::Maximized | WindowMode::Fullscreen);
+        let record = self.record.borrow();
+        covering(record.mode)
+            || self
+                .cell
+                .mode_in_flight(Instant::now())
+                .is_some_and(covering)
+            || (record.mode == WindowMode::Minimized && record.limits_lifted)
+    }
+
+    /// Write the size hints again where the fixed size they hold is one the
+    /// window's mode does not have, or the other way round.
+    pub(super) fn hold_the_size_of_the_mode(&self) {
+        let stale = {
+            let record = self.record.borrow();
+            record.fixed.is_some() && record.limits_lifted != self.covers_the_screen()
+        };
+        if stale {
+            self.write_size_hints(None);
+            if let Err(error) = self.xcb().flush() {
+                tracing::debug!(%error, "cannot set an X11 window's size hints");
+            }
+        }
+    }
+
     /// Write `WM_NORMAL_HINTS` from the limits, the resize steps and the
     /// proportion the window keeps, and the place it opens at, `position`,
     /// in device pixels at the window's scale.
     pub(super) fn write_size_hints(&self, position: Option<(i16, i16)>) {
-        let (constraints, resizable, increments, aspect) = {
+        let lifted = self.record.borrow().fixed.is_some() && self.covers_the_screen();
+        let (constraints, fixed, increments, aspect) = {
             let record = self.record.borrow();
             (
                 record.constraints,
-                record.resizable,
+                record.fixed,
                 record.resize_increments,
                 record.aspect_ratio,
             )
         };
         let scale = self.scale();
-        let limits = size_limits(constraints, resizable, self.content_device(), scale);
+        let limits = if lifted {
+            SizeLimits::default()
+        } else {
+            size_limits(constraints, fixed, scale)
+        };
+        self.record.borrow_mut().limits_lifted = lifted;
         let steps = resize_steps(increments, aspect, limits.min, scale);
         let hints = WmSizeHints {
             position: position.map(|(x, y)| {
