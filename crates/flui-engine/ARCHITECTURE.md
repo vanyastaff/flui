@@ -431,7 +431,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 
 - **The engine shapes nothing.** A paragraph arrives as the runs its recorder measured ([ADR-0416] §4).
 - **Two routes** ([ADR-0430]): at rest on the grid, up to a size, a glyph is a hinted mask; otherwise it is a
-  distance field at one canonical size, so a zoom rasterises nothing new.
+  distance field at one canonical size, finer for a letter of thin strokes ([ADR-0620]), so a zoom rasterises
+  nothing new.
 - **Coverage is corrected for blending in sRGB encoding**, and a colour glyph at rest draws at its device size
   ([ADR-0471], [ADR-0476]).
 - **Stripes** are given to a glyph whose place is opaque and shown pixel for pixel, once the frame is recorded
@@ -625,7 +626,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525], [ADR-0571] |
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
-| Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
+| Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528], [ADR-0620] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
@@ -730,3 +731,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md
 [ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md
 [ADR-0573]: ../../docs/adr/ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md
+[ADR-0620]: ../../docs/adr/ADR-0620-a-letter-of-thin-strokes-has-a-distance-field-as-fine-as-its-outline-takes.md
