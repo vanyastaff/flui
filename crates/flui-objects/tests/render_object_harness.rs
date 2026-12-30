@@ -23097,6 +23097,10 @@ fn family_single_child_viewport() {
                 single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
             ),
             (
+                "single_child_viewport_wraps_its_child_before_it_scrolls",
+                single_child_viewport::harness_single_child_viewport_wraps_its_child_before_it_scrolls,
+            ),
+            (
                 "single_child_viewport_describes_its_configuration",
                 single_child_viewport::harness_single_child_viewport_describes_its_configuration,
             ),

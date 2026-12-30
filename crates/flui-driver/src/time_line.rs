@@ -7,6 +7,8 @@
 //! passes of the epoch on the segment. Times are microseconds from the making of the app's time
 //! line, on one axis for all three.
 
+mod breakdown;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -17,6 +19,7 @@ use flui_protocol::timeline::{
 };
 use flui_protocol::tree::WindowId;
 
+pub use self::breakdown::{Breakdown, Share};
 use crate::{Driver, Result};
 
 /// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The
@@ -71,6 +74,9 @@ pub enum Lane {
 pub struct Step {
     /// Which set it is of.
     pub lane: Lane,
+    /// Which of the lane's sets of its frame, counted from 0: a frame whose tracks redraw at a tick
+    /// has one for each time it was drawn.
+    pub set: u32,
     /// The step's name, or the pass's label.
     pub name: Arc<str>,
     /// When it began.
@@ -429,12 +435,16 @@ impl TimeLine {
                 };
                 // A frame that tracks redraw at every tick gets a set at each, with no segment
                 // between them: past its room the later ones are not kept.
+                let mut drawn = segment.steps.iter().rev();
+                let last = drawn.find(|step| step.lane == lane);
+                let set = last.map_or(0, |last| last.set + 1);
                 let room = SEGMENT_STEPS.saturating_sub(segment.steps.len());
                 let before = segment.steps.len();
                 segment
                     .steps
                     .extend(fact.spans.iter().take(room).map(|span| Step {
                         lane,
+                        set,
                         name: span.name.as_str().into(),
                         began_us: span.began_us,
                         spent_us: span.spent_us,

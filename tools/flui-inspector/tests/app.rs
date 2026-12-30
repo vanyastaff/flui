@@ -105,7 +105,9 @@ impl StatelessView for Tally {
             spoken,
             toil,
         } = self.showing;
+        // The frame clock is the test's, and the time line is timed by the machine's.
         self.clock.advance(toil);
+        std::thread::sleep(toil);
         let mut rows = vec![
             Text::new(format!("Count {count}")).boxed(),
             Semantics::new()

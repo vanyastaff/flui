@@ -91,6 +91,9 @@ pub(crate) struct Look {
     /// Which widgets are listed; the other trees are listed whole.
     pub(crate) widgets: Signal<Listed>,
     pub(crate) chosen: Signal<Option<Chosen>>,
+    /// How often a person chose: what they did after one choice is not taken for what they did
+    /// after another, even where both chose the same.
+    pub(crate) choices: Signal<u64>,
     /// The node under the pointer.
     pub(crate) pointed: Signal<Option<Pick>>,
     /// Rung when a person asked for something that has to be read.
@@ -116,6 +119,7 @@ impl Look {
             tree: ctx.signal(tree),
             widgets: ctx.signal(Listed::Own),
             chosen: ctx.signal(chosen),
+            choices: ctx.signal(0),
             pointed: ctx.signal(None),
             asked: Rc::new(Notify::new()),
         }
@@ -140,6 +144,8 @@ impl Look {
         chosen: Option<Chosen>,
     ) -> Result<(), SignalError> {
         self.chosen.set_if_changed(ctx, chosen)?;
+        let choices = self.choices.peek(ctx, |choices| *choices)?;
+        self.choices.set(ctx, choices + 1)?;
         self.asked.notify_one();
         Ok(())
     }

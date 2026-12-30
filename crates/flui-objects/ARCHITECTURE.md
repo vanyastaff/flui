@@ -331,6 +331,10 @@ Two answers are FLUI's own. The intrinsic extent across the scroll axis is
 asked of the child with no extent along it, since layout gives the child none.
 What its semantics keep past the edge is the cache extent of a sliver viewport.
 
+With `set_wraps_first` the child has the viewport's own bound along the scroll axis too, though no
+less than its least intrinsic extent, so its text wraps before anything scrolls, as a table does
+in a CSS box with `overflow-x: auto`.
+
 It answers no baseline: the child's moves with the scroll, and a parent that
 aligns by it would move with it. `harness_single_child_viewport_*` pin the size
 under each kind of constraint, the placement in the four directions, the clip and

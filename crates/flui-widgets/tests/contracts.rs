@@ -1285,6 +1285,10 @@ fn toolbar_pages() {
                 "toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once",
                 crate::toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once,
             ),
+            (
+                "toolbar_pages::a_plain_button_is_as_large_as_a_finger_needs",
+                crate::toolbar_pages::a_plain_button_is_as_large_as_a_finger_needs,
+            ),
         ],
     );
 }
@@ -2492,6 +2496,7 @@ fn nested_scroll_channel_nested_fling() {
             ("scroll::show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover", crate::scroll::show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover),
             ("scroll::show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers", crate::scroll::show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers),
             ("scroll::show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion", crate::scroll::show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion),
+            ("scroll::a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow", crate::scroll::a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow),
         ],
     );
 }
