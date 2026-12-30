@@ -504,6 +504,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "shared_text.rs"]
 mod shared_text;
+#[path = "side_steps.rs"]
+mod side_steps;
 #[path = "skip_ink.rs"]
 mod skip_ink;
 #[path = "soft_hyphen.rs"]

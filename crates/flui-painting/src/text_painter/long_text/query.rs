@@ -3,14 +3,16 @@
 
 use std::ops::Range;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 
 use super::blocks::{Block, LaidBlock};
 use super::{Laid, LongTextPainter, first_baseline};
+use crate::parley_text::{Beside, RunBeside};
 use crate::text_boundaries::word_at;
 use crate::typography::{
-    PlaceholderOrdinal, TextBaseline, TextBox, TextLineBounds, TextLineLayout, TextPosition,
-    TextRange,
+    LineSide, PlaceholderOrdinal, TextBaseline, TextBox, TextLineBounds, TextLineLayout,
+    TextPosition, TextRange,
 };
 
 /// Some lines of a [`LongTextPainter`]'s text as the layout they came from
@@ -134,6 +136,32 @@ impl LongTextPainter {
         let within = Offset::new(point.dx, point.dy - block.top);
         let position = laid.layout.position_at(within);
         TextPosition::new(position.offset + block.start, position.affinity)
+    }
+
+    /// The text painted on `side` of the caret at `position`, and the line it is on.
+    pub(in crate::text_painter) fn beside(&self, position: TextPosition, side: LineSide) -> Beside {
+        let (block, laid, position) = self.locate(position, "step_to_side");
+        let Beside { line, run } = laid.layout.beside(position, side);
+        Beside {
+            line: line + block.first_line,
+            run: run.map(|run| RunBeside {
+                text: run.text.start + block.start..run.text.end + block.start,
+                ..run
+            }),
+        }
+    }
+
+    /// Where a caret stands at the `side` end of line `line`, and the direction of the text
+    /// there; `None` for a line that shows none.
+    pub(in crate::text_painter) fn line_edge(
+        &self,
+        line: usize,
+        side: LineSide,
+    ) -> Option<(TextPosition, TextDirection)> {
+        let (block, laid) = self.laid(self.blocks.holding_line(line)?);
+        let (position, direction) = laid.layout.line_edge(line - block.first_line, side)?;
+        let position = TextPosition::new(position.offset + block.start, position.affinity);
+        Some((position, direction))
     }
 
     /// The line the caret at `position` is painted on: at a soft wrap the one
