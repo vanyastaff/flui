@@ -8,8 +8,8 @@ use crate::paint::{Image, ImageContent, ImagePixels, Ktx2DecodeError};
 use crate::styling::srgb_to_linear;
 use flui_foundation::half_float;
 
-/// The real SH basis constants of bands 0 to 2, in the order of
-/// [`RadianceSh9::coefficients`].
+/// What scales the polynomials `1, y, z, x, xy, yz, 3z²-1, xz, x²-y²` of a unit direction into the
+/// real SH basis of bands 0 to 2, in the order of [`RadianceSh9::coefficients`].
 const BASIS: [f64; 9] = [
     0.282_094_791_773_878,
     0.488_602_511_902_919,
@@ -21,21 +21,6 @@ const BASIS: [f64; 9] = [
     1.092_548_430_592_079,
     0.546_274_215_296_039,
 ];
-
-/// The nine basis functions at a unit direction.
-fn basis_at([x, y, z]: [f64; 3]) -> [f64; 9] {
-    [
-        BASIS[0],
-        BASIS[1] * y,
-        BASIS[2] * z,
-        BASIS[3] * x,
-        BASIS[4] * x * y,
-        BASIS[5] * y * z,
-        BASIS[6] * (3.0 * z * z - 1.0),
-        BASIS[7] * x * z,
-        BASIS[8] * (x * x - y * y),
-    ]
-}
 
 /// Error returned when an image cannot be projected as an environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -162,24 +147,51 @@ impl RadianceSh9 {
     }
 
     /// The projection of `equirect`.
+    ///
+    /// Along a row only the azimuth changes, and the basis has no more than its sine, its cosine
+    /// and their products: five sums of a row make its part of all nine coefficients.
     pub(super) fn project(equirect: &Equirect<'_>) -> Self {
         let mut sums = [[0.0_f64; 3]; 9];
         let d_theta = std::f64::consts::PI / equirect.height as f64;
         let d_phi = std::f64::consts::TAU / equirect.width as f64;
+        let columns: Vec<[f64; 5]> = (0..equirect.width)
+            .map(|column| {
+                let phi = (column as f64 + 0.5) * d_phi - std::f64::consts::PI;
+                let (sin, cos) = phi.sin_cos();
+                [1.0, sin, cos, cos * cos, sin * cos]
+            })
+            .collect();
         for row in 0..equirect.height {
             let theta = (row as f64 + 0.5) * d_theta;
-            let (sin_theta, cos_theta) = theta.sin_cos();
-            let solid_angle = sin_theta * d_theta * d_phi;
-            for column in 0..equirect.width {
-                let phi = (column as f64 + 0.5) * d_phi - std::f64::consts::PI;
-                let (sin_phi, cos_phi) = phi.sin_cos();
-                let direction = [sin_theta * sin_phi, cos_theta, -sin_theta * cos_phi];
-                let basis = basis_at(direction);
-                for (channel, radiance) in equirect.at(row, column).into_iter().enumerate() {
-                    let radiance = radiance * solid_angle;
-                    for (sum, value) in sums.iter_mut().zip(basis) {
-                        sum[channel] += radiance * value;
+            let (sin, cos) = theta.sin_cos();
+            let solid_angle = sin * d_theta * d_phi;
+            let mut along = [[0.0_f64; 3]; 5];
+            for (column, azimuth) in columns.iter().enumerate() {
+                let radiance = equirect.at(row, column);
+                for (sum, share) in along.iter_mut().zip(azimuth) {
+                    for (sum, radiance) in sum.iter_mut().zip(radiance) {
+                        *sum += radiance * share;
                     }
+                }
+            }
+            for channel in 0..3 {
+                let [all, by_sin, by_cos, by_cos2, by_both] =
+                    along.map(|sum| sum[channel] * solid_angle);
+                // The direction is `[sin · sin φ, cos, -sin · cos φ]`: each is the sum over the row
+                // of one of the polynomials of `BASIS`.
+                let of_row = [
+                    all,
+                    cos * all,
+                    -sin * by_cos,
+                    sin * by_sin,
+                    sin * cos * by_sin,
+                    -sin * cos * by_cos,
+                    3.0 * sin * sin * by_cos2 - all,
+                    -sin * sin * by_both,
+                    sin * sin * (all - by_cos2) - cos * cos * all,
+                ];
+                for ((sum, value), scale) in sums.iter_mut().zip(of_row).zip(BASIS) {
+                    sum[channel] += value * scale;
                 }
             }
         }
@@ -248,6 +260,57 @@ mod tests {
                 assert!(
                     (f64::from(*value) - want).abs() < 2e-3,
                     "coefficient {index}: {value} against {want}"
+                );
+            }
+        }
+    }
+
+    /// One lit pixel projects onto the nine functions of the direction it shows, scaled by the
+    /// solid angle it covers.
+    ///
+    /// Red-check: turn the `x` of `xz` round.
+    /// ```diff
+    /// src/scene3d/radiance.rs
+    /// -                    -sin * sin * by_both,
+    /// +                    sin * sin * by_both,
+    /// ```
+    #[test]
+    fn a_lit_pixel_projects_onto_every_function_of_its_direction() {
+        use std::f64::consts::{PI, TAU};
+
+        let (width, height) = (32_u32, 16_u32);
+        for (row, column) in [(3_u32, 5_u32), (7, 20), (12, 30)] {
+            let mut pixels = vec![0_u8; (width * height * 4) as usize];
+            let at = ((row * width + column) * 4) as usize;
+            pixels[at..at + 4].fill(255);
+            let sh = RadianceSh9::try_from_equirect(&Image::from_rgba8(width, height, pixels))
+                .expect("the image has pixels");
+
+            let theta = (f64::from(row) + 0.5) / f64::from(height) * PI;
+            let phi = (f64::from(column) + 0.5) / f64::from(width) * TAU - PI;
+            let (x, y, z) = (
+                theta.sin() * phi.sin(),
+                theta.cos(),
+                -theta.sin() * phi.cos(),
+            );
+            let solid_angle = theta.sin() * PI / f64::from(height) * TAU / f64::from(width);
+            let functions = [
+                1.0,
+                y,
+                z,
+                x,
+                x * y,
+                y * z,
+                3.0 * z * z - 1.0,
+                x * z,
+                x * x - y * y,
+            ];
+            for (index, function) in functions.into_iter().enumerate() {
+                let want = BASIS[index] * function * solid_angle;
+                let got = f64::from(sh.coefficients()[index][0]);
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "row {row}, column {column}, coefficient {index}: {got} against {want}"
                 );
             }
         }
