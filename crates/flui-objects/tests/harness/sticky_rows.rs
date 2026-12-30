@@ -752,7 +752,9 @@ pub(super) fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let every: Vec<usize> = (0..70).collect();
-        let node = list(list_kind, axis, ROW, true, &every);
+        // Past the limit an authored list asks a row as the walk or the sticky step reaches it.
+        let count = EAGER_EXTENT_LIMIT + 1;
+        let node = list_of(list_kind, axis, ROW, count, Some(headers()), &every);
         let mut run = mounted(axis, 0.0, [node]);
         // Every row above is measured on the way, so none stands at an estimate that could move.
         for pixels in [300.0, 600.0, PAST_THE_BAND] {

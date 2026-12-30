@@ -1299,7 +1299,8 @@ observer: [design-beyond.md](design-beyond.md), W19.
   its element and its state.
 - One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
   it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
-  measures it, places and shows it, also when it is held (it has focus).
+  measures it, places and shows it, also when it is held (it has focus). In a pass whose walk
+  returns a correction the sticky step leaves it to the next pass, which lays the list out again.
 - The list reports the stuck header's extent as its scroll obstruction, and reveals stop below it
   across `RenderSliverVariedExtentList::reveal_offset`, `RenderSliverList::reveal_offset`,
   semantics `ScrollIntoView`, and `ScrollReveal`.

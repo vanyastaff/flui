@@ -7,7 +7,8 @@
 //!    the order the walk placed it, one the effect leaves without a place excepted. The list
 //!    hands over its placed children without the stuck header.
 //! 2. *Pinned.* The pinned residents outside the band are laid out and announced (ADR-0265),
-//!    without the index the sticky rule takes. Leaving it out is an economy: the sticky step
+//!    without the index the sticky rule takes. Leaving it out is an economy: where the pass is
+//!    not laid out again for a correction, the sticky step
 //!    lays the header out under the same constraints, which the pipeline answers from its cache,
 //!    places it last and shows it, and a slot both announced and shown is published once, so
 //!    the pinned step's layout of it would change nothing a reader sees.

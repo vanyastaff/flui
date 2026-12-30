@@ -498,7 +498,7 @@ impl<'a> Run<'a> {
                 self.model.rows.insert(place(*to), row);
             }
             Step::Extent(at, extent) if rows > 0 => {
-                self.model.rows[place(*at)].extent = self.shape.extent(*extent)
+                self.model.rows[place(*at)].extent = self.shape.extent(*extent);
             }
             Step::Move(..) | Step::Extent(..) => {}
             Step::Viewport(extent) => self.model.viewport = *extent,
@@ -565,9 +565,12 @@ impl<'a> Run<'a> {
     fn unstick(&self, shown: &mut Vec<Shown>) -> Option<Shown> {
         let extent = |row: &Shown| f64::from(self.model.rows[row.index].extent);
         if let [header] = shown.as_mut_slice() {
-            // A header that fills the viewport alone: nothing beside it says where its own place is.
+            assert!(
+                header.index.is_multiple_of(SECTION),
+                "{header:?} fills the viewport with no header over it"
+            );
+            // Nothing beside a header that fills the viewport says where its own place is.
             header.stuck = extent(header) > f64::from(self.model.viewport) - NEAR
-                && header.index.is_multiple_of(SECTION)
                 && self.controller.pixels() > NEAR;
             return header.stuck.then_some(*header);
         }
@@ -577,9 +580,16 @@ impl<'a> Run<'a> {
             "the section at the top has no header in {shown:?}"
         );
         let own = (next.index == header.index + 1).then(|| next.top - extent(&header));
-        if own.is_some_and(|own| (own - header.top).abs() < NEAR) {
+        if let Some(own) = own
+            && own > -NEAR
+        {
+            assert!(
+                (own - header.top).abs() < NEAR,
+                "{header:?} is away from its own place in sight in {shown:?}"
+            );
             return None;
         }
+
         shown.remove(0);
         assert_eq!(
             next.index / SECTION * SECTION,
@@ -600,7 +610,7 @@ impl<'a> Run<'a> {
             None => (highest..=NEAR).contains(&header.top),
         };
         assert!(
-            holds && own.is_none_or(|own| own < 0.0),
+            holds,
             "{header:?} with {room:?} to its section's end over {shown:?}"
         );
         if let Some(own) = own
@@ -622,7 +632,10 @@ impl<'a> Run<'a> {
             .sticky
             .then(|| self.unstick(&mut shown))
             .flatten();
-        self.reached.stuck.reach_if(stuck.is_some());
+        // A lone header may stand in its own place.
+        self.reached
+            .stuck
+            .reach_if(stuck.is_some_and(|header| shown.iter().any(|row| row.name != header.name)));
         let mut all = shown.clone();
         if let Some(header) = stuck {
             all.retain(|row| row.name != header.name);
@@ -649,7 +662,7 @@ impl<'a> Run<'a> {
         );
         let Some((first, last)) = shown.first().zip(shown.last()) else {
             assert!(self.model.rows.is_empty(), "nothing is shown {}", told());
-            self.reached.emptied.reach();
+            self.reached.emptied.reach_if(!before.is_empty());
             return;
         };
         let bottom = |row: &Shown| row.top + f64::from(self.model.rows[row.index].extent);
