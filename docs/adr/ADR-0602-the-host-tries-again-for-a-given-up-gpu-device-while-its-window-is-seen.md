@@ -81,6 +81,8 @@ the user did, and the factory that makes surfaces.
 ### §1 When the host tries
 
 The raster host keeps one `DeviceReturn` for its context, so windows that share the context share it.
+Each window hears of the give-up and of the return in a frame of its own, for which the host asks every
+window when one of them met either; so does the window whose application asked, of its refusal.
 It is made when the executor gives the device up:
 
 ```rust
@@ -94,6 +96,8 @@ struct DeviceReturn {
     healthy_since: Option<Instant>,
     /// Workers whose deadline passed and that have not ended, at most three.
     hanging: Vec<WorkerRun>,
+    /// Every window is to be asked for a frame.
+    news: bool,
     /// The devices sent to the executor.
     sent: u64,
 }
@@ -105,6 +109,9 @@ struct GivenUp {
     acts_from: Instant,
     /// The user acted since the last try began.
     act: bool,
+    /// The windows whose application asked, and those to be told that it was in vain.
+    asked: Vec<PresentationAddress>,
+    refused: Vec<PresentationAddress>,
     /// Waiting, asking the driver, choosing an adapter, or a device sent.
     attempt: Attempt,
 }
@@ -112,15 +119,17 @@ struct GivenUp {
 
 - **By the clock:** 4 s after the give-up, then 8, 16, 32, 64, 128 and 256 s after each failed
   answer: seven tries in about eight and a half minutes, then none.
-- **At once on an act of the user:** a contact or button pressed, a key pressed, an action from
-  assistive technology, a resize, a window shown or given its surface back. An act within two seconds
+- **At once on an act of the user:** a contact or button pressed, a key pressed, text from an input
+  method, an action from assistive technology, a resize, a window shown or given its surface back. An
+  act within two seconds
   of the last answer waits for the end of those two seconds, so tapping a dead screen is not a loop.
-  Acts go on working after the timed tries are spent, and do not start those again.
+  One during a try asks for the next, should that try fail. Acts go on working after the timed tries
+  are spent, and do not start those again.
 - **On the application's request:** `AppHandle::retry_render_device` starts a try without the two
   seconds, for an application that knows the driver was replaced. A request during a try takes that
   try's answer as its own.
 
-An animation, a timer or a frame the tree asks for is not an act. The UI runtime notes a press, a key and
+An animation, a timer or a frame the tree asks for is not an act. The UI runtime notes a press, a key, text and
 an assistive action where all input enters it, for a window and its popups alike, before it decides to drop
 one; the raster host reads the note before the window's frame, and sees a resize and a window shown or given
 back itself.
@@ -148,7 +157,7 @@ canvas keeps the first kind of context it hands out. For each backend attempt:
 
 1. **worker:** makes the instance and lists its adapters: discrete, integrated, then a software one, which
    for Direct3D 12 waits for its own attempt (WARP);
-2. **owner:** makes a surface over a window that is available now, keeps the first adapter that
+2. **owner:** makes a surface over the first window that gives one, keeps the first adapter that
    presents to it, and drops the surface in the same call;
 3. **worker:** makes the device on that adapter, or on the next one that presents, or goes on to the
    next attempt.
@@ -170,9 +179,9 @@ the answer.
 
 | Event | What follows |
 |---|---|
-| no attempt gave a device, a worker panicked, the system refused the thread, the executor refused the send, the adoption panicked | the try failed: the next delay, and two seconds before an act |
+| no attempt gave a device, a worker or the owner's step panicked, the system refused the thread, the executor refused the send, the adoption panicked | the try failed: the next delay, and two seconds before an act |
 | a step passes its deadline | the try failed; its worker goes to `hanging` |
-| a worker in `hanging` ends | its answer is dropped on that worker; a driver that answers again is worth asking, so the next timed try is brought forward to `acts_from` and is spent; with none left nothing follows |
+| a worker in `hanging` ends | its answer is dropped on that worker; a driver that answers again is worth asking, so the next timed try is brought forward to `acts_from` and is spent, once a try under way has failed; with none left nothing follows |
 | no window has a surface to give when the owner's step comes | the try waits for one, and is not failed |
 | a try falls due with three workers unanswered | the try failed, with no thread started |
 | an answer comes when the device is no longer given up, or to a try no longer waited for | it is dropped |
@@ -186,7 +195,9 @@ the answer.
   cancel, and what was held for a commit is dropped, scrolls and hovers included. A drag from another
   application is over nothing until the return, and a drop then fails. Pointer input that comes
   afterwards is dropped too: a press is an act of §1 and nothing else, and its contact stays dropped to
-  its end, even past the return. The user aims at an old picture, and ten taps on a dead screen are not
+  its end, even past the return, and so do a scroll with its momentum, a pinch and a swipe. The pointer
+  leaving the window is delivered, so nothing stays hovered. The user aims at an old picture, and ten
+  taps on a dead screen are not
   ten orders.
   Keys and actions from assistive technology are delivered: they follow the focus and the
   accessibility tree, not the picture.
@@ -223,17 +234,19 @@ Tests that lose the device on purpose, over scripted slots whose probe a test ca
 manual clock:
 
 - the schedule of §1: each delay, its end, an act before and after the two seconds, an act after the
-  timed tries are spent, an animation that is no act, an act in a popup;
+  timed tries are spent, an animation that is no act;
 - a device lost again within five minutes goes on from the tries used, and one lost later starts over;
 - a hidden window reports no deadline and starts no try, and tries at once when shown;
+- a window beside the one whose frames lost and regained the device is told of both, and draws;
+- a panic in the owner's step of a try is a failed try;
 - a deadline minutes ahead leaves the frame gate clean, and a waiting answer does not;
 - each row of the table in §3, the owner's turn returning while a worker is held;
 - an adapter that cannot present is passed over in the same try (`flui-engine`);
 - a window given back during a give-up gets its surface after the device is adopted;
 - a worker that always ends after its deadline spends the timed tries and stops;
 - no surface is restored on the old factory while the device is given up;
-- pointer input: a cancel at the give-up, no replay at the return of a press, a scroll or a hover, no
-  release without its press, a key delivered meanwhile;
+- pointer input: a cancel at the give-up, no replay at the return of a press or a scroll, no rest of a
+  scroll or a pinch, no release without its press, a key delivered meanwhile;
 - one `Abandoned` report for a give-up followed by seven failed tries.
 
 On devices: a forced loss on Windows (`dxcap -forcetdr`) and on a phone, and that Android keeps the

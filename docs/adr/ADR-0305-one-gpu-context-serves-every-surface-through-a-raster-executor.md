@@ -576,7 +576,7 @@ executor runs each command under its own catch, in both placements.
   A try runs ADR-0244 decision 1's probe again in fresh instances, because the backend whose
   rebuilds exhausted the backoff may be the cause. The driver is asked on a worker, the surface that
   tells which adapters present to a window is made on the owner (`GpuContext::probe_in_steps`), and the
-  owner sends the device in
+  owner sends the device in `RetryDevice { device: GpuDevice }`, only for a device it read given up. The executor adopts
   every device it is sent, in order, so its instance is the one the owner's newest factory
   makes surfaces on. Adopting drops every window surface, since each was made on
   the instance the device's replaces, and restamps every slot as a rebuild does; the owner's

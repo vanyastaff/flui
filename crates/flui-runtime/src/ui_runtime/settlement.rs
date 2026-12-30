@@ -736,7 +736,7 @@ impl UiRuntime {
                     // for at once would run again before the renderer's owner
                     // next rebuilds the device, and fail the same way. A
                     // given-up rebuild was reported when it was given up and
-                    // holds the frames until a rebuild is asked for again.
+                    // holds the frames until another device came.
                     // The report counts the failure into the streak the retry
                     // is paced by, and the retry is armed before the failure
                     // handler or the telemetry's subscriber, code the runtime

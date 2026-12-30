@@ -545,7 +545,7 @@ impl RasterSlot {
         ) = (before, self.device)
         {
             // The request is answered: the device is given up again, and
-            // the next frame probes nothing until the application asks.
+            // its frames are held for the next try.
             ui_runtime.note_primary_device_recovery(Some(
                 flui_runtime::frame_failure::DeviceRecovery::Abandoned { attempts },
             ));

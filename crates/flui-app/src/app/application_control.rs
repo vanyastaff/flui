@@ -207,7 +207,8 @@ impl AppHandle {
     /// frame until another device came. The host tries for one by itself, on a
     /// delay that grows to minutes and ends, and when the user acts (ADR-0602);
     /// this call tries at once, typically after the user installed a driver or
-    /// reconnected a GPU. A window whose device is healthy,
+    /// reconnected a GPU. A window whose device is healthy, still being rebuilt,
+    /// or whose renderer is
     /// [`DeviceRecovery::Dead`](crate::DeviceRecovery::Dead) ignores the
     /// request: a dead raster thread still holds the device, so no rebuild
     /// can replace it.

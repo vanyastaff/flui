@@ -1,4 +1,4 @@
-# ADR-0267: A frame dropped on a lost GPU device waits out the dropped-frame backoff, and a rebuild that keeps failing is given up until the application asks again
+# ADR-0267: A frame dropped on a lost GPU device waits out the dropped-frame backoff, and a rebuild that keeps failing is given up
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
@@ -129,6 +129,7 @@ state (`UiRuntime::retry_render_device`, which marks a full repaint and asks for
 dirty gate, and the raster host, seeing the runtime no longer given up, starts a try at once: the
 backend probe in fresh instances, on a worker, whose device it hands the executor (ADR-0602). A window whose device is
 healthy or still being rebuilt ignores the request. The wakes run without the request list's lock
+held.
 
 Every host tries without the application too, and a window given its surface back is one of the acts
 that start a try at once (ADR-0602 §1).
