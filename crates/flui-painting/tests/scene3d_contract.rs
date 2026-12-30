@@ -560,7 +560,7 @@ pub fn content_hash_follows_equality_and_every_builder() {
     use flui_foundation::geometry::Size;
     use flui_painting::{
         paint::Image,
-        scene3d::{LayerSurface, MeshSurfaceId, Projection3d},
+        scene3d::{LayerSurface, MeshSurfaceId, Projection3d, TextureWrap},
     };
 
     let mesh = Mesh3d::quad(1.0, 1.0);
@@ -741,6 +741,15 @@ pub fn content_hash_follows_equality_and_every_builder() {
                 m
             }),
         ),
+        (
+            "wrap",
+            with_material(&|m| m.wrap(TextureWrap::Clamp, TextureWrap::Repeat)),
+        ),
+        (
+            "wrap along the other axis",
+            with_material(&|m| m.wrap(TextureWrap::Repeat, TextureWrap::Clamp)),
+        ),
+        ("pixelated", with_material(&|m| m.pixelated(true))),
         (
             "double sided",
             with_material(&|mut m| {

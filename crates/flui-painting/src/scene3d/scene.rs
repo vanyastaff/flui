@@ -32,6 +32,7 @@ use super::{
     radiance::RadianceSh9,
     skin::SkinPose3d,
     surface::LayerSurface,
+    texture_wrap::TextureWrap,
 };
 
 static SPATIAL_ID_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -183,6 +184,12 @@ pub struct PbrMaterial {
     pub occlusion_strength: f32,
     /// What the alpha of the base colour means.
     pub alpha_mode: AlphaMode,
+    /// What the maps show past their sides, along `u` and along `v`. Where it is `None` an image repeats and a
+    /// live surface ends in the texels of its side, so that one side of an interface does not mix with the other.
+    pub wrap: Option<[TextureWrap; 2]>,
+    /// Whether the texels of the maps stay squares with hard sides from near, for pixel art. They are mixed from
+    /// one to the next otherwise, and always as they go away.
+    pub pixelated: bool,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -204,6 +211,8 @@ impl Default for PbrMaterial {
             occlusion_texture: None,
             occlusion_strength: 1.0,
             alpha_mode: AlphaMode::Painted,
+            wrap: None,
+            pixelated: false,
             double_sided: false,
         }
     }
@@ -313,6 +322,40 @@ impl PbrMaterial {
     #[must_use]
     pub const fn alpha_mode(mut self, mode: AlphaMode) -> Self {
         self.alpha_mode = mode;
+        self
+    }
+
+    /// Sets what the maps show past their sides, along `u` and along `v`.
+    ///
+    /// ```
+    /// use flui_painting::scene3d::{PbrMaterial, TextureWrap};
+    ///
+    /// // A road goes on along its length and ends at its sides.
+    /// let road = PbrMaterial::default().wrap(TextureWrap::Clamp, TextureWrap::Repeat);
+    /// assert_eq!(road.wrap, Some([TextureWrap::Clamp, TextureWrap::Repeat]));
+    /// ```
+    #[must_use]
+    pub const fn wrap(mut self, along_u: TextureWrap, along_v: TextureWrap) -> Self {
+        self.wrap = Some([along_u, along_v]);
+        self
+    }
+
+    /// What the maps show past their sides: [`Self::wrap`], or what fits the base colour where it is `None`.
+    #[must_use]
+    pub const fn effective_wrap(&self) -> [TextureWrap; 2] {
+        match (self.wrap, &self.base_color_texture) {
+            (Some(wrap), _) => wrap,
+            (None, Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_))) => {
+                [TextureWrap::Clamp; 2]
+            }
+            (None, Some(SurfaceContent::Image(_)) | None) => [TextureWrap::Repeat; 2],
+        }
+    }
+
+    /// Sets whether the texels of the maps stay squares with hard sides from near.
+    #[must_use]
+    pub const fn pixelated(mut self, pixelated: bool) -> Self {
+        self.pixelated = pixelated;
         self
     }
 
@@ -1039,6 +1082,8 @@ impl ContentHasher {
             occlusion_texture,
             occlusion_strength,
             alpha_mode,
+            wrap,
+            pixelated,
             double_sided,
         } = &instance.material;
         self.f32s(base_color);
@@ -1062,6 +1107,8 @@ impl ContentHasher {
         self.f32(*normal_scale);
         self.f32(*occlusion_strength);
         self.alpha_mode(*alpha_mode);
+        wrap.hash(&mut self.0);
+        self.0.write_u8(u8::from(*pixelated));
         self.0.write_u8(u8::from(*double_sided));
     }
 

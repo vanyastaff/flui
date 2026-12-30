@@ -1,30 +1,87 @@
 //! The materials a `.glb` lists, with the images its binary chunk holds.
 
-use super::super::{alpha::AlphaMode, scene::PbrMaterial};
+use super::super::{alpha::AlphaMode, scene::PbrMaterial, texture_wrap::TextureWrap};
 use super::{
     GlbError,
     buffers::Buffers,
     coordinates::Coordinates,
-    json::{JsonObject, JsonValue, extension},
+    json::{JsonObject, JsonValue, extension, whole_number},
 };
 use crate::{paint::Image, styling::linear_to_srgb};
+
+/// How a file has a texture read, of what [`PbrMaterial`] can say. How it goes away is not taken: FLUI always mixes
+/// texels there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sampling {
+    wrap: [TextureWrap; 2],
+    pixelated: bool,
+}
+
+/// What glTF gives a texture without a sampler.
+impl Default for Sampling {
+    fn default() -> Self {
+        Self {
+            wrap: [TextureWrap::Repeat; 2],
+            pixelated: false,
+        }
+    }
+}
+
+impl Sampling {
+    /// The one `sampler` states. A number that glTF gives no meaning refuses the file.
+    fn read(sampler: &JsonObject) -> Result<Self, GlbError> {
+        let wrap = |name| match whole_number(sampler, name)? {
+            None | Some(10_497) => Ok(TextureWrap::Repeat),
+            Some(33_071) => Ok(TextureWrap::Clamp),
+            Some(33_648) => Ok(TextureWrap::Mirror),
+            Some(_) => Err(GlbError::MalformedChunk),
+        };
+        let pixelated = match whole_number(sampler, "magFilter")? {
+            None | Some(9_729) => false,
+            Some(9_728) => true,
+            Some(_) => return Err(GlbError::MalformedChunk),
+        };
+        Ok(Self {
+            wrap: [wrap("wrapS")?, wrap("wrapT")?],
+            pixelated,
+        })
+    }
+}
 
 /// The images of a file, by the textures that name them.
 struct Textures {
     images: Vec<Option<Image>>,
     /// The image of each texture.
     sources: Vec<Option<usize>>,
+    /// How each texture is read.
+    samplings: Vec<Sampling>,
 }
 
 impl Textures {
-    fn read(root: &JsonObject, buffers: &Buffers<'_>) -> Self {
+    fn read(root: &JsonObject, buffers: &Buffers<'_>) -> Result<Self, GlbError> {
         let list = |name| root.get(name).and_then(JsonValue::as_arr).unwrap_or(&[]);
-        Self {
+        let samplers = (list("samplers").iter())
+            .map(|sampler| {
+                sampler
+                    .as_obj()
+                    .map_or(Ok(Sampling::default()), Sampling::read)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let sampling = |texture: &JsonValue| {
+            let at = texture.as_obj()?.get("sampler")?.as_usize()?;
+            samplers.get(at).copied()
+        };
+        let textures = list("textures").iter();
+        let samplings = textures
+            .map(|texture| sampling(texture).unwrap_or_default())
+            .collect();
+        Ok(Self {
             images: (list("images").iter())
                 .map(|item| embedded_image(item, buffers))
                 .collect(),
             sources: list("textures").iter().map(source).collect(),
-        }
+            samplings,
+        })
     }
 
     /// The image of the texture `at`, and `None` where there is none or it could not be read.
@@ -51,6 +108,8 @@ struct Maps<'a> {
     textures: &'a Textures,
     /// Those of the first map the material names.
     coordinates: Option<Coordinates>,
+    /// That of the first map too.
+    sampling: Option<Sampling>,
 }
 
 impl Maps<'_> {
@@ -63,6 +122,8 @@ impl Maps<'_> {
             return Ok(Taken::Nothing);
         };
         let coordinates = Coordinates::read(info)?;
+        let sampling = self.textures.samplings.get(texture);
+        (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
         let shared = self.coordinates.get_or_insert_with(|| coordinates.clone());
         let lies_with_first = *shared == coordinates;
         Ok(match self.textures.image(texture) {
@@ -119,7 +180,7 @@ pub(super) fn read_materials(
     root: &JsonObject,
     buffers: &Buffers<'_>,
 ) -> Result<Vec<FileMaterial>, GlbError> {
-    let textures = Textures::read(root, buffers);
+    let textures = Textures::read(root, buffers)?;
     let Some(list) = root.get("materials").and_then(JsonValue::as_arr) else {
         return Ok(Vec::new());
     };
@@ -145,6 +206,7 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
     let mut maps = Maps {
         textures,
         coordinates: None,
+        sampling: None,
     };
     let mut material = FileMaterial::default().material;
     if let Some(surface) = stated
@@ -192,6 +254,11 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
         _ => {}
     }
     material.double_sided = stated.get("doubleSided").and_then(JsonValue::as_bool) == Some(true);
+    if let Some(sampling) = maps.sampling {
+        // Left unsaid where it is what an image does, so that an interface put there ends at its sides.
+        material.wrap = Some(sampling.wrap).filter(|wrap| *wrap != [TextureWrap::Repeat; 2]);
+        material.pixelated = sampling.pixelated;
+    }
     Ok(FileMaterial {
         material,
         coordinates: maps.coordinates.unwrap_or_default(),

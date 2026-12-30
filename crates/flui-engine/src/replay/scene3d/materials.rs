@@ -15,7 +15,9 @@ use crate::resources::{
 };
 
 use super::{
-    bindings::MaterialBinding, load_color_texture, load_data_texture, resources::FallbackTextures,
+    bindings::{MaterialBinding, MaterialSampling},
+    load_color_texture, load_data_texture,
+    resources::FallbackTextures,
     uniforms::MeshInstance,
 };
 
@@ -66,10 +68,11 @@ impl MaterialViews {
         self.base.is_some()
     }
 
-    /// What the material binds: its own textures, and the stand-ins that leave
+    /// What `material`, the one resolved, binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
         &self,
+        material: &PbrMaterial,
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
     ) -> MaterialBinding {
@@ -77,6 +80,10 @@ impl MaterialViews {
             view.as_ref().unwrap_or(fallback).clone()
         };
         MaterialBinding {
+            sampling: MaterialSampling {
+                wrap: material.effective_wrap(),
+                pixelated: material.pixelated,
+            },
             base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),

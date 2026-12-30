@@ -38,28 +38,41 @@ impl PbrMaterial {
             return true;
         };
         let texel = match &self.base_color_texture {
-            Some(SurfaceContent::Image(image)) => alpha_between_texels(image, uv).unwrap_or(1.0),
+            Some(SurfaceContent::Image(image)) => self.alpha_of(image, uv).unwrap_or(1.0),
             Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_)) | None => 1.0,
         };
         f64::from(self.base_color[3]) * f64::from(share) * texel >= f64::from(cutoff)
     }
+
+    /// The alpha of `image` at `uv` as the sampler of the material reads it from near: between the four nearest
+    /// texels, or that of the texel there where they are [`pixelated`](Self::pixelated). `None` for one whose pixels
+    /// are not decoded.
+    fn alpha_of(&self, image: &Image, uv: [f32; 2]) -> Option<f64> {
+        let [along_u, along_v] = self.effective_wrap();
+        let at = |uv: f32, side: u32| f64::from(uv) * f64::from(side);
+        let alpha = |x: f64, y: f64| {
+            let (x, y) = (
+                along_u.texel(x, image.width()),
+                along_v.texel(y, image.height()),
+            );
+            Some(f64::from(image.alpha_at(x, y)?))
+        };
+        let (x, y) = (at(uv[0], image.width()), at(uv[1], image.height()));
+        if self.pixelated {
+            return alpha(x.floor(), y.floor());
+        }
+        let ((left, across), (top, down)) = (before(x), before(y));
+        let row = |y| Some(between(alpha(left, y)?, alpha(left + 1.0, y)?, across));
+        Some(between(row(top)?, row(top + 1.0)?, down))
+    }
 }
 
-/// The alpha of `image` at `uv`, between its four nearest texels, the image repeated past its sides as
-/// the sampler of a material repeats it. `None` for one whose pixels are not decoded.
-fn alpha_between_texels(image: &Image, uv: [f32; 2]) -> Option<f64> {
-    let along = |at: f32, side: u32| {
-        let side = f64::from(side);
-        let at = f64::from(at).mul_add(side, -0.5);
-        let texel = |step: f64| (at.floor() + step).rem_euclid(side) as u32;
-        ([texel(0.0), texel(1.0)], at - at.floor())
-    };
-    let ([left, right], across) = along(uv[0], image.width());
-    let ([top, bottom], down) = along(uv[1], image.height());
-    let between = |from: f64, to: f64, part: f64| (to - from).mul_add(part, from);
-    let row = |y| {
-        let [from, to] = [left, right].map(|x| image.alpha_at(x, y));
-        Some(between(f64::from(from?), f64::from(to?), across))
-    };
-    Some(between(row(top)?, row(bottom)?, down))
+/// The texel whose middle is before `at`, and how far `at` is from it to the next.
+fn before(at: f64) -> (f64, f64) {
+    let texel = (at - 0.5).floor();
+    (texel, at - 0.5 - texel)
+}
+
+fn between(from: f64, to: f64, part: f64) -> f64 {
+    (to - from).mul_add(part, from)
 }

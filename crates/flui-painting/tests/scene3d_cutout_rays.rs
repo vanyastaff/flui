@@ -6,7 +6,9 @@ use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_painting::{
     Canvas,
     paint::{Image, ImagePixels, Ktx2Format, Ktx2Image},
-    scene3d::{AlphaMode, Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, Vertex3d},
+    scene3d::{
+        AlphaMode, Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, TextureWrap, Vertex3d,
+    },
     styling::Color,
 };
 
@@ -132,22 +134,22 @@ fn a_ray_goes_through_a_hole_to_the_instance_behind_it() {
 /// Red-check: the alpha of the texel the point is in
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -    let between = |from: f64, to: f64, part: f64| (to - from).mul_add(part, from);
-/// +    let between = |from: f64, to: f64, part: f64| if part < 0.5 { from } else { to };
+/// -    (to - from).mul_add(part, from)
+/// +    if part < 0.5 { from } else { to }
 /// ```
 ///
 /// Red-check: a row is not mixed with the one below it
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -    Some(between(row(top)?, row(bottom)?, down))
-/// +    Some(between(row(top)?, row(bottom)?, down.floor()))
+/// -        Some(between(row(top)?, row(top + 1.0)?, down))
+/// +        Some(between(row(top)?, row(top + 1.0)?, down.floor()))
 /// ```
 ///
 /// Red-check: the image ends at its sides
 /// ```diff
-/// src/scene3d/alpha.rs
-/// -        let texel = |step: f64| (at.floor() + step).rem_euclid(side) as u32;
-/// +        let texel = |step: f64| (at.floor() + step).clamp(0.0, side - 1.0) as u32;
+/// src/scene3d/texture_wrap.rs
+/// -            Self::Repeat => at.rem_euclid(count),
+/// +            Self::Repeat => at.clamp(0.0, count - 1.0),
 /// ```
 ///
 /// Red-check: the alpha of the base colour left out
@@ -187,6 +189,60 @@ fn a_ray_finds_the_edge_where_the_picture_has_it() {
             assert!(!is_met(edge - 0.01), "{case}");
             assert!(is_met(edge + 0.01), "{case}");
         }
+    }
+}
+
+/// Past the sides of an image a ray finds what the material shows there, and of a pixelated one the texel it is in.
+///
+/// Red-check: a turned image begins with the texel after its last
+/// ```diff
+/// src/scene3d/texture_wrap.rs
+/// -                there_and_back.min(2.0 * count - 1.0 - there_and_back)
+/// +                there_and_back.min(2.0 * count - there_and_back)
+/// ```
+///
+/// Red-check: an image that ends goes on with its first texel
+/// ```diff
+/// src/scene3d/texture_wrap.rs
+/// -            Self::Clamp => at.clamp(0.0, count - 1.0),
+/// +            Self::Clamp => at.clamp(0.0, count) % count,
+/// ```
+///
+/// Red-check: a ray mixes the texels of a pixelated surface
+/// ```diff
+/// src/scene3d/alpha.rs
+/// -        if self.pixelated {
+/// +        if false {
+/// ```
+#[test]
+fn a_ray_finds_what_is_past_the_sides_of_a_picture() {
+    let image = Image::from_rgba8(8, 4, texels(32, |at| 25 + 25 * (at % 8)));
+    let texel = |at: f64| 25.0 * (at + 1.0) / 255.0;
+    let edge = (0.43 / texel(0.0) - 0.5) / 8.0;
+    let plain = PbrMaterial::default()
+        .base_color_image(image)
+        .alpha_mode(AlphaMode::Cutout { cutoff: 0.43 });
+    let wrapped = |wrap| plain.clone().wrap(wrap, TextureWrap::Repeat);
+    let pixelated = plain.clone().pixelated(true);
+    let mirrored = wrapped(TextureWrap::Mirror);
+    let ending = wrapped(TextureWrap::Clamp);
+    for (what, material, range, met, missed) in [
+        ("turned", &mirrored, [1.0, 2.0], 0.99 - edge, 1.01 - edge),
+        (
+            "turned twice",
+            &mirrored,
+            [-2.0, -1.0],
+            edge + 0.01,
+            edge - 0.01,
+        ),
+        ("as it is", &mirrored, WHOLE, edge + 0.01, edge - 0.01),
+        ("its last texel", &ending, [0.0, 2.0], 0.9, 0.1),
+        ("its first texel", &ending, [-1.0, 1.0], 0.9, 0.49),
+        ("squares", &pixelated, WHOLE, 0.51, 0.49),
+    ] {
+        let scene = scene(&leaves(&[(0.0, range, WHOLE)]), [material.clone()]);
+        assert!(self::met(&scene, met).is_some(), "{what}");
+        assert!(self::met(&scene, missed).is_none(), "{what}");
     }
 }
 
