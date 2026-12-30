@@ -189,8 +189,7 @@ pub(crate) fn an_end_at_a_wrap_stays_on_its_line() {
 /// Red-check: take the way of the text the kept end is in at each key.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -sides: Some(direction),
-/// +sides: None,
+/// -next_memory.sides = Some(direction);
 /// ```
 pub(crate) fn an_arrow_keeps_its_way_when_the_ends_change_places() {
     let texts = || {

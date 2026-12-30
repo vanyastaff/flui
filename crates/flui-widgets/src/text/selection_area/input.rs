@@ -738,15 +738,13 @@ impl SelectionModel {
                 // The other end is there already: the one moved last goes on moving.
                 return KeyEventResult::Handled;
             }
+            next_memory.sides = Some(direction);
             let selection = DocumentSelection::new(anchor.clone(), focus);
             self.commit(
                 ctx,
                 Some(&selection),
                 SelectionChangeCause::User(SelectionInput::Keyboard),
-                CaretMemory {
-                    sides: Some(direction),
-                    ..next_memory
-                },
+                next_memory,
             );
         }
         KeyEventResult::Handled
