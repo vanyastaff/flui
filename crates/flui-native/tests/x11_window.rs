@@ -3275,6 +3275,22 @@ mod cases {
                 assert_eq!(state.content_size, wanted, "{commands:?}");
             }
         }
+
+        let mut fixture = X11Fixture::open("attention asked in one turn");
+        for command in [
+            Hide,
+            WindowCommand::RequestAttention(Some(flui_platform::Attention::UntilSeen)),
+            Show,
+            WindowCommand::RequestAttention(None),
+        ] {
+            fixture.window.admit_and_apply(command).expect("applied");
+        }
+        fixture.settle();
+        let state = atom_names(&fixture.server, fixture.xid, "_NET_WM_STATE");
+        assert!(
+            !state.contains(&"_NET_WM_STATE_DEMANDS_ATTENTION".to_owned()),
+            "{state:?}"
+        );
     }
 
     /// The least and the greatest content size `WM_NORMAL_HINTS` holds the
