@@ -20,16 +20,14 @@ use std::time::{Duration, Instant};
 
 use flui_driver::explore::Tried;
 use flui_driver::{Driver, Explore, Launch};
-use flui_protocol::audit::{AuditParams, AuditReport};
+use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
 use flui_protocol::method::{AuditScreen, PerfStart, PerfStop};
 use flui_protocol::perf::{PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::{ElementRef, WindowId};
 
 use self::against::{Earlier, Keep};
-use self::report::{
-    Audits, Defect, DefectKind, Frames, Report, Shown, SlowStep, ViewAt, without_measures,
-};
+use self::report::{Audits, Defect, DefectKind, Frames, Report, Shown, SlowStep, ViewAt};
 use crate::build::platform::BuildUnit;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::BuildOf;

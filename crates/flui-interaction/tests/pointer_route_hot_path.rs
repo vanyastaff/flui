@@ -1,4 +1,4 @@
-//! Hot-path regression tests for owner-routed pointer delivery.
+//! What the heap is asked for by owner-routed pointer delivery and by a walk of the focus tree.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,6 +9,7 @@ use flui_foundation::geometry::Point;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_interaction::binding::GestureBinding;
 use flui_interaction::events::{PointerEventExt, PointerKind, make_move_event};
+use flui_interaction::focus::{FocusDetachOutcome, FocusManager, FocusNode};
 use flui_interaction::pointer::{
     HitTestEntry, HitTestResult, InteractionLane, PointerTarget, RenderId,
 };
@@ -930,4 +931,33 @@ fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
         held - HeapCounts::now().live_bytes > 200_000,
         "the storage of a thousand entries is freed"
     );
+}
+
+/// The children of a node are listed without a block up to four of them, in the order they were
+/// attached, and as they stood when they were asked for.
+#[test]
+fn the_children_of_a_focus_node_are_listed_in_place() {
+    for (count, blocks) in [(0, 0), (1, 0), (4, 0), (5, 1)] {
+        let manager = FocusManager::new();
+        let parent = FocusNode::with_debug_label("parent");
+        let _held = manager.root_scope().attach_node(&parent).expect("attach");
+        let children: Vec<_> = (0..count)
+            .map(|_| FocusNode::with_debug_label("child"))
+            .collect();
+        let attached: Vec<_> = children
+            .iter()
+            .map(|child| parent.attach_node(child).expect("attach"))
+            .collect();
+        reset_allocations();
+        let listed = parent.children();
+        assert_eq!(allocations(), blocks, "{count} children");
+        assert_eq!(listed.len(), count);
+        for child in attached {
+            assert_eq!(child.detach(), FocusDetachOutcome::Detached);
+        }
+        assert_eq!(parent.children().len(), 0);
+        let listed: Vec<_> = listed.map(|child| child.id()).collect();
+        let expected: Vec<_> = children.iter().map(|child| child.id()).collect();
+        assert_eq!(listed, expected);
+    }
 }

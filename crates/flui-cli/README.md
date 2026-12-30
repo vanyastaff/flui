@@ -312,7 +312,7 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until`, `session_close` (let the app go) |
-| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_memory` (what the app holds on its heap), `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
+| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_memory` (what the app holds on its heap), `app_explore` (looks for what nobody tried, and audits each screen), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
@@ -550,7 +550,8 @@ flui drive explore -o tests/basket.rs                       # writes what it fin
 What it finds is shortened first: the app is started again and again, until no step can be left out.
 It prints the steps that are left, how often they fail, the taps that did nothing at all and the operations the app
 refused with all the values they were given, and exits 1
-where it found a failure or the app did not start. With `--json` that is one `drive.exploration` event.
+where it found a failure or the app did not start. Every screen on the way is audited too (`audit.screen`): each
+kind of defect is told once, with its element and the shortest way to it, and changes no exit code. With `--json` that is one `drive.exploration` event.
 Ctrl-C ends the search and tells what it found by then. `--example` and `--package` explore another binary
 of the workspace in the directory of its package, with its own identifier, assets and `[platforms]`, and what
 follows `--` is handed to the app.
@@ -561,7 +562,7 @@ no harm, or name what to leave alone with `--avoid`.
 An agent asks a `flui run --agent` of the same project for it: `app_explore` of `flui mcp`, or
 `flui drive app explore`. The run builds the sources as they are and explores processes of its own, one
 exploration at a time, for `seconds` (30) and up to a minute more to shorten what it found. The answer has
-the failure, the steps to it and the source of a Rust test. An exploration nobody waits for any more is
+the failure, the steps to it and the source of a Rust test, and the defects of the screens it came by. An exploration nobody waits for any more is
 ended. A run that serves no run endpoint (`--no-hot-reload`, `--release`) has no `app_explore`, and one that
 starts the app on a device, in a simulator or in a page answers `not_supported`. The app the agent is
 connected to goes on as it was, one that keeps a single instance too: a process a driver starts runs beside it.

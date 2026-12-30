@@ -1545,6 +1545,10 @@ reproduces it: the same seed takes the same steps only while the application sta
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
 
+`Explore::audits` holds every screen the search comes by to the rules of `audit.screen` and tells each kind of
+defect once in `Exploration::defects`, with its element and the shortest way there. A defect is no failure of the
+application: it ends no search and `assert_clean` does not see it.
+
 `Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
 on from, with the step's number, its window and whether the app was waited for, for what it measures
 or audits there: `flui check` asks the app after each such step what it cost and what is wrong with

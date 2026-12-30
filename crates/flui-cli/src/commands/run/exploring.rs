@@ -4,12 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Mix, Step};
+use flui_driver::explore::{Defect, Exploration, Mix, Step};
 use flui_driver::trace::CodegenOptions;
 use flui_driver::{Driver, Error, Explore, Interrupt};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::explore::{
-    ExploreParams, ExploreReport, FoundFailure, MAX_REFUSED, MAX_SILENT, SHORTENING_SECONDS,
+    ExploreParams, ExploreReport, FoundFailure, MAX_DEFECTS, MAX_REFUSED, MAX_SILENT,
+    MAX_STEPS_TO_A_DEFECT, SHORTENING_SECONDS, ScreenDefect,
 };
 
 use super::BuildOf;
@@ -37,6 +38,7 @@ fn explore(params: &ExploreParams, interrupt: &Interrupt) -> Result<ExploreRepor
             .steps(u32::MAX)
             .lasting(params.looks_for())
             .shortening_for(Duration::from_secs(SHORTENING_SECONDS.into()))
+            .audits([])
             .interruptible(interrupt);
     if params.keyboard {
         explore = explore.mix(Mix::KEYBOARD);
@@ -82,6 +84,12 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
     };
     report.silent = steps(&explored.silent, MAX_SILENT);
     report.refused = steps(&explored.refused, MAX_REFUSED);
+    report.audits = explored.audits;
+    report.truncated = explored.truncated;
+    report.not_checked.clone_from(&explored.not_checked);
+    let defects = explored.defects.iter();
+    report.defects = defects.take(MAX_DEFECTS).map(defect).collect();
+    report.more_defects = count(explored.defects.len().saturating_sub(MAX_DEFECTS));
     report.cut_short.clone_from(&explored.cut_short);
     report.found = explored.found.first().map(|found| {
         let launch = format!("Launch::executable(env!(\"CARGO_BIN_EXE_{binary}\"))");
@@ -98,11 +106,21 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
     report
 }
 
+fn defect(of: &Defect) -> ScreenDefect {
+    let mut told = ScreenDefect::new(of.rule, of.detail.clone());
+    told.element = of.named();
+    told.elements = of.elements;
+    told.is_seen_again = of.is_seen_again;
+    let steps = (of.steps.len() <= MAX_STEPS_TO_A_DEFECT).then_some(&of.steps);
+    told.steps = steps.map(|steps| steps.iter().map(ToString::to_string).collect());
+    told
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Exploration, MAX_REFUSED, MAX_SILENT, told};
+    use super::{Exploration, MAX_DEFECTS, MAX_REFUSED, MAX_SILENT, MAX_STEPS_TO_A_DEFECT, told};
 
     fn tap(name: &str) -> Value {
         json!({ "act": { "on": [{ "role": "button", "name": { "match": "exact", "text": name } }, "tap"] } })
@@ -125,6 +143,14 @@ mod tests {
                 "first": 19, "runs": 12, "is_minimal": true, "again": { "failed": 2, "runs": 3 },
                 "times": 1, "patience": { "secs": 0, "nanos": 500_000_000 },
             }],
+            "audits": 40, "truncated": 7,
+            "not_checked": [{ "rule": "text_contrast", "reason": "a gradient" }],
+            "defects": (0..=MAX_DEFECTS).map(|at| json!({
+                "rule": "unnamed", "detail": format!("no name {at}"), "elements": 2,
+                "element": { "role": "button", "identifier": "help" },
+                "steps": (0..at).map(|_| tap("Add")).collect::<Vec<_>>(),
+                "is_seen_again": at != 1,
+            })).collect::<Vec<_>>(),
             "cut_short": "the app did not start again",
         }))
         .expect("an exploration");
@@ -141,6 +167,22 @@ mod tests {
         assert_eq!(
             report.cut_short.as_deref(),
             Some("the app did not start again")
+        );
+        assert_eq!((report.audits, report.more_defects), (40, 1));
+        assert_eq!(report.truncated, 7);
+        assert_eq!(report.not_checked.len(), 1);
+        assert_eq!(report.defects.len(), MAX_DEFECTS);
+        let second = &report.defects[1];
+        assert_eq!(second.element.as_deref(), Some("button #help"));
+        assert_eq!((second.elements, second.detail.as_str()), (2, "no name 1"));
+        assert!(!second.is_seen_again && report.defects[2].is_seen_again);
+        let ways = report
+            .defects
+            .iter()
+            .map(|it| it.steps.as_ref().map(Vec::len));
+        assert!(
+            ways.eq((0..MAX_DEFECTS).map(|at| (at <= MAX_STEPS_TO_A_DEFECT).then_some(at))),
+            "a way too long is left out, not cut"
         );
         let found = report.found.expect("the failure");
         assert!(found.what.contains("three is too many"), "{found:?}");

@@ -109,6 +109,11 @@ pub struct WindowOptions {
     /// [`WindowCapabilities::excludes_from_capture`](crate::WindowCapabilities::excludes_from_capture)
     /// is absent opens without it, or kept out of some captures alone.
     pub excluded_from_capture: bool,
+    /// What the window system draws behind the content from the first frame on
+    /// ([`WindowCommand::SetMaterial`](crate::WindowCommand::SetMaterial)). A window
+    /// whose [`WindowCapabilities::material`](crate::WindowCapabilities::material)
+    /// is absent opens opaque.
+    pub material: WindowMaterial,
     /// Initial content size, in logical pixels. One that encloses no area
     /// refuses the open ([`geometry`](Self::geometry)).
     pub size: WindowExtent,
@@ -180,6 +185,13 @@ impl WindowOptions {
     #[must_use]
     pub const fn excluded_from_capture(mut self, excluded: bool) -> Self {
         self.excluded_from_capture = excluded;
+        self
+    }
+
+    /// Open the window on `material` ([`Self::material`]).
+    #[must_use]
+    pub const fn material(mut self, material: WindowMaterial) -> Self {
+        self.material = material;
         self
     }
 
@@ -313,6 +325,7 @@ impl Default for WindowOptions {
             title: "FLUI Window".to_string(),
             icon: None,
             excluded_from_capture: false,
+            material: WindowMaterial::Opaque,
             size: DEFAULT_SIZE,
             resizable: true,
             visible: true,

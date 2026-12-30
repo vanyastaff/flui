@@ -7,7 +7,7 @@
   exploration is a type of the driver over its methods, what it finds is kept as steps, and a run
   serves it as `app.explore`), 2026-12-28 (§10:
   one method, `audit.screen`, runs every rule over a window, those of layout among them, and the app
-  answers it), 2026-12-29 (§10: what a target is judged by)
+  answers it), 2026-12-29 (§10: what a target is judged by; an exploration audits each screen it comes by)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -198,6 +198,8 @@ API, a CLI and MCP.
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
+      Both audit every screen the search comes by (`Explore::audits`) and tell each kind of defect once, with
+      its element and the shortest way there. A defect is no failure: it ends no search and changes no verdict.
     - `layout.*`: exact facts of what a frame draws and by whose doing it stands there (ADR-0582); a
       whole layout is kept and compared from the semantics tree (ADR-0589). Findings come from facts,
       never from looking at an image.

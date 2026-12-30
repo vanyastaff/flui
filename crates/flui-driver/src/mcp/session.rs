@@ -297,19 +297,19 @@ impl<H: Host> Session<H> {
 
     fn make(&mut self, row: &Row, arguments: &Arguments) -> (Outcome, News) {
         if row.method().served_by == ServedBy::Supervisor {
-            if row.name == AppReload::NAME
-                && let Some(layouts) = &mut self.layouts
-            {
-                layouts.keep_before_a_reload(self.host.app().ok(), &self.interrupt);
-            }
-            let answer = arguments
-                .for_run(None)
-                .and_then(|params| self.host.run(row.name, params, &self.interrupt))
-                .map(|value| Answer {
+            let answer = arguments.for_run(None).and_then(|params| {
+                if row.name == AppReload::NAME
+                    && let Some(layouts) = &mut self.layouts
+                {
+                    layouts.keep_before_a_reload(self.host.app().ok(), &self.interrupt);
+                }
+                let value = self.host.run(row.name, params, &self.interrupt)?;
+                Ok(Answer {
                     value,
                     image: None,
                     run: None,
-                });
+                })
+            });
             return (answer, News::default());
         }
         if row.name == SessionClose::NAME {

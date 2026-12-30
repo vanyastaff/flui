@@ -68,18 +68,24 @@ fn news(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Poin
     );
     let number = (wparam.0 & 0xffff) as u32;
 
-    // The other argument of the rest is a window, or nothing.
-    let names_a_place = !matches!(
-        message,
-        WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_POINTERCAPTURECHANGED
-    );
-    let mut at = POINT {
-        x: i32::from((lparam.0 & 0xffff) as u16 as i16),
-        y: i32::from(((lparam.0 >> 16) & 0xffff) as u16 as i16),
+    let mut at = match message {
+        // The other argument of these is a window, or nothing.
+        WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_POINTERCAPTURECHANGED => None,
+        // The system asks of a contact by its number alone.
+        DM_POINTERHITTEST => raw::pointer_position(number),
+        _ => Some(POINT {
+            x: i32::from((lparam.0 & 0xffff) as u16 as i16),
+            y: i32::from(((lparam.0 >> 16) & 0xffff) as u16 as i16),
+        }),
     };
     let is_on_the_screen = is_numbered || matches!(message, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
-    // SAFETY: `at` is a stack local the call reads and writes.
-    let is_known = !is_on_the_screen || unsafe { ScreenToClient(hwnd, &raw mut at) }.as_bool();
+    if is_on_the_screen
+        && let Some(place) = &mut at
+        // SAFETY: `place` is a live local the call reads and writes.
+        && !unsafe { ScreenToClient(hwnd, place) }.as_bool()
+    {
+        at = None;
+    }
     Some(PointerNews {
         pointer: if !is_numbered {
             PointerKey::Mouse
@@ -89,7 +95,7 @@ fn news(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Poin
             PointerKey::Contact(number)
         },
         step,
-        at: (names_a_place && is_known).then(|| DevicePoint::new(at.x, at.y)),
+        at: at.map(|at| DevicePoint::new(at.x, at.y)),
         message,
         wparam,
         lparam,

@@ -174,15 +174,15 @@ trait depends on `flui-platform` instead.
   unavailable on this device, so admission refuses with `NotOnThisDevice`,
   and `Win32Window::set_backdrop` answers the same; every write of the
   attribute takes the gate's proof. A refusal of the desktop window manager
-  is `ApplyError::Platform`. A Win32 window opens on Mica through the same
-  gate. The snapshot's `backdrop` says whether a material is drawn behind
+  is `ApplyError::Platform`. A window that opens on a material
+  (`WindowOptions::material`) takes it through the same gate. The snapshot's `backdrop` says whether a material is drawn behind
   the content, whatever drew it (ADR-0469 §1): Win32 reads
   `DWMWA_SYSTEMBACKDROP_TYPE` back and AppKit reads which view holds FLUI's
-  (`draws_backdrop` in each `backdrop.rs`), the Mica a window opens on, an
+  (`draws_backdrop` in each `backdrop.rs`), the material a window opens on, an
   applied `SetMaterial` and the extensions' `set_backdrop` included, and each
   path that writes a backdrop publishes the snapshot after its write; the
   hosts that draw none report `false`, and headless reports the material
-  its policy opened with or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
+  it opened on or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
   material behind FLUI's view, on the main thread every AppKit window is
   made on. Where the OS draws a material and the host does not yet (UIKit,
   Android from API 31 with cross-window blur on), the capability is
@@ -3031,7 +3031,16 @@ NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
 answers, and with neither motion is unobserved, as every setting without a value
 is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
 is the portal specification's "unset", which clears an accepted accent. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). The double-click
+interval is GNOME's `org.gnome.desktop.peripherals.mouse/double-click` or
+Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
+portal gives as text and signals no change of, so a running application may keep the old one until
+it starts again. That portal lists only what the user changed: a key missing from the group is back
+at its default, while an answer without the group keeps it. An interval of over five seconds is refused, and the title bars of both hosts take the same
+interval as content does, 400 ms where none is named. On X11 the interval the settings manager of
+the screen names (XSETTINGS `Net/DoubleClickTime`, `preferences::linux::xsettings`) holds over the
+portal's: Xfce, MATE and Cinnamon keep theirs outside what a portal reads, and one may still
+answer with GNOME's default there. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`
@@ -5170,7 +5179,7 @@ manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
 window the platform selects the union of what each feature asked, kept in one
-owner-local table the windows, the drag and the loop share
+owner-local table the windows, the drag, the screen's settings and the loop share
 (`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is

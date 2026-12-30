@@ -433,6 +433,19 @@ mod cases {
         assert!(tree.flui_view_is_first_responder());
         assert_eq!(appkit.clear_backdrop(), Ok(()), "nothing to take away");
         window.close_now();
+
+        let window = platform
+            .open_window(
+                hidden().material(flui_platform::WindowMaterial::System),
+                flui_testing::window_handler::RecordingWindowHandler::new(),
+            )
+            .expect("an AppKit window opens");
+        assert!(window.state().backdrop, "it opens on the material it asked");
+        assert_eq!(
+            material(&AppKitTree::of(window.as_ref())),
+            NSVisualEffectMaterial::WindowBackground
+        );
+        window.close_now();
     }
 
     /// Each `AppKitWindow` command reaches AppKit, read back from the
