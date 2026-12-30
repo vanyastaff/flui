@@ -23,6 +23,7 @@ use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Alignment, DrawOp, TrackTime};
 use flui_sdk::platform::{MotionPreference, SystemPreferences};
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -717,8 +718,9 @@ pub fn a_settled_well_detaches_its_painter() {
 pub fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {
-        let painters =
-            (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+        let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+            node.configuration().painter().is_some()
+        });
         painters.into_iter().any(|(_, painted)| painted)
     };
     assert!(!painted(&mut t));
@@ -785,7 +787,9 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 
     t.pump_for(ms(100));
     t.pump_for(ms(16));
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     assert!(
         painters.iter().all(|(_, painted)| !painted),
         "the painter came off"
@@ -813,7 +817,9 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
 
 /// Whether a painter is attached.
 fn attached(t: &mut Tester) -> bool {
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     painters.into_iter().any(|(_, painted)| painted)
 }
 

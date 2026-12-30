@@ -141,7 +141,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderErrorBox::new("boom", None))
     }),
     ("RenderCustomPaint", || {
-        box_node(RenderCustomPaint::new(
+        box_node(super::custom_paint(
             Some(super::custom_painter(Color::RED)),
             Some(super::custom_painter(Color::GREEN)),
             Size::new(20.0, 20.0),

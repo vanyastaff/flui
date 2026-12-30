@@ -809,7 +809,7 @@ pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
     t.settle();
     let lamp = switch.borrow().clone().expect("a mounted lamp");
     let light = |color: Color| f64::from(color.to_premultiplied_oklab().l);
-    let left = (t.frame().only::<RenderCustomPaint>())
+    let left = (t.frame().only::<Mounted<RenderCustomPaint>>())
         .expect("one square")
         .to_window
         .expect("a placed square")

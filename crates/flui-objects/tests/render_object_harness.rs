@@ -701,7 +701,7 @@ fn listening_custom_paint(
     background: &Rc<RemovalNotifier>,
     foreground: &Rc<RemovalNotifier>,
 ) -> FrameRun {
-    RenderTester::mount(box_node(RenderCustomPaint::new(
+    RenderTester::mount(box_node(custom_paint(
         Some(Rc::new(ListeningPainter(background.clone(), Color::RED))),
         Some(Rc::new(ListeningPainter(foreground.clone(), Color::GREEN))),
         Size::new(20.0, 20.0),
@@ -770,28 +770,23 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             let new = RemovalNotifier::new("new", false);
             let painter: Rc<dyn CustomPainter> = Rc::new(ListeningPainter(old.clone(), Color::RED));
             let object = if foreground {
-                RenderCustomPaint::new(None, Some(painter), Size::new(20.0, 20.0))
+                custom_paint(None, Some(painter), Size::new(20.0, 20.0))
             } else {
-                RenderCustomPaint::new(Some(painter), None, Size::new(20.0, 20.0))
+                custom_paint(Some(painter), None, Size::new(20.0, 20.0))
             };
             let mut run = RenderTester::mount(box_node(object))
                 .with_size(Size::new(20.0, 20.0))
                 .run_frame();
             let root = run.root();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                    run.owner_mut(),
-                    root,
-                    |object| {
-                        let painter = Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE))
-                            as Rc<dyn CustomPainter>);
-                        if foreground {
-                            object.set_foreground_painter(painter)
-                        } else {
-                            object.set_painter(painter)
-                        }
-                    },
-                );
+                let painter: Option<Rc<dyn CustomPainter>> =
+                    Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE)));
+                let (behind, in_front) = if foreground {
+                    (None, painter)
+                } else {
+                    (painter, None)
+                };
+                show_painters(&mut run, root, behind, in_front);
             }));
             assert!(result.is_err(), "removal failure is observable");
             assert_eq!(
@@ -801,7 +796,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             );
             assert!(
                 run.pump().painted,
-                "accepted replacement retains its paint work even though the setter unwinds"
+                "accepted replacement retains its paint work though letting go of the replaced painter unwinds"
             );
             assert!(
                 run.draw_list().colors().contains(&Color::BLUE),
@@ -951,7 +946,7 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
         let old = RemovalNotifier::new("old", false);
         let new = RemovalNotifier::new("new", false);
         let old_faults = Rc::new(PainterFaults::default());
-        let mut run = RenderTester::mount(box_node(RenderCustomPaint::new(
+        let mut run = RenderTester::mount(box_node(custom_paint(
             Some(Rc::new(FaultPainter {
                 source: old.clone(),
                 faults: old_faults.clone(),
@@ -967,18 +962,13 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
         rejected_faults.comparison.set(Some(comparison));
         let root = run.root();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                run.owner_mut(),
-                root,
-                |object| {
-                    object.set_painter(Some(Rc::new(FaultPainter {
-                        source: new.clone(),
-                        faults: rejected_faults.clone(),
-                        color: Color::BLUE,
-                        name: "rejected",
-                    })))
-                },
-            );
+            let painter = Rc::new(FaultPainter {
+                source: new.clone(),
+                faults: rejected_faults.clone(),
+                color: Color::BLUE,
+                name: "rejected",
+            });
+            show_painters(&mut run, root, Some(painter), None);
         }));
         let expected = if comparison == ComparisonFailure::Paint {
             "paint comparison"
@@ -992,8 +982,11 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
             1,
             "the rejected painter is destroyed, not retained"
         );
+        assert!(run.pump().painted, "a failed update is done again");
+        assert!(run.draw_list().colors().contains(&Color::RED));
+        assert!(!run.pump().painted, "and once");
         old.source.notify_listeners();
-        assert!(run.pump().painted);
+        assert!(run.pump().painted, "the kept painter is still heard");
         assert!(run.draw_list().colors().contains(&Color::RED));
         drop(run);
         assert_eq!(
@@ -1009,7 +1002,7 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
         for old_cancellation_fails in [false, true] {
             let old = RemovalNotifier::new("old", old_cancellation_fails);
             let new = RemovalNotifier::new("new", false);
-            let mut run = RenderTester::mount(box_node(RenderCustomPaint::new(
+            let mut run = RenderTester::mount(box_node(custom_paint(
                 Some(Rc::new(ListeningPainter(old, Color::RED))),
                 None,
                 Size::new(20.0, 20.0),
@@ -1026,32 +1019,34 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
                 name: "replacement",
             });
             let root = run.root();
+            let mut next =
+                RenderCustomPaint::new(Some(replacement.clone()), None, Size::new(20.0, 20.0));
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                    run.owner_mut(),
-                    root,
-                    |object| object.set_painter(Some(replacement.clone())),
-                );
+                update_render_object::<Mounted<RenderCustomPaint>>(run.owner_mut(), root, |node| {
+                    node.update(&mut next)
+                });
             }));
-            let expected = if old_cancellation_fails {
-                "old removal"
-            } else if register_then_panic {
+            let expected = if register_then_panic {
                 "new registration"
             } else {
                 "repaint getter"
             };
             assert_eq!(caught_failure(outcome), expected);
+            // The replaced painter is the caller's to let go of.
+            let retired =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(next)));
+            if old_cancellation_fails {
+                assert_eq!(caught_failure(retired), "old removal");
+            } else {
+                assert!(retired.is_ok());
+            }
             assert!(run.pump().painted);
             new.source.notify_listeners();
             assert!(
                 !run.pump().painted,
                 "an unacknowledged registration is revoked before failure escapes"
             );
-            flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                run.owner_mut(),
-                root,
-                |object| object.set_painter(Some(replacement.clone())),
-            );
+            show_painters(&mut run, root, Some(replacement.clone()), None);
             new.source.notify_listeners();
             assert!(run.pump().painted, "retry installs a working registration");
             new.source.dispose();
@@ -1068,7 +1063,7 @@ fn harness_custom_paint_owner_release_preserves_first_retirement_failure() {
         let foreground = RemovalNotifier::new("foreground", false);
         let a = Rc::new(PainterFaults::default());
         let b = Rc::new(PainterFaults::default());
-        let run = RenderTester::mount(box_node(RenderCustomPaint::new(
+        let run = RenderTester::mount(box_node(custom_paint(
             Some(Rc::new(FaultPainter {
                 source: background.clone(),
                 faults: a.clone(),
@@ -1112,7 +1107,7 @@ fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     let old = RemovalNotifier::new("old", false);
     let new = RemovalNotifier::new("new", false);
     let faults = Rc::new(PainterFaults::default());
-    let mut run = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let mut run = RenderTester::mount(box_node(custom_paint(
         Some(Rc::new(FaultPainter {
             source: old.clone(),
             faults: faults.clone(),
@@ -1127,11 +1122,8 @@ fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     faults.retirement.set(true);
     let root = run.root();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-            run.owner_mut(),
-            root,
-            |object| object.set_painter(Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE)))),
-        );
+        let painter = Rc::new(ListeningPainter(new.clone(), Color::BLUE));
+        show_painters(&mut run, root, Some(painter), None);
     }));
     assert_eq!(caught_failure(result), "old retirement");
     assert_eq!((old.source.len(), new.source.len()), (0, 1));
@@ -1174,6 +1166,28 @@ impl CustomPainter for HarnessPainter {
     fn hit_test(&self, _position: Offset) -> Option<bool> {
         self.hit
     }
+}
+
+fn custom_paint(
+    painter: Option<Rc<dyn CustomPainter>>,
+    foreground: Option<Rc<dyn CustomPainter>>,
+    preferred_size: Size,
+) -> Mounted<RenderCustomPaint> {
+    Mounted::new(RenderCustomPaint::new(painter, foreground, preferred_size))
+}
+
+/// Shows `painter` and `foreground` in the custom paint `id`, and lets go of what they replace once
+/// the tree is no longer borrowed.
+fn show_painters(
+    run: &mut FrameRun,
+    id: flui_foundation::RenderId,
+    painter: Option<Rc<dyn CustomPainter>>,
+    foreground: Option<Rc<dyn CustomPainter>>,
+) {
+    let mut next = RenderCustomPaint::new(painter, foreground, Size::new(20.0, 20.0));
+    update_render_object::<Mounted<RenderCustomPaint>>(run.owner_mut(), id, |node| {
+        node.update(&mut next)
+    });
 }
 
 fn custom_painter(color: Color) -> std::rc::Rc<dyn CustomPainter> {
@@ -1441,7 +1455,7 @@ fn harness_render_error_box_falls_back_to_a_finite_extent_on_an_unbounded_axis()
 
 fn harness_custom_paint_orders_background_child_foreground() {
     let run = RenderTester::mount(
-        box_node(RenderCustomPaint::new(
+        box_node(custom_paint(
             Some(custom_painter(Color::RED)),
             Some(custom_painter(Color::BLUE)),
             Size::ZERO,
@@ -1495,7 +1509,7 @@ fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
         }
     }
 
-    let run = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let run = RenderTester::mount(box_node(custom_paint(
         Some(std::rc::Rc::new(UnbalancedSavePainter)),
         None,
         Size::new(10.0, 10.0),
@@ -5801,7 +5815,7 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
     };
     let mount = |motion: InkMotion, bounded: bool| {
         let wave = Wave { motion, bounded };
-        let object = RenderCustomPaint::new(Some(Rc::new(wave)), None, Size::new(20.0, 20.0));
+        let object = custom_paint(Some(Rc::new(wave)), None, Size::new(20.0, 20.0));
         RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)))
             .with_constraints(loose(200.0))
             .run_frame()
@@ -5887,8 +5901,8 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// Red-check: keep the report from a painter that arrives after it, and its track is stated.
 /// ```diff
 /// src/painter_part.rs
-/// -            shown.settled = settled;
-/// +            shown.settled = None;
+/// -                    arrived.settled = self.settled;
+/// +                    arrived.settled = None;
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.
@@ -5905,17 +5919,9 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// ```
 /// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
 /// ```diff
-/// src/proxy/custom_paint.rs
-///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
-///          let mut failure = FirstPanic::new();
-///          for part in [&mut self.background, &mut self.foreground]
-///              .into_iter()
-///              .flatten()
-///          {
-///              part.settle(at, &mut failure);
-///          }
-/// -        if failure.is_held()
-/// +        if false
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -        if sampling.failure.is_held() {
+/// +        if false {
 /// ```
 fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     use flui_layer::testing::inspect::tints_at;
@@ -5974,7 +5980,7 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     };
     let mount = |bounded: bool, fails: bool| {
         let told = Told::default();
-        let object = RenderCustomPaint::new(
+        let object = custom_paint(
             Some(lamp(bounded, fails, &told)),
             Some(lamp(bounded, false, &told)),
             Size::new(20.0, 20.0),
@@ -6017,17 +6023,17 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
 
         // A painter in its place takes the report over, and its track is not stated again.
         let root = run.id("lamps");
-        update_render_object::<RenderCustomPaint>(run.owner_mut(), root, |object| {
-            object.set_painter(Some(lamp(false, false, &told)))
-                | object.set_foreground_painter(None)
-        });
+        show_painters(&mut run, root, Some(lamp(false, false, &told)), None);
         assert!(run.pump().painted);
         assert_eq!(tints(&run), [], "at rest behind the new painter");
         // So does one that comes where there was none.
         for painter in [None, Some(lamp(false, false, &told))] {
-            update_render_object::<RenderCustomPaint>(run.owner_mut(), root, |object| {
-                object.set_painter(painter.map(|painter| painter as Rc<dyn CustomPainter>))
-            });
+            show_painters(
+                &mut run,
+                root,
+                painter.map(|painter| painter as Rc<dyn CustomPainter>),
+                None,
+            );
             assert!(run.pump().painted);
         }
         assert_eq!(tints(&run), [], "at rest where no painter was");
@@ -8848,9 +8854,9 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             regions: regions.clone(),
         });
         let object = if foreground {
-            RenderCustomPaint::new(None, Some(painter), Size::new(40.0, 40.0))
+            custom_paint(None, Some(painter), Size::new(40.0, 40.0))
         } else {
-            RenderCustomPaint::new(Some(painter), None, Size::new(40.0, 40.0))
+            custom_paint(Some(painter), None, Size::new(40.0, 40.0))
         };
         let mut run = RenderTester::mount(box_node(object))
             .with_size(Size::new(40.0, 40.0))
@@ -8918,9 +8924,9 @@ fn harness_custom_paint_region_barriers_follow_painter_placement_and_updates() {
             regions: regions.clone(),
         });
         let object = if foreground {
-            RenderCustomPaint::new(None, Some(painter), Size::new(40.0, 40.0))
+            custom_paint(None, Some(painter), Size::new(40.0, 40.0))
         } else {
-            RenderCustomPaint::new(Some(painter), None, Size::new(40.0, 40.0))
+            custom_paint(Some(painter), None, Size::new(40.0, 40.0))
         };
         let mut run = RenderTester::mount(
             box_node(RenderFlex::row())
@@ -9117,7 +9123,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
         let invalid = Rc::new(Cell::new(false));
         let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
         let parent_dropped = Arc::new(AtomicUsize::new(0));
-        let paint = box_node(RenderCustomPaint::new(
+        let paint = box_node(custom_paint(
             Some(Rc::new(CapturingRegionPainter {
                 invalid: invalid.clone(),
                 dropped: dropped.clone(),
@@ -9187,7 +9193,7 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
     use std::sync::atomic::{AtomicUsize, Ordering};
     let invalid = Rc::new(Cell::new(false));
     let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
-    let paint = box_node(RenderCustomPaint::new(
+    let paint = box_node(custom_paint(
         Some(Rc::new(CapturingRegionPainter {
             invalid: invalid.clone(),
             dropped: dropped.clone(),
@@ -9270,7 +9276,7 @@ fn harness_accepted_semantics_drafts_retire_filtered_callbacks() {
         (true, true, [1, 1]),
     ] {
         let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
-        let paint = box_node(RenderCustomPaint::new(
+        let paint = box_node(custom_paint(
             Some(Rc::new(CapturingRegionPainter {
                 invalid: Rc::new(Cell::new(true)),
                 dropped: dropped.clone(),
@@ -9340,19 +9346,15 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
             5.0, 0.0, 0.0, 10.0,
         ))))
         .child(
-            box_node(RenderCustomPaint::new(
-                Some(background),
-                Some(foreground),
-                Size::ZERO,
-            ))
-            .label("paint")
-            .child(
-                annotated(
-                    RenderSemanticsAnnotations::from_configuration(labelled("real child"))
-                        .with_container(true),
-                )
-                .child(box_node(RenderSizedBox::fixed(40.0, 20.0))),
-            ),
+            box_node(custom_paint(Some(background), Some(foreground), Size::ZERO))
+                .label("paint")
+                .child(
+                    annotated(
+                        RenderSemanticsAnnotations::from_configuration(labelled("real child"))
+                            .with_container(true),
+                    )
+                    .child(box_node(RenderSizedBox::fixed(40.0, 20.0))),
+                ),
         ),
     )
     .with_constraints(loose(100.0))
@@ -9460,11 +9462,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
             regions: Rc::new(std::cell::RefCell::new(vec![region])),
             size: Rc::new(Cell::new(Size::ZERO)),
         });
-        let child = box_node(RenderCustomPaint::new(
-            Some(painter),
-            None,
-            Size::new(40.0, 20.0),
-        ));
+        let child = box_node(custom_paint(Some(painter), None, Size::new(40.0, 20.0)));
         let spec = match policy {
             "merge" => box_node(Mounted::new(RenderMergeSemantics::default())).child(child),
             "exclude" => box_node(Mounted::new(RenderExcludeSemantics::new(true))).child(child),
@@ -9506,7 +9504,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
     for (index, regions) in lists.iter().enumerate() {
         spec = spec.child(
             annotated(RenderSemanticsAnnotations::default().with_container(true)).child(
-                box_node(RenderCustomPaint::new(
+                box_node(custom_paint(
                     Some(Rc::new(RegionPainter {
                         regions: regions.clone(),
                         size: Rc::new(Cell::new(Size::ZERO)),
@@ -9585,12 +9583,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     });
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
-            box_node(RenderCustomPaint::new(
-                Some(painter),
-                None,
-                Size::new(10.0, 10.0),
-            ))
-            .label("paint"),
+            box_node(custom_paint(Some(painter), None, Size::new(10.0, 10.0))).label("paint"),
         ),
     )
     .with_constraints(loose(100.0))
@@ -11207,7 +11200,7 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
 /// owner drops the marks.
 /// ```diff
 /// /crates/flui-rendering/src/layout/mounted.rs
-/// -        impact | self.listen()
+/// -        self.listen(impact, failure)
 /// +        impact
 /// @@
 /// -        self.node = Some(node);
@@ -15478,7 +15471,7 @@ fn harness_custom_paint_preserves_child_baselines() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderCustomPaint::new(None, None, Size::ZERO))
+            box_node(custom_paint(None, None, Size::ZERO))
                 .label("paint")
                 .child(box_node(SizedBaselineProbe {
                     box_size: Size::new(100.0, 50.0),
@@ -23259,10 +23252,97 @@ fn viewports_over_different_offsets_report_different_kind_arguments() {
     assert_eq!(arguments(&position).len(), 1);
 }
 
+/// The painter in front is asked first and says nothing by missing, the child next, and the painter
+/// behind last, which says nothing by being hit; the one that is hit says the cursor.
+#[test]
+fn a_custom_paint_is_hit_by_its_painters_around_its_child() {
+    use flui_interaction::{events::CursorIcon, pointer::CursorRequest};
+    use flui_rendering::{protocol::BoxProtocol, traits::RenderObject};
+
+    #[derive(Debug)]
+    struct Pointed(Option<bool>, CursorIcon);
+    impl CustomPainter for Pointed {
+        fn paint(&self, _: &mut CustomPaintContext<'_>) {}
+        fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn hit_test(&self, _: Offset) -> Option<bool> {
+            self.0
+        }
+        fn mouse_cursor(&self, _: Offset) -> CursorRequest {
+            CursorRequest::Show(self.1.into())
+        }
+    }
+    let hit = |behind: Option<bool>, in_front: Option<bool>, child_is_hit: bool| {
+        let node = custom_paint(
+            Some(Rc::new(Pointed(behind, CursorIcon::Grab))),
+            Some(Rc::new(Pointed(in_front, CursorIcon::Text))),
+            Size::ZERO,
+        );
+        let node: &dyn RenderObject<BoxProtocol> = &node;
+        let size = Size::new(20.0, 20.0);
+        let outcome =
+            node.hit_test_raw(Offset::new(5.0, 5.0), 1, size, &mut |_, _, _| child_is_hit);
+        (outcome.blocks_below, outcome.cursor)
+    };
+    let show = |icon: CursorIcon| Some(CursorRequest::Show(icon.into()));
+    assert_eq!(hit(None, None, false), (true, show(CursorIcon::Grab)));
+    assert_eq!(hit(None, None, true), (true, None));
+    assert_eq!(hit(None, Some(true), true), (true, show(CursorIcon::Text)));
+    assert_eq!(hit(Some(false), None, false), (false, None));
+}
+
+/// A painter is asked for its listenable once, whatever it answers, until another takes its place or
+/// the box leaves the tree.
+#[test]
+fn a_painter_is_asked_for_its_listenable_once() {
+    #[derive(Debug)]
+    struct Asked(Rc<Cell<usize>>);
+    impl CustomPainter for Asked {
+        fn paint(&self, _: &mut CustomPaintContext<'_>) {}
+        fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+    let asked = Rc::new(Cell::new(0));
+    let painter: Rc<dyn CustomPainter> = Rc::new(Asked(Rc::clone(&asked)));
+    let node = custom_paint(Some(Rc::clone(&painter)), None, Size::new(20.0, 20.0));
+    let mut run = RenderTester::mount(box_node(node)).run_frame();
+    let root = run.root();
+    assert_eq!(asked.get(), 1);
+    show_painters(&mut run, root, Some(Rc::clone(&painter)), None);
+    assert_eq!(asked.get(), 1, "the same painter");
+    show_painters(
+        &mut run,
+        root,
+        Some(Rc::new(Asked(Rc::clone(&asked)))),
+        None,
+    );
+    assert_eq!(asked.get(), 2, "another");
+}
+
+/// Without a child the box answers a question about its content by its preferred size, and by nothing
+/// along an axis where that is all the room there is.
+#[test]
+fn a_custom_paint_without_a_child_has_its_preferred_size_as_content() {
+    let node = custom_paint(None, None, Size::new(f64::INFINITY, 30.0));
+    let mut run = RenderTester::mount(box_node(node))
+        .with_constraints(loose(200.0))
+        .run_layout();
+    let root = run.root();
+    assert_eq!(run.box_geometry(root), Size::new(200.0, 30.0));
+    assert_eq!(run.max_intrinsic_width(root, 90.0), 0.0);
+    assert_eq!(run.min_intrinsic_height(root, 90.0), 30.0);
+}
+
 /// An infinite preferred extent clamps at layout; the description still says infinity.
 #[test]
 fn an_unbounded_preferred_size_is_described_as_infinite() {
-    let run = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let run = RenderTester::mount(box_node(custom_paint(
         None,
         None,
         Size::new(f64::INFINITY, 30.0),

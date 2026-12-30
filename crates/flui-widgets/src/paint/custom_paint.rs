@@ -7,7 +7,7 @@ use flui_foundation::geometry::Size;
 use flui_objects::RenderCustomPaint;
 use flui_rendering::delegates::CustomPainter;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Provides a canvas for a background and/or foreground [`CustomPainter`] to
 /// draw on, around an optional child.
@@ -75,29 +75,20 @@ impl CustomPaint {
     }
 }
 
-impl RenderView for CustomPaint {
+impl ConfiguredView for CustomPaint {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderCustomPaint;
+    type Render = RenderCustomPaint;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderCustomPaint>,
+    ) -> RenderCustomPaint {
         RenderCustomPaint::new(
             self.painter.clone(),
             self.foreground_painter.clone(),
             self.size,
         )
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_painter(self.painter.clone())
-            | render_object.set_foreground_painter(self.foreground_painter.clone())
-            | render_object.set_preferred_size(self.size)
     }
 
     flui_view::single_child_view_children!();

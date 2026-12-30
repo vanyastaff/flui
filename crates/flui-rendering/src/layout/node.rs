@@ -8,11 +8,11 @@ use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_layer::TrackTime;
 use flui_painting::paint::Clip;
-use flui_semantics::SemanticsConfiguration;
+use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
 use super::box_layout::{Commit, Question, Walk, line_seen_from_above};
 use super::children::{InBox, InSliver};
-use super::hooks::{Cut, Outside};
+use super::hooks::{Cut, HitAt, Outside};
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
 use super::shown::{ChildPlace, Presented, SliverLaid};
 use super::{
@@ -400,6 +400,15 @@ macro_rules! answers_of_both_protocols {
             }
         }
 
+        fn semantics_regions(&self, size: Size) -> SemanticsRegions {
+            T::HOOKS
+                .semantics_regions
+                .filter(|_| !self.is_out_of_picture())
+                .map_or_else(SemanticsRegions::default, |regions| {
+                    regions(&self.shown(size))
+                })
+        }
+
         fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
             self.mount(handle);
         }
@@ -555,14 +564,15 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                         && T::HOOKS.popup.is_none()
                         && T::HOOKS.hit_area.is_none()
                         && T::HOOKS.semantics.is_none()
+                        && T::HOOKS.semantics_regions.is_none()
                         && T::HOOKS.adds_regions.is_none()
                         && T::HOOKS.claims_presses.is_none()
                         && T::HOOKS.passes_presses.is_none()),
                 "a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, \
                  `clip_child`, \
-                 `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` or \
-                 `passes_presses` hook: those are read where the box lies, not where the matrix \
-                 shows it"
+                 `popup`, `hit_area`, `semantics`, `semantics_regions`, `adds_regions`, \
+                 `claims_presses` or `passes_presses` hook: those are read where the box lies, not \
+                 where the matrix shows it"
             );
         }
         const {
@@ -570,6 +580,14 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                 !matches!(T::HOOKS.cut, Cut::Child(_)) || T::HOOKS.paint.is_some(),
                 "a render object with a `clip_child` hook has a `paint` hook, which opens that clip \
                  around the child: `clip` and `clip_in_paint` cut a node that draws nothing outside"
+            );
+        }
+        const {
+            assert!(
+                (T::HOOKS.hit_over_child.is_none() && T::HOOKS.hit_under_child.is_none())
+                    || (T::HOOKS.hit.is_none() && T::HOOKS.hit_self.is_none()),
+                "a render object with a `hit_over_child` or a `hit_under_child` hook has no `hit` and \
+                 no `hit_self` hook: the first two say all of where the node itself is hit"
             );
         }
         let in_size = ctx.is_within_own_size();
@@ -596,11 +614,24 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         {
             return HitTestOutcome::miss();
         }
-        self.hit_in_area(hit_child, || {
+        // Where the node says itself what of it is hit, with a cursor of the position.
+        let part_hit = |part: Option<HitAt<T>>| {
+            part.filter(|_| !self.is_out_of_picture())
+                .and_then(|part| part(&self.shown(size), position))
+                .map(|cursor| HitTestOutcome::from_hit(true).with_cursor(cursor))
+        };
+        if let Some(over) = part_hit(T::HOOKS.hit_over_child) {
+            return over;
+        }
+        let outcome = self.hit_in_area(hit_child, || {
             T::HOOKS
                 .hit_self
                 .is_none_or(|hit_self| hit_self(&self.shown(size), position))
-        })
+        });
+        if outcome.add_self {
+            return outcome;
+        }
+        part_hit(T::HOOKS.hit_under_child).unwrap_or(outcome)
     }
 
     /// The hit test misses outside the size but for the hooks that reach past it (ADR-0440):
@@ -776,8 +807,11 @@ impl<T: Render<Children: InSliver>> RenderObject<SliverProtocol> for Mounted<T> 
                 T::HOOKS.hit_shape.is_none()
                     && T::HOOKS.hit_self.is_none()
                     && T::HOOKS.hit_area.is_none()
+                    && T::HOOKS.hit_over_child.is_none()
+                    && T::HOOKS.hit_under_child.is_none()
                     && !matches!(T::HOOKS.outside, Outside::ChildShownElsewhere),
-                "a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that \
+                "a render object with a `hit_shape`, a `hit_self`, a `hit_area`, a `hit_over_child` or a \
+                 `hit_under_child` hook, or that \
                  `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit \
                  test extent"
             );
