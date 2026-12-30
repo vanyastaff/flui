@@ -431,18 +431,27 @@ fn the_ink_of_a_leaned_path_holds_its_pixels() {
     let Some(mut bench) = Bench::new("ink of leaned shader tiles") else {
         return;
     };
-    // A sheared square: at two of its corners both axes of a pixel's box count.
     let paint = Paint::fill(Color::WHITE).with_shader(uv_program());
-    for (lean, place) in [1.0_f64, -1.0, 2.9]
+    // Axes of nearly one length, 50 degrees apart, at a scale whose pixels are three quarters of a
+    // tile unit: at two corners of the square both axes of a pixel's box count.
+    let (sin, cos) = 50.0_f64.to_radians().sin_cos();
+    let axes = [
+        [1.32, 0.0, 1.333 * cos, 1.333 * sin],
+        [1.32, 0.0, -1.333 * cos, 1.333 * sin],
+        [1.333 * sin, 1.333 * cos, 0.0, 1.32],
+    ];
+    for ([xx, xy, yx, yy], place) in axes
         .into_iter()
-        .flat_map(|lean| (0..16).map(move |place| (lean, f64::from(place) / 16.0)))
+        .flat_map(|axes| (0..16).map(move |place| (axes, f64::from(place) / 16.0)))
     {
         let mut boxes = Vec::new();
         let (_, pixels) = bench.frame(|painter| {
             painter.save();
             painter.translate(Offset::new(64.0 + place, 64.0 - place));
-            painter.transform(&Matrix4::skew_2d(lean.atan(), 0.0));
-            let side = 8.0 + place;
+            painter.transform(&Matrix4::new(
+                xx, xy, 0.0, 0.0, yx, yy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ));
+            let side = 20.0 + place;
             let square = [(-side, -side), (side, -side), (side, side), (-side, side)];
             let mut square = polygon(&square, PathFillType::EvenOdd);
             square.move_to(Point::new(0.0, 0.0));
@@ -459,7 +468,7 @@ fn the_ink_of_a_leaned_path_holds_its_pixels() {
             let (x, y) = ((at % side) as f32 + 0.5, (at / side) as f32 + 0.5);
             assert!(
                 (left..=right).contains(&x) && (top..=bottom).contains(&y),
-                "({x}, {y}) is past {:?} at {lean} and {place}",
+                "({x}, {y}) is past {:?} under {xx}, {xy}, {yx}, {yy} at {place}",
                 boxes[0]
             );
         }

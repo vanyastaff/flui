@@ -1611,6 +1611,39 @@ mod tests {
         assert_eq!(cache.len(), 5);
     }
 
+    /// A pixel adds up every piece of its tile, so tiles four times as wide, which list as many pieces
+    /// for a square of four times the side, cost sixteen times as much (ADR-0515 §1).
+    ///
+    /// Red-check: price a piece alike whatever its tile.
+    /// ```diff
+    /// src/record/path_cache.rs
+    /// -                }) => f64::from(placement.pieces()) * f64::from(2 * doublings).exp2(),
+    /// +                }) => f64::from(placement.pieces()) * f64::from(0 * doublings).exp2(),
+    /// ```
+    #[test]
+    fn the_pieces_of_doubled_tiles_cost_what_their_pixels_add_up() {
+        use crate::record::path_tiles::TileScale;
+
+        let mut cache = PathCache::with_hasher(8, BuildHasherDefault::<OneBucket>::default());
+        let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).expect("the scale of no transform");
+        let mut cost = |side: f64| {
+            let mut path = Path::new();
+            path.move_to(Point::new(0.0, 0.0));
+            path.line_to(Point::new(side, 0.3));
+            path.line_to(Point::new(side, side));
+            path.line_to(Point::new(0.4, side));
+            path.close();
+            let hit = cache
+                .tiles(&path, &Paint::default(), scale, 1.0)
+                .expect("tiles");
+            cache.tile_cost(hit.slot, hit.generation)
+        };
+        // 750 tiles a side, and 3000, too many for a grid, doubled twice.
+        let (one, four_times) = (cost(3000.0), cost(12_000.0));
+        let ratio = four_times / one;
+        assert!((14.0..18.0).contains(&ratio), "{one} and {four_times}");
+    }
+
     #[test]
     fn fills_a_stretch_tells_apart_have_tiles_of_their_own() {
         use crate::record::path_tiles::TileScale;

@@ -465,7 +465,7 @@ fn the_triangles_of_a_stroke_are_those_of_its_outline() {
 
 /// A stroke as wide as two pixels has triangles however large it is: tiles doubled for its grid
 /// to fit are not taken for a line four samples would lose, which would keep its whole
-/// frame on tiles. Its pieces cost what the pixels of its wide tiles do.
+/// frame on tiles.
 ///
 /// Red-check: measure the stroke in the units of the doubled tiles.
 /// ```diff

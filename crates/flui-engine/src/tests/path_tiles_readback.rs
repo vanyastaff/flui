@@ -473,11 +473,11 @@ fn a_leaned_fill_stays_within_an_eighth_of_its_share() {
 /// tiles, and its edge holds the same share of each pixel: nine million cells here, and one in
 /// sixteen of them.
 ///
-/// Red-check: cut at the scale of the draw alone.
+/// Red-check: double the tiles once at most.
 /// ```diff
 /// src/record/path_cache.rs
-/// -const MAX_COARSER: u32 = 4;
-/// +const MAX_COARSER: u32 = 0;
+/// -const MAX_COARSER: u8 = 4;
+/// +const MAX_COARSER: u8 = 1;
 /// ```
 #[test]
 fn a_fill_of_twelve_thousand_pixels_keeps_its_smooth_edge() {
