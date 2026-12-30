@@ -605,10 +605,11 @@ Over the steps of the raster and the passes of the GPU stands a row of the input
 waited: from when the platform observed it until the first frame that the app says followed it was drawn. It
 tells how much of that the owners were at no work: they waited for the display, or a handler of the app
 ran. A move of a pointer is a point, and so is an input that more than five seconds without work came
-after: most often it changed nothing. The last 16 384 inputs are kept. Under them are two rows of memory: the Rust heap after each
-frame, in an app built with the `heap-count` feature of `flui`, and what the engine held on the GPU, where
-its backend counts that. Each goes from the least to the most the recording holds, and what was held for
-less than a pixel is drawn as one.
+after: most often it changed nothing. The last 16 384 inputs are kept.
+
+Under them are two rows of memory: the Rust heap after each frame, in an app built with the `heap-count`
+feature of `flui`, and what the engine held on the GPU, where its backend counts that. Each goes from the
+least to the most the recording holds, and what was held for less than a pixel is drawn as one.
 
 Under the chart, "Frame" tells the bar under the pointer, or the one a click chose, with what it timed, how long
 it took, the frame it belongs to and, for a view, the line that created it; how the time of that bar's
