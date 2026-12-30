@@ -60,7 +60,8 @@ hand-off goes only where the chain names the next one.
 `ScrollPhysics::apply_boundary_conditions`, by the function a drag of its own goes through. A bouncing
 ancestor at its extent stretches, a clamping one leaves the rest to the next. The nearest that can
 goes first, as with a fling's residual (ADR-0209 §4). A wheel, a key, momentum and framework motion
-stay within the extents. `OverscrollBehavior::Contain` and the latch hold as before.
+stay within the extents. What a rubber band resists is spent, so no scrollable further out moves by it.
+`OverscrollBehavior::Contain` and the latch hold as before.
 
 **§2. A stretch is given back before anything below it moves.** A sequence that holds a scrollable
 past an extent offers it the part of a contact's step toward its range first, before `pre_scroll` and
