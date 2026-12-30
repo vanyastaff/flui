@@ -59,7 +59,7 @@ use crate::drag::apple::{DropTarget, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
-
+use crate::input::apple::ios_keys::{HeldKey, PressPhase, PressRoutes};
 use crate::owner::OpenWindowError;
 use crate::owner::accessibility_slot::{ViewAccessibility, ViewPoint};
 use crate::owner::apple::IOSLoop;
@@ -100,6 +100,7 @@ use pointer_lock::PointerLocks;
 use status_bar::FluiViewController;
 pub(crate) use status_bar::IOSSystemChrome;
 
+mod hardware_keys;
 mod native_views;
 mod pointer_lock;
 mod screen;
@@ -197,6 +198,10 @@ pub struct FluiViewIvars {
     native_views: std::cell::OnceCell<std::rc::Weak<WindowViews>>,
     /// A frame of a new size is drawn, which the transaction of the turn shows.
     is_turning: Cell<bool>,
+    /// The hardware keys the system's keyboard was given.
+    press_routes: RefCell<PressRoutes>,
+    /// The hardware key held, which the window repeats.
+    held_key: RefCell<HeldKey>,
 }
 
 /// The process's lock owner and the window a content view tells it about:
@@ -420,14 +425,13 @@ define_class!(
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                let handled = self.with_input_frame(|| {
-                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Began)
-                });
-                if !handled {
-                    // SAFETY: forwarding unhandled presses to `super` lets UIKit
-                    // handle system shortcuts and non-keyboard presses.
+                let left =
+                    self.with_input_frame(|| self.dispatch_presses(presses, PressPhase::Began));
+                if !left.is_empty() {
+                    // SAFETY: UIResponder declares this selector; what the
+                    // window leaves goes on to the system's keyboard.
                     unsafe {
-                        let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
+                        let _: () = msg_send![super(self), pressesBegan: &*left, withEvent: event];
                     }
                 }
             });
@@ -437,14 +441,12 @@ define_class!(
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                let handled = self.with_input_frame(|| {
-                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Ended)
-                });
-                if !handled {
-                    // SAFETY: forwarding unhandled presses to `super` matches UIKit's
-                    // responder contract.
+                let left =
+                    self.with_input_frame(|| self.dispatch_presses(presses, PressPhase::Ended));
+                if !left.is_empty() {
+                    // SAFETY: as for `pressesBegan:withEvent:`.
                     unsafe {
-                        let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
+                        let _: () = msg_send![super(self), pressesEnded: &*left, withEvent: event];
                     }
                 }
             });
@@ -452,28 +454,18 @@ define_class!(
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            os_entry(
-                "pressesCancelled:withEvent:",
-                (),
-                AfterPanic::Answer(|()| ()),
-                || {
-                    self.pin_for_native_callback();
-                    let handled = self.with_input_frame(|| {
-                        self.dispatch_presses(
-                            presses,
-                            crate::input::apple::ios_keys::PressPhase::Cancelled,
-                        )
-                    });
-                    if !handled {
-                        // SAFETY: forwarding unhandled presses to `super` matches UIKit's
-                        // responder contract.
-                        unsafe {
-                            let _: () =
-                                msg_send![super(self), pressesCancelled: presses, withEvent: event];
-                        }
+            os_entry("pressesCancelled:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let left =
+                    self.with_input_frame(|| self.dispatch_presses(presses, PressPhase::Cancelled));
+                if !left.is_empty() {
+                    // SAFETY: as for `pressesBegan:withEvent:`.
+                    unsafe {
+                        let _: () =
+                            msg_send![super(self), pressesCancelled: &*left, withEvent: event];
                     }
-                },
-            );
+                }
+            });
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
@@ -738,6 +730,8 @@ impl FluiView {
             native_parts: RefCell::default(),
             native_views: std::cell::OnceCell::new(),
             is_turning: Cell::new(false),
+            press_routes: RefCell::default(),
+            held_key: RefCell::default(),
         }));
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; the
         // `super(this)` receiver is the partially-initialized allocation with
@@ -947,31 +941,6 @@ impl FluiView {
                 self.delivery().dispatch_input(event);
             }
         });
-    }
-
-    /// Translate each hardware keyboard `UIPress` in `presses` and deliver it
-    /// to the window handler; returns `true` if any press produced a keyboard
-    /// event so the caller knows whether to forward to `super`.
-    fn dispatch_presses(
-        &self,
-        presses: &NSSet<UIPress>,
-        phase: crate::input::apple::ios_keys::PressPhase,
-    ) -> bool {
-        let mtm = self.mtm();
-        let mut events = Vec::new();
-        {
-            let mut input = self.ivars().input.borrow_mut();
-            for press in presses.to_vec() {
-                events.extend(input.press(&press, phase, mtm));
-            }
-        }
-        if events.is_empty() {
-            return false;
-        }
-        for event in events {
-            self.delivery().dispatch_input(event);
-        }
-        true
     }
 
     /// The view's traits changed, or it moved to another window: what the
@@ -2382,6 +2351,7 @@ impl IOSWindow {
             .set(SamplingAdmission::Retiring);
         native.view.invalidate_text_sizing();
         native.view.invalidate_display_link();
+        native.view.stop_key_repeat();
         native.root.removeFromSuperview();
         let retired = native.attachment.borrow_mut().take();
         if let Some(retired) = retired {
@@ -2450,6 +2420,7 @@ impl IOSWindow {
         if matches!(observation, Inactive | Background | Detached)
             && let Some(marker) = MainThreadMarker::new()
         {
+            self.native.get(marker).view.stop_key_repeat();
             failure.contain(|| self.locks.withdraw(self.id, marker));
         }
         // Execution, visibility and focus are published in one revision.

@@ -155,6 +155,23 @@ impl crate::text::TextInput for WindowText {
         }
     }
 
+    /// The responder has the keyboard while it serves a field alone: without
+    /// one it hands it to the window's view (`TextInputView::serve`).
+    fn keyboard_field(&self) -> crate::text::KeyboardField {
+        use crate::text::KeyboardField;
+        let Some(marker) = MainThreadMarker::new() else {
+            return KeyboardField::None;
+        };
+        let responder = self.responder.get(marker);
+        if !responder.isFirstResponder() {
+            KeyboardField::None
+        } else if responder.client().composes() {
+            KeyboardField::Composing
+        } else {
+            KeyboardField::Served
+        }
+    }
+
     /// The window closed: no capture of it stays current, the client lets
     /// the focused field go, and the keyboard leaves with the responder.
     fn detach(&self) {

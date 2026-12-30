@@ -77,6 +77,23 @@ pub(crate) mod web;
 )]
 pub(crate) mod windows;
 
+/// What the window's field makes of a hardware key: whether the system's
+/// keyboard types into one now.
+#[cfg(any(target_os = "ios", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "each case is a rule of its own for every key"
+)]
+pub enum KeyboardField {
+    /// No field has the keyboard.
+    None,
+    /// The keyboard types into the focused field.
+    Served,
+    /// It does, and an input method holds marked text there.
+    Composing,
+}
+
 /// What one window holds of the text feature, made by its table's text
 /// position (ADR-0151 §3, [`host::Text`](crate::host::Text)): the window
 /// hands out what it answers through the contract's accessors
@@ -120,6 +137,13 @@ pub trait TextInput: std::any::Any {
     /// keyboard now.
     #[cfg(target_os = "ios")]
     fn window_shown(&self) {}
+
+    /// Whether the system's keyboard types into a field of the window now, on
+    /// the main thread.
+    #[cfg(target_os = "ios")]
+    fn keyboard_field(&self) -> KeyboardField {
+        KeyboardField::None
+    }
 
     /// The window's text as the Wayland seats' text inputs reach it;
     /// `None` for every other platform's.
