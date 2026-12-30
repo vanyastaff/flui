@@ -195,6 +195,11 @@ impl Submenus {
             return;
         }
         self.close_from(opener.depth);
+        // Before the submenu opens: a line half in view scrolls into it as it takes the focus, and
+        // a scroll of the menu closes the submenu.
+        if !enters {
+            let _ = opener.node.request_focus();
+        }
         let Some((anchor, on_page)) = self.anchor_of(opener) else {
             return;
         };
@@ -220,17 +225,14 @@ impl Submenus {
         self.open.borrow_mut().push(Rc::new(level));
         self.schedule();
         opener.schedule();
-        match entered {
-            // Its lines take the focus once they are built.
-            Some(panel) => self.after_frame(move |submenus: &Self| {
+        // Its lines take the focus once they are built.
+        if let Some(panel) = entered {
+            self.after_frame(move |submenus: &Self| {
                 let stands = (submenus.open.borrow().iter()).any(|level| level.key == key);
                 if stands {
                     panel.enter();
                 }
-            }),
-            None => {
-                let _ = opener.node.request_focus();
-            }
+            });
         }
     }
 
