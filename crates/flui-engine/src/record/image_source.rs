@@ -8,7 +8,7 @@ use flui_painting::{
 use crate::{
     device::domain::PreparedCost,
     device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
-    record::command_ir::{GammaDirection, LayerFilter, LayerFilterChain},
+    record::command_ir::{GammaDirection, ImageFilterPass, LayerFilter, LayerFilterChain},
     resources::GpuResources,
     resources::uniform_pool::{DynamicUniformBinding, IMAGE_FILTER_UNIFORM_BYTES, RingBlock},
 };
@@ -263,6 +263,23 @@ impl ImageColoring {
             filter: Some(ImageSourceFilter::matrix(matrix)),
             ..Self::PLAIN
         }
+    }
+
+    /// Takes from the end of `passes` the matrix of colours one quad applies to what the passes before it make,
+    /// `None` where they end with another or it is the only one. A matrix that colours transparency reads past what
+    /// they hold.
+    pub(crate) fn take_matrix_of<A: smallvec::Array<Item = ImageFilterPass>>(
+        passes: &mut smallvec::SmallVec<A>,
+    ) -> Option<Self> {
+        let [_, .., ImageFilterPass::ColorMatrix(matrix)] = passes.as_slice() else {
+            return None;
+        };
+        if matrix.modifies_transparent_black() {
+            return None;
+        }
+        let coloring = Self::through_matrix(matrix);
+        passes.pop();
+        Some(coloring)
     }
 
     /// Takes from the end of `filters`, those of a whole layer, what one quad does to the texels it

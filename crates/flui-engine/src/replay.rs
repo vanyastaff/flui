@@ -219,6 +219,8 @@ pub(super) struct GpuReplay {
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
     /// Scratch room for what the passes of path shadows draw.
     shadow_instances: path_shadow::ShadowInstances,
+    /// Scratch room for a pane of glass that is drawn by itself.
+    lone_pane: Option<Box<crate::record::command_ir::DrawSegment>>,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -297,6 +299,7 @@ impl GpuReplay {
             linear_sampler,
             nearest_sampler,
             shadow_instances: path_shadow::ShadowInstances::default(),
+            lone_pane: None,
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
             edges: edge_rects::EdgePolicy::on(&device.adapter_info()),
@@ -313,6 +316,7 @@ impl GpuReplay {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn reserve_scratch_for_test(&mut self) {
+        self.lone_pane = Some(Box::default());
         self.early_z.reserve_scratch_for_test();
         self.gradient_stops.dirty_for_test();
     }
@@ -352,6 +356,7 @@ impl GpuReplay {
             + self.clips.retained_scratch_capacity()
             + self.external_images.capacity()
             + self.shadow_instances.capacity()
+            + usize::from(self.lone_pane.is_some())
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -378,6 +383,7 @@ impl GpuReplay {
         self.early_z.release_scratch();
         self.shader_fills = Vec::new();
         self.shadow_instances = path_shadow::ShadowInstances::default();
+        self.lone_pane = None;
         self.unclipped_path_bind_group = None;
     }
 

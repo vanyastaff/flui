@@ -182,6 +182,8 @@ pub(super) struct Shaping {
     pub(super) text: SharedText,
     /// Whether its soft hyphens show where a line ends with one.
     pub(super) hyphens: Hyphens,
+    /// The language it was shaped in where its spans name none.
+    pub(super) language: Option<TextLanguage>,
     /// One is held inline, as most text has.
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
@@ -229,6 +231,7 @@ impl Shaping {
             parted: 0,
             text: SharedText::default(),
             hyphens: Hyphens::Manual,
+            language: None,
             spans: SmallVec::new(),
             content_widths: (0.0, 0.0),
             set_closer: false,
@@ -326,6 +329,7 @@ impl Shaping {
             parted,
             text,
             hyphens,
+            language,
             content_widths,
             set_closer,
             steps_back,
@@ -339,6 +343,7 @@ impl Shaping {
         (*has_broken, *parted) = (false, 0);
         *text = SharedText::default();
         *hyphens = Hyphens::Manual;
+        *language = None;
         *content_widths = (0.0, 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());

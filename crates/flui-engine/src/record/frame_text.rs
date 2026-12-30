@@ -163,7 +163,10 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
                 Some(_) => (op.output_bounds, true),
                 None => (written, false),
             };
-            let mixes = bends || mixes_channels(op.blend) || !op.chain.iter().all(keeps_apart);
+            let mixes = bends
+                || mixes_channels(op.blend)
+                || !op.chain.iter().all(keeps_apart)
+                || op.coloring.is_some();
             if !mixes && !later.iter().any(|read| read.meets(whole_pixels(written))) {
                 return Some(PixelBox::EMPTY);
             }

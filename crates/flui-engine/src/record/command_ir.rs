@@ -1821,6 +1821,9 @@ pub(crate) struct BackdropOp {
     /// The filter's device passes, in the order they run over the one copy
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
+    /// What its quad does to the texels the chain makes: the matrix of colours that ended the chain, of a pane drawn
+    /// over what is there with no lens, whose shader reads no filter.
+    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
     pub(crate) blend: BlendMode,
     /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
     /// whatever `blend` says.

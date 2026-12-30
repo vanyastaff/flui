@@ -976,6 +976,18 @@ fn overlay_contracts() {
             dialog::a_tap_on_an_action_fires_its_handler,
         ),
         (
+            "dialog::actions too wide for a row stand in a column",
+            dialog::actions_too_wide_for_a_row_stand_in_a_column,
+        ),
+        (
+            "dialog::a dialog stands above the soft keyboard",
+            dialog::a_dialog_stands_above_the_soft_keyboard,
+        ),
+        (
+            "show_dialog::a shown dialog keeps clear of the safe area",
+            show_dialog::a_shown_dialog_keeps_clear_of_the_safe_area,
+        ),
+        (
             "show_dialog::dialog covers the page and a barrier tap dismisses it leaving page state intact",
             show_dialog::dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_intact,
         ),

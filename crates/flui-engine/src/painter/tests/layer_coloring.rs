@@ -184,12 +184,12 @@ fn a_page_of_filtered_layers_takes_two_passes() {
 /// A matrix of colours after a blur is applied by the quad that shows the blur, unless it colours what
 /// the blur leaves clear, which is more than the blur's texture holds.
 ///
-/// Red-check: leave the test of transparent black out of `FilterOp::color_in_its_quad`.
+/// Red-check: leave the test of transparent black out of `ImageColoring::take_matrix_of`.
 ///
 /// ```diff
-/// src/record/command_ir/external.rs
+/// src/record/image_source.rs
 /// -        if matrix.modifies_transparent_black() {
-/// -            return;
+/// -            return None;
 /// -        }
 /// ```
 #[test]

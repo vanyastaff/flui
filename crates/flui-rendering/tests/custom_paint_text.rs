@@ -10,18 +10,19 @@ use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_objects::{RenderCustomPaint, RenderFlex};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
-use flui_painting::typography::TextSpan;
-use flui_painting::{Canvas, TextConstraints, TextPainter};
+use flui_painting::typography::{TextLanguage, TextSpan, TextStyle};
+use flui_painting::{Canvas, DrawOp, TextConstraints, TextPainter};
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
     PipelineOwner, TextContextHandle,
     constraints::BoxConstraints,
     delegates::{CustomPaintContext, CustomPainter},
     error::RenderError,
-    testing::{DrawList, SceneHost, box_node, tree},
+    testing::{DrawList, SceneHost, box_node, tree, update_render_object},
 };
 
 const PROBE_MONO: &[u8] = include_bytes!("../../flui-painting/assets/fonts/probe-mono-100.ttf");
+const ROBOTO: &[u8] = include_bytes!("../../flui-painting/assets/fonts/Roboto-Regular.ttf");
 
 /// Paints its label, shaped through the context's text loan.
 #[derive(Debug)]
@@ -167,6 +168,122 @@ fn a_font_change_repaints_only_the_painter_that_shaped_text() {
         !needs_paint(&owner, fill),
         "a painter that never asked for text is not marked"
     );
+}
+
+/// Paints `U+015F`, which Roboto draws with a comma in Romanian, in the language around it: at once
+/// or within a bounded drawing.
+#[derive(Debug)]
+struct CedillaPainter {
+    is_bounded: bool,
+}
+
+impl CedillaPainter {
+    fn write(ctx: &mut CustomPaintContext<'_>) {
+        let style = TextStyle::new().with_font_family("Roboto");
+        let mut label = TextPainter::new()
+            .with_text(TextSpan::styled("\u{15f}", style))
+            .with_text_direction(TextDirection::Ltr);
+        ctx.text()
+            .expect("the paint pass lends the text context")
+            .measurement()
+            .layout(&mut label, TextConstraints::of_width(0.0, 100.0))
+            .expect("the label lays out");
+        label.paint(ctx.canvas(), Offset::ZERO);
+    }
+}
+
+impl CustomPainter for CedillaPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        if self.is_bounded {
+            let area = Rect::from_origin_size(Point::ZERO, ctx.size());
+            ctx.draw_within(area, Self::write);
+        } else {
+            Self::write(ctx);
+        }
+    }
+
+    fn should_repaint(&self, _old_delegate: &dyn CustomPainter) -> bool {
+        false
+    }
+}
+
+/// Another language paints again a node whose painter wrote, whatever its `should_repaint` says,
+/// and no other. The same language marks nothing.
+///
+/// Red-check: `CustomPaintContext::text` lends the context in no language:
+///
+/// ```diff
+/// src/delegates/custom_paint_context.rs
+/// -        Ok(lend_text(source)?.in_language(language))
+/// +        lend_text(source).inspect(|_| _ = language)
+/// ```
+///
+/// Red-check: `PainterLanguage::update` marks paint for a painter that never wrote:
+///
+/// ```diff
+/// src/delegates/painter_language.rs
+/// -        if self.is_asked.get() {
+/// +        if self.is_asked.get() || true {
+/// ```
+///
+/// Red-check: a bounded drawing is handed no language:
+///
+/// ```diff
+/// src/delegates/custom_paint_context.rs
+/// -        let language = self.language;
+/// +        let language = None;
+/// ```
+#[test]
+fn another_language_repaints_only_the_painter_that_wrote() {
+    let tag = |tag: &str| Some(tag.parse::<TextLanguage>().expect("a language"));
+    let update = |owner: &mut PipelineOwner, id, painter: Rc<dyn CustomPainter>, language| {
+        let size = Size::new(120.0, 24.0);
+        let mut next = RenderCustomPaint::new(Some(painter), None, size).language(language);
+        update_render_object::<Mounted<RenderCustomPaint>>(owner, id, |node| {
+            node.update(&mut next)
+        });
+        owner.drain_pending_dirty();
+        needs_paint(owner, id)
+    };
+    for is_bounded in [false, true] {
+        let text = TextContextHandle::standalone();
+        text.with(|text| text.fonts().register_font(ROBOTO))
+            .expect("the fixture font loads");
+        let column = box_node(Mounted::new(RenderFlex::column()))
+            .child(box_node(custom_paint(CedillaPainter { is_bounded })).label("label"))
+            .child(box_node(custom_paint(FillPainter)).label("fill"));
+        let (mut owner, labels) = mount(&text, column);
+        let label = labels.get("label").expect("labelled");
+        let fill = labels.get("fill").expect("labelled");
+        let mut scene = SceneHost::new();
+        let mut drawn = |owner: &mut PipelineOwner| {
+            scene.run_frame(owner).expect("the frame paints");
+            let mut glyphs = Vec::new();
+            for command in DrawList::of_scene(Some(scene.version()), |_| true) {
+                if let DrawOp::Paragraph { paragraph, .. } = command.op {
+                    for run in paragraph.runs() {
+                        glyphs.extend(run.glyphs().iter().map(|glyph| glyph.id));
+                    }
+                }
+            }
+            glyphs
+        };
+        let none = drawn(&mut owner);
+        assert_eq!(none.len(), 1, "one letter");
+
+        let label_painter = || Rc::new(CedillaPainter { is_bounded });
+        assert!(update(&mut owner, label, label_painter(), tag("ro")));
+        assert!(
+            !update(&mut owner, fill, Rc::new(FillPainter), tag("ro")),
+            "a painter that never wrote is not marked"
+        );
+        let romanian = drawn(&mut owner);
+        assert_ne!(romanian, none, "bounded: {is_bounded}");
+
+        assert!(!update(&mut owner, label, label_painter(), tag("ro")));
+        assert!(update(&mut owner, label, label_painter(), tag("tr")));
+        assert_eq!(drawn(&mut owner), none, "Turkish has the common form");
+    }
 }
 
 /// A painter whose loan meets one already held gets the typed refusal, and
