@@ -3,7 +3,7 @@
 
 use super::{clip_frames::Stage, *};
 use crate::{
-    shaders::keys::BlendSources,
+    shaders::keys::{BlendSources, lays_a_mask},
     tests::{
         blend_oracle::{blend_by_formula, premultiplied},
         support::Numbers,
@@ -191,17 +191,22 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
             for kind in KINDS.into_iter().filter(in_the_pass) {
                 let class = mode.coverage_class();
                 // A gradient's edge is mixed by the portable compositor under `Plus`, and on a
-                // device with one source under each mode that keeps coverage apart.
+                // device with one source under each mode that keeps coverage apart, but for a box over whole
+                // pixels under a mode of a mask, which has no edge.
                 let is_mixed_apart = class == CoverageClass::Saturating
                     || (sources == BlendSources::One && class != CoverageClass::Absorbing);
-                if matches!(kind, Kind::Gradient | Kind::GradientPath) && is_mixed_apart {
+                let has_no_edge = kind == Kind::Gradient && lays_a_mask(mode);
+                if matches!(kind, Kind::Gradient | Kind::GradientPath)
+                    && is_mixed_apart
+                    && !has_no_edge
+                {
                     continue;
                 }
                 // A gradient over a path is tiles under `SrcOver` alone.
                 let is_tiled = match kind {
                     Kind::Mesh => false,
                     Kind::GradientPath => mode == BlendMode::SrcOver,
-                    _ => !is_mixed_apart,
+                    _ => !is_mixed_apart || has_no_edge,
                 };
                 let mut frame = || {
                     stage
@@ -631,5 +636,185 @@ fn copies_of_a_shape_mixed_apart_are_an_operation_each() {
         }
         assert!(cut >= 6, "{sources:?}: {cut} pixels on the clip's edge");
         assert_eq!(stage.resident_paths(), 2, "{sources:?}");
+    }
+}
+
+/// A gradient over whole pixels leaves under every mode what the same one leaves inside a larger box
+/// with an edge, also where it has no colour: past the ends of a decal, and outside the cone of two
+/// circles. Under a mode that lays a mask, one with a colour everywhere takes no passes of its own.
+///
+/// Red-check: take a decal, or two circles apart, for a gradient with a colour everywhere.
+///
+/// ```diff
+/// src/record/batches/gradients/geometry.rs
+/// -is_spread && self.tile_mode != TileMode::Decal
+/// +is_spread
+/// ```
+///
+/// ```diff
+/// src/record/batches/gradients/geometry.rs
+/// -x == from_x && y == from_y && from_radius == 0.0
+/// +(x, y, from_radius) == (x, y, from_radius) || from_x == from_y
+/// ```
+///
+/// Red-check: forget the clip that cuts it.
+///
+/// ```diff
+/// src/record/command_ir.rs
+/// -run.is_cut_smoothly() || self.form != GradientForm::WholePixels
+/// +self.form != GradientForm::WholePixels
+/// ```
+///
+/// Red-check: draw the quad with an edge.
+///
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+/// -has_no_edge,
+/// -) else {
+/// +false,
+/// +) else {
+/// ```
+#[test]
+fn a_gradient_over_whole_pixels_blends_as_inside_a_larger_box() {
+    let area = Rect::from_xywh(16.0, 24.0, 56.0, 40.0);
+    let ramp = || ColorRamp::from([Color::rgba(200, 120, 60, 230), Color::rgba(40, 90, 220, 20)]);
+    let linear = |tile_mode| Shader::LinearGradient {
+        from: Offset::new(30.0, 30.0),
+        to: Offset::new(55.0, 40.0),
+        ramp: ramp(),
+        tile_mode,
+    };
+    let radial = |focal: Option<Offset<f64>>| Shader::RadialGradient {
+        center: Offset::new(40.0, 44.0),
+        radius: 12.0,
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+        focal,
+        focal_radius: None,
+    };
+    let sweep = Shader::SweepGradient {
+        center: Offset::new(40.0, 44.0),
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+        start_angle: 0.5,
+        end_angle: 4.0,
+    };
+    let shaders = [
+        ("linear", linear(TileMode::Clamp), true),
+        ("mirrored", linear(TileMode::Mirror), true),
+        ("decal", linear(TileMode::Decal), false),
+        ("radial", radial(None), true),
+        ("cone", radial(Some(Offset::new(66.0, 44.0))), false),
+        ("sweep", sweep, true),
+    ];
+    for (sources, mut stage) in stages() {
+        for (name, shader, is_spread) in &shaders {
+            for (&mode, is_cut) in
+                (EVERY_BLEND_MODE.iter()).flat_map(|mode| [(mode, false), (mode, true)])
+            {
+                let paint = || {
+                    let white = Paint::fill(Color::WHITE).with_blend_mode(mode);
+                    white.with_shader(shader.clone())
+                };
+                let mut frame = |is_inside: bool| {
+                    let frame = stage.frame(|painter| {
+                        let under = Rect::from_xywh(8.0, 8.0, 40.0, 80.0);
+                        painter.draw_rect(under, &Paint::fill(Color::rgba(90, 170, 220, 200)));
+                        if is_cut {
+                            let cut = Rect::from_xywh(20.3, 28.3, 45.0, 30.0);
+                            painter
+                                .clip_rrect(RRect::from_rect_circular(cut, 9.0), Clip::AntiAlias);
+                        }
+                        if is_inside {
+                            painter.clip_rect(area, Clip::HardEdge);
+                            let larger = RRect::from_rect_circular(area.inflate(12.0, 12.0), 6.0);
+                            painter.draw_rrect(larger, &paint());
+                        } else {
+                            painter.draw_rect(area, &paint());
+                        }
+                    });
+                    frame.expect("the frame renders")
+                };
+                let (alone, inside) = (frame(false), frame(true));
+                let at = format!("{sources:?} {name} {mode:?}, cut: {is_cut}");
+                let farthest = (alone.pixels.iter())
+                    .zip(&inside.pixels)
+                    .map(|(alone, inside)| alone.abs_diff(*inside))
+                    .max();
+                assert!(farthest <= Some(1), "{at}: {farthest:?} levels");
+                let is_mixed_apart = !lays_a_mask(mode) && sources.needs_portable(mode);
+                let is_in_the_pass =
+                    *is_spread && !is_cut && !is_mixed_apart && sources.draws_in_place(mode);
+                if is_in_the_pass {
+                    assert_eq!(alone.work.render_passes, 1, "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// Gradients of one kind with an edge and without one stand beside each other under a mode of a mask, in
+/// either order, and each is drawn over its own box.
+///
+/// Red-check: draw both by one call.
+///
+/// ```diff
+/// src/record/command_ir.rs
+/// -self.blend == next.blend && self.mesh().is_none() && self.form == next.form && is_plain
+/// +self.blend == next.blend && self.mesh().is_none() && is_plain
+/// ```
+#[test]
+fn gradients_with_an_edge_and_without_draw_beside_each_other() {
+    let boxes: Vec<_> = (0..6)
+        .map(|at| {
+            (
+                f64::from(at % 3) * 30.0 + 4.0,
+                f64::from(at / 3) * 40.0 + 6.0,
+            )
+        })
+        .map(|(left, top)| Rect::from_xywh(left, top, 24.0, 28.0))
+        .collect();
+    let ramp = [Color::rgba(200, 120, 60, 230), Color::rgba(40, 90, 220, 20)];
+    for (sources, mut stage) in stages() {
+        for mode in [BlendMode::Modulate, BlendMode::DstIn, BlendMode::SrcIn] {
+            for rounded in [0, 1] {
+                let mut frame = |shown: std::ops::Range<usize>| {
+                    let frame = stage.frame(|painter| {
+                        let page = Rect::from_xywh(0.0, 0.0, 96.0, 96.0);
+                        painter.draw_rect(page, &Paint::fill(Color::rgb(90, 170, 220)));
+                        for at in shown {
+                            let area = boxes[at];
+                            let shader = Shader::simple_linear(
+                                Offset::new(area.left(), area.top()),
+                                Offset::new(area.right(), area.bottom()),
+                                ColorRamp::from(ramp),
+                            );
+                            let white = Paint::fill(Color::WHITE).with_blend_mode(mode);
+                            let paint = white.with_shader(shader);
+                            if at % 2 == rounded {
+                                painter.draw_rrect(RRect::from_rect_circular(area, 7.0), &paint);
+                            } else {
+                                painter.draw_rect(area, &paint);
+                            }
+                        }
+                    });
+                    frame.expect("the frame renders").pixels
+                };
+                // Each box alone, and the page around them.
+                let page = frame(0..0);
+                let alone: Vec<_> = (0..6).map(|at| frame(at..at + 1)).collect();
+                let together = frame(0..6);
+                for (x, y) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y))) {
+                    let point = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    let shown = boxes.iter().position(|area| area.contains(point));
+                    let expected = shown.map_or(&page, |at| &alone[at]);
+                    assert_eq!(
+                        pixel(&together, x, y),
+                        pixel(expected, x, y),
+                        "{sources:?} {mode:?} {rounded}, ({x}, {y}) of {shown:?}"
+                    );
+                }
+            }
+        }
     }
 }

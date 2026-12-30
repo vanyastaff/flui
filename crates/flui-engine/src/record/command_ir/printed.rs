@@ -261,7 +261,7 @@ impl PrintedIr {
         for (_, span) in segment.gradient_spans(run) {
             let (blend, coverage) = (span.blend, span.single_coverage);
             self.line(depth, format_args!("blend {blend:?} {coverage:?}"));
-            if let Some(indices) = &span.mesh {
+            if let Some(indices) = span.mesh() {
                 let indices = &segment.gradient_mesh_indices[in_memory(indices)];
                 let drawn = vertices_drawn(&segment.gradient_mesh_vertices, indices);
                 self.line(
