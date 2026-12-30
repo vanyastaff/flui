@@ -2,7 +2,8 @@
 //!
 //! Three [`GestureDetector`]s stand one in another, each with slots of its own that a step may
 //! change while fingers are down. Whatever the fingers do, every gesture that was told to have
-//! begun is told to have ended before the screen is still again, nothing is told out of its
+//! begun is told to have ended before the screen is still again (a second down of a double tap apart,
+//! which has no callback for that), nothing is told out of its
 //! order, and a cleared slot is told nothing more. A plain gesture made on the still screen
 //! (one contact, two quick ones, a hold, a stroke along an axis) is known in advance: the model
 //! says which detector takes it, and that no other does.
@@ -238,6 +239,9 @@ struct UnderWay {
     pressed: Vec<PointerId>,
     /// The contact that lifted as a tap, whose tap comes next.
     lifted: bool,
+    /// The second contact of a double tap went down. It may end with nothing told: the detector
+    /// offers no callback for that.
+    second_down: bool,
     drag: Drag,
     scale: bool,
 }
@@ -260,8 +264,12 @@ impl UnderWay {
             "a tap up came without its tap",
         )?;
         match told {
-            // The tree without the detectors: what is under way ends in the callbacks it began in.
-            Told::Built(None) => Ok(()),
+            // The tree without the detectors: what is under way ends in the callbacks it began in,
+            // and nothing new begins.
+            Told::Built(None) => {
+                self.slots = Slots::default();
+                Ok(())
+            }
             Told::Built(Some(slots)) => {
                 if !slots.tap {
                     self.pressed.clear();
@@ -270,6 +278,7 @@ impl UnderWay {
                     self.drag = Drag::Idle;
                 }
                 self.scale &= slots.scale;
+                self.second_down &= slots.double_tap;
                 self.slots = slots;
                 Ok(())
             }
@@ -279,6 +288,7 @@ impl UnderWay {
             }
             Told::TapUp(pointer) => {
                 self.lifted = true;
+                holds(self.slots.tap, "a cleared tap was told an up")?;
                 holds(self.end(pointer), "a contact that was not pressed went up")
             }
             Told::TapCancel(pointer) => holds(
@@ -287,8 +297,13 @@ impl UnderWay {
             ),
             Told::Tap => holds(lifted, "a tap came without its up"),
             Told::LongPress => holds(self.slots.long_press, "a cleared long press was told"),
-            Told::DoubleTapDown | Told::DoubleTap => {
+            Told::DoubleTapDown => {
+                self.second_down = true;
                 holds(self.slots.double_tap, "a cleared double tap was told")
+            }
+            Told::DoubleTap => {
+                let down = std::mem::take(&mut self.second_down) && self.slots.double_tap;
+                holds(down, "a double tap came without its down, or its slot")
             }
             Told::DragDown => {
                 // A drag that may go on with another finger is told of each, and ends once.
@@ -323,10 +338,10 @@ impl UnderWay {
             Told::ScaleUpdate => holds(self.scale, "a scale not started moved"),
             Told::ScaleEnd => holds(std::mem::take(&mut self.scale), "a scale not started ended"),
             Told::Pair => holds(self.slots.pair, "a cleared tap of two was told"),
-            Told::ScaleCancel => {
-                self.scale = false;
-                holds(self.slots.scale, "a cleared scale was cancelled")
-            }
+            Told::ScaleCancel => holds(
+                std::mem::take(&mut self.scale),
+                "a scale not started was cancelled",
+            ),
         }
     }
 
@@ -451,7 +466,7 @@ impl Reached {
             pressed: goal("a plain hold was a long press"),
             doubled: goal("two plain taps were a double tap"),
             dragged: goal("a plain stroke was a drag"),
-            scaled: goal("two fingers scaled"),
+            scaled: goal("two fingers scaled in no plain pinch"),
             pinched: goal("a plain pinch was a scale"),
             paired: goal("two fingers together were one tap of two"),
             lost: goal("a press shown was cancelled"),
@@ -511,7 +526,9 @@ impl<'a> Run<'a> {
         let new = log[self.read..].to_vec();
         for (offset, &(at, told)) in new.iter().enumerate() {
             let taken = self.under_way[at].take(told);
-            self.reached.scaled.reach_if(told == Told::ScaleStart);
+            self.reached
+                .scaled
+                .reach_if(told == Told::ScaleStart && !matches!(step, Step::Plain(..)));
             self.reached
                 .lost
                 .reach_if(matches!(told, Told::TapCancel(_)));

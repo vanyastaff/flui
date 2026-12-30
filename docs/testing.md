@@ -1647,7 +1647,8 @@ callbacks promise. Two fingers and a mouse press, move, lift and are cancelled, 
 the slots of the detectors change and the detectors leave the tree and come back. Whatever a detector says
 began it says ended before the screen is still again, and a cleared slot is told nothing more. On the still
 screen a plain gesture (a tap, two quick ones, a hold, a stroke along an axis, a tap of two fingers, a pinch) is
-taken by the one detector the model names. A new slot of the detector is a field of the model's `Slots`.
+taken by the one detector the model names, but for a tap of two fingers over a double tap or a scale and a pinch
+over a drag, whose taker it leaves open. A new slot of the detector is a field of the model's `Slots`.
 
 ### A deep run of the models
 

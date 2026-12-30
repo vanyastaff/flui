@@ -402,6 +402,7 @@ impl ArenaEntryData {
 
     pub(super) fn prune_departed(&mut self) {
         self.members.retain(|member| member.strong_count() != 0);
+        self.holders.retain(|holder| holder.strong_count() != 0);
         let members = &self.members;
         self.admissions
             .retain(|(member, _)| contains(members, member));
@@ -545,9 +546,10 @@ impl ArenaEntryData {
         self.holders.retain(|holder| !Weak::ptr_eq(holder, member));
     }
 
-    /// Whether a member holds the arena open.
+    /// Whether a member that is still there holds the arena open. One that went without letting go
+    /// holds nothing: the next drain delivers the sweep it kept.
     pub(super) fn is_held(&self) -> bool {
-        !self.holders.is_empty()
+        self.holders.iter().any(|holder| holder.strong_count() != 0)
     }
 
     /// Mark an empty contest resolved and clear hold/sweep/claim state so it

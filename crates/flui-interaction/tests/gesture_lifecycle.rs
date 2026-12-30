@@ -1048,6 +1048,33 @@ fn a_contest_waits_for_every_member_that_holds_it() {
     assert!(arena.is_empty());
 }
 
+fn a_holder_that_goes_away_holds_nothing() {
+    // The first of two holders goes without letting go, before the second lets go or after it.
+    for goes_first in [true, false] {
+        let arena = GestureArena::new();
+        let pointer = PointerId::new(std::num::NonZeroU64::MIN);
+        let gone = Rc::new(Verdicts::default());
+        let [waits, tap]: [_; 2] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let gone_entry = arena.add(pointer, &gone);
+        let waits_entry = arena.add(pointer, &waits);
+        arena.add(pointer, &tap);
+        arena.close(pointer);
+        gone_entry.hold();
+        waits_entry.hold();
+        waits_entry.sweep();
+        let mut gone = Some(gone);
+        if goes_first {
+            gone.take();
+        }
+        waits_entry.resolve(GestureDisposition::Rejected);
+        waits_entry.release();
+        drop(gone);
+        arena.drain_deferred_resolutions();
+        assert_eq!(tap.get(), (1, 0), "the holder went first: {goes_first}");
+        assert!(arena.is_empty());
+    }
+}
+
 fn standalone_arena_capacity_does_not_refuse_contacts() {
     for capacity in [0, 1] {
         let arena = GestureArena::with_capacity(capacity);
@@ -1756,6 +1783,10 @@ fn gesture_lifecycle_matrix() {
         (
             "a_contest_waits_for_every_member_that_holds_it",
             a_contest_waits_for_every_member_that_holds_it,
+        ),
+        (
+            "a_holder_that_goes_away_holds_nothing",
+            a_holder_that_goes_away_holds_nothing,
         ),
         (
             "mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses",
