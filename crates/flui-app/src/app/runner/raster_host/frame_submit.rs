@@ -538,6 +538,21 @@ impl RasterHost {
         }
     }
 
+    /// Move the time lines the executor holds of the frames of `address`'s slot into `into`
+    /// (ADR-0603 §3); a window with no slot has none.
+    pub(super) fn drain_timings(
+        &self,
+        address: PresentationAddress,
+        into: &mut Vec<flui_foundation::FrameTiming>,
+    ) {
+        let Some(placed) = self.placed.as_ref() else {
+            return;
+        };
+        if let Some(slot) = placed.slots.get(&address) {
+            let _drained = placed.sender.drain_timings(slot.slot, into);
+        }
+    }
+
     /// The ticks `address`'s window drew its motion tracks at, over every slot it had.
     pub(super) fn track_ticks(
         &self,

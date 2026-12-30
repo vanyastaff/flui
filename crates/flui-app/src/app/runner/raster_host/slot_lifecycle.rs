@@ -327,6 +327,7 @@ impl RasterHost {
                 display,
                 text_stripes: None,
                 debug_overlays: initial_debug_overlays,
+                time_line: false,
                 swap_mode,
                 frame_latency,
                 visibility: SlotVisibility::Shown,

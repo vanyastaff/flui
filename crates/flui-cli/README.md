@@ -317,7 +317,7 @@ lists the core ones, and `--caps` adds groups:
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
-| `perf` | `perf_start` and `perf_stop` |
+| `perf` | `perf_start` and `perf_stop`; `perf_read`, the time line of a span that asked for one: what each build, layout and paint of a frame took, in order |
 | `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line; `window_layout_shifts`: what an edit moved, against the screen from before the last reload |
 
 A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`

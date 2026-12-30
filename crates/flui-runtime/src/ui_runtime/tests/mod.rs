@@ -292,6 +292,7 @@ mod agent_locate;
 mod agent_perf;
 mod agent_semantics;
 mod agent_stability;
+mod agent_time_line;
 mod agent_wait;
 // The door of an accessibility action tells the tap regions of an activation (ADR-0424 §6).
 mod tap_region_activation;
