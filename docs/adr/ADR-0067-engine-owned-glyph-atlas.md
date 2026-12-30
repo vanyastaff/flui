@@ -148,7 +148,7 @@ outside shaping and without that font lock; it does not restore the old ambient 
 - **Correct where glyphon was not:** a rounded clip rounds text
   (red without the SDF slot); mid-tone
   colours land as recorded (`glyph_colour_lands_as_recorded`, red under a
-  linear conversion); text inside a filter input or advanced shape renders
+  linear conversion); text inside a filter input renders
   in that op's frame with the rest of its segment instead of over
   everything.
 - A text-only opacity layer is non-empty by the ordinary `is_empty`

@@ -2,7 +2,7 @@
 // Its `uv` spans the box of the contour. `fragment_program_shape.wgsl` stands in its place for a
 // box or a mask.
 //
-// Prepended with `include/path_coverage.wgsl`.
+// Prepended with `include/path_coverage.wgsl` and `include/path_lean.wgsl`.
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -18,12 +18,12 @@ struct VertexOutput {
 @vertex
 fn vs_tiles(@location(0) position: vec2<f32>, @location(4) pieces: vec2<u32>) -> VertexOutput {
     let placed = flui_host.corner_radii;
-    let local_pos = position * placed.x + placed.yz;
+    let local_pos = pathUnleaned(position, placed.w) * placed.x + placed.yz;
     // As the box does: no path is without an area, but a side may underflow.
     let size = max(flui_host.bounds.zw, vec2<f32>(1e-6));
     var out = buildHostVertexOutput(local_pos, local_pos / size);
     out.in_reach = pathCornerInReach(pieces);
-    out.half_box = pathHalfBox(flui_host.transform * placed.x, pieces);
+    out.half_box = pathHalfBox(pathLeaned(flui_host.transform * placed.x, placed.w), pieces);
     out.pieces = pieces;
     return out;
 }

@@ -228,10 +228,8 @@ impl DrawBatcher {
         }
 
         // Shader/gradient fill — dispatch before any opacity or color work.
-        // A mode the device does not draw in place is handled inside
-        // dispatch_shader: an isolated DrawSegment is pushed as
-        // DrawItem::AdvancedShape so the replay loop can mix it with a copy of
-        // what is under it. A shader paint
+        // A draw under a mode the device does not draw in place never reaches here
+        // (`FramePainter::mix_apart`). A shader paint
         // with a mask filter never reaches here: the painter draws the shader
         // through the blurred coverage (`draw_mask_blurred_shader`).
         if paint.style == PaintStyle::Fill

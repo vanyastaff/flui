@@ -373,23 +373,32 @@ fn nested_layers(painter: &mut FramePainter, origin: f64) {
     painter.restore_layer();
 }
 
-/// Every layer's content and filter chain, nested layers included, and an
-/// advanced shape's foreground are transients of the frame graph: a second
+/// Every layer's content and filter chain, nested layers included, and the
+/// layer of a draw that reads what is under it are transients of the frame graph: a second
 /// sibling layer of one size draws into the first one's slots, a nested
 /// layer composites into its parent's content while that stays bound, and
-/// the blend composite reads the foreground.
+/// the segment that mixes the draw reads its layer. A pane of glass between them ends the life of
+/// the first layer.
 #[test]
-fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
+fn layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph() {
     let (mut painter, items) = lowered(|painter| {
         nested_layers(painter, 16.0);
-        // What reads the first layer has it composited before the second draws.
+        // A pane reads the first layer, which is composited for it before the second draws.
+        let glass = ImageFilter::blur(FilterLength::new(2.0));
+        let area = Rect::from_xywh(2.0, 2.0, 80.0, 80.0);
+        painter
+            .record_backdrop_filter(area, &glass, BlendMode::SrcOver, None, None)
+            .expect("the backdrop records");
+        // It lies on the first, so they share no target.
+        nested_layers(painter, 30.0);
+        // The segment that mixes this one draws what is under it as well.
         painter.draw_rect(
-            Rect::from_xywh(90.0, 90.0, 20.0, 20.0),
+            Rect::from_xywh(18.0, 18.0, 20.0, 20.0),
             &Paint::fill(Color::rgba(40, 40, 200, 255))
                 .with_anti_alias(false)
                 .with_shader(flui_painting::paint::Shader::LinearGradient {
-                    from: flui_foundation::geometry::Offset::new(90.0, 0.0),
-                    to: flui_foundation::geometry::Offset::new(110.0, 0.0),
+                    from: flui_foundation::geometry::Offset::new(18.0, 0.0),
+                    to: flui_foundation::geometry::Offset::new(38.0, 0.0),
                     ramp: flui_painting::styling::ColorRamp::from([
                         Color::rgba(40, 40, 200, 255),
                         Color::rgba(200, 200, 40, 255),
@@ -398,8 +407,6 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 })
                 .with_blend_mode(BlendMode::Darken),
         );
-        // It lies on the first, so they share no target.
-        nested_layers(painter, 30.0);
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
@@ -407,13 +414,14 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let [
         DrawItem::OpacityLayer(first),
         DrawItem::Segment(_),
-        DrawItem::AdvancedShape(shape),
+        DrawItem::Backdrop(_),
         DrawItem::OpacityLayer(second),
+        DrawItem::OpacityLayer(shape),
         DrawItem::Segment(_),
     ] = items.as_slice()
     else {
         panic!(
-            "two layers and an advanced shape recorded, got {:?}",
+            "two layers and one of a draw recorded, got {:?}",
             items.iter().map(item_kind).collect::<Vec<_>>()
         );
     };
@@ -460,7 +468,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
         "the nested layer composites its filtered content into its parent's content"
     );
 
-    let foreground = frame.foreground(shape.stage);
+    let (foreground, _) = frame.layer(shape.stage);
     let composite = reader_of(foreground.texture());
     let (textures, _) = graph.textures_and_schedule();
     assert!(
@@ -471,7 +479,10 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
         "the blend composite writes the frame's attachment"
     );
     let written = assert_stored_only_for_later_readers(graph);
-    assert_eq!(written, 7, "two layers of three textures and a foreground");
+    assert_eq!(
+        written, 10,
+        "two layers of three textures, the three of the pane and the layer of the draw"
+    );
     painter.release_frame_graph_for_test();
 }
 
@@ -548,7 +559,6 @@ fn item_kind(item: &DrawItem) -> &'static str {
         DrawItem::Backdrop(_) => "Backdrop",
         DrawItem::Segment(_) => "Segment",
         DrawItem::OpacityLayer(_) => "OpacityLayer",
-        DrawItem::AdvancedShape(_) => "AdvancedShape",
         DrawItem::PathShadow(_) => "PathShadow",
         DrawItem::Filter(_) => "Filter",
         DrawItem::Spatial(_) => "Spatial",

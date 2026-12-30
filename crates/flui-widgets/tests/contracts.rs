@@ -1550,6 +1550,8 @@ fn scroll_physics_and_activity() {
             ("scroll::scroll_latches_are_source_local_and_device_removal_releases", crate::scroll::scroll_latches_are_source_local_and_device_removal_releases),
             ("scroll::a_remaining_touch_continues_scroll_without_an_intermediate_fling", crate::scroll::a_remaining_touch_continues_scroll_without_an_intermediate_fling as fn()),
             ("scroll::notched_wheel_accumulates_distance_and_eases_out_in_150ms", crate::scroll::notched_wheel_accumulates_distance_and_eases_out_in_150ms),
+            ("scroll::a_notch_of_a_wheel_moves_the_page_in_the_next_frame", crate::scroll::a_notch_of_a_wheel_moves_the_page_in_the_next_frame),
+            ("scroll::a_wheels_first_step_is_one_frame_of_the_windows_display", crate::scroll::a_wheels_first_step_is_one_frame_of_the_windows_display),
             ("scroll::a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it", crate::scroll::a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it),
             ("scroll::resting_fingers_catch_a_fling_and_leave_wheel_easing", crate::scroll::resting_fingers_catch_a_fling_and_leave_wheel_easing),
             ("scroll::precise_and_unknown_wheels_interrupt_synthetic_motion_once", crate::scroll::precise_and_unknown_wheels_interrupt_synthetic_motion_once),

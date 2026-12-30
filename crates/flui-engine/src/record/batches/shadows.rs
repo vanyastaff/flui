@@ -184,13 +184,12 @@ impl DrawBatcher {
         let tiles = self
             .path_cache
             .tiles(path, paint, scale, state.max_scale())?;
-        let unit = scale.units().recip();
         let [across, down] = tiles.anchor;
         let place = TilePlacement {
-            linear: [x[0] * unit, x[1] * unit, y[0] * unit, y[1] * unit],
+            linear: tiles.scale.to_device([x[0], x[1], y[0], y[1]]),
             origin: [0, 1].map(|axis| x[axis] * across + y[axis] * down + w[axis]),
         };
-        let bounds = place.bounds_of(tiles.contour());
+        let bounds = place.bounds_of(tiles.contour_in_tiles());
         let silhouette = Silhouette::Tiles {
             slot: tiles.slot,
             generation: tiles.generation,

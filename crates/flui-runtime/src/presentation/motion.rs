@@ -7,6 +7,7 @@ use flui_scheduler::FrameClock;
 use web_time::Duration;
 
 use super::PresentationState;
+use crate::ui_runtime::DEFAULT_REFRESH_PERIOD;
 
 impl PresentationState {
     /// A handle on this presentation's controller registry, for its tree's
@@ -48,14 +49,16 @@ impl PresentationState {
 
     /// This frame's animation tick for the UI runtime's raw frame time `raw`
     /// (measured from the UI runtime's start): monotonic and finite, so a stale
-    /// or repeated `raw` repeats the previous tick.
+    /// or repeated `raw` repeats the time of the previous tick, no interval after it.
     ///
     /// The clock's borrow ends inside this call, before the caller hands the
     /// tick to [`VsyncDriver::tick_all`], which runs controller and listener code.
     ///
     /// The borrow ends before registry delivery invokes user code.
     pub(crate) fn motion_tick(&self, raw: Duration) -> FrameTick {
-        self.motion_clock.borrow_mut().frame(raw)
+        let mut clock = self.motion_clock.borrow_mut();
+        clock.set_frame_interval(self.pace.interval().unwrap_or(DEFAULT_REFRESH_PERIOD));
+        clock.frame(raw)
     }
 
     pub(crate) fn motion_is_paused(&self) -> bool {

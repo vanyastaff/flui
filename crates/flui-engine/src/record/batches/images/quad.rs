@@ -264,12 +264,6 @@ impl ImageQuad {
             exact
         }
     }
-
-    /// The box of the pixels this quad may draw to.
-    pub(super) fn reach(&self) -> Rect<f64> {
-        let DrawnQuad { origin, x, y, .. } = self.drawn([0.0; 4]);
-        bounds_of(corners_of(origin, x, y).map(|corner| corner.map(f64::from)))
-    }
 }
 
 impl DrawnQuad {
