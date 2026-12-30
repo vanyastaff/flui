@@ -1106,13 +1106,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A scroll of a nested scrollable reaches the outer scroll view only as the remainder the nested one leaves at its edge (ADR-0209 §1, §5): the outer view takes part as a scrollable link, which is offered remainders and never a step before its child (`Participant::Scrollable` in `crates/flui-widgets/src/scroll/nested/chain.rs`). The remainder moves the outer view as a user scroll, in the user's direction, so the header returns by it and snaps when the sequence ends (`ScrollOwner::take_remainder`, `a_floating_header_returns_on_a_scroll_of_its_nested_body`).
 - The entry closes when a floating header can take a scroll toward the start before the scrollable nested after it, through a connection the outer view offers its children or a decision of ADR-0209 that lets a scrollable link take part before its child, with a row in `flui-widgets` where the header returns while the nested list is away from its start.
 
-### A subtree moved between a failed layout and the next loses the baselines read inside it
-
-> **Environments:** all · **Who it hurts:** Apps that move a subtree by its `GlobalKey` in the frame after a layout that failed (a text whose font is not ready), where the subtree holds a row aligned on a box of a fixed size: the row keeps the old line, and a scroll view keeps its range back while the box holds a `LayoutBuilder` · **Parity:** none (found by reading, not reproduced)
-
-- Detaching a subtree evicts its baseline records (`BaselineReads::evict`, ADR-0433 §2), and attaching it marks only its root for layout. A box inside it that takes the constraints it had is served, so a reader below that box does not read again and has no record: when the line it aligned on moves, nothing marks it.
-- The entry closes when attaching a moved subtree marks the parents of the boxes whose records its detaching evicted, with a case in `crates/flui-rendering/tests/baseline_reads.rs`.
-
 ### A drag at a nested scrollable's edge never stretches the scrollable around it
 
 > **Environments:** all · **Who it hurts:** Apps with a clamping list inside a bouncing scroll view: a drag past the inner list's start moves neither list, while a fling into the same edge bounces the outer view · **Parity:** [Quality bar](platform-parity.md#quality-bar)

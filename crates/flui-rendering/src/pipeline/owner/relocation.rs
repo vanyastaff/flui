@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::pipeline::handle::AttachmentEpoch;
 
-use super::PipelineOwner;
+use super::{PipelineOwner, baseline_reads::KeptReads};
 
 /// Private allocation identity shared by one owner and its relocation tokens.
 #[derive(Debug)]
@@ -63,6 +63,9 @@ pub struct DetachedRenderSubtrees {
     /// The nodes of the batch a split took a child from: reattached, they owe a layout the
     /// closed interval could not mark them for.
     split_from: Vec<RenderId>,
+    /// What layouts inside the batch read across a relayout boundary. The boxes keep the
+    /// geometry those layouts gave them, so the reads stay true and come back with the nodes.
+    baseline_reads: KeptReads,
 }
 
 impl DetachedRenderSubtrees {
@@ -335,7 +338,8 @@ impl PipelineOwner {
         }
         self.scheduler.evict(&membership);
         self.layout_poison.evict(&membership);
-        self.baseline_reads.evict(&membership);
+        // A root's reader is the parent it left.
+        let baseline_reads = self.baseline_reads.take(&membership, root_ids);
         self.semantics_regions.kept.evict(&membership);
 
         // The owner root has no parent edge, so nothing above cleared it.
@@ -355,6 +359,7 @@ impl PipelineOwner {
             vacated_owner_root,
             semantics_root_vacated_before,
             split_from: Vec::new(),
+            baseline_reads,
         })
     }
 
@@ -420,6 +425,7 @@ impl PipelineOwner {
             record.root_index = stays[record.root_index]
                 .expect("BUG: a node outside the split subtrees is under a root that stays");
         }
+        let baseline_reads = token.baseline_reads.split_off(&membership, root_ids);
         let vacated_owner_root = token
             .vacated_owner_root
             .take_if(|root| membership.contains(*root));
@@ -431,6 +437,7 @@ impl PipelineOwner {
             vacated_owner_root,
             semantics_root_vacated_before: token.semantics_root_vacated_before,
             split_from,
+            baseline_reads,
         })
     }
 
@@ -534,6 +541,8 @@ impl PipelineOwner {
             }
         }
 
+        self.baseline_reads.restore(token.baseline_reads);
+
         for &parent_id in &token.split_from {
             self.note_render_child_membership_changed(parent_id);
         }
@@ -549,6 +558,23 @@ impl PipelineOwner {
             self.mark_needs_layout(root_id);
             self.mark_needs_paint(root_id);
             self.mark_needs_semantics(root_id);
+        }
+
+        // Detach evicted the queue entries of the boxes marked before it, and the walk from the
+        // batch root stops at a box that takes the constraints it had. Each entry was that of a
+        // marked relayout boundary, so marking those queues the same work again.
+        let mut queued = false;
+        for record in &token.nodes {
+            if self
+                .render_tree
+                .get(record.render_id)
+                .is_some_and(|node| node.needs_layout() && node.is_relayout_boundary())
+            {
+                queued |= self.commit_needs_layout(record.render_id);
+            }
+        }
+        if queued {
+            self.scheduler.notify_visual_update();
         }
         Ok(())
     }
