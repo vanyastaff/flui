@@ -1,5 +1,5 @@
 //! GPU readbacks of meshes whose morph targets and joints move them, against the same meshes made where they are bent
-//! (ADR-0592, ADR-0596).
+//! (ADR-0592, ADR-0600).
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::SceneBuilder;

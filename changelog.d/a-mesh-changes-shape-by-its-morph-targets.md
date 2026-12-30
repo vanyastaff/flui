@@ -4,7 +4,7 @@
   the vertices they move, `MeshInstance3d::morphed` and `Scene3d::with_morph_weights` how much of each is
   shown; a tap, a child on the mesh and its shadow go with the shape. `Scene3d::from_glb_bytes` and
   `Model3d::from_glb_bytes` read the morph targets of a `.glb` with their names and weights, so a face
-  plays its expressions ([ADR-0596](/docs/adr/ADR-0596-a-mesh-has-other-shapes-as-the-vertices-they-move-and-an-instance-says-how-much-of-each.md)).
+  plays its expressions ([ADR-0600](/docs/adr/ADR-0600-a-mesh-has-other-shapes-as-the-vertices-they-move-and-an-instance-says-how-much-of-each.md)).
 - **`flui-painting`**: `MeshInstance3d::is_bent` says whether an instance is drawn elsewhere than its mesh was
   made.
 

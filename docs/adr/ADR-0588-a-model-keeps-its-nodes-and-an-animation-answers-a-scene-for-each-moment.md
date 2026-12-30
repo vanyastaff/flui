@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-30 (§4: an animation moves the weights of morph targets,
-  [ADR-0596](ADR-0596-a-mesh-has-other-shapes-as-the-vertices-they-move-and-an-instance-says-how-much-of-each.md))
+  [ADR-0600](ADR-0600-a-mesh-has-other-shapes-as-the-vertices-they-move-and-an-instance-says-how-much-of-each.md))
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (what a scene is drawn from),
   [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
@@ -77,7 +77,7 @@ direction of its last light is dark, and a light carried past an `f32` does not 
 Times that do not rise, values that fit no interpolation, a rotation of no length, two channels for one
 property and a channel for a node placed by a matrix refuse the `Model3d`. The vectors that all
 animations of a file hold together are bounded (4 194 304), since many channels may name one accessor. The
-`weights` of the morph targets a node shows are a channel beside those of its place (ADR-0596). The pointers
+`weights` of the morph targets a node shows are a channel beside those of its place (ADR-0600). The pointers
 of `KHR_animation_pointer` move nothing, and their keys count
 for the duration.
 

@@ -1,5 +1,5 @@
 //! A mesh that changes its shape: where each of its targets takes the vertices, and how much of each an
-//! instance shows (ADR-0596).
+//! instance shows (ADR-0600).
 
 use std::{
     hash::{Hash, Hasher},

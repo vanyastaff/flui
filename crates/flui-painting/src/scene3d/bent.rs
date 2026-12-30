@@ -1,4 +1,4 @@
-//! The vertices of an instance as it shows them: those of its mesh, changed by its targets (ADR-0596), then
+//! The vertices of an instance as it shows them: those of its mesh, changed by its targets (ADR-0600), then
 //! bent at its joints (ADR-0592).
 
 use std::borrow::Cow;

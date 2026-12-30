@@ -1,4 +1,4 @@
-# ADR-0596: A mesh has other shapes as the vertices they move, and an instance says how much of each
+# ADR-0600: A mesh has other shapes as the vertices they move, and an instance says how much of each
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30

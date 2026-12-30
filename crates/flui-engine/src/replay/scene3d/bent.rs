@@ -1,5 +1,5 @@
 //! The vertices of the instances whose morph targets and joints move them, bent once for all the passes of a
-//! scene (ADR-0592, ADR-0596).
+//! scene (ADR-0592, ADR-0600).
 
 use std::{num::NonZeroU64, ops::Range};
 
