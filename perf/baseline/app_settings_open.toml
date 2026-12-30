@@ -5,7 +5,7 @@
 [app_settings_open]
 allocated_bytes = 209390
 allocations = 1122
-elements = 600
+elements = 601
 instructions = 6244991
 reallocations = 103
-render_objects = 292
+render_objects = 293

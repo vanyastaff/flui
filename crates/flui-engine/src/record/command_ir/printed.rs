@@ -447,7 +447,7 @@ impl PrintedIr {
             depth,
             format_args!(
                 "Filter needs={:?} source={:?} content={:?} input={:?} output={:?} origin={:?} \
-                 size={:?} shown_as={:?} clip={:?}",
+                 size={:?} shown_as={:?} shared={:?} clip={:?}",
                 op.required_input_bounds,
                 op.source_support,
                 op.content_bounds,
@@ -456,6 +456,7 @@ impl PrintedIr {
                 op.fb_origin,
                 op.fb_dim,
                 op.shown_as,
+                op.shared,
                 op.composite_clip
             ),
         );

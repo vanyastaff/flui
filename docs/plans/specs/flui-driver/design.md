@@ -751,7 +751,7 @@ functions, so the headless assertion and the driver share one implementation.
 `audit.alternatives` is the dynamic half, composed in the driver. For each gesture-only
 interaction it performs the gesture, records the snapshot delta, resets (relaunches or replays to
 the start state), performs the alternative, and compares the deltas. When they differ, the finding
-is `AlternativeDiffers`. The standard scenario `a11y-audit` runs both over every window of an app.
+is `AlternativeDiffers`. An exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
 
 ### Layout and design checks
 

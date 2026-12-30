@@ -56,7 +56,7 @@ type FindIndex = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
 /// out at the width its column has. They stay open while a row near the window, the header or a
 /// [`widest`](Self::widest) cell holds something whose layout failed.
 ///
-/// The columns are measured again when their sizes, the ambient text style, text scale, font
+/// The columns are measured again when their sizes, the ambient text style, overflow, text scale, font
 /// weight, locale or text direction change, and when [`measured_by`](Self::measured_by) does.
 ///
 /// # Rows

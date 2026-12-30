@@ -88,10 +88,33 @@ impl Modifiers {
         self.0 & other.0 == other.0
     }
 
-    /// Whether no modifier is active.
+    /// Whether no modifier is active and no lock is on ([`Self::without_locks`]).
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// These modifiers without the locks that are on: Caps Lock, Num Lock, Scroll Lock, Fn Lock
+    /// and Symbol Lock.
+    ///
+    /// Compare this, not the modifiers themselves, to tell a key pressed alone or with exactly
+    /// some others: most PC keyboards have Num Lock on all day.
+    ///
+    /// ```
+    /// use flui_platform::input::keyboard::Modifiers;
+    ///
+    /// let held = Modifiers::SHIFT | Modifiers::NUM_LOCK;
+    /// assert_eq!(held.without_locks(), Modifiers::SHIFT);
+    /// assert!(Modifiers::NUM_LOCK.without_locks().is_empty());
+    /// ```
+    #[must_use]
+    pub const fn without_locks(self) -> Self {
+        let locks = Self::CAPS_LOCK
+            .union(Self::NUM_LOCK)
+            .union(Self::SCROLL_LOCK)
+            .union(Self::FN_LOCK)
+            .union(Self::SYMBOL_LOCK);
+        Self(self.0 & !locks.0)
     }
 
     /// The modifiers active in `self` or in `other`.

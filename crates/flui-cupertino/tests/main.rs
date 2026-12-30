@@ -124,8 +124,20 @@ fn component_contracts() {
             selection_toolbar::a_narrow_toolbar_steps_between_pages_with_its_chevrons,
         ),
         (
+            "selection_toolbar::a page fades out before the next one shows",
+            selection_toolbar::a_page_fades_out_before_the_next_one_shows,
+        ),
+        (
             "selection_toolbar::a toolbar that covers the selection draws no arrow",
             selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
+        ),
+        (
+            "selection_toolbar::a pressed button is tinted while its tap is held",
+            selection_toolbar::a_pressed_button_is_tinted_while_its_tap_is_held,
+        ),
+        (
+            "selection_toolbar::a label wider than its page ends in an ellipsis",
+            selection_toolbar::a_label_wider_than_its_page_ends_in_an_ellipsis,
         ),
         (
             "bottom_tab_bar::every item mounts its icon and label",

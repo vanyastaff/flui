@@ -4,7 +4,7 @@
 //! do.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::task::Waker;
 use std::time::Duration;
 
@@ -14,7 +14,9 @@ use flui_foundation::testing::goals::Goals;
 use flui_interaction::events::Code;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_platform::PlatformInput;
-use flui_protocol::app::{AppConfigReading, DiagnosticsProfile, ExitPolicy, WindowDefaults};
+use flui_protocol::app::{
+    AppConfigReading, DiagnosticsProfile, ExitPolicy, HeapReading, WindowDefaults,
+};
 use flui_protocol::geometry::LogicalSize;
 use flui_protocol::native_recording::Line as NativeLine;
 use flui_protocol::{
@@ -177,6 +179,7 @@ fn a_description_is_bounded_and_versioned_however_it_was_stored() {
         records_native: false,
         config: Some(config(ExitPolicy::OnLastWindowClosed)),
         serves_window_screenshot: false,
+        read_heap: None,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
         app: described(),
@@ -240,6 +243,47 @@ fn a_service_refuses_a_configuration_it_was_not_given() {
     let error = &answer_of(&refused, 1)["error"];
     assert_eq!(error["code"], "not_supported", "{refused:?}");
     assert!(error.to_string().contains("app.config"), "{error}");
+}
+
+/// `app.memory` answers the count of the host that has one, read as it is asked, and says so of a host
+/// that has none: it is served either way, for whether a heap is counted is a matter of the build.
+#[test]
+fn a_service_reads_the_heap_where_its_host_counts_it() {
+    static HELD: AtomicU64 = AtomicU64::new(4096);
+    fn counted() -> HeapReading {
+        HeapReading::InUse {
+            bytes: HELD.load(Ordering::Relaxed),
+        }
+    }
+    let now = Instant::now();
+    let read = |session: &mut Session, id: u64| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.memory", "params": {} })),
+            now,
+        );
+        let lines = until_answered(session, id, now, Waker::noop());
+        answer_of(&lines, id)["result"]["heap"].clone()
+    };
+    let service = Service::new(ServiceConfig {
+        records_native: false,
+        config: None,
+        serves_window_screenshot: false,
+        read_heap: Some(counted),
+        token: TOKEN.to_owned(),
+        epoch: "0000001".parse::<Epoch>().expect("an epoch"),
+        app: AppDescription::new("counter", "headless"),
+        limits: Limits::default(),
+        on_driver_gone: None,
+    });
+    let mut session = greeted(&service, now, Waker::noop());
+    let heap = |bytes: u64| json!({ "kind": "in_use", "bytes": bytes });
+    assert_eq!(read(&mut session, 1), heap(4096));
+    HELD.store(8192, Ordering::Relaxed);
+    assert_eq!(read(&mut session, 2), heap(8192));
+
+    let uncounted = self::service(Limits::default(), None);
+    let mut session = greeted(&uncounted, now, Waker::noop());
+    assert_eq!(read(&mut session, 1)["kind"], "not_measured");
 }
 
 /// A conversation that does not open with the right hello in time closes without a word.
@@ -1256,6 +1300,7 @@ fn native_service() -> Service {
         records_native: true,
         config: None,
         serves_window_screenshot: false,
+        read_heap: None,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
         app: AppDescription::new("counter", "headless"),

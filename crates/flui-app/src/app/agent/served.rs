@@ -20,6 +20,7 @@ use self::endpoint as transport;
 use self::page::web as transport;
 #[cfg(any(unix, windows))]
 use flui_foundation::panic::catch;
+use flui_protocol::app::HeapReading;
 
 pub(crate) use self::account::AppAccount;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
@@ -35,6 +36,17 @@ pub(crate) use flui_runtime::agent::Limits;
 #[cfg(any(unix, windows))]
 pub(super) fn trace(event: impl FnOnce()) {
     drop(catch(event));
+}
+
+/// What the application holds on its heap, which `app.memory` answers.
+fn read_heap() -> HeapReading {
+    flui_foundation::heap::held().map_or_else(
+        || HeapReading::NotMeasured {
+            reason: "this build does not count it: the `heap-count` feature of `flui` does"
+                .to_owned(),
+        },
+        |bytes| HeapReading::InUse { bytes },
+    )
 }
 
 /// Install an agent for `launch` on `config`, after the application's own

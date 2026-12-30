@@ -26,7 +26,7 @@ use flui_platform::native_view::{
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSView, NSWindow};
+use objc2_app_kit::{NSColor, NSView, NSWindow};
 use objc2_foundation::{
     NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration as _,
     NSObjectProtocol, NSString, ns_string,
@@ -54,6 +54,8 @@ pub(super) struct WindowViews {
     is_out_of_order: Cell<bool>,
     /// From the first view until the window closes.
     keyboard: RefCell<Option<KeyboardWatch>>,
+    /// What the window's frames clear to, once one told it.
+    color: RefCell<Option<Retained<NSColor>>>,
 }
 
 impl Default for WindowViews {
@@ -69,7 +71,16 @@ impl Default for WindowViews {
             placed: Cell::new(0),
             is_out_of_order: Cell::new(false),
             keyboard: RefCell::new(None),
+            color: RefCell::new(None),
         }
+    }
+}
+
+impl WindowViews {
+    /// Where a view has nothing yet it shows `color` from now on.
+    pub(super) fn set_uncovered_color(&self, color: Retained<NSColor>) {
+        self.views.each_container(|held| held.back_with(&color));
+        self.color.replace(Some(color));
     }
 }
 
@@ -251,8 +262,9 @@ impl NativeViewHost for MacOSWindow {
             FluiNativeViews::under(&self.view, &self.root)
         });
         content_view::let_what_is_under_show(&self.view);
-        let color = self.ns_window.backgroundColor();
-        Ok(ViewBox::hidden_in(holder, size, Some(&color)))
+        let told = self.native_views.color.borrow().clone();
+        let color = told.unwrap_or_else(|| self.ns_window.backgroundColor());
+        Ok(ViewBox::hidden_in(holder, size, &color))
     }
 
     fn native(&self, held: &ViewBox) -> NativeContainer {

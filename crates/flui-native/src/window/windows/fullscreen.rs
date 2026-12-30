@@ -204,7 +204,8 @@ impl WindowsWindow {
             },
             UI::WindowsAndMessaging::{
                 GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SetWindowLongPtrW, SetWindowPos, WS_POPUP, WS_VISIBLE,
+                SWP_NOACTIVATE, SetWindowLongPtrW, SetWindowPos, WS_CLIPCHILDREN, WS_POPUP,
+                WS_VISIBLE,
             },
         };
 
@@ -299,8 +300,8 @@ impl WindowsWindow {
                 let monitor_rect = monitor_info.rcMonitor;
 
                 // Set borderless style, shown only if the window is.
-                let shown = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0;
-                let fullscreen_style = WS_POPUP.0 | shown;
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                let fullscreen_style = WS_POPUP.0 | (style & (WS_VISIBLE.0 | WS_CLIPCHILDREN.0));
                 SetWindowLongPtrW(hwnd, GWL_STYLE, fullscreen_style as isize);
 
                 // Position window to cover entire monitor. The size limits do not

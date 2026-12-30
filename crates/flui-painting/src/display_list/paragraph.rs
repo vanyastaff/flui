@@ -11,14 +11,13 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Rect, Size};
 use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
 
-use crate::typography::FontFamilyName;
+use crate::typography::{FontFamilyName, SharedText};
 
 use super::{GlyphFill, InkBox, InkReach, OwnFill, PlacedFills};
 
@@ -246,7 +245,7 @@ impl Letters {
 #[derive(Clone)]
 pub struct ShapedParagraph {
     /// The text, shared with the shaping the paragraph was painted from.
-    pub(crate) text: Arc<str>,
+    pub(crate) text: SharedText,
     pub(crate) size: Size<f64>,
     /// How many lines are kept. Where each stands is in the runs on it.
     pub(crate) lines: usize,
@@ -285,7 +284,9 @@ pub(crate) const INLINE_COORDS: usize = 8;
 pub(crate) const INLINE_SPANS: usize = 1;
 
 // Every text on a page is painted as one of these, kept while it is shown.
-const _: () = assert!(size_of::<ShapedParagraph>() <= 384);
+// Its `Arc` puts two words before it, and the 408 bytes together take the 416-byte block that
+// 400 would.
+const _: () = assert!(size_of::<ShapedParagraph>() <= 392);
 
 impl ShapedParagraph {
     /// The whole text the paragraph was shaped from: what an ellipsis stands for and what a line

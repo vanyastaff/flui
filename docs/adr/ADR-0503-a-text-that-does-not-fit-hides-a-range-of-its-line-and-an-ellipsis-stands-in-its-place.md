@@ -19,6 +19,7 @@
   the allocated box), [ADR-0214](ADR-0214-selection-area-text-runs.md) (the runs assistive technology reads)
 - **Revised:** 2026-12-24: the ellipsis takes the root's fill, a colour or a gradient (ADR-0509).
   2026-12-29: `wrap` takes a `TextWrap`, no longer a `bool` (ADR-0581).
+  2026-12-29: the ambient overflow is that of a `DefaultTextLimits`, and `TextCut` tells of a cut.
 - **Sources:** [CSS Overflow 4](https://drafts.csswg.org/css-overflow-4/) §4.1 and §4.2 (the ellipsis has the
   block's style and no line height of its own, a cut word is "still shaped as if the word were not broken",
   "selecting the ellipsis should select the ellipsed text", an ellipsis without room is clipped);
@@ -226,9 +227,9 @@ A cut line is aligned as wide as what it shows. It ends at a hard break, so just
 - Bad, because in a text whose lines sums do not tell (ADR-0491 §1) Parley breaks the lines above the cut at each
   width, as it does where nothing is cut.
 - Neutral, because the text of a custom painter that asks for a line limit and an ellipsis now fills its last line.
-- Two things an application may want stay open ([gaps](../gaps.md)): the ambient overflow of a
-  `DefaultTextStyle` is unset by the one a component inserts for its style, and `Text` does not tell its
-  application that it is cut (116790).
+- Neutral, because the ambient overflow and line limit are those of a `DefaultTextLimits`, which the style that a
+  component gives its texts leaves in force, and a text tells its application that it is cut through a `TextCut`
+  ([flui-widgets](../../crates/flui-widgets/ARCHITECTURE.md)).
 
 ### Confirmation
 
@@ -265,9 +266,11 @@ In `flui-objects`, rows of `tests/harness/paragraph_overflow.rs`:
 `paragraph_clips_only_what_leaves_its_box`, `paragraph_clips_the_blanks_that_show`,
 `paragraph_opens_a_link_by_its_glyphs_alone`, `paragraph_reads_a_hidden_link_in_its_place`,
 `paragraph_reads_its_links_again_for_another_overflow`, `paragraph_tells_the_links_its_box_shows`,
-`paragraph_shows_its_carets_in_its_box` and `paragraph_predicts_its_layout_in_a_low_box`. In
+`paragraph_shows_its_carets_in_its_box`, `paragraph_is_cut_by_what_leaves_some_of_it_out`,
+`paragraph_tells_whether_it_is_cut` and `paragraph_predicts_its_layout_in_a_low_box`. In
 `flui-widgets`: a scenario per value of `TextOverflow` through `Text`, its label, its runs and
-the text a selection area copies among them; `a_press_below_a_clipped_text_finds_the_text_there`,
+the text a selection area copies among them; `a_text_takes_the_limits_around_it`,
+`what_is_built_from_a_cut_text_stands_while_it_is_cut`; `a_press_below_a_clipped_text_finds_the_text_there`,
 `a_handle_past_the_edge_of_a_clipped_text_takes_no_touch`, `a_handle_hangs_from_the_shown_part_of_a_clipped_line` and
 `an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selection`. The perf scenario `cut_labels` drags a column
 of 300 of them over 60 widths: a frame shapes nothing, and its baseline holds what the labels in view allocate where

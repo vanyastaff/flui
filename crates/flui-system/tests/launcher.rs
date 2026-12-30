@@ -646,7 +646,8 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
             provided::<flui_platform::sound::SoundCapability>(),
             [
                 Ok(()),
-                not_yet,
+                // A bare host has no window server to ring through.
+                Err(UnsupportedReason::NotOnThisDevice),
                 if cfg!(target_os = "macos") {
                     Ok(())
                 } else {

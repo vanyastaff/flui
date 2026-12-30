@@ -1,6 +1,8 @@
 //! The binary chunk of a `.glb` as its accessors describe it: runs of elements at a stride, every
 //! one read inside the view that holds it.
 
+use flui_foundation::geometry::Matrix4;
+
 use super::super::mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES};
 use super::{
     GlbError,
@@ -105,8 +107,16 @@ impl<'a> Buffers<'a> {
         }
     }
 
-    /// Quaternions: floats, or integers whose largest is `1`.
-    pub(super) fn rotations(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
+    /// The shares of the four joints each vertex follows: floats, or integers without a sign.
+    pub(super) fn shares(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
+        if matches!(self.accessor(at)?.component_type, BYTE | SHORT) {
+            return Err(GlbError::InvalidAccessor);
+        }
+        self.normalized(at)
+    }
+
+    /// Vectors of four parts, each a float or an integer whose largest is `1`: rotations, joint weights.
+    pub(super) fn normalized(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
         let accessor = self.vertices(at, 4)?;
         let (size, part): (usize, fn(&[u8]) -> f32) = match accessor.component_type {
             FLOAT => return self.floats(at),
@@ -122,8 +132,38 @@ impl<'a> Buffers<'a> {
             }),
             _ => return Err(GlbError::InvalidAccessor),
         };
-        let read = |turn: &[u8]| std::array::from_fn(|at| part(&turn[at * size..]));
+        let read = |vector: &[u8]| std::array::from_fn(|at| part(&vector[at * size..]));
         Ok(self.elements(accessor, size)?.map(read).collect())
+    }
+
+    /// The numbers of the four joints each vertex follows.
+    pub(super) fn joints(&self, at: usize) -> Result<Vec<[u16; 4]>, GlbError> {
+        let accessor = self.vertices(at, 4)?;
+        let (size, number): (usize, fn(&[u8]) -> u16) = match accessor.component_type {
+            UNSIGNED_BYTE => (1, |number| u16::from(number[0])),
+            UNSIGNED_SHORT => (2, |number| u16::from_le_bytes([number[0], number[1]])),
+            _ => return Err(GlbError::InvalidAccessor),
+        };
+        let read = |vertex: &[u8]| std::array::from_fn(|at| number(&vertex[at * size..]));
+        Ok(self.elements(accessor, size)?.map(read).collect())
+    }
+
+    /// The first `count` matrices, by their columns.
+    pub(super) fn matrices(&self, at: usize, count: usize) -> Result<Vec<Matrix4>, GlbError> {
+        let accessor = self.accessor(at)?;
+        let is_matrices = accessor.component_type == FLOAT && accessor.components == 16;
+        if !is_matrices || accessor.count < count {
+            return Err(GlbError::InvalidAccessor);
+        }
+        let read = |matrix: &[u8]| {
+            let mut parts = [0.0; 16];
+            for (part, bytes) in parts.iter_mut().zip(matrix.as_chunks::<4>().0) {
+                *part = f64::from(f32::from_le_bytes(*bytes));
+            }
+            Matrix4::from(parts)
+        };
+        let matrices = self.elements(accessor, 4)?.take(count);
+        Ok(matrices.map(read).collect())
     }
 
     /// The indices of a mesh.

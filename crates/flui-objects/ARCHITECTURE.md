@@ -165,6 +165,12 @@ One answer (`RenderParagraph::reading`) says whether the paragraph is read as no
 regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
 regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
 
+**Several languages.** Where part of a text is in another language than the rest, a paragraph read as a
+label gives that label in parts too (`SemanticsRegions::label_parts`), and the assembly reads the parts
+where the paragraph has a node and the label where another node takes its words (ADR-0590 §2). One
+read by regions, for its links or its children, or because it is selectable, is cut at each change of
+language as well. `SpanRuns` holds the language of each run and `Cuts` says where it is cut.
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any

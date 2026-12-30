@@ -68,7 +68,7 @@ pub mod sandbox;
 pub mod secrets;
 pub mod share;
 pub mod shortcuts;
-#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios", target_os = "linux"))]
 mod sounds;
 #[cfg(any(not(target_arch = "wasm32"), test, feature = "testing"))]
 mod spelling;

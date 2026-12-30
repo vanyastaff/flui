@@ -50,6 +50,13 @@ fn a_check_that_did_not_pass_says_why() {
             json!({ "seed": 0, "steps": 9, "launches": 1, "screens": 2, "places": 3 }),
             None,
         ),
+        // A defect of a screen is told, and is no failure of the application.
+        (
+            "app.explore",
+            json!({ "seed": 0, "steps": 9, "launches": 1, "screens": 2, "places": 3, "audits": 4,
+                "defects": [{ "rule": "unnamed", "detail": "no name", "elements": 1, "is_seen_again": true }] }),
+            None,
+        ),
         (
             "app.explore",
             json!({ "seed": 0, "steps": 9, "launches": 4, "screens": 2, "places": 3, "found": {

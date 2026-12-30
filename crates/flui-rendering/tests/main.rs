@@ -97,6 +97,7 @@ mod described_scroll_position;
 mod kept_semantics;
 #[path = "kept_under_clips.rs"]
 mod kept_under_clips;
+mod label_parts;
 mod nested_turns;
 #[path = "paint_before_layout.rs"]
 mod paint_before_layout;

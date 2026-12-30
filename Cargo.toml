@@ -249,6 +249,8 @@ windows-numerics = "0.3"
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
 # `HashTable`: a hash index whose keys live in the caller's own storage.
 hashbrown = { version = "0.17", default-features = false }
+# A string kept in place up to 23 bytes, behind a reference count past them.
+smol_str = "0.3.7"
 slab = "0.4.12"
 
 # SERIALIZATION - Core functionality
@@ -1052,6 +1054,14 @@ driver = ["flui-app/driver"]
 # every span for its timeline. A filter that asks for more is told so at
 # start, through the platform's log (target `flui_log::ceiling`).
 release-max-level-info = ["flui-app/release-max-level-info"]
+
+# === Counting the heap ===
+# The application's global allocator is the system's, counted, so that its agent
+# answers what its code holds on the heap (`app.memory`, ADR-0403). `flui check`
+# turns it on to tell what an application keeps of each screen it opens and
+# closes. An application with a `#[global_allocator]` of its own does not build
+# with it.
+heap-count = []
 
 # === Core Features ===
 # Serialization of the value types, in every crate that owns some: geometry

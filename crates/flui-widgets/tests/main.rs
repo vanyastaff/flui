@@ -301,6 +301,8 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
+#[path = "router_model.rs"]
+mod router_model;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
 mod router_refusals;
@@ -386,6 +388,7 @@ mod sliver_visibility;
 mod snap_step;
 #[path = "space_3d.rs"]
 mod space_3d;
+mod spoken_language;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "sticky_rows.rs"]
@@ -415,6 +418,7 @@ mod tap_region;
 #[path = "text.rs"]
 mod text;
 mod text_anchor;
+mod text_cut;
 #[path = "text_field.rs"]
 mod text_field;
 #[path = "text_field_widget.rs"]

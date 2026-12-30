@@ -5880,9 +5880,15 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 ///
 /// Red-check: leave the report out of a paint, and the tint stays.
 /// ```diff
-/// src/proxy/custom_paint.rs
-/// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
-/// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
+/// src/painter_part.rs
+/// -        CustomPaintContext::paint_with(ctx, self.painter.as_ref(), self.settled);
+/// +        CustomPaintContext::paint_with(ctx, self.painter.as_ref(), None);
+/// ```
+/// Red-check: keep the report from a painter that arrives after it, and its track is stated.
+/// ```diff
+/// src/painter_part.rs
+/// -            shown.settled = settled;
+/// +            shown.settled = None;
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.
@@ -5902,11 +5908,11 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// src/proxy/custom_paint.rs
 ///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
 ///          let mut failure = FirstPanic::new();
-///          for painter in [&self.painter, &self.foreground_painter]
+///          for part in [&mut self.background, &mut self.foreground]
 ///              .into_iter()
 ///              .flatten()
 ///          {
-///              failure.contain(|| painter.motion_settled(at));
+///              part.settle(at, &mut failure);
 ///          }
 /// -        if failure.is_held()
 /// +        if false
@@ -5917,11 +5923,12 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
 
     const INK: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
 
+    type Told = Rc<std::cell::RefCell<Vec<TrackTime>>>;
     #[derive(Debug)]
     struct Lamp {
         track: ColorTrack,
         bounded: bool,
-        told: Rc<std::cell::RefCell<Vec<TrackTime>>>,
+        told: Told,
         fails: bool,
     }
     impl CustomPainter for Lamp {
@@ -5957,20 +5964,23 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     };
     let dims = ColorTrack::new([way(1.0, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)]);
     let (half, end) = (start.saturating_add(whole / 2), start.saturating_add(whole));
+    let lamp = |bounded, fails, told: &Told| {
+        Rc::new(Lamp {
+            track: dims.clone(),
+            bounded,
+            told: Rc::clone(told),
+            fails,
+        })
+    };
     let mount = |bounded: bool, fails: bool| {
-        let told = Rc::default();
-        let lamp = |fails| {
-            Rc::new(Lamp {
-                track: dims.clone(),
-                bounded,
-                told: Rc::clone(&told),
-                fails,
-            })
-        };
-        let object =
-            RenderCustomPaint::new(Some(lamp(fails)), Some(lamp(false)), Size::new(20.0, 20.0));
+        let told = Told::default();
+        let object = RenderCustomPaint::new(
+            Some(lamp(bounded, fails, &told)),
+            Some(lamp(bounded, false, &told)),
+            Size::new(20.0, 20.0),
+        );
         let run = RenderTester::mount(
-            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)),
+            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object).label("lamps")),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -6004,6 +6014,23 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
         assert_eq!(tints(&run), [], "the colour alone");
         assert_eq!(ink(&run), beside(Color::BLACK));
         assert_eq!(run.owner_mut().settle_tracks(end), 0, "told once");
+
+        // A painter in its place takes the report over, and its track is not stated again.
+        let root = run.id("lamps");
+        update_render_object::<RenderCustomPaint>(run.owner_mut(), root, |object| {
+            object.set_painter(Some(lamp(false, false, &told)))
+                | object.set_foreground_painter(None)
+        });
+        assert!(run.pump().painted);
+        assert_eq!(tints(&run), [], "at rest behind the new painter");
+        // So does one that comes where there was none.
+        for painter in [None, Some(lamp(false, false, &told))] {
+            update_render_object::<RenderCustomPaint>(run.owner_mut(), root, |object| {
+                object.set_painter(painter.map(|painter| painter as Rc<dyn CustomPainter>))
+            });
+            assert!(run.pump().painted);
+        }
+        assert_eq!(tints(&run), [], "at rest where no painter was");
     }
 
     let (run, _) = mount(true, false);
@@ -22543,6 +22570,14 @@ fn family_paragraph_overflow() {
             (
                 "paragraph_tells_the_links_its_box_shows",
                 paragraph_overflow::harness_paragraph_tells_the_links_its_box_shows,
+            ),
+            (
+                "paragraph_is_cut_by_what_leaves_some_of_it_out",
+                paragraph_overflow::harness_paragraph_is_cut_by_what_leaves_some_of_it_out,
+            ),
+            (
+                "paragraph_tells_whether_it_is_cut",
+                paragraph_overflow::harness_paragraph_tells_whether_it_is_cut,
             ),
             (
                 "paragraph_shows_its_carets_in_its_box",

@@ -88,6 +88,8 @@ application does and survives the application restarting.
    processes of its own from the sources as they are now, and does what the buttons and the `commands` do, with their
    arguments at the ends of what they take:
    name in `avoid` what must not be done, a command as a button of its label.
+   Its `defects` are what is wrong with the screens on the way: no name, low contrast, cut text, content that does
+   not fit, each kind once, with its element and the steps to it.
 
 ## Rules
 

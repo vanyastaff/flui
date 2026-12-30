@@ -7,6 +7,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::TextDirection;
 use flui_objects::{ColumnContent, SubtreeAnchor, TrackSize};
 use flui_painting::TextSizing;
+use flui_painting::typography::TextOverflow;
 use flui_platform::Locale;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
@@ -15,7 +16,7 @@ use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 
 use crate::text::AmbientText;
-use crate::{DefaultTextStyle, Directionality, Localizations};
+use crate::{DefaultTextLimits, DefaultTextStyle, Directionality, Localizations};
 
 /// A value the columns were measured by, compared with the one of the next build.
 pub(super) trait MeasuredBy: Any {
@@ -47,6 +48,8 @@ struct CellInputs {
     /// Whether there are cells that are only measured. They are views, which nothing compares.
     has_widest: bool,
     text: Option<AmbientText>,
+    /// The width a text needs at least has room for an ellipsis. The line limit changes no width.
+    text_overflow: Option<TextOverflow>,
     text_sizing: Option<TextSizing>,
     font_weight_adjustment: Option<i32>,
     locale: Option<Locale>,
@@ -83,6 +86,9 @@ impl CellInputs {
             given: given.into(),
             has_widest,
             text: ctx.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient),
+            text_overflow: ctx
+                .depend_on::<DefaultTextLimits, _>(DefaultTextLimits::limits)
+                .and_then(|limits| limits.overflow),
             text_sizing: MediaQuery::text_sizing_of(ctx),
             font_weight_adjustment: MediaQuery::font_weight_adjustment_of(ctx),
             locale: Localizations::maybe_locale_of(ctx),
@@ -97,6 +103,7 @@ impl CellInputs {
         same_given
             && self.has_widest == other.has_widest
             && self.text == other.text
+            && self.text_overflow == other.text_overflow
             && self.text_sizing == other.text_sizing
             && self.font_weight_adjustment == other.font_weight_adjustment
             && self.locale == other.locale

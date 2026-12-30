@@ -22,6 +22,7 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1:
 };
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::{self, XdgSystemBellV1};
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 
 use super::toplevel_icons::IconSizes;
@@ -65,6 +66,8 @@ const PRESENTATION_VERSION: u32 = 1;
 const ACTIVATION_VERSION: u32 = 1;
 /// `zwp_idle_inhibit_manager_v1` has one version.
 const IDLE_INHIBIT_VERSION: u32 = 1;
+/// `xdg_system_bell_v1` has one version.
+const BELL_VERSION: u32 = 1;
 /// `xdg_toplevel_icon_manager_v1` has one version.
 const TOPLEVEL_ICON_VERSION: u32 = 1;
 
@@ -105,6 +108,7 @@ pub(super) struct LoopGlobals {
     pub(super) activation: Option<XdgActivationV1>,
     pub(super) icons: Option<(XdgToplevelIconManagerV1, IconSizes)>,
     pub(super) idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
+    pub(super) bell: Option<XdgSystemBellV1>,
 }
 
 impl LoopGlobals {
@@ -184,6 +188,8 @@ impl LoopGlobals {
                 global(ACTIVATION_VERSION),
                 queue,
             );
+        } else if interface == XdgSystemBellV1::interface().name {
+            first(&mut self.bell, registry, global(BELL_VERSION), queue);
         } else if interface == ZwpIdleInhibitManagerV1::interface().name {
             first(
                 &mut self.idle_inhibit,
@@ -434,6 +440,19 @@ impl Dispatch<XdgActivationV1, ()> for WaylandState {
     ) {
         // The activation global has no events; its tokens are the
         // windows'.
+    }
+}
+
+impl Dispatch<XdgSystemBellV1, ()> for WaylandState {
+    fn event(
+        _: &mut Self,
+        _: &XdgSystemBellV1,
+        _: xdg_system_bell_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The bell has no events.
     }
 }
 

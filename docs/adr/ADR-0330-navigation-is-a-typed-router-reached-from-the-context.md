@@ -180,7 +180,8 @@ link rebuilds. There is no other place the current page is recorded.
 - **Dialogs, popups, sheets and menus are pageless popup routes.** `show_dialog`, a popup menu,
   a context menu and `OpenContainer` push a `PopupRoute<T>` on the navigator beneath the Router,
   as Flutter's `showDialog` pushes a `DialogRoute`. A popup belongs to the page beneath it: a
-  `replace`, a `go` or a removal of that page takes its popups with it, and they are never in the
+  `replace`, a `go` or a removal of that page takes its popups with it, a `go` those under the
+  pages it takes off too, and they are never in the
   URL, in `RouterHandle::stack` or in what restoration saves. The barrier, the focus scope, the
   back and dismiss keys and the typed result are the route's, so a dialog needs no second
   mechanism for any of them.

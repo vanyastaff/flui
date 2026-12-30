@@ -1570,7 +1570,7 @@ once when the lock is released (`:604`, `write_back`, `:619`). The unit is so th
 the seam holds it for every host:
 
 ```rust
-// crates/flui-widgets/src/text/text_store/replaced.rs
+// crates/flui-widgets/src/text/replaced.rs
 /// The stretches of a session's original that its writes replaced, in text order and no two
 /// touching, each with the range it has in the working copy.
 struct Replaced { /* private */ }

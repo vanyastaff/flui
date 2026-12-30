@@ -24,7 +24,8 @@ use flui_widgets::{
     EditableText, Effects, ExcludeSemantics, Flex, IconData, IgnorePointer, Image, ImageFiltered,
     IndexedSemantics, Mask, MergeSemantics, Opacity, PhysicalModel, PhysicalShape, RawTextField,
     RepaintBoundary, RichText, Row, SelectionArea, SelectionContainer, Semantics, SliverSemantics,
-    Spacer, Stack, Text, TextEditingController, Texture, ToolbarItems, ToolbarPages, Wrap,
+    Spacer, Stack, Text, TextEditingController, Texture, ToolbarItems, ToolbarPages,
+    ToolbarPlacementWatch, ToolbarUnfold, Wrap,
 };
 
 /// Where the widget says it was made, as `(file, line)`.
@@ -575,6 +576,15 @@ fn every_toolbar_pages_constructor_records_its_caller() {
         return;
     }
     assert_caller(line!(), &ToolbarPages::new(Vec::new()));
+}
+
+#[test]
+fn every_toolbar_unfold_constructor_records_its_caller() {
+    if !CreationSite::KEPT {
+        return;
+    }
+    let placement = ToolbarPlacementWatch::new();
+    assert_caller(line!(), &ToolbarUnfold::new(false, 44.0, &placement));
 }
 
 #[test]

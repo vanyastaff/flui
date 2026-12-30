@@ -156,6 +156,7 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
         icon: _,
         position: _,
         excluded_from_capture: _,
+        window_material: _,
         os_options: _,
         debug_overlays: _,
         frame_latency: _,

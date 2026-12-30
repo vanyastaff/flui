@@ -12,15 +12,18 @@ use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
+use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::TextDirection;
-use flui_sdk::geometry::{Radius, Rect};
+use flui_sdk::geometry::{EdgeInsets, Radius, Rect};
+use flui_sdk::painting::Alignment;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::platform::TargetPlatform;
 use flui_sdk::rendering::objects::SurfaceOutline;
 use flui_sdk::view::ViewExt;
 use flui_sdk::widgets::{
-    Actions, CallbackAction, Center, Directionality, GestureCommand, Intent, SelectionArea, Text,
+    Actions, Align, CallbackAction, Center, Directionality, GestureCommand, Intent, Padding,
+    SelectionArea, Text,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
@@ -343,6 +346,8 @@ pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
         );
         t.tap(&find::button("More"));
         settle(&mut t);
+        // The back button stands at the end the column grows to.
+        t.pump_for(Duration::from_millis(200));
         assert_eq!(
             (buttons_named(&mut t, "Back"), buttons_named(&mut t, "Go")),
             (1, 1),
@@ -427,4 +432,156 @@ pub fn a_press_on_a_toolbar_button_is_shown() {
         finger.cancel(&mut t);
         t.finish();
     }
+}
+
+/// The overflow button's icons, `more_vert` over the row and `arrow_back` over the column.
+const MORE: &str = "\u{E5D4}";
+const BACK: &str = "\u{E5C4}";
+
+/// The toolbar's card as it shows now: the box laid out, and the top and the bottom of the part of
+/// it a clip leaves, read off its overflow button's `glyph`.
+fn shown_card(t: &mut Tester, glyph: &str) -> (Rect, f64, f64) {
+    let card = t
+        .frame()
+        .only::<RenderPhysicalModel>()
+        .expect("the toolbar has one card")
+        .rect()
+        .expect("the card is laid out");
+    let clips = t
+        .frame()
+        .shown_commands()
+        .into_iter()
+        .filter_map(|shown| match shown.command.op {
+            DrawOp::Paragraph { paragraph, .. } if paragraph.text() == glyph => Some(shown.clip),
+            _ => None,
+        })
+        .collect::<Vec<Option<Rect>>>();
+    let [clip] = clips[..] else {
+        panic!("the toolbar draws one overflow button: {clips:?}");
+    };
+    clip.map_or((card, card.top(), card.bottom()), |clip| {
+        (
+            card,
+            clip.top().max(card.top()),
+            clip.bottom().min(card.bottom()),
+        )
+    })
+}
+
+/// The open toolbar has its whole box from its first frame, on the side of the text where all of
+/// it fits, and grows inside it from the height of the row, away from the text. The second text
+/// has room over it for the row and none for the column, so opening moves the toolbar under it.
+///
+/// Fails against an `AnimatedSize` around the card, which moves the box on each frame, and
+/// against a clip that reads the side at the build, before the column changed it.
+pub fn the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still() {
+    for (top, above) in [(250.0, true), (90.0, false)] {
+        let mut t = narrow_toolbar_at(top, MotionOverride::Full);
+        t.tap(&find::button("More"));
+        let mut frames = vec![shown_card(&mut t, BACK)];
+        // The end it has not grown to is not there for assistive technology either.
+        let far = if above { "Back" } else { "Go" };
+        assert_eq!(
+            buttons_named(&mut t, far),
+            0,
+            "{far} at {top} before the growth"
+        );
+        for _ in 0..20 {
+            t.pump_for(Duration::from_millis(16));
+            frames.push(shown_card(&mut t, BACK));
+        }
+        let (card, ..) = frames[0];
+        assert!(card.height() >= 96.0, "a column of 48 px rows: {card:?}");
+        assert_eq!(
+            card.top() < top,
+            above,
+            "the side of the text at {top}: {card:?}"
+        );
+        for &(now, shown_top, shown_bottom) in &frames {
+            assert_eq!(now, card, "the box stands still at {top}");
+            let beside = if above { shown_bottom } else { shown_top };
+            let expected = if above { card.bottom() } else { card.top() };
+            assert_eq!(
+                beside, expected,
+                "the edge beside the text at {top}: {frames:?}"
+            );
+        }
+        let heights = frames
+            .iter()
+            .map(|(_, top, bottom)| bottom - top)
+            .collect::<Vec<f64>>();
+        assert!(
+            (44.0..60.0).contains(&heights[0]) && heights.is_sorted(),
+            "it grows from the row: {heights:?}"
+        );
+        assert!(
+            heights
+                .iter()
+                .any(|&height| height > 60.0 && height < card.height() - 4.0),
+            "through heights between the two: {heights:?}"
+        );
+        assert_eq!(heights.last(), Some(&card.height()), "to all of the card");
+        assert_eq!(buttons_named(&mut t, far), 1, "{far} at {top} after it");
+
+        // Back at the row nothing is cut.
+        t.tap(&find::button("Back"));
+        t.pump();
+        assert_eq!(buttons_named(&mut t, "More"), 1);
+        let (row, top, bottom) = shown_card(&mut t, MORE);
+        assert_eq!(
+            (row.height(), top, bottom),
+            (44.0, row.top(), row.bottom()),
+            "the row is whole at once"
+        );
+        t.finish();
+    }
+}
+
+/// Under reduced motion the frame that opens the toolbar shows all of it.
+pub fn the_open_toolbar_does_not_grow_under_reduced_motion() {
+    let mut t = narrow_toolbar_at(250.0, MotionOverride::Reduce);
+    t.tap(&find::button("More"));
+    let (card, top, bottom) = shown_card(&mut t, BACK);
+    assert_eq!((top, bottom), (card.top(), card.bottom()));
+    t.finish();
+}
+
+/// A text `top` from the top of the window whose menu ends in `commands`.
+fn app_at(top: f64, commands: &[&'static str]) -> MaterialApp {
+    let area = commands.iter().fold(
+        SelectionArea::new(Text::new("alpha beta")),
+        |area, command| area.menu_command(GestureCommand::new(*command, Go)),
+    );
+    MaterialApp::new(
+        Padding::new(EdgeInsets::new(top, 0.0, 0.0, 20.0))
+            .child(Align::new(Alignment::TOP_LEFT).child(area)),
+    )
+    .theme(ThemeData::light())
+}
+
+/// [`app_at`] in a window of 150 by 400, whose touch toolbar holds its last command, `Go`, behind
+/// the more button.
+fn narrow_toolbar_at(top: f64, motion: MotionOverride) -> Tester {
+    let mut t = Tester::mount_in(
+        app_at(top, &["Go"]),
+        TestWindow::new(WindowSpec::new(150, 400).platform(TargetPlatform::Android)),
+    );
+    t.platform().set_motion(motion);
+    long_press_middle(&mut t);
+    t
+}
+
+/// An open toolbar given other commands goes back to its row, where the first of them stand.
+pub fn an_open_toolbar_given_other_commands_shows_its_row() {
+    let mut t = narrow_toolbar_at(250.0, MotionOverride::Full);
+    t.tap(&find::button("More"));
+    t.pump_for(Duration::from_millis(200));
+    assert_eq!(buttons_named(&mut t, "Back"), 1);
+    t.replace_root(app_at(250.0, &["Go", "Stay"]));
+    settle(&mut t);
+    assert_eq!(
+        (buttons_named(&mut t, "Back"), buttons_named(&mut t, "More")),
+        (0, 1)
+    );
+    t.finish();
 }

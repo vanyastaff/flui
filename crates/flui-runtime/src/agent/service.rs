@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use flui_foundation::AtomicIdMint;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_protocol::app::AppConfigReading;
+use flui_protocol::app::{AppConfigReading, HeapReading};
 use flui_protocol::events::{Event, ReloadEvent};
 use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::AgentWindow;
@@ -81,6 +81,10 @@ pub struct ServiceConfig {
     /// Headless hosts set this to `false` so `window.screenshot` is neither
     /// advertised in `capabilities.methods` nor dispatched.
     pub serves_window_screenshot: bool,
+    /// Reads the heap of the process, which `app.memory` answers. `None` where the host has nothing
+    /// to read it with: the answer then says that it is not measured. It runs on the transport's
+    /// thread, with no lock of the service held.
+    pub read_heap: Option<fn() -> HeapReading>,
 }
 
 impl fmt::Debug for ServiceConfig {
@@ -94,6 +98,7 @@ impl fmt::Debug for ServiceConfig {
             .field("on_driver_gone", &self.on_driver_gone.is_some())
             .field("records_native", &self.records_native)
             .field("serves_window_screenshot", &self.serves_window_screenshot)
+            .field("read_heap", &self.read_heap.is_some())
             .finish()
     }
 }
@@ -164,6 +169,8 @@ pub(super) struct Shared {
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
     pub(super) serves_window_screenshot: bool,
+    /// Reads the heap of the process.
+    pub(super) read_heap: Option<fn() -> HeapReading>,
     /// Taken by the conversation admitted as the driver, and given back when it ends. Locked
     /// only to read or swap the state, never across user code.
     driver: CrossThreadMutex<Seat>,
@@ -237,6 +244,7 @@ impl Service {
             on_driver_gone,
             records_native,
             serves_window_screenshot,
+            read_heap,
         } = config;
         Self {
             shared: Arc::new(Shared {
@@ -250,6 +258,7 @@ impl Service {
                 on_driver_gone,
                 records_native,
                 serves_window_screenshot,
+                read_heap,
                 driver: CrossThreadMutex::new(Seat::Free),
                 stopped: AtomicBool::new(false),
                 live: AtomicUsize::new(0),
