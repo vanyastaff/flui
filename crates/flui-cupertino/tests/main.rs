@@ -134,6 +134,10 @@ fn component_contracts() {
             selection_toolbar::a_narrow_toolbar_steps_between_pages_with_its_chevrons,
         ),
         (
+            "selection_toolbar::a page fades out before the next one shows",
+            selection_toolbar::a_page_fades_out_before_the_next_one_shows,
+        ),
+        (
             "selection_toolbar::a toolbar that covers the selection draws no arrow",
             selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
         ),
