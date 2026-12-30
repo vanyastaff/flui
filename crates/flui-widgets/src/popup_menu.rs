@@ -34,6 +34,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, WindowSubscription};
 
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::focus_reveal::FocusRevealScope;
 use crate::interaction::{
     Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, Asker,
     ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, LineShows, Menu, MenuItem,
@@ -967,33 +968,10 @@ impl ViewState<MenuPanel> for MenuPanelState {
         let column = Column::new(rows.collect::<Vec<BoxedView>>())
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let mut keys = Shortcuts::new(
-            Actions::new(column)
-                .action(MoveFocus(view.clone()))
-                .action(ChooseByKey(choices)),
-        );
-        for (key, step) in [
-            (NamedKey::ArrowDown, MenuStep::Next),
-            (NamedKey::ArrowUp, MenuStep::Previous),
-            (NamedKey::Home, MenuStep::First),
-            (NamedKey::End, MenuStep::Last),
-        ] {
-            keys = keys.shortcut(SingleActivator::named(key), step);
-        }
-        // The keys the items show perform them here too: the menu holds the
-        // focus, so they do not reach the page. After the menu's own keys.
-        for (index, item) in view.items.iter().enumerate() {
-            for key in item.keys() {
-                keys = keys.shortcut(key.clone(), ChooseNth(index));
-            }
-        }
-        let panel = view.clone();
-        let keys = Focus::new(keys)
-            .can_request_focus(false)
-            .debug_label("menu keys")
-            .on_key_event(move |_ctx, event| panel.key(event));
-        // The keys stand under the scroll view, which would take the arrows for itself.
-        let mut lines = SingleChildScrollView::new().child(keys).boxed();
+        let mut lines = SingleChildScrollView::new()
+            .part_of_menu()
+            .child(column)
+            .boxed();
         if view.has_submenu() {
             let (submenus, depth) = (Rc::clone(&view.submenus), view.depth);
             lines = ScrollListener::new(lines)
@@ -1018,10 +996,35 @@ impl ViewState<MenuPanel> for MenuPanelState {
                 .boxed(),
             None => IntrinsicWidth::new().child(surface).boxed(),
         };
+        let mut keys = Shortcuts::new(
+            Actions::new(sized)
+                .action(MoveFocus(view.clone()))
+                .action(ChooseByKey(choices)),
+        );
+        for (key, step) in [
+            (NamedKey::ArrowDown, MenuStep::Next),
+            (NamedKey::ArrowUp, MenuStep::Previous),
+            (NamedKey::Home, MenuStep::First),
+            (NamedKey::End, MenuStep::Last),
+        ] {
+            keys = keys.shortcut(SingleActivator::named(key), step);
+        }
+        // The keys the items show perform them here too: the menu holds the
+        // focus, so they do not reach the page. After the menu's own keys.
+        for (index, item) in view.items.iter().enumerate() {
+            for key in item.keys() {
+                keys = keys.shortcut(key.clone(), ChooseNth(index));
+            }
+        }
+        let panel = view.clone();
+        let keys = Focus::new(keys)
+            .can_request_focus(false)
+            .debug_label("menu keys")
+            .on_key_event(move |_ctx, event| panel.key(event));
         let panel = Semantics::new()
             .container(true)
             .role(SemanticsRole::Menu)
-            .child(Directionality::new(*direction, sized));
+            .child(Directionality::new(*direction, keys));
         if !follows_pointer {
             return panel.boxed();
         }
@@ -1218,6 +1221,9 @@ impl ViewState<MenuRow> for MenuRowState {
     fn build(&self, view: &MenuRow, ctx: &dyn BuildContext) -> impl IntoView {
         let style = &view.style;
         let enabled = view.shows.is_enabled();
+        if let Some(opener) = view.shows.opener() {
+            drop(opener.scrolls.replace(FocusRevealScope::of(ctx)));
+        }
         let is_open = view.shows.opener().is_some_and(|opener| opener.is_open());
         let height = style.item_height.unwrap_or(if view.min_target.is_finite() {
             view.min_target.max(0.0)

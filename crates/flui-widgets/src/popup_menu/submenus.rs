@@ -21,6 +21,7 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 
 use super::{MenuPanel, PanelLook, ShownItem, rect_in_overlay, rect_in_root};
 use crate::interaction::MenuLine;
+use crate::interaction::focus_reveal::SharedRevealTarget;
 use crate::navigator::NavigatorHandle;
 use crate::navigator::anchored_page::{
     AnchorRect, AnchoredPage, PageAnchor, PagePopup, ParentPage,
@@ -51,6 +52,8 @@ pub(super) struct Opener {
     panel: SubtreeAnchor,
     /// The row that shows the line, once it is built.
     pub(super) row: RefCell<Option<RebuildHandle>>,
+    /// What brings the line into view in the menu that scrolls.
+    pub(super) scrolls: RefCell<Option<SharedRevealTarget>>,
     look: PanelLook,
     submenus: Rc<Submenus>,
 }
@@ -74,6 +77,7 @@ impl Opener {
             place: SubtreeAnchor::new(),
             panel,
             row: RefCell::new(None),
+            scrolls: RefCell::new(None),
             look,
             submenus,
         }
@@ -195,10 +199,44 @@ impl Submenus {
             return;
         }
         self.close_from(opener.depth);
-        // Before the submenu opens: a line half in view scrolls into it as it takes the focus, and
-        // a scroll of the menu closes the submenu.
+        // The keyboard opens the line that has the focus wherever the menu was scrolled since.
+        if enters && self.brings_into_view(opener) {
+            let opener = Rc::clone(opener);
+            self.after_frame(move |submenus| submenus.hang(&opener, enters));
+            return;
+        }
+        // Before the submenu opens: a line half in view may scroll into it as it takes the
+        // focus, and a scroll of the menu closes the submenu.
         if !enters {
             let _ = opener.node.request_focus();
+        }
+        self.hang(opener, enters);
+    }
+
+    /// Scroll the line of `opener` into view in its menu. Whether it was out of it, in part or
+    /// whole: its place is known once the next frame is laid out.
+    fn brings_into_view(&self, opener: &Opener) -> bool {
+        let scrolls = opener.scrolls.borrow().clone();
+        let (Some(owner), Some(scrolls)) = (self.owner.as_ref(), scrolls) else {
+            return false;
+        };
+        let line = rect_in_root(owner, &opener.place);
+        let Some((line, menu)) = line.zip(rect_in_root(owner, &opener.panel)) else {
+            return false;
+        };
+        let is_shown = line.top() >= menu.top() && line.bottom() <= menu.bottom();
+        if !is_shown {
+            scrolls.reveal(line, opener.place.get());
+            self.schedule();
+        }
+        !is_shown
+    }
+
+    /// Open the submenu of `opener` beside its line.
+    fn hang(self: &Rc<Self>, opener: &Rc<Opener>, enters: bool) {
+        // While the line scrolled into view the menu may have closed, or shown another submenu.
+        if self.layer.borrow().is_none() || self.open.borrow().len() != opener.depth {
+            return;
         }
         let Some((anchor, on_page)) = self.anchor_of(opener) else {
             return;
@@ -227,7 +265,7 @@ impl Submenus {
         opener.schedule();
         // Its lines take the focus once they are built.
         if let Some(panel) = entered {
-            self.after_frame(move |submenus: &Self| {
+            self.after_frame(move |submenus: &Rc<Self>| {
                 let stands = (submenus.open.borrow().iter()).any(|level| level.key == key);
                 if stands {
                     panel.enter();
@@ -238,7 +276,7 @@ impl Submenus {
 
     /// Do `act` once the next frame is built and laid out. A window that is
     /// closing has no such frame.
-    fn after_frame(self: &Rc<Self>, act: impl FnOnce(&Self) + 'static) {
+    fn after_frame(self: &Rc<Self>, act: impl FnOnce(&Rc<Self>) + 'static) {
         let after = {
             let layer = self.layer.borrow();
             layer.as_ref().and_then(|layer| layer.after_frame.clone())
@@ -277,8 +315,7 @@ impl Submenus {
     }
 
     /// The lines of the menu at `depth` scrolled. A scroll that starts closes the submenu, whose
-    /// line goes away from it. A line half in view that takes the focus jumps into it instead,
-    /// and stands at the edge that keeps its submenu inside the window too.
+    /// line goes away from it.
     pub(super) fn scrolled(&self, depth: usize, change: ScrollChange) {
         if change == ScrollChange::Started {
             self.close_from(depth);

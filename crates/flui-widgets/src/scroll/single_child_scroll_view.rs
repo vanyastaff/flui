@@ -48,6 +48,8 @@ pub struct SingleChildScrollView {
     config: ScrollViewConfig,
     child: Child,
     wraps_first: bool,
+    /// See [`SingleChildScrollView::part_of_menu`].
+    part_of_menu: bool,
     #[view(site)]
     site: CreationSite,
 }
@@ -67,6 +69,7 @@ impl SingleChildScrollView {
             config: ScrollViewConfig::default(),
             child: Child::empty(),
             wraps_first: false,
+            part_of_menu: false,
             site: CreationSite::here(),
         }
     }
@@ -75,6 +78,15 @@ impl SingleChildScrollView {
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
         self.child = Child::some(child.into_view());
+        self
+    }
+
+    /// The lines of a popup menu, which holds the focus and handles the keys itself: see
+    /// [`Scrollable::leaves_keys`]. While they fit there is no scroll view to a finger or to
+    /// assistive technology.
+    #[must_use]
+    pub(crate) fn part_of_menu(mut self) -> Self {
+        self.part_of_menu = true;
         self
     }
 
@@ -130,7 +142,8 @@ impl StatelessView for SingleChildScrollView {
                 .boxed()
             }),
         )
-        .steps_aside_when_it_fits(wraps_first)
+        .steps_aside_when_it_fits(wraps_first || self.part_of_menu)
+        .leaves_keys(self.part_of_menu)
     }
 }
 
