@@ -3,12 +3,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_map::{Attribution, MapCamera, MapLayer, MapStyle, MapView, MapWidth, VectorSource};
+use flui_map::{
+    Attribution, MapCamera, MapLayer, MapPalette, MapStyle, MapView, MapWidth, VectorSource,
+};
 use flui_painting::{DrawOp, LineMesh};
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
-use flui_testing::scenario::WindowSpec;
+use flui_testing::scenario::{DevicePixelRatio, WindowSpec};
 
 use crate::common::tile_writer::{Is, Says, tile};
 use crate::common::{Tile, VIEW, World, camera};
@@ -55,7 +57,15 @@ fn style(street: Color) -> MapStyle {
 }
 
 fn world(server: ScriptedHttp, camera: MapCamera, style: impl Fn() -> MapStyle + 'static) -> World {
-    let window = WindowSpec::new(VIEW, VIEW);
+    world_in(WindowSpec::new(VIEW, VIEW), server, camera, style)
+}
+
+fn world_in(
+    window: WindowSpec,
+    server: ScriptedHttp,
+    camera: MapCamera,
+    style: impl Fn() -> MapStyle + 'static,
+) -> World {
     World::in_window(server, camera, window, move |map, _| {
         let words = Attribution::new("© nobody");
         let source = VectorSource::try_new("https://shapes.test/{z}/{x}/{y}.mvt", words, style())
@@ -237,4 +247,173 @@ fn a_tile_above_lies_under_those_that_are_here() {
         .collect();
     // The world is one tile of level 0 here, four times as wide.
     assert_eq!(grounds, [(0, 2048.0), (4, 512.0), (5, 512.0), (6, 512.0)]);
+}
+
+/// The colours and the widths of the lines drawn, tile after tile.
+fn lines(world: &mut World) -> Vec<(Color, f64)> {
+    let line = |it| match it {
+        Drawn::Lines(_, width, color, _) => Some((color, width)),
+        _ => None,
+    };
+    drawn(world).into_iter().filter_map(line).collect()
+}
+
+/// A layer that begins between two zooms of one level of tiles is there from it on, and a dense display
+/// has as many more pixels in a line.
+///
+/// Red-check: the list is not another where a layer comes or goes.
+/// ```diff
+/// src/sheet.rs
+/// -            |lists: &Lists| lists.base == base && lists.there == there && !self.restyled.get();
+/// +            |lists: &Lists| lists.base == base && !self.restyled.get();
+/// ```
+#[test]
+fn a_layer_is_there_from_its_zoom_on() {
+    let late = || {
+        MapStyle::new(GROUND).layers([
+            MapLayer::lines("streets", 3.0, EDGE),
+            MapLayer::lines("streets", 2.0, STREET).from_zoom(2.6),
+        ])
+    };
+    let dense = WindowSpec::new(VIEW, VIEW);
+    let dense = dense.scale(DevicePixelRatio::try_new(2.0).expect("a ratio"));
+    let mut world = world_in(dense, server(), camera(0.0, 0.0, 2.5), late);
+    until_streets(&mut world, 4);
+    world.until_quiet();
+    let widths = |world: &mut World| -> Vec<_> {
+        let lines = lines(world).into_iter();
+        lines
+            .map(|(color, width)| (color, (width * 1e3).round() / 1e3))
+            .collect()
+    };
+    assert_eq!(widths(&mut world), [(EDGE, 6.0); 4]);
+    world.map().jump_to(camera(0.0, 0.0, 2.7));
+    world.t.pump();
+    let both = [[(EDGE, 6.0); 4], [(STREET, 4.0); 4]].concat();
+    assert_eq!(widths(&mut world), both);
+    world.map().jump_to(camera(0.0, 0.0, 2.5));
+    world.t.pump();
+    assert_eq!(widths(&mut world), [(EDGE, 6.0); 4]);
+}
+
+/// A rule that was not there takes other shapes, which come.
+#[test]
+fn other_rules_draw_other_shapes() {
+    let kind = Rc::new(Cell::new("secondary"));
+    let of_streets = Rc::clone(&kind);
+    let mut world = world(server(), camera(0.0, 0.0, 2.0), move || {
+        MapStyle::new(GROUND).layers([
+            MapLayer::areas("water", WATER),
+            MapLayer::lines("streets", 2.0, STREET).only("kind", [of_streets.get()]),
+        ])
+    });
+    world.until("the water is here", |world| {
+        let water = |it: &Drawn| matches!(it, Drawn::Areas(..));
+        drawn(world).iter().filter(|it| water(it)).count() == 4
+    });
+    assert_eq!(lines(&mut world), []);
+    kind.set("primary");
+    world.map().jump_to(camera(0.0, 0.001, 2.0));
+    until_streets(&mut world, 4);
+}
+
+/// The style of streets finds what the tiles of OpenStreetMap have, by the names of their schema.
+#[test]
+fn the_streets_of_openstreetmap_are_drawn() {
+    let corner = |at: i32| vec![vec![[at, 0], [at + 200, 0], [at + 200, 200], [at, 200]]];
+    let way = |at: i32| vec![vec![[0, at], [4096, at]]];
+    let is = |kind| vec![("kind", Says::Text(kind))];
+    let tunnel = vec![
+        ("kind", Says::Text("motorway")),
+        ("tunnel", Says::Flag(true)),
+    ];
+    let border = vec![("admin_level", Says::Number(2.0))];
+    let written = tile(&[
+        ("ocean", 4096, vec![(Is::Area, vec![], corner(0))]),
+        (
+            "land",
+            4096,
+            vec![
+                (Is::Area, is("forest"), corner(300)),
+                (Is::Area, is("residential"), corner(600)),
+                (Is::Area, is("beach"), corner(900)),
+            ],
+        ),
+        (
+            "water_polygons",
+            4096,
+            vec![(Is::Area, is("water"), corner(1200))],
+        ),
+        (
+            "water_lines",
+            4096,
+            vec![(Is::Line, is("river"), way(1500))],
+        ),
+        ("buildings", 4096, vec![(Is::Area, vec![], corner(1800))]),
+        ("boundaries", 4096, vec![(Is::Line, border, way(100))]),
+        (
+            "streets",
+            4096,
+            vec![
+                (Is::Line, is("footway"), way(2000)),
+                (Is::Line, is("residential"), way(2200)),
+                (Is::Line, is("primary"), way(2400)),
+                (Is::Line, is("motorway"), way(2600)),
+                (Is::Line, tunnel, way(2800)),
+                (Is::Line, is("rail"), way(3000)),
+            ],
+        ),
+    ]);
+    let server = ScriptedHttp::new();
+    let middle = 1 << 13;
+    for (x, y) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].map(|(x, y)| (middle + x, middle + y)) {
+        let address = format!("https://shapes.test/14/{x}/{y}.mvt");
+        server.respond(address, ScriptedResponse::ok(written.clone()));
+    }
+    let palette = MapPalette::of(Color::WHITE, Color::BLACK);
+    let window = WindowSpec::new(VIEW, VIEW);
+    let mut world = World::in_window(server, camera(0.0, 0.0, 16.0), window, move |map, _| {
+        let words = Attribution::new("© nobody");
+        let style = MapStyle::streets(&palette);
+        let address = "https://shapes.test/{z}/{x}/{y}.mvt";
+        MapView::new(
+            map,
+            VectorSource::try_new(address, words, style).expect("a source"),
+        )
+    });
+    world.until("the areas are here", |world| {
+        let areas = |it: &Drawn| matches!(it, Drawn::Areas(..));
+        drawn(world).iter().filter(|it| areas(it)).count() == 6 * 4
+    });
+    let mut colors: Vec<_> = (drawn(&mut world).into_iter())
+        .filter_map(|it| match it {
+            Drawn::Areas(_, color) | Drawn::Lines(_, _, color, _) => Some(color),
+            _ => None,
+        })
+        .collect();
+    colors.dedup();
+    let p = palette;
+    let [town, green, sand, water] = [p.town, p.green, p.sand, p.water];
+    let tunnel = Color::lerp(p.ground, p.street_edge, 0.6);
+    assert_eq!(
+        colors,
+        [
+            town,
+            green,
+            sand,
+            water,
+            p.building,
+            p.building_edge,
+            p.path,
+            tunnel,
+            p.street_edge,
+            p.road_edge,
+            p.motorway_edge,
+            p.street,
+            p.road,
+            p.motorway,
+            p.rail,
+            p.border,
+        ]
+    );
 }

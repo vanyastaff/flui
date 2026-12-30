@@ -55,6 +55,8 @@ enum Tried {
 pub(super) struct Ears {
     corners: Vec<Corner>,
     order: Vec<Link>,
+    /// The first point of each hole that lies outside, and so cuts nothing.
+    outside: Vec<u32>,
 }
 
 /// Counts the steps down.
@@ -108,6 +110,7 @@ impl Ears {
         triangles: &mut Vec<u32>,
     ) -> Result<(), TooManySteps> {
         self.corners.clear();
+        self.outside.clear();
         let mut steps = Steps(steps);
         let mut outer = None;
         let mut holes = Vec::new();
@@ -117,7 +120,7 @@ impl Ears {
             if is_outer {
                 outer = Some(ring);
             } else {
-                holes.push(self.leftmost(ring));
+                holes.push((self.leftmost(ring), first));
             }
         }
         let Some(mut outer) = outer else {
@@ -126,6 +129,8 @@ impl Ears {
         if !holes.is_empty() {
             outer = self.join(holes, outer, &mut steps)?;
         }
+        // Corners along a straight side are no ears, and would be passed again and again.
+        let outer = self.drop_flat(outer, outer, &mut steps)?;
         let curve = self.curve();
         let mut rests = vec![Rest {
             ear: outer,
@@ -135,6 +140,11 @@ impl Ears {
             self.cut_ears(rest, curve, &mut steps, &mut rests, triangles)?;
         }
         Ok(())
+    }
+
+    /// Whether the last area had the hole whose points begin with the number `first` outside of it.
+    pub(super) fn is_outside(&self, first: u32) -> bool {
+        self.outside.contains(&first)
     }
 
     fn curve(&self) -> Option<Curve> {
@@ -277,6 +287,8 @@ impl Ears {
         }
         let mut stop = ear;
         while self.before(ear) != self.after(ear) {
+            // A corner that is no ear at a glance costs a glance: a coast has thousands to pass.
+            steps.take()?;
             let (before, after) = (self.before(ear), self.after(ear));
             let is_ear = match curve {
                 Some(curve) => self.is_ear_by(curve, ear, steps)?,
@@ -457,7 +469,7 @@ impl Ears {
     /// Joins the holes to the outer ring, from the left to the right.
     fn join(
         &mut self,
-        mut holes: Vec<Link>,
+        mut holes: Vec<(Link, u32)>,
         mut outer: Link,
         steps: &mut Steps<'_>,
     ) -> Result<Link, TooManySteps> {
@@ -465,7 +477,7 @@ impl Ears {
             let (at, after) = (self.of(link), self.of(self.after(link)));
             (after.y - at.y) / (after.x - at.x)
         };
-        holes.sort_unstable_by(|&a, &b| {
+        holes.sort_unstable_by(|&(a, _), &(b, _)| {
             let (left, right) = (self.of(a), self.of(b));
             (left.x.total_cmp(&right.x))
                 .then(left.y.total_cmp(&right.y))
@@ -473,9 +485,9 @@ impl Ears {
                 .then_with(|| steepness(a).total_cmp(&steepness(b)))
                 .then(a.cmp(&b))
         });
-        for hole in holes {
+        for (hole, first) in holes {
             let Some(bridge) = self.bridge_to(hole, outer, steps)? else {
-                // It lies outside.
+                self.outside.push(first);
                 continue;
             };
             let back = self.bridge(bridge, hole);
@@ -756,5 +768,37 @@ impl Triangle {
             && [x, y] != self.corners[0]
             && self.holds(x, y)
             && ears.turn(before, at, after) >= 0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each corner that is passed is a step, or a long coast would hold the thread for seconds with
+    /// few of them taken.
+    ///
+    /// Red-check: only the looks into triangles are counted.
+    /// ```diff
+    /// src/display_list/area_mesh/ears.rs
+    ///              // A corner that is no ear at a glance costs a glance: a coast has thousands to pass.
+    /// -            steps.take()?;
+    /// ```
+    #[test]
+    fn a_corner_passed_at_a_glance_is_a_step() {
+        // Every second corner of either side is bent inwards, and is no ear.
+        let long = 1024_u16;
+        let bend = |at: u16| if at.is_multiple_of(2) { 0.0 } else { 0.001 };
+        let along = (0..long).map(|at| [f32::from(at), bend(at)]);
+        let back = (0..long).rev().map(|at| [f32::from(at), 1.0 - bend(at)]);
+        let ring: Vec<_> = along.chain(back).collect();
+        let given = 1 << 21;
+        let mut left = given;
+        let mut triangles = Vec::new();
+        let done = Ears::default().cut([(0, &ring[..])].into_iter(), &mut left, &mut triangles);
+        assert_eq!(done, Ok(()));
+        assert_eq!(triangles.len(), 3 * (ring.len() - 2));
+        // It is 400 000, a third of which are looks into triangles.
+        assert!(given - left > 300_000, "{} steps", given - left);
     }
 }

@@ -36,7 +36,7 @@ shown and 2 ms at each step of a zoom. How does an area get to the screen withou
 Chosen option: 1, because it adds one buffer of indices to what lines have already.
 
 **§1 The mesh.** `AreaMesh` is the `LineMesh` of its rings with a list of triangles beside the points, each three
-places among them. One allocation, one address, one entry of `LineCache`: the points are bound once as vertices,
+places among them. One address, one entry of `LineCache`: the points are bound once as vertices,
 for the triangles, and once as instances, for the outline. An area of `n` points takes 8 bytes a point and 12 a
 triangle, some 20 `n` in all.
 
@@ -47,15 +47,16 @@ themselves is what their data is checked against. It takes 9 ms for the building
 the land around Lisbon at one core of 2.1 GHz.
 
 **§3 The time is bounded.** The way takes a time that grows with the square of the points for a comb of long teeth.
-So each look at a corner is a step: an area may take 2^22 of them and a mesh 2^23, some 60 ms. The most
-tangled area of nine tiles takes 182 000, and a sea with 500 rocks in it 1.8 million. One that takes more is refused with
+So each look at a corner is a step, also at one that is passed as no ear: an area may take 2^21 of them and a mesh
+2^23, some 100 ms. Corners along a straight side go first. The most tangled area of nine tiles takes some 200 000, and
+a sea with 500 rocks in it 1.8 million. One that takes more is refused with
 `AreaMeshError::TooTangled`; what was added before it stays, and there is time for others after it.
 
 **§4 The edge.** The triangles colour the pixels whose centre they hold, whole. The outline is drawn after them
 with no width of its own, so it colours the half pixel past the edge by its distance and nothing beyond. A pixel
-inside whose square the edge cuts is full where it would be more than half covered: an area looks up to a
-quarter of a pixel larger than it is, and two areas that share an edge have no gap between them. A line a pixel wide,
-which other maps draw there, makes it half a pixel.
+inside whose square the edge cuts is full where it would be more than half covered: an area looks up to half
+a pixel larger than it is, an eighth on average, and two areas that share an edge have no gap between them. A line a pixel wide,
+which other maps draw there, makes it half a pixel at every place.
 
 **§5 A part of a picture.** The tiles of a map share areas: a wood goes on in the next tile, and servers send it a
 little past the edge of each. `AreaMeshBuilder::within` cuts the areas to a box, and leaves the sides that lie along
@@ -73,6 +74,8 @@ opens the layer around all of them.
 - Good, because areas and lines share the pass, the clip and the kept recordings of every shader fill.
 - Bad, because an area narrower than a pixel is as dark as its two edges make it, not as its width does.
 - Bad, because a translucent mesh takes a layer.
+- Bad, because where a smoothed clip cuts an edge, the outline colours pixels the triangles coloured in part: one
+  that the clip covers by half may be a tenth darker.
 - Neutral, because a filled `Path` keeps curves, fill rules, shaders and blend modes.
 
 ### Confirmation

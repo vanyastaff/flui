@@ -90,8 +90,8 @@ impl DrawBatcher {
         let place = self.line_cache.place(mesh);
         if place.is_none() {
             target.segment.budget.record_error(RecordError::Limit {
-                resource: "line mesh points",
-                requested: mesh.points().len(),
+                resource: "points or triangles of a mesh",
+                requested: mesh.points().len().max(mesh.triangles().len()),
                 limit: LineMesh::MAX_POINTS,
             });
         }

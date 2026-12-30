@@ -12,7 +12,8 @@ use crate::palette::MapPalette;
 ///
 /// Every layer lies over all tiles before the next one begins, so the edge of a street is under each
 /// street it meets, in the next tile too. Another colour or width is drawn without a shape made
-/// again; other shapes, by a new source or rule, are cut from the tiles anew.
+/// again. Other shapes, by a new source or rule or in another order, are cut anew: the map is its ground
+/// until its tiles are read again, from the disk where the server lets them be kept.
 ///
 /// ```
 /// use flui_map::{MapLayer, MapStyle, MapWidth};
@@ -41,11 +42,12 @@ pub struct MapStyle {
 }
 
 impl MapStyle {
-    /// Nothing but `ground`.
+    /// Nothing but `ground`, which is opaque whatever its alpha: it hides the coarser tiles that stood in
+    /// for those that are there.
     #[must_use]
     pub fn new(ground: Color) -> Self {
         Self {
-            ground,
+            ground: ground.with_alpha(u8::MAX),
             layers: Vec::new(),
             picks: Arc::default(),
             drawn: Vec::new(),
@@ -209,7 +211,8 @@ impl MapWidth {
         Self(stops)
     }
 
-    /// Wider by `more` at every zoom where there is a line at all: the edge of a street.
+    /// Wider by `more` at each stop that is a line: the edge of a street. From a stop of no width on it
+    /// grows with the line, so there is no edge before there is a street.
     #[must_use]
     pub fn and(mut self, more: f64) -> Self {
         for (_, width) in &mut self.0 {
@@ -302,5 +305,21 @@ impl Rule {
     pub(crate) fn allows(&self, value: Option<Value<'_>>) -> bool {
         let is_one = value.is_some_and(|value| self.values.iter().any(|own| *own == value));
         is_one == self.has
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ground_hides_what_is_under_it() {
+        assert_eq!(MapStyle::new(Color::RED.with_alpha(9)).ground(), Color::RED);
+    }
+
+    #[test]
+    fn an_edge_grows_with_its_line() {
+        let edge = MapWidth::by_zoom([(15.0, 1.0), (14.0, 0.0), (17.0, 5.0)]).and(1.5);
+        assert_eq!(edge.stops(), [(14.0, 0.0), (15.0, 2.5), (17.0, 6.5)]);
     }
 }

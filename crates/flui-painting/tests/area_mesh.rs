@@ -189,6 +189,52 @@ fn an_area_that_takes_too_long_is_refused() {
         .expect("the next mesh has its own time");
 }
 
+/// The sides of a strip have thousands of corners that are no ears, passed at each look for one.
+///
+/// Red-check: the corners along a side stay.
+/// ```diff
+/// src/display_list/area_mesh/ears.rs
+/// -        let outer = self.drop_flat(outer, outer, &mut steps)?;
+/// ```
+#[test]
+fn a_strip_of_many_points_is_cut_soon() {
+    let long = 1_u16 << 15;
+    let mut strip: Ring = (0..long).map(|at| [f32::from(at), 0.0]).collect();
+    strip.extend((0..long).rev().map(|at| [f32::from(at), 1.0]));
+    let mut areas = AreaMesh::builder();
+    areas.area(&[strip]).expect("two triangles");
+    let areas = areas.finish();
+    assert_eq!(covered(&areas), f64::from(long - 1));
+    assert_eq!(triangles(&areas).len(), 2);
+}
+
+/// A tile may give a hole to the wrong area.
+///
+/// Red-check: it is outlined.
+/// ```diff
+/// src/display_list/area_mesh.rs
+/// -            (self.ranges).retain(|range| !self.ears.is_outside(range.start as u32));
+/// ```
+#[test]
+fn a_hole_that_lies_outside_is_not_there() {
+    let square = |at: f32, side: f32| {
+        vec![
+            [at, at],
+            [at + side, at],
+            [at + side, at + side],
+            [at, at + side],
+        ]
+    };
+    let mesh = mesh(&[vec![
+        square(20.0, 10.0),
+        square(0.0, 5.0),
+        square(22.0, 2.0),
+    ]]);
+    assert_eq!(covered(&mesh), 96.0);
+    assert_eq!(mesh.bounds(), Rect::from_ltrb(20.0, 20.0, 30.0, 30.0));
+    assert_eq!(drawn_sides(&mesh).len(), 8);
+}
+
 #[test]
 fn a_point_out_of_reach_and_too_many_are_refused() {
     let house = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]];

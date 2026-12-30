@@ -21,12 +21,27 @@ const HOLES: usize = 500;
 /// hold all houses of a tile.
 const BETWEEN_PAUSES: usize = 512;
 
+/// The most bytes a tile takes as it is drawn, four times what the fullest known does: a server may not
+/// fill the memory with one.
+const HELD_AT_MOST: usize = 16 << 20;
+
 /// What one pick made of a tile.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Shape {
     Nothing,
     Areas(AreaMesh),
     Lines(LineMesh),
+}
+
+impl Shape {
+    /// What it takes in memory, here and on the GPU.
+    fn held_bytes(&self) -> usize {
+        2 * match self {
+            Self::Nothing => 0,
+            Self::Areas(mesh) => mesh.size_bytes(),
+            Self::Lines(mesh) => mesh.size_bytes(),
+        }
+    }
 }
 
 /// A tile as it is drawn.
@@ -43,12 +58,7 @@ impl CutTile {
 
     /// What it takes in memory, here and on the GPU.
     pub(crate) fn held_bytes(&self) -> usize {
-        let own = |shape: &Shape| match shape {
-            Shape::Nothing => 0,
-            Shape::Areas(mesh) => mesh.size_bytes(),
-            Shape::Lines(mesh) => mesh.size_bytes(),
-        };
-        size_of_val(&*self.shapes) + 2 * self.shapes.iter().map(own).sum::<usize>()
+        size_of_val(&*self.shapes) + self.shapes.iter().map(Shape::held_bytes).sum::<usize>()
     }
 }
 
@@ -63,12 +73,19 @@ pub(crate) async fn cut(
     let mut room = Room::default();
     let mut rests = Rests { pause, points: 0 };
     let mut shapes = Vec::with_capacity(picks.len());
+    let mut held = 0;
     for pick in picks {
+        // Two picks may take the same points.
+        room.left = PointsLeft::default();
         let shape = match (tile.layer(&pick.source), pick.what) {
             (None, _) => Shape::Nothing,
             (Some(layer), What::Areas) => areas(layer, pick, &mut room, &mut rests).await?,
             (Some(layer), What::Lines) => lines(layer, pick, &mut room, &mut rests).await?,
         };
+        held += shape.held_bytes();
+        if held > HELD_AT_MOST {
+            return Err(TileFault::TooMuch);
+        }
         shapes.push(shape);
     }
     Ok(CutTile {
@@ -101,16 +118,18 @@ struct Room {
     ring: Vec<[f32; 2]>,
 }
 
-/// The features of `layer` that `pick` wants.
+/// The features of `layer`, with `None` for each that `pick` does not want.
 fn picked<'l, 'a>(
     layer: &'l Layer<'a>,
     pick: &'l Pick,
-) -> impl Iterator<Item = &'l crate::mvt::Feature<'a>> {
+) -> impl Iterator<Item = Option<&'l crate::mvt::Feature<'a>>> {
     let rules: Vec<_> = (pick.rules.iter())
         .map(|rule| (rule, layer.key(&rule.key)))
         .collect();
-    layer.features().iter().filter(move |feature| {
-        (rules.iter()).all(|(rule, key)| rule.allows(key.and_then(|key| layer.value(feature, key))))
+    layer.features().iter().map(move |feature| {
+        (rules.iter())
+            .all(|(rule, key)| rule.allows(key.and_then(|key| layer.value(feature, key))))
+            .then_some(feature)
     })
 }
 
@@ -129,14 +148,20 @@ async fn areas(
             rings.truncate(HOLES + 1);
         }
         if let Err(why) = mesh.area(rings) {
-            tracing::debug!(%why, layer = layer.name, "an area of a map is drawn without its holes");
             // A sea without its rocks is nearer to the truth than none.
-            let _ = mesh.area(&rings[..1]);
+            let without = if rings.len() > 1 {
+                mesh.area(&rings[..1])
+            } else {
+                Err(why)
+            };
+            let is_there = without.is_ok();
+            tracing::debug!(%why, is_there, layer = layer.name, "an area of a map lost its holes");
         }
         rings.clear();
     };
     for feature in picked(layer, pick) {
         rests.after(0).await;
+        let Some(feature) = feature else { continue };
         if feature.kind != Kind::Areas {
             continue;
         }
@@ -217,6 +242,7 @@ async fn lines(
     let mut mesh = LineMesh::builder();
     for feature in picked(layer, pick) {
         rests.after(0).await;
+        let Some(feature) = feature else { continue };
         if feature.kind == Kind::Points {
             continue;
         }
@@ -478,6 +504,37 @@ mod tests {
             Shape::Nothing,
             "its borders are in other tiles"
         );
+    }
+
+    /// Each layer of a style may read the points of a full tile, and what they make is bounded.
+    ///
+    /// Red-check: all picks share the points of one.
+    /// ```diff
+    /// src/cut.rs
+    /// -        room.left = PointsLeft::default();
+    /// ```
+    /// Red-check: a tile takes what it likes.
+    /// ```diff
+    /// src/cut.rs
+    /// -        if held > HELD_AT_MOST {
+    /// +        if false {
+    /// ```
+    #[test]
+    fn many_layers_read_the_same_points() {
+        let coast = (0..150_000).map(|at| [at % 4096, at % 2]).collect();
+        let written = tile(&[("land", 4096, vec![(Is::Line, vec![], vec![coast])])]);
+        let read = |layers: usize| {
+            let layers = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"][..layers].iter();
+            let layers = layers
+                .map(|kind| MapLayer::lines("land", 1.0, Color::RED).but_not("kind", [*kind]));
+            let style = MapStyle::new(Color::WHITE).layers(layers);
+            at_once(cut(&written, style.picks(), async || {}))
+        };
+        let three = read(3).expect("a tile");
+        for pick in 0..3 {
+            assert_eq!(segments(three.shape(pick)).len(), 149_999);
+        }
+        assert!(matches!(read(10), Err(TileFault::TooMuch)));
     }
 
     /// A thread that draws as well is given its turns, by how much is cut: all lines of a tile may be

@@ -46,11 +46,12 @@ colours from the two an interface is made of.
 pick the same share one mesh: the edge of a street and the street are one. Another colour or width asks for no
 tile and makes no mesh. Areas are cut to the tile and a 64th of a point past it, lines at the tile's edge, where the
 round ends of both parts make one line. A tile is cut by one job of the background lane. In a browser the same
-code runs on the page's thread and rests after 4 ms, between two shapes: it is asked every 512 points,
-because one feature may hold all houses of a tile.
+code runs on the page's thread in turns of 4 ms that all tiles share. It asks every 512 points, because one feature may
+hold all houses of a tile. The bytes of a tile are split into features at once, and one area is cut at once,
+some 25 ms for the worst that is not refused (ADR-0623 §3); the most tangled of nine real tiles takes 1 ms.
 
-**§4 What a tile may hold.** 8 MiB, 64 layers, 2^16 features, keys and values a layer, 2^18 points, two tiles past its
-edge. More is a typed failure of the tile, asked for again later as any other. A feature whose geometry makes no sense
+**§4 What a tile may hold.** 8 MiB, 64 layers, 2^16 features, keys and values a layer, 2^18 points a pick, two tiles past its
+edge, and 16 MiB of meshes. More is a typed failure of the tile, asked for again later as any other. A feature whose geometry makes no sense
 is left out. An area that takes too long to cut (ADR-0623 §3) is cut without its holes, and left out if that takes too long. Of the holes of one area the 500 largest
 stay. Outer rings and holes are told apart by the way they go round, and which way is outer by the first ring.
 
@@ -67,6 +68,8 @@ level a tile is up to 32 times as large, and a block has as many fewer tiles.
 - Good, because a pan and a zoom record nothing, and a theme records one list.
 - Good, because one source serves every zoom, theme and density of the display.
 - Bad, because a tile of a capital takes some 4 MB, half of it on the GPU; a tile of the open country takes 150 KB.
+- Neutral, because how many tiles are kept beside those seen goes by what the tiles so far took: 48 MiB is a dozen of a
+  capital.
 - Bad, because a map without its words is half a map until they are there.
 - Neutral, because a server of pictures is drawn as before.
 
@@ -75,7 +78,7 @@ level a tile is up to 32 times as large, and a block has as many fewer tiles.
 - `mvt.rs` and `cut.rs` of `flui-map`: a tile with any one byte changed or cut short, the bounds, holes by their
   direction, the edge of a tile, the pauses.
 - `crates/flui-map/tests/shapes.rs`: the order over all tiles, the widths at a zoom, another colour without a request
-  or a mesh, a group, a tile that is broken.
+  or a mesh, a group, a tile that is broken, a layer that begins between two levels, the names of Shortbread.
 
 ## Pros and cons of the options
 

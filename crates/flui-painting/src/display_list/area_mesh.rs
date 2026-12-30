@@ -127,14 +127,15 @@ impl AreaMeshBuilder {
     /// second.
     const STEPS: u32 = 1 << 23;
 
-    /// The most of them one area takes: twice what a sea with five hundred rocks does, and twenty
-    /// times the most tangled area of ten such tiles.
-    const STEPS_OF_ONE: u32 = Self::STEPS / 2;
+    /// The most of them one area takes: a little more than a sea with five hundred rocks does, and
+    /// ten times the most tangled area of ten such tiles.
+    const STEPS_OF_ONE: u32 = Self::STEPS / 4;
 
     /// Cuts the areas added from here on to `part`, for a picture of many meshes side by side, as the
     /// tiles of a map are. What lies past it is not in the mesh, and an area that goes on in the next
     /// one has no edge between them: along a side of `part` no line is in the
-    /// [outline](AreaMesh::outline), and no pixel past it is coloured.
+    /// [outline](AreaMesh::outline). Past it no pixel is coloured whose middle is further than half a
+    /// pixel away.
     #[must_use = "the builder returns the updated builder"]
     pub fn within(mut self, part: Rect<f64>) -> Self {
         self.part = Some(Part::new(part));
@@ -143,10 +144,12 @@ impl AreaMeshBuilder {
 
     /// Adds the area inside the first of `rings` and outside the others, the holes in it. A ring goes
     /// back to its first point, which may stand at its end as well, and goes round either way. One that
-    /// has no area adds nothing, and a hole without one cuts nothing.
+    /// has no area adds nothing, and a hole without one cuts nothing: a flat ring, and one that crosses
+    /// itself into two halves of one size, whose areas cancel.
     ///
-    /// A hole lies in the outer ring and beside the others. One that does not, and a ring that
-    /// crosses itself, is filled in some way near the place, as data of maps has them.
+    /// A hole lies in the outer ring and beside the others. One that begins outside is left out; one
+    /// that crosses another ring, and a ring that crosses itself, is filled in some way near the place,
+    /// as data of maps has them.
     ///
     /// # Errors
     ///
@@ -174,6 +177,7 @@ impl AreaMeshBuilder {
             return Err(AreaMeshError::TooTangled);
         }
         if self.triangles.len() > cut {
+            (self.ranges).retain(|range| !self.ears.is_outside(range.start as u32));
             self.outline();
             for corner in &mut self.triangles[cut..] {
                 *corner = self.places[*corner as usize];
@@ -201,6 +205,8 @@ impl AreaMeshBuilder {
         self.places.clear();
         for range in &self.ranges {
             let ring = &self.points[range.clone()];
+            // Past those of a hole that was left out.
+            self.places.resize(range.start, 0);
             let cut = self
                 .part
                 .and_then(|part| Some((part, sides_along(part, ring).next()?)));

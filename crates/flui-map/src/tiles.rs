@@ -13,6 +13,8 @@ use crate::grid::Tile;
 const LATE: Duration = Duration::from_millis(100);
 /// How long a late tile comes in for.
 const COMES_IN: Duration = Duration::from_millis(150);
+/// How many tiles tell what one takes as a rule.
+const TELLS: usize = 4;
 /// How many places without a tile are remembered.
 const BLANKS: usize = 4096;
 /// The first wait before a tile that failed is asked for again, and before a server that has too
@@ -95,6 +97,8 @@ pub(crate) struct Tiles {
     /// No tile is asked for before this is over.
     quiet: Option<Wait>,
     bytes: usize,
+    /// The most bytes a tile took on average so far, once there were some to tell by.
+    usual: usize,
     looks: u64,
     /// How often a tile came, went or was found to lack.
     changes: u64,
@@ -148,6 +152,15 @@ impl Tiles {
         if let Some(old) = self.here.insert(tile, here) {
             self.bytes -= old.content.held_bytes();
         }
+        if self.here.len() >= TELLS {
+            self.usual = self.usual.max(self.bytes / self.here.len());
+        }
+    }
+
+    /// How many bytes a tile takes as a rule. It only grows: with a number that fell again, tiles would
+    /// be wished for, sent away and wished for anew.
+    pub(crate) const fn usual(&self) -> usize {
+        self.usual
     }
 
     /// `tile` did not come.
@@ -264,6 +277,29 @@ mod tests {
             Some(1.0),
             "it does not begin anew"
         );
+    }
+
+    /// Red-check: what a tile takes falls again with those that went.
+    /// ```diff
+    /// src/tiles.rs
+    /// -            self.usual = self.usual.max(self.bytes / self.here.len());
+    /// +            self.usual = self.bytes / self.here.len();
+    /// ```
+    #[test]
+    fn what_a_tile_takes_as_a_rule_is_seen_once_and_kept() {
+        let mut tiles = Tiles::default();
+        let now = Instant::now();
+        let large = || Image::from_rgba8(4, 4, vec![255; 64]);
+        for x in 0..4 {
+            assert_eq!(tiles.usual(), 0, "too few to tell");
+            tiles.keep(tile(x), large(), now, now);
+        }
+        let usual = tiles.usual();
+        assert_eq!(usual, large().held_bytes());
+        for x in 0..4 {
+            tiles.keep(tile(x), image(), now, now);
+        }
+        assert_eq!(tiles.usual(), usual);
     }
 
     #[test]

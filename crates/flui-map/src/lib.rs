@@ -49,6 +49,7 @@ mod source;
 mod streets;
 mod style;
 mod tiles;
+mod turns;
 mod view;
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ const WORDS: usize = 1 << 16;
 const EXTENT: u32 = 1 << 13;
 /// How far past its tile a point may lie, in tiles.
 const BESIDE: i32 = 2;
-/// The most points of a tile over all its features.
+/// The most points of what one pick of a style takes out of a tile.
 const POINTS: usize = 1 << 18;
 
 /// What makes a tile unreadable.
@@ -105,7 +105,7 @@ impl Parts {
     }
 }
 
-/// The points a tile may still have.
+/// The points one pick may still take out of a tile.
 #[derive(Debug)]
 pub(crate) struct PointsLeft(usize);
 

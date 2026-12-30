@@ -106,7 +106,7 @@ impl ViewState<Towns> for TownsState {
         });
         let (terms, draws) = (self.terms, self.draws);
         let (source, other): (MapSource, _) = if draws.get(ctx) {
-            let colors = Theme::of(ctx).color_scheme.clone();
+            let colors = Theme::of(ctx).color_scheme;
             let shapes = shapes(colors.surface, colors.on_surface);
             (shapes.into(), "Pictures of the server")
         } else {
@@ -119,7 +119,7 @@ impl ViewState<Towns> for TownsState {
             .on_link(move |ctx, link| terms.set(ctx, format!("Terms: {}", link.as_str())))
             .markers(markers);
         Column::new((
-            Wrap::new(buttons.into_iter().chain([other]))
+            Wrap::new(buttons.into_iter().chain([other]).collect::<Vec<_>>())
                 .spacing(8.0)
                 .run_spacing(8.0),
             SizedBox::height(320.0).child(streets),

@@ -302,6 +302,7 @@ impl Sheet {
         lists
             .cells
             .sort_unstable_by_key(|cell| (cell.row, cell.column));
+        let budget = self.budget(lists.cells.len());
         let coming = {
             let mut tiles = self.loader.tiles.borrow_mut();
             let see_through = source.is_see_through();
@@ -315,7 +316,7 @@ impl Sheet {
             // What is wished for stays: a tile sent away for it to come in would be asked for
             // again, and send another away, for as long as the map is looked at.
             let stays = shown().chain(lists.wishes.tiles.iter().copied());
-            tiles.look(stays, self.budget(lists.cells.len()));
+            tiles.look(stays, budget);
             let coming = tiles.come_in(shown(), now);
             let has_all = !coming
                 && (lists.wishes.tiles.iter()).all(|&tile| tiles.asks_at(tile, now).is_none());
@@ -348,7 +349,7 @@ impl Sheet {
                 let pixels = usize::from(self.loader.source().pixels(*dense));
                 pixels * pixels * 4
             }
-            Wanted::Shapes(_) => SHAPES_A_TILE,
+            Wanted::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles.borrow().usual()),
         }
     }
 

@@ -22,13 +22,12 @@ use crate::mvt::{BYTES_AT_MOST, TileFault};
 use crate::source::TileSource;
 use crate::style::Pick;
 use crate::tiles::{Content, Lack, Tiles};
+use crate::turns::Turns;
 
 /// How many tiles are asked for at once: what a server of HTTP/1.1 gives one client. More would
 /// wait in a line that nobody can change the order of.
 const AT_ONCE: usize = 6;
 
-/// How long the thread of the interface cuts shapes at once, where no other thread can.
-const CUTS_AT_ONCE: Duration = Duration::from_millis(4);
 /// How long a tile waits for room among the work of other threads, and how often.
 const WAITS_FOR_ROOM: Duration = Duration::from_millis(50);
 const WAITS_AT_MOST: u32 = 200;
@@ -66,6 +65,7 @@ pub(crate) struct Loader {
     source: TileSource,
     wanted: Wanted,
     timer: TimerHandle,
+    turns: Rc<Turns>,
     /// Nothing where there is no client: a map of what is here, which is nothing.
     means: Option<Means>,
     pub(crate) tiles: RefCell<Tiles>,
@@ -146,6 +146,7 @@ impl Loader {
             source,
             wanted,
             timer: services.timer.clone(),
+            turns: Rc::default(),
             means: means.map(|(http, driver)| Means {
                 http,
                 services: services.lanes.clone(),
@@ -274,7 +275,7 @@ impl Loader {
                     address,
                     means.http.clone(),
                     means.background.clone(),
-                    self.timer.clone(),
+                    (self.timer.clone(), Rc::clone(&self.turns)),
                     Arc::clone(picks),
                 );
                 Box::pin(async move { Ok(Content::Shapes(shapes.await?)) })
@@ -322,7 +323,7 @@ async fn shapes(
     address: String,
     http: Http,
     background: Option<Background>,
-    timer: TimerHandle,
+    (timer, turns): (TimerHandle, Rc<Turns>),
     picks: Arc<[Pick]>,
 ) -> Result<CutTile, Failure> {
     let request = HttpRequest::get(HttpUrl::try_new(&address)?)
@@ -336,13 +337,13 @@ async fn shapes(
     let bytes: Arc<[u8]> = answer.into_body().into_bytes().await?.into();
     // A browser has the one thread, which draws as well.
     let Some(background) = background.filter(|_| cfg!(not(target_family = "wasm"))) else {
-        let since = Cell::new(timer.now());
         let pause = async || {
-            if timer.now().saturating_duration_since(since.get()) >= CUTS_AT_ONCE {
-                timer.sleep(Duration::from_millis(1)).await;
-                since.set(timer.now());
+            while let Some(wait) = turns.wait(timer.now()) {
+                timer.sleep(wait).await;
             }
         };
+        // What is read before the first pause is no part of another tile's turn.
+        pause().await;
         return Ok(cut(&bytes, &picks, pause).await?);
     };
     for _ in 0..WAITS_AT_MOST {
