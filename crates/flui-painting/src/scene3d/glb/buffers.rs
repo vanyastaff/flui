@@ -73,7 +73,7 @@ struct Sparse {
 /// What the accessors of a file read.
 pub(super) struct Buffers<'a> {
     /// The bytes of each buffer, and `None` for one that is not at hand.
-    buffers: Vec<Option<Cow<'a, [u8]>>>,
+    held: Vec<Option<Cow<'a, [u8]>>>,
     files: Files<'a>,
     views: Vec<View>,
     accessors: Vec<Accessor>,
@@ -90,7 +90,7 @@ impl<'a> Buffers<'a> {
         let views = views.map(|item| View::read(item, &buffers, &mut unpacked));
         Ok(Self {
             views: views.collect::<Result<_, _>>()?,
-            buffers,
+            held: buffers,
             files,
             accessors: list("accessors")
                 .iter()
@@ -103,15 +103,15 @@ impl<'a> Buffers<'a> {
     pub(super) fn view(&self, view: usize) -> Option<&[u8]> {
         match self.views.get(view)?.bytes.as_ref()? {
             ViewBytes::Stated { buffer, range } => {
-                self.buffers.get(*buffer)?.as_deref()?.get(range.clone())
+                self.held.get(*buffer)?.as_deref()?.get(range.clone())
             }
             ViewBytes::Unpacked(bytes) => Some(bytes),
         }
     }
 
-    /// The bytes `uri` holds or names, and `None` where they are not at hand.
-    pub(super) fn named(&self, uri: &str) -> Option<Cow<'a, [u8]>> {
-        self.files.named(uri)
+    /// The files the buffers are in, which hold images as well.
+    pub(super) fn files(&self) -> Files<'a> {
+        self.files
     }
 
     /// How many elements the accessor `at` has.

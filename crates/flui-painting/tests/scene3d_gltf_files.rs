@@ -1,6 +1,11 @@
 //! A model in several files: which ones it asks for, what it takes for them, and what it reads then.
 
-use flui_painting::scene3d::{GlbError, Model3d, ModelFile3d, Scene3d};
+use std::time::Duration;
+
+use flui_painting::{
+    paint::Image,
+    scene3d::{GlbError, Model3d, ModelFile3d, Scene3d},
+};
 use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::scene3d_contract::build_glb;
@@ -150,15 +155,14 @@ fn a_path_stays_in_the_folder_of_its_file() {
         ("100%.bin", "100%.bin"),
         ("a%23b%3f.bin", "a#b?.bin"),
         ("..a/b.bin", "..a/b.bin"),
+        ("com10.bin", "com10.bin"),
+        ("console.bin", "console.bin"),
     ];
     for (uri, path) in inside {
         let file = file(uri, "skin.png");
         let file = file.unwrap_or_else(|error| panic!("{uri} names {path}: {error}"));
-        let paths = needed(&file).into_iter().map(|(path, _)| path);
-        assert!(
-            paths.collect::<Vec<_>>().contains(&path.to_owned()),
-            "{uri}"
-        );
+        let mut paths = needed(&file).into_iter().map(|(path, _)| path);
+        assert!(paths.any(|needed| needed == path), "{uri}");
     }
     let outside = [
         "",
@@ -184,8 +188,21 @@ fn a_path_stays_in_the_folder_of_its_file() {
         "a%00.bin",
         "a%ff.bin",
         "x/",
-        ".. /a.bin",
+        "x/.",
         ".../a.bin",
+        "NUL",
+        "parts/con.bin",
+        "Com1.tar.bin",
+        "lpt%C2%B9.bin",
+        "aux .bin",
+        "aux/a.bin",
+        ".../a.bin",
+        "NUL",
+        "parts/con.bin",
+        "Com1.tar.bin",
+        "lpt%C2%B9.bin",
+        "aux .bin",
+        "aux/a.bin",
         "a.bin.",
     ];
     for uri in outside {
@@ -274,7 +291,7 @@ fn a_container_may_name_files_as_well() {
         );
     }
 
-    // One that holds everything reads as it does without this type, and brings its animations.
+    // One that holds everything reads as it does without this type.
     let glb = build_glb(&json(r#"{"byteLength":36}"#, 0, picture_of), &corners());
     let file = ModelFile3d::try_new(glb.clone()).expect("the file reads");
     let model = Model3d::from_glb_bytes(&glb).expect("the file reads");
@@ -304,21 +321,29 @@ fn a_file_is_asked_for_once_and_only_where_it_is_read() {
 /// Red-check: a sum of buffers that is not held lets a file ask for more than is read.
 /// ```diff
 /// src/scene3d/glb/files.rs
-/// -        after_buffers.ok_or(GlbError::TooLarge)?;
-/// +        let _ = after_buffers;
+/// -            room: room.ok_or(GlbError::TooLarge)?,
+/// +            room: room.unwrap_or(0),
+/// ```
+///
+/// Red-check: the text of a `.gltf` not counted with its files.
+/// ```diff
+/// src/scene3d/glb/files.rs
+/// -        let room = stated.try_fold(MAX_GLB_BYTES - read, usize::checked_sub);
+/// +        let room = stated.try_fold(MAX_GLB_BYTES - bytes.len(), usize::checked_sub);
 /// ```
 #[test]
 fn buffers_past_the_limit_are_refused_before_one_is_read() {
-    let limit = 256 * 1024 * 1024;
-    let half = limit / 2;
     let two = |second: usize| {
         let buffers = format!(
-            r#"{{"byteLength":{half},"uri":"a.bin"}},{{"byteLength":{second},"uri":"b.bin"}}"#
+            r#"{{"byteLength":100000000,"uri":"a.bin"}},{{"byteLength":{second},"uri":"b.bin"}}"#
         );
-        ModelFile3d::try_new(json(&buffers, 0, "").into_bytes())
+        json(&buffers, 0, "")
     };
-    assert_eq!(two(half + 1).err(), Some(GlbError::TooLarge));
-    assert!(two(half).is_ok(), "as many as are read");
+    // As many digits in every length asked about here.
+    let left = 256 * 1024 * 1024 - 100_000_000 - two(100_000_000).len();
+    let read = |second| ModelFile3d::try_new(two(second).into_bytes());
+    assert!(read(left).is_ok(), "as many as are read");
+    assert_eq!(read(left + 1).err(), Some(GlbError::TooLarge));
 }
 
 /// Red-check: files brought without a count of them hold as much memory as an application hands over.
@@ -327,19 +352,161 @@ fn buffers_past_the_limit_are_refused_before_one_is_read() {
 /// -        self.room = room.ok_or(GlbError::TooLarge)?;
 /// +        self.room = room.unwrap_or(self.room);
 /// ```
+///
+/// Red-check: a picture that takes the room of a buffer.
+/// ```diff
+/// src/scene3d/glb/files.rs
+/// -        let before = before.or(file.buffer_bytes).unwrap_or(0);
+/// +        let before = before.unwrap_or(0);
+/// ```
 #[test]
-fn files_past_the_limit_are_refused_together() {
+fn a_picture_leaves_the_buffers_their_room() {
     let limit = 256 * 1024 * 1024;
     let mut file = file("mesh.bin", "skin.png").expect("the file reads");
     // Zeroed pages are not touched, so neither takes memory.
-    file.bring("skin.png", vec![0; limit])
-        .expect("it is the only one");
-    assert_eq!(file.bring("mesh.bin", corners()), Err(GlbError::TooLarge));
+    let too_large = file.bring("skin.png", vec![0; limit]);
+    assert_eq!(too_large, Err(GlbError::TooLarge));
+    let text = json(
+        r#"{"byteLength":36,"uri":"mesh.bin"}"#,
+        0,
+        r#"{"uri":"skin.png"}"#,
+    )
+    .len();
+    let left = limit - text - 36;
+    assert_eq!(
+        file.bring("skin.png", vec![0; left + 1]),
+        Err(GlbError::TooLarge)
+    );
+    file.bring("skin.png", vec![0; left]).expect("it fits");
+    file.bring("mesh.bin", corners()).expect("its room is kept");
     // The room of what is replaced is free again.
+    let longer = [corners(), vec![0]].concat();
+    assert_eq!(
+        file.bring("mesh.bin", longer.clone()),
+        Err(GlbError::TooLarge)
+    );
     file.bring("skin.png", picture()).expect("it is smaller");
-    file.bring("mesh.bin", corners()).expect("there is room");
+    file.bring("mesh.bin", longer).expect("there is room");
     let scene = file.scene().expect("every file is there");
     assert_eq!(shown(&scene), (2.0, Some(COLOUR)));
+}
+
+/// Red-check: the folder of the file left out of the paths.
+/// ```diff
+/// src/scene3d/glb/reference.rs
+/// -    for name in folder.split('/').chain(path.split('/')) {
+/// +    for name in "".split(folder).chain(path.split('/')) {
+/// ```
+#[test]
+fn a_model_shares_its_pictures_with_those_beside_its_folder() {
+    let buffer = r#"{"byteLength":36,"uri":"chair.bin"}"#;
+    let of = |folder: &str, picture: &str| {
+        let text = json(buffer, 0, &format!(r#"{{"uri":"{picture}"}}"#));
+        ModelFile3d::try_new_in(folder, text.into_bytes()).expect("the file reads")
+    };
+    for folder in ["models/chair", "/models/chair/"] {
+        let mut file = of(folder, "../textures/oak.png");
+        let expected = [
+            ("models/chair/chair.bin".to_owned(), Some(36)),
+            ("models/textures/oak.png".to_owned(), None),
+        ];
+        assert_eq!(needed(&file), expected, "{folder}");
+        file.bring("models/chair/chair.bin", corners())
+            .expect("it is asked for");
+        file.bring("models/textures/oak.png", picture())
+            .expect("it is asked for");
+        let scene = file.scene().expect("every file is there");
+        assert_eq!(shown(&scene), (2.0, Some(COLOUR)), "{folder}");
+    }
+    let past_the_root = of("models/chair", "../../../oak.png");
+    assert_eq!(needed(&past_the_root).len(), 1, "only the buffer");
+}
+
+/// Red-check: a picture decoded anew for each spelling of its path.
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -            (None, Some(uri)) => ImagePlace::Beside(files.path(uri)?),
+/// +            (None, Some(uri)) => return image_of(files.at(&files.path(uri)?)?),
+/// ```
+#[test]
+fn a_picture_named_in_two_ways_is_one() {
+    let buffer = r#"{"byteLength":36,"uri":"mesh.bin"}"#;
+    let text = json(buffer, 0, r#"{"uri":"skin.png"},{"uri":"./%73kin.png"}"#)
+        .replace(r#""textures":["#, r#""textures":[{"source":1},"#)
+        .replace(
+            r#""emissiveTexture":{"index":0}"#,
+            r#""emissiveTexture":{"index":0},"occlusionTexture":{"index":1}"#,
+        );
+    let mut file = ModelFile3d::try_new(text.into_bytes()).expect("the file reads");
+    file.bring("mesh.bin", corners()).expect("it is asked for");
+    file.bring("skin.png", picture()).expect("it is asked for");
+    let scene = file.scene().expect("every file is there");
+    let material = &scene.instances()[0].material;
+    let glow = material.emissive_texture.as_ref();
+    let open = material.occlusion_texture.as_ref();
+    let of = Image::content;
+    let glow = glow.map(of).expect("the picture reads").pixel_bytes();
+    let open = open.map(of).expect("the picture reads").pixel_bytes();
+    assert_eq!(glow.map(<[u8]>::as_ptr), open.map(<[u8]>::as_ptr));
+}
+
+/// Red-check: the animations of a file in parts left out.
+/// ```diff
+/// src/scene3d/glb/files.rs
+/// -        read_model(&self.root, self.files()?, read_animations)
+/// +        read_model(&self.root, self.files()?, |_, _, _| Ok(Vec::new()))
+/// ```
+#[test]
+fn a_model_in_several_files_moves() {
+    let keys = [0.0_f32, 1.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0];
+    let keys = keys.iter().flat_map(|part| part.to_le_bytes()).collect();
+    let buffers = r#"{"byteLength":36,"uri":"mesh.bin"},{"byteLength":32,"uri":"walk.bin"}"#;
+    let text = json(buffers, 0, "")
+        .replace(
+            r#""bufferViews":["#,
+            r#""animations":[{"samplers":[{"input":1,"output":2}],
+            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"bufferViews":["#,
+        )
+        .replace(
+            r#""byteLength":36}],"#,
+            r#""byteLength":36},{"buffer":1,"byteLength":32}],"#,
+        )
+        .replace(
+            r#""type":"VEC3"}"#,
+            r#""type":"VEC3"},{"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR"},
+            {"bufferView":1,"byteOffset":8,"componentType":5126,"count":2,"type":"VEC3"}"#,
+        );
+    let mut file = ModelFile3d::try_new(text.into_bytes()).expect("the file reads");
+    file.bring("mesh.bin", corners()).expect("it is asked for");
+    file.bring("walk.bin", keys).expect("it is asked for");
+    let model = file.model().expect("every file is there");
+    let walk = model.animations().next().expect("the file has one");
+    let half = walk.scene_at(Duration::from_millis(500));
+    assert_eq!(half.instances()[0].transform.m[12], 2.0);
+}
+
+/// A container read by itself takes what its URIs hold and nothing that they only name.
+///
+/// Red-check: a buffer that names a file read out of the chunk.
+/// ```diff
+/// src/scene3d/glb/files.rs
+/// -                Some(uri) => self.named(uri),
+/// +                Some(_) if at == 0 => Some(Cow::Borrowed(self.binary)),
+/// +                Some(uri) => self.named(uri),
+/// ```
+#[test]
+fn a_container_read_by_itself_holds_what_its_uris_hold() {
+    let read = |buffer: &str, picture: &str| {
+        let buffer = format!(r#"{{"byteLength":36,"uri":"{buffer}"}}"#);
+        let picture = format!(r#"{{"uri":"{picture}"}}"#);
+        let glb = build_glb(&json(&buffer, 0, &picture), &[0; 36]);
+        Scene3d::from_glb_bytes(&glb).map(|scene| shown(&scene))
+    };
+    let buffer = format!("data:;base64,{}", base64(&corners()));
+    let inside = format!("data:image/png;base64,{}", base64(&picture()));
+    assert_eq!(read(&buffer, &inside), Ok((2.0, Some(COLOUR))));
+    assert_eq!(read(&buffer, "skin.png"), Ok((2.0, None)));
+    assert_eq!(read("mesh.bin", &inside), Err(GlbError::InvalidAccessor));
 }
 
 /// Red-check: JSON of the first version of glTF read as if it were of the second is told as a scene without

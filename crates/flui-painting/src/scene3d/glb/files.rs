@@ -22,6 +22,9 @@ use super::{
 /// has them, a folder, its assets or a server, and [`bring`](Self::bring)s each. A file that needs none, as one that
 /// holds everything as base64, is read at once.
 ///
+/// A model is read without a picture as well, so an application may pass over one it cannot get, which has no
+/// [`buffer_bytes`](NeededFile3d::buffer_bytes).
+///
 /// ```
 /// # use flui_painting::scene3d::{GlbError, Model3d, ModelFile3d};
 /// # fn load(name: &str) -> Vec<u8> { unreachable!("this file needs none: {name}") }
@@ -35,15 +38,18 @@ use super::{
 /// # assert_eq!(read(b"{}".to_vec()).err(), Some(GlbError::InvalidHeader));
 /// ```
 ///
-/// A path it states lies under the folder of the file: one that leads out of it is never answered. Where the
+/// A path it states lies under the folder of the file, or under the root [`try_new_in`](Self::try_new_in) has it stand
+/// in. One that leads out is never answered: a buffer there refuses the file, and a picture there is left out. Where the
 /// application joins it to a folder of its own disk, a link in that folder may still lead elsewhere.
 pub struct ModelFile3d {
     /// The whole container, and nothing for a `.gltf`.
     bytes: Vec<u8>,
     binary: Range<usize>,
     root: JsonObject,
+    folder: String,
     beside: BTreeMap<String, FileBeside>,
-    /// How many bytes the files that are not brought yet may have together.
+    /// How many more bytes may be brought. What the buffers state is taken from it at once, so a picture leaves them
+    /// their room.
     room: usize,
 }
 
@@ -51,7 +57,8 @@ pub struct ModelFile3d {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct NeededFile3d {
-    /// Its path from the folder of the glTF file, with `/` between the folders. It is no URI: a client that asks a
+    /// Its path from the folder of the glTF file, or from the root that is said to hold that folder, with `/` between
+    /// the names. It is no URI: a client that asks a
     /// server for it escapes it first.
     pub path: String,
     /// The fewest bytes it has where it holds a buffer, stated before it is read. `None` for a picture, whose
@@ -72,6 +79,8 @@ pub(super) struct Files<'a> {
     binary: &'a [u8],
     /// `None` for a container read by itself.
     beside: Option<&'a BTreeMap<String, FileBeside>>,
+    /// Where the file stands, from the root of the paths beside it.
+    folder: &'a str,
 }
 
 impl ModelFile3d {
@@ -82,13 +91,24 @@ impl ModelFile3d {
     /// version of glTF, [`GlbError::UnreachableFile`] where a buffer is in no file beside this one, and
     /// [`GlbError::TooLarge`] where the buffers are more than is read.
     pub fn try_new(bytes: Vec<u8>) -> Result<Self, GlbError> {
+        Self::try_new_in("", bytes)
+    }
+
+    /// The file `bytes` are where it stands in `folder`, a path with `/` from the root an application keeps its models
+    /// in. The paths it needs are from that root as well, so a model may share its pictures with those beside its folder:
+    /// `../textures/oak.png` in `models/chair` is `models/textures/oak.png`.
+    ///
+    /// # Errors
+    /// As [`try_new`](Self::try_new), for a buffer in no file under that root.
+    pub fn try_new_in(folder: &str, bytes: Vec<u8>) -> Result<Self, GlbError> {
         let is_container = bytes.starts_with(&GLB_MAGIC.to_le_bytes());
+        let read = bytes.len();
         let (bytes, binary, root) = if is_container {
             let (json, binary) = chunks(&bytes)?;
             let root = read_root(&bytes[json])?;
             (bytes, binary, root)
         } else {
-            if bytes.len() > MAX_GLB_BYTES {
+            if read > MAX_GLB_BYTES {
                 return Err(GlbError::TooLarge);
             }
             let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
@@ -98,17 +118,16 @@ impl ModelFile3d {
             }
             (Vec::new(), 0..0, root)
         };
-        let beside = files_beside(&root)?;
-        let room = MAX_GLB_BYTES - bytes.len();
+        let beside = files_beside(&root, folder)?;
         let mut stated = beside.values().filter_map(|file| file.buffer_bytes);
-        let after_buffers = stated.try_fold(room, |room, bytes| room.checked_sub(bytes));
-        after_buffers.ok_or(GlbError::TooLarge)?;
+        let room = stated.try_fold(MAX_GLB_BYTES - read, usize::checked_sub);
         Ok(Self {
             bytes,
             binary,
             root,
+            folder: folder.to_owned(),
+            room: room.ok_or(GlbError::TooLarge)?,
             beside,
-            room,
         })
     }
 
@@ -135,7 +154,9 @@ impl ModelFile3d {
         if file.buffer_bytes.is_some_and(|least| bytes.len() < least) {
             return Err(wrong());
         }
-        let before = file.bytes.as_ref().map_or(0, Vec::len);
+        // A buffer has the room it states before it is brought.
+        let before = file.bytes.as_ref().map(Vec::len);
+        let before = before.or(file.buffer_bytes).unwrap_or(0);
         let room = (self.room + before).checked_sub(bytes.len());
         self.room = room.ok_or(GlbError::TooLarge)?;
         file.bytes = Some(bytes);
@@ -168,6 +189,7 @@ impl ModelFile3d {
         Ok(Files {
             binary: &self.bytes[self.binary.clone()],
             beside: Some(&self.beside),
+            folder: &self.folder,
         })
     }
 }
@@ -186,6 +208,7 @@ impl<'a> Files<'a> {
         Self {
             binary,
             beside: None,
+            folder: "",
         }
     }
 
@@ -205,13 +228,22 @@ impl<'a> Files<'a> {
         buffers
     }
 
+    /// The file beside this one `uri` names.
+    pub(super) fn path(self, uri: &str) -> Option<String> {
+        reference::beside(self.folder, uri)
+    }
+
+    /// The bytes of the file at `path`, where it was brought.
+    pub(super) fn at(self, path: &str) -> Option<&'a [u8]> {
+        self.beside?.get(path)?.bytes.as_deref()
+    }
+
     /// The bytes `uri` holds or names.
     pub(super) fn named(self, uri: &str) -> Option<Cow<'a, [u8]>> {
         if reference::is_embedded(uri) {
             return reference::embedded_bytes(uri).map(Cow::Owned);
         }
-        let file = self.beside?.get(&reference::beside(uri)?)?;
-        file.bytes.as_deref().map(Cow::Borrowed)
+        self.at(&self.path(uri)?).map(Cow::Borrowed)
     }
 }
 
@@ -233,7 +265,7 @@ fn is_second_version(root: &JsonObject) -> bool {
 }
 
 /// The files the buffers and the textures of `root` are in.
-fn files_beside(root: &JsonObject) -> Result<BTreeMap<String, FileBeside>, GlbError> {
+fn files_beside(root: &JsonObject, folder: &str) -> Result<BTreeMap<String, FileBeside>, GlbError> {
     let list = |name| root.get(name).and_then(JsonValue::as_arr).unwrap_or(&[]);
     let mut beside = BTreeMap::<String, FileBeside>::new();
     for item in list("buffers").iter().filter(|item| !is_fallback(item)) {
@@ -243,18 +275,19 @@ fn files_beside(root: &JsonObject) -> Result<BTreeMap<String, FileBeside>, GlbEr
         if reference::is_embedded(uri) {
             continue;
         }
-        let path = reference::beside(uri);
+        let path = reference::beside(folder, uri);
         let path = path.ok_or_else(|| GlbError::UnreachableFile(uri.to_owned()))?;
         let length = whole_number(buffer, "byteLength")?.ok_or(GlbError::MalformedChunk)?;
         let file = beside.entry(path).or_default();
         file.buffer_bytes = file.buffer_bytes.max(Some(length));
     }
     // Each once, however many textures name it: a URI may be as long as the file.
-    let images = list("textures").iter().filter_map(materials::source);
-    for image in images.collect::<BTreeSet<_>>() {
-        let uri = list("images").get(image).and_then(uri);
-        let uri = uri.filter(|uri| !reference::is_embedded(uri));
-        if let Some(path) = uri.and_then(reference::beside) {
+    let pictures = list("textures").iter().filter_map(materials::source);
+    let pictures: BTreeSet<_> = pictures.collect();
+    let images = list("images").iter().enumerate();
+    for (_, image) in images.filter(|(at, _)| pictures.contains(at)) {
+        let uri = uri(image).filter(|uri| !reference::is_embedded(uri));
+        if let Some(path) = uri.and_then(|uri| reference::beside(folder, uri)) {
             beside.entry(path).or_default();
         }
     }

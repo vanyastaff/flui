@@ -48,7 +48,12 @@ beside it that are not brought yet, `bring(path, bytes)` takes one, and `model()
 ```rust
 let mut file = ModelFile3d::try_new(bytes)?;
 for needed in file.needed() {
-    file.bring(&needed.path, assets.read(&needed.path)?)?;
+    match assets.read(&needed.path) {
+        Ok(bytes) => file.bring(&needed.path, bytes)?,
+        // A picture: the model is read without it.
+        Err(_) if needed.buffer_bytes.is_none() => {}
+        Err(error) => return Err(error.into()),
+    }
 }
 let model = file.model()?;
 ```
@@ -57,23 +62,28 @@ The files come in any order, one by one or all at once, from code that waits or 
 a `data:` URL are the file's own, and are not asked for. A buffer that repeats, unpacked, what another holds
 packed by meshopt is not asked for either, and neither is a picture no texture names.
 
-### §2 A name is a path under the folder, or it is refused
+### §2 A name is a path under a root, or it is refused
 
-The path `needed()` answers has its escapes read, its folders apart by `/`, and no `.` or `..` in it. It is
+The path `needed()` answers has its escapes read, its names apart by `/`, and no `.` or `..` in it. It is
 judged after the escapes are read. A URI with a scheme, a query or a fragment, an absolute one and one that leaves
-the folder at any point name no file, and neither does a name that one system reads as another: with a `:`, a
-control character, or a dot or a space at its end. So `folder.join(path)` stays in the folder on every system,
-up to the links the folder itself holds.
+the root at any point name no file, and neither does a name that one system reads as another: with a `:`, a
+control character, a dot or a space at its end, or that of a device of Windows (`NUL`, `com1.png`). So
+`root.join(path)` stays under the root on every system, up to the links the root itself holds.
+
+The root is the folder of the file. Where several models share a folder of textures, `../textures/oak.png` is a
+valid name and leaves it, so `try_new_in("models/chair", bytes)` says where the file stands under a root the
+application chose, and the paths are from that root: `models/textures/oak.png`.
 
 A buffer out of reach refuses the file (`GlbError::UnreachableFile`), since no model can be read without it. A
 picture out of reach is left out, as one that cannot be decoded is.
 
 ### §3 The size is judged before the bytes are read
 
-`NeededFile3d::buffer_bytes` is what the file says its buffer has, so a caller may refuse it before it asks. The
-buffers of a file that are more than 256 MiB together refuse it (`GlbError::TooLarge`), and so do the files brought,
-which are counted with it: it is the limit a `.glb` has. A file shorter than its buffer is refused where it
-is brought, and named.
+`NeededFile3d::buffer_bytes` is what the file says its buffer has, so a caller may refuse it before it asks. A glTF
+file and the files brought to it have at most 256 MiB together, the limit a `.glb` has, and more is
+`GlbError::TooLarge`. What the buffers state is counted when the file is parsed, so buffers that cannot fit refuse it
+then, and a large picture brought first leaves them their room. A file shorter than its buffer is refused where
+it is brought, and named.
 
 ### §4 A picture may come later
 
@@ -85,11 +95,13 @@ application may show the shape first, bring the pictures and read the model agai
 - Good, because one piece of code reads a model on the desktop and on the web, and a test hands over bytes.
 - Good, because the reader calls no code it does not own, so nothing re-enters it.
 - Good, because what is needed can be shown, counted and fetched at the same time.
-- Bad, because the loop is the application's to write, four lines for each place it has files in.
+- Bad, because the loop is the application's to write, for each place it has files in.
 - Bad, because the bytes of all the files are held together until the `ModelFile3d` is dropped.
 - Bad, because a model read again with its pictures is another model (ADR-0601 §2): a pose of the first does not mix
   with one of the second.
-- Bad, because a file whose name has a `:` or ends with a dot is refused on systems that allow it.
+- Bad, because a file called `aux.png`, or with a `:` in its name, is refused on systems that allow it.
+- Bad, because a picture out of reach is left out without a word: the model is there without its texture. The
+  application that keeps its textures above its models has to say so with `try_new_in`.
 
 ### Confirmation
 
@@ -98,8 +110,11 @@ application may show the shape first, bring the pictures and read the model agai
   `a_file_that_does_not_fit_is_refused_and_the_one_before_it_stays`, `a_path_stays_in_the_folder_of_its_file`,
   `what_a_file_holds_as_base64_is_not_asked_for`, `a_container_may_name_files_as_well`,
   `a_file_is_asked_for_once_and_only_where_it_is_read`,
-  `buffers_past_the_limit_are_refused_before_one_is_read`, `files_past_the_limit_are_refused_together`,
+  `buffers_past_the_limit_are_refused_before_one_is_read`, `a_picture_leaves_the_buffers_their_room`,
+  `a_model_shares_its_pictures_with_those_beside_its_folder`, `a_picture_named_in_two_ways_is_one`,
+  `a_model_in_several_files_moves`, `a_container_read_by_itself_holds_what_its_uris_hold`,
   `json_of_another_version_is_refused`.
+- `scene3d_glb_packed`: `a_packed_view_is_read_from_a_file_beside_the_model`.
 
 ## Pros and cons of the options
 
@@ -122,7 +137,7 @@ application may show the shape first, bring the pictures and read the model agai
 - Good, because Filament has gone this way: `getResourceUris` (`FilamentAsset.h:161`) and `addResourceData`
   (`ResourceLoader.h:93`). Its names are the URIs as the file has them, escapes and `..` included, a size is not
   told, and a resource nobody names is taken in silence. Here a name is judged once, for every application.
-- Good, because three.js lets a URL replace the folder whole (`LoaderUtils.js:44`), which a name under the folder cannot.
+- Good, because three.js lets a URL replace the folder whole (`LoaderUtils.js:44`), which a name under the root cannot.
 - Bad, because the file is a type of its own, with a state: what was brought and what was not.
 
 ### Option 4: a map handed over with the file

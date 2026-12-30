@@ -14,6 +14,7 @@ use super::{
     coordinates::Coordinates,
     files,
     json::{JsonObject, JsonValue, extension, whole_number},
+    reference,
 };
 use crate::{paint::Image, styling::linear_to_srgb};
 
@@ -183,32 +184,39 @@ impl Default for FileMaterial {
     }
 }
 
-/// The images `list` holds or names, and `None` for one that is not at hand or cannot be read. Bytes that many
-/// of them name are decoded once.
+/// The images `list` holds or names, and `None` for one that is not at hand or cannot be read. A view and a file
+/// many of them name are decoded once, however a URI spells the path.
 fn read_images(list: &[JsonValue], buffers: &Buffers<'_>) -> Vec<Option<Image>> {
+    let files = buffers.files();
     let mut decoded = BTreeMap::new();
     let images = list.iter().map(|item| {
-        let place = image_place(item)?;
-        let image = decoded.entry(place).or_insert_with(|| match place {
-            ImagePlace::View(view) => image_of(buffers.view(view)?),
-            ImagePlace::Named(uri) => image_of(&buffers.named(uri)?),
-        });
+        let view = item.as_obj()?.get("bufferView");
+        let view = view.and_then(JsonValue::as_usize);
+        let place = match (view, files::uri(item)) {
+            (Some(view), _) => ImagePlace::View(view),
+            (None, None) => return None,
+            (None, Some(uri)) if reference::is_embedded(uri) => {
+                return image_of(&files.named(uri)?);
+            }
+            (None, Some(uri)) => ImagePlace::Beside(files.path(uri)?),
+        };
+        let image = decoded
+            .entry(place)
+            .or_insert_with_key(|place| match place {
+                ImagePlace::View(view) => image_of(buffers.view(*view)?),
+                ImagePlace::Beside(path) => image_of(files.at(path)?),
+            });
         image.clone()
     });
     images.collect()
 }
 
-/// Where the bytes of an image are.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ImagePlace<'a> {
+/// Bytes that several images may name.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ImagePlace {
     View(usize),
-    Named(&'a str),
-}
-
-fn image_place(item: &JsonValue) -> Option<ImagePlace<'_>> {
-    let view = item.as_obj()?.get("bufferView");
-    let view = view.and_then(JsonValue::as_usize).map(ImagePlace::View);
-    view.or_else(|| files::uri(item).map(ImagePlace::Named))
+    /// The path of a file beside this one.
+    Beside(String),
 }
 
 fn image_of(bytes: &[u8]) -> Option<Image> {

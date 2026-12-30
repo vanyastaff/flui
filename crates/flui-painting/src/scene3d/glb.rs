@@ -57,12 +57,12 @@ const READ_EXTENSIONS: [&str; 8] = [
     "KHR_texture_transform",
 ];
 
-/// Error returned when parsing or encoding a binary glTF 2.0 (`.glb`) container.
+/// Error returned when parsing a glTF 2.0 file (`.glb`, or `.gltf` with the files beside it) or encoding one.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum GlbError {
-    /// Header magic, version (`2`), or total byte length is invalid.
-    #[error("invalid glTF 2.0 binary (.glb) header")]
+    /// Header magic, version (`2`), or total byte length of a `.glb` is invalid, or a `.gltf` states no version `2`.
+    #[error("no glTF 2.0 file: its header or its version is invalid")]
     InvalidHeader,
     /// Chunk bounds overflow or JSON chunk is missing/malformed.
     #[error("malformed glTF 2.0 JSON or BIN chunk")]

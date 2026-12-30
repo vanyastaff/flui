@@ -24,13 +24,13 @@ fn embedded_text(uri: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case("data").then_some(text)
 }
 
-/// The path of the file `uri` names, from the folder of the file that names it: its folders apart by `/`, its
-/// escapes read, no `.` or `..` left in it.
+/// The path of the file `uri` names in a file that stands in `folder`, both from one root: its folders apart by `/`,
+/// its escapes read, no `.` or `..` left in it.
 ///
-/// `None` for what is no path under that folder: one that leaves it, an absolute one, a URI with a scheme, a query or a
-/// fragment. Also for a name one system reads as another: with a `:` or a control character, or with a dot or a
-/// space at its end, which Windows drops.
-pub(super) fn beside(uri: &str) -> Option<String> {
+/// `None` for what is no path under that root: one that leaves it, an absolute one, a URI with a scheme, a query or
+/// a fragment. Also for a name one system reads as another: with a `:` or a control character, with a dot or a
+/// space at its end, which Windows drops, or that of a [device](is_device) there.
+pub(super) fn beside(folder: &str, uri: &str) -> Option<String> {
     let written: String = trimmed(uri)
         .chars()
         .filter(|letter| !matches!(letter, '\t' | '\n' | '\r'))
@@ -42,21 +42,40 @@ pub(super) fn beside(uri: &str) -> Option<String> {
     // Judged after its escapes are read, since `%2e%2e%2f` leaves the folder as `../` does.
     let path = percent_decoded(&written)?;
     let is_strange = |letter: char| letter.is_control() || matches!(letter, ':' | '\\');
-    if path.starts_with('/') || path.ends_with('/') || path.contains(is_strange) {
+    let is_folder = matches!(path.rsplit('/').next(), Some("" | "." | ".."));
+    if path.starts_with('/') || is_folder || path.contains(is_strange) {
         return None;
     }
     let mut names = Vec::new();
-    for name in path.split('/') {
+    for name in folder.split('/').chain(path.split('/')) {
         match name {
             "" | "." => {}
             ".." => {
                 names.pop()?;
             }
-            name if name.ends_with(['.', ' ']) => return None,
+            name if name.ends_with(['.', ' ']) || is_device(name) => return None,
             name => names.push(name),
         }
     }
-    (!names.is_empty()).then(|| names.join("/"))
+    Some(names.join("/"))
+}
+
+/// Whether Windows may open a device under `name` in any folder, whatever stands after its first dot
+/// ([names of files][windows]).
+///
+/// [windows]: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
+    // The three superscripts are digits there as well.
+    let is_port = port.is_some_and(|number| {
+        let mut letters = number.chars();
+        let one = letters.next();
+        one.is_some_and(|one| matches!(one, '0'..='9' | '¹' | '²' | '³'))
+            && letters.next().is_none()
+    });
+    is_port || matches!(&*stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
 }
 
 /// `uri` without the spaces and control characters around it, which the specification has a reader drop.
