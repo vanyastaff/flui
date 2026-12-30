@@ -715,7 +715,8 @@ fn clipboard_activators(platform: TargetPlatform) -> Vec<(SingleActivator, Clipb
 }
 
 /// The chords that go back one page on `platform`: Cmd+[ on macOS and iOS,
-/// where Option+Left moves by word, Alt+Left elsewhere; `BrowserBack`
+/// where Option+Left moves by word, Alt+Left elsewhere, which a text field leaves to the route,
+/// unlike Flutter 3.50 (its caret goes to the line's start); `BrowserBack`
 /// (the mouse's back button arrives as one) and `GoBack` (Android's hardware
 /// and system Back key) everywhere.
 fn back_activators(platform: TargetPlatform) -> [SingleActivator; 3] {
