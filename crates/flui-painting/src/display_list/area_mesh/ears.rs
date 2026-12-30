@@ -148,7 +148,7 @@ impl Ears {
             (right, bottom) = (right.max(corner.x), bottom.max(corner.y));
         }
         let side = (right - left).max(bottom - top);
-        (side > 0.0).then(|| Curve {
+        (side > 0.0).then_some(Curve {
             left,
             top,
             unit: CURVE_SIDE / side,
