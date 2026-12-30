@@ -184,8 +184,8 @@ pub fn mapped_scan_code(mapped: u32) -> (u16, bool) {
 /// AltGr reads as Control and Alt, as Windows reports it, never as
 /// [`Modifiers::ALT_GRAPH`]: the two keys held at once read the same. No key
 /// state tells of Fn, which a keyboard keeps to itself.
-#[cfg(any(windows, test))]
-pub(crate) fn modifiers_of_key_states(state: impl Fn(u16) -> i16) -> Modifiers {
+#[must_use]
+pub fn modifiers_of_key_states(state: impl Fn(u16) -> i16) -> Modifiers {
     let held = [
         (vk::SHIFT, Modifiers::SHIFT),
         (vk::CONTROL, Modifiers::CONTROL),
@@ -556,9 +556,11 @@ mod surrogates {
 #[cfg(test)]
 #[test]
 fn key_states_say_which_modifiers_are_held_and_which_locks_are_on() {
+    /// Virtual keys and what `GetKeyState` answers for each; 0 for the rest.
+    type States = &'static [(u16, i16)];
     const HELD: i16 = i16::MIN;
     const ON: i16 = 1;
-    let cases: [(&str, &[(u16, i16)], Modifiers); 9] = [
+    let cases: [(&str, States, Modifiers); 9] = [
         ("nothing", &[], Modifiers::NONE),
         ("Shift", &[(vk::SHIFT, HELD)], Modifiers::SHIFT),
         ("either logo key", &[(vk::RWIN, HELD)], Modifiers::META),

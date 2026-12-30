@@ -8,7 +8,7 @@
 //! registers beside the window's own: it answers the input messages and the
 //! precision touchpad's hit test and pacing timer, and keeps each window's
 //! input (`InputWindow`: its message clock, pointer registry, touchpad
-//! viewport, hover, modifiers and the keys a keystroke leaves behind) in
+//! viewport, hover and the keys a keystroke leaves behind) in
 //! itself, keyed by the window's identity, from the class's announcement of
 //! the window to its destruction. The steps of the window's own procedure the
 //! input follows (its size, focus, paint and DPI, the modal size-and-move
@@ -61,7 +61,6 @@ use windows::Win32::{
     },
 };
 
-#[cfg(windows)]
 #[cfg(windows)]
 use self::native_views::OfAView;
 #[cfg(windows)]

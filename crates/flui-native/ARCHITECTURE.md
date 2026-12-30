@@ -348,9 +348,9 @@ trait depends on `flui-platform` instead.
     session's lock and a key the application let through), which the hook
     that handles each announces in hook order where it is complete. The
     input's state of a window (its message clock, pointer registry, touchpad
-    viewport, hover, modifiers, dead keys and a pending surrogate) is its
+    viewport, hover, dead keys and a pending surrogate) is its
     own; what the window, drag and drop and haptics read of it the owner
-    names (`WindowInputs`: the hover, the modifiers, the kind of a press, a
+    names (`WindowInputs`: the hover, the kind of a press, a
     pen in range), read-only, through the class on their thread
     (`owner::windows::window_inputs`). The text services' state of a window
     is theirs too; the window hands out its text-store host through the
@@ -4868,7 +4868,8 @@ canonical getModifierState observations, including AltGraph and toggle states,
 alongside the four convenience booleans. Supported legacy Hyper/Super modifiers
 normalize to Meta. No source inference from Ctrl+Alt, AltRight or a named-key
 sequence is made; raw facts remain distinct from widget command interpretation
-(ADR-0201). Native observation completeness is not implied by the owned DTO.
+(ADR-0201). What each native host observes is the keyboard row of
+`platform-parity.toml`.
 
 The browser page's `observed-modifiers`, `modifier-getter-reentry` and
 `modifier-getter-retirement` controls tested registered DOM delivery through public
