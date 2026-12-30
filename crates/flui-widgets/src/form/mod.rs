@@ -34,7 +34,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::CreationSite;
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_semantics::SemanticsRole;
 use flui_view::EventContextError;
 use flui_view::element::ElementKind;
@@ -223,7 +223,8 @@ impl FormHandle {
             return Ok(true);
         }
         if let Some(node) = self.first_error_to_focus() {
-            let _ = node.request_focus();
+            // As Tab goes there: the focus is shown after a press too, and what shows it is in view.
+            let _ = node.request_focus_with(FocusCause::Traversal);
         }
         Ok(false)
     }
