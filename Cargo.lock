@@ -1501,6 +1501,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "draco-core"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49b16a244899f837fdaf088053be8d2848861d66eee6e9857e8f20b28323b7a3"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "drm"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2486,6 +2495,7 @@ dependencies = [
  "color",
  "criterion",
  "cursor-icon",
+ "draco-core",
  "fast_image_resize",
  "fdeflate",
  "flui-foundation",

@@ -422,6 +422,8 @@ mod scene3d_contract;
 mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_draco.rs"]
+mod scene3d_glb_draco;
 #[path = "scene3d_glb_layout.rs"]
 mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
