@@ -355,6 +355,16 @@ impl WorkTrack {
         }
     }
 
+    /// The number of the oldest segment the ring still holds an entry of, or of the next one where it
+    /// holds none.
+    #[must_use]
+    pub fn oldest_segment(&self) -> u64 {
+        let ring = self.ring.borrow();
+        ring.closed
+            .front()
+            .map_or(ring.last_segment.saturating_add(1), |entry| entry.segment)
+    }
+
     /// The closed entries after `since`, oldest first: at most `max_entries` of them, and no more
     /// than hold `max_events` together, though always one where one is there.
     #[must_use]
