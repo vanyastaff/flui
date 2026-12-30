@@ -151,7 +151,7 @@ pub(crate) struct ScrollableHooks {
 pub(super) enum PendingScrollCommand {
     /// Drive the fling controller through a curve/duration tween to
     /// `target_pixels` (already clamped to `[min_scroll_extent,
-    /// max_scroll_extent]` by [`ScrollController::animate_to`]).
+    /// max_scroll_extent]` by [`ScrollController::animate_toward`]).
     AnimateTo {
         target_pixels: f64,
         /// The offset the run goes to once the content reaches so far: `target_pixels`, or an offset
@@ -314,6 +314,20 @@ impl ScrollController {
     /// where a wheel tick over a scrollbar of it goes.
     pub(crate) fn wheel_port(&self) -> Option<Rc<WheelPort>> {
         self.hooks().map(|hooks| Rc::clone(&hooks.wheel))
+    }
+
+    /// Takes `page` for the one a viewport squeezed to nothing opens on, and tells who follows the
+    /// position. Answers whether the viewport is squeezed so.
+    pub(super) fn take_page_while_collapsed(&self, page: f64) -> Result<bool, MutatedDuringBuild> {
+        if self.position.cached_page().is_none() {
+            return Ok(false);
+        }
+        self.check_build()?;
+        let is_taken = self.position.set_cached_page_while_collapsed(page);
+        if is_taken {
+            self.writer.notify();
+        }
+        Ok(is_taken)
     }
 
     /// Refuse a mutation while the attached scrollable's UI runtime builds.

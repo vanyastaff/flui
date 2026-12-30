@@ -318,7 +318,7 @@ impl PageController {
     pub fn jump_to_page(&self, page: usize) -> Result<(), MutatedDuringBuild> {
         let page_f = page as f64;
         let position = self.scroll.position();
-        if position.set_cached_page_while_collapsed(page_f) {
+        if self.scroll.take_page_while_collapsed(page_f)? {
             return Ok(());
         }
         if position.has_applied_viewport_dimension() {
@@ -336,7 +336,7 @@ impl PageController {
 
     /// Animates to `page` over `duration`, easing through `curve` — page →
     /// pixels via the guarded [`ScrollMetrics::pixels_from_page`] formula,
-    /// then delegates to [`ScrollController::animate_to`].
+    /// then runs as [`ScrollController::animate_to`] does.
     ///
     /// The same three cases as [`jump_to_page`](Self::jump_to_page): a page requested while the
     /// viewport is collapsed just overwrites the cached page (there is no
@@ -344,13 +344,8 @@ impl PageController {
     /// layout has committed a real dimension updates the pending startup
     /// page, and only a real, established dimension actually starts a run.
     ///
-    /// The target page is **not** bounds-checked against the attached
-    /// pager's page count, and the page-to-pixels conversion never clamps
-    /// `page` either. [`ScrollController::animate_to`]'s own clamp to
-    /// `[min_scroll_extent, max_scroll_extent]` is what stops the run at the
-    /// last/first real page instead of overshooting past it — see
-    /// [`next_page`](Self::next_page)/[`previous_page`](Self::previous_page)'s
-    /// docs for the resulting end-of-range behavior.
+    /// A page past the last one is where the pager would go if it had it: the run ends at the end of the
+    /// range, on the last page, and on `page` itself where that many pages come before it is over.
     ///
     /// # Errors
     ///
@@ -364,13 +359,11 @@ impl PageController {
     ) -> Result<(), MutatedDuringBuild> {
         let page_f = page as f64;
         let position = self.scroll.position();
-        if position.set_cached_page_while_collapsed(page_f) {
+        if self.scroll.take_page_while_collapsed(page_f)? {
             return Ok(());
         }
         if position.has_applied_viewport_dimension() {
             let metrics = ScrollMetrics::from(&position);
-            let last = self.page_count().map(|count| count.saturating_sub(1));
-            let page_f = last.map_or(page_f, |last| page_f.min(last as f64));
             // The page's own offset, which an unpadded pager may be short of until it has more pages.
             let pixels = metrics.pixels_from_page(self.viewport_fraction(), page_f);
             self.scroll.animate_toward(pixels, duration, curve)
@@ -388,11 +381,7 @@ impl PageController {
     /// A no-op before the first layout, when there is no page to turn from
     /// yet.
     ///
-    /// The requested page is not clamped to the attached pager's last page.
-    /// Past it, [`animate_to_page`](Self::animate_to_page)'s delegated
-    /// [`ScrollController::animate_to`] clamps the resulting pixel target to
-    /// `max_scroll_extent`, so the run visibly stops AT the last page instead
-    /// of scrolling past it.
+    /// From the last page there is none, so the pager stays.
     ///
     /// # Errors
     ///
@@ -405,7 +394,11 @@ impl PageController {
         let Some(page) = self.heading_page(self.page_count()) else {
             return Ok(());
         };
-        self.animate_to_page((page.round() + 1.0).max(0.0) as usize, duration, curve)
+        let next = (page.round() + 1.0).max(0.0) as usize;
+        let last = self
+            .page_count()
+            .map_or(next, |count| count.saturating_sub(1));
+        self.animate_to_page(next.min(last), duration, curve)
     }
 
     /// Animates backward one page, from the page the pager is on its way to
@@ -880,7 +873,7 @@ pub struct PageViewState {
     /// possible or stops being: its enablement follows the controller's
     /// position, which changes with no rebuild.
     turns_change: ChangeNotifier,
-    /// How many pages the last build showed, written by `build` alone. The
+    /// The pages of the view, written as a view is taken and as it is built. The
     /// listener and the page action read it, and the controller reads it
     /// through `page_count_attachment` while this pager is attached.
     page_count: Rc<Cell<Pages>>,
@@ -967,6 +960,38 @@ impl PageViewState {
         }
     }
 
+    /// Follows the controller of `view` instead of the one before.
+    fn follow_controller(&mut self, view: &PageView) {
+        // No explicit controller in this build: keep the state-owned
+        // default (and its live subscription) across the rebuild — see
+        // `PageView::controller`'s docs for why this must NOT unconditionally
+        // adopt a fresh default every build.
+        let Some(new_controller) = &view.controller else {
+            return;
+        };
+
+        // Detect an actual controller SWAP by listenable identity — mirrors
+        // `AnimatedBehavior::on_view_updated`'s `Rc::ptr_eq` guard
+        // (`crates/flui-view/src/element/behavior.rs`): a rebuild that hands
+        // back the SAME controller (by far the common case when one IS
+        // explicitly supplied) must not tear down and rebuild the
+        // subscription.
+        let old_listenable = self.controller.listenable();
+        let new_listenable = new_controller.listenable();
+        let controller_swapped = !std::rc::Rc::ptr_eq(&old_listenable, &new_listenable);
+
+        self.controller = new_controller.clone();
+
+        if controller_swapped {
+            self.snap = page_snap(&self.controller);
+            // The subscription withdraws through its own channel: another
+            // controller's registrations cannot detach somebody else's.
+            drop(self.page_listener.take());
+            drop(self.page_count_attachment.take());
+            self.register_page_listener();
+        }
+    }
+
     /// Tells who offers the turns when which are possible changed.
     fn turns_moved(&self) {
         let turns = possible_turns(&self.controller, self.page_count.get().count);
@@ -984,8 +1009,6 @@ impl PageViewState {
     /// [`did_update_view`](ViewState::did_update_view) remove from the exact
     /// listenable this registered on.
     fn register_page_listener(&mut self) {
-        let position = self.controller.position();
-        let viewport_fraction = self.controller.viewport_fraction();
         let last_reported = Rc::clone(&self.last_reported_page);
         let has_callback = Rc::clone(&self.has_callback);
         let controller = self.controller.clone();
@@ -997,9 +1020,10 @@ impl PageViewState {
 
         let listenable = self.controller.listenable();
         let listener_id = listenable.listen(std::rc::Rc::new(move || {
-            if !position.has_applied_viewport_dimension() {
+            // Nobody knows before the first layout.
+            let Some(page) = controller.page() else {
                 return;
-            }
+            };
             // Before anything else: the turns an action offers follow the
             // position whether or not a page was crossed or anyone listens.
             let pages = page_count.get().count;
@@ -1007,14 +1031,7 @@ impl PageViewState {
             if offered_turns.replace(turns) != turns {
                 turns_change.notify_listeners();
             }
-            let metrics = ScrollMetrics::from(&position);
-            // The guarded `page` formula clamps its numerator to >= 0.0
-            // before dividing, so `round()` never yields a negative value —
-            // the `.max(0.0)` here is belt-and-suspenders against a
-            // negative-zero rounding artifact, not a real overflow guard.
-            let page = current_page(&metrics, viewport_fraction, Some(pages))
-                .round()
-                .max(0.0) as i64;
+            let page = page.round().max(0.0) as i64;
             if page != last_reported.get() {
                 last_reported.set(page);
                 if has_callback.get() {
@@ -1149,39 +1166,12 @@ impl ViewState<PageView> for PageViewState {
             .clone_from(&new_view.on_page_changed);
         self.has_callback.set(new_view.on_page_changed.is_some());
 
-        // Another count offers other turns from the same place, and a place that layout moves is
-        // heard of by the position's listener.
         self.page_count.set(Pages::of(new_view));
+
+        self.follow_controller(new_view);
+        // Other pages and another controller offer other turns; a place that layout moves is heard of
+        // by the position's listener.
         self.turns_moved();
-
-        // No explicit controller in this build: keep the state-owned
-        // default (and its live subscription) across the rebuild — see
-        // `PageView::controller`'s docs for why this must NOT unconditionally
-        // adopt a fresh default every build.
-        let Some(new_controller) = &new_view.controller else {
-            return;
-        };
-
-        // Detect an actual controller SWAP by listenable identity — mirrors
-        // `AnimatedBehavior::on_view_updated`'s `Rc::ptr_eq` guard
-        // (`crates/flui-view/src/element/behavior.rs`): a rebuild that hands
-        // back the SAME controller (by far the common case when one IS
-        // explicitly supplied) must not tear down and rebuild the
-        // subscription.
-        let old_listenable = self.controller.listenable();
-        let new_listenable = new_controller.listenable();
-        let controller_swapped = !std::rc::Rc::ptr_eq(&old_listenable, &new_listenable);
-
-        self.controller = new_controller.clone();
-
-        if controller_swapped {
-            self.snap = page_snap(&self.controller);
-            // The subscription withdraws through its own channel: another
-            // controller's registrations cannot detach somebody else's.
-            drop(self.page_listener.take());
-            drop(self.page_count_attachment.take());
-            self.register_page_listener();
-        }
     }
 
     fn dispose(&mut self) {

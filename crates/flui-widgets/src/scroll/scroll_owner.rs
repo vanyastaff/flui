@@ -366,6 +366,12 @@ struct Residual {
     device_pixel_ratio: DevicePixelRatio,
 }
 
+/// Where a leaf stood as its position last notified, in a viewport of some length.
+struct Told {
+    metrics: ScrollMetrics,
+    snap: Option<SharedSnapPolicy>,
+}
+
 /// See the [module](self) documentation.
 pub(crate) struct ScrollOwner {
     /// This owner, for the runs it starts.
@@ -402,9 +408,10 @@ pub(crate) struct ScrollOwner {
     /// policy at its release.
     contact_origin: Cell<Option<(InputSequenceId, f64)>>,
     driving: RefCell<Option<Driving>>,
-    /// The offset and the extents the position last notified with, which tell whether new extents
+    /// The offset and the extents the position last notified with, and the snap policy it was placed
+    /// under, which tell whether new extents
     /// moved what this leaf rests on ([`settle_at_new_extents`](Self::settle_at_new_extents)).
-    told: Cell<Option<ScrollMetrics>>,
+    told: Cell<Option<Told>>,
     /// The key that holds the keyboard sequence open.
     keyboard: RefCell<Option<KeyHold>>,
     /// The drag autoscrolling this leaf, and the sequence its frames step.
@@ -669,6 +676,7 @@ impl ScrollOwner {
             *successor.driving.borrow_mut() = driving;
             *successor.keyboard.borrow_mut() = keyboard;
             *successor.autoscroll.borrow_mut() = autoscroll;
+            successor.told.set(self.told.take());
         }
         self.retire();
     }
@@ -1340,12 +1348,21 @@ impl ScrollOwner {
     /// ([`follow_extents`](Self::follow_extents)).
     pub(crate) fn follow_content_extents(self: &Rc<Self>) {
         let mut failure = FirstPanic::new();
-        let now = ScrollMetrics::from(&self.controller.position());
-        let before = self.told.replace(Some(now));
-        if !self.follow_extents(&mut failure)
-            && let Some(before) = before
-        {
-            self.settle_at_new_extents(&before, &now, &mut failure);
+        let is_followed = self.follow_extents(&mut failure);
+        let position = self.controller.position();
+        // A pager squeezed to nothing has no place: seen again, it is where it stood before.
+        if position.cached_page().is_none() {
+            let now = ScrollMetrics::from(&position);
+            let snap = self.snap();
+            let told = Told { metrics: now, snap };
+            let before = self.told.replace(Some(told));
+            if let Some(before) = &before
+                && !is_followed
+            {
+                self.settle_at_new_extents(before, &now, &mut failure);
+            }
+            // The last of a policy is user code to drop.
+            failure.retire(before);
         }
         failure.resume();
     }
@@ -1355,27 +1372,36 @@ impl ScrollOwner {
     /// that was elsewhere, as a jump puts it, stays where it is.
     fn settle_at_new_extents(
         self: &Rc<Self>,
-        before: &ScrollMetrics,
+        before: &Told,
         now: &ScrollMetrics,
         failure: &mut FirstPanic,
     ) {
         let ends = |metrics: &ScrollMetrics| {
             [metrics.min_scroll_extent, metrics.max_scroll_extent].map(f64::to_bits)
         };
-        if ends(before) == ends(now) || !self.alive.get() || self.in_pass() || !self.rests() {
+        let is_free =
+            || self.alive.get() && !self.in_pass() && self.rests() && !self.awaits_settle();
+        if ends(&before.metrics) == ends(now) || !is_free() {
             return;
         }
-        let Some(snap) = self.snap() else {
+        let (Some(old), Some(new)) = (&before.snap, self.snap()) else {
             return;
         };
-        let is_on_target = |metrics: &ScrollMetrics| {
-            (snap_target(&*snap, metrics, 0.0, metrics.pixels) - metrics.pixels).abs() < AT_TARGET
+        let is_on_target = |snap: &SharedSnapPolicy, metrics: &ScrollMetrics| {
+            let target = snap_target(&**snap, metrics, 0.0, metrics.pixels);
+            (target - metrics.pixels).abs() < AT_TARGET
         };
-        // The policy is user code.
-        let leaves_it = failure.contain(|| is_on_target(before) && !is_on_target(now));
-        if leaves_it != Some(true) || self.awaits_settle() {
-            return;
+        // The policy is user code, which may move the leaf or replace its owner.
+        let leaves_it =
+            failure.contain(|| is_on_target(old, &before.metrics) && !is_on_target(&new, now));
+        failure.retire(new);
+        if leaves_it == Some(true) && is_free() {
+            self.settle_from_rest(failure);
         }
+    }
+
+    /// Settles this leaf as a release from rest would, as a scroll of its own.
+    fn settle_from_rest(self: &Rc<Self>, failure: &mut FirstPanic) {
         let Some(id) = self.mint() else {
             return;
         };
@@ -1414,10 +1440,14 @@ impl ScrollOwner {
         if shown.cached_page().is_some() {
             // A viewport of no length shows no motion: the pager is on the page the run was
             // going to when it is seen again, and a page asked for meanwhile is not run over.
-            if let Some((target, viewport)) = run.aim() {
-                let _ = shown.rest_at_while_collapsed(target, viewport);
-            }
+            let is_moved = run
+                .aim()
+                .is_some_and(|(target, viewport)| shown.rest_at_while_collapsed(target, viewport));
             self.end_run(&sequence, &run, failure);
+            if is_moved {
+                // Who heard of the collapse before this owner did read the page the run was over.
+                failure.contain(|| self.writer().notify());
+            }
             return true;
         }
         let release = match &run.course {
@@ -2436,7 +2466,7 @@ impl ScrollOwner {
         device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> ActionOutcome {
-        let in_motion = self.runs_motion() || self.fling.status().is_directional();
+        let in_motion = self.runs_motion() || self.fling.is_animating();
         if cause == ScrollCause::Programmatic {
             // A reveal stops the motion even where the target already shows.
             self.stop_motion(failure);

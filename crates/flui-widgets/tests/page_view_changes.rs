@@ -1,6 +1,7 @@
 //! A `PageView` whose pages change in number or whose size goes away stays on a page: under way,
 //! at rest at the end of its range, and squeezed to nothing.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, curves};
@@ -8,10 +9,13 @@ use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{HeldPointer, Role, Tester, find};
+use flui_testing::scenario::{HeldPointer, Role, Tester, find, matcher::exists};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
-use flui_widgets::{Center, ColoredBox, PageController, PageView, SizedBox, ViewportFraction};
+use flui_widgets::{
+    AnchorSnap, Center, ColoredBox, PageController, PageView, ScrollController, ScrollView,
+    SingleChildScrollView, SizedBox, ViewportFraction,
+};
 
 use crate::common::{LaidOut, lay_out, pager_alternatives, tight};
 
@@ -59,8 +63,8 @@ fn pixels(controller: &PageController) -> f64 {
 /// Red-check: let a leaf at rest stay where new extents leave it.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        if leaves_it != Some(true) || self.awaits_settle() {
-/// +        if leaves_it != Some(false) || self.awaits_settle() {
+/// -        if leaves_it == Some(true) && is_free() {
+/// +        if leaves_it == Some(false) && is_free() {
 /// ```
 #[test]
 fn a_pager_at_its_end_comes_to_rest_on_a_page_as_more_come() {
@@ -80,8 +84,8 @@ fn a_pager_at_its_end_comes_to_rest_on_a_page_as_more_come() {
 /// Red-check: settle a leaf wherever it stood.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        let leaves_it = failure.contain(|| is_on_target(before) && !is_on_target(now));
-/// +        let leaves_it = failure.contain(|| !is_on_target(now));
+/// -            failure.contain(|| is_on_target(old, &before.metrics) && !is_on_target(&new, now));
+/// +            failure.contain(|| !is_on_target(&new, now));
 /// ```
 #[test]
 fn a_pager_put_between_pages_stays_there_as_more_come() {
@@ -91,10 +95,52 @@ fn a_pager_put_between_pages_stays_there_as_more_come() {
     let scroll = controller.scroll_controller();
     scroll.jump_to(100.0).expect("no build runs");
     t.settle();
-    t.replace_root(pager(&controller, 3, WINDOW));
-    t.settle();
-    assert_eq!(pixels(&controller), 100.0);
+    // Also through a time with no room at all.
+    for (count, width) in [(3, WINDOW), (3, 0.0), (4, WINDOW)] {
+        t.replace_root(pager(&controller, count, width));
+        t.settle();
+        let place = if width > 0.0 { 100.0 } else { 0.0 };
+        assert_eq!(pixels(&controller), place, "{count} pages, {width} wide");
+    }
     t.finish();
+}
+
+/// Anchors that change with the content, and a list turned around as it grows, leave none of them
+/// behind: where the list stood is judged by the anchors it stood under.
+///
+/// Red-check: judge it by the anchors there are now.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            failure.contain(|| is_on_target(old, &before.metrics) && !is_on_target(&new, now));
+/// +            failure.contain(|| is_on_target(&new, &before.metrics) && !is_on_target(&new, now));
+/// ```
+/// Red-check: forget it as the scroll view is given another configuration.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            successor.told.set(self.told.take());
+/// +            successor.told.set(None);
+/// ```
+#[test]
+fn a_list_at_its_last_anchor_goes_to_one_of_the_anchors_of_its_new_content() {
+    for turns_around in [false, true] {
+        let controller = ScrollController::new();
+        let list = |last: f64, reversed| {
+            let anchors = AnchorSnap::try_new([0.0, 500.0, last]).expect("finite anchors");
+            let list = SingleChildScrollView::new()
+                .controller(controller.clone())
+                .reverse(reversed)
+                .snap_policy(Rc::new(anchors))
+                .child(SizedBox::new(WINDOW, WINDOW + last));
+            Constrain::tight(Size::new(WINDOW, WINDOW)).child(list)
+        };
+        let mut t = Tester::mount(list(600.0, false));
+        controller.jump_to(600.0).expect("no build runs");
+        t.settle();
+        t.replace_root(list(900.0, turns_around));
+        t.settle();
+        assert_eq!(controller.pixels(), 500.0, "turned around: {turns_around}");
+        t.finish();
+    }
 }
 
 /// A turn, and the settle of a drag let go, end on the page they went to once the pager has the room.
@@ -224,5 +270,55 @@ fn a_finger_beside_the_menu_button_of_a_pager_turns_the_page() {
         t.settle();
         assert_eq!(controller.page(), Some(1.0), "from {y}");
     }
+    t.finish();
+}
+
+/// Red-check: keep a turn made without room to the pager.
+/// ```diff
+/// src/scroll/scroll_controller.rs
+/// -            self.writer.notify();
+/// +            let _ = &self.writer;
+/// ```
+#[test]
+fn a_turn_of_a_pager_squeezed_to_nothing_changes_the_turns_it_offers() {
+    let controller = on(0, 1.0);
+    let mut laid = lay_out(pager(&controller, 3, 0.0), tight(WINDOW, WINDOW));
+    laid.enable_semantics();
+    laid.tick();
+    assert_eq!(turns(&laid), ["Next page"]);
+    for _ in 0..3 {
+        controller.next_page(TURN, ease()).expect("no build runs");
+    }
+    laid.tick();
+    assert_eq!(turns(&laid), ["Previous page"]);
+    // A turn past the last page asked for none.
+    laid.pump_widget(pager(&controller, 5, 0.0));
+    laid.tick();
+    assert_eq!(controller.page(), Some(2.0));
+    assert_eq!(turns(&laid), ["Previous page", "Next page"]);
+}
+
+/// Red-check: leave who follows the pager with the page it was over.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -                failure.contain(|| self.writer().notify());
+/// +                let _ = self.writer();
+/// ```
+#[test]
+fn a_pager_squeezed_to_nothing_as_it_turns_says_the_page_it_turns_to() {
+    let controller = on(0, 1.0);
+    let mut t = Tester::mount(pager(&controller, 3, WINDOW));
+    t.settle();
+    controller
+        .animate_to_page(1, TURN, ease())
+        .expect("no build runs");
+    t.pump_for(Duration::from_millis(48));
+    t.expect(&find::text("Page 1 of 3"), exists());
+    t.replace_root(pager(&controller, 3, 0.0));
+    t.settle();
+    assert_eq!(controller.page(), Some(1.0));
+    t.expect(&find::text("Page 2 of 3"), exists());
+    t.replace_root(pager(&controller, 3, WINDOW));
+    t.settle();
     t.finish();
 }

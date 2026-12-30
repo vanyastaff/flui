@@ -243,12 +243,12 @@ impl<'a> Run<'a> {
 
     /// Asks for `page`.
     fn go_to(&mut self, page: usize) {
-        self.asked = page.min(self.pages - 1);
+        self.asked = page;
         self.page = self.page_at(self.offset(page));
     }
 
     fn next(&mut self) {
-        self.go_to(self.page + 1);
+        self.go_to((self.page + 1).min(self.pages - 1));
     }
 
     /// The pages that share the end with the last one are no place to go back to.
@@ -455,15 +455,15 @@ impl<'a> Run<'a> {
             "the page after {step:?}, at {}",
             self.pixels()
         );
-        if !self.is_open {
-            return;
-        }
         let told = std::mem::take(&mut *self.told.borrow_mut());
         for page in told {
             assert_ne!(page, self.last_told, "told twice after {step:?}");
             self.last_told = page;
         }
         assert_eq!(self.last_told, self.page, "the page told after {step:?}");
+        if !self.is_open {
+            return;
+        }
         let label = format!("Page {} of {}", self.page + 1, self.pages);
         self.tester.expect(&find::text(label), exists());
 
