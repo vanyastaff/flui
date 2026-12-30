@@ -25,6 +25,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::panic::Location;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -123,4 +124,26 @@ impl Drop for Goals {
             self.made_at
         );
     }
+}
+
+/// How many random cases a property draws: `usual`, or that many times the
+/// `FLUI_CASES_TIMES` of the environment, for a deeper run.
+///
+/// The nightly run of `fuzz.yml` sets it. It is a factor and not a count, as
+/// `PROPTEST_CASES` is, because a case of one property costs a hundred cases
+/// of another, and each names its own `usual`.
+///
+/// # Panics
+///
+/// If the variable holds anything but a whole number from 1: a deep run that
+/// was asked for and drew the usual cases would pass and say nothing.
+#[must_use]
+pub fn cases(usual: u32) -> u32 {
+    let Some(times) = std::env::var_os("FLUI_CASES_TIMES") else {
+        return usual;
+    };
+    let times = times.to_str().and_then(|times| times.parse().ok());
+    let times: NonZeroU32 =
+        times.expect("FLUI_CASES_TIMES must be a whole number from 1, the factor of the cases");
+    usual.saturating_mul(times.get())
 }

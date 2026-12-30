@@ -10,6 +10,8 @@ use flui::testing::golden::{self, Held};
 use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
 
+mod crossing_planes_readback;
+
 /// Whether the run requires every golden to be verified.
 fn required() -> bool {
     std::env::var_os("FLUI_REQUIRE_GOLDENS").is_some()

@@ -62,9 +62,13 @@ impl ViewState<Probe> for ProbeState {
 /// `Offstage`, not unmount. The same contract as above, proven this time via
 /// a `StatefulView`'s `create_state` count rather than a builder-call count.
 ///
-/// Red-check: key each tab's `Offstage` subtree by `(index, current_index)`
-/// instead of `index` alone (forcing a fresh element on every switch) — this
-/// test's `created.get() == 1` assertion fails (would read `2`).
+/// Red-check: build the active tab's content alone (an inactive one is an
+/// empty box), and tab 0's state is created again.
+/// ```diff
+/// src/tab_scaffold.rs
+/// -                    let content = if build_tab {
+/// +                    let content = if active {
+/// ```
 pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
     let created = Rc::new(Cell::new(0_u32));
     let created_for_closure = Rc::clone(&created);

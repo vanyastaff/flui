@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_protocol::app::{AppConfigReading, AppMemoryReading};
+use flui_protocol::audit::TextScaleParams;
+use flui_protocol::check::CheckParams;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::explore::ExploreParams;
@@ -1078,7 +1080,9 @@ impl Driver {
                     .capabilities
                     .as_ref()
                     .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
-                let mut params = RecordParams::input(Some(window)).keep_text(options.keep_text);
+                let mut params = RecordParams::input(Some(window))
+                    .keep_text(options.keep_text)
+                    .beside_calls();
                 if native {
                     params.layers.push(RecordLayer::Native);
                 }
@@ -1519,6 +1523,17 @@ impl Driver {
         Ok(window)
     }
 
+    /// Run `run` with `window` as the one the driver, as a connection, drives: a composed method
+    /// that names its window is run over the connection, whose own window stands again after it.
+    pub(crate) fn connected_to<T>(
+        &mut self,
+        window: WindowId,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let own = self.connection_window.replace(window);
+        self.run_then(run, |driver| driver.connection_window = own)
+    }
+
     /// The OS lane the session's OS input goes through, when it has one.
     #[must_use]
     pub fn lane_name(&self) -> Option<&str> {
@@ -1596,7 +1611,7 @@ where
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's
-/// timeout, an input sequence's span, a gesture's act timeout, an exploration. A window method's own parameters
+/// timeout, an input sequence's span, a gesture's act timeout, an exploration or a check. A window method's own parameters
 /// say it ([`Addressed::holds_for`](flui_protocol::method::Addressed::holds_for)); a frame or
 /// settle wait holds for its timeout.
 fn holds_for(method: &str, params: &Value) -> Duration {
@@ -1616,6 +1631,15 @@ fn holds_for(method: &str, params: &Value) -> Duration {
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
         method::InputPerformActions::NAME => return held::<InputParams>(params),
+        method::AuditTextScale::NAME => {
+            return serde_json::from_value::<TextScaleParams>(params.clone())
+                .map_or(Duration::ZERO, |params| params.holds_for());
+        }
+        method::AppCheck::NAME => {
+            // None at all are the defaults, as the run reads them.
+            return serde_json::from_value::<Option<CheckParams>>(params.clone())
+                .map_or(Duration::ZERO, |p| p.unwrap_or_default().holds_for());
+        }
         method::AppExplore::NAME => {
             // None at all are the defaults, as the run reads them.
             return serde_json::from_value::<Option<ExploreParams>>(params.clone())

@@ -134,6 +134,7 @@ pub mod executor;
 pub mod file;
 mod flag_set;
 pub mod haptics;
+mod held_engine;
 pub mod http;
 pub mod input;
 pub mod launch;
@@ -154,8 +155,11 @@ mod target_platform;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
+mod told;
 pub mod transfer;
 mod unsupported;
+pub mod video;
+pub mod web_page;
 pub mod window;
 
 /// Popups past a window's edge (ADR-0536): where one goes beside its anchor,
@@ -219,6 +223,7 @@ pub use system_navigation::{
 pub use target_platform::TargetPlatform;
 pub use text::ime::ImeEvent;
 pub use text::input::PlatformTextInput;
+pub use told::Told;
 pub use transfer::clipboard::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError,
     ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,

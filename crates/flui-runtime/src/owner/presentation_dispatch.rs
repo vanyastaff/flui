@@ -286,6 +286,8 @@ impl PendingWindowState {
             runtime.hold_keyboard_inset_for(id, insets.keyboard());
         }
         first.contain(|| {
+            let shown_brightness = (self.brightness)
+                .and_then(|brightness| runtime.observe_brightness_for(id, brightness));
             if let Some(source) = runtime.media_query_for(id) {
                 // A floating keyboard's frame is where it comes to rest,
                 // published at once and beside the media data (ADR-0373).
@@ -308,7 +310,7 @@ impl PendingWindowState {
                             data.view_insets = keyboard.target();
                         }
                     }
-                    if let Some(brightness) = self.brightness {
+                    if let Some(brightness) = shown_brightness {
                         data.platform_brightness = brightness;
                     }
                 });

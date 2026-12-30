@@ -43,6 +43,8 @@ pub(super) struct Goldens {
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Told {
     matching: usize,
+    /// Drawn on another adapter than their references, and like them.
+    alike: usize,
     blessed: Vec<PathBuf>,
     differing: Vec<PathBuf>,
     unverified: Vec<PathBuf>,
@@ -137,6 +139,7 @@ impl Told {
             let path = path.strip_prefix(directory).unwrap_or(path).to_owned();
             match outcome {
                 "matches" | "unchanged" => told.matching += 1,
+                "alike" => told.alike += 1,
                 "blessed" => told.blessed.push(path),
                 "differs" => told.differing.push(path),
                 // A word of a later flui is not one that verified the frame.
@@ -150,6 +153,7 @@ impl Told {
     fn line(&self) -> String {
         let counts = [
             (self.matching, "match", "matches"),
+            (self.alike, "look alike", "looks alike"),
             (self.blessed.len(), "taken", "taken"),
             (self.differing.len(), "differ", "differs"),
             (self.unverified.len(), "not verified", "not verified"),
@@ -173,6 +177,7 @@ mod tests {
                    differs\t/app/tests/goldens/b.png\n\
                    blessed\t/app/tests/goldens/c.png\n\
                    unverified\t/other/d.png\n\
+                   alike\t/app/tests/goldens/f.png\n\
                    unchanged\t/app/tests/goldens/b.png\n\
                    differs\t/app/tests/goldens/e.png\n";
         let told = Told::of(log, Path::new("/app"));
@@ -180,6 +185,7 @@ mod tests {
             told,
             Told {
                 matching: 2,
+                alike: 1,
                 blessed: vec!["tests/goldens/c.png".into()],
                 differing: vec!["tests/goldens/e.png".into()],
                 unverified: vec!["/other/d.png".into()],
@@ -187,7 +193,7 @@ mod tests {
         );
         assert_eq!(
             told.line(),
-            "Goldens: 2 match, 1 taken, 1 differs, 1 not verified"
+            "Goldens: 2 match, 1 looks alike, 1 taken, 1 differs, 1 not verified"
         );
     }
 }

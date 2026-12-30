@@ -23,22 +23,23 @@
 //!
 //! - a word is wider than the line, and is cut, or nothing before it on its line has
 //!   a width, and Parley ends no line before its pen has moved;
-//! - a line ends inside a word, after a hyphen or between ideographs: the cluster
-//!   at the edge is shaped again on its own and may come out wider. After a space
-//!   the same happens to the space, which hangs past the end of its line.
+//! - a line ends inside a word at an edge that changes a cluster beside it, as after a
+//!   hyphen the face kerns: the cluster is shaped again on its own there and may come out
+//!   wider. After a space the same happens to the space, which hangs past the end of its
+//!   line.
 //!
 //! Parley's breaker is asked there.
 
 use flui_foundation::ShortSort as _;
 use parley::layout::{
-    Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem,
+    Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem, YieldData,
 };
 use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
 use super::cut::{Unit, units_of};
 use super::indent::{After, Indent, box_for};
-use super::shape::{Hyphen, Hyphenated, Unpainted, longest_line};
+use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
 
@@ -89,6 +90,19 @@ fn step(cluster: &Cluster<'_, Unpainted>, bytes: usize) -> Option<f32> {
     }
     // A share of a ligature is not the whole of it; a newline has no glyph.
     Some(of_glyphs.filter(|_| ligature).unwrap_or(advance))
+}
+
+/// By how much `cluster` moves the pen where the clusters of a line are added up: the first of a
+/// ligature by the whole of it, as Parley adds it, and the others by nothing. Their shares of it round
+/// apart.
+pub(super) fn advance_in_line(cluster: &Cluster<'_, Unpainted>) -> f32 {
+    if cluster.is_ligature_continuation() {
+        return 0.0;
+    }
+    if cluster.is_ligature_start() {
+        return cluster.glyphs().map(|glyph| glyph.advance).sum();
+    }
+    cluster.advance()
 }
 
 /// The clusters of `line` in the order of its text: its runs come in visual order,
@@ -232,8 +246,10 @@ fn before_last(sum: f32, last: f32) -> Option<f32> {
 enum Last {
     /// Whitespace, which hangs past the line's end.
     Space,
-    /// Part of a word.
+    /// Part of a word that a line edge there changes.
     Word,
+    /// Part of a word that stays as it is with a line edge there.
+    Clean,
     /// A hard break, or the end of the text.
     Break,
 }
@@ -258,6 +274,9 @@ pub(super) struct LineEnds {
     steps: Box<[f32]>,
     /// The units an ellipsis may hide some of; empty where none may.
     units: Box<[Unit]>,
+    /// By how much further white space hangs past the line it ends than its steps say, at most: an
+    /// edge after it takes it out of the pairs the face moves together.
+    hangs_further: f32,
     /// How far the lines stand in.
     indent: Indent,
 }
@@ -393,7 +412,11 @@ impl LineEnds {
             }
             ends.units = units.into_boxed_slice();
         }
-        ends.stand_alone(&mut layout).then_some(ends)
+        if !ends.stand_alone(&mut layout) {
+            return None;
+        }
+        ends.find_clean_edges(&mut layout, text);
+        Some(ends)
     }
 
     /// As [`read`](Self::read) finds them in a layout none of whose lines wrapped.
@@ -451,6 +474,7 @@ impl LineEnds {
             ends: ends.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
             units: Box::default(),
+            hangs_further: 0.0,
             indent: Indent::NONE,
         })
     }
@@ -460,39 +484,109 @@ impl LineEnds {
     /// changes that whitespace alone, unless the face places a letter by what stands
     /// past the space beside it: a line that ends there is then not as wide as its
     /// words are in one that goes on.
-    fn stand_alone(&self, layout: &mut Layout<Unpainted>) -> bool {
-        let words = || {
+    fn stand_alone(&mut self, layout: &mut Layout<Unpainted>) -> bool {
+        let words = self.ends.iter().filter(|end| end.last != Last::Word);
+        let (mut all_kept, mut further) = (true, 0.0_f32);
+        let apart = self.set_apart(layout, words, |kept, past| {
+            all_kept &= kept;
+            further = further.max(past);
+        });
+        self.hangs_further = further;
+        apart && all_kept
+    }
+
+    /// Breaks `layout` into the pieces that end at `ends`, each in a box as wide as its own sum, and
+    /// tells `each` in turn whether Parley ends it there and has its clusters as wide as they are
+    /// among the others, and by how much further its white space hangs. A piece it does not is taken
+    /// off by its length, so it says nothing of the
+    /// ones after it. `false` where they are other pieces after all.
+    fn set_apart<'e>(
+        &self,
+        layout: &mut Layout<Unpainted>,
+        ends: impl Iterator<Item = &'e End> + Clone,
+        mut each: impl FnMut(bool, f32),
+    ) -> bool {
+        let pieces = || {
             let mut start = 0;
-            self.ends
-                .iter()
-                .filter(|end| end.last != Last::Word)
-                .map(move |end| {
-                    let shown = start as usize..end.shown.max(start) as usize;
-                    start = end.clusters;
-                    (end, &self.steps[shown])
-                })
+            ends.clone().map(move |end| {
+                let shown = end.shown.max(start) as usize;
+                let steps = (
+                    &self.steps[start as usize..shown],
+                    &self.steps[shown..end.clusters as usize],
+                );
+                start = end.clusters;
+                (end, steps)
+            })
         };
+        // The pieces that did not end by their width, in their order.
+        let mut forced: Vec<u32> = Vec::new();
+        let mut before = 0;
         let mut breaker = layout.break_lines();
         breaker.state_mut().set_layout_max_advance(f32::INFINITY);
-        for (_, steps) in words() {
-            let state = breaker.state_mut();
-            state.set_line_max_advance(steps.iter().sum::<f32>());
-            breaker.break_next();
+        for (end, (steps, _)) in pieces() {
+            let sum = steps.iter().sum::<f32>();
+            breaker.state_mut().set_line_max_advance(sum);
+            if let Some(YieldData::LineBreak(line)) = breaker.break_next()
+                && line.reason == BreakReason::Emergency
+                && breaker.revert()
+            {
+                forced.push(end.bytes);
+                if end.last == Last::Break {
+                    breaker.state_mut().set_line_max_advance(f32::INFINITY);
+                    breaker.break_next();
+                } else {
+                    breaker.break_next_with_length(end.characters - before);
+                }
+            }
+            before = end.characters;
         }
         breaker.finish();
+        let mut forced = forced.into_iter().peekable();
         let mut lines = layout.lines();
-        let same = words().zip(lines.by_ref()).all(|((end, steps), line)| {
+        for (end, (steps, blank)) in pieces() {
+            let Some(line) = lines
+                .next()
+                .filter(|line| line.text_range().end == end.bytes as usize)
+            else {
+                return false;
+            };
             let mut clusters = in_text_order(&line);
-            line.break_reason() != BreakReason::Emergency
-                && line.text_range().end == end.bytes as usize
+            let kept = forced.next_if_eq(&end.bytes).is_none()
                 && steps.iter().all(|&among| {
                     clusters
                         .next()
                         .and_then(|cluster| step(&cluster, cluster.text_range().len()))
                         .is_some_and(|alone| alone.to_bits() == among.to_bits())
-                })
-        });
-        same && lines.next().is_none()
+                });
+            each(
+                kept,
+                line.metrics().hanging_advance - blank.iter().sum::<f32>(),
+            );
+        }
+        lines.next().is_none()
+    }
+
+    /// Marks the ends inside a word that a line may take with the clusters around them as wide
+    /// as they are among the others: Parley is asked to break the text at each, and the two pieces
+    /// on either side of an end are compared. The farther ones are for a face that sets a letter by
+    /// the two before it or past it, which an edge beside the one between reaches too. Ideographs of
+    /// nearly every face stand so, and a hyphen the face does not kern. A soft hyphen is not one of
+    /// them, since it shows a hyphen where a line ends with it.
+    fn find_clean_edges(&mut self, layout: &mut Layout<Unpainted>, text: &str) {
+        if self.ends.iter().all(|end| end.last != Last::Word) {
+            return;
+        }
+        let mut kept: Vec<bool> = Vec::with_capacity(self.ends.len());
+        if !self.set_apart(layout, self.ends.iter(), |piece, _| kept.push(piece)) {
+            return;
+        }
+        for (index, end) in self.ends.iter_mut().enumerate() {
+            let around = index.saturating_sub(1)..(index + 3).min(kept.len());
+            let is_soft_hyphen = text[..end.bytes as usize].ends_with(SOFT_HYPHEN);
+            if end.last == Last::Word && !is_soft_hyphen && kept[around].iter().all(|&kept| kept) {
+                end.last = Last::Clean;
+            }
+        }
     }
 
     /// An estimate of the bytes the table of `text` holds: a step for each
@@ -512,6 +606,15 @@ impl LineEnds {
             0
         };
         size_of::<Self>() + characters * size_of::<f32>() + units + places * size_of::<End>()
+    }
+
+    /// How far white space that hangs `by` in the sum of its steps hangs once it ends a line, at most.
+    pub(super) fn hang_at_an_edge(&self, by: f32) -> f32 {
+        if by > 0.0 {
+            by + self.hangs_further
+        } else {
+            by
+        }
     }
 
     /// How many lines the text has in a box wide enough: hard breaks alone end them.
@@ -597,7 +700,7 @@ impl LineEnds {
                 if pen > room {
                     let (line, words): (CountedLine, usize) = line?;
                     // Parley takes no opportunity before the pen has moved.
-                    return (line.end.last == Last::Space && line.whole != 0.0).then_some((
+                    return (line.end.last != Last::Word && line.whole != 0.0).then_some((
                         CountedLine {
                             longer: pen,
                             ..line

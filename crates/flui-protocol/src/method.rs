@@ -152,6 +152,8 @@ vocabulary! {
         Overlay => "overlay",
         /// The window's dialogs, answered by the lease in the system's place.
         Dialog => "dialog",
+        /// The preferences the lease set for the window in the place of the host's.
+        Emulation => "emulation",
     }
 }
 
@@ -185,6 +187,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("clock", GroupKind::Instrument),
     ("dialog", GroupKind::Instrument),
     ("element", GroupKind::Subject),
+    ("emulation", GroupKind::Instrument),
     ("events", GroupKind::Instrument),
     ("input", GroupKind::Instrument),
     ("inspect", GroupKind::Examination),
@@ -305,7 +308,9 @@ addressed_by_window_field!(
     crate::dialog::AnswererParams,
     crate::dialog::DialogAnswerParams,
     crate::dialog::DialogAnswerPathParams,
+    crate::emulation::EmulationParams,
     crate::perf::PerfStartParams,
+    crate::timeline::TimelineParams,
     crate::events::AnnouncementsParams,
     crate::session::WindowParams,
     crate::tree::ReadParams,
@@ -633,6 +638,15 @@ macro_rules! __method_table {
             /// What is running: the application's name and identifier, and the build of it.
             AppBuild = "app.build", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::AppDescription;
+            /// Say what is wrong with the application and where it is slow, in one report with a score: build
+            /// it as its sources are now, start it afresh and use it as somebody would who tries everything.
+            /// Answers with the failures, the steps to each and a Rust test that takes them; the steps whose
+            /// frames ran late and the views that cost most; the views that could be skipped; the defects of
+            /// the screens; the ways there and back that leave memory behind; and what is new since an earlier
+            /// check of this run asked for alike. The app that runs is left alone, but what the application writes to files
+            /// or sends is written and sent.
+            AppCheck = "app.check", Supervisor, Destructive, leaves nothing, Control,
+                $crate::check::CheckParams => $crate::check::CheckReport;
             /// What the application that runs was configured with.
             AppConfig = "app.config", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::app::AppConfigReading;
@@ -670,6 +684,13 @@ macro_rules! __method_table {
             /// nobody can reach, name or read. Says what was checked and what was not.
             AuditScreen = "audit.screen", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
+            /// What of a window's layout breaks as its text grows: the window is laid out at each scale, and
+            /// each defect is told once with the smallest scale that shows it, or with none where a smaller one
+            /// was not judged whole. It looks at what is mounted now,
+            /// at the offsets the lists stand at. A pass says that nothing broke at those scales, not that every
+            /// text grew: one that sizes itself keeps its size. The window's own scale is given back.
+            AuditTextScale = "audit.text_scale", Driver, Acts, plays emulation, Audit,
+                $crate::audit::TextScaleParams => $crate::audit::AuditReport;
             /// Change, step or read a window's animation clock (ADR-0176).
             ClockSet = "clock.set", Agent(window), Acts, touches clock, Control,
                 $crate::clock::ClockParams => $crate::clock::ClockState;
@@ -729,6 +750,12 @@ macro_rules! __method_table {
             /// Focus the element and commit text into it.
             ElementTypeText = "element.type_text", Agent(window), Acts, plays input, Core,
                 $crate::input::TypeTextParams => $crate::act::ActOutcome;
+            /// Show a window as it is for a user with other preferences: larger text, a dark appearance, less
+            /// motion, high contrast. The set takes the place of the one before, a preference left out is the
+            /// system's, and the empty set ends it. It lasts as long as this session. Answers with what the
+            /// window reads now.
+            EmulationSetPreferences = "emulation.set_preferences", Agent(window), Acts, touches emulation, Control,
+                $crate::emulation::EmulationParams => $crate::window::Environment;
             /// Stream events.
             EventsSubscribe = "events.subscribe", Agent(window), ReadOnly, makes subscription, Record,
                 $crate::events::SubscribeParams => $crate::events::Subscription;
@@ -773,6 +800,9 @@ macro_rules! __method_table {
             /// Judge runs against a target's budget.
             PerfExpect = "perf.expect", Driver, ReadOnly, leaves nothing, Perf,
                 $crate::perf::PerfExpectParams => $crate::perf::PerfVerdict;
+            /// Read a journal of the time line the lease's span asked for.
+            PerfRead = "perf.read", Agent(window), ReadOnly, touches span, Perf,
+                $crate::timeline::TimelineParams => $crate::timeline::Timeline;
             /// Begin keeping frame samples.
             PerfStart = "perf.start", Agent(window), ReadOnly, makes span, Perf,
                 $crate::perf::PerfStartParams => $crate::session::Empty;
@@ -890,6 +920,9 @@ macro_rules! hold {
     (overlay) => {
         Hold::Overlay
     };
+    (emulation) => {
+        Hold::Emulation
+    };
     (dialog) => {
         Hold::Dialog
     };
@@ -969,12 +1002,12 @@ macro_rules! declare_methods {
                 change!($verb $kind);
             }
 
-            // An observer holds no input, no clock rate and no dialogs (ADR-0421 §1): a row that plays,
+            // An observer holds no input, no clock rate, no dialogs and no preferences (ADR-0421 §1): a row that plays,
             // touches or makes one changes the app, which only a driver may.
             const _: () = assert!(
-                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock | Hold::Dialog))
+                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock | Hold::Dialog | Hold::Emulation))
                     || <$ty as Method>::EFFECT.changes_app(),
-                concat!($name, " holds input, the clock or the dialogs and must change the app"),
+                concat!($name, " holds input, the clock, the dialogs or the preferences and must change the app"),
             );
             // A lane reaches the operating system's input queue, which the person grants as `os`
             // (ADR-0421 §9).

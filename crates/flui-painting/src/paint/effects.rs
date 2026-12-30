@@ -1272,7 +1272,7 @@ impl std::hash::Hash for CubicResampler {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ImageSampling {
-    /// The nearest source pixel.
+    /// The source pixel the point falls in; on the line between two, the right or the lower one.
     Nearest,
     /// Bilinear interpolation between the four nearest pixels.
     #[default]

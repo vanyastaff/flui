@@ -41,6 +41,7 @@ use crate::{
         SliverProtocol, StagedTransform,
     },
     storage::{ErasedConstraints, RenderNode, RenderTree},
+    traits::LineOwner,
 };
 
 use super::buffer_pool::{BufferPool, Pooled};
@@ -448,6 +449,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// The owner's set of the hosts with a committed demand, written as each demand commits, so
     /// that a walk that unwinds has recorded what a finished one has.
     lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
+    /// The window's time line, where a perf span keeps one: each layout of the walk writes an
+    /// event into it (ADR-0603 §2).
+    work: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -502,6 +506,7 @@ impl<'tree> SubtreeArena<'tree> {
             refusals: Cell::new(0),
             provisional_events: Cell::new(0),
             lazy_hosts,
+            work: None,
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
@@ -548,6 +553,23 @@ impl<'tree> SubtreeArena<'tree> {
     #[inline]
     fn note_laid_out(&self) {
         self.laid_out_count.set(self.laid_out_count.get() + 1);
+    }
+
+    /// Writes each layout of the walk into `track`.
+    pub(super) fn track_work(
+        &mut self,
+        track: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
+    ) {
+        self.work = track;
+    }
+
+    /// Opens the event of a layout of a render object of `kind`, where a time line is kept. The
+    /// event spans the layouts of the children the object lays out, which open theirs inside it.
+    fn open_layout(&self, kind: &'static str) -> Option<flui_foundation::work_track::OpenWork<'_>> {
+        use flui_foundation::work_track::{SubjectKey, WorkKind};
+        let track = self.work.as_deref()?;
+        let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+        Some(track.open(WorkKind::Layout, subject))
     }
 
     /// The walk's degradation count so far (see [`Self::degradation_events`]).
@@ -803,69 +825,107 @@ struct Crossed {
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
 /// layout committed in the tree.
 ///
-/// A forwarding box answers its own line where it has one over a child. Else it cannot reach its
-/// child from `actual_baseline_raw` (that query takes no context), so it flags the forward and the
-/// walk continues to its only child, adding that child's committed vertical offset. A valid chain
-/// cannot visit more nodes than the lease holds, which bounds a malformed cycle without
-/// truncating a deep valid tree. A node entered up the stack (a cyclic edge back to a frame of the
-/// walk) ends the chain with no baseline.
+/// A box cannot reach its children from `actual_baseline_raw` (that query takes no context), so it
+/// names the one whose line is its own ([`LineOwner`]) and the walk continues there, adding that
+/// child's committed vertical offset. Where that is one of several, the walk enters each
+/// child the box shows. A valid chain cannot visit more nodes than the lease holds, which bounds a
+/// malformed cycle without truncating a deep valid tree. A node entered up the stack (a cyclic edge
+/// back to a frame of the walk) ends the chain with no baseline.
 pub(super) fn distance_to_actual_baseline(
     lease: &TreeLease<'_>,
     id: RenderId,
     baseline: crate::traits::TextBaseline,
 ) -> ChainLine {
-    let mut node_id = id;
-    let mut offset_y = 0.0;
     let mut crossed = Crossed::default();
-    let answer = |line, crossed: Crossed| ChainLine {
+    let line = line_below(lease, id, None, baseline, &mut crossed);
+    ChainLine {
         line,
         crosses_boundary: crossed.boundary,
         holds_unbuilt: crossed.unbuilt,
-    };
-    // The node above and its last layout: a child that one left out has no line in it.
-    let mut above = None;
+    }
+}
+
+/// The line of box `id`, from its own top; from the top of the box in `above`, where that is the
+/// node that placed it, in its layout of that generation.
+fn line_below(
+    lease: &TreeLease<'_>,
+    id: RenderId,
+    mut above: Option<(RenderId, u32)>,
+    baseline: crate::traits::TextBaseline,
+    crossed: &mut Crossed,
+) -> crate::error::RenderResult<Option<f64>> {
+    let mut node_id = id;
+    let mut offset_y = 0.0;
     for _ in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
-            return answer(Ok(None), crossed);
+            return Ok(None);
         };
         let node = entered.node();
         let Some(entry) = node.as_box() else {
-            return answer(Ok(None), crossed);
+            return Ok(None);
         };
-        crossed.boundary |= node.is_relayout_boundary();
-        crossed.unbuilt |= entry.state().holds_unbuilt();
         if let Some((parent, generation)) = above {
+            // A child the layout of its parent left out has no line in it.
             if !node.was_placed_by(parent, generation) {
-                return answer(Ok(None), crossed);
+                return Ok(None);
             }
             offset_y += node.offset().dy;
         }
-        above = Some((node_id, node.layout_generation()));
-        if entry
-            .render_object()
-            .forwards_baseline_to_only_child(baseline)
-        {
-            // Walk on; a proxy with no child has no baseline.
-            let Some(&grandchild) = node.children().first() else {
-                return answer(Ok(None), crossed);
-            };
-            // A box that says where its line is over a child, whatever the child has.
-            let own = entry.render_object().actual_baseline_raw(baseline);
-            if !matches!(own, Ok(None)) {
-                let line =
-                    own.map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-                return answer(line, crossed);
+        crossed.boundary |= node.is_relayout_boundary();
+        crossed.unbuilt |= entry.state().holds_unbuilt();
+        let here = (node_id, node.layout_generation());
+        above = Some(here);
+        let seen = |line: Option<f64>| line.and_then(|line| line_seen_from_above(line, offset_y));
+        match entry.render_object().line_owner(baseline) {
+            LineOwner::Itself => {
+                return entry
+                    .render_object()
+                    .actual_baseline_raw(baseline)
+                    .map(seen);
             }
-            node_id = grandchild;
-            continue;
+            LineOwner::Child(slot) => {
+                let Some(&child) = node.children().get(slot) else {
+                    return Ok(None);
+                };
+                node_id = child;
+            }
+            LineOwner::FirstChild => {
+                // Walk on; a proxy with no child has no baseline.
+                let Some((&child, others)) = node.children().split_first() else {
+                    return Ok(None);
+                };
+                // A box that says where its line is over a child, whatever the child has.
+                let own = entry.render_object().actual_baseline_raw(baseline);
+                if !matches!(own, Ok(None)) {
+                    return own.map(seen);
+                }
+                if !others.is_empty() {
+                    for &child in node.children() {
+                        let line = ensure_stack(|| {
+                            line_below(lease, child, Some(here), baseline, crossed)
+                        })?;
+                        if line.is_some() {
+                            return Ok(seen(line));
+                        }
+                    }
+                    return Ok(None);
+                }
+                node_id = child;
+            }
+            LineOwner::HighestChild => {
+                let mut highest: Option<f64> = None;
+                for &child in node.children() {
+                    let line =
+                        ensure_stack(|| line_below(lease, child, Some(here), baseline, crossed))?;
+                    if let Some(line) = line {
+                        highest = Some(highest.map_or(line, |highest| highest.min(line)));
+                    }
+                }
+                return Ok(seen(highest));
+            }
         }
-        let line = entry
-            .render_object()
-            .actual_baseline_raw(baseline)
-            .map(|line| line.and_then(|line| line_seen_from_above(line, offset_y)));
-        return answer(line, crossed);
     }
-    answer(Ok(None), crossed)
+    Ok(None)
 }
 
 // ============================================================================
@@ -1289,6 +1349,7 @@ fn layout_subtree_borrowed_impl(
         if is_leaf {
             let mut dry_invalidated = false;
             let mut provisional = false;
+            let work = arena.open_layout(entry.render_object().kind());
             let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
@@ -1297,6 +1358,7 @@ fn layout_subtree_borrowed_impl(
                 &mut dry_invalidated,
                 &mut provisional,
             );
+            drop(work);
             if dry_invalidated {
                 arena.record_dry_cache_invalidation(id);
             }
@@ -1449,6 +1511,7 @@ fn layout_subtree_borrowed_impl(
         // depth-first and synchronous), which is what the flag below records.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
+        let work = arena.open_layout(render_object.kind());
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: perform_layout runs contained; a panic poisons the node"
@@ -1456,6 +1519,7 @@ fn layout_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(&mut ctx)
         }));
+        drop(work);
         if ctx.dry_cache_invalidated {
             entry.state_mut().clear_dry_layout_cache();
             arena.record_dry_cache_invalidation(id);
@@ -1895,6 +1959,7 @@ fn layout_sliver_subtree_borrowed_impl(
         // See the box twin: the delta over this call is this subtree's.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
+        let work = arena.open_layout(render_object.kind());
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: a sliver's perform_layout runs contained; a panic poisons the node"
@@ -1902,6 +1967,7 @@ fn layout_sliver_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(&mut ctx)
         }));
+        drop(work);
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {

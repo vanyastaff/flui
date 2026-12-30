@@ -1778,12 +1778,18 @@ pub(crate) struct BackdropOp {
     /// Grouped filters read the backdrop where the first of them in an item
     /// list and pass stands.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
+    /// Whether the pane was recorded with a group. Others of it may stand before it in a list its layer is
+    /// put into later, where a key the painter made is on no other pane.
+    pub(crate) is_group_given: bool,
     /// The pass of a partial frame the filter was recorded in
     /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.
     pub(crate) region_pass: u32,
     /// Whether it is the last item of a rect of a partial frame. What follows is drawn in the pass
     /// of another rect, whose attachment may hold no pixel of this one.
     pub(crate) ends_a_rect: bool,
+    /// The pixels it reads or writes, or more, once a list drawn after it has asked for them
+    /// (`FramePainter::go_beneath`).
+    pub(crate) read: Option<PixelBox>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

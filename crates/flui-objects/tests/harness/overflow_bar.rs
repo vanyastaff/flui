@@ -717,11 +717,11 @@ pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
 
     // A row aligned on baselines reads the bar's: the bar's 10 meets the peer's 40.
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(tree(RenderOverflowBar::new()).label("bar"))
         .child(with_baseline(10.0, 50.0, Some(40.0)).label("peer")),
     )

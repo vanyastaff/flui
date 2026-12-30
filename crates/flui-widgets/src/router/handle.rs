@@ -264,7 +264,8 @@ impl<R: Routable> RouterHandle<R> {
     /// it after a sign-out.
     ///
     /// The first entry the guard does not admit leaves with every entry above
-    /// it, whatever comes next, and their results resolve to `None`. If the
+    /// it, whatever comes next, and their results resolve to `None`. The popups
+    /// of the page that is then on top go too, as in [`go`](Self::go). If the
     /// guard redirects that entry, the router then goes to the target from what
     /// is left. If it is the bottom one, the router opens on its floor, the
     /// value [`Router::new`](super::Router::new) took as it mounted, or shows a blank page
@@ -276,6 +277,10 @@ impl<R: Routable> RouterHandle<R> {
     /// admit, or redirects, leaves it with those above it. The router goes
     /// nowhere for it, and answers [`Recheck::Cut`] when the stack itself was
     /// left as it is.
+    ///
+    /// No [`NavigationBlocker`](super::NavigationBlocker) is asked, not of a page
+    /// the guard still admits either when a redirect goes on from it: save what
+    /// must outlast a sign-out before this.
     ///
     /// A handle of a run asks about the router's whole stack too, and may do so
     /// while another entry is above the run.

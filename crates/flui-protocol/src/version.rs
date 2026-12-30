@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 96);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 101);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,6 +508,25 @@ pub const BREAKING: &[Break] = &[
         removed: &[],
         required: &[],
     },
+    Break {
+        version: ProtocolVersion::new(0, 99),
+        adr: "ADR-0596",
+        // A rule no app ever ran leaves the vocabulary of what an audit judges: whether two ways do the same
+        // is a test's to say, which knows the model.
+        renamed: &[],
+        removed: &["/$defs/AuditRule/oneOf/*/const=alternative_differs"],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 101),
+        adr: "ADR-0605",
+        // The kinds of hold gain a value a client reads alone (`emulation`): an app speaking 0.101 refuses
+        // older clients, which do not know it. The preferences of `window.environment` say what the window
+        // was told, by its host or, where `emulated` stands, by its driver.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
 ];
 
 impl fmt::Display for ProtocolVersion {
@@ -606,6 +625,7 @@ mod tests {
     #[test]
     fn versions_order_by_major_then_minor() {
         assert!(ProtocolVersion::new(0, 9) < ProtocolVersion::new(0, 10));
+        assert!(ProtocolVersion::new(0, 99) < ProtocolVersion::new(0, 100));
         assert!(ProtocolVersion::new(0, 10) < ProtocolVersion::new(1, 0));
     }
 

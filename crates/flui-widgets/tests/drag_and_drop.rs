@@ -519,6 +519,11 @@ flui_view::impl_render_view!(MenuPage);
 /// the window: where the pointer is, and no longer once the drag ended.
 ///
 /// Red-check: show the feedback in the window alone.
+/// ```diff
+/// src/interaction/draggable.rs
+/// -            Positioned::new(OverPopups::new(IgnorePointer::new().child((view.view)())))
+/// +            Positioned::new(IgnorePointer::new().child((view.view)()))
+/// ```
 pub(crate) fn the_feedback_shows_over_a_popup() {
     let shared = shared();
     let popup = IdMint::new().next().expect("a fresh mint issues");
@@ -731,7 +736,16 @@ pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
 /// On a platform that takes a drag over as it starts, the feedback is not shown beside the image the
 /// system draws, though the finger that lifted the card has not moved.
 ///
-/// Red-check: remove the feedback only on a later move, and it stays until the system's drag ends.
+/// Red-check: keep the feedback both when the start takes the drag over and on the move the
+/// recognizer sends as it accepts; it stays until the system's drag ends.
+/// ```diff
+/// src/interaction/draggable.rs
+/// -                Ok(DragStage::EscalationPending | DragStage::System)
+/// +                Err(_)
+/// @@
+/// -            // The operating system draws the drag outside the window.
+/// -            feedback.remove();
+/// ```
 pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window() {
     let shared = shared();
     shared.trigger.set(DragTrigger::LongPress);

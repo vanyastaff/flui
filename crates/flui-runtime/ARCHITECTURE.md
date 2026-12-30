@@ -27,6 +27,16 @@ host.
   `system_motion_change_reaches_media_query_and_the_clock` exercises actual
   frame sampling, inherited publication and late presentation seeds.
 
+- **A window reads its user's preferences through what is emulated in it.** `presentation::emulated`
+  holds a text scale, a brightness, a motion preference and a contrast over the host's, and nothing of
+  the host's is saved: the end takes the value away, and the window reads the latest report
+  ([ADR-0605](../../docs/adr/ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md) §1).
+  `effective_sizing` alone decides how a window sizes its text (the emulated scale, else the installed
+  `TextSizingSource`, else the reported scale), for a report, a set and a source installed or withdrawn;
+  the application's motion policy stands over all of them.
+  `an_emulated_scale_stands_over_an_installed_source` and
+  `the_window_reads_its_hosts_latest_report_once_its_lease_ends`.
+
 - **Sampling failure preserves independent progress.** Each presentation owns
   its sampling provenance, first failure and independent publication blocker
   ([ADR-0199](../../docs/adr/ADR-0199-presentation-sampling-recovery.md)). All
@@ -1179,7 +1189,7 @@ a `Lease<DriverHolds>` in the driver's seat and up to `MAX_WINDOW_OBSERVERS` (7)
 and at most `MAX_RUNTIME_LEASES` (256) leases of any role, the 257th open refused `busy`. A
 lease holds its perf span, its recordings (at most 4, and observers at most 6 of a runtime's 8,
 so a driver's start finds a place) and its subscriptions (at most 16); the driver's also holds
-the clock rate it set, and its synthetic input, held acts and queued injections are kept by
+the clock rate it set and whether it emulates the preferences of the window, and its synthetic input, held acts and queued injections are kept by
 `AgentInput` and `HeldActs` under its `LeaseId`; `session.holds` reads all of it through
 `Leases::record_of`, which names every field of the lease's holds, and `AgentInput::held_by`.
 `Leases::overlay` names the lease whose build
@@ -1194,7 +1204,7 @@ room and a command's send allocates nothing. Ending a lease (`WindowLease::end` 
 which never unwinds) sends `UiCommand::AgentLeaseEnd` with that place, which follows every call
 the lease sent; the drain gives the place back when it takes the end. `AgentSide::end_lease`
 takes the lease out of the table first, then releases each item contained (`FirstPanic`): the
-clock's own rate, the overlay it set, its input, its parked requests answered `gone`, its span,
+clock's own rate, the preferences it emulated, the overlay it set, its input, its parked requests answered `gone`, its span,
 its recordings and subscriptions, then the end of its stream; a release that redraws marks frame
 demand. A close, and the runtime's drop as it withdraws each window, end every lease through
 `AgentSide::end_leases_of` before the jobs parked on it are answered `gone`: each recording's
@@ -1630,6 +1640,15 @@ one that was not, and its causes go to the next one unless a later frame has sho
 names spans and copies neither log: whoever watches the frames reads one with `app.trail` or
 `input.journal`.
 
+It also says what the frame's raster took where the sink's backend counts it (`FrameRaster`: the
+whole, the wait for its thread, the steps the frame ran, the pipelines built, the engine's GPU
+memory) and the bytes of counted heap. The GPU answers after a frame was told and the window reads
+its answers once a frame's verdict is in, so a frame's GPU time comes with a later frame's event,
+under its own number (`FrameGpuTime`), one time an event, while the frame's number is kept
+(`PresentationState::shown_frame_number`); a window whose last frame nothing follows is not told
+that frame's. The runtime reaches both through `AgentSide`
+(`a_frame_says_what_its_raster_took`, `a_frames_gpu_time_is_told_with_a_later_frame`).
+
 **Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
 widgets, `inspect_render` for render objects. The snapshot becomes the protocol's `InspectReading` in
@@ -1674,11 +1693,14 @@ are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed lay
 `PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, and `text_contrast` its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
-drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
+drops). `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
+pipeline (`PipelineOwner::shown_pointer_targets`), asks their handlers what they take with the pipeline
+borrowed by nobody (`PressProbe::gestures`), and gives `SemanticsOwner::audit_no_alternative` the claims.
+The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+before the first applied frame, `no_alternative`, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
 the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
 beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
@@ -1721,8 +1743,19 @@ app's code bounds.
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other
 span. A span goes when its lease ends, and
-a closed window drops its spans with its slot. With no span running a frame pays one borrow per
-presentation. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
+a closed window drops its spans with its slot.
+A span that asks with `timeline` holds the window's time line (`agent_perf/time_line.rs`,
+ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout
+and paint to, and a journal of what became of each segment's frame. The spans hold it and the
+window's agent slot holds it weakly, so the first asking span makes it, a later one joins it and
+it goes with the last. The frame path tells it five things through `AgentSide::frame_fact`: a
+segment began, it ended, its frame was handed over under an epoch, an epoch was counted under a frame number,
+and the steps and passes the sink timed, which the runtime asks of the sink only while
+`AgentSide::times_frames`. `perf.read` answers one journal after `since` and takes nothing, so a
+read asked again answers the same; it is refused `invalid_argument` through a lease whose span
+asked for no time line. Pinned by `tests/contracts/agent_time_line.rs` and
+`src/ui_runtime/tests/agent_time_line.rs`. With no span running, a frame of a window an agent
+serves pays one borrow of its lease table and, at each of those facts, one of its agent slot. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
 
 **Enablement.** Every window handle shares one `SemanticsHandle`, so semantics are
 collected while any clone lives, whatever assistive technology does; the tree an agent reads is

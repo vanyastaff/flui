@@ -28,7 +28,7 @@ const OUTLINE_TOLERANCE: f64 = 0.125;
 /// colour, which hardly changes on the way.
 const PLACE_TOLERANCE: f64 = 0.5;
 
-/// How far a colour may be off, as sRGB encodes it: half a step of eight bits, the reach of the dither.
+/// How far a colour may be off, as sRGB encodes it: half a step of eight bits.
 /// Where a channel of a saturated colour passes zero between two vertices it is off by a few steps.
 const COLOR_TOLERANCE: f64 = 1.0 / 512.0;
 

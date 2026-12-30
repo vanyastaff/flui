@@ -1008,6 +1008,10 @@ fn overlay_contracts() {
             drawer::scrim_mounts_when_open_and_a_tap_closes_the_drawer,
         ),
         (
+            "drawer::a drawer closes without its swipe by the button its scrim is",
+            drawer::a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is,
+        ),
+        (
             "drawer::a_drawer_removed_while_open_comes_back_closed",
             drawer::a_drawer_removed_while_open_comes_back_closed,
         ),
@@ -1059,6 +1063,22 @@ fn navigation_and_layout_contracts() {
             tabs::a_selection_change_keeps_every_tab_in_place,
         ),
         (
+            "app_bar::a title stands clear of the edge and its neighbours",
+            app_bar::a_title_stands_clear_of_the_edge_and_its_neighbours,
+        ),
+        (
+            "app_bar::a title grows with the text and stays on one line in the bar",
+            app_bar::a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar,
+        ),
+        (
+            "app_bar::a title stops at the toolbar however the text is sized",
+            app_bar::a_title_stops_at_the_toolbar_however_the_text_is_sized,
+        ),
+        (
+            "app_bar::a title is told of no inset the bar took",
+            app_bar::a_title_is_told_of_no_inset_the_bar_took,
+        ),
+        (
             "app_bar::actions without a title stay at the end edge",
             app_bar::actions_without_a_title_stay_at_the_end_edge,
         ),
@@ -1069,6 +1089,14 @@ fn navigation_and_layout_contracts() {
         (
             "app_bar::a back button is named in the ambient language",
             app_bar::a_back_button_is_named_in_the_ambient_language,
+        ),
+        (
+            "app_bar::the bar names the icons seen on its background",
+            app_bar::the_bar_names_the_icons_seen_on_its_background,
+        ),
+        (
+            "app_bar::a page names the icons over its picture",
+            app_bar::a_page_names_the_icons_over_its_picture,
         ),
         (
             "app_bar::the title announces as a level one heading",
@@ -1383,6 +1411,14 @@ fn linear_progress_indeterminate_keyframes() {
         (
             "progress_indicator::indeterminate bars follow the published timing",
             progress_indicator::indeterminate_bars_follow_the_published_timing,
+        ),
+        (
+            "the bars are as thick as the track in a higher box",
+            progress_indicator::the_bars_are_as_thick_as_the_track_in_a_higher_box,
+        ),
+        (
+            "the bars move without the tree and with it alike",
+            progress_indicator::the_bars_move_without_the_tree_and_with_it_alike,
         ),
         (
             "progress_indicator::the track is cut around both indeterminate bars",

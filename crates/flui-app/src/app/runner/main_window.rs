@@ -2488,6 +2488,14 @@ mod tests {
     ///
     /// Red-check: answer `HostStore::None` for a run without a directory in
     /// `host::install_host_storage`, and the engine of the last case has none.
+    /// ```diff
+    /// src/app/runner/host.rs
+    /// -        Some(store) => HostStore::Engine(
+    /// -            store,
+    /// -            refused(flui_platform::UnsupportedReason::NotRegistered),
+    /// -        ),
+    /// +        Some(_) => HostStore::None(refused(flui_platform::UnsupportedReason::NotRegistered)),
+    /// ```
     #[test]
     fn the_run_storage_dir_reaches_lifecycle_context() {
         let dir = || {

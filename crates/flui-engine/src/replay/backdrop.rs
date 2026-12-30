@@ -5,9 +5,10 @@ use smallvec::SmallVec;
 use crate::{
     device::RenderTarget,
     error::{Error, Result},
+    filters::sheet::{SheetEncoder, apply_sheet},
     graph::{
         PassTarget,
-        frame::{BackdropRun, pass_target_sizes},
+        frame::{BackdropRun, StageId, chain_cost, pass_target_sizes},
     },
     record::{
         backdrop_plan::{Attachment, Geometry, Plan},
@@ -56,15 +57,11 @@ impl GpuReplay {
             return self.skip_backdrop(op, ctx, backing);
         };
         let backing = backing?;
-        let (makes, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
+        let (makes, blurs, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
         if !makes.is_empty() {
             let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
-            let filtered: Result<()> = runs[makes.start as usize..makes.end as usize]
-                .iter_mut()
-                .try_for_each(|run| {
-                    run.holds = self.filter_backdrop(run, ctx, backing)?;
-                    Ok(())
-                });
+            let made = &mut runs[makes.start as usize..makes.end as usize];
+            let filtered = self.filter_backdrops(made, blurs, ctx, backing);
             let graph = ctx.replay_resources.frame_graph_mut();
             graph.return_backdrops(runs);
             filtered?;
@@ -134,22 +131,60 @@ impl GpuReplay {
         }
     }
 
-    /// Copies what `run` reads of `backing`, encodes the steps of its chain and
-    /// answers the texels the last of them holds, `None` where it failed closed.
-    fn filter_backdrop(
+    /// Copies what each of `runs` reads of `backing` and encodes its chain. The first of them are blurred
+    /// together by the passes of `blurs`, where there are any, before a later one copies: their textures
+    /// may be its own then.
+    fn filter_backdrops(
+        &self,
+        runs: &mut [BackdropRun],
+        blurs: Option<StageId>,
+        ctx: &mut ReplayContext<'_>,
+        backing: &wgpu::Texture,
+    ) -> Result<()> {
+        let shares = runs.iter().take_while(|run| run.shares_its_blur()).count();
+        let (together, apart) = runs.split_at_mut(shares);
+        for run in together {
+            self.copy_backdrop(run, ctx, backing)?;
+        }
+        if blurs.is_some() {
+            let ReplayContext {
+                pipelines,
+                resources,
+                replay_resources,
+                device,
+                encoder,
+                ..
+            } = ctx.reborrow();
+            apply_sheet(
+                replay_resources.frame_graph(),
+                blurs,
+                SheetEncoder {
+                    filters: pipelines.filters(device),
+                    uniform_pool: resources.uniform_pool_mut(),
+                    device,
+                    encoder,
+                },
+            );
+        }
+        for run in apart {
+            let source = self.copy_backdrop(run, ctx, backing)?;
+            run.holds = self.filter_backdrop(run, source, ctx).map(Texels::map);
+        }
+        Ok(())
+    }
+
+    /// Copies what `run` reads of `backing` into its texture, and answers that.
+    fn copy_backdrop(
         &self,
         run: &BackdropRun,
         ctx: &mut ReplayContext<'_>,
         backing: &wgpu::Texture,
-    ) -> Result<Option<Texels>> {
+    ) -> Result<PassTarget> {
         let max_extent = ctx.device.limits().max_texture_dimension_2d;
         let graph = ctx.replay_resources.frame_graph();
         let BackdropRun { chain, draw, .. } = run;
-        let (copy, effect) = graph.backdrop_steps(run);
-        let source = graph.target(copy);
-        let targets: SmallVec<[PassTarget; MAX_PASSES]> =
-            effect.iter().map(|&step| graph.target(step)).collect();
-        let cost = crate::graph::frame::chain_cost(chain.iter().zip(&draw.steps), max_extent)?;
+        let source = graph.target(graph.backdrop_steps(run).0);
+        let cost = chain_cost(chain.iter().zip(&draw.steps), max_extent)?;
         ctx.resources
             .admit_filter_chain(cost.work, cost.subpasses, COPY_OBJECTS)?;
 
@@ -157,19 +192,22 @@ impl GpuReplay {
             .read
             .map(|read| read.pad(draw.copy, self.attachment_origin));
         if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
-            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Backdrop Resample Halo Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &source.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: source.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let _clear = ctx.encoder.begin_render_pass(
+                "FLUI Backdrop Resample Halo Clear",
+                &wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &source.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: source.ops,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                },
+            );
         }
         if let (Some(read), Some(pad)) = (draw.read, pad) {
             ctx.encoder.copy_texture_to_texture(
@@ -200,6 +238,23 @@ impl GpuReplay {
                 },
             );
         }
+        Ok(source)
+    }
+
+    /// Encodes the steps of the chain of `run` over `source`, its copy, and answers the texels the last of
+    /// them holds, `None` where it failed closed.
+    fn filter_backdrop(
+        &self,
+        run: &BackdropRun,
+        source: PassTarget,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Option<Texels> {
+        let max_extent = ctx.device.limits().max_texture_dimension_2d;
+        let BackdropRun { chain, draw, .. } = run;
+        let graph = ctx.replay_resources.frame_graph();
+        let effect = graph.backdrop_steps(run).1;
+        let targets: SmallVec<[PassTarget; MAX_PASSES]> =
+            effect.iter().map(|&step| graph.target(step)).collect();
         let mut current = source;
         let mut next = 0;
         let mut held = Texels::of(draw.copy);
@@ -207,7 +262,7 @@ impl GpuReplay {
             let count = pass_target_sizes(pass, step, max_extent).len();
             let targets = &targets[next..next + count];
             next += count;
-            let Some(written) = chain::apply(
+            held = chain::apply(
                 chain::Pass {
                     filter: pass,
                     step: *step,
@@ -219,14 +274,11 @@ impl GpuReplay {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                 },
-            ) else {
-                return Ok(None);
-            };
-            held = written;
+            )?;
             if let Some(last) = targets.last() {
                 current = last.clone();
             }
         }
-        Ok(Some(held))
+        Some(held)
     }
 }

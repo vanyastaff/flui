@@ -7,7 +7,8 @@
 //! entries, then brings each navigator to what the entries say it shows
 //! ([`RouterShared::sync`]): the pages both share
 //! from the bottom stay, a page added on top is pushed, a top page replaced
-//! is replaced, pages above the shared part pop, and any other change
+//! is replaced, pages above the shared part pop, what is under a shell that
+//! stays is replaced there with no entrance, and any other change
 //! replaces the tail with the new top alone running its entrance. A pop a
 //! navigator makes reaches the entries the other way, through its observer
 //! and [`RouterShared::pages`].
@@ -622,6 +623,9 @@ impl<R: Routable> RouterShared<R> {
             .take_while(|((_, have), (want, _))| have == want)
             .count();
         for (shown, route) in &desired[common..] {
+            if current[common..].iter().any(|(_, have)| have == shown) {
+                continue;
+            }
             let page = self.level_page(level.map(|(_, placement)| placement), *shown, route);
             prepared.insert(*shown, page);
         }
@@ -935,7 +939,19 @@ impl<R: Routable> RouterShared<R> {
                 first.resume();
                 continue;
             }
-            let added = &desired[common..];
+            // A page that is here, a shell whose tabs the edit went to from over
+            // other pages, stays as it is: what is under it is replaced there,
+            // the popups of the pages that leave with them.
+            let at = |shown: Shown| {
+                current[common..]
+                    .iter()
+                    .position(|(_, have)| *have == shown)
+            };
+            let stays = desired[common..]
+                .iter()
+                .enumerate()
+                .find_map(|(place, (shown, _))| Some((common + place, common + at(*shown)?)));
+            let added = &desired[common..stays.map_or(desired.len(), |(place, _)| place)];
             let mut built = false;
             for (shown, route) in added {
                 if !prepared.contains_key(shown) {
@@ -954,6 +970,19 @@ impl<R: Routable> RouterShared<R> {
                     .remove(&shown)
                     .expect("BUG: every page added was built above")
             };
+            let keep = common.checked_sub(1).map(|index| current[index].0);
+            if let Some((_, stays)) = stays {
+                let below = added.iter().map(|(shown, _)| page(*shown)).collect();
+                navigator.replace_under(keep, below, current[stays].0, |ids| {
+                    let mut pages = self.pages.borrow_mut();
+                    for (id, _) in &current[common..stays] {
+                        pages.remove(id);
+                    }
+                    pages.extend(ids.into_iter().zip(added.iter().map(|(shown, _)| *shown)));
+                });
+                moved = true;
+                continue;
+            }
             // A navigator that shows none of the Router's pages may hold
             // those of a run its `Outlet` left: the replacement below takes
             // them.
@@ -985,7 +1014,6 @@ impl<R: Routable> RouterShared<R> {
                 });
                 return true;
             }
-            let keep = common.checked_sub(1).map(|index| current[index].0);
             let (top, below) = added.split_last().expect("BUG: `added` is not empty");
             let below: Vec<EntryPage> = below.iter().map(|(shown, _)| page(*shown)).collect();
             let top = page(top.0);

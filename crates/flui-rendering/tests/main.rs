@@ -139,6 +139,8 @@ mod sliver_grid;
 mod sliver_hit_direction_matrix;
 #[path = "sliver_to_box_adapter.rs"]
 mod sliver_to_box_adapter;
+#[path = "strategies.rs"]
+mod strategies;
 #[path = "structural_invalidation.rs"]
 mod structural_invalidation;
 #[path = "subtree_removal.rs"]
@@ -180,6 +182,9 @@ mod frame_reads;
 mod configured_objects;
 mod one_body_layout;
 mod presented_child;
+mod several_children;
 #[path = "tracked_values.rs"]
 mod tracked_values;
 mod unpainted_marks;
+#[path = "work_track.rs"]
+mod work_track;

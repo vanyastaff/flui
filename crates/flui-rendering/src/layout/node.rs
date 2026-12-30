@@ -8,16 +8,16 @@ use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_layer::TrackTime;
 use flui_painting::paint::Clip;
-use flui_semantics::SemanticsConfiguration;
+use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
-use super::box_layout::{Commit, Question, Walk, line_seen_from_above};
-use super::children::InBox;
-use super::hooks::{Cut, Outside};
+use super::box_layout::{Commit, Question, Reader, Walk, line_seen_from_above};
+use super::children::{InBox, InSliver};
+use super::hooks::{Cut, HitAt, Outside};
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
-use super::shown::{ChildPlace, Presented};
+use super::shown::{ChildPlace, Presented, SliverLaid};
 use super::{
     Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Pose, Render, Room, Sampling,
-    Shown, Targets, Through, Verdict,
+    Shown, Targets, Verdict,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -30,7 +30,8 @@ use crate::pipeline::{LocalRenderInvalidationHandle, TextSource};
 use crate::protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol};
 use crate::storage::IntrinsicDimension;
 use crate::traits::{
-    HitTestOutcome, PaintClip, PaintEffects, PaintTransform, RenderObject, TextBaseline,
+    ContentFit, HitTestOutcome, LineOwner, PaintClip, PaintEffects, PaintTransform, RenderObject,
+    TextBaseline,
 };
 use crate::{RenderResult, RenderUpdateImpact};
 
@@ -44,9 +45,17 @@ enum Seen {
     Nowhere,
 }
 
+/// Whether a type names a hook [`RenderObject::paint_effects`] reads.
+const fn draws_with_effects<T: Render>() -> bool {
+    T::HOOKS.effects.is_some()
+        || T::HOOKS.transform.is_some()
+        || T::HOOKS.present.is_some()
+        || matches!(T::HOOKS.cut, Cut::Layer(_))
+}
+
 impl<T: Render> Mounted<T> {
     fn shown(&self, size: Size) -> Shown<'_, T> {
-        Shown::new(self.configuration(), size, self.child_place())
+        Shown::new(self.configuration(), size, self.child_place(), self.laid())
     }
 
     /// The size a box would take in `room`. Out of the picture it takes no room, and its child is not
@@ -91,12 +100,41 @@ impl<T: Render> Mounted<T> {
         Ok(room.clamp(size))
     }
 
-    /// The clip that cuts the node now; `None` without the hook, and at [`Clip::None`].
+    /// The clip that cuts the node or its child now; `None` without the hook, and at [`Clip::None`].
     fn cut(&self, size: Size) -> Option<PaintClip> {
         T::HOOKS
             .cut
             .shape(&self.shown(size))
             .filter(|clip| clip.behavior() != Clip::None)
+    }
+
+    /// Whether the clip leaves `at`, in the coordinates the node paints in, to be hit.
+    fn leaves(&self, size: Size, at: Point) -> bool {
+        self.cut(size)
+            .is_none_or(|clip| !clip.is_empty() && clip.contains(at))
+    }
+
+    /// What assistive technology and the input regions are told the child in `slot` is cut to: of
+    /// one that [`Hooks::visits`](super::Hooks::visits) leaves out, nothing.
+    fn cut_told_of(&self, slot: usize, size: Size) -> Option<Rect> {
+        self.cut(size)
+            .filter(|_| self.visits(slot, size))
+            .map(|clip| clip.approximate_bounds(size))
+    }
+
+    /// Whether the child in `slot` is presented to assistive technology and to the collection of
+    /// input regions.
+    fn presents(&self, slot: usize, size: Size) -> bool {
+        !self.is_awaiting_layout()
+            && !matches!(self.seen(size), Seen::Nowhere)
+            && !self.is_only_drawn(slot)
+            && self.visits(slot, size)
+    }
+
+    fn visits(&self, slot: usize, size: Size) -> bool {
+        T::HOOKS
+            .visits
+            .is_none_or(|visits| visits(&self.shown(size), slot))
     }
 
     /// Where the line of `kind` is.
@@ -163,14 +201,25 @@ impl<T: Render> Mounted<T> {
             .is_some_and(|offstage| offstage(self.configuration()))
     }
 
+    /// Whether nothing of the node is painted or hit now: it is [offstage](Self::is_offstage), or
+    /// its hooks wait for a layout to end.
+    fn is_out_of_picture(&self) -> bool {
+        self.is_offstage() || self.is_awaiting_layout()
+    }
+
     /// What a position in the node's area meets.
     fn hit(&self) -> Hit {
-        if self.is_offstage() {
+        if self.is_out_of_picture() {
             return Hit::NOTHING;
         }
-        T::HOOKS
-            .hit
-            .map_or(Hit::CHILD, |hit| hit(self.configuration()))
+        match T::HOOKS.hit {
+            Some(hit) => hit(self.configuration()),
+            // The two hooks say all of where the node itself is hit, also where it has no child.
+            None if T::HOOKS.hit_over_child.is_some() || T::HOOKS.hit_under_child.is_some() => {
+                Hit::CHILD
+            }
+            None => T::Children::HIT,
+        }
     }
 
     /// Whether the child in `slot` is a part of the picture alone.
@@ -190,6 +239,13 @@ impl<T: Render> Mounted<T> {
             Seen::Nowhere => return false,
             Seen::Under(presented) if presented.is_hit_where_seen() => presented,
             Seen::Under(_) | Seen::InPlace => {
+                let in_sequence = T::HOOKS
+                    .in_sequence
+                    .filter(|_| T::HOOKS.only_drawn.is_none())
+                    .and_then(|axis| axis(self.configuration()));
+                if let Some(axis) = in_sequence {
+                    return ctx.hit_test_children_in_sequence(axis);
+                }
                 return (0..ctx.child_count())
                     .rev()
                     .filter(|&slot| !self.is_only_drawn(slot))
@@ -243,7 +299,7 @@ macro_rules! answers_of_both_protocols {
             child_count: usize,
             size: Size,
         ) {
-            if self.is_offstage() {
+            if self.is_out_of_picture() {
                 return;
             }
             let mut ctx = PaintContext::<<T::Children as Children>::Arity>::new(
@@ -256,6 +312,9 @@ macro_rules! answers_of_both_protocols {
                 .cut(size)
                 .filter(|_| matches!(T::HOOKS.cut, Cut::InPaint(_)))
             {
+                // Nothing recorded in it is seen, so a sliver records nothing. A box does all
+                // the same: a leader in it still leads.
+                Some(clip) if clip.is_empty() && self.laid().is_some() => {}
                 Some(clip) => ctx.with_clip(clip, |ctx| self.paint_content(ctx, size)),
                 None => self.paint_content(&mut ctx, size),
             }
@@ -269,32 +328,33 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn paint_effects(&self, size: Size) -> PaintEffects {
+            // Most types draw with no effect: they pay for no value that says so.
+            if const { !draws_with_effects::<T>() } {
+                return PaintEffects::NONE;
+            }
             // Over the nothing it paints, a filter or a blend mode would still change pixels.
-            if self.is_offstage() {
+            if self.is_out_of_picture() {
                 return PaintEffects::NONE;
             }
             let shown = self.shown(size);
-            let effects = T::HOOKS
+            let mut effects = T::HOOKS
                 .effects
                 .map_or(PaintEffects::NONE, |effects| effects(&shown));
-            let effects = match self.pose(size) {
-                // A plain move is `own_move`.
-                Some(pose) => pose.drawn_on(effects),
-                None => effects,
-            };
-            let effects = match self.seen(size) {
-                Seen::Under(presented) if presented.as_move().is_none() => {
-                    effects.with_transform(PaintTransform::at_rest(*presented.matrix()))
-                }
-                _ => effects,
-            };
-            match T::HOOKS.cut {
-                Cut::Layer(clip) => match clip(&shown) {
-                    Some(clip) => effects.with_clip(clip),
-                    None => effects,
-                },
-                Cut::InPaint(_) | Cut::Nothing => effects,
+            // A plain move is `own_move`.
+            if let Some(pose) = self.pose(size) {
+                pose.draw_on(&mut effects);
             }
+            if let Seen::Under(presented) = self.seen(size)
+                && presented.as_move().is_none()
+            {
+                effects.transform = Some(PaintTransform::at_rest(*presented.matrix()));
+            }
+            if let Cut::Layer(clip) = T::HOOKS.cut
+                && let Some(clip) = clip(&shown)
+            {
+                effects.clip = Some(clip);
+            }
+            effects
         }
 
         fn draws_itself(&self) -> bool {
@@ -332,7 +392,7 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn describe_input_regions(&self, size: Size, regions: &mut InputRegionSink) {
-            if self.is_offstage() {
+            if self.is_out_of_picture() {
                 return;
             }
             if let Some(adds_regions) = T::HOOKS.adds_regions {
@@ -353,17 +413,30 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn visits_child_for_semantics(&self, child_slot: usize, size: Size) -> bool {
-            !matches!(self.seen(size), Seen::Nowhere)
-                && !self.is_only_drawn(child_slot)
-                && T::HOOKS
-                    .visits
-                    .is_none_or(|visits| visits(&self.shown(size), child_slot))
+            self.presents(child_slot, size)
+        }
+
+        fn content_fit(&self, _: Size) -> ContentFit {
+            if T::HOOKS.holds_children {
+                ContentFit::HoldsChildren
+            } else {
+                ContentFit::Unjudged
+            }
         }
 
         fn describe_semantics_configuration(&self, semantics: &mut SemanticsConfiguration) {
             if let Some(describe) = T::HOOKS.semantics {
                 describe(self.configuration(), semantics);
             }
+        }
+
+        fn semantics_regions(&self, size: Size) -> SemanticsRegions {
+            T::HOOKS
+                .semantics_regions
+                .filter(|_| !self.is_out_of_picture())
+                .map_or_else(SemanticsRegions::default, |regions| {
+                    regions(&self.shown(size))
+                })
         }
 
         fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
@@ -386,7 +459,14 @@ macro_rules! answers_of_both_protocols {
             Self::settle_draft(self, draft, verdict)
         }
 
-        fn inspect_layout(&self, out: &mut Fields<'_>) {
+        fn describe_approximate_paint_clip(&self, child_slot: usize, size: Size) -> Option<Rect> {
+            self.cut_told_of(child_slot, size)
+        }
+
+        fn inspect_layout(&self, size: Size, out: &mut Fields<'_>) {
+            if let Some(inspect) = T::HOOKS.inspect {
+                inspect(&self.shown(size), out);
+            }
             self.inspect_memory(out);
         }
 
@@ -460,17 +540,17 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         let size = self.size_in(room, &walk, count, &mut draft)?;
         let placed = walk.placed();
 
-        if (T::Children::KNOWS_PLACE || T::Recall::KEEPS_DRAFTS)
+        if (T::Children::KEEPS_PLACE || T::Recall::KEEPS_DRAFTS)
             && BoxProtocol::validate_layout_output("Mounted", &constraints, &size).is_ok()
         {
-            // Over a stand-in for a failed descendant the child is shown where it was placed, and
-            // what it really takes is not known.
-            let is_sound = !ctx.descendant_layout_degraded();
-            self.end_layout(ChildPlace {
+            let place = ChildPlace {
                 rect: placed.map(|placed| placed.rect),
                 area: placed.and_then(|placed| placed.area),
-                is_sound,
-            });
+                // Over a stand-in for a failed descendant a child is shown where it was placed, and
+                // what it really takes is not known. One that is not shown decides nothing.
+                is_sound: placed.is_none_or(|placed| placed.is_sound),
+            };
+            self.end_layout(place, size);
             self.leave(draft);
         }
         Ok(size)
@@ -483,11 +563,22 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         size: Size,
         hit_child: &mut dyn FnMut(usize, Option<Offset>, Option<Matrix4>) -> bool,
     ) -> HitTestOutcome {
+        self.hit_test_raw_with_child_rects(position, child_count, size, ChildRects::NONE, hit_child)
+    }
+
+    fn hit_test_raw_with_child_rects(
+        &self,
+        position: Offset,
+        child_count: usize,
+        size: Size,
+        child_rects: ChildRects<'_>,
+        hit_child: &mut dyn FnMut(usize, Option<Offset>, Option<Matrix4>) -> bool,
+    ) -> HitTestOutcome {
         let mut ctx = BoxHitTestContext::<<T::Children as Children>::Arity, BoxParentData>::new(
             position,
             size,
             child_count,
-            ChildRects::NONE,
+            child_rects,
             hit_child,
         );
         const {
@@ -514,27 +605,52 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                         && T::HOOKS.popup.is_none()
                         && T::HOOKS.hit_area.is_none()
                         && T::HOOKS.semantics.is_none()
+                        && T::HOOKS.semantics_regions.is_none()
                         && T::HOOKS.adds_regions.is_none()
                         && T::HOOKS.claims_presses.is_none()
                         && T::HOOKS.passes_presses.is_none()),
                 "a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, \
-                 `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` or \
-                 `passes_presses` hook: those are read where the box lies, not where the matrix \
-                 shows it"
+                 `clip_child`, \
+                 `popup`, `hit_area`, `semantics`, `semantics_regions`, `adds_regions`, \
+                 `claims_presses` or `passes_presses` hook: those are read where the box lies, not \
+                 where the matrix shows it"
+            );
+        }
+        const {
+            assert!(
+                !matches!(T::HOOKS.cut, Cut::Child(_)) || T::HOOKS.paint.is_some(),
+                "a render object with a `clip_child` hook has a `paint` hook, which opens that clip \
+                 around the child: `clip` and `clip_in_paint` cut a node that draws nothing outside"
+            );
+        }
+        const {
+            assert!(
+                (T::HOOKS.hit_over_child.is_none() && T::HOOKS.hit_under_child.is_none())
+                    || (T::HOOKS.hit.is_none() && T::HOOKS.hit_self.is_none()),
+                "a render object with a `hit_over_child` or a `hit_under_child` hook has no `hit` and \
+                 no `hit_self` hook: the first two say all of where the node itself is hit"
+            );
+        }
+        const {
+            assert!(
+                T::HOOKS.line.is_none() || T::Children::MAY_HAVE_CHILD,
+                "a render object without children has no `line` hook: a line is read below a node \
+                 that has a child"
             );
         }
         let in_size = ctx.is_within_own_size();
+        let is_left = || self.leaves(size, Point::new(position.dx, position.dy));
+        let cuts_child_alone = matches!(T::HOOKS.cut, Cut::Child(_));
         if (!in_size && matches!(T::HOOKS.outside, Outside::Misses))
-            || self
-                .cut(size)
-                .is_some_and(|clip| !clip.contains(Point::new(position.dx, position.dy)))
+            || (!cuts_child_alone && !is_left())
         {
             return HitTestOutcome::miss();
         }
         let mut hit_child = || {
-            T::HOOKS
-                .hit_child
-                .is_none_or(|hit_child| hit_child(&self.shown(size), position))
+            (!cuts_child_alone || is_left())
+                && T::HOOKS
+                    .hit_child
+                    .is_none_or(|hit_child| hit_child(&self.shown(size), position))
                 && self.hit_children_as_seen(size, &mut ctx)
         };
         if !in_size {
@@ -546,11 +662,24 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         {
             return HitTestOutcome::miss();
         }
-        self.hit_in_area(hit_child, || {
+        // Where the node says itself what of it is hit, with a cursor of the position.
+        let part_hit = |part: Option<HitAt<T>>| {
+            part.filter(|_| !self.is_out_of_picture())
+                .and_then(|part| part(&self.shown(size), position))
+                .map(|cursor| HitTestOutcome::from_hit(true).with_cursor(cursor))
+        };
+        if let Some(over) = part_hit(T::HOOKS.hit_over_child) {
+            return over;
+        }
+        let outcome = self.hit_in_area(hit_child, || {
             T::HOOKS
                 .hit_self
                 .is_none_or(|hit_self| hit_self(&self.shown(size), position))
-        })
+        });
+        if outcome.add_self {
+            return outcome;
+        }
+        part_hit(T::HOOKS.hit_under_child).unwrap_or(outcome)
     }
 
     /// The hit test misses outside the size but for the hooks that reach past it (ADR-0440):
@@ -561,10 +690,6 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         T::HOOKS.hit_area.is_none()
             && T::HOOKS.transform.is_none()
             && matches!(T::HOOKS.outside, Outside::Misses)
-    }
-
-    fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
-        self.cut(size).map(|clip| clip.approximate_bounds(size))
     }
 
     /// The walk refuses a collapsed matrix, which has no inverse.
@@ -653,26 +778,32 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         if self.is_offstage() || count == 0 {
             return Ok(None);
         }
-        match self.line(baseline) {
-            Line::Child => {}
-            Line::None => return Ok(None),
+        let reader = match self.line(baseline) {
+            Line::Child => Reader::First,
+            Line::Of(slot) if slot < count => Reader::Of(slot),
+            Line::Highest => Reader::Highest,
+            Line::Of(_) | Line::None => return Ok(None),
             Line::At(line) => return Ok(line_seen_from_above(line, 0.0)),
-        }
+        };
         if T::Children::PASSES_QUESTIONS_ON {
             return ctx.child_dry_baseline(0, constraints, baseline);
         }
-        let question = Question::about_line(ctx.route());
+        let question = Question::about_line(ctx.route(), reader);
         self.size_in(Room::from(constraints), &question, count, &mut Draft::new())?;
-        question.line_of_child(baseline)
+        question.line_of_children(baseline)
     }
 
-    fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
-        !self.is_offstage()
-            && match self.line(baseline) {
-                Line::Child => true,
-                Line::None => false,
-                Line::At(line) => line_seen_from_above(line, 0.0).is_some(),
-            }
+    fn line_owner(&self, baseline: TextBaseline) -> LineOwner {
+        if self.is_offstage() {
+            return LineOwner::Itself;
+        }
+        match self.line(baseline) {
+            Line::Child => LineOwner::FirstChild,
+            Line::Of(slot) => LineOwner::Child(slot),
+            Line::Highest => LineOwner::HighestChild,
+            Line::At(line) if line_seen_from_above(line, 0.0).is_some() => LineOwner::FirstChild,
+            Line::At(_) | Line::None => LineOwner::Itself,
+        }
     }
 
     fn actual_baseline_raw(&self, baseline: TextBaseline) -> RenderResult<Option<f64>> {
@@ -684,11 +815,11 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     fn child_parent_data_type_id(&self) -> TypeId {
-        TypeId::of::<BoxParentData>()
+        TypeId::of::<<T::Children as InBox>::Data>()
     }
 }
 
-impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> {
+impl<T: Render<Children: InSliver>> RenderObject<SliverProtocol> for Mounted<T> {
     answers_of_both_protocols!();
 
     /// The child's geometry unchanged, a scroll offset correction included. Offstage it is nothing: a
@@ -698,6 +829,7 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
         ctx: &mut <SliverProtocol as Protocol>::ErasedLayoutContext<'_>,
     ) -> RenderResult<SliverGeometry> {
         let mut ctx = SliverLayoutContext::<Single, SliverPhysicalParentData>::from_erased(ctx);
+        self.begin_layout();
         if ctx.child_count() == 0 {
             return Ok(SliverGeometry::ZERO);
         }
@@ -705,6 +837,13 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
         let geometry = ctx.layout_child(0, constraints)?;
         if self.is_offstage() {
             return Ok(SliverGeometry::ZERO);
+        }
+        // The walk refuses a geometry that does not hold together, and the node then has no layout.
+        if T::Children::KEEPS_LAYOUT && geometry.validation_error().is_none() {
+            self.end_sliver_layout(SliverLaid {
+                constraints: ctx.served_child_constraints(0).unwrap_or(constraints),
+                geometry,
+            });
         }
         Ok(geometry)
     }
@@ -719,14 +858,16 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
     ) -> HitTestOutcome {
         const {
             assert!(
-                matches!(T::HOOKS.cut, Cut::Nothing)
-                    && T::HOOKS.hit_shape.is_none()
+                T::HOOKS.hit_shape.is_none()
                     && T::HOOKS.hit_self.is_none()
                     && T::HOOKS.hit_area.is_none()
+                    && T::HOOKS.hit_over_child.is_none()
+                    && T::HOOKS.hit_under_child.is_none()
                     && !matches!(T::HOOKS.outside, Outside::ChildShownElsewhere),
-                "a render object with a `clip`, a `hit_shape`, a `hit_self` or a `hit_area` hook, or \
-                 that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in \
-                 its hit test extent"
+                "a render object with a `hit_shape`, a `hit_self`, a `hit_area`, a `hit_over_child` or a \
+                 `hit_under_child` hook, or that \
+                 `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit \
+                 test extent"
             );
         }
         const {
@@ -750,6 +891,25 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
                  alone: a sliver states a transform where it places a child, and is hit in its hit \
                  test extent"
             );
+        }
+        const {
+            assert!(
+                match T::HOOKS.cut {
+                    Cut::Nothing => true,
+                    Cut::Child(_) => false,
+                    _ => T::Children::KEEPS_LAYOUT,
+                },
+                "a render object with a `clip` or a `clip_in_paint` hook stands in a sliver tree \
+                 with the children `Through<Kept>` alone, since the clip is computed from the last \
+                 layout, and one with a `clip_child` hook in a box tree alone"
+            );
+        }
+        if self.is_awaiting_layout()
+            || self
+                .laid()
+                .is_some_and(|laid| !self.leaves(size, laid.paint_position(position)))
+        {
+            return HitTestOutcome::miss();
         }
         let mut ctx = SliverHitTestContext::<Single, SliverPhysicalParentData>::new(
             position,

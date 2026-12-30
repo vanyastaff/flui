@@ -252,9 +252,8 @@ and link nodes at a non-1.0 text scale.
 Positioned overlays do not contribute to Stack's allocated size, so they do not
 contribute to its intrinsic dimensions either. Querying their size would let an
 IntrinsicWidth/IntrinsicHeight wrapper enlarge the container from overlay content
-that ordinary layout excludes. The existing child parent-data query identifies
-these children without a second positioning cache. IndexedStack installs ordinary
-BoxParentData and continues to size from all children.
+that ordinary layout excludes. The body lays them out by `Kid::overlay`, which a question skips. A
+child of an IndexedStack may be positioned too, and the others size it, shown or not.
 `harness_stack_intrinsic_sizing_ignores_positioned_overlays` observes real intrinsic
 wrapper layout plus all four queries for edge-positioned, explicitly sized and
 ordinary children at finite and unbounded cross-axis inputs.
@@ -378,6 +377,7 @@ Public harness rows
 `harness_custom_paint_detach_finishes_both_subscriptions_after_failure`,
 `harness_custom_paint_owner_release_removes_external_subscriptions`,
 `harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay`,
+`harness_custom_paint_a_replaced_painter_leaves_their_listenable_first`,
 `harness_custom_paint_comparison_failure_keeps_the_old_presentation`,
 `harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced`,
 `harness_custom_paint_owner_release_preserves_first_retirement_failure`,
@@ -410,19 +410,19 @@ pin bounds, visibility, actions, replacement and reading order.
 
 Text direction controls the horizontal axis, and `VerticalDirection` controls
 the vertical axis, independently of which is the main axis. Reversing direction
-preserves declarative child identity and baseline selection. Live and dry
-baseline use the same positioned-child calculation.
+preserves declarative child identity and baseline selection: a row has the highest line of its children, a
+column that of the first that has one, and neither reads it in its layout.
 `harness_flex_vertical_direction_positions_and_reports_baselines` covers both
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
 
 ### A flex searches its children's rects when they stay in their sizes
 
-`RenderFlex::hit_test` calls `hit_test_children_in_sequence` along its main axis when its spacing
-is not negative: `compute_child_offsets` clamps the free space, so alignment only adds space
+`RenderFlex` names its main axis by the hook `in_sequence` when its spacing
+is not negative: an alignment only adds space
 between children, and each child starts after the one before it in index order or, for `Rtl` or
 `Up`, in reverse. With negative spacing the children overlap, and it tests them from the last, as
-before; NaN spacing fails the comparison and scans the same way. The search runs only while every
+before. The search runs only while every
 child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
 A box whose `hit_test` misses outside its size before anything else, and that has no hit-test
@@ -580,10 +580,10 @@ observe the actual assembly and action-resolution paths.
 ### Baseline selection follows the object's layout policy
 
 Sizing and positioning wrappers forward through the pipeline's committed
-child edges. Stack selects the highest natural line across both aligned and
-positioned children using the same child-offset helper for live and dry
-queries; `harness_stack_baselines_include_positioned_and_aligned_children`
-checks both paths and subsequent loss of every natural line.
+child edges. Stack takes the highest natural line of the children it shows, aligned and
+positioned alike, and reads none in its layout (`Line::Highest`);
+`harness_stack_baselines_include_positioned_and_aligned_children`
+checks the live and the dry line and subsequent loss of every natural line.
 Wrap selects the highest positioned child baseline, sharing
 `visit_offsets` between committed positioning and dry-baseline queries;
 Theater considers only onstage children and clears its recorded lines when
@@ -668,31 +668,20 @@ hold the marks, the change of source and the detach.
 colour and the elevation (ADR-0423 §3).
 A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
-The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
-inline, one subscription per distinct source its live values read, compared by its `Rc` and held
-in the slot of the first value that reads it, so a button's fill and elevation, read from one
-source, are one subscription. Each subscription's relay, which holds a clone of the handle and
-marks `PAINT`, is its one allocation: an object whose values are fixed asks the heap for nothing.
-The relay is not gated (the rule is in `subscription.rs`): a `PaintSource`'s withdrawal is
-flui-foundation's own and always takes the entry, and the owner refuses the handle's marks once
-detach withdraws its attachment, so the next attach subscribes with relays of the new handle. A
-setter given the same field of the same source, or an equal fixed value, reports nothing; any
-other value repaints, and the subscriptions follow the sources: one no value reads any more is
-closed, one no slot subscribed is subscribed while the object is attached (a slot whose `listen`
-panicked included), and the others stay, but for a source whose first reader took another source,
-which is subscribed again in the slot of its next reader. A setter called
-while the object is detached stores its value and subscribes nothing until the next attach. A
-replaced source is dropped under containment, since its owner's captures may run in its
-destructor. The elevation is normalized by `RenderPhysicalClip::shadow_elevation` where it is
-read, so a live source holding a negative or non-finite value paints no shadow whoever wrote it;
-an owner that writes a live elevation calls the same function. The objects are not `Clone`.
+The three are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
+listens once to each distinct source the values read, compared by its `Rc`, so a button's fill and
+elevation, read from one source, are one subscription, and a surface whose values are fixed asks
+the heap for nothing. Two are the same source when each value paints alike: an update that brings
+such a one keeps the subscriptions, any other repaints and subscribes the sources anew. The rule of
+relays that are not gated is in `subscription.rs`. The elevation is normalized by
+`RenderPhysicalClip::shadow_elevation` where it is read, so a live source holding a negative or
+non-finite value paints no shadow whoever wrote it; an owner that writes a live elevation calls the
+same function.
 `harness_physical_shape_live_values_repaint_without_layout`,
 `harness_physical_shape_values_of_one_source_subscribe_once`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
-a setter while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
-live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it, and
-`a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow` (`paint_subscriptions.rs`) the
-slot a panicking `listen` left empty.
+an update while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
+live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
 
 ### A decorated box reads its fill and border at paint
 
@@ -707,12 +696,12 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid` and
+`RenderWrap`, `RenderGrid` and
 `RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
 answer, and ends with `commit`. An early
-return (no child, a hidden index, an empty wrap) therefore answers like the last
+return (no child, an empty wrap) therefore answers like the last
 line. A layout that returns `Err`, or panics and is caught by the pipeline,
 leaves what `begin` wrote: the box clips to the size it keeps, because the
 failed pass already moved children. A box that keeps more records of the pass
@@ -727,30 +716,26 @@ walk and the input-region walk cut a child where paint does, as they do under a
 `RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
 under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
-under a scrollable). The public `has_visual_overflow()`, which every one of them but
-`RenderSingleChildViewport` has, reads the record, so it
-is `true` before the first layout and after a pass that commits no answer, and
-`RenderIndexedStack` answers for the displayed child only. The record is a bool,
+under a scrollable). The public `has_visual_overflow()` of the wrap and the grid reads the record, so it
+is `true` before the first layout and after a pass that commits no answer. The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
 
 `RenderFittedBox`, `RenderConstraintsTransformBox` and `RenderAnimatedInset` keep no such record:
 their node keeps where the
 child lies and whether that is known (`One<BoxProtocol, Kept>`, ADR-0521 §3), and their `clip` hook
-answers from it, with the same rule for a pass that fails, is degraded or is refused.
+answers from it, with the same rule for a pass that fails, is degraded or is refused. Nor do
+`RenderStack` and `RenderIndexedStack`, whose node keeps whether it holds the children it shows
+(`Many<BoxProtocol, StackParentData, Kept>`): a stand-in counts for the child it lies under and for no
+other, so a hidden child that stays poisoned does not keep the shown one clipped.
 
 A descendant whose own layout fails hands the box a stand-in size, one this pass
 did not compute: zero in the pass where its layout fails, its last committed size
 in a later pass that skips it as poisoned. The box therefore takes no answer from
 a degraded pass: `commit` reads `descendant_layout_degraded()` and keeps
 `begin`'s answer, so a degraded pass keeps the clip until the box lays out again
-in a pass without a stand-in, as after a layout of its own that failed. An
-indexed stack refuses only a stand-in its displayed child read
-(`OverflowClip::commit_shown`): it lays that child out before the children it
-does not wait on and reads the report right after it, so a hidden child that
-stays poisoned does not keep the shown one clipped. A positioned displayed
-child waits on the non-positioned children that size the stack, so a stand-in
-among them counts for it. A wrap that stops refuses only a stand-in among the
+in a pass without a stand-in, as after a layout of its own that failed. A wrap that stops
+refuses only a stand-in among the
 children its runs read, laid out first, as
 [A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
 says. A descendant that recovers below a relayout boundary lays the box out again
@@ -769,7 +754,7 @@ so it never passes them; the other half is the walk's rule, kept so that
 is absolute, 1e-10 px, more than one `f64` ulp of a side shorter than 2^19 px (524,288
 px); past that a child that fits can again read as leaving by an ulp. The answer of a box that
 places its child by offset is the child's rectangle against the box
-(`OverflowClip::leaves`), for every child it shows: the stacks test an aligned
+(`OverflowClip::leaves`), for every child it shows; the stacks test an aligned
 child as they test a positioned one, since an alignment beyond -1..=1 carries it
 outside. The fitted box does not place its child by offset: it answers whether
 its fit crops the child, and its alignment, a paint property, can still carry
@@ -944,7 +929,7 @@ by its own offset from the anchor (`PaintContext::paint_anchor`), so placeholder
 cut windows out of one band without an offscreen group around them. The band
 starts one band-width before the anchor's leading edge and ends past its
 trailing edge, so a repeating phase has no seam. Given a `RepeatTrack`
-(`set_sweep`) it paints once: the band as it begins, over all of its way, behind a
+(`with_sweep`) it paints once: the band as it begins, over all of its way, behind a
 clip of the placeholder's shape, moved by the raster side
 (`PaintContext::draw_in_motion`, ADR-0439 §2). Without a band or without an
 anchor the skeleton paints its flat base colour. `RenderShimmerMask` uses the
@@ -1472,10 +1457,11 @@ items while it paints.
   place, one region and one semantics node:
   `harness_wheel_item_across_the_band_edge_reports_its_regions_once`.
 
-### A sliver clip is one answer, written when layout commits
+### A sliver clip is one answer, computed from the kept layout
 
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
-to its child and then builds its shape over the sliver's maximum paint rectangle
+to its child, keeps the layout (`Through<Kept>`, ADR-0521 §3) and answers its shape in one hook,
+`clip_in_paint`, over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
 extent from where the leading edge is now, less what the sliver keeps pinned past its end
 (`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
@@ -1485,21 +1471,19 @@ overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge
 is empty, not inverted; under `PreserveShape` the part that may slide under the overlap is the
 clip's length less its corners at the radii it is drawn with (`RRect::normalized`), where
 Flutter reads the radii as authored. A negative radius is a square corner. The shape `S` is a
-sealed trait of the sliver module, which builds, moves and contains the shape and gives its
+sealed trait of the sliver module, which builds and moves the shape and gives its
 paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
-The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
-emptied when a layout starts and written once the child's geometry is in hand, so paint, the
-hit test, the semantics visit and the reported clip read one answer. It is a shown record as
-those of `src/shown.rs` are: `every_keeper_of_a_shown_record_runs_the_shared_row`
-names it with them, and the clip runs the shared row under a pinned header
-(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
-an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
+Paint, the hit test, the semantics visit and the reported clip are cut by that answer, so a change of
+the corners or of the overlap behaviour repaints and republishes and lays nothing out. The clip runs the
+row the keepers of a shown record (`src/shown.rs`) share, under a pinned header
+(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). After a layout that returns
+an error the node keeps none and shows nothing; a child replaced by the walk's stand-in is clipped over
+the stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
 once poisoned,
 over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
 scroll the shape still matches where the served child paints.
-A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
-the record without a shape: the child is not shown while the behaviour clips, and shown whole at
+Over a shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded)
+the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
 where Flutter reports the unmoved one, so semantics and input regions are cut where paint is.
 The hit test's containment is inclusive on every edge until ADR-0098 §3 is built. The object
@@ -1511,19 +1495,18 @@ pin it.
 
 ### A decorated sliver covers its maximum paint rectangle
 
-`RenderDecoratedSliver` passes layout through to its child and keeps one value from the pass:
-the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
-(`sliver/max_paint_rect.rs`), emptied when a layout starts and written once the child's geometry
-is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
+`RenderDecoratedSliver` passes layout through to its child and keeps the layout (`Through<Kept>`):
+its `BoxDecoration` covers the sliver's maximum paint rectangle (`sliver/max_paint_rect.rs`) of it.
+The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
 rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
 axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
-that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
+that returns an error leaves none, and the sliver is not shown; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
 once poisoned, which the rectangle covers over the served child's constraints
 (`SliverLayoutContext::served_child_constraints`), so after a scroll the decoration still covers
 where the served child paints. A rectangle
-that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
+that is not finite (a cross axis a parent hands on unbounded) is not painted, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
 child's: unlike `RenderDecoratedBox`, the decoration takes no hit of its own, as in Flutter. A
@@ -1828,18 +1811,17 @@ out is a second, nested surface with its own set of regions, for which no use wa
 `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
 `harness_tap_region_scope_marks_its_hit_entry` hold the marks.
 
-### A proxy box is a one-child `RenderBox`, not a base object
+### A proxy box is a configuration over one child, not a base object
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
-query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
-over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
-passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderPhysicalModel`, `RenderPhysicalShape` and others of `src/proxy/`, whose
-leaves and sliver anchor are not proxies) and passes them through
-`flui_rendering::context::proxy_queries`. Nothing of Flutter's
+query. FLUI has no such object to instantiate. Every proxy of the catalogue is a type written as its
+configuration (ADR-0521): over `Children = Through` where it takes the size of its child
+(`RenderOpacity`, `RenderClip`), whose queries `Mounted` passes through, or over
+`One<BoxProtocol>` where it has a size of its own without one (`RenderCustomPaint`). Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
-layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`
+layout and dry baseline agree with its layout; `every_box_predicts_its_own_layout_under_any_constraints`
+asks the same at random), `every_frame_is_finite_and_the_next_one_is_idle`
 and `a_hit_names_only_boxes_under_the_point`; `harness_deep_proxy_nesting_preserves_live_baselines`
 pins a baseline read through 80 nested proxies.
 

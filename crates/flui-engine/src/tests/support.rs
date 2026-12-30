@@ -55,6 +55,16 @@ pub(crate) fn shaped_lines(count: usize) -> Arc<ShapedParagraph> {
 /// engine.
 #[cfg(feature = "testing")]
 pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<ShapedParagraph> {
+    shaped_and_filled(fonts, text).0
+}
+
+/// [`shaped_paragraph`] with the fill of the whole text, which its style names: a gradient lies there
+/// and not in the paragraph.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_and_filled(
+    fonts: &FontCollection,
+    text: TextSpan,
+) -> (Arc<ShapedParagraph>, flui_painting::GlyphFill) {
     use flui_foundation::{TextDirection, geometry::Offset};
     use flui_painting::{Canvas, DrawOp, TextContext, TextPainter};
 
@@ -70,7 +80,9 @@ pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<Sh
         .finish()
         .iter()
         .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            DrawOp::Paragraph {
+                paragraph, fill, ..
+            } => Some((Arc::clone(paragraph), fill.clone())),
             _ => None,
         })
         .expect("public paint records the paragraph")
@@ -394,22 +406,25 @@ pub(crate) fn clear_target(
     let mut encoder =
         crate::device::encoder::FrameEncoder::new(device, Some("test_support clear encoder"));
     {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("test_support clear pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(color),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let _pass = encoder.begin_render_pass(
+            "test_support clear pass",
+            &wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
     }
     queue.submit(encoder.finish());
 }

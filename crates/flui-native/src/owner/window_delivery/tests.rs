@@ -1024,7 +1024,12 @@ fn a_location_request_and_back_gesture_ride_the_windows_fifo() {
 /// change, a surface change, a declined, a failed and an unwound frame, once
 /// each; a run that delivers input and the state change raised inside it ends
 /// in one call. AppKit's pump and UIKit's loop look at the wake deadline
-/// there. Red-check: skip runs of input alone, or call the hook per delivery.
+/// there. Red-check: call the hook after each delivery too.
+/// ```diff
+/// src/owner/window_delivery.rs
+///  fn deliver(&self, delivery: Delivery) -> Option<DispatchEventResult> {
+/// +        let _per_delivery = AfterRun(self.run_hook.clone());
+/// ```
 fn the_run_hook_follows_each_run_whatever_it_delivered() {
     struct FailedFrames;
     impl flui_platform::WindowHandler for FailedFrames {
@@ -1124,8 +1129,26 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
 /// window's fate keeps it, once; the settle answers `Keep` every time after.
 /// A keep after the settle, or after a settle the OS's destruction made,
 /// changes nothing, and the settle goes on answering `Destroy`. Red-check:
-/// with `Retirement::keep_past_close` storing nothing, or `settle` answering
-/// `Destroy` whatever the keep did, the first assertions fail.
+/// have `Retirement::keep_past_close` store nothing.
+/// ```diff
+/// src/owner/window_delivery.rs
+/// -        self.0
+/// -            .fate
+/// -            .compare_exchange(
+/// -                Fate::UNDECIDED,
+/// -                Fate::KEPT,
+/// -                Ordering::SeqCst,
+/// -                Ordering::SeqCst,
+/// -            )
+/// -            .is_ok()
+/// +        self.0.fate.load(Ordering::SeqCst) == Fate::UNDECIDED
+/// ```
+/// Or have `settle` answer `Destroy` whatever the keep did.
+/// ```diff
+/// src/owner/window_delivery.rs
+/// -            Err(Fate::KEPT) => NativeFate::Keep,
+/// +            Err(Fate::KEPT) => NativeFate::Destroy,
+/// ```
 fn a_keep_before_the_settle_keeps_the_native_window_once() {
     let (delivery, _handler) = window();
     let retirement = delivery.retirement();

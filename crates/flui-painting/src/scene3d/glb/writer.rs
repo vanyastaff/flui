@@ -90,7 +90,8 @@ fn container(mut json: Vec<u8>, binary: &[u8]) -> Vec<u8> {
 
 impl Scene3d {
     /// Serializes a single [`Mesh3d`] and [`PbrMaterial`] into a standards-compliant
-    /// binary glTF 2.0 (`.glb`) byte buffer. The joints of the mesh are not written.
+    /// binary glTF 2.0 (`.glb`) byte buffer. The joints and the morph targets of the mesh are not written, its
+    /// colours are.
     #[must_use]
     pub fn encode_single_mesh_glb(
         mesh: &Mesh3d,
@@ -105,6 +106,22 @@ impl Scene3d {
         binary.push_run(vertices.iter().map(|v| v.uv.map(f32::to_le_bytes)));
         binary.push_run(indices.iter().map(|index| [index.to_le_bytes()]));
 
+        let (mut attribute, mut accessor) = ("", String::new());
+        if let Some(colors) = mesh.colors() {
+            binary.push_run(colors.iter().map(|color| {
+                let [red, green, blue, alpha] = color.shares().map(u16::to_le_bytes);
+                [
+                    [red[0], red[1], green[0], green[1]],
+                    [blue[0], blue[1], alpha[0], alpha[1]],
+                ]
+            }));
+            attribute = r#","COLOR_0":5"#;
+            accessor = format!(
+                r#",{{"bufferView":5,"componentType":5123,"normalized":true,"count":{},"type":"VEC4"}}"#,
+                colors.len(),
+            );
+        }
+
         let matrix = if transform.m.iter().all(|part| part.is_finite()) {
             transform.m
         } else {
@@ -118,14 +135,14 @@ impl Scene3d {
                 r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"#,
                 r#""nodes":[{{"mesh":0,"matrix":[{matrix}]}}],"materials":[{material}],"#,
                 r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TANGENT":2,"#,
-                r#""TEXCOORD_0":3}},"indices":4,"material":0}}]}}],"#,
+                r#""TEXCOORD_0":3{attribute}}},"indices":4,"material":0}}]}}],"#,
                 r#""buffers":[{{"byteLength":{length}}}],"bufferViews":[{views}],"accessors":["#,
                 r#"{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","#,
                 r#""min":[{low}],"max":[{high}]}},"#,
                 r#"{{"bufferView":1,"componentType":5126,"count":{count},"type":"VEC3"}},"#,
                 r#"{{"bufferView":2,"componentType":5126,"count":{count},"type":"VEC4"}},"#,
                 r#"{{"bufferView":3,"componentType":5126,"count":{count},"type":"VEC2"}},"#,
-                r#"{{"bufferView":4,"componentType":5125,"count":{indices},"type":"SCALAR"}}]}}"#,
+                r#"{{"bufferView":4,"componentType":5125,"count":{indices},"type":"SCALAR"}}{accessor}]}}"#,
             ),
             matrix = listed(matrix),
             material = material_json(material),
@@ -135,6 +152,8 @@ impl Scene3d {
             low = low,
             high = high,
             indices = indices.len(),
+            attribute = attribute,
+            accessor = accessor,
         );
         container(json.into_bytes(), &binary.bytes)
     }

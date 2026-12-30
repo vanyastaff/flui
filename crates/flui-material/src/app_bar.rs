@@ -2,18 +2,20 @@
 //! [`Material`] surface.
 
 use flui_sdk::foundation::CreationSite;
-use flui_sdk::geometry::Size;
+use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::typography::{TextOverflow, TextStyle};
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
 use flui_sdk::semantics::HeadingLevel;
+use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
-    IconThemeData, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics, SizedBox,
-    Spacer, Stack,
+    Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextLimits, DefaultTextStyle,
+    Expanded, Flexible, IconTheme, IconThemeData, Padding, PageHandle, Positioned,
+    PreferredSizeView, Row, SafeArea, Semantics, SizedBox, Spacer, Stack,
 };
 
 use crate::back_button::BackButton;
@@ -29,6 +31,10 @@ pub const DEFAULT_TOOLBAR_HEIGHT: f64 = 56.0;
 /// this crate (see [`AppBar`]'s docs' deferred list), so this constant is the only
 /// width the slot ever takes.
 const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
+
+/// The room on each side of the title, Flutter's `NavigationToolbar.kMiddleSpacing`
+/// (3.50.2, `widgets/navigation_toolbar.dart:39`).
+const TITLE_SPACING: f64 = 16.0;
 
 /// A Material app bar: a `leading` / `title` / `actions` toolbar painted on a
 /// [`Material`] surface, sized to [`toolbar_height`](Self::toolbar_height) and
@@ -75,6 +81,15 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 /// **Named limitation**: the centered macOS behavior waits for a
 /// platform-adaptive seam; today every platform gets the
 /// Android/Linux/Windows answer.
+///
+/// ## A long or a large title
+///
+/// The title's text takes one line and ends at an ellipsis where the room ends, and it grows with the
+/// user's text size as far as that line stands within the toolbar, whose height is fixed, where the
+/// system answers each size by itself as well as where one factor scales them all: with the
+/// default style and height, to twice its size. Flutter stops a title at 1.34 whatever the bar
+/// (`flutter/flutter@ae9b586 packages/flutter/lib/src/material/app_bar.dart:44`). A `Text` that names its own limits
+/// keeps them.
 ///
 /// ## `bottom`: a fixed-height slot below the toolbar
 ///
@@ -127,6 +142,11 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
 ///
+/// ## The icons of the status bar
+///
+/// The bar names the [`SystemUiOverlayStyle`] that is seen on its background; an
+/// [`AnnotatedRegion`] of the same type inside it, over the middle of its top edge, goes before it.
+///
 /// ## Shadow
 ///
 /// The M3 bar casts no shadow at any elevation: its default
@@ -164,12 +184,14 @@ pub struct AppBar {
     leading: Option<BoxedView>,
     automatically_imply_leading: bool,
     title: Option<BoxedView>,
+    title_spacing: f64,
     actions: Vec<BoxedView>,
     toolbar_height: f64,
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
     shadow_color: Option<Color>,
+    system_overlay_style: Option<SystemUiOverlayStyle>,
     bottom: Option<BoxedView>,
     /// A widget painted behind the toolbar and above this bar's own
     /// [`Material`] — the flexible-space slot. Inert at the
@@ -197,12 +219,14 @@ impl AppBar {
             leading: None,
             automatically_imply_leading: true,
             title: None,
+            title_spacing: TITLE_SPACING,
             actions: Vec::new(),
             toolbar_height: DEFAULT_TOOLBAR_HEIGHT,
             background_color: None,
             foreground_color: None,
             elevation: None,
             shadow_color: None,
+            system_overlay_style: None,
             bottom: None,
             flexible_space: None,
             bottom_preferred_height: 0.0,
@@ -234,6 +258,20 @@ impl AppBar {
     #[must_use]
     pub fn title(mut self, title: impl IntoView) -> Self {
         self.title = Some(title.into_view().boxed());
+        self
+    }
+
+    /// The room before and after the title, between it and the leading slot, the
+    /// actions or the bar's own edge. 16 by default; `0.0` lets the title, such as a
+    /// search field, fill the space. A spacing that is not finite or is negative is
+    /// the default.
+    #[must_use]
+    pub fn title_spacing(mut self, spacing: f64) -> Self {
+        self.title_spacing = if spacing.is_finite() && spacing >= 0.0 {
+            spacing
+        } else {
+            TITLE_SPACING
+        };
         self
     }
 
@@ -281,6 +319,15 @@ impl AppBar {
     #[must_use]
     pub fn shadow_color(mut self, color: Color) -> Self {
         self.shadow_color = Some(color);
+        self
+    }
+
+    /// Sets the icons of the status bar over this bar. By default they are those seen on its
+    /// background, and a background one sees through is read over the theme's surface: name them
+    /// where a picture lies under the bar or in its flexible space.
+    #[must_use]
+    pub fn system_overlay_style(mut self, style: SystemUiOverlayStyle) -> Self {
+        self.system_overlay_style = Some(style);
         self
     }
 
@@ -474,6 +521,45 @@ fn resolve_leading(
     page.can_pop().then(|| BackButton::new().boxed())
 }
 
+/// The height of a line whose style names none, for each logical pixel of its size: enough for the
+/// fonts systems ship.
+const UNNAMED_LINE_HEIGHT: f64 = 1.4;
+
+/// The font size of a title whose style names none: the one a paragraph takes then.
+const UNNAMED_FONT_SIZE: f64 = 14.0;
+
+/// The title of an app bar in its style, on one line cut at an ellipsis, whose text grows with the
+/// user's text size as far as a line of it stands within the toolbar.
+///
+/// The bar keeps its height at every size of text, so a larger title would be cut above and below.
+/// It is a view of its own because it reads the media query where the title stands: below the bar's
+/// `SafeArea`, which took the insets the title has no need to keep clear of.
+#[derive(Clone, StatelessView)]
+struct ToolbarTitle {
+    style: TextStyle,
+    toolbar_height: f64,
+    title: BoxedView,
+}
+
+impl StatelessView for ToolbarTitle {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let line = self.style.font_size().unwrap_or(UNNAMED_FONT_SIZE)
+            * self.style.height().unwrap_or(UNNAMED_LINE_HEIGHT);
+        let one_line = DefaultTextLimits::new(1, TextOverflow::Ellipsis, self.title.clone());
+        let title = DefaultTextStyle::new(self.style.clone(), one_line);
+        let Some(mut media) = MediaQuery::maybe_of(ctx) else {
+            return title.boxed();
+        };
+        // A bar lower than the line as authored does not make the title smaller than that.
+        let largest = (self.toolbar_height / line).max(1.0);
+        if let Ok(limited) = media.text_sizing.at_most(largest) {
+            media.text_sizing = limited;
+        }
+        // Provided at every size, so that the title keeps its state when the text passes the limit.
+        MediaQuery::new(media, title).boxed()
+    }
+}
+
 impl StatelessView for AppBar {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
@@ -522,10 +608,16 @@ impl StatelessView for AppBar {
             // screen reader can jump to it.
             toolbar_children.push(
                 Expanded::new(
-                    Align::new(AlignmentDirectional::CENTER_START).child(
-                        Semantics::new()
-                            .heading_level(HeadingLevel::H1)
-                            .child(DefaultTextStyle::new(title_style, title.clone())),
+                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+                        Align::new(AlignmentDirectional::CENTER_START).child(
+                            Semantics::new()
+                                .heading_level(HeadingLevel::H1)
+                                .child(ToolbarTitle {
+                                    style: title_style,
+                                    toolbar_height: self.toolbar_height,
+                                    title: title.clone(),
+                                }),
+                        ),
                     ),
                 )
                 .boxed(),
@@ -586,11 +678,22 @@ impl StatelessView for AppBar {
             None => safe_toolbar.boxed(),
         };
 
-        Material::new()
-            .color(background_color)
-            .elevation(elevation)
-            .shadow_color(shadow_color)
-            .child(surface_content)
+        // Flutter 3.50.4's `AppBar` names the style by its background too, but reads a transparent
+        // one as black; here the surface of the theme shows through it.
+        let ground = background_color.blend_over(theme.color_scheme.surface);
+        let bar_icons = self.system_overlay_style.unwrap_or(if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        });
+        AnnotatedRegion::new(
+            bar_icons,
+            Material::new()
+                .color(background_color)
+                .elevation(elevation)
+                .shadow_color(shadow_color)
+                .child(surface_content),
+        )
     }
 }
 

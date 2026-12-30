@@ -273,8 +273,13 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
 /// callback meanwhile, as a real one does for a surface nobody sees, and draws
 /// no frame for the ticks.
 ///
-/// Red-check: leave the runtimes without frames out of the owner's turn, and
-/// the ticks stop with the frames.
+/// Red-check: leave the runtimes without frames out of the owner's turn, and the ticks stop with
+/// the frames.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        for id in frameless {
+/// +        for id in frameless.into_iter().take(0) {
+/// ```
 pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
     use flui_native::testing::wayland_compositor::{
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
@@ -317,8 +322,13 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
 /// window draws: its swap chain left the surface before the toplevel did, and a
 /// new one was made for the new toplevel. Its timers go on in between.
 ///
-/// Red-check: leave out `surface_changed` of the desktop's window handler, and
-/// the window shown again has no picture.
+/// Red-check: rebuild no surface that the window reports, and the window shown again has no
+/// picture.
+/// ```diff
+/// src/app/runner/window_install.rs
+/// -            if raster.set_surface(dispatcher.address, available) {
+/// +            if !available && raster.set_surface(dispatcher.address, available) {
+/// ```
 pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
     use flui_native::testing::wayland_compositor::{Offer, ScriptedCompositor};
 
@@ -368,6 +378,11 @@ pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
 /// a person's launch is handed on to that instance and ends.
 ///
 /// Red-check: start every launch with `WhenRunning::HandOn`, and the driver's process never ticks.
+/// ```diff
+/// src/app/runner/main_window.rs
+/// -            flui_native::WhenRunning::RunBeside
+/// +            flui_native::WhenRunning::HandOn
+/// ```
 pub(crate) fn a_drivers_process_runs_beside_the_running_instance() {
     // The driver agent is built into a debug build alone.
     if !cfg!(debug_assertions) {

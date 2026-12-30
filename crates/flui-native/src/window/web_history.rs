@@ -2346,6 +2346,11 @@ mod tests {
     /// without one, and one the reload opens with nothing to handle keeps no sentinel shown.
     ///
     /// Red-check: start on a sentinel as on a page of another site.
+    /// ```diff
+    /// src/window/web_history.rs
+    /// -        let single = if initial_entry == HistoryEntryKind::Sentinel {
+    /// +        let single = if false {
+    /// ```
     #[test]
     fn a_reload_on_a_sentinel_adds_no_entry() {
         for stack in [s(&["/"]), s(&[])] {

@@ -387,7 +387,7 @@ pub enum RouteResolutionMiss {
 impl RouteResolutionMiss {
     /// The missing target's position in the requested hit path.
     #[must_use]
-    pub const fn path_index(self) -> usize {
+    pub(crate) const fn path_index(self) -> usize {
         match self {
             Self::TargetGone { path_index } => path_index,
         }
@@ -509,7 +509,7 @@ impl<'a> PointerDispatch<'a> {
     /// Name the transform that rewrote the event from the root's space into
     /// the target's, so a recognizer measures motion along its own axes.
     #[must_use]
-    pub const fn with_root_to_local(mut self, transform: &'a Matrix4) -> Self {
+    pub(crate) const fn with_root_to_local(mut self, transform: &'a Matrix4) -> Self {
         self.root_to_local = Some(transform);
         self
     }
@@ -562,6 +562,13 @@ pub trait PointerTargetHandler: 'static {
     fn claims_press(&self, down: PointerDispatch<'_>) -> bool {
         let _ = down;
         false
+    }
+
+    /// The gestures the target takes that ask more of a pointer than a press: what a listener's recognizers
+    /// answer ([`RecognizerSet::gestures`](crate::gesture::RecognizerSet::gestures)). None by default:
+    /// a raw handler reads events, and what it makes of them it alone knows.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::NONE
     }
 }
 
@@ -1537,6 +1544,8 @@ pub struct InteractionDispatchHandle {
 /// set the question its dispatch gates `add_pointer` by, so the probe keeps no
 /// copy of any target's answer.
 ///
+/// It asks the same handlers which gestures they take beside a press ([`Self::gestures`]), for an audit (ADR-0596).
+///
 /// A probe holds a weak pointer to its lane. It answers on the lane's owner
 /// thread while the lane lives, inside or outside the UI runtime's scope, since
 /// a platform's question arrives between owner turns; once the lane is gone it
@@ -1572,13 +1581,41 @@ impl PressProbe {
         target: PointerTarget,
         dispatch: PointerDispatch<'_>,
     ) -> Result<bool, InteractionDispatchError> {
+        let handler = self.handler_of(&target)?;
+        Ok(handler.is_some_and(|handler| handler.claims_press(dispatch)))
+    }
+
+    /// The gestures `target` takes that ask more of a pointer than a press ([`PointerTargetHandler::gestures`]);
+    /// none for a target another lane registered, one since unregistered, or one retired. A recognizer of an
+    /// application answers for itself: it runs with no lane borrow held, and a panic in it unwinds out of this call.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::claims_press`].
+    pub fn gestures(
+        &self,
+        target: &PointerTarget,
+    ) -> Result<flui_foundation::PointerGestures, InteractionDispatchError> {
+        let handler = self.handler_of(target)?;
+        Ok(
+            handler.map_or(flui_foundation::PointerGestures::NONE, |handler| {
+                handler.gestures()
+            }),
+        )
+    }
+
+    /// The handler `target` stands for on this lane, borrowed from nothing.
+    fn handler_of(
+        &self,
+        target: &PointerTarget,
+    ) -> Result<Option<PointerHandler>, InteractionDispatchError> {
         let lane = self
             .lane
             .upgrade()
             .filter(|lane| !lane.owner.is_closed())
             .ok_or(InteractionDispatchError::OwnerGone)?;
         if target.lane_id != self.lane_id {
-            return Ok(false);
+            return Ok(None);
         }
         let handler = lane
             .targets
@@ -1586,8 +1623,7 @@ impl PressProbe {
             .get(&target.target_id)
             .filter(|cell| !cell.retired.get())
             .map(|cell| cell.snapshot());
-        drop(lane);
-        Ok(handler.is_some_and(|handler| handler.claims_press(dispatch)))
+        Ok(handler)
     }
 
     /// Whether the hit `entry` would contend for a primary press of a `kind`
@@ -2678,7 +2714,7 @@ impl InteractionDispatchHandle {
     ///
     /// Returns [`InteractionDispatchError`] when no lane is active, when the
     /// target belongs to a different lane, or when it is already gone.
-    pub fn invoke_smart_zoom_target(
+    pub(crate) fn invoke_smart_zoom_target(
         &self,
         target: SmartZoomTarget,
         event: SmartZoomDispatch,

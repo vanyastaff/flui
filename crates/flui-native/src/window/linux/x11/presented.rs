@@ -457,6 +457,15 @@ mod tests {
     /// is waited for.
     /// Red-check: count every present the server has not completed, and the lost
     /// one keeps the room of the next chain's first.
+    /// ```diff
+    /// src/window/linux/x11/presented.rs
+    /// -(self.chain).filter(|_| self.numbering == Numbering::PerChain)
+    /// +(self.chain).filter(|_| self.numbering == Numbering::PerChain).map(|_| {
+    /// +    let mut all = ChainPresents::new(FrameLatency::Low);
+    /// +    all.makes(self.presents.len() as u64);
+    /// +    all
+    /// +})
+    /// ```
     #[test]
     fn a_chain_has_the_room_of_its_own_presents() {
         let mut presents = PresentsInFlight::default();
@@ -524,6 +533,11 @@ mod tests {
     /// skipped one names none. One heard of before the moment it names began by then.
     /// Red-check: keep a moment to come, and on a display whose blank is a tenth of its
     /// refresh every frame counts as late.
+    /// ```diff
+    /// src/window/linux/x11/presented.rs
+    /// -self.refreshed = Some(completion.ust.min(now));
+    /// +self.refreshed = Some(completion.ust);
+    /// ```
     #[test]
     fn the_newest_refresh_is_the_last_present_takens() {
         let mut presents = PresentsInFlight::default();
@@ -548,6 +562,18 @@ mod tests {
     ///
     /// Red-check: take a completion of another present before the first for a
     /// driver's own number; keep the passing frame when a first is taken.
+    /// ```diff
+    /// src/window/linux/x11/presented.rs
+    /// -Numbering::Unknown => kept || (first && of_the_window),
+    /// +Numbering::Unknown => first && of_the_window,
+    /// ```
+    /// ```diff
+    /// src/window/linux/x11/presented.rs
+    /// -if let Numbering::FirstPassed { by, .. } = before
+    /// -    && (!completion.taken || position.is_none())
+    /// -{
+    /// +if let Numbering::FirstPassed { by, .. } = before {
+    /// ```
     #[test]
     fn a_skipped_present_ends_itself_alone() {
         let orders: [&[(Completion, Option<Shown>)]; 5] = [

@@ -78,8 +78,8 @@ fn met(scene: &Scene3d, x: f64) -> Option<(usize, u32)> {
 /// Red-check: a hole is met as a leaf is
 /// ```diff
 /// src/scene3d/bvh.rs
-/// -    if distance >= before || !is_there(uv) {
-/// +    if distance >= before {
+/// -    is_there(&hit).then_some(hit)
+/// +    (is_there(&hit) || true).then_some(hit)
 /// ```
 #[test]
 fn a_ray_goes_through_a_hole_to_the_leaf_of_the_mesh_behind_it() {
@@ -153,8 +153,8 @@ fn a_ray_goes_through_a_hole_to_the_instance_behind_it() {
 /// Red-check: the alpha of the base colour left out
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -        f64::from(self.base_color[3]) * texel >= f64::from(cutoff)
-/// +        texel >= f64::from(cutoff)
+/// -        f64::from(self.base_color[3]) * f64::from(share) * texel >= f64::from(cutoff)
+/// +        f64::from(share) * texel >= f64::from(cutoff)
 /// ```
 #[test]
 fn a_ray_finds_the_edge_where_the_picture_has_it() {

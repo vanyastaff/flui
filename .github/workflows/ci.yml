@@ -447,6 +447,7 @@ jobs:
           tools/main-runs.test.sh || failed=1
           tools/pull-request-runs.test.sh || failed=1
           tools/perf-culprit.test.sh || failed=1
+          tools/perf-missed.test.sh || failed=1
           tools/pull-request-runs.sh --check || failed=1
           exit "$failed"
 
@@ -1811,6 +1812,7 @@ jobs:
             "--no-default-features --features animation-diagnostics" \
             "--no-default-features --features native" \
             "--no-default-features --features system" \
+            "--no-default-features --features web-page,video" \
             "--no-default-features --features http" \
             "--all-features" \
             ""; do

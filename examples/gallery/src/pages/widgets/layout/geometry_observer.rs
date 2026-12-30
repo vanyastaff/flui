@@ -27,8 +27,8 @@ enum Placement {
     Scaled,
 }
 
-/// An observed box, with what its observer reported last written above it, in a line of its
-/// own height so the report never moves what it reports.
+/// An observed box, with what its observer reported last written below it, so the
+/// report never moves what it reports.
 #[derive(Clone, StatefulView)]
 struct Observed {
     placement: Placement,
@@ -82,11 +82,8 @@ impl ViewState<Observed> for Report {
                     ),
                 ),
             };
-        Column::new((
-            SizedBox::height(24.0).child(Text::new(format!("Reported: {}", last.get(ctx)))),
-            shown,
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        Column::new((shown, Text::new(format!("Reported: {}", last.get(ctx)))))
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
 }
 

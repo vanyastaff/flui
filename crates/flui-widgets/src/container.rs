@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
-use flui_layer::ColorTrack;
+use flui_layer::{ColorTrack, DecorationTrack};
 use flui_objects::RenderContainer;
 use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
@@ -85,6 +85,7 @@ pub struct Container {
     /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
     /// decoration once.
     decoration: Option<Arc<BoxDecoration>>,
+    decoration_track: Option<DecorationTrack>,
     width: Option<f64>,
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
@@ -114,6 +115,7 @@ impl Container {
             color: None,
             color_track: None,
             decoration: None,
+            decoration_track: None,
             width: None,
             height: None,
             constraints: None,
@@ -216,6 +218,13 @@ impl Container {
         self
     }
 
+    /// States the motion of the decoration toward [`decoration`](Self::decoration), for the raster
+    /// side to draw.
+    pub(crate) fn decoration_track(mut self, track: Option<DecorationTrack>) -> Self {
+        self.decoration_track = track;
+        self
+    }
+
     /// Hands over an optional child as it is, for a widget that wraps this
     /// one and keeps its own child slot.
     pub(crate) fn child_slot(mut self, child: Child) -> Self {
@@ -261,7 +270,9 @@ impl ConfiguredView for Container {
             configured = configured.with_transform(Arc::clone(transform));
         }
         if let Some(decoration) = &self.decoration {
-            configured = configured.with_decoration(Arc::clone(decoration));
+            configured = configured
+                .with_decoration(Arc::clone(decoration))
+                .with_decoration_track(self.decoration_track.clone());
         }
         configured
     }

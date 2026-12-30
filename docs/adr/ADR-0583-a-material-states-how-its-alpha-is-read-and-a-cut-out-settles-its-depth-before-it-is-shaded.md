@@ -3,6 +3,7 @@
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-29: a cut-out keeps its area as it goes away, by ADR-0585; a ray goes through its holes.
+  2026-12-30: the alpha of a surface has a part of its vertices (ADR-0607).
 - **Superseded-by:** [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §2 only for what is
   covered where a texture is read past its first level
 - **Supersedes:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
@@ -66,6 +67,9 @@ pub enum AlphaMode {
 impl PbrMaterial { pub const fn alpha_mode(self, mode: AlphaMode) -> Self; }
 ```
 
+The alpha is that of the base colour, its texture's and the one the colours of the mesh have there (ADR-0607),
+multiplied.
+
 It replaces `PbrMaterial::alpha_blend`, field and method. A translucent instance is one of `Blend`, or of
 `Painted` with a base alpha below one. The loader reads `OPAQUE`, a file's default, as `Opaque`, `MASK`
 as `Cutout` with `alphaCutoff` or 0.5, and `BLEND` as `Blend`; the writer states the mode, `BLEND` for
@@ -85,7 +89,7 @@ At four samples the cut-outs are drawn twice in that pass:
 
 1. Their depth, with no colour written. The pipeline has alpha to coverage on, and the shader answers
    `(alpha - cutoff) / ramp + 0.5`, where `ramp` is how much the alpha changes in a pixel, at most twice
-   the way from the cutoff to zero or to the base alpha, which is that of a full texel. So an empty
+   the way from the cutoff to zero or to the alpha of a full texel, and what the vertices change in the pixel beside. So an empty
    texel covers nothing and a full one covers all; where the alpha does not change it is compared with
    the cutoff.
 2. Their light, with an alpha of one, where the depth is equal. A pixel whose coverage is zero is

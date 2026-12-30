@@ -35,9 +35,9 @@ pub use wavy::{
 
 use flui_sdk::animation::MotionPolicy;
 use flui_sdk::geometry::Rect;
-use flui_sdk::painting::Canvas;
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::{Canvas, LitLine};
 use flui_sdk::semantics::{NumericRange, SemanticsRole};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
@@ -98,24 +98,6 @@ fn moves(ctx: &dyn BuildContext) -> bool {
     TickerMode::is_enabled(ctx) && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce)
 }
 
-/// The track left around `spans` (fractions of the length, in order): `[0, 1]` without each
-/// span and a gap of `gap` either side of it, the gap never wider than the span itself, so a
-/// sliver of progress does not open a hole wider than itself.
-fn track_around(spans: &[(f64, f64)], gap: f64) -> impl Iterator<Item = (f64, f64)> {
-    let mut from = 0.0;
-    spans
-        .iter()
-        .filter(|(start, end)| end > start)
-        .map(move |&(start, end)| (start, end, gap.min(end - start)))
-        // The track's own end closes the last piece.
-        .chain([(1.0, 1.0, 0.0)])
-        .filter_map(move |(start, end, gap)| {
-            let piece = (from, start - gap);
-            from = f64::max(from, end + gap);
-            (piece.1 > piece.0).then_some(piece)
-        })
-}
-
 /// A linear indicator's flat parts: the track pieces around `spans` in `track`, each `height`
 /// tall and centred, and, for a determinate indicator, the stop dot at the track's end. The
 /// spans, at most the two bars of an indeterminate indicator, come in any order.
@@ -131,9 +113,7 @@ fn paint_linear_track(
     rtl: bool,
 ) {
     let gap = GAP / width;
-    // The second bar of an indeterminate run follows the first, so it starts before it.
-    let ordered = match *spans {
-        [first, second] if second.0 < first.0 => [second, first],
+    let parts = match *spans {
         [first, second] => [first, second],
         [only] => [only, (0.0, 0.0)],
         _ => [(0.0, 0.0); 2],
@@ -141,7 +121,7 @@ fn paint_linear_track(
     let mut last = None;
     let top = (height - STROKE.min(height)) / 2.0;
     let thickness = STROKE.min(height);
-    for (start, end) in track_around(&ordered, gap) {
+    for (start, end) in LitLine::unlit(parts, gap) {
         last = Some((start, end));
         let left = if rtl { 1.0 - end } else { start };
         canvas.draw_rect(
@@ -160,23 +140,5 @@ fn paint_linear_track(
             STOP / 2.0,
             &Paint::fill(color),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use flui_testing::heap::{CountingAllocator, HeapCounts};
-
-    /// An indeterminate bar paints on every frame, so its track is not collected first.
-    #[test]
-    fn the_track_around_two_spans_asks_the_heap_for_nothing() {
-        assert!(CountingAllocator::is_installed());
-        let spans = [(0.25, 0.5), (0.75, 1.0)];
-        let (heap, length) = HeapCounts::during(|| {
-            super::track_around(&spans, 0.0)
-                .map(|(start, end)| end - start)
-                .sum::<f64>()
-        });
-        assert_eq!((heap.allocations, length), (0, 0.5));
     }
 }

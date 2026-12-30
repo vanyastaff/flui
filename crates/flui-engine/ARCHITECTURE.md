@@ -369,6 +369,12 @@ box they fill is fitted.
   blending most modes draw in place through a shared pipeline; without it, a mode the fixed blender cannot
   give composites from a copy of the destination.
 - **A draw takes passes of its own only for itself.** Two draws that may be mixed apart are never merged.
+- **The edge of a box is measured from the centre of its pixel.** A box, a gradient, an arc, or a box filled by an
+  image or a program hands its fragments the inverse of its map and where its middle lies in the pass, both flat, and
+  the place of the pixel comes of them and of `@builtin(position)` (`placeInBox`, `shaders/include/sdf.wgsl`). A place
+  the card interpolates may be a sixteenth of a pixel off, by another amount in a pass over a part of the target, and
+  what lies beneath a side on the grid shows through. Shadows, paths and pictures between pixels still interpolate
+  theirs ([gaps](../../docs/gaps.md)).
 - **A shape thinner than a pixel covers its area**: it is drawn a pixel wide and its coverage scaled.
 - **A box pays for its edge.** A large box is two parts of one instance: a ring that measures its distance to
   the contour, and a middle that does not (`replay/quad.rs`).
@@ -402,8 +408,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   ([ADR-0509], [ADR-0522]). Stops are bounded, and a draw past the bound is refused, never truncated.
 - **A ramp is even points where that is exact enough** ([ADR-0525]), and its stops where it is not: a hard
   edge, few pixels a step, a recording whose table is half full.
-- **A gradient is mixed in its ramp's colour space** and dithered by at most half of an 8-bit step
-  ([ADR-0470] §4). Nothing else dithers.
+- **A gradient is mixed in its ramp's colour space** and dithered by at most 0.4 of an 8-bit step
+  ([ADR-0525] §4). Nothing else dithers.
 - **Numbers are prepared in `f64`**: a linear gradient's coefficients and a sweep's phase, so distance from the
   origin costs no precision. A radial gradient interpolates two circles ([ADR-0116]).
 
@@ -587,7 +593,7 @@ what is still held stays counted.
 | `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
 | `testing::WindowRenderer`, on a standing slot | the image a window keeps, against the same scene drawn by a renderer that kept nothing |
-| The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
+| The `golden` target | a frame of each render domain, exactly on the adapter `goldens.toml` names, and that it looks alike on any other (ADR-0598) |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
 | `perf` | the GPU work of a warm frame, and what a window's renderer walks, records, replays and draws for a scene of 1 000 chunks, against their baselines |
 | `benches/` | where the thresholds of `region_cost` and `edge_rects` stand, and the time of a first frame |

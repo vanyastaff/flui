@@ -92,6 +92,8 @@ struct VertexIn {
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec4<f32>,
     @location(3) uv: vec2<f32>,
+    // Linear shares of the base colour.
+    @location(14) color: vec4<f32>,
 }
 
 // One `MeshInstance` (`scene3d/uniforms.rs`), stepped per instance.
@@ -126,6 +128,8 @@ struct VertexOut {
     @location(6) @interpolate(flat) emissive: vec4<f32>,
     // x = how much of `occlusion_tex` is applied, y = how alpha is read, z = the cutoff
     @location(7) @interpolate(flat) factors: vec3<f32>,
+    // Linear shares of the base colour.
+    @location(8) color: vec4<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -306,9 +310,14 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     );
     out.world_normal = safeNormalize(nmat * in.normal, vec3<f32>(0.0, 0.0, 1.0));
     let wt = safeNormalize((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
-    out.world_tangent = vec4<f32>(wt, in.tangent.w);
+    // The map of the normals keeps the outside outside, so under a mirror the two axes of the surface and
+    // its normal turn the other way around.
+    let bitangent = (model * vec4<f32>(cross(in.normal, in.tangent.xyz), 0.0)).xyz;
+    let is_mirrored = dot(cross(out.world_normal, wt), bitangent) < 0.0;
+    out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, is_mirrored));
     out.uv = in.uv;
     out.base_color = instance.base_color;
+    out.color = in.color;
     out.pbr_params = instance.pbr_params;
     out.emissive = instance.emissive;
     out.factors = vec3<f32>(instance.normal_col0.w, instance.normal_col1.w, instance.normal_col2.w);
@@ -347,9 +356,11 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
     let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
-    let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;
+    // A pixel the triangle covers beside its middle mixes the colours past those of the vertices.
+    let vertex_color = clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let base_linear = srgbToLinear(in.base_color.rgb) * vertex_color * tex_linear;
     // A cut-out covers a sample or does not, and its shape is drawn by who calls.
-    let alpha = select(clamp(in.base_color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
+    let alpha = select(clamp(in.base_color.a * in.color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
         discard;
     }
@@ -513,13 +524,21 @@ fn cutoutTexel(in: VertexOut) -> CutoutTexel {
 // first two levels it is between the two. It takes derivatives, so it is called before any branch.
 fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
     // That of a full texel.
-    let whole = in.base_color.a;
+    let whole = in.base_color.a * in.color.a;
     let alpha = whole * texel.base.a;
     let change = length(vec2<f32>(dpdx(alpha), dpdy(alpha)));
     let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
-    let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+    // The vertices may take a full texel past the cutoff within a pixel, and the ramp is as wide as that.
+    let vertex_change = length(vec2<f32>(dpdx(whole), dpdy(whole)));
+    let narrow = 2.0 * min(cutoff, max(whole - cutoff, 0.0)) + vertex_change;
+    let ramp = mix(min(change, narrow), whole, texel.past);
     let there = select(0.0, 1.0, alpha >= cutoff);
-    return select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4 * whole);
+    let share = select(there, clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0), ramp > 1e-4 * whole);
+    // The levels after the first know nothing of the vertices.
+    let over = whole - in.factors.z;
+    let let_through = select(select(0.0, 1.0, over >= 0.0), clamp(over / vertex_change + 0.5, 0.0, 1.0), vertex_change > 1e-6);
+    // From a cutoff of nothing on, all of the surface is there.
+    return select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
 }
 
 // The part of a pixel's samples a cut-out covers. Devices turn an alpha into samples each in its own

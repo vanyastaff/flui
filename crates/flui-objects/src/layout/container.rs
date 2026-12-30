@@ -39,7 +39,7 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Axis, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
 use flui_interaction::pointer::HitTestBehavior;
-use flui_layer::ColorTrack;
+use flui_layer::{ColorTrack, DecorationTrack};
 use flui_painting::Alignment;
 use flui_painting::paint::Paint;
 use flui_painting::styling::{BoxDecoration, Color, DecorationPaintOptions};
@@ -107,7 +107,7 @@ pub struct RenderContainer {
     /// Shared with the `flui_widgets::Container` view that states it: the element keeps that view,
     /// so the decoration is held once, not once in the view and again here.
     #[affects(by = decoration_change)]
-    decoration: Option<Arc<BoxDecoration>>,
+    decoration: Stated<Option<Arc<BoxDecoration>>, DecorationTrack>,
     /// Ordered, 0 or more and rounded.
     #[affects(layout)]
     additional_constraints: Option<BoxConstraints>,
@@ -150,20 +150,16 @@ fn ground_change(
     }
 }
 
-/// The widths of a border are a part of the inset of the child.
-#[expect(clippy::ref_option, reason = "the derive lends the field as it is")]
+/// The widths of a border are a part of the inset of the child. A track without a decoration draws
+/// nothing.
 fn decoration_change(
-    shown: &Option<Arc<BoxDecoration>>,
-    next: &Option<Arc<BoxDecoration>>,
+    shown: Reading<'_, Option<Arc<BoxDecoration>>, DecorationTrack>,
+    next: Reading<'_, Option<Arc<BoxDecoration>>, DecorationTrack>,
 ) -> RenderUpdateImpact {
-    let border = |decoration: &Option<Arc<BoxDecoration>>| {
-        decoration
-            .as_deref()
-            .and_then(|decoration| decoration.border)
-    };
-    if shown == next {
+    let border = |decoration: &Option<Arc<BoxDecoration>>| decoration.as_deref()?.border;
+    if shown.value.is_none() && next.value.is_none() {
         RenderUpdateImpact::NONE
-    } else if border(shown) != border(next) {
+    } else if border(shown.value) != border(next.value) {
         RenderUpdateImpact::LAYOUT
     } else {
         RenderUpdateImpact::PAINT
@@ -243,7 +239,18 @@ impl RenderContainer {
     /// too.
     #[must_use]
     pub fn with_decoration(mut self, decoration: impl Into<Arc<BoxDecoration>>) -> Self {
-        self.decoration = Some(decoration.into());
+        let track = self.decoration.track().cloned();
+        self.decoration = Stated::new(Some(decoration.into())).with_track(track);
+        self
+    }
+
+    /// The same with the whole motion of the decoration, drawn in place of the
+    /// [one held](Self::with_decoration) until it settles, and only where one is: that is the one the
+    /// track rests at, and the container is laid out and hit by it, so a border that changes its
+    /// widths is no motion for a track. Otherwise as [`with_color_track`](Self::with_color_track).
+    #[must_use]
+    pub fn with_decoration_track(mut self, track: impl Into<Option<DecorationTrack>>) -> Self {
+        self.decoration = self.decoration.with_track(track.into());
         self
     }
 
@@ -309,7 +316,14 @@ impl RenderContainer {
     /// The decoration, if any.
     #[must_use]
     pub fn decoration(&self) -> Option<&BoxDecoration> {
-        self.decoration.as_deref()
+        self.decoration.value().as_deref()
+    }
+
+    /// The track the decoration is drawn by: `None` without one or without a decoration, and once
+    /// the raster side drew it settled.
+    #[must_use]
+    pub fn drawn_decoration_track(&self) -> Option<&DecorationTrack> {
+        self.decoration().and(self.decoration.track())
     }
 
     /// The additional constraints, normalized, if any.
@@ -344,7 +358,7 @@ impl RenderContainer {
     fn reaches_child(&self, size: Size, content: Option<Rect>, at: Offset) -> bool {
         let has_level = self.padding.is_some()
             || self.color().is_some()
-            || self.decoration.is_some()
+            || self.decoration().is_some()
             || self.additional_constraints.is_some()
             || self.alignment.is_some();
         (!has_level || is_inside(self.decorated(size), at))
@@ -372,7 +386,7 @@ impl Inspect for RenderContainer {
         out.field("padding", &self.padding.unwrap_or_default());
         out.field("margin", &self.margin);
         out.field("color", &self.color());
-        if let Some(decoration) = &self.decoration {
+        if let Some(decoration) = self.decoration.value() {
             #[expect(
                 deprecated,
                 reason = "BoxDecoration is a composite with no typed value"
@@ -394,7 +408,9 @@ impl Render for RenderContainer {
         .paint(|shown, ctx| {
             let node = shown.node;
             let area = node.decorated(shown.size);
-            if let Some(decoration) = node.decoration() {
+            if let Some(track) = node.drawn_decoration_track() {
+                ctx.draw_moving_decoration(track.clone(), area);
+            } else if let Some(decoration) = node.decoration() {
                 let options = DecorationPaintOptions::default();
                 paint_decoration(ctx, decoration, None, area, options);
             }

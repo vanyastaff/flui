@@ -104,8 +104,8 @@ fn a_vertex_stands_between_the_places_its_joints_take_it_to() {
 /// Red-check: a normal is turned as a direction is
 /// ```diff
 /// src/scene3d/skin.rs
-/// -    let cofactors = [cross(down, deep), cross(deep, across), cross(across, down)];
-/// +    let cofactors = map.map(|[x, y, z, _]| [x, y, z]);
+/// -        let rows = [cross(down, deep), cross(deep, across), cross(across, down)];
+/// +        let rows = [across, down, deep];
 /// ```
 ///
 /// Red-check: a mirror turns a normal inside out
@@ -140,12 +140,12 @@ fn a_normal_stays_square_to_what_a_joint_stretches() {
             [1.0, 0.0, 0.0, 1.0],
         ),
         (
-            "past an f32 on the way",
+            "its cofactors past an f32",
             Matrix4::rotation_y(0.7)
                 * Matrix4::rotation_x(0.6)
                 * Matrix4::scaling(1e20, 1e20, 1e20),
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0, 1.0],
+            [0.531_696, -0.564_642_5, 0.631_252],
+            [0.764_842_2, 0.0, -0.644_217_7, 1.0],
         ),
     ] {
         let foot = vertices(&posed([joint]))[0];
@@ -235,9 +235,9 @@ fn seen(instance: MeshInstance3d) -> Scene3d {
 ///
 /// Red-check: a ray goes to the mesh as it was made
 /// ```diff
-/// src/scene3d/scene.rs
-/// -        let local_hit = match self.bent_vertices() {
-/// +        let local_hit = match self.bent_vertices().filter(|_| false) {
+/// src/scene3d/bent_rays.rs
+/// -        if let Some(shape) = BentShape::of(self) {
+/// +        if let Some(shape) = BentShape::of(self).filter(|shape| shape.bends.is_none()) {
 /// ```
 #[test]
 fn a_ray_meets_a_mesh_where_it_is_bent() {
@@ -253,6 +253,52 @@ fn a_ray_meets_a_mesh_where_it_is_bent() {
         scene.raycast(Point::new(50.0, 50.0), VIEW).is_none(),
         "nothing is where the mesh was made"
     );
+}
+
+/// The front of a mesh is the outside of it also where it is mirrored, by its transform or by its pose. A mirror
+/// of a mirror is none, and neither is one joint of two. A ray meets the front and not the back.
+///
+/// Red-check: a pose mirrors no mesh
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose))
+/// +        (self.bends()).is_some_and(|(skin, pose)| skin.is_mirrored(pose) && false)
+/// ```
+///
+/// Red-check: a transform mirrors none
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        self.is_mirrored_by_pose() != (self.transform.determinant() < 0.0)
+/// +        self.is_mirrored_by_pose()
+/// ```
+#[test]
+fn the_front_of_a_mirrored_mesh_is_its_outside() {
+    let still = Matrix4::IDENTITY;
+    let mirror = Matrix4::scaling(-1.0, 1.0, 1.0);
+    let around = Matrix4::rotation_y(std::f64::consts::PI);
+    for (case, joints, transform, is_mirrored) in [
+        ("as it was made", [still; 2], still, false),
+        ("by its transform", [still; 2], mirror, true),
+        ("by its pose", [mirror; 2], still, true),
+        ("by both", [mirror; 2], mirror, false),
+    ] {
+        let mut instance = posed(joints);
+        instance.transform = transform;
+        assert_eq!(instance.is_mirrored(), is_mirrored, "{case}");
+        // A place of the strip's foot, which every case leaves on the axis.
+        let hit = |instance: MeshInstance3d| seen(instance).raycast(Point::new(48.0, 62.0), VIEW);
+        let front = hit(instance.clone()).expect(case);
+        assert!(front.world_normal[2] > 0.99, "{case}: {front:?}");
+        instance.transform = around * transform;
+        assert!(hit(instance.clone()).is_none(), "{case}: from behind");
+        instance.material.double_sided = true;
+        let back = hit(instance).expect(case);
+        assert!(back.world_normal[2] < -0.99, "{case}: {back:?}");
+    }
+    assert!(!posed([mirror, still]).is_mirrored());
+    // Its determinant is no number of an `f32`.
+    let least = Matrix4::scaling(-1e-16, 1e-16, 1e-16);
+    assert!(posed([least; 2]).is_mirrored());
 }
 
 /// What a scene shows is another where a joint is elsewhere, and the same where the joints are equal.
@@ -313,7 +359,7 @@ fn a_surface_on_a_mesh_goes_with_its_pose() {
 /// Red-check: only the numbers of the joints are looked at
 /// ```diff
 /// src/scene3d/scene.rs
-/// -                    && inst.has_finite_pose()
+/// -                    && inst.has_finite_vertices()
 /// ```
 #[test]
 fn a_pose_past_the_numbers_of_a_shader_is_not_finite() {
@@ -361,11 +407,13 @@ struct File {
     joints: &'static str,
     weights: &'static str,
     skin: String,
+    binds: &'static str,
     foot: &'static str,
     head: &'static str,
 }
 
 const SKIN: &str = r#"{"joints":[1,2],"inverseBindMatrices":3}"#;
+const BINDS: &str = r#""bufferView":3,"componentType":5126,"count":2,"type":"MAT4""#;
 /// Joints as bytes and weights as 16-bit shares.
 const JOINTS: &str = r#""bufferView":1,"componentType":5121,"count":6,"type":"VEC4""#;
 const WIDE_JOINTS: &str = r#""bufferView":1,"componentType":5123,"count":6,"type":"VEC4""#;
@@ -377,6 +425,7 @@ impl Default for File {
             joints: JOINTS,
             weights: WEIGHTS,
             skin: SKIN.to_owned(),
+            binds: BINDS,
             foot: r#""translation":[3,0,0]"#,
             head: r#""translation":[0,1,0]"#,
         }
@@ -434,6 +483,7 @@ impl File {
             joints,
             weights,
             skin,
+            binds,
             foot,
             head,
         } = self;
@@ -447,7 +497,7 @@ impl File {
                 "channels":[{{"sampler":0,"target":{{"node":2,"path":"translation"}}}}]}}],
             "accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}},
                 {{{joints}}},{{{weights}}},
-                {{"bufferView":3,"componentType":5126,"count":2,"type":"MAT4"}},
+                {{{binds}}},
                 {{"bufferView":4,"componentType":5121,"count":12,"type":"SCALAR"}},
                 {{"bufferView":5,"componentType":5126,"count":2,"type":"SCALAR"}},
                 {{"bufferView":6,"componentType":5126,"count":2,"type":"VEC3"}}],
@@ -675,3 +725,29 @@ fn joints_of_either_width_are_read() {
 
 /// An accessor of floats where joints are wanted.
 const WEIGHTS_AS_SHARES: &str = r#""bufferView":0,"componentType":5126,"count":4,"type":"VEC4""#;
+
+/// Many skins may name one long accessor, so of the matrices it states apart no more are looked at than the
+/// joints of the skin.
+///
+/// Red-check: all of them are looked at
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -                    break;
+/// +                    continue;
+/// ```
+#[test]
+fn the_matrices_past_the_joints_of_a_skin_are_not_looked_at() {
+    // The two stated apart are both the third, which no accessor may have.
+    let binds = r#""componentType":5126,"count":4,"type":"MAT4","sparse":{"count":2,
+        "indices":{"bufferView":4,"byteOffset":5,"componentType":5121},"values":{"bufferView":3}}"#;
+    let read = |skin: &str| {
+        let file = File {
+            binds,
+            skin: skin.to_owned(),
+            ..File::default()
+        };
+        file.read().is_ok()
+    };
+    assert!(read(SKIN));
+    assert!(!read(r#"{"joints":[1,2,1,2],"inverseBindMatrices":3}"#));
+}

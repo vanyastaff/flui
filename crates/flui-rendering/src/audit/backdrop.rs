@@ -667,6 +667,7 @@ impl Walk<'_> {
             | Layer::Transform(_)
             | Layer::Leader(_)
             | Layer::AnnotatedRegion(_)
+            | Layer::Crossing(_)
             | Layer::MeshMotion(_)
             | Layer::OverPopups(_) => {}
             Layer::ClipRect(clip) => {
@@ -708,7 +709,7 @@ impl Walk<'_> {
                 inner.effect = inner.effect.unresolved();
             }
             Layer::ImageFilter(_) | Layer::Picture(_) => inner.effect = Effect::Spread,
-            Layer::DecorationMotion(decorated) => {
+            Layer::PictureMotion(decorated) => {
                 // It draws in place of its subtree, by the time.
                 let region = Region::of_bounds(&scope.transform, decorated.reach());
                 self.push(

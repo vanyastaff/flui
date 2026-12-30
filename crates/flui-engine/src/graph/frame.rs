@@ -39,12 +39,14 @@ use crate::{
         backdrop_plan as backdrop,
         backdrop_share::SharedRuns,
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
-        blur_sheet::{BlurInput, BlurPlace, BlurTile, SharedBlur, SharesPasses, blurs_of},
         clip_chain::pixels_centred_in,
         command_ir::{
             AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
             FilterOp, ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment,
             ShownBackdrop, ShownContent, blur_kernel,
+        },
+        filter_sheet::{
+            FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, TilePlan, filters_of,
         },
         morph_plan::MorphPlan,
         shadow_sheet::{self, SheetTile},
@@ -148,8 +150,8 @@ enum StagePlan {
         tiles: Range<u32>,
         sheets: Range<u32>,
     },
-    Blurs {
-        /// What the blurs of a sheet read first, in `FrameGraph::blur_inputs`.
+    Sheet {
+        /// What the filters of a sheet read first, in `FrameGraph::sheet_inputs`.
         inputs: Range<u32>,
         tiles: Range<u32>,
         sheets: Range<u32>,
@@ -168,6 +170,8 @@ enum StagePlan {
         /// The runs whose backdrop this read captures: its group's in the
         /// attachment, on the first of them.
         makes: Range<u32>,
+        /// The passes that blur the first of them together, where they share.
+        blurs: Option<StageId>,
         /// What the read shows, when it writes.
         shows: Option<ShownBackdrop>,
     },
@@ -189,42 +193,47 @@ pub(crate) struct ShadowSheet {
     pub(crate) steps: [Step; 3],
 }
 
-/// One texture that a pass of several blurs writes.
+/// One texture that a pass of several filters writes.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BlurSheet {
+pub(crate) struct PassSheet {
     step: Step,
-    /// Which pass of the blurs it is.
+    /// Which pass of the filters it is.
     pub(crate) pass: u32,
     pub(crate) size: (u32, u32),
 }
 
-/// The blurs drawn together as one stage.
+/// The filters drawn together as one stage.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BlurStage<'a> {
+pub(crate) struct SheetStage<'a> {
     pub(crate) inputs: &'a [Step],
-    pub(crate) tiles: &'a [BlurTile],
+    pub(crate) tiles: &'a [FilterTile],
     /// The textures of the passes, in the order of the passes.
-    pub(crate) sheets: &'a [BlurSheet],
+    pub(crate) sheets: &'a [PassSheet],
 }
 
-impl BlurSheet {
+impl PassSheet {
     pub(crate) fn step(self) -> Step {
         self.step
     }
 }
 
-/// Room to lay out the blurs of one stage in. Empty between stages, but for `order` and `places`.
+/// Room to lay out the filters of one stage in. Empty between stages, but for `order` and `places`.
 #[derive(Default, Debug)]
-struct BlurLayout {
+struct SheetLayout {
     order: Vec<u32>,
     sizes: Vec<(u32, u32)>,
-    tiles: Vec<BlurTile>,
-    places: Vec<BlurPlace>,
+    tiles: Vec<FilterTile>,
+    places: Vec<PassPlace>,
     reads: Vec<TextureHandle>,
-    /// Each input: the filter that draws it, its step, and where it begins.
-    inputs: Vec<(ShownContent, Step, AttachmentOrigin)>,
-    /// Each content a segment shows and the texels of its own.
-    shown: Vec<(ShownContent, TexelMap)>,
+    /// The texture of each input.
+    inputs: Vec<Step>,
+    /// The filter that draws each input, and where it begins, of a sheet of filters.
+    holders: Vec<(ShownContent, AttachmentOrigin)>,
+    /// The texels of the last pass of each tile, and once the passes are laid out what holds them.
+    holds: Vec<TexelMap>,
+    made: Vec<(Step, TexelMap)>,
+    /// The content each tile is of a sheet of filters.
+    contents: Vec<ShownContent>,
 }
 
 /// Room to lay out the shadows of one plan in. Empty between plans, but for `order`.
@@ -255,8 +264,18 @@ pub(crate) struct BackdropRun {
     copy: Step,
     /// The frame's steps the chain writes, in order.
     effect: Range<u32>,
-    /// The texels the last of them holds, once replay encoded it.
-    pub(crate) holds: Option<Texels>,
+    /// The root pixels its last texture holds, once replay encoded it, or from the lowering on where it shares
+    /// its blur.
+    pub(crate) holds: Option<TexelMap>,
+    /// The texture of its blur, where it is drawn with those of others (`FrameGraphBuilder::capture`).
+    blurred: Option<Step>,
+}
+
+impl BackdropRun {
+    /// Whether its blur is drawn by passes it shares with others.
+    pub(crate) fn shares_its_blur(&self) -> bool {
+        self.blurred.is_some()
+    }
 }
 
 /// The frame's render graph, its lowering plans and its bound textures.
@@ -286,12 +305,12 @@ pub(crate) struct FrameGraph {
     shadow_tiles: Vec<SheetTile>,
     shadow_sheets: Vec<ShadowSheet>,
     shadow_layout: ShadowLayout,
-    /// The blurs of the frame that share passes, what they read first, and the textures they lie in.
-    blur_tiles: Vec<BlurTile>,
-    blur_inputs: Vec<Step>,
-    blur_sheets: Vec<BlurSheet>,
+    /// The filters of the frame that share passes, what they read first, and the textures they lie in.
+    filter_tiles: Vec<FilterTile>,
+    sheet_inputs: Vec<Step>,
+    pass_sheets: Vec<PassSheet>,
     /// One for each sheet whose pictures hold another, the outer ones taken while an inner one is lowered.
-    blur_layouts: Vec<BlurLayout>,
+    sheet_layouts: Vec<SheetLayout>,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -358,9 +377,9 @@ impl FrameGraph {
         self.shown_contents.clear();
         self.shadow_tiles.clear();
         self.shadow_sheets.clear();
-        self.blur_tiles.clear();
-        self.blur_inputs.clear();
-        self.blur_sheets.clear();
+        self.filter_tiles.clear();
+        self.sheet_inputs.clear();
+        self.pass_sheets.clear();
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -385,9 +404,9 @@ impl FrameGraph {
         self.shown_contents.clear();
         self.shadow_tiles.clear();
         self.shadow_sheets.clear();
-        self.blur_tiles.clear();
-        self.blur_inputs.clear();
-        self.blur_sheets.clear();
+        self.filter_tiles.clear();
+        self.sheet_inputs.clear();
+        self.pass_sheets.clear();
         self.bindings.release();
     }
 
@@ -455,20 +474,20 @@ impl FrameGraph {
         )
     }
 
-    /// The blurs lowered as `stage`.
-    pub(crate) fn blurs(&self, stage: Option<StageId>) -> BlurStage<'_> {
-        let StagePlan::Blurs {
+    /// The filters that share passes, lowered as `stage`.
+    pub(crate) fn sheet(&self, stage: Option<StageId>) -> SheetStage<'_> {
+        let StagePlan::Sheet {
             inputs,
             tiles,
             sheets,
         } = self.plan(stage)
         else {
-            panic!("BUG: the stage of blurs that share passes is a plan of blurs");
+            panic!("BUG: the stage of filters that share passes is a plan of a sheet");
         };
-        BlurStage {
-            inputs: &self.blur_inputs[inputs.start as usize..inputs.end as usize],
-            tiles: &self.blur_tiles[tiles.start as usize..tiles.end as usize],
-            sheets: &self.blur_sheets[sheets.start as usize..sheets.end as usize],
+        SheetStage {
+            inputs: &self.sheet_inputs[inputs.start as usize..inputs.end as usize],
+            tiles: &self.filter_tiles[tiles.start as usize..tiles.end as usize],
+            sheets: &self.pass_sheets[sheets.start as usize..sheets.end as usize],
         }
     }
 
@@ -523,7 +542,7 @@ impl FrameGraph {
             ExternalSource::Application(..) => None,
             ExternalSource::Backdrop(shown) => {
                 let run = &self.backdrops[shown.run as usize];
-                Some((self.filtered(run), run.holds?.map()))
+                Some((self.filtered(run), run.holds?))
             }
             ExternalSource::Content(content, _) => {
                 let shown = (*self.shown_contents.get(content.0 as usize)?)?;
@@ -541,11 +560,19 @@ impl FrameGraph {
 
     /// The runs the backdrop read lowered as `stage` captures the backdrop
     /// of, and what it shows when it writes.
-    pub(crate) fn backdrop(&self, stage: StageId) -> (Range<u32>, Option<ShownBackdrop>) {
-        let StagePlan::Backdrop { makes, shows } = self.plan(Some(stage)) else {
+    pub(crate) fn backdrop(
+        &self,
+        stage: StageId,
+    ) -> (Range<u32>, Option<StageId>, Option<ShownBackdrop>) {
+        let StagePlan::Backdrop {
+            makes,
+            blurs,
+            shows,
+        } = self.plan(Some(stage))
+        else {
             panic!("BUG: a backdrop op's stage is a backdrop plan");
         };
-        (makes.clone(), *shows)
+        (makes.clone(), *blurs, *shows)
     }
 
     /// Lends the frame's runs of backdrop chains to replay, which gives them back by
@@ -576,8 +603,10 @@ impl FrameGraph {
 
     /// The step that writes the last texture of `run`.
     fn filtered(&self, run: &BackdropRun) -> Step {
-        let (copy, effect) = self.backdrop_steps(run);
-        effect.last().copied().unwrap_or(copy)
+        run.blurred.unwrap_or_else(|| {
+            let (copy, effect) = self.backdrop_steps(run);
+            effect.last().copied().unwrap_or(copy)
+        })
     }
 
     /// Whether `step`'s pass survived culling.
@@ -679,7 +708,7 @@ impl FrameGraphBuilder<'_> {
                 DrawItem::Backdrop(_) => self.backdrop(items, at, context),
                 DrawItem::Filter(op) => match op.shares_passes() {
                     SharesPasses::No => self.filter(op, context),
-                    SharesPasses::First => self.blurs(items, at, context),
+                    SharesPasses::First => self.filter_sheet(items, at, context),
                     SharesPasses::DrawnBefore => {}
                 },
                 DrawItem::PathShadow(_) => self.path_shadow(items, at, context),
@@ -743,7 +772,7 @@ impl FrameGraphBuilder<'_> {
             if reads_what_is_drawn {
                 return None;
             }
-            let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
+            let StagePlan::Backdrop { makes, shows, .. } = &plans[op.stage?.0 as usize] else {
                 return None;
             };
             reads_what_is_drawn = !makes.is_empty();
@@ -864,8 +893,26 @@ impl FrameGraphBuilder<'_> {
             });
         }
         let made = self.frame.backdrops.len() as u32;
+        // What they copy is there until the first pass of all: the attachment's texels at the most.
+        let max_extent = self.frame.max_extent;
+        let mut room = f64::from(context.size.0) * f64::from(context.size.1);
+        let shares = runs.put_first(|run| {
+            let (width, height) = run.draw.copy.dim;
+            let texels = f64::from(width) * f64::from(height);
+            let joins = texels <= room
+                && lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+            room -= if joins { texels } else { 0.0 };
+            joins
+        });
+        let shares = if shares > 1 { shares } else { 0 };
+        let mut blurs = None;
         runs.settle(made, |run| {
-            self.run(&op_of(run.item).chain, run.draw, context.attachment);
+            let at = self.frame.backdrops.len() - made as usize;
+            let chain = &op_of(run.item).chain;
+            self.run(chain, run.draw, context.attachment, at < shares);
+            if at + 1 == shares {
+                blurs = Some(self.blurred_runs(made as usize, shares));
+            }
         });
         let mut makes = made..self.frame.backdrops.len() as u32;
         for GroupMember { item, shows } in members.drain(..) {
@@ -875,7 +922,11 @@ impl FrameGraphBuilder<'_> {
                 reads,
             });
             let makes = std::mem::replace(&mut makes, 0..0);
-            let stage = self.push_plan(StagePlan::Backdrop { makes, shows });
+            let stage = self.push_plan(StagePlan::Backdrop {
+                makes,
+                blurs: blurs.take(),
+                shows,
+            });
             if let DrawItem::Backdrop(op) = &mut items[item] {
                 op.stage = Some(stage);
             }
@@ -885,9 +936,43 @@ impl FrameGraphBuilder<'_> {
         self.frame.members = members;
     }
 
+    /// Declares the copies of the first `count` of the runs `made..` and the passes of their blurs, which
+    /// they share, and answers the stage of these.
+    fn blurred_runs(&mut self, made: usize, count: usize) -> StageId {
+        let mut layout = self.frame.sheet_layouts.pop().unwrap_or_default();
+        for run in &self.frame.backdrops[made..made + count] {
+            let plan = lone_blur(&run.chain, &run.draw, self.frame.max_extent);
+            let plan = plan.expect("BUG: a run that shares its passes is one blur");
+            layout.holds.push(plan.result().map());
+            let plan = TilePlan::Blur(plan);
+            layout.tiles.push(FilterTile {
+                input: layout.inputs.len() as u32,
+                input_at: [0; 2],
+                places: plan.places(),
+                plan,
+            });
+            layout.inputs.push(run.copy);
+        }
+        let stage = self.sheet_passes(&mut layout);
+        layout.reads.clear();
+        let runs = &mut self.frame.backdrops[made..made + count];
+        for (run, (step, holds)) in runs.iter_mut().zip(layout.made.drain(..)) {
+            run.blurred = Some(step);
+            run.holds = Some(holds);
+        }
+        self.frame.sheet_layouts.push(layout);
+        stage
+    }
+
     /// Declares the copy of what `draw` reads of `attachment` and the targets
-    /// of the steps of `chain` over it.
-    fn run(&mut self, chain: &[ImageFilterPass], draw: backdrop::Draw, attachment: TextureHandle) {
+    /// of the steps of `chain` over it, but for a run that `shares` its passes ([`Self::blurred_runs`]).
+    fn run(
+        &mut self,
+        chain: &[ImageFilterPass],
+        draw: backdrop::Draw,
+        attachment: TextureHandle,
+        shares: bool,
+    ) {
         let texture = self.transient("Backdrop Copy", draw.copy.dim, self.format());
         let pass = self
             .frame
@@ -898,7 +983,8 @@ impl FrameGraphBuilder<'_> {
         let first = self.frame.steps.len() as u32;
         let mut current = texture;
         let max_extent = self.frame.max_extent;
-        for size in chain
+        let steps = if shares { &[] } else { chain };
+        for size in steps
             .iter()
             .zip(&draw.steps)
             .flat_map(|(pass, step)| pass_target_sizes(pass, step, max_extent))
@@ -911,6 +997,7 @@ impl FrameGraphBuilder<'_> {
             copy: Step { pass, texture },
             effect: first..self.frame.steps.len() as u32,
             holds: None,
+            blurred: None,
         });
     }
 
@@ -1061,24 +1148,26 @@ impl FrameGraphBuilder<'_> {
         }
     }
 
-    /// Declares the passes of the blurs that share those of the filter at `first` of `items`: what each
-    /// blurs, the passes of the blur, each into a texture that holds a tile of every one, and what
+    /// Declares the passes of the filters that share those of the one at `first` of `items`: what each
+    /// reads, the passes of all, each into a texture that holds a tile of every one, and what
     /// shows them.
-    fn blurs(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
+    fn filter_sheet(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
         let DrawItem::Filter(op) = &items[first] else {
-            panic!("BUG: a sheet of blurs begins at a filter");
+            panic!("BUG: a sheet begins at a filter");
         };
-        let Some(SharedBlur { sheet, members, .. }) = op.shared else {
+        let Some(SharedPasses { sheet, members, .. }) = op.shared else {
             panic!("BUG: a filter that shares passes says with which");
         };
-        let mut layout = self.frame.blur_layouts.pop().unwrap_or_default();
+        let mut layout = self.frame.sheet_layouts.pop().unwrap_or_default();
         let max_extent = self.frame.max_extent;
-        for op in blurs_of(&mut items[first..], sheet, members) {
-            let content = op.shown_as.expect("BUG: a segment shows a shared blur");
+        for op in filters_of(&mut items[first..], sheet, members) {
+            let content = op
+                .shown_as
+                .expect("BUG: a segment shows a filter of a sheet");
             let shared = op.shared.as_ref();
             let (holder, frame) = match shared.map(|shared| &shared.input) {
-                Some(BlurInput::Of(holder)) => (*holder, None),
-                Some(BlurInput::Holds { frame, .. }) => (content, Some(*frame)),
+                Some(SheetInput::Of(holder)) => (*holder, None),
+                Some(SheetInput::Holds { frame, .. }) => (content, Some(*frame)),
                 None => panic!("BUG: a filter of a sheet has an input"),
             };
             if let Some(frame) = frame {
@@ -1093,58 +1182,60 @@ impl FrameGraphBuilder<'_> {
                         backing: Some(frame.dim),
                     },
                 );
-                layout.inputs.push((holder, input, frame.origin));
+                layout.inputs.push(input);
+                layout.holders.push((holder, frame.origin));
             }
             // Replay refuses the frame where one has no plan.
-            let Some(plan) = op.blur_plan(max_extent) else {
+            let Some(plan) = op.tile_plan(max_extent) else {
                 continue;
             };
-            let input = (layout.inputs.iter())
+            let input = (layout.holders.iter())
                 .rposition(|(of, ..)| *of == holder)
                 .expect("BUG: an input stands before the filters that draw in it");
-            let origin = layout.inputs[input].2;
+            let origin = layout.holders[input].1;
             let from = |start: i64, origin: i64| {
                 u32::try_from(start - origin).expect("BUG: a frame lies in the input that holds it")
             };
-            let places = plan.passes().iter();
-            layout.tiles.push(BlurTile {
+            layout.tiles.push(FilterTile {
                 input: input as u32,
                 input_at: [
                     from(op.fb_origin.x, origin.x),
                     from(op.fb_origin.y, origin.y),
                 ],
-                places: places
-                    .map(|pass| BlurPlace::new(pass.target.size()))
-                    .collect(),
+                places: plan.places(),
                 plan,
             });
-            layout.shown.push((content, op.makes().map()));
+            layout.contents.push(content);
+            layout.holds.push(op.makes().map());
         }
-        let stage = self.blur_passes(&mut layout, context.attachment);
-        self.frame.blur_layouts.push(layout);
+        let stage = self.sheet_passes(&mut layout);
+        layout.holders.clear();
+        for (content, (step, holds)) in layout.contents.drain(..).zip(layout.made.drain(..)) {
+            self.show(content, step, holds);
+        }
+        self.read_together(&layout.reads, context.attachment);
+        self.frame.sheet_layouts.push(layout);
         if let DrawItem::Filter(op) = &mut items[first] {
             op.stage = Some(stage);
         }
     }
 
-    /// Lays out what each pass of the blurs of `layout` writes and declares the passes, and names the
-    /// textures of the contents of `layout`.
-    fn blur_passes(&mut self, layout: &mut BlurLayout, attachment: TextureHandle) -> StageId {
+    /// Lays out what each pass of the filters of `layout` writes and declares the passes. Leaves the texture
+    /// each filter ends in, with the texels it holds there, in `made`, and those textures in `reads`.
+    fn sheet_passes(&mut self, layout: &mut SheetLayout) -> StageId {
         let max_extent = self.frame.max_extent;
-        let made = self.frame.blur_tiles.len();
-        self.frame.blur_tiles.append(&mut layout.tiles);
-        let first_input = self.frame.blur_inputs.len();
-        self.frame
-            .blur_inputs
-            .extend(layout.inputs.drain(..).map(|(_, input, _)| input));
-        let first = self.frame.blur_sheets.len();
-        let passes = (self.frame.blur_tiles[made..].iter())
+        let made = self.frame.filter_tiles.len();
+        self.frame.filter_tiles.append(&mut layout.tiles);
+        let first_input = self.frame.sheet_inputs.len();
+        self.frame.sheet_inputs.append(&mut layout.inputs);
+        let first = self.frame.pass_sheets.len();
+        let passes = (self.frame.filter_tiles[made..].iter())
             .map(|tile| tile.places.len())
             .max();
         // Where the textures of each pass begin.
         let mut begun = SmallVec::<[usize; MAX_PASSES]>::new();
         for pass in 0..passes.unwrap_or(0) {
-            let tiles = &self.frame.blur_tiles[made..];
+            let tiles = &self.frame.filter_tiles[made..];
             layout.places.clear();
             layout
                 .places
@@ -1155,20 +1246,20 @@ impl FrameGraphBuilder<'_> {
                 &mut layout.order,
                 &mut layout.sizes,
             );
-            begun.push(self.frame.blur_sheets.len());
+            begun.push(self.frame.pass_sheets.len());
             for (sheet, size) in (0_u32..).zip(layout.sizes.drain(..)) {
                 layout.reads.clear();
-                let tiles = self.frame.blur_tiles[made..].iter();
+                let tiles = self.frame.filter_tiles[made..].iter();
                 let tiles = tiles.filter(|tile| pass < tile.places.len());
                 for (tile, place) in tiles.zip(&layout.places) {
                     if place.sheet != sheet {
                         continue;
                     }
                     let source = match pass.checked_sub(1) {
-                        None => self.frame.blur_inputs[first_input + tile.input as usize],
+                        None => self.frame.sheet_inputs[first_input + tile.input as usize],
                         Some(earlier) => {
                             let written = tile.places[earlier].sheet;
-                            self.frame.blur_sheets[begun[earlier] + written as usize].step
+                            self.frame.pass_sheets[begun[earlier] + written as usize].step
                         }
                     };
                     if !layout.reads.contains(&source.texture) {
@@ -1176,31 +1267,34 @@ impl FrameGraphBuilder<'_> {
                     }
                 }
                 let format = self.format();
-                let texture = self.transient("Blur", size, format);
+                let texture = self.transient("Filter Sheet", size, format);
                 let reads = &layout.reads;
-                let id = self.frame.graph.add_pass("Blur", PassKind::Filter, |pass| {
-                    for &texture in reads {
-                        pass.read(texture);
-                    }
-                    pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
-                });
-                self.frame.blur_sheets.push(BlurSheet {
+                let id = self
+                    .frame
+                    .graph
+                    .add_pass("Filter Sheet", PassKind::Filter, |pass| {
+                        for &texture in reads {
+                            pass.read(texture);
+                        }
+                        pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
+                    });
+                self.frame.pass_sheets.push(PassSheet {
                     step: Step { pass: id, texture },
                     pass: pass as u32,
                     size,
                 });
             }
-            let places = (self.frame.blur_tiles[made..].iter_mut())
+            let places = (self.frame.filter_tiles[made..].iter_mut())
                 .filter_map(|tile| tile.places.get_mut(pass));
             for (written, place) in places.zip(&layout.places) {
                 *written = *place;
             }
         }
         layout.reads.clear();
-        for (at, (content, holds)) in layout.shown.drain(..).enumerate() {
-            let places = &self.frame.blur_tiles[made + at].places;
-            let place = *places.last().expect("BUG: a blur has at least one pass");
-            let sheet = self.frame.blur_sheets[begun[places.len() - 1] + place.sheet as usize];
+        for (at, holds) in layout.holds.drain(..).enumerate() {
+            let places = &self.frame.filter_tiles[made + at].places;
+            let place = *places.last().expect("BUG: a filter has at least one pass");
+            let sheet = self.frame.pass_sheets[begun[places.len() - 1] + place.sheet as usize];
             if !layout.reads.contains(&sheet.step.texture) {
                 layout.reads.push(sheet.step.texture);
             }
@@ -1209,14 +1303,12 @@ impl FrameGraphBuilder<'_> {
                 size: sheet.size,
                 ..holds
             };
-            self.show(content, sheet.step, holds);
+            layout.made.push((sheet.step, holds));
         }
-        self.read_together(&layout.reads, attachment);
-        layout.reads.clear();
-        self.push_plan(StagePlan::Blurs {
-            inputs: first_input as u32..self.frame.blur_inputs.len() as u32,
-            tiles: made as u32..self.frame.blur_tiles.len() as u32,
-            sheets: first as u32..self.frame.blur_sheets.len() as u32,
+        self.push_plan(StagePlan::Sheet {
+            inputs: first_input as u32..self.frame.sheet_inputs.len() as u32,
+            tiles: made as u32..self.frame.filter_tiles.len() as u32,
+            sheets: first as u32..self.frame.pass_sheets.len() as u32,
         })
     }
 
@@ -1439,6 +1531,18 @@ fn backdrop_op(items: &[DrawItem], at: usize) -> Option<&BackdropOp> {
         DrawItem::Backdrop(op) => Some(op),
         _ => None,
     }
+}
+
+/// The blur of a run of a backdrop, where that is all its `chain` does and it reads the attachment.
+fn lone_blur(
+    chain: &[ImageFilterPass],
+    draw: &backdrop::Draw,
+    max_extent: u32,
+) -> Option<BlurPlan> {
+    let ([blur], [step], Some(_)) = (chain, draw.steps.as_slice(), draw.read) else {
+        return None;
+    };
+    BlurPlan::of(blur, step, max_extent)
 }
 
 /// The size of each texture `pass` writes over `step`, in order: a blur's

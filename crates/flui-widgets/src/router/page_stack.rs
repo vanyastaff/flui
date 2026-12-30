@@ -373,7 +373,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
         if !self.owns(route) {
             return Ok(false);
         }
-        let (_, check_route) = self.dismiss_target(navigator, route);
+        let (check_navigator, check_route) = self.dismiss_target(navigator, route);
         if let Some(asked) = result.as_ref().map(AnyResult::result_type)
             && let Some(declared) = self.result_type(check_route)
         {
@@ -385,7 +385,9 @@ impl<R: Routable> PageStack for RouterShared<R> {
             }
         }
         let mut first = FirstPanic::new();
-        let blocked = self.blocks_navigator_pop_into(Some(check_route), &mut first);
+        // A last page stays, whatever its blocker would say: it is not asked.
+        let blocked = !check_navigator.keeps_last_page(check_route)
+            && self.blocks_navigator_pop_into(Some(check_route), &mut first);
         if blocked || first.is_held() {
             first.retire(result.take());
             first.resume();

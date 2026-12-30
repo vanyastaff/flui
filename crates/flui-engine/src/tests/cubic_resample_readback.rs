@@ -284,11 +284,16 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
                 .layer_texture_pool_mut()
                 .acquire(2, 2, wgpu::TextureFormat::Rgba16Float);
         crate::filters::resample::apply_resample(
-            glam::DMat3::from(map),
-            crate::filters::resample::ResampleFilter::Cubic(CubicResampler::CATMULL_ROM),
+            &crate::filters::resample::ResamplePlan {
+                map: glam::DMat3::from(map),
+                filter: crate::filters::resample::ResampleFilter::Cubic(
+                    CubicResampler::CATMULL_ROM,
+                ),
+                decal: Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                source_size: (8, 8),
+                size: (2, 2),
+            },
             src_tex.view(),
-            (8, 8),
-            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
             &crate::graph::PassTarget::pooled(&out_tex),
             &pipeline,
             resources.uniform_pool_mut(),

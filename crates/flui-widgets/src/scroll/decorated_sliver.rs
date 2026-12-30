@@ -4,9 +4,8 @@
 use flui_foundation::CreationSite;
 use flui_objects::{DecorationPosition, RenderDecoratedSliver};
 use flui_painting::styling::BoxDecoration;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{Child, IntoView, RenderView};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext};
 
 /// Paints a [`BoxDecoration`] (colour, gradient, border, shadow, image) behind a **sliver**
 /// child, over everything the sliver can paint, scrolled off or not.
@@ -53,23 +52,16 @@ impl DecoratedSliver {
     }
 }
 
-impl RenderView for DecoratedSliver {
+impl ConfiguredView for DecoratedSliver {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderDecoratedSliver;
+    type Render = RenderDecoratedSliver;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderDecoratedSliver>,
+    ) -> RenderDecoratedSliver {
         RenderDecoratedSliver::new(self.decoration.clone()).with_position(self.position)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        render.set_decoration(self.decoration.clone()) | render.set_position(self.position)
     }
 
     flui_view::single_child_view_children!();

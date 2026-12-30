@@ -7,7 +7,7 @@
   breathes. The raster side draws both with no frame of the tree
   ([ADR-0439](/docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)).
 - **`flui-objects`**: `RenderAnimatedDecoratedBox::with_track`.
-- **`flui-layer`**: `DecorationTrack` and `DecorationMotionLayer`.
+- **`flui-layer`**: `DecorationTrack` and `PictureMotionLayer`.
 - **`flui-painting`**: `BoxDecoration::blends_evenly_with`.
 - **`flui-rendering`**: `PaintContext::draw_moving_decoration`.
 

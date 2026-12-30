@@ -27,7 +27,7 @@ fn child() -> TreeNode {
 /// `node`, inside a boundary under a row.
 fn mounted(node: TreeNode) -> FrameRun {
     let boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(node);
-    RenderTester::mount(box_node(RenderFlex::row()).child(boundary))
+    RenderTester::mount(box_node(Mounted::new(RenderFlex::row())).child(boundary))
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
         .with_semantics_enabled()
         .run_frame()

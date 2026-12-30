@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::Size;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{
     FrameEpoch, FrameLatency, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId,
     SurfaceGeneration, UiRuntimeId,
@@ -201,6 +202,10 @@ fn run<T: Send + 'static>(
 ///
 /// Red-check: leave `Win32Surface::frame_sent_notify` to its default, and every
 /// paint starts with the room of the first.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -        self.room.sent(frame);
+/// ```
 #[test]
 fn a_frame_on_its_way_to_a_present_keeps_its_room() {
     let (drawn, sent) = (Drawn::default(), Drawn::default());
@@ -249,6 +254,11 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
 ///
 /// Red-check: start the frame without the display's period, and every frame finds
 /// the one before it in the chain.
+/// ```diff windows
+/// src/window/windows/frames.rs
+/// -                    room.starts(now, period.map(|period| FramePace::of(period, saves)));
+/// +                    room.starts(now, None);
+/// ```
 #[test]
 fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
     let (drawn, presented) = (Drawn::default(), Drawn::default());
@@ -300,6 +310,10 @@ fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
 ///
 /// Red-check: leave `Win32Surface::frame_gpu_time_notify` to its default, and both start as
 /// late.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -        self.room.gpu(time);
+/// ```
 #[test]
 fn a_window_starts_its_frames_as_late_as_what_they_take_allows() {
     let [(untold, every), (told, _)] = [false, true].map(typical_start);
@@ -345,15 +359,18 @@ fn a_window_is_gone_with_its_loop() {
 fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
     let (drawn, presented) = (Drawn::default(), Drawn::default());
     let chain = StandInChain::new(FrameLatency::Balanced);
+    // When the last frame began, which the window's thread says itself: this one may wake late.
+    let begun = Arc::new(CrossThreadMutex::new(Instant::now()));
     let (result, started) = std::sync::mpsc::channel();
     run(
         {
-            let presented = presented.clone();
+            let (presented, begun) = (presented.clone(), Arc::clone(&begun));
             move |_, owner| {
                 let told = chain.told(FrameLatency::Balanced);
                 let period = Rc::new(Cell::new(None));
                 let gpu = Rc::clone(&period);
                 let window = open_drawing(owner, &drawn, told, move |target, redraw| {
+                    *begun.lock() = Instant::now();
                     let frame = frame(presented.count() + 1);
                     target.frame_sent_notify(frame);
                     target.pre_present_notify(Some(frame), SwapChainStatistics::None);
@@ -381,9 +398,10 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
                     // the next one is due after the refresh, not after the sleep.
                     std::thread::sleep(refresh.saturating_duration_since(Instant::now()));
                     refresh = (refresh + every).max(Instant::now());
-                    let before = presented.count();
+                    let (before, let_go) = (presented.count(), Instant::now());
                     chain.shows_one();
-                    presented.wait_for(before + 1)
+                    presented.wait_for(before + 1);
+                    begun.lock().saturating_duration_since(let_go)
                 })
                 .collect();
             let learned = &mut waits[70..];
@@ -410,6 +428,14 @@ fn refresh_period(
 ///
 /// Red-check: hand what the statistics name to the presentation reports alone, and the
 /// window knows of no refresh; or keep the last one through a disjoint read.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -        self.room.showed(began);
+/// ```
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -            self.room.showed(None);
+/// ```
 #[test]
 fn a_chains_own_statistics_tell_when_a_refresh_began() {
     use flui_platform::{DxgiFrameStatistics, DxgiShown, DxgiStatistics};
@@ -460,6 +486,12 @@ fn a_chains_own_statistics_tell_when_a_refresh_began() {
 ///
 /// Red-check: dispatch the held paint, and the other window's frame waits in
 /// the first one's procedure.
+/// ```diff windows
+/// src/owner/windows.rs
+/// -                && paints.hold(paint)
+/// +                && false
+/// +                && paints.hold(paint)
+/// ```
 #[test]
 fn the_loop_holds_a_paint_back_for_its_swap_chain() {
     let (drawn, others) = (Drawn::default(), Drawn::default());
@@ -505,8 +537,16 @@ fn the_loop_holds_a_paint_back_for_its_swap_chain() {
 /// once in a window opened after it, since the system asks for their paints in an
 /// order of its own.
 ///
-/// Red-check: keep the paint held in the class's procedure, or while the
-/// application is asked for its deadline, and the loop inside paints nothing.
+/// Red-check: keep the paint held while the application is asked for its deadline and a
+/// message is sent to the class's procedure, and the loop inside paints nothing.
+/// ```diff windows
+/// src/owner/windows.rs
+/// -        class.held_paints.release();
+/// @@
+/// -            let armed = deadline.arm(self.query_wake_deadline(), frame_count());
+/// +            paints.hold_again(without_room.clone());
+/// +            let armed = deadline.arm(self.query_wake_deadline(), frame_count());
+/// ```
 #[test]
 fn a_loop_of_the_applications_paints_what_was_held_back() {
     /// Where the loop starts, asked for by its place from 1.
@@ -606,6 +646,15 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
 ///
 /// Red-check: keep the paint hidden in the class's procedure, or while a message
 /// is dispatched.
+/// ```diff windows
+/// src/owner/windows.rs
+/// -        class.held_paints.release();
+/// ```
+/// ```diff windows
+/// src/owner/windows.rs
+/// -            paints.release();
+///              return NextMessage::Taken;
+/// ```
 #[test]
 fn no_other_code_runs_while_the_loop_hides_a_paint() {
     /// What each kind of code saw, by its place: how often it ran, and how often
@@ -697,6 +746,11 @@ fn no_other_code_runs_while_the_loop_hides_a_paint() {
 ///
 /// Red-check: wait the whole grace in the procedure, and one message takes a
 /// second.
+/// ```diff windows
+/// src/window/windows/frames.rs
+/// -        let slice = Instant::now() + ROOM_SLICE;
+/// +        let slice = Instant::now() + ROOM_SLICE * 100;
+/// ```
 #[test]
 fn a_full_chain_leaves_another_loop_its_input() {
     let platform = WindowsPlatform::try_new().expect("native platform");
@@ -733,9 +787,28 @@ fn a_full_chain_leaves_another_loop_its_input() {
 /// thread, or of a tick, starts as that ends without a present, which no signal
 /// says. The tick has its room as soon as the window is done with its last frame.
 ///
-/// Red-check: count the end alone in `Win32Surface::frames_settled_notify` or in
+/// Red-check: count the end alone in `Win32Surface::frames_settled_notify` and in
 /// `tick_settled_notify`, and each frame waits the rest of its slice; leave a
 /// frame started once its wake returned, and the tick has none.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -        if self.room.settled(settled.frame()) {
+/// -            self.end_wait_for_room();
+/// -        }
+/// +        self.room.settled(settled.frame());
+/// @@
+/// -        if self.room.tick_settled() {
+/// -            self.end_wait_for_room();
+/// -        }
+/// +        self.room.tick_settled();
+/// ```
+/// ```diff windows
+/// src/window/windows/frames.rs
+/// -        if self.delivery.dispatch_frame(request) {
+/// -            self.frame_room.chain.window_rests();
+/// -        }
+/// +        let _ = self.delivery.dispatch_frame(request);
+/// ```
 #[test]
 fn what_ends_without_a_present_ends_the_wait_for_its_room() {
     const FRAMES: usize = 10;
@@ -792,6 +865,14 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
 ///
 /// Red-check: hold a deadline back for every window whose chain is full, and it
 /// comes a whole grace late.
+/// ```diff windows
+/// src/window/windows/set.rs
+/// -                held.iter()
+/// -                    .find(|paint| paint.window() == window.hwnd())
+/// -                    .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
+/// +                self.paint_without_room(window.hwnd())
+/// +                    .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
+/// ```
 #[test]
 fn a_deadline_is_met_after_the_present_before_it_left() {
     const LATER: Duration = Duration::from_millis(150);
@@ -832,6 +913,11 @@ fn a_deadline_is_met_after_the_present_before_it_left() {
 ///
 /// Red-check: arm the wake deadline whatever the windows wait for, and the loop
 /// asks for it hundreds of times.
+/// ```diff windows
+/// src/owner/windows.rs
+/// -            let first = armed.and_then(|_| self.windows.first_frame_hold(&held));
+/// +            let first = None;
+/// ```
 #[test]
 fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
     let drawn = Drawn::default();
@@ -870,6 +956,12 @@ fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
 ///
 /// Red-check: draw without the wait, and the frame presents past the chain's
 /// depth.
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -            if !self.starts_frame(hwnd) {
+/// -                return false;
+/// -            }
+/// ```
 #[test]
 fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     let platform = WindowsPlatform::try_new().expect("native platform");
@@ -933,6 +1025,16 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
 /// Red-check: return as the frame is presented, and the content follows the
 /// window's edge two refreshes behind; take the size without a look, and the frame
 /// drawn between is shown with it.
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -        if !self.waits_until_shown(hwnd, ROOM_SLICE.saturating_sub(waited)) {
+/// -            self.frame_room.chain().step_skips_display();
+/// -        }
+/// ```
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -        self.waits_until_shown(hwnd, ROOM_SLICE);
+/// ```
 #[test]
 fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
     let window = ResizedWindow::open();
@@ -992,8 +1094,19 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
 /// step after it. Another chain is asked again.
 ///
 /// Red-check: wait at every step, or count a wait skipped in `WM_SIZING` as a
-/// step, and the second one takes a slice too; keep the skipped waits over a new
-/// chain, and its first step takes none.
+/// step, and the second one takes a slice too.
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -            let due = chain.awaits_display();
+/// +            let due = true;
+/// ```
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -        self.waits_until_shown(hwnd, ROOM_SLICE);
+/// +        if !self.waits_until_shown(hwnd, ROOM_SLICE) {
+/// +            self.frame_room.chain().step_skips_display();
+/// +        }
+/// ```
 #[test]
 fn a_display_that_does_not_answer_holds_no_two_steps_in_a_row() {
     let window = ResizedWindow::open();
@@ -1017,6 +1130,13 @@ fn a_display_that_does_not_answer_holds_no_two_steps_in_a_row() {
 ///
 /// Red-check: let the end of a tick end the wait of a frame alone, and the step
 /// takes its slice.
+/// ```diff windows
+/// src/owner/counted_room.rs
+/// -        self.turns.tick_settled();
+/// -        self.may_end_wait()
+/// +        self.turns.tick_settled();
+/// +        matches!(self.turns.awaits(), Some(Awaits::Start)) && self.may_end_wait()
+/// ```
 #[test]
 fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
     let window = ResizedWindow::open();
@@ -1052,6 +1172,19 @@ fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
 /// Red-check: draw in `WM_SIZE` alone, and the window has its size first; publish the
 /// window's own size, and the frame is of the size before; forget the wait with the
 /// chain before, and a frame on a new chain is shown a refresh apart from its size.
+/// ```diff windows
+/// src/window/windows/proc.rs
+/// -                                ctx.draws_ahead(hwnd, edges(*proposed));
+/// ```
+/// ```diff windows
+/// src/window/windows/proc.rs
+/// -    if let super::resize_step::NextSize::Coming(next) = next_size {
+/// +    if false && let super::resize_step::NextSize::Coming(next) = next_size {
+/// ```
+/// ```diff windows
+/// src/owner/windows/room.rs
+/// -            before_size: kept.before_size,
+/// ```
 #[test]
 fn a_size_is_drawn_before_the_window_takes_it() {
     let window = ResizedWindow::open();
@@ -1108,6 +1241,19 @@ fn a_size_is_drawn_before_the_window_takes_it() {
 /// Red-check: draw each proposal ahead, and a window of one size is drawn in another
 /// for as long as the drag lasts; forget the one before the end, or its paint, and it
 /// stays so.
+/// ```diff windows
+/// src/window/windows/resize_step.rs
+/// -            Self::Coming(_) | Self::Refused => Self::Refused,
+/// +            Self::Coming(_) | Self::Refused => Self::Coming(next),
+/// ```
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -            self.keeps_its_size(hwnd, client);
+/// ```
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -        self.redraw_if_still_owned(hwnd);
+/// ```
 #[test]
 fn a_size_the_window_does_not_take_is_drawn_ahead_once() {
     let window = ResizedWindow::open();
@@ -1142,6 +1288,17 @@ fn a_size_the_window_does_not_take_is_drawn_ahead_once() {
 ///
 /// Red-check: draw the first proposal all the same, and the window shows the content of
 /// a size it does not take; ask nothing, and it does so on every such desktop.
+/// ```diff windows
+/// src/window/windows/resize_step.rs
+/// -            Self::Unknown => Self::Coming(next),
+/// -            Self::Coming(_) | Self::Refused => Self::Refused,
+/// +            Self::Unknown | Self::Refused => Self::Coming(next),
+/// +            Self::Coming(_) => Self::Refused,
+/// ```
+/// ```diff windows
+/// src/window/windows/live_resize.rs
+/// -        self.next_size.set(NextSize::of_drag(drags_show_contents()));
+/// ```
 #[test]
 fn a_drag_that_shows_an_outline_is_drawn_when_it_ends() {
     let window = ResizedWindow::open();
@@ -1181,6 +1338,10 @@ fn a_drag_that_shows_an_outline_is_drawn_when_it_ends() {
 /// has none to wait for.
 ///
 /// Red-check: wait for the GPU alone, and the present follows the refresh at once.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -            super::live_resize::await_time_to_show(&self.room);
+/// ```
 #[test]
 fn a_frame_before_its_size_is_not_presented_right_after_a_refresh() {
     use flui_platform::{DxgiFrameStatistics, DxgiShown, DxgiStatistics};
@@ -1232,6 +1393,11 @@ fn performance_counter() -> (i64, i64) {
 ///
 /// Red-check: hold the proportion alone, and the window takes another size than the
 /// one drawn, so every later step of the drag is drawn after its window's size.
+/// ```diff windows
+/// src/window/windows/holds.rs
+/// -            least: content(limits.ptMinTrackSize),
+/// +            least: PixelSize::new(0, 0),
+/// ```
 #[test]
 fn a_proportion_at_the_least_size_is_drawn_ahead_too() {
     let window = ResizedWindow::open();
@@ -1412,6 +1578,11 @@ impl ResizedWindow {
 ///
 /// Red-check: hold back the frame of every window whose chain is full, and the
 /// minimized one is asked for none.
+/// ```diff windows
+/// src/window/windows/frames.rs
+/// -        if presents {
+/// +        if presents || true {
+/// ```
 #[test]
 fn a_minimized_window_waits_for_no_room() {
     let platform = WindowsPlatform::try_new().expect("native platform");
@@ -1450,6 +1621,14 @@ fn a_minimized_window_waits_for_no_room() {
 /// chain holds: the loop sleeps no longer for it.
 ///
 /// Red-check: hold a deadline back for every window whose chain is full.
+/// ```diff windows
+/// src/window/windows/set.rs
+/// -                held.iter()
+/// -                    .find(|paint| paint.window() == window.hwnd())
+/// -                    .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
+/// +                self.paint_without_room(window.hwnd())
+/// +                    .map_or(FrameHold::Free, |paint| FrameHold::Until(paint.until()))
+/// ```
 #[test]
 fn a_window_with_nothing_to_paint_holds_no_deadline_back() {
     let platform = WindowsPlatform::try_new().expect("native platform");

@@ -307,10 +307,8 @@ impl StackParentData {
 
     /// Check if child is positioned: top, bottom, a horizontal inset,
     /// **width or height** set. An explicit `width` or
-    /// `height` alone makes the child positioned — it is excluded from stack
-    /// sizing and sized/aligned by `PositionedSpec::child_constraints` /
-    /// `child_offset`, which already handle the no-anchor width/height-only
-    /// case.
+    /// `height` alone makes the child positioned: it has no part in the size of the stack,
+    /// and is aligned along an axis it names no edge of.
     #[must_use]
     pub const fn is_positioned(&self) -> bool {
         self.top.is_some()

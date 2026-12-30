@@ -8,7 +8,7 @@
   paused.
 - **`flui-rendering`**: `PaintContext::draw_in_motion`, by which a render object states the motion of a part of
   its picture.
-- **`flui-objects`**: `RenderSkeleton::set_sweep` and `ShimmerBand::travel`.
+- **`flui-objects`**: `RenderSkeleton::with_sweep` and `ShimmerBand::travel`.
 - **`flui-animation`**: `Vsync::listen_pace` tells when `Vsync::runs_in_real_time` may answer otherwise.
 
 ### Changed

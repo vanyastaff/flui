@@ -1,6 +1,7 @@
 //! Whether an answer is a check that did not pass, and why.
 
 use flui_protocol::audit::AuditReport;
+use flui_protocol::check::CheckReport;
 use flui_protocol::explore::ExploreReport;
 use flui_protocol::perf::PerfVerdict;
 use flui_protocol::reload::{ReloadReport, Reloaded};
@@ -46,22 +47,41 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
                 format!("the wait ended {end} after {frames} {unit}")
             })
         }
-        "audit.screen" => {
+        "audit.screen" | "audit.text_scale" => {
             let report = read::<AuditReport>(answer)?;
             let found = report.findings.len() as u64 + u64::from(report.truncated);
+            let (rules, scales) = (
+                report.not_checked.len(),
+                report.text_scales_not_checked.len(),
+            );
             match report.verdict {
                 Verdict::Pass => None,
                 Verdict::Fail => Some(format!("the audit found {found} defect(s)")),
-                _ => Some(format!(
-                    "the audit could not check {} of its rules",
-                    report.not_checked.len()
+                _ if scales > 0 && rules > 0 => Some(format!(
+                    "the audit could not judge the window at {scales} of its text scales, nor check \
+                     {rules} of its rules at the others"
                 )),
+                _ if scales > 0 => Some(format!(
+                    "the audit could not judge the window at {scales} of its text scales"
+                )),
+                _ => Some(format!("the audit could not check {rules} of its rules")),
             }
         }
         "app.reload" => match read::<ReloadReport>(answer)?.outcome {
             Reloaded::Failed(_) => Some("the build failed".into()),
             _ => None,
         },
+        "app.check" => {
+            let report = read::<CheckReport>(answer)?;
+            let is_worse = report.since.is_some_and(|since| since.is_worse);
+            match (report.found.first(), report.cut_short) {
+                (Some(found), _) => Some(format!("the check found a failure: {}", found.what)),
+                (None, Some(why)) => Some(format!("the check was cut short: {why}")),
+                (None, None) => is_worse.then(|| {
+                    "the check found what the last one had not: `since` names it".to_owned()
+                }),
+            }
+        }
         "app.explore" => {
             let report = read::<ExploreReport>(answer)?;
             match (report.found, report.cut_short) {

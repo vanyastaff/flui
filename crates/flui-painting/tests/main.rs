@@ -351,6 +351,14 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "flutter_text_corpus.rs"]
+mod flutter_text_corpus;
+
+/// A text breaks into the lines Flutter breaks it into, and its carets and points lie as there.
+#[test]
+fn every_text_of_the_corpus_breaks_and_stands_as_in_flutter() {
+    flutter_text_corpus::every_text_of_the_corpus_breaks_and_stands_as_in_flutter();
+}
 #[path = "font_assets.rs"]
 mod font_assets;
 #[path = "font_registration.rs"]
@@ -406,6 +414,8 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_animations.rs"]
 mod scene3d_animations;
+#[path = "scene3d_bent_rays.rs"]
+mod scene3d_bent_rays;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
 #[path = "scene3d_cutout_rays.rs"]
@@ -418,8 +428,18 @@ mod scene3d_glb_layout;
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_glb_packed.rs"]
+mod scene3d_glb_packed;
+#[path = "scene3d_glb_quantized.rs"]
+mod scene3d_glb_quantized;
+#[path = "scene3d_morph_targets.rs"]
+mod scene3d_morph_targets;
+#[path = "scene3d_poses.rs"]
+mod scene3d_poses;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
+#[path = "scene3d_vertex_colors.rs"]
+mod scene3d_vertex_colors;
 
 #[test]
 fn scene3d_contract() {
@@ -834,6 +854,10 @@ fn text_rewrap_contract() {
                 tr::any_text_dragged_lays_out_what_a_fresh_one_does,
             ),
             (
+                "a_text_taken_to_another_box_is_what_a_fresh_one_is",
+                tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",
                 tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
             ),
@@ -868,6 +892,18 @@ fn text_rewrap_contract() {
             (
                 "a_measure_collects_no_glyph",
                 tr::a_measure_collects_no_glyph,
+            ),
+            (
+                "an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley",
+                tr::an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley,
+            ),
+            (
+                "a_measure_of_a_gradient_copies_no_layout",
+                tr::a_measure_of_a_gradient_copies_no_layout,
+            ),
+            (
+                "a_measure_places_no_line_for_what_is_beside_its_glyphs",
+                tr::a_measure_places_no_line_for_what_is_beside_its_glyphs,
             ),
             (
                 "a_recolour_before_the_first_drawing_is_drawn",
@@ -1565,6 +1601,10 @@ fn recording_contract() {
                 recording::a_count_a_shadow_may_not_be_in_is_told_of,
             ),
             (
+                "a_count_of_what_is_beside_glyphs_is_told_of",
+                recording::a_count_of_what_is_beside_glyphs_is_told_of,
+            ),
+            (
                 "a_buffer_handed_to_a_measure_leaves_its_extent",
                 recording::a_buffer_handed_to_a_measure_leaves_its_extent,
             ),
@@ -2070,6 +2110,7 @@ fn text_contract() {
         "text",
         &[
             ("exact_profiles_reach_every_measurement_and_painted_run", text_layout_pipeline::exact_profiles_reach_every_measurement_and_painted_run),
+            ("a_limit_holds_every_kind_of_sizing_to_its_factor", text_layout_pipeline::a_limit_holds_every_kind_of_sizing_to_its_factor),
             ("exact_frontier_is_complete_and_does_not_publish_stale_geometry", text_layout_pipeline::exact_frontier_is_complete_and_does_not_publish_stale_geometry),
             ("captured_answers_reach_retained_clones_without_reshaping_old_geometry", text_layout_pipeline::captured_answers_reach_retained_clones_without_reshaping_old_geometry),
             ("captured_live_geometry_rejects_conflicts_after_warm_eviction", text_layout_pipeline::captured_live_geometry_rejects_conflicts_after_warm_eviction),
@@ -2389,6 +2430,10 @@ fn golden_store_contract() {
             (
                 "another_adapter_cannot_verify_and_blesses_nothing",
                 gs::another_adapter_cannot_verify_and_blesses_nothing,
+            ),
+            (
+                "another_adapter_is_held_to_look_alike_where_the_record_says_how",
+                gs::another_adapter_is_held_to_look_alike_where_the_record_says_how,
             ),
             (
                 "a_bless_rewrites_only_a_changed_reference",

@@ -618,6 +618,9 @@ impl GestureRecognizer for Claimant {
         Some(flui_interaction::gesture::DownTake::Press)
     }
 
+    fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+        flui_interaction::gesture::PointerGestures::NONE
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         let Some(pointer) = pointer_of(down.local) else {
             return;

@@ -153,3 +153,9 @@ mod sound;
 #[cfg(feature = "testing")]
 #[path = "spelling.rs"]
 mod spelling;
+#[cfg(feature = "testing")]
+#[path = "video.rs"]
+mod video;
+#[cfg(feature = "testing")]
+#[path = "web_page.rs"]
+mod web_page;

@@ -9,7 +9,7 @@ use crate::{
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::ParentData,
     protocol::BoxProtocol,
-    traits::{HitTestOutcome, PaintEffects, RenderObject, with_move},
+    traits::{HitTestOutcome, LineOwner, PaintEffects, RenderObject, with_move},
 };
 
 // ============================================================================
@@ -340,7 +340,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// This method exists because [`Self::compute_distance_to_actual_baseline`]
     /// takes no context and so cannot reach the child; the layout driver walks
     /// to the child on this object's behalf. See
-    /// [`RenderObject::forwards_baseline_to_only_child`].
+    /// [`RenderObject::line_owner`].
     ///
     /// An object that overrides `compute_distance_to_actual_baseline` to a real
     /// value, or deliberately to `None`, must
@@ -912,8 +912,12 @@ where
         T::compute_distance_to_actual_baseline(self, baseline)
     }
 
-    fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
-        <T as RenderBox>::forwards_baseline_to_only_child(self, baseline)
+    fn line_owner(&self, baseline: TextBaseline) -> LineOwner {
+        if <T as RenderBox>::forwards_baseline_to_only_child(self, baseline) {
+            LineOwner::FirstChild
+        } else {
+            LineOwner::Itself
+        }
     }
 
     // Effect-layer and lifecycle forwards — mirror the `actual_baseline_raw`
@@ -1059,7 +1063,11 @@ where
         <T as RenderBox>::pinned_before_child(self, child_slot, parent_data)
     }
 
-    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect_layout(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        out: &mut flui_foundation::inspect::Fields<'_>,
+    ) {
         <T as RenderBox>::inspect_layout(self, out);
     }
 

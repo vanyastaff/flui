@@ -83,7 +83,8 @@ impl SceneInstances {
                 self.batcher.skip();
                 continue;
             }
-            let kind = surface_kind(&inst.material, material.may_be_translucent());
+            let is_painted = material.may_be_translucent() || inst.mesh.has_translucent_colors();
+            let kind = surface_kind(&inst.material, is_painted);
             let distance = (kind == SurfaceKind::Painted).then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
             self.batcher.push(
@@ -138,13 +139,13 @@ impl SceneInstances {
     }
 }
 
-/// How an instance of `material` is drawn, whose base colour `is_textured`.
-fn surface_kind(material: &PbrMaterial, is_textured: bool) -> SurfaceKind {
+/// How an instance of `material` is drawn, `is_painted` where its texture or its vertices may not be opaque.
+fn surface_kind(material: &PbrMaterial, is_painted: bool) -> SurfaceKind {
     match material.alpha_mode {
         _ if material.is_translucent() => SurfaceKind::Translucent,
         AlphaMode::Cutout { .. } => SurfaceKind::Cutout,
         AlphaMode::Opaque => SurfaceKind::Solid,
-        _ if is_textured => SurfaceKind::Painted,
+        _ if is_painted => SurfaceKind::Painted,
         _ => SurfaceKind::Solid,
     }
 }

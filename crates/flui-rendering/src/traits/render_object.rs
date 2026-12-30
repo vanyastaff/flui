@@ -154,6 +154,22 @@ impl HitTestOutcome {
     }
 }
 
+/// Whose line of text a box answers a live baseline query with
+/// ([`RenderObject::line_owner`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineOwner {
+    /// The box itself, by [`RenderObject::actual_baseline_raw`].
+    Itself,
+    /// The first shown child, in their order, that has a line, unless the box has a child and names a
+    /// line of its own over it.
+    FirstChild,
+    /// The child in this slot, whatever the others have.
+    Child(usize),
+    /// Whichever shown child has the line nearest to the top of the box.
+    HighestChild,
+}
+
 /// Base trait for all render objects in the render tree.
 ///
 /// This trait defines the minimal interface required by the storage layer
@@ -457,23 +473,19 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         Ok(None)
     }
 
-    /// Whether this object has no baseline of its own and answers a live
-    /// baseline query with its only child's.
+    /// Whose line a live baseline query of this object answers with.
     ///
-    /// The layout driver adds the child's committed vertical layout offset
-    /// to its baseline. [`Self::actual_baseline_raw`] cannot express
-    /// that — it takes no context and so has no route to the child — and
-    /// returning `None` would silently drop a wrapped `Text` out of a parent's
-    /// baseline alignment. The layout driver reads this flag and walks to the
-    /// only child instead, composing offsets through nested forwarding boxes.
-    /// Paint transforms do not rotate or scale a layout baseline.
+    /// [`Self::actual_baseline_raw`] takes no context and so has no route to a child. The layout
+    /// driver reads this answer, walks to the child it names and adds the child's committed
+    /// vertical layout offset, through nested boxes that do the same. Paint transforms do not rotate
+    /// or scale a layout baseline.
     ///
-    /// Default: `false`. Box objects override via
+    /// Default: [`LineOwner::Itself`]. Box objects answer [`LineOwner::FirstChild`] by
     /// [`RenderBox::forwards_baseline_to_only_child`](crate::traits::RenderBox::forwards_baseline_to_only_child),
     /// which `forward_single_child_box_queries!` sets alongside the dry-baseline
     /// forward so the two answers cannot drift apart.
-    fn forwards_baseline_to_only_child(&self, _baseline: crate::traits::TextBaseline) -> bool {
-        false
+    fn line_owner(&self, _baseline: crate::traits::TextBaseline) -> LineOwner {
+        LineOwner::Itself
     }
 
     // ========================================================================
@@ -982,7 +994,12 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// type of `flui-objects` to that by laying it out under two constraints.
     ///
     /// Default: nothing.
-    fn inspect_layout(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    fn inspect_layout(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        _out: &mut flui_foundation::inspect::Fields<'_>,
+    ) {
+    }
 
     /// Marks this render object for reprocessing after hot reload.
     ///

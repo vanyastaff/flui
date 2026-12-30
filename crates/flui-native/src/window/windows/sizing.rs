@@ -326,6 +326,12 @@ mod tests {
     ///
     /// Red-check: leave the limits to the window, and a drag past the least height of a
     /// proportion gives it another width than the proposal, and no proportion.
+    /// ```diff
+    /// src/window/windows/sizing.rs
+    /// -                height = heights.and(widths.scaled(h, w)).hold(height);
+    /// @@
+    /// -                width = widths.and(heights.scaled(w, h)).hold(width);
+    /// ```
     #[test]
     fn a_proportion_stays_within_the_limits_of_both_sides() {
         let rule = ResizeRule {

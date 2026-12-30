@@ -13,8 +13,8 @@ use super::changes::{Changes, ReplacedEffects, replaced_beside_links};
 use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
 use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out_spread};
 use super::holders::Feature;
-use super::id::NodeKey;
-use super::table::TableCost;
+use super::id::{NodeKey, SceneVersionId};
+use super::table::Spares;
 use super::unmoved::{Unmoved, UnmovedScratch};
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
@@ -86,6 +86,11 @@ pub(crate) struct DamageScratch {
 }
 
 impl DamageScratch {
+    /// The last patch is applied as the version `id`.
+    pub(super) fn applied(&mut self, id: SceneVersionId) {
+        self.bounds.applied(id);
+    }
+
     /// The followers the last patch moved, showed or hid, before and after it.
     pub(super) fn moved_followers(&self) -> &[(Address, Address)] {
         &self.moved
@@ -158,7 +163,7 @@ pub(crate) fn patch_damage(
     next: &mut VersionInner,
     facts: &PatchFacts<'_>,
     surface: (u32, u32),
-    table: &mut TableCost,
+    spares: &mut Spares<NodeRecord>,
     scratch: &mut DamageScratch,
 ) -> (DamageRegion, FootprintCost) {
     let mut cost = FootprintCost::default();
@@ -179,7 +184,7 @@ pub(crate) fn patch_damage(
         let changes = Changes::new(base, next, facts, replaced);
         moved_followers(base, next, &changes, &mut cost, pairs, unmoved, moved);
     }
-    bounds.run(base, next, facts, moved, table, &mut cost.bounds_reads);
+    bounds.run(base, next, facts, moved, spares, &mut cost.bounds_reads);
 
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);
@@ -288,7 +293,7 @@ pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
         Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
         Layer::ColorFilter(filter) => filter.color_filter_at(from) != filter.color_filter_at(to),
         Layer::MeshMotion(mesh) => mesh.track().moves_between(from, to),
-        Layer::DecorationMotion(decorated) => decorated.track().moves_between(from, to),
+        Layer::PictureMotion(picture) => picture.moves_between(from, to),
         Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         Layer::BackdropFilter(filter) => filter.moves_between(from, to),
         _ => moving_clip(layer).is_some_and(|track| track.shape_at(from) != track.shape_at(to)),

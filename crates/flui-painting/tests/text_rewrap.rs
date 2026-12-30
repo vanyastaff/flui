@@ -6,11 +6,12 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
-use flui_painting::styling::{Color, Shadow};
+use flui_painting::styling::{Color, Gradient, LinearGradient, Shadow};
 use flui_painting::testing::{bound_shape_cache, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextIndent, TextOverflow,
-    TextSpan, TextStyle, TextWrap,
+    DecorationThickness, FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration,
+    TextDecorationLines, TextDecorationStyle, TextFill, TextIndent, TextOverflow, TextSpan,
+    TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, DamageExtent, DrawOp, FontCollection, Invalidation, MeasuringCanvas, ShapedParagraph,
@@ -313,6 +314,32 @@ pub(crate) fn edge_cases() -> Vec<(&'static str, TextSpan)> {
             "words of a dictionary",
             TextSpan::new("ภาษาไทย ราคา ตลาด อาหาร ชาวนา ภาพ มาก ขาย นาน ยา ภาษาไทย ราคา ตลาด"),
         ),
+        (
+            "ideographs",
+            TextSpan::new("\u{4e00}\u{4e8c}\u{4e09}\u{3002}\u{56db}\u{4e94}\u{ff0c}".repeat(12)),
+        ),
+        (
+            "ideographs among words",
+            TextSpan::new(
+                "FLUI \u{306f} Rust \u{306e}\u{6f22}\u{5b57}\u{3067}\u{3059}\u{3002}\n".repeat(2)
+                    + PROSE,
+            ),
+        ),
+        (
+            "hyphens",
+            TextSpan::new("a well-known state-of-the-art run-of-the-mill x-ray \u{200b}".repeat(6)),
+        ),
+        (
+            "kerned past a place to break",
+            TextSpan::new(
+                "a T\u{200b}o T\u{200b}oT\u{200b}o V\u{200b}A AT\u{200b}oT\u{200b}oT\u{200b}o "
+                    .repeat(9),
+            ),
+        ),
+        (
+            "breaks no line ends at",
+            TextSpan::new("international\u{b}nationalize\u{b}\u{c}internationalization ".repeat(4)),
+        ),
         ("rich", rich()),
     ]
 }
@@ -370,6 +397,9 @@ pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_line
             | "ligatures"
             | "close letters"
             | "spaces and hard breaks"
+            | "ideographs"
+            | "ideographs among words"
+            | "hyphens"
             | "a break set as the text after another" => 0..=0,
             "tight letters" | "a letter set back" | "a letter wider than the line" => {
                 1..=placed + widths
@@ -1272,8 +1302,9 @@ fn assert_holds_closely(measured: Option<DamageExtent>, drawn: Option<DamageExte
     );
 }
 
-/// A canvas that measures learns of a drawn text the extent its drawing has, of one an ellipsis
-/// may cut a box that holds it and is an ellipsis wider at most, and counts the
+/// A canvas that measures learns of a drawn text the extent its drawing has. Of one with lines or
+/// a background beside its glyphs it learns a box that holds that extent. Of one an ellipsis
+/// may cut it learns a box that holds it and is an ellipsis wider at most, and it counts the
 /// draws and answers the box it does, in every setting a layout depends on and wherever the
 /// text is drawn, and collects no glyph for it: not of the text, and not of the shadow it casts.
 pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
@@ -1358,7 +1389,10 @@ pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
                 let drawn = drawing.finish();
                 let drawn = (drawn.damage_extent(), (drawn.len(), drawn.bounds()));
                 let at = format!("{name} at a width of {width}, {place}");
-                if painter.overflow().is_ellipsis() {
+                let beside = width == NARROW && matches!(name, "underlined" | "highlighted");
+                if beside {
+                    assert_holds_closely(measured.0, drawn.0, &at);
+                } else if painter.overflow().is_ellipsis() {
                     assert_eq!(measured.1, drawn.1, "{at}");
                     assert_holds_closely(measured.0, drawn.0, &at);
                 } else {
@@ -1423,4 +1457,446 @@ pub(crate) fn a_measure_collects_no_glyph() {
             "{name}: {reach:?} holds {drawn:?}"
         );
     }
+}
+
+/// A line may end between two pieces of a word by its sum where the piece past the next one keeps
+/// its width as well: a face that sets a letter by the two before it changes it from there. Of one
+/// that does not Parley is asked.
+pub(crate) fn an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley() {
+    let breakings = |tail: &str| {
+        let first = "nnnnnnnnnnnnnnnn\u{200b}";
+        let mut ctx = TextContext::new(&fonts());
+        let mut painter = painter(TextSpan::new(format!("{first}mmmmmm\u{200b}{tail}")));
+        let mut lay_out = |width| {
+            painter.layout(&mut ctx, 0.0, width).expect("lays out");
+            let lines = painter.line_metrics();
+            (lines[0].end_index, lines.len(), text_context_rebreaks(&ctx))
+        };
+        let width = (1..400_u32)
+            .rev()
+            .map(f64::from)
+            .find(|&width| lay_out(width).0 == first.len())
+            .expect("premise: a width ends a line after the first piece");
+        let (_, whole, before) = lay_out(f64::INFINITY);
+        let (end, lines, after) = lay_out(width);
+        assert_eq!((whole, end, lines), (1, first.len(), 2), "premise");
+        after - before
+    };
+    assert_eq!(breakings("n\u{200b}n"), 0, "each stands alone");
+    assert!(
+        breakings("T\u{200b}o") > 0,
+        "the `T` is wider without the `o`"
+    );
+}
+
+/// The fill of a text that is placed by its own lines is read by each measure: they are placed in the
+/// layout of the text, and no measure copies it to read them.
+pub(crate) fn a_measure_of_a_gradient_copies_no_layout() {
+    assert!(CountingAllocator::is_installed());
+    let fonts = fonts();
+    let mut ctx = TextContext::new(&fonts);
+    let mut measuring = MeasuringCanvas::new();
+    let link = TextStyle::new().with_decoration(TextDecoration::UNDERLINE);
+    let text = TextSpan::new("ends hard after a space \n")
+        .with_style(TextStyle::new().with_fill(red_to_blue()))
+        .with_child(TextSpan::styled("a link ", link))
+        .with_child(TextSpan::new(PROSE.repeat(8)));
+    let mut painter = painter(text);
+    let mut spent = Vec::new();
+    for step in 0..20_u32 {
+        let width = f64::from(step).mul_add(-7.0, 260.0);
+        painter.layout(&mut ctx, 0.0, width).expect("lays out");
+        let (heap, _) = HeapCounts::during(|| {
+            painter.paint(measuring.canvas(), Offset::ZERO);
+            measuring.take()
+        });
+        spent.push(heap.allocated_bytes);
+    }
+    let first = spent[0];
+    assert!(spent.iter().all(|&bytes| bytes <= first), "{spent:?}");
+}
+
+fn red_to_blue() -> TextFill {
+    let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
+    TextFill::from(Gradient::from(gradient))
+}
+
+/// Where the lines of a text are counted, a measure says a box its backgrounds and decorations
+/// are drawn in and places none of them: a page of links out of view goes from width to width as
+/// plain text does. The box holds what a drawing reaches, in every style of a line and beside an
+/// ellipsis, and is not far from it.
+pub(crate) fn a_measure_places_no_line_for_what_is_beside_its_glyphs() {
+    assert!(CountingAllocator::is_installed());
+    let underlined = |style, thickness| {
+        let lines = TextDecorationLines::UNDERLINE
+            .union(TextDecorationLines::OVERLINE)
+            .union(TextDecorationLines::LINE_THROUGH);
+        TextDecoration::new(lines)
+            .with_style(style)
+            .with_thickness(DecorationThickness::try_new(thickness).expect("a thickness"))
+    };
+    let link = |style: TextStyle| {
+        TextSpan::new("root ")
+            .with_child(TextSpan::styled("a link of a few words ", style))
+            .with_child(TextSpan::new(PROSE))
+    };
+    let highlight = TextStyle::new().with_background_color(Color::GREEN);
+    let mut texts = vec![
+        (
+            "link of a gradient".to_owned(),
+            1.0,
+            link(
+                TextStyle::new()
+                    .with_decoration(TextDecoration::UNDERLINE)
+                    .with_fill(red_to_blue()),
+            ),
+        ),
+        ("highlight".to_owned(), 1.0, link(highlight.clone())),
+        (
+            "all highlighted".to_owned(),
+            1.0,
+            TextSpan::styled(PROSE, highlight),
+        ),
+        (
+            "link".to_owned(),
+            1.0,
+            link(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+        ),
+    ];
+    for style in [
+        TextDecorationStyle::Solid,
+        TextDecorationStyle::Double,
+        TextDecorationStyle::Dotted,
+        TextDecorationStyle::Dashed,
+        TextDecorationStyle::Wavy,
+    ] {
+        for thickness in [0.5, 1.0, 4.0] {
+            let of = TextStyle::new().with_decoration(underlined(style, thickness));
+            texts.push((format!("{style:?} {thickness}"), thickness, link(of)));
+        }
+    }
+    let fonts = fonts();
+    let mut measuring = MeasuringCanvas::new();
+    for (name, thickness, text) in texts {
+        for (align, overflow, max_lines) in [
+            (TextAlign::Start, TextOverflow::Visible, None),
+            (TextAlign::Center, TextOverflow::Visible, None),
+            (TextAlign::Right, TextOverflow::Ellipsis, Some(2)),
+        ] {
+            let mut ctx = TextContext::new(&fonts);
+            let set = || {
+                painter(text.clone())
+                    .with_text_align(align)
+                    .with_overflow(overflow)
+                    .with_max_lines(max_lines)
+            };
+            let mut painter = set();
+            let mut allocated = 0;
+            for step in 0..40_u32 {
+                let width = f64::from(step).mul_add(-3.0, 260.0);
+                painter.layout(&mut ctx, 0.0, width).expect("lays out");
+                let (spent, measured) = HeapCounts::during(|| {
+                    painter.paint(measuring.canvas(), Offset::new(5.0, 7.0));
+                    measuring.take()
+                });
+                allocated += if step > 1 { spent.allocations } else { 0 };
+                let mut fresh = set();
+                let mut canvas = Canvas::new();
+                fresh.layout(&mut ctx, 0.0, width).expect("lays out");
+                fresh.paint(&mut canvas, Offset::new(5.0, 7.0));
+                let at = format!("{name}, {align:?}, {overflow:?}, at {width}");
+                let drawn = canvas.finish().damage_extent();
+                let (Some(DamageExtent::Bounded(measured)), Some(DamageExtent::Bounded(drawn))) =
+                    (measured.extent, drawn)
+                else {
+                    panic!("{at}: a face with bounds bounds its text");
+                };
+                assert!(
+                    measured.contains_rect(&drawn)
+                        && drawn
+                            .expand(16.0 + 8.0 * thickness)
+                            .contains_rect(&measured),
+                    "{at}: {measured:?} is measured and {drawn:?} drawn"
+                );
+            }
+            assert_eq!(allocated, 0, "{name}, {align:?}, {overflow:?}");
+        }
+    }
+}
+
+/// A text taken from box to box, as `any_text_dragged_lays_out_what_a_fresh_one_does` takes one.
+struct Taken {
+    /// What the last box shows that a box before it did not, or that is easy to measure wrong.
+    what: &'static str,
+    /// Each piece with its size and how far apart its letters and words stand.
+    spans: &'static [(&'static str, f64, f64, f64)],
+    align: TextAlign,
+    direction: TextDirection,
+    shown: (TextOverflow, TextWrap),
+    indent: TextIndent,
+    /// The width and the greatest height of each box.
+    boxes: &'static [(f64, f64)],
+}
+
+const ANY_HEIGHT: f64 = f64::INFINITY;
+
+/// Each case that `any_text_dragged_lays_out_what_a_fresh_one_does` found only among tens of
+/// thousands: in the last box the text has the size, the lines and the glyphs a fresh one has there,
+/// and is drawn within what a measure of it says.
+pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
+    use TextAlign::{Justify, Start};
+    use TextDirection::{Ltr, Rtl};
+    use TextOverflow::{Ellipsis, StartEllipsis, Visible};
+    use TextWrap::{Balance, NoWrap, Wrap};
+    let cases = [
+        Taken {
+            what: "a line of two fonts, the last its box may have and then not",
+            spans: &[("illTo. \u{304b}\u{306a}\u{3002}", 15.4, 0.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(169.245, 1.2), (169.245, 49.2)],
+        },
+        Taken {
+            what: "a space that hangs past the left end of its line",
+            spans: &[(" ", 10.0, 0.0, 0.0)],
+            align: Start,
+            direction: Rtl,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(0.0, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "a mark whose letter is spaced closer than it is wide",
+            spans: &[(" \u{301}", 10.0, -0.5, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(1.0, ANY_HEIGHT), (2.0, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "an indented line that ends at the right",
+            spans: &[(" ", 15.4, 0.0, 0.0)],
+            align: Start,
+            direction: Rtl,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::FirstLine(1.5),
+            boxes: &[(60.0, 1.2), (60.25, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "letters that run back into the box they left",
+            spans: &[("\u{6f22}\u{5b57}", 10.0, -8.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::FirstLine(1.5),
+            boxes: &[(0.0, 1.2), (0.0, 24.0)],
+        },
+        Taken {
+            what: "letters set far back over each other",
+            spans: &[("  -1,234.5n\u{3000}", 11.3, -8.0, -10.0)],
+            align: Start,
+            direction: Rtl,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::Hanging(2.3),
+            boxes: &[(0.0, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "a ligature in the last line of a lower box",
+            spans: &[("(or)(or)waffle", 15.4, 0.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(60.0, 49.2), (120.0, 49.2), (120.25, 24.0)],
+        },
+        Taken {
+            what: "marks that move the pen themselves",
+            spans: &[(
+                "e\u{301}(or)\u{85}waffleAV\u{304b}\u{306a}\u{3002}\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}",
+                15.4,
+                0.0,
+                0.0,
+            )],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[
+                (60.0, ANY_HEIGHT),
+                (120.0, ANY_HEIGHT),
+                (180.0, ANY_HEIGHT),
+                (240.0, ANY_HEIGHT),
+                (241.0, 24.0),
+            ],
+        },
+        Taken {
+            what: "a mark an edge had parted from its space",
+            spans: &[
+                (" \u{301}\u{5e9}\u{5dc}", 10.0, 0.0, 0.0),
+                ("ill", 15.4, 2.0, 0.0),
+            ],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(1.0, ANY_HEIGHT), (61.0, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "a space that runs back into the box its word left",
+            spans: &[(
+                "(or)\u{b}\t\ta long word\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}  ",
+                10.0,
+                2.0,
+                -10.0,
+            )],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, NoWrap),
+            indent: TextIndent::None,
+            boxes: &[
+                (173.576_640_984_187_72, ANY_HEIGHT),
+                (113.576_640_984_187_72, ANY_HEIGHT),
+            ],
+        },
+        Taken {
+            what: "a space no longer kerned to the word after it",
+            spans: &[("\nAV\u{b}To.wafflewaffleill To.", 10.0, 0.0, 0.0)],
+            align: Start,
+            direction: Rtl,
+            shown: (Visible, Wrap),
+            indent: TextIndent::None,
+            boxes: &[
+                (98.138_772_914_163_62, ANY_HEIGHT),
+                (99.138_772_914_163_62, ANY_HEIGHT),
+                (100.138_772_914_163_62, ANY_HEIGHT),
+            ],
+        },
+        Taken {
+            what: "a letter wider than the last line its box may have",
+            spans: &[("n", 16.0, 0.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (StartEllipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(0.0, ANY_HEIGHT), (0.0, 24.0)],
+        },
+        Taken {
+            what: "letters that run back into a wider and higher box",
+            spans: &[("\u{304b}\u{306a}\u{3002}", 10.0, -8.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::EachParagraph(0.7),
+            boxes: &[(0.0, 1.2), (1.0, 24.0)],
+        },
+        Taken {
+            what: "a stretched line above the one that is cut",
+            spans: &[("a long word", 16.0, 0.0, 0.0)],
+            align: Justify,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(64.552_750_134_669, ANY_HEIGHT), (65.552_750_134_669, 49.2)],
+        },
+        Taken {
+            what: "lines wider than their box, which round as they are placed",
+            spans: &[("\u{b}AVnna long wordn1,234.5\r\n", 15.4, 0.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (StartEllipsis, Wrap),
+            indent: TextIndent::Hanging(2.3),
+            boxes: &[(0.0, 49.2)],
+        },
+        Taken {
+            what: "a mark on a space that words set far back",
+            spans: &[("n \u{301}", 11.3, 0.0, -10.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(1.0, ANY_HEIGHT)],
+        },
+        Taken {
+            what: "a last line that is not stretched",
+            spans: &[(
+                "\u{e01}\u{e25}\u{e49}\u{e27}\u{e22}\u{6f22}\u{5b57}",
+                15.4,
+                0.0,
+                0.0,
+            )],
+            align: Justify,
+            direction: Ltr,
+            shown: (Ellipsis, Balance),
+            indent: TextIndent::None,
+            boxes: &[(95.393_406_423_767_35, 1.2), (95.643_406_423_767_35, 49.2)],
+        },
+    ];
+    let fonts = fonts();
+    let mut fresh_ctx = keeping_nothing(&fonts);
+    let mut measuring = MeasuringCanvas::new();
+    let mut failed = Vec::new();
+    for case in &cases {
+        let mut text = TextSpan::new("");
+        for &(piece, size, letters, words) in case.spans {
+            let mut style = TextStyle::new().with_font_size(size);
+            if (letters, words) != (0.0, 0.0) {
+                style = style.with_letter_spacing(letters).with_word_spacing(words);
+            }
+            text = text.with_child(TextSpan::new(piece).with_style(style));
+        }
+        let text_len = text.to_plain_text().len();
+        let set = || {
+            painter(text.clone())
+                .with_text_align(case.align)
+                .with_text_direction(case.direction)
+                .with_overflow(case.shown.0)
+                .with_wrap(case.shown.1)
+                .with_indent(case.indent)
+        };
+        // As wide as its box or as its text, of a shaping the context keeps or its own, and measured
+        // in each box or in the last alone.
+        for (tight, kept, measured_on_the_way) in
+            (0..8).map(|way| (way & 1 != 0, way & 2 != 0, way & 4 != 0))
+        {
+            let lay_out = |text: &mut TextPainter, ctx: &mut TextContext, at: usize| {
+                let (width, height) = case.boxes[at];
+                let least = if tight { width } else { 0.0 };
+                let constraints = TextConstraints::of_width(least, width).with_max_height(height);
+                TextMeasurement::new(ctx, &TextSizing::fixed())
+                    .layout(text, constraints)
+                    .expect("lays out");
+            };
+            let mut ctx = TextContext::new(&fonts);
+            let (mut moved, mut fresh) = (set(), set());
+            if kept {
+                for _ in 0..2 {
+                    lay_out(&mut set(), &mut ctx, 0);
+                }
+            }
+            for at in 0..case.boxes.len() {
+                lay_out(&mut moved, &mut ctx, at);
+                if measured_on_the_way {
+                    extent(&mut measuring, &moved);
+                }
+            }
+            lay_out(&mut fresh, &mut fresh_ctx, case.boxes.len() - 1);
+            let same_size = moved.size() == fresh.size();
+            let measured = extent(&mut measuring, &moved);
+            let drawn = painted(&moved).ink_bounds().expect("faces with bounds");
+            let same = same_size
+                && everything(&moved, &mut ctx, text_len)
+                    == everything(&fresh, &mut fresh_ctx, text_len);
+            if !same || !measured.contains_rect(&drawn) {
+                let way = (tight, kept, measured_on_the_way);
+                failed.push(format!(
+                    "{}, {way:?}: the same {same}, {measured:?} measured, {drawn:?} drawn",
+                    case.what
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

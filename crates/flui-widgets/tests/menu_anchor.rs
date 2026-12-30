@@ -297,6 +297,11 @@ fn center(rect: LogicalRect) -> LogicalPoint {
 ///
 /// Red-check: drop the offset from the placement (the second row's menu
 /// stands at the button's bottom).
+/// ```diff
+/// src/menu_anchor.rs
+/// -            offset: view.offset,
+/// +            offset: Offset::ZERO,
+/// ```
 #[test]
 fn a_press_on_the_button_opens_the_menu_below_it() {
     for (name, scene, dx, dy) in [
@@ -332,6 +337,11 @@ fn a_press_on_the_button_opens_the_menu_below_it() {
 ///
 /// Red-check: perform the item's command through no chain (the log stays
 /// empty).
+/// ```diff
+/// src/menu_anchor.rs
+/// -        let menu = menu_items(view.entries.iter(), chain.as_ref(), |command| {
+/// +        let menu = menu_items(view.entries.iter(), None, |command| {
+/// ```
 #[test]
 fn choosing_an_item_closes_the_menu_and_performs_its_command() {
     let mut live = Scene::new().mount();
@@ -347,6 +357,11 @@ fn choosing_an_item_closes_the_menu_and_performs_its_command() {
 ///
 /// Red-check: stop the session rebuilding its anchor on a change (the
 /// builder last saw the menu open after Escape).
+/// ```diff
+/// src/popup_menu.rs
+/// -            watcher.schedule(RebuildReason::StateChange);
+/// +            let _ = watcher;
+/// ```
 #[test]
 fn the_builder_sees_the_menu_open_and_closed_however_it_closed() {
     let mut live = Scene::new().mount();
@@ -392,6 +407,11 @@ fn the_builder_sees_the_menu_open_and_closed_however_it_closed() {
 ///
 /// Red-check: ignore the style's width (the menu is as wide as its widest
 /// label).
+/// ```diff
+/// src/popup_menu.rs
+/// -        let sized = match style.width {
+/// +        let sized = match None::<f64> {
+/// ```
 #[test]
 fn the_style_sizes_the_menu_and_its_items() {
     let style = MenuStyle::new()
@@ -417,6 +437,11 @@ fn the_style_sizes_the_menu_and_its_items() {
 ///
 /// Red-check: leave the session alone in the anchor's dispose (the menu
 /// stays).
+/// ```diff
+/// src/menu_anchor.rs
+///  drop(outgoing);
+/// -self.shared.session.close_current();
+/// ```
 #[test]
 fn unmounting_the_anchor_closes_its_menu() {
     let scene = Scene::new();
@@ -432,8 +457,14 @@ fn unmounting_the_anchor_closes_its_menu() {
 /// Opening the menu builds no row of the page, and costs the same over 30
 /// rows as over 3000: it rebuilds the anchor and builds the menu.
 ///
-/// Red-check: open the menu by rebuilding the page around it (the rows
-/// build again and the large page costs more).
+/// Red-check: have an element's update rebuild its child whether or not the
+/// view is the one it holds (the rows build again as the menu opens).
+/// ```diff
+/// /crates/flui-view/src/element/dispatch.rs
+/// -        && core.is_taken_from(shared)
+/// +        && false
+/// +        && core.is_taken_from(shared)
+/// ```
 #[test]
 fn opening_the_menu_costs_the_same_over_any_page() {
     let mut costs = Vec::new();
@@ -486,6 +517,11 @@ fn opening_the_menu_costs_the_same_over_any_page() {
 ///
 /// Red-check: translate the anchor by the offset instead of widening it
 /// (the flipped menu overlaps the button by the gap).
+/// ```diff
+/// src/popup_menu.rs
+/// -            shifted.top() - self.offset.dy,
+/// +            shifted.top() + self.offset.dy,
+/// ```
 #[test]
 fn a_flipped_menu_keeps_its_gap_above_the_button() {
     let mut live = Scene::new().top(240.0).offset(0.0, 4.0).mount();
@@ -503,6 +539,11 @@ fn a_flipped_menu_keeps_its_gap_above_the_button() {
 ///
 /// Red-check: apply `dx` the same way in both directions (the menu moves
 /// right, past the button's edge).
+/// ```diff
+/// src/popup_menu.rs
+/// -            TextDirection::Rtl => -self.offset.dx,
+/// +            TextDirection::Rtl => self.offset.dx,
+/// ```
 #[test]
 fn the_offset_follows_the_reading_direction() {
     let mut live = Scene::new().rtl().offset(6.0, 4.0).mount();
@@ -523,6 +564,11 @@ fn the_offset_follows_the_reading_direction() {
 /// closed.
 ///
 /// Red-check: drop the check for an empty menu (an empty panel opens).
+/// ```diff
+/// src/menu_anchor.rs
+/// -        if menu.items.is_empty() {
+/// +        if false {
+/// ```
 #[test]
 fn a_menu_with_no_items_does_not_open() {
     let mut live = Scene::new().no_items().mount();
@@ -535,7 +581,12 @@ fn a_menu_with_no_items_does_not_open() {
 /// item height or padding that is not finite and positive leaves the
 /// style as it was; a label style without a colour keeps the menu's.
 ///
-/// Red-check: drop the finiteness check of `width` (a NaN width is kept).
+/// Red-check: keep any width `width` is given (a NaN width is kept).
+/// ```diff
+/// src/popup_menu.rs
+/// -        self.width = (width.is_finite() && width > 0.0).then_some(width);
+/// +        self.width = Some(width);
+/// ```
 #[test]
 fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
     let plain = MenuStyle::new();
@@ -632,6 +683,11 @@ fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
 ///
 /// Red-check: never wrap the row in its mouse region (no hover colour is
 /// drawn).
+/// ```diff
+/// src/popup_menu.rs
+/// -        let row = if style.hover.is_some() || view.pointed.is_some() {
+/// +        let row = if false {
+/// ```
 #[test]
 fn an_item_takes_the_hover_colour_under_the_mouse() {
     let hover = Color::rgb(1, 2, 3);
@@ -794,6 +850,11 @@ fn a_backdrop_is_filtered_within_the_surface_s_corners() {
 /// and panics: the page of the menu, which is not built yet, does not stay.
 ///
 /// Red-check: build the page of a menu nobody has open.
+/// ```diff
+/// src/popup_menu.rs
+/// -        if !self.session.is_current(&self.menu)
+/// +        if false
+/// ```
 #[test]
 fn a_menu_closed_as_it_opens_does_not_stay_after_a_panic() {
     let menu: Rc<RefCell<Option<MenuHandle>>> = Rc::default();
@@ -835,6 +896,11 @@ fn a_menu_closed_as_it_opens_does_not_stay_after_a_panic() {
 /// was as they come back.
 ///
 /// Red-check: leave the menu's page without a word of its window.
+/// ```diff
+/// src/popup_menu.rs
+/// -            _window: as_the_user_leaves(ctx, left),
+/// +            _window: None,
+/// ```
 #[test]
 fn a_menu_closes_as_the_user_leaves_the_window() {
     let mut live = Scene::new().mount();

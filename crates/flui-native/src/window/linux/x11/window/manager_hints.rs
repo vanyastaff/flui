@@ -5,17 +5,22 @@
 //! `_NET_WM_STATE_DEMANDS_ATTENTION`), its title (`_NET_WM_NAME`, `WM_NAME`),
 //! its icon (`_NET_WM_ICON`) and its decorations (`_MOTIF_WM_HINTS`).
 
+use std::time::Instant;
+
+use x11rb::connection::Connection as _;
 use x11rb::errors::ConnectionError;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
 use flui_foundation::geometry::Size;
-use flui_platform::{WindowIcon, WindowLevel};
+use flui_platform::{WindowIcon, WindowLevel, WindowMode};
 
-use super::super::hints::{motif_hints, net_wm_icon, resize_steps, size_limits, wm_hints};
-use super::super::mode::with_level;
-use super::{StateAction, X11Window};
+use super::super::hints::{
+    SizeLimits, motif_hints, net_wm_icon, resize_steps, size_limits, wm_hints,
+};
+use super::super::placement::device_extent;
+use super::{FixedSize, StateAction, X11Window};
 
 impl X11Window {
     /// The content size of the window now, in device pixels.
@@ -29,21 +34,103 @@ impl X11Window {
             })
     }
 
+    /// The user cannot resize the window from now on: it is held at the size
+    /// it was last asked for or read at in normal mode, or at the one it
+    /// returns to that mode with.
+    pub(super) fn fix_the_size(&self) {
+        let fixed = if self.settled_in_normal_mode() {
+            FixedSize::At(self.normal_content())
+        } else {
+            FixedSize::AsItReturns
+        };
+        self.record.borrow_mut().fixed = Some(fixed);
+    }
+
+    /// The window is in normal mode and on its way to no other.
+    fn settled_in_normal_mode(&self) -> bool {
+        self.record.borrow().mode == WindowMode::Normal
+            && self.cell.mode_in_flight(Instant::now()).is_none()
+    }
+
+    /// The content size of the window in normal mode, in device pixels: a
+    /// size asked for and not answered yet, else the one last read.
+    pub(super) fn normal_content(&self) -> Size<i32> {
+        let normal = self.record.borrow().normal.geometry();
+        normal
+            .and_then(|normal| {
+                let (content, scale) = (normal.content_size(), self.scale());
+                Some(Size::new(
+                    i32::from(device_extent(content.width(), scale)?),
+                    i32::from(device_extent(content.height(), scale)?),
+                ))
+            })
+            .unwrap_or_else(|| self.content_device())
+    }
+
+    /// Whether the limits leave a window of a fixed size free: while it
+    /// covers the screen or was asked to, until it is back in normal mode
+    /// where that says its size, and as they were while it is minimized or
+    /// asked to be, since it comes back in the mode it left.
+    fn lifts_its_limits(&self) -> bool {
+        let asked = self.cell.mode_in_flight(Instant::now());
+        let settled = self.settled_in_normal_mode();
+        let record = self.record.borrow();
+        let is = |mode| record.mode == mode || asked == Some(mode);
+        match record.fixed {
+            None => false,
+            Some(FixedSize::AsItReturns) => !settled,
+            Some(FixedSize::At(_)) => {
+                is(WindowMode::Maximized)
+                    || is(WindowMode::Fullscreen)
+                    || (is(WindowMode::Minimized) && record.limits_lifted)
+            }
+        }
+    }
+
+    /// Write the size hints again where the fixed size they hold is one the
+    /// window's mode does not have, or the other way round.
+    pub(super) fn hold_the_size_of_the_mode(&self) {
+        let fixed = self.record.borrow().fixed;
+        if fixed.is_none() {
+            return;
+        }
+        if fixed == Some(FixedSize::AsItReturns) && self.settled_in_normal_mode() {
+            self.fix_the_size();
+        }
+        if self.record.borrow().limits_lifted == self.lifts_its_limits() {
+            return;
+        }
+        self.write_size_hints(None);
+        if let Err(error) = self.xcb().flush() {
+            tracing::debug!(%error, "cannot set an X11 window's size hints");
+        }
+    }
+
     /// Write `WM_NORMAL_HINTS` from the limits, the resize steps and the
     /// proportion the window keeps, and the place it opens at, `position`,
     /// in device pixels at the window's scale.
     pub(super) fn write_size_hints(&self, position: Option<(i16, i16)>) {
-        let (constraints, resizable, increments, aspect) = {
+        let lifted = self.lifts_its_limits();
+        let (constraints, fixed, increments, aspect) = {
             let record = self.record.borrow();
             (
                 record.constraints,
-                record.resizable,
+                record.fixed,
                 record.resize_increments,
                 record.aspect_ratio,
             )
         };
         let scale = self.scale();
-        let limits = size_limits(constraints, resizable, self.content_device(), scale);
+        let limits = if lifted {
+            SizeLimits::default()
+        } else {
+            let held = match fixed {
+                Some(FixedSize::At(size)) => Some(size),
+                Some(FixedSize::AsItReturns) | None => None,
+            };
+            size_limits(constraints, held, scale)
+        };
+        self.record.borrow_mut().limits_lifted = lifted;
         let steps = resize_steps(increments, aspect, limits.min, scale);
         let hints = WmSizeHints {
             position: position.map(|(x, y)| {
@@ -77,11 +164,10 @@ impl X11Window {
     pub(super) fn set_level(&self, level: WindowLevel) {
         let levels = self.atoms.levels;
         if self.unmapped() {
-            if let Some(atoms) = with_level(&self.own_net_wm_state(), level, &levels) {
-                self.seed_state(&atoms);
-            }
+            self.map_at_level(level);
             return;
         }
+        self.is_mapped_at_level_instead(level);
         match level {
             WindowLevel::Normal => {
                 self.send_state(StateAction::Remove, levels.above, levels.below);
@@ -94,21 +180,6 @@ impl X11Window {
                 self.send_state(StateAction::Remove, levels.above, 0);
                 self.send_state(StateAction::Add, levels.below, 0);
             }
-        }
-    }
-
-    /// Write `atoms` as the `_NET_WM_STATE` of the window, which is not mapped
-    /// yet: the window manager reads them there as it maps it, and ignores a
-    /// request about a window it does not manage.
-    pub(super) fn seed_state(&self, atoms: &[u32]) {
-        if let Err(error) = self.xcb().change_property32(
-            PropMode::REPLACE,
-            self.xid,
-            self.atoms.net_wm_state,
-            AtomEnum::ATOM,
-            atoms,
-        ) {
-            tracing::debug!(%error, "cannot set an X11 window's state before it is mapped");
         }
     }
 
@@ -132,31 +203,14 @@ impl X11Window {
         }
         let mark = self.atoms.demands_attention;
         if self.unmapped() {
-            self.seed_attention(asks);
-        } else if asks {
+            self.map_with_attention(asks);
+            return;
+        }
+        self.is_mapped_with_attention_instead(asks);
+        if asks {
             self.send_state(StateAction::Add, mark, 0);
         } else {
             self.send_state(StateAction::Remove, mark, 0);
-        }
-    }
-
-    /// Mark the window, which is not mapped yet, as one that `asks` for
-    /// attention, where the window manager reads it as it maps it.
-    fn seed_attention(&self, asks: bool) {
-        let mark = self.atoms.demands_attention;
-        let mut atoms = self.own_net_wm_state();
-        atoms.retain(|atom| *atom != mark);
-        atoms.extend(asks.then_some(mark));
-        self.seed_state(&atoms);
-    }
-
-    /// As a hidden window is shown, before it is mapped: a window manager
-    /// empties the state of one it lets go of, and may do so after the window
-    /// wrote its mark. Never for a window it manages, whose state is the
-    /// manager's to write.
-    pub(super) fn keep_attention(&self) {
-        if self.record.borrow().asks_attention {
-            self.seed_attention(true);
         }
     }
 

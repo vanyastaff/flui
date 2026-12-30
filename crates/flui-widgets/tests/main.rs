@@ -38,6 +38,7 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod no_alternative;
 mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
@@ -92,6 +93,8 @@ mod blend_group;
 mod block_semantics;
 #[path = "branches.rs"]
 mod branches;
+#[path = "branches_model.rs"]
+mod branches_model;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -130,8 +133,12 @@ mod drag_and_drop;
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
 mod editable_text_apple_keys;
+#[path = "editable_text_clicks.rs"]
+mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
+#[path = "editable_text_composing.rs"]
+mod editable_text_composing;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -221,6 +228,8 @@ mod lazy_list;
 mod lazy_window_cap;
 #[path = "lifted_drag.rs"]
 mod lifted_drag;
+#[path = "list_model.rs"]
+mod list_model;
 #[path = "list_wheel.rs"]
 mod list_wheel;
 #[path = "listenable_relays.rs"]
@@ -341,6 +350,8 @@ mod selection_area_handles;
 )]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[path = "selection_area_keys.rs"]
+mod selection_area_keys;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -451,10 +462,14 @@ mod unchanged_child;
 mod url_owner;
 #[path = "varied_extent_list.rs"]
 mod varied_extent_list;
+#[path = "video.rs"]
+mod video;
 #[path = "visibility.rs"]
 mod visibility;
 #[path = "visibility_observer.rs"]
 mod visibility_observer;
+#[path = "web_page.rs"]
+mod web_page;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

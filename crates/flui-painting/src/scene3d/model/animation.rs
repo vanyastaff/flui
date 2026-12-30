@@ -15,11 +15,13 @@ pub(in crate::scene3d) struct Motion {
     pub(in crate::scene3d) channels: Vec<Channel>,
 }
 
-/// One property of the node `node` over time.
+/// What moves over time.
 #[derive(Debug)]
-pub(in crate::scene3d) struct Channel {
-    pub(in crate::scene3d) node: usize,
-    pub(in crate::scene3d) track: Track,
+pub(in crate::scene3d) enum Channel {
+    /// One property of a node of the model.
+    Node { node: usize, track: Track },
+    /// All of those of the model's weights at `weights`, a row of keys for each.
+    Weights { weights: usize, keys: Keys<1> },
 }
 
 #[derive(Debug)]
@@ -52,7 +54,7 @@ impl Track {
     }
 }
 
-fn mix<const N: usize>(from: [f64; N], to: [f64; N], part: f64) -> [f64; N] {
+pub(super) fn mix<const N: usize>(from: [f64; N], to: [f64; N], part: f64) -> [f64; N] {
     std::array::from_fn(|at| from[at].mul_add(1.0 - part, to[at] * part))
 }
 
@@ -76,65 +78,82 @@ impl Interpolation {
     }
 }
 
-/// Vectors of `N` numbers at moments of time.
+/// Vectors of `N` numbers at moments of time, a row of them for each moment.
 #[derive(Debug)]
 pub(in crate::scene3d) struct Keys<const N: usize> {
     /// In seconds, each after the one before.
     times: Arc<[f32]>,
-    /// For each time its value, or the tangent into it, the value and the tangent out of it.
+    /// For each time a row of values, or the tangents into them, the values and the tangents out of them.
     values: Vec<[f32; N]>,
+    /// How many vectors make a row.
+    row: usize,
     interpolation: Interpolation,
 }
 
 impl<const N: usize> Keys<N> {
-    /// `None` where `values` are not as many as `times` has keys, or there is no key.
+    /// `None` where `values` are not as many as `times` has keys, each a row of `row`, or there is no key.
     pub(in crate::scene3d) fn try_new(
         times: Arc<[f32]>,
         values: Vec<[f32; N]>,
+        row: usize,
         interpolation: Interpolation,
     ) -> Option<Self> {
-        let expected = times.len().checked_mul(interpolation.vectors_per_key())?;
+        let vectors = times.len().checked_mul(interpolation.vectors_per_key())?;
+        let expected = vectors.checked_mul(row)?;
         (!times.is_empty() && values.len() == expected).then_some(Self {
             times,
             values,
+            row,
             interpolation,
         })
     }
 
-    /// The value of each key, without its tangents.
+    /// The first value of each key, without its tangents.
     pub(in crate::scene3d) fn values(&self) -> impl Iterator<Item = [f64; N]> + '_ {
-        (0..self.times.len()).map(|key| self.value(key))
+        (0..self.times.len()).map(|key| self.value(key, 0))
     }
 
-    fn vector(&self, at: usize) -> [f64; N] {
-        self.values[at].map(f64::from)
+    /// The vector at `column` of the row `at`.
+    fn vector(&self, at: usize, column: usize) -> [f64; N] {
+        self.values[at * self.row + column].map(f64::from)
     }
 
-    fn value(&self, key: usize) -> [f64; N] {
+    fn value(&self, key: usize, column: usize) -> [f64; N] {
         match self.interpolation {
-            Interpolation::Step | Interpolation::Linear => self.vector(key),
-            Interpolation::CubicSpline => self.vector(key * 3 + 1),
+            Interpolation::Step | Interpolation::Linear => self.vector(key, column),
+            Interpolation::CubicSpline => self.vector(key * 3 + 1, column),
         }
     }
 
-    /// The value at `time`, `between` two keys where the interpolation is linear. Before the first key
-    /// it is that of the first, and after the last that of the last.
+    /// The first value at `time`, `between` two keys where the interpolation is linear.
     fn at(&self, time: f64, between: impl Fn([f64; N], [f64; N], f64) -> [f64; N]) -> [f64; N] {
+        self.at_column(0, time, between)
+    }
+
+    /// The value of `column` at `time`. Before the first key it is that of the first, and after the last
+    /// that of the last.
+    fn at_column(
+        &self,
+        column: usize,
+        time: f64,
+        between: impl Fn([f64; N], [f64; N], f64) -> [f64; N],
+    ) -> [f64; N] {
         let next = self.times.partition_point(|&key| f64::from(key) <= time);
         let Some(key) = next.checked_sub(1) else {
-            return self.value(0);
+            return self.value(0, column);
         };
         if next == self.times.len() || self.interpolation == Interpolation::Step {
-            return self.value(key);
+            return self.value(key, column);
         }
         let start = f64::from(self.times[key]);
         let length = f64::from(self.times[next]) - start;
         let part = (time - start) / length;
-        let (from, to) = (self.value(key), self.value(next));
+        let (from, to) = (self.value(key, column), self.value(next, column));
         if self.interpolation == Interpolation::Linear {
             return between(from, to, part);
         }
-        let (leaving, arriving) = (self.vector(key * 3 + 2), self.vector(next * 3));
+        let leaving = self.vector(key * 3 + 2, column);
+        let arriving = self.vector(next * 3, column);
         let (square, cube) = (part * part, part * part * part);
         let weights = [
             2.0 * cube - 3.0 * square + 1.0,
@@ -147,6 +166,16 @@ impl<const N: usize> Keys<N> {
                 + weights[1] * leaving[at]
                 + weights[2] * to[at]
                 + weights[3] * arriving[at]
+        })
+    }
+}
+
+impl Keys<1> {
+    /// The row at `time`.
+    pub(super) fn row(&self, time: f64) -> impl Iterator<Item = f64> + '_ {
+        (0..self.row).map(move |column| {
+            let [number] = self.at_column(column, time, mix);
+            number
         })
     }
 }

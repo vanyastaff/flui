@@ -88,14 +88,15 @@ export function hostElementsInPage() {
 export function canvasAttributes() {
     return JSON.stringify(['style', 'tabindex', 'width', 'height'].map(name => canvas().getAttribute(name)));
 }
-// A canvas the page put in the document, styled as a page would.
+// A canvas the page put in the document, styled as a page would. It stands before what the runner
+// writes of the tests, which would push it out of a small window, where the browser finds no element.
 export function pageCanvas() {
     canvas()?.remove();
     const element = document.createElement('canvas');
     element.id = 'flui-canvas';
     element.style.width = '300px';
     element.style.height = '200px';
-    document.body.append(element);
+    document.body.prepend(element);
 }
 export function touchAction() { return getComputedStyle(canvas()).touchAction; }
 export function canvasOrigin() {

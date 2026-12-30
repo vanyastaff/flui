@@ -196,9 +196,11 @@ fn a_mask_stands_on_the_line_of_its_content() {
             10.0, 0.0, 0.0, 0.0,
         ))));
         let run = RenderTester::mount(
-            box_node(RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::Baseline))
-                .child(lower.child(box_node(Words)).label("lower"))
-                .child(words.label("words")),
+            box_node(Mounted::new(
+                RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::Baseline),
+            ))
+            .child(lower.child(box_node(Words)).label("lower"))
+            .child(words.label("words")),
         )
         .with_constraints(BoxConstraints::loose(Size::new(400.0, 200.0)))
         .run_frame();
@@ -209,6 +211,24 @@ fn a_mask_stands_on_the_line_of_its_content() {
             "{named}"
         );
     }
+}
+
+/// A content without a line has none in a mask either, whatever the mask has.
+#[test]
+fn a_mask_takes_no_line_from_the_child_that_only_masks() {
+    let masked = {
+        box_node(Mounted::new(RenderMask))
+            .child(box_node(RenderColoredBox::blue(90.0, 90.0)))
+            .child(box_node(Words))
+            .label("masked")
+    };
+    let mut run = RenderTester::mount(masked)
+        .with_constraints(BoxConstraints::loose(Size::new(400.0, 200.0)))
+        .run_frame();
+    let root = run.root();
+    assert_eq!(run.baseline(root, TextBaseline::Alphabetic), None);
+    let room = BoxConstraints::loose(Size::new(400.0, 200.0));
+    assert_eq!(run.dry_baseline(root, room, TextBaseline::Alphabetic), None);
 }
 
 /// A container with a margin and a padding.

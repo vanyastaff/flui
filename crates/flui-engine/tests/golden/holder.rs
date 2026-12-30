@@ -14,7 +14,7 @@ use flui_engine::HeadlessRenderer;
 use flui_painting::pixels::{GoldenFrame, GoldenRun, GoldenStore, Held};
 
 /// The reference images and the record that names their adapter.
-const STORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens");
+pub(crate) const STORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens");
 
 fn run() -> GoldenRun {
     GoldenRun::from_env(concat!(env!("CARGO_TARGET_TMPDIR"), "/goldens"))
@@ -67,6 +67,7 @@ pub(crate) fn hold_rgba(renderer: &HeadlessRenderer, name: &str, size: (u32, u32
     let adapter = run.adapter(&info.name, &info.driver_info, info.backend.to_str());
     match run.hold(&store, &adapter, &frame) {
         Ok(Held::Blessed(path)) => eprintln!("{name}: blessed {}", path.display()),
+        Ok(Held::Alike(report)) => eprintln!("{report}"),
         Ok(Held::Skipped(report)) => eprintln!("skipping: {report}"),
         Ok(_) => {}
         Err(failure) => panic!("{failure}"),

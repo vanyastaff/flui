@@ -249,3 +249,29 @@ fn a_break_in_words_is_told_from_one_with_a_diff() {
         assert_eq!(in_words(&text), lines, "{name}");
     }
 }
+
+/// What only one system builds is broken there: its diff says which, and a name that no run has
+/// is refused rather than never tried.
+///
+/// Red-check: a system no run has is read as every system's.
+/// ```diff
+/// src/scan.rs
+/// -                        system.is_empty() || SYSTEMS.contains(&system),
+/// +                        true || SYSTEMS.contains(&system),
+/// ```
+#[test]
+fn a_diff_names_the_system_that_builds_its_code() {
+    let of = |system: &str| {
+        let text = test_file("src/lib.rs\n-pixels + held\n+pixels").replace("```diff", system);
+        Break::all_in(Path::new("tests/total.rs"), &text)
+    };
+    let system = |opening| of(opening).expect("a diff")[0].system();
+    assert_eq!(system("```diff"), None);
+    assert_eq!(system("```diff windows"), Some("windows"));
+    let refused = format!("{:#}", of("```diff win32").expect_err("no such system"));
+    assert!(refused.contains("not `win32`"), "{refused}");
+    assert_eq!(
+        in_words("/// Red-check: count one.\n/// ```diff macos\n"),
+        [0_usize; 0]
+    );
+}

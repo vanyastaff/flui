@@ -58,6 +58,11 @@ fn do_it(window: &Opened, command: WindowCommand) {
 }
 
 /// Red-check: leave the window's position out of `popup_area`.
+/// ```diff
+/// src/window/headless.rs
+/// -let content = DesktopFrame::of(on).desktop(model.position);
+/// +let content = DesktopFrame::of(on).desktop(Point::new(0.0, 0.0));
+/// ```
 #[test]
 fn a_moved_window_reports_the_screen_around_it() {
     let platform = desktop();
@@ -94,6 +99,10 @@ fn a_moved_window_reports_the_screen_around_it() {
 /// nobody reading it.
 ///
 /// Red-check: drop `reread_windows` from the display controls.
+/// ```diff
+/// src/display/headless.rs
+/// -reread_windows(&simulated);
+/// ```
 #[test]
 fn a_changed_display_changes_the_area_of_an_unmoved_window() {
     let platform = desktop();
@@ -156,6 +165,11 @@ fn show(window: &Opened, popup: &PopupShow) {
 }
 
 /// Red-check: take a request whose generation is not newer.
+/// ```diff
+/// /crates/flui-platform/src/window/popup/shown.rs
+/// -Some(shown) if show.generation > shown.generation => *shown = *show,
+/// +Some(shown) if true => *shown = *show,
+/// ```
 #[test]
 fn a_window_shows_the_newest_request_of_each_popup() {
     let platform = desktop();
@@ -195,6 +209,19 @@ fn a_window_shows_the_newest_request_of_each_popup() {
 }
 
 /// Red-check: leave `popups` alone in one of the three.
+/// ```diff
+/// src/window/headless.rs
+/// -state.popups.leave();
+///  state.cursor_grab = CursorGrab::None;
+/// ```
+/// ```diff
+/// src/window/headless.rs
+/// -self.popups.leave();
+/// ```
+/// ```diff
+/// src/window/headless.rs
+/// -state.popups.clear();
+/// ```
 #[test]
 fn popups_leave_the_screen_with_their_window() {
     let id = IdMint::<PopupId>::new().next().expect("an id");
@@ -234,6 +261,11 @@ fn popups_leave_the_screen_with_their_window() {
 }
 
 /// Red-check: leave `popups` alone in `simulate_capabilities`.
+/// ```diff
+/// src/window/headless.rs
+///  if !capabilities.popups().is_available() {
+/// -    state.popups.leave();
+/// ```
 #[test]
 fn a_window_that_loses_the_capability_takes_its_popups_away() {
     let platform = desktop();
@@ -251,6 +283,17 @@ fn a_window_that_loses_the_capability_takes_its_popups_away() {
 
 /// Red-check: report a popup the window does not show, or leave a dismissed
 /// one on the screen.
+/// ```diff
+/// src/window/headless.rs
+/// -if !self.state.borrow_mut().popups.report(id, &event) {
+/// -    return;
+/// -}
+/// +let _ = self.state.borrow_mut().popups.report(id, &event);
+/// ```
+/// ```diff
+/// /crates/flui-platform/src/window/popup/shown.rs
+/// -self.popups.remove(at);
+/// ```
 #[test]
 fn a_window_says_what_became_of_the_popups_it_shows() {
     let platform = desktop();
@@ -325,6 +368,22 @@ fn a_popup_report_made_inside_another_follows_it() {
 /// state and of each popup, and the first failure is the one raised.
 ///
 /// Red-check: report the popups, or the state before them, outside the containment.
+/// ```diff
+/// src/window/headless.rs
+/// -first.contain(|| self.delivery.dispatch_popup(popup, gone));
+/// +self.delivery.dispatch_popup(popup, gone);
+/// ```
+/// ```diff
+/// src/window/headless.rs
+/// -first.contain(|| {
+/// -    self.source
+/// -        .cell
+/// -        .publish_report(&self.delivery, sample_of(&self.source, &self.delivery));
+/// -});
+/// +self.source
+/// +    .cell
+/// +    .publish_report(&self.delivery, sample_of(&self.source, &self.delivery));
+/// ```
 #[test]
 fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
     let platform = desktop();
@@ -354,6 +413,14 @@ fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
 /// the window is.
 ///
 /// Red-check: leave `follow_popup_surfaces` out of `report_left_popups` or of `simulate_popup`.
+/// ```diff
+/// src/window/headless.rs
+/// -self.follow_popup_surfaces(first);
+/// ```
+/// ```diff
+/// src/window/headless.rs
+/// -self.follow_popup_surfaces(&mut first);
+/// ```
 #[test]
 fn a_popup_has_a_surface_for_as_long_as_it_is_shown() {
     let platform = desktop();
@@ -429,6 +496,12 @@ enum Said {
 /// every surface handed out is taken back.
 ///
 /// Red-check: hand out the surfaces listed before the handler ran, whatever it did since.
+/// ```diff
+/// src/window/headless.rs
+/// -if !self.state.borrow().popup_surfaces.contains(&key) {
+/// -    continue;
+/// -}
+/// ```
 #[test]
 fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
     let platform = desktop();
@@ -465,6 +538,23 @@ fn a_popup_closed_as_another_gets_its_surface_is_given_none() {
 ///
 /// Red-check: hand it to the handler's `input`, call the handler past the window's FIFO, or ask
 /// nothing of the popup in `inject_popup_event`.
+/// ```diff
+/// src/window/headless.rs
+/// -self.delivery.dispatch_popup_input(id, event)
+/// +self.delivery.dispatch_input(event)
+/// ```
+/// ```diff
+/// src/owner/window_delivery.rs
+/// -self.dispatch_input_of(Some(id), event)
+/// +let mut first = None;
+/// +let called = call(&self.handler(), |handler| handler.popup_input(id, event));
+/// +answer_or_keep(called, &mut first)
+/// ```
+/// ```diff
+/// src/window/headless.rs
+/// -if shown {
+/// +if true {
+/// ```
 #[test]
 fn a_popup_reports_its_input_while_it_is_shown() {
     let window = open(&desktop());
@@ -495,7 +585,10 @@ fn a_popup_reports_its_input_while_it_is_shown() {
     window.handler.react_to_input(move |_| {
         let native = (&*opened as &dyn std::any::Any).downcast_ref::<HeadlessHostWindow>();
         let native = native.expect("headless");
-        answered.set(Some(native.inject_popup_event(id, key())));
+        // Once: a popup's input heard as the window's would ask for another without end.
+        if answered.get().is_none() {
+            answered.set(Some(native.inject_popup_event(id, key())));
+        }
         DispatchEventResult::default()
     });
     mock(&window).inject_event(window_input());

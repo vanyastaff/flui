@@ -879,8 +879,8 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
 /// Red-check: let the release's panic skip the press's end (no handles).
 /// ```diff
 /// src/text/editable_text/handles.rs
-/// -failure.contain(|| handles.long_press_moved(details.global_position));
-/// +handles.long_press_moved(details.global_position);
+/// -failure.contain(|| handles.press_moved(details.global_position));
+/// +handles.press_moved(details.global_position);
 /// ```
 pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
     use flui_foundation::Listenable;
@@ -1935,4 +1935,86 @@ pub(crate) fn a_dragged_handle_takes_the_direction_of_the_run_it_moves_into() {
         "the end dragged into the Hebrew word"
     );
     t.finish();
+}
+
+/// While a finger drags on from a double tap the magnifier shows over the end it moves, with
+/// the handles away; the release, or a contact taken away, takes the magnifier and shows the
+/// handles for what is selected. An edit from the application ends the drag.
+///
+/// Red-check: leave the magnifier when the finger lifts.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -if held_at.is_none() {
+/// +if held_at.is_some() {
+/// ```
+/// Red-check: leave it when the contact is taken away.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -if matches!(drag.motion, ContactMotion::DragsWord { held_at: None, .. }) {
+/// +if matches!(drag.motion, ContactMotion::Scrolls { .. }) {
+/// ```
+pub(crate) fn a_double_taps_drag_shows_the_magnifier_and_then_the_handles() {
+    use flui_widgets::PlainMagnifier;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Lift,
+        Cancel,
+        EditThenLift,
+    }
+    for end in [End::Lift, End::Cancel, End::EditThenLift] {
+        let mut scene =
+            HarnessScene::build(Some(|c| c.magnifier(PlainMagnifier::rounded())), |field| {
+                field.caret_handle(CaretHandle::on_tap())
+            });
+        // On the letters: the handle the first tap shows is under them.
+        let up = Offset::new(0.0, -12.0);
+        let from = scene.along(start_of("alpha b")) + up;
+        let to = scene.along(start_of("alpha beta g")) + up;
+        let script = TouchScript::new("double tap and drag")
+            .down(1, from)
+            .wait(Duration::from_millis(16))
+            .up(1)
+            .wait(Duration::from_millis(60))
+            .down(1, from)
+            .frame()
+            .wait(Duration::from_millis(16))
+            .move_to(1, to)
+            .frame()
+            .wait(Duration::from_millis(16))
+            .frame();
+        let script = match end {
+            End::Cancel => script.cancel(1),
+            End::Lift | End::EditThenLift => script.up(1),
+        }
+        .build()
+        .expect("a valid script");
+        let last = script.steps().len() - 1;
+        let edited = last - 2;
+        let mut after_edit = None;
+        let mut during = None;
+        let controller = scene.controller.clone();
+        scene.laid.replay_with(&script, |laid, index| {
+            if index == edited {
+                during = Some((magnifiers(laid).len(), controller.selection()));
+                if end == End::EditThenLift {
+                    controller.set_text("new");
+                }
+            } else if index + 1 == last {
+                after_edit = Some(magnifiers(laid).len());
+            }
+        });
+        scene.settle();
+        let two_words = "alpha ".len()..WORDS.len();
+        assert_eq!(during, Some((1, two_words.clone())), "{end:?}");
+        let left = usize::from(end != End::EditThenLift);
+        assert_eq!(after_edit, Some(left), "{end:?}: the finger is still down");
+        assert!(magnifiers(&scene.laid).is_empty(), "{end:?}");
+        if end == End::EditThenLift {
+            assert!(scene.handles() == 0, "nothing is selected");
+        } else {
+            assert_eq!(scene.selection(), two_words, "{end:?}");
+            assert_eq!(scene.handles(), 2, "{end:?}");
+        }
+    }
 }

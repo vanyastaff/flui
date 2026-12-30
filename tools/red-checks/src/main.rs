@@ -7,13 +7,20 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
-use red_checks::{Part, Sources, Tree};
+use red_checks::{Earlier, Part, Sources, Tree};
 
 /// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
 #[derive(Debug, Parser)]
 struct Options {
     /// Only the breaks whose package, file or function has this in its name.
     filter: Option<String>,
+    /// Only the breaks written or changed since the branch left this commit.
+    #[arg(long, value_name = "COMMIT")]
+    since: Option<String>,
+    /// Only the breaks whose diff names this system. Without it those of every system are tried
+    /// too, and never those of another one.
+    #[arg(long)]
+    of_this_system: bool,
     /// Name the breaks and run none.
     #[arg(long)]
     list: bool,
@@ -28,7 +35,12 @@ fn main() -> Result<ExitCode> {
         .ancestors()
         .nth(2)
         .context("the checkout this was built from")?;
-    let mut packages = Vec::new();
+    let earlier = options
+        .since
+        .as_deref()
+        .map(|commit| Earlier::at(root, commit))
+        .transpose()?;
+    let (mut packages, mut elsewhere) = (Vec::new(), 0);
     for sources in Sources::of_checkout(root)? {
         let package = sources.package.display().to_string();
         let mut chosen = Vec::new();
@@ -45,12 +57,29 @@ fn main() -> Result<ExitCode> {
             {
                 continue;
             }
+            if earlier
+                .as_ref()
+                .is_some_and(|earlier| earlier.has(&sources.package, &named))
+            {
+                continue;
+            }
+            match named.system() {
+                Some(system) if system != std::env::consts::OS => {
+                    elsewhere += 1;
+                    continue;
+                }
+                None if options.of_this_system => continue,
+                _ => {}
+            }
             let test = sources
                 .test_of(&named.site)
                 .with_context(|| format!("{label}: no test of the package runs it"))?;
             chosen.push((label, named, test));
         }
         packages.push((sources, chosen));
+    }
+    if elsewhere > 0 {
+        eprintln!("{elsewhere} are built on another system alone and not tried here");
     }
     let count = packages.iter().map(|(_, chosen)| chosen.len()).sum();
     let part = options.part.of(count);
@@ -77,6 +106,18 @@ fn main() -> Result<ExitCode> {
             Some(tree) => tree,
             none => none.insert(Tree::of_checkout(root)?),
         };
+        let breaks: Vec<_> = (chosen.iter())
+            .map(|(_, named, test)| (named, test.as_str()))
+            .collect();
+        let alone = tree.judge_together(&sources.package, &breaks, |place, verdict| {
+            println!("{}: {verdict}", chosen[place].0);
+            proofs += 1;
+        })?;
+        if alone.is_empty() {
+            continue;
+        }
+        println!("{} of {} alone", alone.len(), chosen.len());
+        let chosen: Vec<_> = alone.iter().map(|&place| &chosen[place]).collect();
         let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
         tests.sort_unstable();
         tests.dedup();

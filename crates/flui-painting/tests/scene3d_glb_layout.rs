@@ -189,18 +189,11 @@ fn a_node_places_its_mesh_in_the_space_of_its_parent() {
     }
 }
 
-/// A file that means something this reader does not know is refused, not drawn as another: an index that
-/// is no whole number, and values put over those of a view.
-///
-/// Red-check: sparse values are passed over
-/// ```diff
-/// src/scene3d/glb/buffers.rs
-/// -            view: number("bufferView")?.filter(|_| !accessor.contains_key("sparse")),
-/// +            view: number("bufferView")?,
-/// ```
+/// A file that means something this reader does not know is refused, not drawn as another: an index that is
+/// no whole number.
 #[test]
 fn a_file_that_would_be_drawn_as_another_is_refused() {
-    let mut layout = square(PACKED, 1, 1);
+    let layout = square(PACKED, 1, 1);
     for bad in [
         r#""scene":0.5,"nodes":[{"mesh":0}],"#,
         r#""nodes":[{"mesh":0.5}],"#,
@@ -208,8 +201,31 @@ fn a_file_that_would_be_drawn_as_another_is_refused() {
         let read = Scene3d::from_glb_bytes(&layout.file(bad));
         assert_eq!(read.err(), Some(GlbError::InvalidAccessor), "{bad}");
     }
-    let sparse = r#""sparse":{"count":1},"count""#;
-    layout.accessors[0] = layout.accessors[0].replace(r#""count""#, sparse);
-    let read = Scene3d::from_glb_bytes(&layout.file(""));
-    assert_eq!(read.err(), Some(GlbError::InvalidAccessor), "sparse");
+}
+
+/// A file that cannot be drawn without an extension this reader does not know is refused by the name of it. One
+/// that only uses such an extension reads, and so does one that requires what is known.
+///
+/// Red-check: what a file requires is not looked at
+/// ```diff
+/// src/scene3d/glb.rs
+/// -        if !READ_EXTENSIONS.contains(&name) {
+/// +        if name.is_empty() {
+/// ```
+#[test]
+fn a_file_is_refused_by_the_extension_it_requires() {
+    const DRACO: &str = "KHR_draco_mesh_compression";
+    let layout = square(PACKED, 1, 1);
+    let read = |stated: &str| Scene3d::from_glb_bytes(&layout.file(stated)).err();
+    let known = r#""extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform","KHR_texture_basisu",
+        "KHR_lights_punctual","KHR_materials_emissive_strength"],"#;
+    let unread = Some(GlbError::UnreadExtension(DRACO.to_owned()));
+    assert_eq!(read(known), None);
+    assert_eq!(read(&format!(r#""extensionsUsed":["{DRACO}"],"#)), None);
+    let required = format!(r#""extensionsRequired":["KHR_mesh_quantization","{DRACO}"],"#);
+    assert_eq!(read(&required), unread);
+    assert_eq!(
+        read(r#""extensionsRequired":[1],"#),
+        Some(GlbError::MalformedChunk)
+    );
 }

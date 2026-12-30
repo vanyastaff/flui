@@ -1894,9 +1894,11 @@ impl FramePainter {
 
 // ===== Submodule declarations =====
 pub(crate) mod backdrop;
+mod beneath;
 mod bounded_kernels;
 mod bounds;
 mod chunk_scope;
+pub(crate) use beneath::Above;
 pub(crate) use chunk_scope::{ChunkScope, ChunkStart};
 pub(crate) mod scene3d;
 mod walk_scope;

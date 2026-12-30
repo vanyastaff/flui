@@ -23,11 +23,12 @@ use crate::{
 
 use super::{
     alpha::AlphaMode,
-    bvh::{CardHit, SceneHit, Sides, intersect_each, moller_trumbore},
+    bvh::{CardHit, MeshHit, SceneHit, Sides, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
-    mesh::{Mesh3d, Vertex3d},
+    mesh::Mesh3d,
+    morph::MorphWeights3d,
     radiance::RadianceSh9,
     skin::SkinPose3d,
     surface::LayerSurface,
@@ -502,6 +503,9 @@ pub struct MeshInstance3d {
     pub transform: Matrix4,
     /// Where the joints of the mesh stand, before `transform`. Of a mesh without joints it says nothing.
     pub pose: Option<SkinPose3d>,
+    /// How much of each morph target of the mesh is shown, before `pose`. Of a mesh without targets it says
+    /// nothing.
+    pub weights: Option<MorphWeights3d>,
 }
 
 impl MeshInstance3d {
@@ -513,6 +517,7 @@ impl MeshInstance3d {
             material,
             transform,
             pose: None,
+            weights: None,
         }
     }
 
@@ -522,6 +527,21 @@ impl MeshInstance3d {
         self.pose = Some(pose);
         self
     }
+
+    /// The instance showing as much of each morph target of its mesh as `weights` say.
+    #[must_use]
+    pub fn morphed(mut self, weights: MorphWeights3d) -> Self {
+        self.weights = Some(weights);
+        self
+    }
+}
+
+/// Where an instance stands and how its mesh is moved before that.
+#[derive(Clone, Debug)]
+pub(super) struct InstancePlace {
+    pub(super) transform: Matrix4,
+    pub(super) pose: Option<SkinPose3d>,
+    pub(super) weights: Option<MorphWeights3d>,
 }
 
 /// Complete `3D-in-2D` PBR scene, drawn with a depth buffer at one or four
@@ -608,19 +628,28 @@ impl Scene3d {
         self.content_hash = OnceLock::new();
     }
 
-    /// This scene with its instances at `places`, one for each in their order: a transform, and the pose of
-    /// one that has joints.
-    pub(super) fn with_places(
-        &self,
-        places: impl Iterator<Item = (Matrix4, Option<SkinPose3d>)>,
-    ) -> Self {
+    /// This scene with its instances at `places`, one for each in their order.
+    pub(super) fn with_places(&self, places: impl Iterator<Item = InstancePlace>) -> Self {
         let mut moved = self.clone();
-        for (instance, (transform, pose)) in moved.instances.iter_mut().zip(places) {
-            instance.transform = transform;
-            instance.pose = pose;
+        for (instance, place) in moved.instances.iter_mut().zip(places) {
+            instance.transform = place.transform;
+            instance.pose = place.pose;
+            instance.weights = place.weights;
         }
         moved.changed();
         moved
+    }
+
+    /// The instance at `instance` shows as much of each morph target of its mesh as `weights` say, in place
+    /// of the weights it had: a face of a model speaks by what the application hears. An index past the
+    /// instances changes nothing but the scene's identity.
+    #[must_use]
+    pub fn with_morph_weights(mut self, instance: usize, weights: MorphWeights3d) -> Self {
+        if let Some(target) = self.instances.get_mut(instance) {
+            target.weights = Some(weights);
+        }
+        self.changed();
+        self
     }
 
     /// The scene's content changed: it takes a new identity, and its content hash is
@@ -756,8 +785,8 @@ impl Scene3d {
             .unwrap_or(0)
     }
 
-    /// Whether camera, lights, environment, and instance transforms, poses and materials are finite
-    /// and representable in `f32` GPU world coordinates.
+    /// Whether camera, lights, environment, and instance transforms, poses, morph weights and materials are
+    /// finite and representable in `f32` GPU world coordinates.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.camera.is_finite()
@@ -766,7 +795,7 @@ impl Scene3d {
             && self.punctual_lights.iter().all(PunctualLight3d::is_finite)
             && self.instances.iter().all(|inst| {
                 inst.material.is_finite()
-                    && inst.has_finite_pose()
+                    && inst.has_finite_vertices()
                     && inst
                         .transform
                         .m
@@ -787,7 +816,7 @@ impl Scene3d {
     }
 
     /// Casts a ray from logical `viewport_pt` inside `viewport` through every [`MeshInstance3d`],
-    /// by the tree of its mesh or, where a pose bends it, by each of its triangles. Returns the nearest
+    /// by the tree of its mesh, whose boxes go where a pose takes them. Returns the nearest
     /// [`SceneHit`] and mapped 2D surface coordinate (when the hit mesh displays a live 2D
     /// [`DisplayList`]).
     ///
@@ -834,23 +863,13 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let (winding_sign, sides) = match (det >= 0.0, self.material.culls_backs()) {
-            (true, true) => (1.0, Sides::Front),
-            (false, true) => (-1.0, Sides::MirroredFront),
-            (true, false) => (1.0, Sides::Both),
-            (false, false) => (-1.0, Sides::Both),
+        let sides = match (self.material.culls_backs(), self.is_mirrored_by_pose()) {
+            (false, _) => Sides::Both,
+            (true, false) => Sides::Front,
+            (true, true) => Sides::MirroredFront,
         };
-        let is_there = |uv| self.material.is_there(uv);
-        let local_hit = match self.bent_vertices() {
-            Some(vertices) => {
-                if !local_ray.meets(self.bounds()) {
-                    return None;
-                }
-                let vertices: Vec<Vertex3d> = vertices.collect();
-                intersect_each(&vertices, self.mesh.indices(), local_ray, sides, is_there)?
-            }
-            None => self.mesh.raycast_where(local_ray, sides, is_there)?,
-        };
+        let is_there = |hit: &MeshHit| self.material.is_there(hit.uv, self.mesh.alpha_at(hit));
+        let local_hit = self.meet(local_ray, sides, is_there)?;
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));
@@ -860,9 +879,9 @@ impl MeshInstance3d {
 
         let it = inv_model.transpose();
         let [nx, ny, nz] = local_hit.normal.map(f64::from);
-        let wnx = (it.m[0] * nx + it.m[4] * ny + it.m[8] * nz) * winding_sign;
-        let wny = (it.m[1] * nx + it.m[5] * ny + it.m[9] * nz) * winding_sign;
-        let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
+        let wnx = it.m[0] * nx + it.m[4] * ny + it.m[8] * nz;
+        let wny = it.m[1] * nx + it.m[5] * ny + it.m[9] * nz;
+        let wnz = it.m[2] * nx + it.m[6] * ny + it.m[10] * nz;
         let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
         let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
@@ -997,6 +1016,10 @@ impl ContentHasher {
         self.0.write_u8(u8::from(instance.pose.is_some()));
         if let Some(pose) = &instance.pose {
             self.0.write_u64(pose.content_hash());
+        }
+        self.0.write_u8(u8::from(instance.weights.is_some()));
+        if let Some(weights) = &instance.weights {
+            self.0.write_u64(weights.content_hash());
         }
         for &value in &instance.transform.m {
             self.f64(value);

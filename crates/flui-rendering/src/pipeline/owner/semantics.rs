@@ -1888,20 +1888,48 @@ fn child_transform(
         .then_some(transform)
 }
 
+/// The bounds of what a viewer sees of `rect` under `transform`: of a box that goes on past the camera,
+/// what is in front of it. `None` for one that is all behind it, or of no finite bounds.
 fn transformed_rect(transform: Matrix4, rect: Rect<f64>) -> Option<Rect<f64>> {
-    // Validate each corner before min/max: floating-point min/max can conceal
-    // a NaN corner, and finite matrix entries can overflow during projection.
-    for point in [
+    /// How near the eye a box is cut, of the depth of its farthest corner.
+    const CUT: f64 = 1e-6;
+    let m = &transform.m;
+    let corners = [
         rect.min,
         Point::new(rect.max.x, rect.min.y),
         rect.max,
         Point::new(rect.min.x, rect.max.y),
-    ] {
-        let (x, y) = transform.transform_point(point.x, point.y);
-        if !x.is_finite() || !y.is_finite() {
+    ]
+    .map(|point| [0, 1, 3].map(|row| m[row] * point.x + m[4 + row] * point.y + m[12 + row]));
+    // Checked at each corner: a minimum of floats passes a NaN over.
+    if !corners.as_flattened().iter().all(|part| part.is_finite()) {
+        return None;
+    }
+    let deepest = corners
+        .iter()
+        .fold(0.0_f64, |most, corner| most.max(corner[2]));
+    let (cut, mut seen) = (deepest * CUT, None::<Rect<f64>>);
+    let mut add = |x: f64, y: f64| {
+        let point = Rect::from_ltrb(x, y, x, y);
+        seen = Some(seen.map_or(point, |seen| {
+            let (min, max) = (seen.min, seen.max);
+            Rect::from_ltrb(min.x.min(x), min.y.min(y), max.x.max(x), max.y.max(y))
+        }));
+        x.is_finite() && y.is_finite()
+    };
+    for (n, to) in corners.iter().enumerate() {
+        let from = &corners[(n + 3) % 4];
+        let (before, after) = (from[2] - cut, to[2] - cut);
+        if (before > 0.0) != (after > 0.0) {
+            let part = before / (before - after);
+            let [x, y] = [0, 1].map(|n| (from[n] + (to[n] - from[n]) * part) / cut);
+            if !add(x, y) {
+                return None;
+            }
+        }
+        if after > 0.0 && !add(to[0] / to[2], to[1] / to[2]) {
             return None;
         }
     }
-    let bounds = transform.transform_rect(&rect);
-    (bounds.width().is_finite() && bounds.height().is_finite()).then_some(bounds)
+    seen.filter(|seen| seen.width().is_finite() && seen.height().is_finite())
 }

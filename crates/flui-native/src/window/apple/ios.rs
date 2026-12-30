@@ -2688,6 +2688,7 @@ impl crate::host_window::HostWindow for IOSWindow {
         let Some(marker) = MainThreadMarker::new() else {
             return;
         };
+        self.status_bar.stand_on(marker, color);
         let [red, green, blue, _] = color.color().to_rgba_f32_array().map(f64::from);
         let color = UIColor::colorWithRed_green_blue_alpha(red, green, blue, 1.0);
         let native = self.native.get(marker);

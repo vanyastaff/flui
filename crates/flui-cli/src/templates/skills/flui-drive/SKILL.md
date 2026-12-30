@@ -59,6 +59,9 @@ application does and survives the application restarting.
    Do not measure a distance on it: `layout_explain` with an element answers how far its label is off the
    centre and how large the gaps to its neighbours are, and which padding, alignment or spacing did it,
    with the line to change. With `to` it answers where one element stands against another.
+   Where the person started the server with `--caps audit`, `audit_text_scale` says what of the layout breaks for a
+   user with larger text, each defect once with the smallest scale that shows it, or with none where a
+   smaller one was not judged whole. It looks at what is mounted now.
 8. After editing the sources, `app_reload` rebuilds and applies the build, and says whether it
    failed and why. Then `window_layout_shifts` answers in a few lines what moved on the screen since before that
    reload, each change of a distance or a size once: check that it is what you meant and nothing else.
@@ -90,6 +93,13 @@ application does and survives the application restarting.
    name in `avoid` what must not be done, a command as a button of its label.
    Its `defects` are what is wrong with the screens on the way: no name, low contrast, cut text, content that does
    not fit, each kind once, with its element and the steps to it.
+14. To find what makes the application slow, or whether an edit made it worse, call `app_check` before the edit and
+   after it. It explores as `app_explore` does and answers with one report: a score, the failures, the steps whose
+   frames ran late with the view behind each, the views that could be skipped and how, the defects of the screens,
+   and the ways there and back that leave memory behind. Ask for both with the same parameters: the second says
+   under `since` what is new, and so does each after it until that is mended. What it did not see this time may be
+   there still, and what it calls new may be old where the earlier check did not come to it. `afresh` takes the
+   application as it is for the new measure. It takes `avoid` as `app_explore` does.
 
 ## Rules
 

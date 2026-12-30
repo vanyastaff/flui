@@ -89,11 +89,31 @@
   the boxes whose body read it and no other.
 - **`flui-rendering`**: `layout::Stated`, a value in a field of a configuration with the motion track its
   view states for it, drawn until it settles. `layout::Settles` is what such a track says of itself.
+- **`flui-rendering`**: the kind of children `layout::Through<Kept>` for a sliver whose hooks compute
+  from its last layout, which `Shown::laid` answers as a `layout::SliverLaid`: the constraints and the
+  geometry. Such a sliver may have the hooks `clip` and `clip_in_paint`.
+- **`flui-rendering`**: the hook `clip_child`, the clip of the child of a box whose own paint reaches past
+  it, and the hook `inspect`, what the last layout left for a snapshot.
+- **`flui-rendering`**: `constraints::SliverFrame`, which reads a hit position of a sliver in the
+  coordinates it paints in, and `PaintClip::is_empty`.
+- **`flui-rendering`**: the hooks `hit_over_child` and `hit_under_child`, where a box that draws over its
+  child or under it is hit itself, with the cursor there, and `semantics_regions`, the parts of its picture
+  assistive technology is told of.
+- **`flui-rendering`**: `()` as a kind of children, for a box that has none: its `BoxLayout` says its size,
+  and it is hit in all of it until its hit hooks say otherwise.
+- **`flui-rendering`**: `Many<P, D, K>` names what a box is told of each child, `D`, which its body copies
+  by `Kid::data`, and with `Kept` its node knows whether a child it shows leaves it
+  (`Shown::overflows`). `Kid::prepare` lays out a child that is not shown now, and `Line::Highest` makes
+  the line of the box the highest of the children it shows.
+- **`flui-rendering`**: the hook `in_sequence`, for a box that places its children one after another: a hit
+  test searches them. The hook `holds_children`, for one whose children are meant to stand in it: an audit
+  of the screen reports the one past its edge. `Line::Child` of several children is the line of the first
+  that has one, and `Line::Of` that of the child in one slot. `testing::BoxQueryRun::baseline` reads the line of a box that is laid out.
 
 ### Changed
 
 - **`flui-objects`**: `RenderPhysicalModel` takes its outline as one value, a `SurfaceOutline` (a
-  rectangle with corner radii, a stadium or an oval), with `with_outline` and `set_outline` in place
+  rectangle with corner radii, a stadium or an oval), with `with_outline` in place
   of a shape and a radius set apart; its inspected field `shape` is `outline`. `PathClipConfiguration`
   and `RectangleClip` are gone.
 - **`flui-material`**: a `Material` draws and clips by its shape as a rounded rectangle and registers
@@ -152,7 +172,7 @@
 - **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
   setter and its `Default` are gone.
 - **`flui-objects`**: `RenderSemanticsAnnotations` is a configuration: `with_custom_actions`,
-  `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters. A
+  `with_refresh_sources`, `with_scroll_source` and `with_routed_actions` stand in place of its setters. A
   new refresh source describes the node again. The getters of its four switches are gone.
 - **`flui-objects`**: `RenderAnimatedOpacity` is a configuration and serves a sliver tree as well,
   where it is inspected under this name. `new` takes the `Rc<dyn Animation<f64>>` itself, and
@@ -166,8 +186,8 @@
   no state.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
-- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
-  `set_path_clip`, and reads it back by `path_clip`, in place of a target and a source token set apart
+- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip`,
+  and reads it back by `path_clip`, in place of a target and a source token set apart
   (`with_path_clip_target`, `with_path_clip_source_token`, their setters, `path_clip_target` and
   `has_custom_clipper`).
 - **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
@@ -216,6 +236,41 @@
   is shown, as it does while the move is under way.
 - **`flui-rendering`**: a `skip_paint` that panics is a paint of its node that panics: the box is filled and
   the frame goes on. The fill is hit where it lies, without the transform of its node.
+- **`flui-objects`**: `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
+  `RenderPhysicalShape` are configurations: one is mounted by `Mounted::new`, read by
+  `configuration()` and replaced whole by `Mounted::update`. A change of the corners or of the overlap
+  behaviour of a sliver clip repaints, where it laid the sliver out. A clip whose shape holds
+  nothing is not hit on its line.
+- **`flui-objects`**: `PhysicalClipShape` asks for `to_paint_clip` in place of `contains`, `bounds` and
+  `with_clip_scope`, and a `PhysicalClipSource` is `PartialEq`.
+- **`flui-rendering`**: `RenderObject::inspect_layout` is given the size of the node; that of `RenderBox`
+  and of `RenderSliver` is as it was. The bounds `PaintClip::approximate_bounds` gives of a path that is a
+  value are the path's, in place of the whole box.
+- **`flui-objects`**: `RenderCustomPaint` is a configuration, mounted as
+  `Mounted::new(RenderCustomPaint::new(painter, foreground_painter, preferred_size))` and changed by
+  `Mounted::update`.
+- **`flui-objects`**: `RenderSkeleton` is a configuration, mounted as
+  `Mounted::new(RenderSkeleton::new(base, band, phase))` with the animation in an `Rc`, and changed by
+  `Mounted::update`. Its builders `with_corner_radius`, `with_width_factor` and `with_sweep` stand in
+  place of the setters, and its getters but `phase` are gone.
+- **`flui-objects`**: `RenderStack` and `RenderIndexedStack` are configurations, mounted as
+  `Mounted::new(RenderStack::new())` and changed by `Mounted::update`. A `RenderIndexedStack` is built
+  over a `RenderStack` by `of`. A stack reads no
+  baseline in its layout, so a line that moves in a child of a fixed size lays out neither the stack
+  nor what is above it unless something above reads the line. A line past what an `f64` holds stands at
+  `f64::MAX`, where a stack had none. A positioned child an `IndexedStack` shows is no longer cut because
+  the layout of a child beside it failed.
+- **`flui-rendering`**: `RenderObject::line_owner` stands in place of
+  `RenderObject::forwards_baseline_to_only_child` and says whose line is that of the box: its own, its
+  first one of a child or the highest of its children's (`LineOwner`). The method of `RenderBox` is as it was.
+- **`flui-rendering`**: `Laid::is_sound` answers of the child it is asked of, and not of every child laid
+  out before it.
+- **`flui-objects`**: `RenderFlex` is a configuration, mounted as `Mounted::new(RenderFlex::row())` and changed
+  by `Mounted::update`; `along` takes the `FlexDirection`. It asks its children for no line of text in its layout
+  unless it is aligned by them, where it asked each for two, so a line that moves in a child of a fixed
+  size lays out neither the flex nor what is above it unless something above reads the line. A line past what
+  an `f64` holds stands at `f64::MAX`, where a flex had none. A row or a column of more than eight children
+  allocates once in a layout, not three times or four.
 
 ### Fixed
 
@@ -267,9 +322,21 @@
   along an axis without an end, not an infinite one.
 - **`flui-rendering`**: a box whose parent laid it out and left it out of the picture lends the parent
   no baseline.
+- **`flui-rendering`**: an object a render object listens to that panics as it is listened to no longer
+  leaves the others of that node unheard, nor the node showing what it was before the update.
+- **`flui-rendering`**: a mark an animation or a subscription makes while the host is asked for a frame
+  rides that frame. An animation that changed at each such request asked for another without end.
+- **`flui-objects`**: a row asked how high it is asks each child at the width the child takes while its height
+  is open, at the most its share of the row, and one without a flex factor in an open width, as its layout
+  does. It asked a loose child at its whole share, and one without a factor at its widest content.
 
 ### Removed
 
+- **`flui-objects`**: the setters `set_painter`, `set_foreground_painter` and `set_preferred_size` of
+  `RenderCustomPaint`.
+- **`flui-objects`**: the setters of `RenderSliverClip`, `RenderDecoratedSliver`, `RenderPhysicalModel` and
+  `RenderPhysicalShape`. The builders of the first are `with_clip_behavior`, `with_overlap_behavior` and
+  `with_border_radius`.
 - **`flui-objects`**: `RenderSliverOpacity`, in place of which `RenderOpacity` serves both trees; the
   setters `set_opacity` and `set_always_include_semantics` of `RenderOpacity`, and its `Clone`.
 - **`flui-objects`**: `RenderSliverIgnorePointer`, in place of which `RenderIgnorePointer` serves both
@@ -341,3 +408,7 @@
   baseline asks its child by `DryLayoutChildRequest`.
 - **`flui-objects`**: the setters of `RenderContainer`, and its `child_offset` and `inner_size`: the latter is
   the size of the node less `margin()`.
+- **`flui-objects`**: the setters of `RenderStack` and `RenderIndexedStack`, their `has_visual_overflow`,
+  and `PositionedSpec`, which nothing outside them took.
+- **`flui-objects`**: `RenderFlex::new`, which was `row`, and its `update_directions`,
+  `update_layout_configuration` and `set_vertical_direction`.

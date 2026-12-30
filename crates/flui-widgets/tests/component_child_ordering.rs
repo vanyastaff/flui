@@ -250,7 +250,11 @@ pub(crate) fn a_column_dropping_most_of_its_keyed_rows_keeps_the_rest_in_slot_or
     let in_space = |column: Column| Constrain::tight(Size::new(1_000.0, 2_000.0)).child(column);
     let all: Vec<u32> = (0..ROWS).collect();
     let mut t = Tester::mount(in_space(keyed_column(&all)));
-    let column = t.frame().only::<RenderFlex>().expect("one column").render;
+    let column = t
+        .frame()
+        .only::<Mounted<RenderFlex>>()
+        .expect("one column")
+        .render;
     let before = boxes_under_fixture(&mut t);
     assert_eq!(before.len(), 1 + all.len());
     let render_of = |id: u32| before[1 + id as usize].render;
@@ -267,7 +271,10 @@ pub(crate) fn a_column_dropping_most_of_its_keyed_rows_keeps_the_rest_in_slot_or
     }
     t.replace_root(in_space(keyed_column(&ids)));
     assert_eq!(
-        t.frame().only::<RenderFlex>().expect("one column").render,
+        t.frame()
+            .only::<Mounted<RenderFlex>>()
+            .expect("one column")
+            .render,
         column
     );
     let after = boxes_under_fixture(&mut t);

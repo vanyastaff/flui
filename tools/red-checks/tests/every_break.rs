@@ -41,16 +41,7 @@ fn every_break_still_finds_its_code_and_its_test() {
 
 /// The packages whose comments still name breaks in words, which a machine cannot try. A package
 /// leaves the list with its last such comment, and no package enters it.
-const IN_WORDS: [&str; 8] = [
-    "flui-app",
-    "flui-assets",
-    "flui-driver",
-    "flui-engine",
-    "flui-native",
-    "flui-widgets",
-    "flui-cupertino",
-    "flui-material",
-];
+const IN_WORDS: [&str; 1] = ["flui-engine"];
 
 #[test]
 fn a_break_is_named_as_a_diff() {

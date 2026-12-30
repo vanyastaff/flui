@@ -941,6 +941,14 @@ impl GestureRecognizer for DragGestureRecognizer {
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<super::recognizer::DownTake> {
         is_primary_down(down.local).then_some(super::recognizer::DownTake::Motion)
     }
+    /// A drag on its axis.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        match self.axis {
+            DragAxis::Horizontal => flui_foundation::PointerGestures::DRAG_X,
+            DragAxis::Vertical => flui_foundation::PointerGestures::DRAG_Y,
+            DragAxis::Free => flui_foundation::PointerGestures::DRAG,
+        }
+    }
     fn add_pointer(&self, dispatch: PointerDispatch<'_>) {
         if self.takes_down(dispatch).is_none() {
             return;

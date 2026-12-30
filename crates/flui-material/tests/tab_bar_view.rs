@@ -55,15 +55,9 @@ impl ViewState<Probe> for ProbeState {
     }
 }
 
-/// An inactive tab's own element state survives a switch away and back —
-/// `Offstage`, not unmount. Same `_TabSwitchingViewState` contract as above,
-/// proven this time via a `create_state` COUNT staying at `1` across a
-/// round trip rather than merely becoming nonzero.
-///
-/// Red-check: key each tab's `Offstage` layer by `(index, current_index)`
-/// instead of `index` alone (forcing a fresh element identity on every
-/// switch) — `created.get()` would read `2` instead of `1` after the round
-/// trip below.
+/// A page's own element state survives a switch away and back: every page of
+/// the view stays mounted, the one scrolled away included, so `create_state`
+/// runs once across the round trip.
 pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
     let created = Rc::new(Cell::new(0_u32));
     let created_for_tab_0 = Rc::clone(&created);

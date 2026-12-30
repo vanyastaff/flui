@@ -113,6 +113,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   it answers `NotFound`, for the session's `timeout`, before input goes out, and `Window::on_lane`
   runs a capture, a read of the OS tree or an activation that found nothing once more when the
   window came. What is not found in a window on the screen is answered at once.
+- **The audit of larger text is a method the driver composes.** `audit.text_scale` runs
+  `flui_protocol::client::audit_text_scale` with the driver as its connection, on the window the call
+  names (`Driver::connected_to`), and the window the connection had stands again after it, a panic
+  included. What the window emulated before is given back though the caller stopped waiting
+  (`Connection::give_back` outlasts an interrupt): `an_audit_its_caller_leaves_gives_back_what_it_found`.
 - **OS input rules are held at the seam, not by each lane.** `compose::choose_path` never falls
   back to the OS path; `lane::admit` (over `os_input::admit`, the guard's one source being
   `Lane::guard`) refuses OS input in process, and on the shared desktop or a physical device
@@ -669,7 +674,7 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A generated test is a scenario over any connection** (ADR-0400 §1): `fn name<C: Connection>(t: &mut
   Tester<C>)`, run in the app a `Launch` starts or, by `CodegenOptions::mounted`, in the test's own
   process. An act or a wait the `Tester` has no verb for goes by its name (`call_by_name`), which serves
-  each method of a window and `input.perform_actions`, so what is not of a window (`app.explore`) is
+  each method of a window and `input.perform_actions`, so what is not of a window (`app.explore`, `app.check`) is
   a comment. The tests an exploration writes are not of this form: they need every window
   and the app's end.
 - **The first look for a window holds out for it.** An app that was launched or attached to a moment ago
