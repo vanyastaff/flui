@@ -4,7 +4,7 @@
 - **Date:** 2026-12-22
 - **Supersedes:** [ADR-0280](ADR-0280-http-is-a-capability-of-the-host.md) §1 for the type of a
   request's address and body, and §3 for the thread of its own each request had
-- **Superseded-by:** [ADR-0610](ADR-0610-an-answer-a-server-allows-to-keep-is-kept-on-disk-for-the-requests-that-ask-for-it.md) for §4's
+- **Superseded-by:** [ADR-0612](ADR-0612-an-answer-a-server-allows-to-keep-is-kept-on-disk-for-the-requests-that-ask-for-it.md) for §4's
   rule that nothing is answered from a cache; no cookie is kept still
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) §2 (no upstream URL type
   in the contract), [ADR-0329](ADR-0329-a-public-enum-is-open-unless-its-closure-is-a-decision.md)

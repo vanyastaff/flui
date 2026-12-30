@@ -5,11 +5,12 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Axis, Offset, Size};
 use smallvec::SmallVec;
 
+use crate::layout::Runs;
 use crate::storage::RenderTree;
 
 /// The laid-out rects of the children of the node under a hit test, lent by the walk.
 ///
-/// The walk lends them when every child of the node was laid out by the node's last layout and
+/// The walk lends them when every child of the node was left out by the node's last layout or laid out by it and
 /// is hit only inside its own size
 /// ([`RenderObject::hit_test_stays_in_size`](crate::RenderObject::hit_test_stays_in_size), which
 /// the walk enforces), and the node is not marked for layout since. A child's rect is then the
@@ -215,4 +216,117 @@ impl<'a> ChildRects<'a> {
         }
         Some(found)
     }
+
+    /// The children that the walk may let be hit at `position`, highest index first, for children laid
+    /// out in runs as [`Runs`] says. Returns `None` when nothing is lent or when a child the search
+    /// reads is shown and has no rect: the caller then tests every child.
+    ///
+    /// Where a run ends is recorded nowhere: it is read off the rects, which begin a run anew where a
+    /// child does not stand past the one before it. The children of a run above the position start
+    /// above it and those of a run below start below it, so a binary search over where each starts
+    /// across the runs ends in the run that holds the position or at one of its ends, however the
+    /// children stand in that run. The runs on both sides of that place are read whole, and one more
+    /// before them for a position within a rounding step of its end: O(log n) reads and one of each
+    /// child of three runs. A run taken for a part of the one before it, as one after a run without an
+    /// extent is, costs reads and no hit.
+    pub(crate) fn children_under_in_runs(
+        &self,
+        runs: Runs,
+        position: Offset,
+    ) -> Option<SmallVec<[usize; 2]>> {
+        let count = self.lent?.children.len();
+        let mut found = SmallVec::new();
+        let Some(last) = count.checked_sub(1) else {
+            return Some(found);
+        };
+        // The last child stands in no order when children before it are hidden.
+        let is_last_under = self.is_placed(last) && self.child(last)?.holds(position);
+        if is_last_under {
+            found.push(last);
+        }
+        let shown = partition(last, |index| Some(self.is_placed(index)))?;
+        if shown == 0 {
+            return Some(found);
+        }
+        let across = runs.along.opposite();
+        let at = match across {
+            Axis::Horizontal => position.dx,
+            Axis::Vertical => position.dy,
+        };
+        // How many children stand before the place the search ends at. The runs start before the
+        // position up to there, or from there on where they are laid out from the far edge.
+        let before = partition(shown, |index| {
+            Some((self.child(index)?.start(across) <= at) != runs.runs_from_far)
+        })?;
+        let (runs_before, runs_after) = if runs.runs_from_far { (1, 2) } else { (2, 1) };
+        self.find_in_whole_runs(before..shown, runs_after, runs, position, &mut found)?;
+        // The last child, found first, stays before them.
+        found[usize::from(is_last_under)..].reverse();
+        self.find_in_whole_runs((0..before).rev(), runs_before, runs, position, &mut found)?;
+        Some(found)
+    }
+
+    /// Adds the children that hold `position` to `found`, in the order of `slots`, which leads away from
+    /// the first of them, and stops at the end of the `whole_runs`th run that has a depth.
+    fn find_in_whole_runs(
+        &self,
+        slots: impl Iterator<Item = usize>,
+        mut whole_runs: usize,
+        runs: Runs,
+        position: Offset,
+        found: &mut SmallVec<[usize; 2]>,
+    ) -> Option<()> {
+        let along = runs.along;
+        let mut read: Option<(usize, LaidOutChild)> = None;
+        let mut has_depth = false;
+        for slot in slots {
+            let child = self.child(slot)?;
+            if let Some((other_slot, other)) = read {
+                let (near, far) = if (other_slot < slot) == runs.children_from_far {
+                    (child, other)
+                } else {
+                    (other, child)
+                };
+                let is_of_its_run = near.start(along) + near.extent(along) <= far.start(along);
+                if !is_of_its_run && has_depth {
+                    whole_runs -= 1;
+                    if whole_runs == 0 {
+                        break;
+                    }
+                    has_depth = false;
+                }
+            }
+            has_depth |= child.extent(along.opposite()) > 0.0;
+            if child.holds(position) {
+                found.push(slot);
+            }
+            read = Some((slot, child));
+        }
+        Some(())
+    }
+
+    /// Whether the last layout of the parent shows child `index`.
+    fn is_placed(&self, index: usize) -> bool {
+        self.lent.is_some_and(|lent| {
+            lent.children
+                .get(index)
+                .and_then(|&child| lent.tree.get(child))
+                .is_some_and(|node| node.was_placed_by(lent.parent, lent.generation))
+        })
+    }
+}
+
+/// How many of `0..count` are `below`, which is so for the first of them and then for none; `None`
+/// where one asked has no answer.
+fn partition(count: usize, below: impl Fn(usize) -> Option<bool>) -> Option<usize> {
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if below(middle)? {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    Some(low)
 }

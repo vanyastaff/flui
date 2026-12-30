@@ -46,8 +46,8 @@
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
 | FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`); near-miss edges and waivers are missing |
 | FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
-| FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
-| FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
+| FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; the sections without `held_nightly`, and a check that the named tests ran, are missing |
+| FD26 | Self-contained: review of changed references | partly | ADR-0610: `flui test --review` (`crates/flui-cli/src/commands/test/review.rs`); the review for a model and the page of pictures are missing |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
 | FD28 | Migration onto `Inspect`; `Diagnosticable` deleted | done | #2163, #2168 |
 | FD29 | Tracing conventions and one span stream | done | #2184, #2189 |
@@ -273,40 +273,33 @@ graph LR
 
 ### FD25. Parity coverage
 
-- **Changes:**
-  - scenarios declare `proves` rows by the row keys of `docs/platform-parity.md`;
-  - `flui drive report --parity` prints the proven cells;
-  - `cargo xtask parity` (in `checks`, so CI gates it) parses the matrix and refuses a ✅ citing no
-    scenario run, or a scenario that does not exist or does not declare the row. Drivable rows with
-    no scenario are listed as warnings until FD19, and as errors after;
-  - `docs/gaps.md` entries name their closing scenario.
-- **Done when:**
-  - the gate's self-test finds its planted cells;
-  - the current matrix passes with existing ✅ cells mapped to the scenarios that reproduce them,
-    or downgraded to 🟡 with a note when none does.
+- **Built elsewhere:** the matrix is rendered from `crates/flui-native/platform-parity.toml`
+  (`parity_document_matches_its_source`), and in a section that is `held_nightly` each cell names a test
+  of the sources or says why none can hold it (`every_nightly_test_is_one_test_of_the_sources`).
+- **Left:**
+  - the sections that are not `held_nightly` yet, one a change;
+  - a named test that is filtered out, ignored or skipped leaves its cell standing: a test of
+    `flui-native` reads the host and nextest's JUnit file of the night from two variables and fails for a
+    name that is absent or skipped. The nightly job of each host runs it last, which the owner starts.
+- **Done when:** every section is `held_nightly`, and a night without one of its tests is red.
 
 ### FD26. Self-contained
 
 - **Changes:**
-  - `baseline.list|accept|reject` and `flui drive baselines review` (list-only under `CI`); the
-    inspector's Review view (added to the inspector of FD18 on these methods);
-  - `report.write`: a self-contained `report.html` with inline assets under a size cap,
-    `junit.xml` (`cannot_verify` as `skipped` with its reason, `flaky` marked), and
-    `findings.sarif` with rule ids, node refs and creation sites where recorded;
-  - `device.*`: AVD and simulator lifecycle in the Android and iOS lanes, with
-    `flui-cli/src/commands/emulators.rs` reduced to a front end on them, and named device profiles
-    in scenario matrices;
-  - `--repeat N` with per-check pass rates and worst-outcome verdicts;
-  - a check that fails on any network client.
+  - built (ADR-0610): what differs from a golden or a layout waits in one store
+    (`flui_foundation::testing::references`), and `flui test --review` shows, takes and refuses each change;
+  - left: the review for a model and with pictures, over the same store: the rows `references.list`,
+    `references.show`, `references.accept` and `references.refuse`, the two that write served by MCP only
+    under the grant `flui mcp --allow references`; `flui drive references` on them; the inspector's
+    Review view; one HTML page with before, after and difference (`flui test --review --page FILE`), with
+    no script, no address but `data:` and a size cap; in the JUnit file of `flui test`, a property for each
+    reference a passing test could not verify;
+  - left: the driver's own pixel baselines (`pixels/baseline.rs`) leave their candidates in that store,
+    and their variable and `.new.png` files go.
 - **Done when:**
-  - accepting a reviewed `.new` rewrites exactly that baseline, and rejecting deletes only the
-    `.new`;
-  - the HTML report opens from disk with no network access (checked by a headless Chrome run with
-    networking disabled);
-  - JUnit and SARIF validate against their schemas;
-  - an AVD named in a matrix is created and booted from nothing on A's host;
-  - a check that passes 2 of 3 repeats reports `flaky` with its rate and the worst verdict;
-  - adding `reqwest` to the crate fails `cargo deny`.
+  - a model lists and sees what waits, and takes nothing without the grant;
+  - the page holds no script and no address, and a test's words are text on it;
+  - no `.new.png` is written.
 
 ### FD30. Creation sites and tree context on errors
 

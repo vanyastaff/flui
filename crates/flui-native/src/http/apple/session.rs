@@ -110,7 +110,7 @@ impl Session {
         configuration.setTimeoutIntervalForRequest(SYSTEM_TIMEOUT_SECS);
         configuration.setHTTPMaximumConnectionsPerHost(CONNECTIONS);
         // The client keeps no cookie, and what it keeps of the answers is its own to keep, by one set
-        // of rules on every host (ADR-0610).
+        // of rules on every host (ADR-0612).
         configuration.setHTTPCookieStorage(None);
         configuration.setHTTPShouldSetCookies(false);
         configuration.setURLCache(None);

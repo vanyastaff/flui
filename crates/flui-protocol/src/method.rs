@@ -13,9 +13,8 @@
 //! composes it. On the `os` path, and for an app whose agent does not list it in its hello, the
 //! driver composes it from the agent's methods and its lane (ADR-0238 §5).
 //!
-//! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`,
-//! `device.*`), pixel baselines, recording and traces, layout snapshots, the other
-//! audits, review and reports, and devices.
+//! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`), pixel baselines,
+//! recording and traces, the other audits, and the review of changed references.
 
 use std::fmt;
 use std::time::Duration;

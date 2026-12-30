@@ -13,6 +13,10 @@
 
 use flui_platform::input::keyboard::{Code, Location};
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod lost_under_command;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use lost_under_command::{Followed, LostUnderCommand};
 #[cfg(any(native_loop, test))]
 mod pressed_as;
 #[cfg(native_loop)]

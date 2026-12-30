@@ -1,5 +1,5 @@
 //! Which answers a host keeps between requests, how long one holds, and what a server is asked once
-//! it does not: RFC 9111 for the cache of one application (ADR-0610 §2).
+//! it does not: RFC 9111 for the cache of one application (ADR-0612 §2).
 //!
 //! Every time is handed in, in seconds since the Unix epoch, so the rules read no clock.
 

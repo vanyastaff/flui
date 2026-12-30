@@ -1,4 +1,4 @@
-//! The answers a client keeps between requests, on the disk (ADR-0610 §3).
+//! The answers a client keeps between requests, on the disk (ADR-0612 §3).
 //!
 //! What may be kept and how long it holds is `flui_platform::http`'s to say; here is where it lies.
 //! Every call blocks on the disk, and runs on one of the client's threads. A disk that refuses keeps

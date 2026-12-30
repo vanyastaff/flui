@@ -1,4 +1,4 @@
-# ADR-0610: An answer a server allows to keep is kept on disk, for the requests that ask for it
+# ADR-0612: An answer a server allows to keep is kept on disk, for the requests that ask for it
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30

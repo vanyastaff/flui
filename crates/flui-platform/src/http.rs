@@ -24,7 +24,7 @@
 //! - a request ends at its [`deadline`](HttpRequest::deadline), and before it
 //!   once the server is silent past the [`idle_limit`](HttpRequest::idle_limit);
 //! - no cookie is kept, and an answer is kept on the disk only for a request
-//!   that asks for it ([`HttpRequest::keep`], ADR-0610).
+//!   that asks for it ([`HttpRequest::keep`], ADR-0612).
 //!
 //! In a browser the page's own rules come first, as for any script: it
 //! follows redirects by the Fetch standard, keeps the page's cookies and

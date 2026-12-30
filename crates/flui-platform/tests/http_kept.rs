@@ -1,5 +1,5 @@
 //! Which answers a host keeps, how long one holds, and what a server is asked after it
-//! (ADR-0610 §2, RFC 9111).
+//! (ADR-0612 §2, RFC 9111).
 
 use flui_platform::http::{
     AnswerTimes, HeaderName, HeaderValue, Headers, HttpRequest, HttpUrl, Keep, KeptHead, Method,

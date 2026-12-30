@@ -1,5 +1,5 @@
 //! What a client's threads do with a request: look for its answer among the kept ones, ask its
-//! server, and keep what came (ADR-0610).
+//! server, and keep what came (ADR-0612).
 
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};

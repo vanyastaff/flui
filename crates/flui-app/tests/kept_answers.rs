@@ -1,4 +1,4 @@
-//! The answers of servers an application keeps between its runs (ADR-0610),
+//! The answers of servers an application keeps between its runs (ADR-0612),
 //! reached through a mounted widget.
 
 use std::cell::OnceCell;

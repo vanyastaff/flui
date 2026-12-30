@@ -44,6 +44,28 @@ impl WrapAlignment {
         )
     }
 
+    /// The room before the first of `count` children, in the order they are put in, and the one from
+    /// the end of a child to the next, where they leave `free` beside a spacing of `spacing`.
+    /// `from_far` says that the axis begins at the far edge, though they are put from the near one on.
+    pub(super) fn share(self, free: f64, spacing: f64, count: usize, from_far: bool) -> (f64, f64) {
+        let (before, between) = match self {
+            // One child has nobody to share the room with, and stands at the start.
+            Self::SpaceBetween if count > 1 => (0.0, free / (count - 1) as f64),
+            Self::Start | Self::SpaceBetween => (if from_far { free } else { 0.0 }, 0.0),
+            Self::End => (if from_far { 0.0 } else { free }, 0.0),
+            Self::Center => (free / 2.0, 0.0),
+            Self::SpaceAround => {
+                let each = free / count as f64;
+                (each / 2.0, each)
+            }
+            Self::SpaceEvenly => {
+                let each = free / (count + 1) as f64;
+                (each, each)
+            }
+        };
+        (before, between + spacing)
+    }
+
     /// Returns `true` if children are packed against a run edge
     /// (`Start` or `End`).
     #[must_use]

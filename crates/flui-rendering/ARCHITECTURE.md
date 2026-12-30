@@ -198,7 +198,8 @@ question for an infinite width.
   `LineOwner::HighestChild`), the first (`Line::Child`) or the one in a slot (`Line::Of`), of the children
   the box shows. The box reads none in its layout, so
   its children stay relayout boundaries for it and a move of a line reaches the reader above alone.
-- **Children that lie one after another are searched** (`Hooks::in_sequence`, ADR-0440): a hit test asks the
+- **Children that lie one after another, or in runs, are searched** (`Hooks::in_sequence`, `Hooks::in_runs`,
+  ADR-0440), and nothing is stored for it: a hit test asks the
   child under the position alone.
 - **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
   change without a paint, so a measure out of view cannot rely on it and draws what is inside.
@@ -1386,7 +1387,7 @@ for a reason a user would notice, so none exists.
 A box type that is hit only inside its laid-out size declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`.
 The walk holds it to that before it asks anything of the node: a position outside the size misses,
 and a debug build asserts the node has no hit-test transform, follower shift or expanded area.
-`LentChildren::commit_placement` records on the parent whether every child it placed this pass
+`LentChildren::commit_placement` records on the parent whether every child it shows
 declares (`RenderFlags::CHILDREN_STAY_IN_SIZE`); while that holds and the parent is not marked for
 layout, the walk lends its hit-test context the children's committed rects (`ChildRects`, through
 `RenderObject::hit_test_raw_with_child_rects`), and

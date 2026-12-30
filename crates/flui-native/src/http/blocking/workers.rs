@@ -71,7 +71,7 @@ impl Place<'_> {
 /// under way, among those that wait the one that waits longest, so an origin
 /// with many requests keeps no other waiting. A job that nobody waits for goes
 /// when no thread could take another. The disk, where the kept answers lie, is
-/// one origin more, with the same places (ADR-0610 §3).
+/// one origin more, with the same places (ADR-0612 §3).
 pub(super) struct Workers {
     /// How long a thread waits for a job: [`IDLE`], less in a test.
     idle_for: Duration,

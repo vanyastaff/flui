@@ -791,7 +791,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderWrap", || {
-        box_node(RenderWrap::new().with_run_spacing(10.0))
+        box_node(Mounted::new(RenderWrap::new().with_run_spacing(10.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -965,7 +965,6 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
-    ("RenderWrap", "shown", "3"),
     ("RenderAnimatedSize", "state", "Start"),
     (
         "RenderSliverFloatingPersistentHeader",

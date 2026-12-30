@@ -1,4 +1,4 @@
-//! What a client answers from its disk, and what it asks a server after it (ADR-0610).
+//! What a client answers from its disk, and what it asks a server after it (ADR-0612).
 
 use std::path::Path;
 use std::sync::Arc;

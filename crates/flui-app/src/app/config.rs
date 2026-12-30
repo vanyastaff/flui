@@ -1015,7 +1015,7 @@ impl AppConfig {
     }
 
     /// Bound at `bytes` what the answers of servers take on the disk, 256 MiB
-    /// unless said; 0 keeps none (ADR-0610).
+    /// unless said; 0 keeps none (ADR-0612).
     ///
     /// Kept are the answers to requests that ask for it
     /// ([`HttpRequest::keep`](flui_platform::http::HttpRequest::keep)), as the

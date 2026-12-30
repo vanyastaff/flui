@@ -165,7 +165,7 @@ bitflags! {
         /// only when its run draws as the previous one (ADR-0304 §2).
         const PAINT_CHANGED = 1 << 15;
 
-        /// Every child of this node was laid out by its last layout and is hit
+        /// Every child of this node that its last layout did not leave out was laid out by it and is hit
         /// only inside its own laid-out size (`RenderBox::HIT_TEST_STAYS_IN_SIZE`).
         ///
         /// Written by the layout walk when it commits the node's placement of

@@ -109,6 +109,9 @@
   test searches them. The hook `holds_children`, for one whose children are meant to stand in it: an audit
   of the screen reports the one past its edge. `Line::Child` of several children is the line of the first
   that has one, and `Line::Of` that of the child in one slot. `testing::BoxQueryRun::baseline` reads the line of a box that is laid out.
+- **`flui-rendering`**: the hook `in_runs` with `layout::Runs`, for a box that places its children in runs:
+  a hit test finds where a run ends from the places of the children, so the box keeps no list of them.
+  `Kids` is read from its end too, for a last child that is not like the others.
 
 ### Changed
 
@@ -271,6 +274,14 @@
   size lays out neither the flex nor what is above it unless something above reads the line. A line past what
   an `f64` holds stands at `f64::MAX`, where a flex had none. A row or a column of more than eight children
   allocates once in a layout, not three times or four.
+- **`flui-objects`**: `RenderWrap` is a configuration, mounted as `Mounted::new(RenderWrap::new())` and
+  changed by `Mounted::update`. It reads no line of a child in its layout. The wake of a `WrapSplit` runs once a
+  frame, after its layout: one that panics leaves the children shown where they were laid out, and the
+  change is delivered again by the next frame.
+  A snapshot reads the room held for its indicator as `indicator_room`, and which children it shows off the
+  children. A line past what an `f64` holds stands at `f64::MAX`, where a wrap had none.
+- **`flui-rendering`**: a child that the last layout left out by name no longer makes a hit test of a box
+  with `in_runs` try its children one by one.
 
 ### Fixed
 
@@ -329,6 +340,8 @@
 - **`flui-objects`**: a row asked how high it is asks each child at the width the child takes while its height
   is open, at the most its share of the row, and one without a flex factor in an open width, as its layout
   does. It asked a loose child at its whole share, and one without a factor at its widest content.
+- **`flui-objects`**: the room a `Wrap` holds for its overflow indicator stays when only the room across its
+  runs changes.
 
 ### Removed
 
@@ -412,3 +425,4 @@
   and `PositionedSpec`, which nothing outside them took.
 - **`flui-objects`**: `RenderFlex::new`, which was `row`, and its `update_directions`,
   `update_layout_configuration` and `set_vertical_direction`.
+- **`flui-objects`**: the setters of `RenderWrap`, its `update_configuration` and its `has_visual_overflow`.

@@ -10,7 +10,7 @@
 //! executors send as the host's own lanes do. Dropping it, or the response's
 //! body, abandons the exchange. The renewal of a kept answer that went first
 //! is no caller's: it holds no slot, and ends by the limits of its request
-//! (ADR-0610 §3).
+//! (ADR-0612 §3).
 
 use std::cell::OnceCell;
 use std::sync::{Arc, Weak};
@@ -28,7 +28,7 @@ use super::capability::ExecutionSlot;
 pub(crate) type KeptAnswersSlot =
     std::rc::Rc<std::cell::RefCell<Option<Arc<flui_native::http::KeptAnswers>>>>;
 
-/// The run's kept answers in `folder`, `limit` bytes at most (ADR-0610).
+/// The run's kept answers in `folder`, `limit` bytes at most (ADR-0612).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn kept_answers(
     folder: flui_native::storage::CacheFolder,
