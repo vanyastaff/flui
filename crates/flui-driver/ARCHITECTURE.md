@@ -810,7 +810,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   only describes.
 - **An answer that holds elements has one text** (`rows::Row::text`, ADR-0486 §1), which the MCP
   server sends a model and `flui drive` prints. It is found by the output type (`Tree`, `Matches`,
-  `ActOutcome`, `WaitOutcome`, `Trail`), so a new method that answers with one needs no code here. The
+  `ActOutcome`, `WaitOutcome`, `Trail` and the like), so a new method that answers with one needs no code here. The
   server gives it a budget (`mcp::budget`). `flui_protocol::tree::TextLimit` first cuts the longest
   texts to one length, so a document in a field hides nothing beside it; what then does not fit
   `outline_within` leaves out level by level.
@@ -819,7 +819,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   size, scale and length of what is sent.
 - **A client's time line is bounded and never changes what was read** (`time_line`, ADR-0603 §3). A
   `TimeLine` keeps as many bars and steps as the app's own ring has events, and 4096 steps a
-  segment; a fact of the journal of frames waits for its segment among 4096 at most, and one read
-  asks each journal for 64 answers at most. A segment
+  segment, and 8 MiB of what the work is about; a fact of the journal of frames waits for its segment among
+  4096 and 8 MiB of them at most, the names of the steps take 8 MiB, and one read asks each journal for 64 answers at most and says whether that was all
+  (`Reach`). Where facts were lost, the segments they could have named say so. A segment
   is behind an `Arc` that is replaced when more is learned of it, so a reader that kept the
-  segments of an earlier moment still holds them as they were.
+  segments of an earlier moment still holds them as they were. `perf.explain` (§7) tells the breakdown
+  of its segments (`time_line::explain`): the `Driver` keeps the time line of the last four windows asked
+  about, since the span is a hold of its connection's lease, and lets one go where a `perf.start` or a
+  `perf.stop` may have ended the span.

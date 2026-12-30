@@ -605,6 +605,12 @@ impl Tools {
                 " Use `wait_until` for what comes later, not a loop of reads.",
             ),
             (
+                "perf.explain",
+                " To see why the app is slow, call `perf_start` with `timeline: true`, do what is slow, then \
+                 call `perf_explain`: what the frames cost, the views, layouts and paints that took the most of \
+                 it with their lines, and what makes the numbers untrustworthy.",
+            ),
+            (
                 "app.trail",
                 " `app_trail` has the same lines for what ran outside an act: a timer, a double \
                  tap that was still waiting, a call that failed. Pass the entry a call ended at as \

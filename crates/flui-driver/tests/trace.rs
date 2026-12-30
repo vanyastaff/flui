@@ -1064,6 +1064,8 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         // What an app says of its build: FLUI's version and the processor it was built for.
         "arch",
         "flui",
+        // What a span's numbers are not good for, in the words of the driver.
+        "cautions",
         // A launch's arguments, as the caller wrote them.
         "args",
         // The regional preferences an app reads, which name a locale, not what anyone typed.

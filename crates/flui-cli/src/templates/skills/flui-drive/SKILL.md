@@ -69,13 +69,19 @@ application does and survives the application restarting.
    edit that a save applies, call it before the edit too, and give the name it was kept as (`l3`) as `from` after.
 9. When something does not work, `window_log` has the panics a view or a callback contained, and
    `app_process` how the application ended and the last lines it wrote.
-10. `clock_set` pauses (`rate` 0) or steps the animation clock so a read sees a settled frame;
+10. When the application is slow, call `perf_start` with `timeline: true`, do what is slow, then
+   `perf_explain`: how many frames ran past their budget, the views, layouts and paints that took the most
+   time with their lines, the steps of the raster and the GPU that did, the slowest frames, and under
+   `Read with care` why a number may mislead. A debug build is slow in itself: judge times under
+   `flui run --release --agent`. `perf_stop` ends the span and says why each view was built. Both are
+   listed where the person started the server with `--caps perf`.
+11. `clock_set` pauses (`rate` 0) or steps the animation clock so a read sees a settled frame;
    `rate` 1 lets it run again.
-11. From a script or a terminal, `flui drive` makes one such call and prints the same lines:
+12. From a script or a terminal, `flui drive` makes one such call and prints the same lines:
    `flui drive element tap --name Save`, `flui drive wait until --settled`. What a call leaves, a
    paused clock or a key held down, ends with its command unless `flui drive session start` runs in
    the background: then it stays until `flui drive session stop`.
-12. To turn what you did into a test, start that session with `--trace login.flui-trace --keep-text`,
+13. To turn what you did into a test, start that session with `--trace login.flui-trace --keep-text`,
    do it with `flui drive` commands (handles are fine), end it with `flui drive session stop`, and run
    `flui drive trace codegen login.flui-trace -o tests/login.rs`: a scenario of `flui::testing`, which
    starts the application, or with `--root <function that answers its view>` runs in memory. Each wait
