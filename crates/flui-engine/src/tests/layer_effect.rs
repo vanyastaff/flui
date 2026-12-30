@@ -19,6 +19,7 @@ mod backdrop_chain;
 mod backdrop_group;
 mod backdrop_rotation;
 mod backdrop_transform;
+mod mask_transform;
 mod radial_circles;
 mod reflected_shapes;
 
@@ -1678,6 +1679,10 @@ fn layer_effects_capture_as_specified() {
         (
             "a pane of a group shows what it shows alone",
             backdrop_group::a_pane_shows_what_it_shows_alone,
+        ),
+        (
+            "a mask draws under every scale and turn",
+            mask_transform::a_mask_draws_under_every_scale_and_turn,
         ),
         ("radial ordinary_focal", radial_circles::ordinary_focal),
         ("radial advanced_focal", radial_circles::advanced_focal),

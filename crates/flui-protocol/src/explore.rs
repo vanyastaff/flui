@@ -96,7 +96,9 @@ impl ExploreParams {
 
 /// The locators of what is left alone, read up to [`MAX_AVOIDED`].
 #[cfg(feature = "serde")]
-fn avoided<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Locator>, D::Error> {
+pub(crate) fn avoided<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Locator>, D::Error> {
     crate::bounded::at_most::<D, Locator, MAX_AVOIDED>(deserializer, "locators")
 }
 
@@ -184,8 +186,14 @@ pub struct ExploreReport {
 pub struct FoundFailure {
     /// What went wrong, with the place in the application's code where it is known.
     pub what: String,
-    /// What to do to a fresh start of the application to see it, a line for each step.
+    /// What to do to a fresh start of the application to see it, a line for each step, 50 at most.
     pub steps: Vec<String>,
+    /// How many steps come after those.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub more_steps: u32,
     /// Whether it needs each of the steps: leaving out any one of them lost it.
     pub is_minimal: bool,
     /// How many of `runs` the steps failed in the same way: fewer than all is an application that
@@ -194,7 +202,8 @@ pub struct FoundFailure {
     /// How often the steps were done again; 0 when the time for it was spent.
     pub runs: u32,
     /// The same as the source of a Rust test for the application's package, which fails until the
-    /// failure is mended; it needs `flui-driver` as a dev-dependency.
+    /// failure is mended; it needs `flui-driver` as a dev-dependency. Absent where the steps cannot be written
+    /// as one, or it is longer than 32 KiB: `flui drive explore` writes a test of any length to a file.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
