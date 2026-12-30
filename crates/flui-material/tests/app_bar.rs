@@ -286,18 +286,18 @@ pub fn the_bar_names_the_icons_seen_on_its_background() {
 
     let deep = Color::rgb(0x31, 0x1b, 0x92);
     for (theme, background, icons) in [
-        (ThemeData::light(), None, Dark),
-        (ThemeData::dark(), None, Light),
-        (ThemeData::light(), Some(deep), Light),
-        (ThemeData::dark(), Some(Color::WHITE), Dark),
-        (ThemeData::light(), Some(Color::TRANSPARENT), Dark),
+        (ThemeData::light as fn() -> ThemeData, None, Dark),
+        (ThemeData::dark, None, Light),
+        (ThemeData::light, Some(deep), Light),
+        (ThemeData::dark, Some(Color::WHITE), Dark),
+        (ThemeData::light, Some(Color::TRANSPARENT), Dark),
     ] {
         let mut bar = AppBar::new().title(Text::new("Inbox"));
         if let Some(background) = background {
             bar = bar.background_color(background);
         }
         let mut t = Tester::mount_in(
-            Theme::new(theme, bar),
+            Theme::new(theme(), bar),
             TestWindow::new(WindowSpec::new(400, 64)),
         );
         let named = t

@@ -106,12 +106,12 @@ fn delivered(chrome: &RecordingChrome) -> Vec<Option<SystemUiOverlayStyle>> {
         .0
         .borrow()
         .iter()
-        .filter_map(|&(bar, style)| match bar {
-            SystemBar::Status => Some(style),
-            _ => {
-                assert_eq!(style, None, "{bar:?}");
-                None
+        .filter_map(|&(bar, style)| {
+            if bar == SystemBar::Status {
+                return Some(style);
             }
+            assert_eq!(style, None, "{bar:?}");
+            None
         })
         .collect()
 }
