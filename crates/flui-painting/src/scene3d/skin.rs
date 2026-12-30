@@ -11,51 +11,9 @@ use rustc_hash::FxHasher;
 use super::{
     bvh::MeshBvh,
     mesh::{MeshError, Vertex3d},
+    mesh_joints::{MAX_VERTEX_JOINTS, MeshJoints},
     morph::{Extent, unit},
 };
-
-/// The joints one vertex of a [`Mesh3d`](super::Mesh3d) follows, four at most, and how much it follows
-/// each.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "four joints and their weights are what glTF states for a vertex"
-)]
-pub struct VertexJoints {
-    /// The numbers of the joints in a [`SkinPose3d`].
-    pub joints: [u16; 4],
-    /// The share of each. A joint of no weight is not followed.
-    pub weights: [f32; 4],
-}
-
-impl VertexJoints {
-    /// A vertex that follows `joint` alone.
-    #[must_use]
-    pub const fn whole(joint: u16) -> Self {
-        Self {
-            joints: [joint, 0, 0, 0],
-            weights: [1.0, 0.0, 0.0, 0.0],
-        }
-    }
-
-    /// The same shares with a sum of one, the first joint alone where none has a share. `None` for a share
-    /// below zero or one that is no number.
-    fn normalized(self) -> Option<Self> {
-        let is_share = |weight: &f32| weight.is_finite() && *weight >= 0.0;
-        if !self.weights.iter().all(is_share) {
-            return None;
-        }
-        let sum: f64 = self.weights.iter().copied().map(f64::from).sum();
-        Some(if sum > 0.0 {
-            Self {
-                weights: self.weights.map(|weight| (f64::from(weight) / sum) as f32),
-                ..self
-            }
-        } else {
-            Self::whole(self.joints[0])
-        })
-    }
-}
 
 /// Where each joint has gone from the place it had when the mesh was made: the map of the rest of the mesh
 /// to the pose, for a joint in the world times the inverse of its bind matrix.
@@ -129,8 +87,8 @@ impl PartialEq for SkinPose3d {
 /// What a mesh with joints knows of them.
 #[derive(Debug)]
 pub(super) struct MeshSkin {
-    /// Those of each vertex, their weights with a sum of one.
-    vertices: Vec<VertexJoints>,
+    /// Those of each vertex, normalized.
+    vertices: MeshJoints,
     /// The box around the vertices that follow each joint, for the joints that some do.
     reaches: Vec<Reach>,
     /// Made by the first ray, by the tree of the mesh.
@@ -146,26 +104,23 @@ struct Reach {
 }
 
 impl MeshSkin {
-    pub(super) fn try_new(
-        vertices: &[Vertex3d],
-        mut joints: Vec<VertexJoints>,
-    ) -> Result<Self, MeshError> {
-        if joints.len() != vertices.len() {
+    pub(super) fn try_new(vertices: &[Vertex3d], joints: MeshJoints) -> Result<Self, MeshError> {
+        if joints.vertex_count() != vertices.len() {
             return Err(MeshError::JointCount {
-                joints: joints.len(),
+                joints: joints.vertex_count(),
                 vertices: vertices.len(),
             });
         }
         let mut reaches: Vec<Option<Reach>> = Vec::new();
         let mut hasher = FxHasher::default();
-        for (followed, vertex) in joints.iter_mut().zip(vertices) {
-            *followed = followed.normalized().ok_or(MeshError::InvalidWeight)?;
-            followed.joints.hash(&mut hasher);
-            (followed.weights.map(|weight| (weight + 0.0).to_bits())).hash(&mut hasher);
-            for (joint, weight) in followed.joints.into_iter().zip(followed.weights) {
-                if weight <= 0.0 {
-                    continue;
-                }
+        let joints = joints.normalized().ok_or(MeshError::InvalidWeight)?;
+        for (at, vertex) in vertices.iter().enumerate() {
+            let count = joints.vertex(at).count();
+            // Before them how many they are, so a joint of one vertex is not one of the next.
+            count.hash(&mut hasher);
+            for (joint, weight) in joints.vertex(at) {
+                joint.hash(&mut hasher);
+                weight.to_bits().hash(&mut hasher);
                 let at = usize::from(joint);
                 if reaches.len() <= at {
                     reaches.resize(at + 1, None);
@@ -189,7 +144,7 @@ impl MeshSkin {
         })
     }
 
-    pub(super) fn joints(&self) -> &[VertexJoints] {
+    pub(super) const fn joints(&self) -> &MeshJoints {
         &self.vertices
     }
 
@@ -242,12 +197,12 @@ impl MeshSkin {
     /// Where `pose` puts a vertex, that of the mesh at `at`, which stands at `position` before its joints
     /// move it: the place [`Self::bend`] gives it.
     pub(super) fn place(&self, at: usize, position: [f32; 3], pose: &SkinPose3d) -> [f32; 3] {
-        placed(position, &blend(&self.vertices[at], pose))
+        placed(position, &blend(&self.vertices, at, pose))
     }
 
     /// `vertex`, that of the mesh at `at`, where `pose` puts it.
     pub(super) fn bend(&self, at: usize, vertex: &Vertex3d, pose: &SkinPose3d) -> Vertex3d {
-        bent(vertex, &blend(&self.vertices[at], pose))
+        bent(vertex, &blend(&self.vertices, at, pose))
     }
 }
 
@@ -260,7 +215,7 @@ pub(super) struct NodeJoints {
 }
 
 impl NodeJoints {
-    fn of(tree: &MeshBvh, indices: &[u32], vertices: &[VertexJoints]) -> Self {
+    fn of(tree: &MeshBvh, indices: &[u32], vertices: &MeshJoints) -> Self {
         let follow = |joints: &mut Vec<u16>, joint: u16| {
             if let Err(at) = joints.binary_search(&joint) {
                 joints.insert(at, joint);
@@ -270,11 +225,8 @@ impl NodeJoints {
             |joints: &mut Vec<u16>, triangle| {
                 let first = triangle as usize * 3;
                 for &vertex in &indices[first..first + 3] {
-                    let followed = &vertices[vertex as usize];
-                    for (joint, weight) in followed.joints.into_iter().zip(followed.weights) {
-                        if weight > 0.0 {
-                            follow(joints, joint);
-                        }
+                    for (joint, _) in vertices.vertex(vertex as usize) {
+                        follow(joints, joint);
                     }
                 }
             },
@@ -318,9 +270,11 @@ impl NodeJoints {
     }
 }
 
-/// More than the `f32` sums of a vertex's place, and the shares that add up to one but for their last
-/// digits, can take it out of the box of its joints, as a part of the numbers summed.
-const ROUNDING: f64 = 1.0 / (1 << 20) as f64;
+/// More than the `f32` sums of the place of a vertex with [`MAX_VERTEX_JOINTS`], and their shares that add up to one
+/// but for their last digits, can take it out of the box of its joints, as a part of the numbers summed. Each
+/// joint adds a rounding of its share, of its part and of the sum so far, half of an `f32::EPSILON` each.
+const ROUNDING: f64 = 1.0 / (1 << 18) as f64;
+const _: () = assert!(3 * MAX_VERTEX_JOINTS + 4 <= 64, "in halves of an epsilon");
 
 /// The box around where `joint` takes the points of the box `(near, far)`, with room for [`ROUNDING`].
 fn taken(joint: &JointMap, (near, far): Extent) -> Extent {
@@ -348,15 +302,13 @@ fn widen(around: &mut Extent, by: Extent) {
     }
 }
 
-/// The map of a vertex: those of its joints, each by its share.
-fn blend(followed: &VertexJoints, pose: &SkinPose3d) -> JointMap {
+/// The map of the vertex `vertex`: those of its joints, each by its share.
+fn blend(joints: &MeshJoints, vertex: usize, pose: &SkinPose3d) -> JointMap {
     let mut blended = [[0.0; 4]; 3];
-    for (joint, weight) in followed.joints.into_iter().zip(followed.weights) {
-        if weight > 0.0 {
-            for (into, from) in blended.iter_mut().zip(pose.joint(joint)) {
-                for (into, from) in into.iter_mut().zip(from) {
-                    *into += weight * from;
-                }
+    for (joint, weight) in joints.vertex(vertex) {
+        for (into, from) in blended.iter_mut().zip(pose.joint(joint)) {
+            for (into, from) in into.iter_mut().zip(from) {
+                *into += weight * from;
             }
         }
     }

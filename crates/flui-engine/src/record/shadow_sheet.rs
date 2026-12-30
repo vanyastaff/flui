@@ -5,7 +5,7 @@
 //! silhouette, blurred alike from the same place in a pixel, are one tile that both show.
 
 use super::{
-    command_ir::{PathShadowOp, Silhouette},
+    command_ir::{DrawItem, PathShadowOp, Silhouette},
     sheet_layout::Tile,
     stage_geometry::ShadowTile,
     texel_map::TexelMap,
@@ -97,6 +97,31 @@ pub(crate) fn twin<'a>(
         .iter()
         .rposition(is_twin)
         .map(|at| latest + at)
+}
+
+/// Has the path shadows of `items`, whose tiles the sheets of several lists held until the lists were joined, share
+/// the passes of the first.
+pub(crate) fn share_passes(items: &mut [DrawItem]) {
+    let mut sheet = None;
+    for item in items {
+        if let DrawItem::PathShadow(op) = item
+            && let Some(shown) = &mut op.shown_as
+        {
+            shown.sheet = *sheet.get_or_insert(shown.content);
+        }
+    }
+}
+
+impl PathShadowOp {
+    /// How many texels the tile a segment shows holds.
+    pub(crate) fn shown_texels(&self) -> f64 {
+        let tile = (self.shown_as.and_then(|shown| shown.output)).and_then(|output| {
+            ShadowTile::plan(self.device_bounds, self.blur, self.offset, output, u32::MAX)
+        });
+        tile.map_or(0.0, |tile| {
+            f64::from(tile.extent.0) * f64::from(tile.extent.1)
+        })
+    }
 }
 
 impl Tile for SheetTile {

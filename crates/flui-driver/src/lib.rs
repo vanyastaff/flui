@@ -57,6 +57,8 @@ pub mod os_input;
 pub mod page_launch;
 pub mod pixels;
 pub mod projection;
+#[cfg(feature = "references")]
+pub mod references;
 pub mod rows;
 pub mod scenario;
 #[cfg(any(unix, windows))]
@@ -66,6 +68,7 @@ pub mod steps;
 pub mod testing;
 pub mod time_line;
 pub mod trace;
+pub mod untrusted_text;
 mod window;
 
 pub use client::call_by_name;

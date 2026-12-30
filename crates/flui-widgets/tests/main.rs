@@ -43,6 +43,7 @@ mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
 mod refresh_indicator;
+mod reorder_model;
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
@@ -129,6 +130,7 @@ mod directionality_dependency;
 mod dismissible;
 #[path = "drag_and_drop.rs"]
 mod drag_and_drop;
+mod drag_model;
 #[path = "editable_text.rs"]
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
@@ -139,6 +141,8 @@ mod editable_text_clicks;
 mod editable_text_clipboard;
 #[path = "editable_text_composing.rs"]
 mod editable_text_composing;
+#[path = "editable_text_directions.rs"]
+mod editable_text_directions;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

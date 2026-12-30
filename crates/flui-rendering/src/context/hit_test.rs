@@ -397,12 +397,17 @@ impl<'ctx, A: Arity, PD: ParentData> HitTestContext<'ctx, BoxProtocol, A, PD> {
     /// from the first and last rects, so a reversed row or column passes
     /// nothing more.
     pub fn hit_test_children_in_sequence(&mut self, axis: Axis) -> bool {
-        self.try_hit_test_children_in_sequence(0..self.child_count, axis)
-            .unwrap_or_else(|| {
-                (0..self.child_count)
-                    .rev()
-                    .any(|index| self.hit_test_child_at_layout_offset(index))
-            })
+        if let Some(under) = self
+            .child_rects
+            .children_under_in_sequence(axis, self.position)
+        {
+            return under
+                .into_iter()
+                .any(|index| self.hit_test_child_at_layout_offset(index));
+        }
+        (0..self.child_count)
+            .rev()
+            .any(|index| self.hit_test_child_at_layout_offset(index))
     }
 
     /// Tests the children that the last layout placed in runs as `runs` says, the topmost first, as
@@ -417,31 +422,6 @@ impl<'ctx, A: Arity, PD: ParentData> HitTestContext<'ctx, BoxProtocol, A, PD> {
         (0..self.child_count)
             .rev()
             .any(|index| self.hit_test_child_at_layout_offset(index))
-    }
-
-    /// Searches a contiguous `range` of children placed in sequence along
-    /// `axis`, highest index first, when the walk lent their laid-out rects
-    /// (ADR-0440). Returns `Some(hit)` when the rects were lent and every
-    /// probed child in `range` had one, or `None` when rects were not lent,
-    /// `range` exceeds the child count, or a probed child had no rect so the
-    /// caller can fall back to scanning.
-    pub fn try_hit_test_children_in_sequence(
-        &mut self,
-        range: std::ops::Range<usize>,
-        axis: Axis,
-    ) -> Option<bool> {
-        if range.end > self.child_count {
-            return None;
-        }
-        let position = self.position;
-        let under = self
-            .child_rects
-            .children_under_in_range(range, axis, position)?;
-        Some(
-            under
-                .into_iter()
-                .any(|index| self.hit_test_child_at_layout_offset(index)),
-        )
     }
 }
 

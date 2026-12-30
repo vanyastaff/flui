@@ -9,6 +9,7 @@ use flui_objects::{ColumnContent, SubtreeAnchor, TrackSize};
 use flui_painting::TextSizing;
 use flui_painting::typography::TextOverflow;
 use flui_platform::Locale;
+use flui_rendering::layout::Source as _;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::PostFrameHandle;
 use flui_view::BuildContext;
@@ -116,7 +117,7 @@ impl CellInputs {
 pub(super) struct WidthRecord(Rc<Shared>);
 
 struct Shared {
-    present: RefCell<Option<(Rc<Inputs>, Rc<ColumnContent>)>>,
+    present: RefCell<Option<(Rc<Inputs>, ColumnContent)>>,
     /// The sliver of the data rows.
     rows: SubtreeAnchor,
     pipeline: Option<PipelineCell>,
@@ -146,7 +147,7 @@ impl WidthRecord {
         given: &[Rc<dyn MeasuredBy>],
         has_widest: bool,
         ctx: &dyn BuildContext,
-    ) -> Rc<ColumnContent> {
+    ) -> ColumnContent {
         let inputs = Inputs::read(columns, given, has_widest, ctx);
         // Cloned out, as the comparison runs code of the application.
         let present = self.0.present.borrow().clone();
@@ -155,13 +156,13 @@ impl WidthRecord {
         {
             return content;
         }
-        let content = Rc::new(ColumnContent::new());
+        let content = ColumnContent::new();
         if inputs.cells.is_some() {
             self.0.close_once_measured(&content);
         } else {
             content.close();
         }
-        let present = (Rc::new(inputs), Rc::clone(&content));
+        let present = (Rc::new(inputs), content.clone());
         // The value replaced is dropped last: its drop is code of the application.
         drop(self.0.present.replace(Some(present)));
         content
@@ -171,11 +172,11 @@ impl WidthRecord {
 impl Shared {
     /// Closes `content` after the frame that measured a window of rows by it. The rows may arrive
     /// by a scroll that rebuilds no table, so each frame is asked until then.
-    fn close_once_measured(self: &Rc<Self>, content: &Rc<ColumnContent>) {
+    fn close_once_measured(self: &Rc<Self>, content: &ColumnContent) {
         let Some(post_frame) = &self.post_frame else {
             return;
         };
-        let (table, content): (Weak<Self>, _) = (Rc::downgrade(self), Rc::clone(content));
+        let (table, content): (Weak<Self>, _) = (Rc::downgrade(self), content.clone());
         // A refusal is the end of the runtime, and of the table with it.
         let _ = post_frame.schedule(move |_| {
             let Some(table) = table.upgrade() else {
@@ -183,7 +184,7 @@ impl Shared {
             };
             let is_present = matches!(
                 &*table.present.borrow(),
-                Some((_, present)) if Rc::ptr_eq(present, &content)
+                Some((_, present)) if present.is_same(&content)
             );
             if !is_present {
                 return;

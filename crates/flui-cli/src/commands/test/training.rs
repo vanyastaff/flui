@@ -51,6 +51,7 @@ pub(crate) fn train(lesson: &Lesson<'_>) -> CliResult<Vec<u8>> {
     interrupt::listen();
     let options = TestOptions {
         review: false,
+        page: None,
         filter: None,
         unit: false,
         integration: false,

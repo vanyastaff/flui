@@ -2,7 +2,8 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
-- **Revised:** 2026-12-30: the front of a mirrored mesh is its outside; a ray finds a bent mesh by its tree.
+- **Revised:** 2026-12-30: the front of a mirrored mesh is its outside; a ray finds a bent mesh by its tree; a
+  vertex follows up to sixteen joints (§1, §4), where it followed four.
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (batches of instances and the frame buffer),
   [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
@@ -24,7 +25,7 @@
 
 ## Context and problem statement
 
-A character in a `.glb` is one mesh whose vertices follow the nodes of a skeleton, each up to four of them
+A character in a `.glb` is one mesh whose vertices follow the nodes of a skeleton, each some of them
 by a share. A `MeshInstance3d` had one transform for all of its vertices, so such a model moved as a
 statue. A scene draws a mesh several times in a frame: into the depth atlas from up to 52 views, in the
 colour pass at one or four samples, a cut-out twice, a translucent one into its own targets. Where does a
@@ -56,8 +57,14 @@ Chosen: option 1.
 
 ### §1 A mesh has joints, an instance a pose
 
-`Mesh3d::with_joints(Vec<VertexJoints>)` states up to four joints a vertex and their weights, which are taken
-to a sum of one. `MeshInstance3d::posed(SkinPose3d)` states where the joints are: for each, the map from the
+`Mesh3d::with_joints(MeshJoints)` states the joints of each vertex and their weights. A list may name any number of
+them, and a mesh keeps the sixteen of each vertex with the greatest shares (`MAX_VERTEX_JOINTS`), taken to a sum of
+one. What bends a vertex is a loop on the CPU, so no shader or vertex format sets that limit: it bounds what a
+frame, a ray and the tree of a mesh pay for a small file that names thousands for each. `MeshJoints` is one list
+for the mesh with the end of each vertex in it, collected from an iterator of `(joint, weight)` for each vertex;
+`VertexJoints`, four of them as glTF has a row, is one such.
+
+`MeshInstance3d::posed(SkinPose3d)` states where the joints are: for each, the map from the
 mesh as it was made. The transform of the instance comes after it. A mesh without a pose is drawn as it was
 made, and so is a vertex whose joint the pose does not state: there is no pose that fits no mesh.
 
@@ -100,12 +107,20 @@ morph targets added before the joints, the passes stay as they are.
 
 ### §4 A skin of a file
 
-`Scene3d::from_glb_bytes` and `Model3d::from_glb_bytes` read `skins`, `JOINTS_0` and `WEIGHTS_0`. A mesh of a
-node with a skin follows the joints and not the node, as glTF says. The instances of one skin share a pose.
-A fifth joint of a vertex (`JOINTS_1`) is not read, which glTF allows, and the first four are taken to a sum
-of one. A joint outside the scene, a vertex that names a joint the skin does not have and fewer
-matrices than joints refuse the file. So do more than 65 536 joints, 1 048 576 bent vertices or 3 145 728
-bent indices in all, what the largest mesh has, since a small file may place one mesh many times.
+`Scene3d::from_glb_bytes` and `Model3d::from_glb_bytes` read `skins` and every pair of `JOINTS_n` and `WEIGHTS_n`.
+A mesh of a node with a skin follows the joints and not the node, as glTF says. The instances of one skin share a
+pose. glTF asks a reader for the first pair alone (`Specification.adoc:1700`), and Bevy
+(`bevyengine/bevy@0438cc105c4d53f3f640a20e9604df241fd52028` `crates/bevy_gltf/src/vertex_attributes.rs:379-384`)
+and three.js (`mrdoob/three.js@33f7dedd58bd75e16e468e7c84cd7fa6a70ee888`
+`examples/jsm/loaders/GLTFLoader.js:2393-2394`) take no other: a face or a shoulder that eight joints pull at is
+then torn towards some of them. The rows are at most eight joints for each vertex a file may have, together, since a
+small file may name one accessor many times.
+
+The strongest four of eight, which a converter that knows only four keeps, was weighed: it holds the vertex at 24
+bytes and moves it off the place its author saw. A joint outside the scene, a vertex that names a joint the skin
+does not have and fewer matrices than joints refuse the file. So do more than 65 536 joints, 1 048 576 bent
+vertices or 3 145 728 bent indices in all, what the largest mesh has, since a small file may place one mesh many
+times.
 
 ### Consequences
 
@@ -113,7 +128,7 @@ bent indices in all, what the largest mesh has, since a small file may place one
 - Good, because a frame without a pose costs what it did, and the engine has no new pipeline.
 - Good, because a skeleton has any number of joints up to 65 536.
 - Bad, because the raster thread pays for each vertex: 10 000 of them with four joints each take
-  0.24 ms on one core of a virtual machine, optimized as a release is.
+  0.24 ms on one core of a virtual machine, optimized as a release is, and with one joint each about as long.
 - Bad, because a scene is bent and uploaded, 48 bytes a vertex, in each frame that draws it anew: one whose
   camera or light alone moves too, and once for each size it is shown at.
 - Good, because a ray costs what it comes near: 12 µs for a mesh of 13 000 vertices on a spine of 41 joints
@@ -131,6 +146,8 @@ bent indices in all, what the largest mesh has, since a small file may place one
   `a_mesh_with_a_skin_follows_its_joints`, `a_joint_past_the_numbers_of_a_shader_draws_nothing`,
   `a_pose_past_the_numbers_of_a_shader_is_not_finite`, `a_child_is_hidden_and_sharp_by_the_pose`,
   `a_file_bends_no_more_than_the_largest_mesh_has`, `joints_of_either_width_are_read`,
+  `a_vertex_follows_every_joint_its_file_states`, `a_vertex_keeps_the_joints_with_the_greatest_shares`,
+  `a_file_names_no_more_joints_than_eight_for_each_vertex_it_may_have`,
   `a_skin_gltf_does_not_allow_refuses_the_file`, `the_front_of_a_mirrored_mesh_is_its_outside`,
   `the_matrices_past_the_joints_of_a_skin_are_not_looked_at`.
 - `scene3d_bent_rays`: `a_ray_meets_a_bent_mesh_where_it_is_shown`, to the bit against a mesh made in the shape; and

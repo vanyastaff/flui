@@ -6,7 +6,7 @@ use std::ops::Range;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
+    InlineSpan, LineSide, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
     TextDecoration, TextLanguage, TextLineBounds, TextLineLayout, TextPosition, TextRange,
     TextSpan, TextStyle,
 };
@@ -410,6 +410,23 @@ impl FieldText {
 
     pub(super) fn position_for_offset(&self, point: Offset<f64>) -> TextPosition {
         ask!(self, painter => painter.position_for_offset(point))
+    }
+
+    pub(super) fn step_to_side(
+        &self,
+        from: TextPosition,
+        side: LineSide,
+        unit: impl Fn(&str, usize, bool) -> usize,
+    ) -> TextPosition {
+        ask!(self, painter => painter.step_to_side(from, side, unit))
+    }
+
+    pub(super) fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        ask!(self, painter => painter.painted_edge(range, side))
+    }
+
+    pub(super) fn reading_direction(&self, position: TextPosition) -> TextDirection {
+        ask!(self, painter => painter.reading_direction(position))
     }
 
     pub(super) fn line_of(&self, position: TextPosition) -> usize {

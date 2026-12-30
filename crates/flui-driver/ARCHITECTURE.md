@@ -771,6 +771,13 @@ app's trees, frames and input, and this crate composes that with what only the O
   record of what it showed.
 - **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
   read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
+- **Changed references have one reader, and it needs no app** (`references`, feature `references`, ADR-0610).
+  `references::Pending` reads the store the tests of a project left, and takes or refuses a change; that nothing
+  is taken under `CI` is held there, for whoever calls. `references::answer` answers the four rows `references.*`, and
+  `flui drive` and the MCP server's session hand it their parameters before anything would connect. A row
+  whose authority was not granted is not listed, and so never called. A file's length and
+  the size its header declares are held to a bound before `references::picture` decodes it. `references::page` is
+  the review as one HTML file: everything a test wrote goes through its `escape`.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the two kept connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,

@@ -21,10 +21,12 @@ use flui_protocol::session::{
 };
 use serde_json::{Value, json};
 
+use super::budget::Budget;
 use super::calls::Call;
 use super::layouts::Layouts;
 use super::traces::Traces;
 use super::{App, Grant, Host};
+use crate::references;
 use crate::rows::{Arguments, Row, qualify_refusal};
 use crate::trace::TraceSummary;
 use crate::{Driver, Error, Interrupt};
@@ -142,12 +144,21 @@ impl NotOpen {
     }
 }
 
+/// A picture that goes with an answer.
+#[derive(Debug)]
+pub(super) enum Picture {
+    /// The rows of pixels of the screenshot the answer describes, to be made to fit.
+    Screenshot(Vec<u8>),
+    /// A PNG file that was made to fit, as the answer says it is.
+    Png(Vec<u8>),
+}
+
 /// What the app answered with.
 #[derive(Debug)]
 pub(super) struct Answer {
     pub(super) value: Value,
-    /// The pixels that followed it.
-    pub(super) image: Option<Vec<u8>>,
+    /// The picture that goes with it.
+    pub(super) image: Option<Picture>,
     /// The run of the app its handles are of; `None` where no run gave it.
     pub(super) run: Option<RunMark>,
 }
@@ -285,17 +296,24 @@ impl<H: Host> Session<H> {
         &mut self,
         row: &Row,
         arguments: &Arguments,
+        budget: Budget,
         interrupt: Interrupt,
     ) -> (Outcome, News) {
         let between_calls = std::mem::replace(&mut self.interrupt, interrupt);
         let asked = Instant::now();
-        let made = self.make(row, arguments);
+        let made = self.make(row, arguments, budget);
         self.interrupt = between_calls;
         self.seats.waited(asked.elapsed());
         made
     }
 
-    fn make(&mut self, row: &Row, arguments: &Arguments) -> (Outcome, News) {
+    fn make(&mut self, row: &Row, arguments: &Arguments, budget: Budget) -> (Outcome, News) {
+        if references::answers(row.name) {
+            return (
+                self.of_the_references(row, arguments, budget),
+                News::default(),
+            );
+        }
         if row.method().served_by == ServedBy::Supervisor {
             let answer = arguments.for_run(None).and_then(|params| {
                 if row.name == AppReload::NAME
@@ -348,6 +366,25 @@ impl<H: Host> Session<H> {
             let_go: false,
         };
         (answer, news)
+    }
+
+    /// The answer to `row`, one of what the project's tests would change: from the files of the project,
+    /// with no app asked, dialed or waited for.
+    fn of_the_references(&mut self, row: &Row, arguments: &Arguments, budget: Budget) -> Outcome {
+        // A row whose authority was not granted is no tool of this server: none comes here.
+        let params = arguments.for_run(None)?;
+        let pending = self.host.references()?;
+        let within = references::Within {
+            image: &|width, height| budget.image(width, height),
+            text: Some(budget.bytes()),
+            is_given_up: &|| self.interrupt.is_raised(),
+        };
+        let (value, png) = references::answer_within(&pending, row.name, params, &within)?;
+        Ok(Answer {
+            value,
+            image: png.map(Picture::Png),
+            run: None,
+        })
     }
 
     /// The connection `row` is called over.
@@ -677,6 +714,7 @@ impl<H: Host> Session<H> {
             let error = match answered {
                 Ok((value, image)) => {
                     let run = Some(run);
+                    let image = image.map(Picture::Screenshot);
                     return Ok(Answer { value, image, run });
                 }
                 Err(error) => error,

@@ -12,9 +12,10 @@ use rustc_hash::FxHasher;
 
 use super::{
     bvh::{MeshBvh, MeshHit, Ray3d, Sides},
+    mesh_joints::MeshJoints,
     morph::{MorphTarget3d, MorphTargets},
     second_uvs::SecondUvs,
-    skin::{MeshSkin, VertexJoints},
+    skin::MeshSkin,
     vertex_color::{VertexColor3d, VertexColors},
 };
 
@@ -223,14 +224,14 @@ impl Mesh3d {
         })
     }
 
-    /// This mesh with the joints each of its vertices follows, one entry for each: one that bends where an
+    /// This mesh with the joints each of its vertices follows, one list for each: one that bends where an
     /// instance [poses](super::MeshInstance3d::posed) it, and is drawn as it is where none does. The
     /// weights of a vertex are taken to a sum of one, and a vertex of no weight follows its first joint.
     ///
     /// # Errors
     /// [`MeshError::JointCount`] for another number of entries than vertices,
     /// [`MeshError::InvalidWeight`] for a weight below zero or one that is not finite.
-    pub fn with_joints(self, joints: Vec<VertexJoints>) -> Result<Self, MeshError> {
+    pub fn with_joints(self, joints: MeshJoints) -> Result<Self, MeshError> {
         let skin = Arc::new(MeshSkin::try_new(&self.vertices, joints)?);
         Self {
             skin: Some(skin),
@@ -376,7 +377,7 @@ impl Mesh3d {
 
     /// The joints each vertex follows, where the mesh has any.
     #[must_use]
-    pub fn joints(&self) -> Option<&[VertexJoints]> {
+    pub fn joints(&self) -> Option<&MeshJoints> {
         self.skin.as_deref().map(MeshSkin::joints)
     }
 

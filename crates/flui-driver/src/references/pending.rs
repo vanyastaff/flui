@@ -1,5 +1,4 @@
-//! The references a run would change, as `flui test` counts and `flui test --review` takes them
-//! (ADR-0610).
+//! The store of the references a run would change, and what becomes of each (ADR-0610).
 //!
 //! `flui_foundation::testing::references` writes the store and says what is in it; the test
 //! `what_a_hold_leaves_is_read_whole` holds the two sides to one format. A record names files,
@@ -14,12 +13,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use flui_foundation::durable::{sync_file, sync_folder};
+use flui_protocol::references::ChangeId;
 use tempfile::NamedTempFile;
 
-use crate::ui;
-
-/// Names the store to the tests of a run.
-pub(super) const VARIABLE: &str = "FLUI_PENDING_REFERENCES";
+/// The variable that names the store to the tests of a run.
+pub const VARIABLE: &str = "FLUI_PENDING_REFERENCES";
 /// The store of a project, in cargo's directory.
 const STORE: &str = "flui-pending";
 
@@ -40,33 +38,45 @@ const KEPT_AT_LEAST: Duration = Duration::from_hours(24);
 
 /// What waits for the files of one workspace.
 #[derive(Debug)]
-pub(super) struct Pending {
+pub struct Pending {
     store: PathBuf,
     /// Cargo's directory where it is one in the workspace, canonical.
     built_into: Option<PathBuf>,
     /// The workspace, canonical: nothing outside it is written.
     root: PathBuf,
+    /// Whether `CI` is set: nothing is taken or refused there, whoever asks.
+    is_under_ci: bool,
 }
 
 /// What a walk of the store found.
 #[derive(Debug, Default)]
-pub(super) struct Changes {
+#[non_exhaustive]
+pub struct Changes {
     /// In the order of their references.
-    pub(super) waiting: Vec<Change>,
+    pub waiting: Vec<Change>,
     /// How many wait for files outside the workspace, or in cargo's directory.
-    pub(super) elsewhere: usize,
+    pub elsewhere: usize,
     /// The slots that read as nothing, with why.
-    pub(super) unreadable: Vec<(PathBuf, String)>,
+    pub unreadable: Vec<(PathBuf, String)>,
     /// The store holds more than was looked at.
-    pub(super) is_cut: bool,
+    pub is_cut: bool,
 }
 
 /// One change of one reference, which one or more tests left.
 #[derive(Debug)]
-pub(super) struct Change {
+pub struct Change {
     record: Record,
     /// Never empty.
     held: Vec<Held>,
+}
+
+/// The two contents of a reference that a change is between.
+#[derive(Debug)]
+pub(super) struct Contents {
+    /// What the reference is; `None` where there is no file yet.
+    pub(super) before: Option<Vec<u8>>,
+    /// What it would be.
+    pub(super) after: Vec<u8>,
 }
 
 /// Where a change waits, and what holds it there.
@@ -100,9 +110,10 @@ struct Record {
     depends_on: Vec<(Stamp, PathBuf)>,
 }
 
-/// Why a change is not taken, and nothing is written.
+/// Why a change is not taken, and nothing is written. A file of the workspace is named from its root.
 #[derive(Debug)]
-pub(super) enum Untaken {
+#[non_exhaustive]
+pub enum Untaken {
     /// A later run, or another reader, took its place.
     NotWaiting,
     /// This file is not as it was when the test held the change to it.
@@ -111,6 +122,8 @@ pub(super) enum Untaken {
     Damaged,
     /// The reference is not a file of the workspace.
     Outside,
+    /// The variable `CI` is set, to whatever value.
+    UnderCi,
     /// The file could not be read or written.
     Failed(PathBuf, io::Error),
 }
@@ -130,19 +143,23 @@ impl fmt::Display for Untaken {
             Self::Stale(file) => write!(
                 f,
                 "{} changed since the test ran: run the test again",
-                ui::path(file)
+                file.display()
             ),
             Self::Damaged => {
                 f.write_str("the candidate is not what the test left: run the test again")
             }
             Self::Outside => f.write_str("its reference is no file of this workspace"),
-            Self::Failed(file, error) => write!(f, "{}: {error}", ui::path(file)),
+            Self::UnderCi => {
+                f.write_str("nothing is taken or refused under CI (the variable `CI` is set)")
+            }
+            Self::Failed(file, error) => write!(f, "{}: {error}", file.display()),
         }
     }
 }
 
 /// The store of the project that builds into `target`.
-pub(super) fn store(target: &Path) -> PathBuf {
+#[must_use]
+pub fn store(target: &Path) -> PathBuf {
     target.join(STORE)
 }
 
@@ -152,7 +169,7 @@ impl Pending {
     /// # Errors
     ///
     /// `root` cannot be found.
-    pub(super) fn try_of(target: &Path, root: &Path) -> io::Result<Self> {
+    pub fn try_of(target: &Path, root: &Path) -> io::Result<Self> {
         let root = std::fs::canonicalize(root)?;
         // A workspace may itself be in a directory cargo builds into, or be one.
         let built_into = std::fs::canonicalize(target)
@@ -162,6 +179,7 @@ impl Pending {
             store: store(target),
             built_into,
             root,
+            is_under_ci: std::env::var_os("CI").is_some(),
         })
     }
 
@@ -170,7 +188,7 @@ impl Pending {
     /// # Errors
     ///
     /// The store cannot be read.
-    pub(super) fn changes(&self) -> io::Result<Changes> {
+    pub fn changes(&self) -> io::Result<Changes> {
         let (slots, is_cut) = self.slots()?;
         let mut changes = Changes {
             is_cut,
@@ -217,7 +235,7 @@ impl Pending {
     /// # Errors
     ///
     /// The store cannot be read.
-    pub(super) fn clear(&self) -> io::Result<()> {
+    pub fn clear(&self) -> io::Result<()> {
         let is_old = |path: &Path| age_of(path).is_some_and(|age| age > KEPT_AT_LEAST);
         for slot in self.slots()?.0 {
             let is_lost = if is_named_by_a_digest(&slot) {
@@ -247,9 +265,19 @@ impl Pending {
             && (self.built_into.as_deref()).is_none_or(|directory| !file.starts_with(directory))
     }
 
-    /// Why `change` cannot be taken as things are.
-    pub(super) fn trouble(&self, change: &Change) -> Option<Untaken> {
-        self.checked(change).err()
+    /// Why `change` cannot be taken as things are, but for `CI`.
+    #[must_use]
+    pub fn trouble(&self, change: &Change) -> Option<Untaken> {
+        self.contents(change).err()
+    }
+
+    /// What the reference of `change` is and what it would be, both as the test had them.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be taken as things are.
+    pub(super) fn contents(&self, change: &Change) -> Result<Contents, Untaken> {
+        self.checked(change).map_err(|why| self.named(why))
     }
 
     /// Writes the bytes of `change` over its reference, as a bless would, and drops it, with what other
@@ -258,13 +286,14 @@ impl Pending {
     /// # Errors
     ///
     /// Nothing is written and the change waits on.
-    pub(super) fn take(&self, change: &Change) -> Result<(), Untaken> {
-        self.take_by(change, |_| {})
+    pub fn take(&self, change: &Change) -> Result<(), Untaken> {
+        self.take_by(change, |_| {}).map_err(|why| self.named(why))
     }
 
     /// [`Self::take`], which calls `before` ahead of each step: what another program may do in between.
     fn take_by(&self, change: &Change, mut before: impl FnMut(Step)) -> Result<(), Untaken> {
-        let bytes = self.checked(change)?;
+        self.ask_is_allowed()?;
+        let bytes = self.checked(change)?.after;
         let reference = &change.record.reference;
         let failed = |error| Untaken::Failed(reference.clone(), error);
         let directory = reference.parent().ok_or(Untaken::Outside)?;
@@ -292,24 +321,83 @@ impl Pending {
     /// # Errors
     ///
     /// It waits no more, or its record cannot be removed.
-    #[expect(
-        clippy::unused_self,
-        reason = "a change is refused where it is taken: of the store it waits in"
-    )]
-    pub(super) fn refuse(&self, change: &Change) -> Result<(), Untaken> {
+    pub fn refuse(&self, change: &Change) -> Result<(), Untaken> {
+        self.ask_is_allowed()?;
         let slots = change.held.iter().map(|held| &held.slot);
         let waiting: Vec<_> = slots.filter(|slot| change.is_in(slot)).collect();
         if waiting.is_empty() {
             return Err(Untaken::NotWaiting);
         }
         for slot in waiting {
-            try_discard(slot).map_err(|error| Untaken::Failed(slot.clone(), error))?;
+            let failed = |error| self.named(Untaken::Failed(slot.clone(), error));
+            try_discard(slot).map_err(failed)?;
         }
         Ok(())
     }
 
-    /// The candidate's bytes, once everything the hold read is still as it read it.
-    fn checked(&self, change: &Change) -> Result<Vec<u8>, Untaken> {
+    /// Whoever asks, a run on a build machine leaves the files and the store as they are: what it would
+    /// take, nobody would see.
+    const fn ask_is_allowed(&self) -> Result<(), Untaken> {
+        if self.is_under_ci {
+            return Err(Untaken::UnderCi);
+        }
+        Ok(())
+    }
+
+    /// `why` with its file named from the workspace.
+    fn named(&self, why: Untaken) -> Untaken {
+        let named = |file: PathBuf| PathBuf::from(self.name_of(&file));
+        match why {
+            Untaken::Stale(file) => Untaken::Stale(named(file)),
+            Untaken::Failed(file, error) => Untaken::Failed(named(file), error),
+            Untaken::NotWaiting | Untaken::Damaged | Untaken::Outside | Untaken::UnderCi => why,
+        }
+    }
+
+    /// `file` from the root of the workspace, with `/` between its parts; whole where it is not of it.
+    #[must_use]
+    pub fn name_of(&self, file: &Path) -> String {
+        let Ok(file) = file.strip_prefix(&self.root) else {
+            return file.display().to_string();
+        };
+        let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+        parts.join("/")
+    }
+
+    /// The name of the workspace's directory.
+    pub(super) fn directory_name(&self) -> String {
+        let name = self.root.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
+    /// The root of the workspace, as a person writes it.
+    pub(super) fn project(&self) -> String {
+        let root = self.root.to_string_lossy();
+        // Windows puts this before a canonical path, which names a drive the same without it.
+        match root.strip_prefix(r"\\?\") {
+            Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+            _ => root.into_owned(),
+        }
+    }
+
+    /// The directory of the store.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.store
+    }
+
+    /// The same, as on a machine where `CI` is set, or is not.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn as_if_under_ci(self, is_under_ci: bool) -> Self {
+        Self {
+            is_under_ci,
+            ..self
+        }
+    }
+
+    /// Both contents, once everything the hold read is still as it read it.
+    fn checked(&self, change: &Change) -> Result<Contents, Untaken> {
         let record = &change.record;
         let slots = change.held.iter().map(|held| &held.slot);
         let slot = slots
@@ -336,7 +424,10 @@ impl Pending {
         if id(&record.reference, before.as_deref(), &candidate) != record.id {
             return Err(Untaken::Damaged);
         }
-        Ok(candidate)
+        Ok(Contents {
+            before,
+            after: candidate,
+        })
     }
 
     /// Whether `reference` is where it says, links followed, and that is inside the workspace.
@@ -373,43 +464,68 @@ impl Pending {
     }
 }
 
+impl Changes {
+    /// The change that waits as `id`.
+    ///
+    /// # Errors
+    ///
+    /// None does, or two say they do, of which a record no hold wrote is one.
+    pub(super) fn find(&self, id: ChangeId) -> Result<&Change, Untaken> {
+        let mut named = self.waiting.iter().filter(|change| change.id() == id);
+        match (named.next(), named.next()) {
+            (Some(change), None) => Ok(change),
+            (None, _) => Err(Untaken::NotWaiting),
+            (Some(_), Some(_)) => Err(Untaken::Damaged),
+        }
+    }
+}
+
 impl Change {
     /// What names it to a program.
-    pub(super) fn id(&self) -> String {
-        format!("{:016x}", self.record.id)
+    #[must_use]
+    pub const fn id(&self) -> ChangeId {
+        ChangeId::new(self.record.id)
     }
 
-    pub(super) fn kind(&self) -> &str {
+    /// What kind of reference it is, in the word of the hold: `golden`, `layout`.
+    #[must_use]
+    pub fn kind(&self) -> &str {
         &self.record.kind
     }
 
-    pub(super) fn reference(&self) -> &Path {
+    /// The file it is of.
+    #[must_use]
+    pub fn reference(&self) -> &Path {
         &self.record.reference
     }
 
     /// Whether the reference was there when the test held it.
-    pub(super) fn had_a_reference(&self) -> bool {
+    #[must_use]
+    pub fn had_a_reference(&self) -> bool {
         self.record.before.is_some()
     }
 
     /// The tests that left it, each with how long ago where that can be told.
-    pub(super) fn held_by(&self) -> impl Iterator<Item = (&str, Option<Duration>)> {
+    pub fn held_by(&self) -> impl Iterator<Item = (&str, Option<Duration>)> {
         (self.held.iter()).map(|held| (&*held.by, age_of(&held.slot.join("change"))))
     }
 
     /// The file of what the reference would be.
-    pub(super) fn candidate(&self) -> PathBuf {
+    #[must_use]
+    pub fn candidate(&self) -> PathBuf {
         self.held[0].slot.join(&self.record.file)
     }
 
     /// The picture that marks what differs, where there is one.
-    pub(super) fn difference(&self) -> Option<PathBuf> {
+    #[must_use]
+    pub fn difference(&self) -> Option<PathBuf> {
         let picture = self.held[0].slot.join("difference.png");
         picture.is_file().then_some(picture)
     }
 
     /// The numbers, in the words of the hold, or that they cannot be read.
-    pub(super) fn summary(&self) -> String {
+    #[must_use]
+    pub fn summary(&self) -> String {
         let file = self.held[0].slot.join("summary.txt");
         read_whole(&file, MAX_SUMMARY).map_or_else(
             |error| format!("(the numbers cannot be read: {error})"),
@@ -541,6 +657,20 @@ impl Stamp {
             }
             Err(error) => Err(Untaken::Failed(path.to_owned(), error)),
         }
+    }
+}
+
+/// `5 minutes`, in the largest unit there is one of.
+#[must_use]
+pub fn lasted(age: Duration) -> String {
+    let secs = age.as_secs();
+    let units = [(24 * 60 * 60, "day"), (60 * 60, "hour"), (60, "minute")];
+    match units.into_iter().find(|(unit, _)| secs >= *unit) {
+        None => "less than a minute".to_owned(),
+        Some((unit, name)) => match secs / unit {
+            1 => format!("1 {name}"),
+            many => format!("{many} {name}s"),
+        },
     }
 }
 
@@ -710,7 +840,7 @@ fn remove_void(slot: &Path, before: impl FnOnce()) {
         discard(&aside);
     } else if let Err(error) = std::fs::rename(&aside, slot) {
         // A later hold has left its own there, and that one stands.
-        ui::debug(format!("{} was replaced: {error}", ui::path(slot)));
+        tracing::debug!(slot = %slot.display(), %error, "a slot was replaced");
     }
 }
 
@@ -735,7 +865,7 @@ fn try_discard(slot: &Path) -> io::Result<()> {
     }
     match std::fs::remove_dir_all(slot) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
-            ui::debug(format!("{} was not removed: {error}", ui::path(slot)));
+            tracing::debug!(slot = %slot.display(), %error, "a slot was not removed");
         }
         _ => {
             if let Some(reference) = slot.parent() {
@@ -750,9 +880,9 @@ fn try_discard(slot: &Path) -> io::Result<()> {
 /// [`try_discard`], for a slot whose stay costs no more than a line of the next review.
 fn discard(slot: &Path) {
     if let Err(error) = try_discard(slot) {
-        ui::debug(format!("{} still waits: {error}", ui::path(slot)));
+        tracing::debug!(slot = %slot.display(), %error, "a change still waits");
     }
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

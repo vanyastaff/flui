@@ -481,10 +481,13 @@ impl Render for RenderWrap {
             out.field("has_visual_overflow", &shown.overflows());
         })
         .line(|_, _| Line::Highest)
-        .in_runs(|wrap| Runs {
-            along: wrap.direction,
-            children_from_far: wrap.begins_at_far_edge(wrap.direction),
-            runs_from_far: wrap.begins_at_far_edge(wrap.direction.opposite()),
+        .in_runs(|shown| {
+            let wrap = shown.node;
+            Some(Runs {
+                along: wrap.direction,
+                children_from_far: wrap.begins_at_far_edge(wrap.direction),
+                runs_from_far: wrap.begins_at_far_edge(wrap.direction.opposite()),
+            })
         })
         .holds_children();
 }

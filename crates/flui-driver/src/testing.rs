@@ -20,6 +20,8 @@
 //!   pipes, playing a page whose agent a [`Script`] answers, so the Chrome lane and
 //!   the page's connection run without a browser, and `chrome`, the page's
 //!   server.
+//! - `references` (with the `references` feature): a workspace whose tests left changed references, for
+//!   what reads them.
 
 #[cfg(feature = "chrome")]
 mod browser;
@@ -28,6 +30,9 @@ pub mod chrome;
 
 #[cfg(feature = "chrome")]
 pub use browser::{BrowserLog, BrowserReply, BrowserScript, ScriptedBrowser};
+
+#[cfg(feature = "references")]
+pub mod references;
 
 mod adb;
 mod simulator_recording;

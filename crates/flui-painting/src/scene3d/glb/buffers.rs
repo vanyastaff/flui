@@ -1,13 +1,14 @@
-//! The binary chunk of a `.glb` as its accessors describe it: runs of elements at a stride, every
+//! The buffers of a glTF file as its accessors describe it: runs of elements at a stride, every
 //! one read inside the view that holds it.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 use flui_foundation::geometry::Matrix4;
 
 use super::super::{mesh::MAX_MESH_INDICES, morph::unit, vertex_color::VertexColor3d};
 use super::{
     GlbError, MAX_GLB_BYTES,
+    files::Files,
     json::{JsonObject, JsonValue, whole_number},
     meshopt::Packed,
 };
@@ -31,11 +32,19 @@ type Component = fn(&[u8]) -> f32;
 const MAX_UNPACKED_BYTES: usize = MAX_GLB_BYTES;
 
 /// The bytes of a view, and how far apart its elements stand where that is not side by side.
-struct View<'a> {
-    /// `None` for a view of what the file does not hold: a range past the end of its binary chunk, another
-    /// buffer, or elements that are packed otherwise than they say.
-    bytes: Option<Cow<'a, [u8]>>,
+struct View {
+    /// `None` for elements that are packed otherwise than they say, and a range no buffer has. One that is not at
+    /// hand, or is shorter than that range, is met by [`Buffers::view`].
+    bytes: Option<ViewBytes>,
     stride: Option<usize>,
+}
+
+/// Where the bytes of a view are.
+enum ViewBytes {
+    /// In the buffer `buffer` as they are.
+    Stated { buffer: usize, range: Range<usize> },
+    /// In a buffer packed, and here as they were before.
+    Unpacked(Vec<u8>),
 }
 
 /// `count` elements of `components` numbers in a view.
@@ -63,20 +72,26 @@ struct Sparse {
 
 /// What the accessors of a file read.
 pub(super) struct Buffers<'a> {
-    views: Vec<View<'a>>,
+    /// The bytes of each buffer, and `None` for one that is not at hand.
+    held: Vec<Option<Cow<'a, [u8]>>>,
+    files: Files<'a>,
+    views: Vec<View>,
     accessors: Vec<Accessor>,
 }
 
 impl<'a> Buffers<'a> {
-    /// The views and accessors `root` lists over `binary`. A view the file does not hold is refused by the read
+    /// The views and accessors `root` lists over `files`. A view the file does not hold is refused by the read
     /// that meets it, so a file may state one that nothing names.
-    pub(super) fn read(root: &JsonObject, binary: &'a [u8]) -> Result<Self, GlbError> {
+    pub(super) fn read(root: &JsonObject, files: Files<'a>) -> Result<Self, GlbError> {
         let list = |name| root.get(name).and_then(JsonValue::as_arr).unwrap_or(&[]);
+        let buffers = files.buffers(root);
         let mut unpacked = MAX_UNPACKED_BYTES;
         let views = list("bufferViews").iter();
-        let views = views.map(|item| View::read(item, binary, &mut unpacked));
+        let views = views.map(|item| View::read(item, &buffers, &mut unpacked));
         Ok(Self {
             views: views.collect::<Result<_, _>>()?,
+            held: buffers,
+            files,
             accessors: list("accessors")
                 .iter()
                 .map(Accessor::read)
@@ -86,7 +101,17 @@ impl<'a> Buffers<'a> {
 
     /// The bytes of the view `view`.
     pub(super) fn view(&self, view: usize) -> Option<&[u8]> {
-        self.views.get(view)?.bytes.as_deref()
+        match self.views.get(view)?.bytes.as_ref()? {
+            ViewBytes::Stated { buffer, range } => {
+                self.held.get(*buffer)?.as_deref()?.get(range.clone())
+            }
+            ViewBytes::Unpacked(bytes) => Some(bytes),
+        }
+    }
+
+    /// The files the buffers are in, which hold images as well.
+    pub(super) fn files(&self) -> Files<'a> {
+        self.files
     }
 
     /// How many elements the accessor `at` has.
@@ -144,7 +169,7 @@ impl<'a> Buffers<'a> {
         Ok(directions)
     }
 
-    /// The shares of the four joints each vertex follows: floats, or integers without a sign.
+    /// The shares in a row of four joints for each vertex: floats, or integers without a sign.
     pub(super) fn shares(&self, at: usize) -> Result<Vec<[f32; 4]>, GlbError> {
         if matches!(self.accessor(at)?.component_type, BYTE | SHORT) {
             return Err(GlbError::InvalidAccessor);
@@ -207,7 +232,7 @@ impl<'a> Buffers<'a> {
         self.elements(accessor, size, accessor.count, read)
     }
 
-    /// The numbers of the four joints each vertex follows.
+    /// The numbers in a row of four joints for each vertex.
     pub(super) fn joints(&self, at: usize) -> Result<Vec<[u16; 4]>, GlbError> {
         let accessor = self.vectors(at, 4)?;
         let (size, number): (usize, fn(&[u8]) -> u16) = match accessor.component_type {
@@ -346,29 +371,34 @@ fn whole(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(whole)
 }
 
-impl<'a> View<'a> {
-    /// The view `item` states over `binary`, which takes what it unpacks to from `unpacked`.
-    fn read(item: &JsonValue, binary: &'a [u8], unpacked: &mut usize) -> Result<Self, GlbError> {
+impl View {
+    /// The view `item` states over `buffers`, which takes what it unpacks to from `unpacked`.
+    fn read(
+        item: &JsonValue,
+        buffers: &[Option<Cow<'_, [u8]>>],
+        unpacked: &mut usize,
+    ) -> Result<Self, GlbError> {
         let view = item.as_obj().ok_or(GlbError::MalformedChunk)?;
         let number = |name| whole_number(view, name);
         let offset = number("byteOffset")?.unwrap_or(0);
         let length = number("byteLength")?.ok_or(GlbError::MalformedChunk)?;
         let stride = number("byteStride")?;
-        let bytes = match Packed::read(view)? {
-            Some(packed) if packed.is_readable() => {
-                let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
-                let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
-                left.and_then(|left| {
-                    *unpacked = left;
-                    packed.unpack(binary).map(Cow::Owned)
-                })
-            }
-            _ => {
-                let is_in_file = number("buffer")?.unwrap_or(0) == 0;
-                let end = offset.checked_add(length).filter(|_| is_in_file);
-                let bytes = end.and_then(|end| binary.get(offset..end));
-                bytes.map(Cow::Borrowed)
-            }
+        let held = |buffer: usize| buffers.get(buffer)?.as_deref();
+        // The view may state its elements as they are as well.
+        let packed = Packed::read(view)?.filter(Packed::is_readable);
+        let packed = packed.and_then(|packed| Some((held(packed.buffer())?, packed)));
+        let bytes = if let Some((stream, packed)) = packed {
+            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+            let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
+            left.and_then(|left| {
+                *unpacked = left;
+                packed.unpack(stream).map(ViewBytes::Unpacked)
+            })
+        } else {
+            let buffer = number("buffer")?.unwrap_or(0);
+            let end = offset.checked_add(length);
+            let range = end.map(|end| offset..end);
+            range.map(|range| ViewBytes::Stated { buffer, range })
         };
         Ok(Self { bytes, stride })
     }

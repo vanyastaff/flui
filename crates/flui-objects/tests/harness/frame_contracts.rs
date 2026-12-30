@@ -15,7 +15,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderContainer, RenderFlex, RenderSingleChildViewport,
-    RenderTable,
+    RenderTable, TrackSize,
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
@@ -540,8 +540,10 @@ fn a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view() {
     let decorated: [(&str, BuildTree); 2] = [
         ("RenderTable, a row of it striped", || {
             let red = BoxDecoration::with_color(Color::RED);
-            box_node(RenderTable::new(1).with_row_decorations(vec![Some(red)]))
-                .child(box_node(RenderColoredBox::red(20.0, 20.0)))
+            box_node(Mounted::new(
+                RenderTable::new([TrackSize::Flex(1.0)]).with_row_decorations(vec![Some(red)]),
+            ))
+            .child(box_node(RenderColoredBox::red(20.0, 20.0)))
         }),
         ("RenderContainer, decorated", || {
             let red = BoxDecoration::with_color(Color::RED);

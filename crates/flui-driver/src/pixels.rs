@@ -29,8 +29,8 @@ mod baseline;
 pub(crate) mod capture;
 pub(crate) mod codec;
 pub mod metric;
-// For the MCP server, whose reader pays for an image by its size.
-#[cfg(feature = "mcp")]
+// For a reader who pays for an image by its size, or has one page for all of them.
+#[cfg(feature = "references")]
 mod shrink;
 
 use std::fmt;

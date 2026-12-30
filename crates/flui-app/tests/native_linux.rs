@@ -31,6 +31,7 @@ use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, TOKEN_ENV};
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
+use flui_view::navigation::OpenDeclarations;
 use flui_view::prelude::*;
 
 /// Set in the child's environment: the child case runs the application only
@@ -89,6 +90,9 @@ const ONE_INSTANCE: &str = "FLUI_NATIVE_LINUX_ONE_INSTANCE";
 
 /// The line the child prints when it ends without a host: another instance took its launch.
 const HANDED_ON_LINE: &str = "native-linux handed on";
+
+/// The child application declares its own scheme.
+const DECLARES: OpenDeclarations = OpenDeclarations::new().url_schemes(&["notes"]);
 
 /// The target of the engine's report that its pipeline warm-up has built every
 /// order, which the last of its threads sends as it ends.
@@ -437,6 +441,76 @@ pub(crate) fn a_drivers_process_runs_beside_the_running_instance() {
     assert!(runs_beside, "the driver's own runs\n{}", describe(&beside));
 }
 
+/// A later process of the application whose link the running one does not declare says so and
+/// ends as a failure; one whose links are all declared ends well, and one with a link too long
+/// to hand on runs beside it.
+///
+/// Red-check: let the runner refuse no link as it is asked, and the later process ends well.
+/// ```diff
+/// src/app/runner/host.rs
+/// -                .map(|routing| routing.refused_links(opened))
+/// +                .map(|_| flui_native::RefusedLinks::default())
+/// ```
+pub(crate) fn a_later_process_whose_link_is_refused_ends_as_a_failure() {
+    let (Some(server), Some(bus)) = (Xvfb::start(), SessionBus::start()) else {
+        return;
+    };
+    let session = [
+        ("DISPLAY", server.display.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str()),
+        (ONE_INSTANCE, "1"),
+        (QUIT_AT_EOF, "1"),
+        (TICK, "1"),
+    ];
+    let mut first = spawn_child(&session);
+    let mut first_lines = OutputLines::follow(&mut first);
+    let runs = first_lines.wait_for(TICK_LINE, CHILD_BUDGET);
+
+    let refused = finish_child(
+        spawn_child_opening(&session, &["notes:///note/3", "other:x"]),
+        CHILD_BUDGET,
+    );
+    let opened = finish_child(
+        spawn_child_opening(&session, &["notes:///note/3"]),
+        CHILD_BUDGET,
+    );
+    // Longer than the running instance keeps a link: not handed on, so its process runs.
+    let long = format!("notes:{}", "x".repeat(9000));
+    let mut beside = spawn_child_opening(&session, &[&long]);
+    let mut beside_lines = OutputLines::follow(&mut beside);
+    let runs_beside = beside_lines.wait_for(TICK_LINE, CHILD_BUDGET);
+    drop(beside.stdin.take());
+    let mut beside = finish_child(beside, CHILD_BUDGET);
+    beside.stdout = beside_lines.finish();
+    drop(first.stdin.take());
+    let mut first = finish_child(first, CHILD_BUDGET);
+    first.stdout = first_lines.finish();
+
+    assert!(runs, "the first instance runs\n{}", describe(&first));
+    assert!(
+        first.status.success(),
+        "and ends well\n{}",
+        describe(&first)
+    );
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        refused.status.code() == Some(1)
+            && said.contains("does not open 1 of this launch's links: undeclared scheme"),
+        "the refused launch fails and says why\n{}",
+        describe(&refused)
+    );
+    assert!(
+        opened.status.success() && String::from_utf8_lossy(&opened.stdout).contains(HANDED_ON_LINE),
+        "the launch whose link opens ends well\n{}",
+        describe(&opened)
+    );
+    assert!(
+        runs_beside,
+        "a launch past what is handed on runs on its own\n{}",
+        describe(&beside)
+    );
+}
+
 /// A session bus of the case's own, which activates no service.
 struct SessionBus {
     daemon: Child,
@@ -727,6 +801,7 @@ pub(crate) fn child() {
                     .title("native linux")
                     .application_identity(identity),
             )
+            .declares(DECLARES)
             .single_instance(one_instance)
             .on_ready(move |handle, _| {
                 drop(
@@ -761,6 +836,11 @@ pub(crate) fn child() {
             })
         }
     });
+    if let Err(refused @ flui_app::LaunchError::LinksRefused { .. }) = &result {
+        // As a `main` that returns the error ends.
+        eprintln!("{refused}");
+        std::process::exit(1);
+    }
     result.expect("the application runs, paints and quits");
     if one_instance && log.count_containing("another instance took this launch") > 0 {
         println!("{HANDED_ON_LINE}");
@@ -782,9 +862,16 @@ fn run_child(session: &[(&str, &str)], budget: Duration) -> Output {
 
 /// Start this binary's [`CHILD_CASE`] in a session that names only `session`.
 fn spawn_child(session: &[(&str, &str)]) -> Child {
+    spawn_child_opening(session, &[])
+}
+
+/// [`spawn_child`], launched with `links` to open. Each is the value of a `--skip` flag, which
+/// the test harness reads as a case to leave out and the application as an argument like any.
+fn spawn_child_opening(session: &[(&str, &str)], links: &[&str]) -> Child {
     let mut command = Command::new(std::env::current_exe().expect("the test binary's path"));
     command
         .args([CHILD_CASE, "--exact", "--nocapture", "--test-threads=1"])
+        .args(links.iter().flat_map(|link| ["--skip", link]))
         .env(CHILD, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

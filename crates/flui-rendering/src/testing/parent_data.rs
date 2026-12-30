@@ -59,7 +59,7 @@ impl ParentDataSeed {
             Self::Box(data) => Box::new(data.clone()),
             Self::SliverPhysical(data) => Box::new(data.clone()),
             Self::SliverMultiBoxAdaptor(data) => Box::new(data.clone()),
-            Self::Table(data) => Box::new(data.clone()),
+            Self::Table(data) => Box::new(*data),
         }
     }
 }

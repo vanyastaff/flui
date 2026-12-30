@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::pipeline::handle::AttachmentEpoch;
 
-use super::{PipelineOwner, baseline_reads::KeptReads};
+use super::PipelineOwner;
 
 /// Private allocation identity shared by one owner and its relocation tokens.
 #[derive(Debug)]
@@ -63,9 +63,6 @@ pub struct DetachedRenderSubtrees {
     /// The nodes of the batch a split took a child from: reattached, they owe a layout the
     /// closed interval could not mark them for.
     split_from: Vec<RenderId>,
-    /// What layouts inside the batch read across a relayout boundary. The boxes keep the
-    /// geometry those layouts gave them, so the reads stay true and come back with the nodes.
-    baseline_reads: KeptReads,
 }
 
 impl DetachedRenderSubtrees {
@@ -156,8 +153,7 @@ pub enum AttachRenderSubtreesError {
 #[non_exhaustive]
 pub struct AttachRenderSubtreesFailure {
     kind: AttachRenderSubtreesError,
-    /// Boxed so that a call that succeeds does not return the room of a token.
-    token: Box<DetachedRenderSubtrees>,
+    token: DetachedRenderSubtrees,
 }
 
 impl AttachRenderSubtreesFailure {
@@ -169,12 +165,12 @@ impl AttachRenderSubtreesFailure {
 
     /// Recovers the token so the caller can retry or release it.
     pub fn into_token(self) -> DetachedRenderSubtrees {
-        *self.token
+        self.token
     }
 
     /// Splits the failure into its error and recoverable token.
     pub fn into_parts(self) -> (AttachRenderSubtreesError, DetachedRenderSubtrees) {
-        (self.kind, *self.token)
+        (self.kind, self.token)
     }
 }
 
@@ -219,8 +215,7 @@ pub enum ReleaseDetachedRenderSubtreesError {
 #[non_exhaustive]
 pub struct ReleaseDetachedRenderSubtreesFailure {
     kind: ReleaseDetachedRenderSubtreesError,
-    /// Boxed so that a call that succeeds does not return the room of a token.
-    token: Box<DetachedRenderSubtrees>,
+    token: DetachedRenderSubtrees,
 }
 
 impl ReleaseDetachedRenderSubtreesFailure {
@@ -232,12 +227,12 @@ impl ReleaseDetachedRenderSubtreesFailure {
 
     /// Recovers the token so the caller can retry or reattach it.
     pub fn into_token(self) -> DetachedRenderSubtrees {
-        *self.token
+        self.token
     }
 
     /// Splits the failure into its error and recoverable token.
     pub fn into_parts(self) -> (ReleaseDetachedRenderSubtreesError, DetachedRenderSubtrees) {
-        (self.kind, *self.token)
+        (self.kind, self.token)
     }
 }
 
@@ -340,8 +335,8 @@ impl PipelineOwner {
         }
         self.scheduler.evict(&membership);
         self.layout_poison.evict(&membership);
-        // A root's reader is the parent it left.
-        let baseline_reads = self.baseline_reads.take(&membership, root_ids);
+        // The baselines read inside the batch stay recorded: the boxes keep the geometry those reads
+        // gave them, and one that takes the constraints it had does not read again.
         self.semantics_regions.kept.evict(&membership);
 
         // The owner root has no parent edge, so nothing above cleared it.
@@ -361,7 +356,6 @@ impl PipelineOwner {
             vacated_owner_root,
             semantics_root_vacated_before,
             split_from: Vec::new(),
-            baseline_reads,
         })
     }
 
@@ -427,7 +421,6 @@ impl PipelineOwner {
             record.root_index = stays[record.root_index]
                 .expect("BUG: a node outside the split subtrees is under a root that stays");
         }
-        let baseline_reads = token.baseline_reads.split_off(&membership, root_ids);
         let vacated_owner_root = token
             .vacated_owner_root
             .take_if(|root| membership.contains(*root));
@@ -439,7 +432,6 @@ impl PipelineOwner {
             vacated_owner_root,
             semantics_root_vacated_before: token.semantics_root_vacated_before,
             split_from,
-            baseline_reads,
         })
     }
 
@@ -500,10 +492,7 @@ impl PipelineOwner {
         token: DetachedRenderSubtrees,
     ) -> Result<(), AttachRenderSubtreesFailure> {
         if let Err(kind) = self.validate_token_for_attach(&token) {
-            return Err(AttachRenderSubtreesFailure {
-                kind,
-                token: Box::new(token),
-            });
+            return Err(AttachRenderSubtreesFailure { kind, token });
         }
 
         let next_epochs: Vec<_> = token
@@ -546,8 +535,6 @@ impl PipelineOwner {
             }
         }
 
-        self.baseline_reads.restore(token.baseline_reads);
-
         for &parent_id in &token.split_from {
             self.note_render_child_membership_changed(parent_id);
         }
@@ -567,19 +554,16 @@ impl PipelineOwner {
 
         // Detach evicted the queue entries of the boxes marked before it, and the walk from the
         // batch root stops at a box that takes the constraints it had. Each entry was that of a
-        // marked relayout boundary, so marking those queues the same work again.
-        let mut queued = false;
+        // marked relayout boundary, so marking those queues the same work again. The marks of the
+        // roots asked for the frame.
         for record in &token.nodes {
             if self
                 .render_tree
                 .get(record.render_id)
                 .is_some_and(|node| node.needs_layout() && node.is_relayout_boundary())
             {
-                queued |= self.commit_needs_layout(record.render_id);
+                let _ = self.commit_needs_layout(record.render_id);
             }
-        }
-        if queued {
-            self.scheduler.notify_visual_update();
         }
         Ok(())
     }
@@ -626,10 +610,7 @@ impl PipelineOwner {
         token: DetachedRenderSubtrees,
     ) -> Result<(), ReleaseDetachedRenderSubtreesFailure> {
         if let Err(kind) = self.validate_token_for_release(&token) {
-            return Err(ReleaseDetachedRenderSubtreesFailure {
-                kind,
-                token: Box::new(token),
-            });
+            return Err(ReleaseDetachedRenderSubtreesFailure { kind, token });
         }
         Ok(())
     }

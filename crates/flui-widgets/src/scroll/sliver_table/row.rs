@@ -10,12 +10,11 @@ use flui_foundation::geometry::Radius;
 use flui_objects::{ColumnContent, RenderTable, TrackSize};
 use flui_painting::styling::{BorderSide, BoxDecoration, TableBorder};
 use flui_painting::typography::TextBaseline;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::{CellPosition, SemanticsConfiguration, SemanticsRole};
 use flui_view::element::ElementKind;
-use flui_view::{BoxedView, RenderObjectContext, RenderView, View, ViewExt as _};
+use flui_view::{BoxedView, ConfiguredView, RenderObjectContext, View, ViewExt as _};
 
 use crate::layout::{TableCell, TableRow, identified_cells, square_up_to};
 use crate::{Directionality, Semantics};
@@ -24,7 +23,7 @@ use crate::{Directionality, Semantics};
 #[derive(Clone, Debug)]
 pub(super) struct Columns {
     pub(super) sizes: Rc<[TrackSize]>,
-    pub(super) content: Rc<ColumnContent>,
+    pub(super) content: ColumnContent,
     pub(super) vertical_alignment: TableCellVerticalAlignment,
     pub(super) text_baseline: Option<TextBaseline>,
     /// The border of the whole table.
@@ -72,44 +71,30 @@ impl RowOfTable {
             row_index,
         }
     }
+}
+
+impl ConfiguredView for RowOfTable {
+    type Protocol = BoxProtocol;
+    type Render = RenderTable;
 
     fn configure(
         &self,
-        table: &mut RenderTable,
         ctx: &RenderObjectContext<'_>,
-    ) -> RenderUpdateImpact {
-        let sizes = self.columns.sizes.iter().cloned().enumerate();
-        table.set_column_count(self.columns.sizes.len())
-            | table.set_column_widths(sizes.collect())
-            | table.set_default_vertical_alignment(self.columns.vertical_alignment)
-            | table.set_text_baseline(self.columns.text_baseline)
-            | table.set_border(self.border.as_ref().map(|border| border.outer))
-            | table.set_line_above(self.border.as_ref().is_some_and(|border| border.line_above))
-            | table.set_line_below(self.border.as_ref().is_some_and(|border| border.line_below))
-            | table.set_row_decorations(vec![self.decoration.clone()])
-            | table.set_text_direction(Directionality::of_render_object(ctx))
-            | table.set_shared_content(Some(Rc::clone(&self.columns.content)))
-            | table.set_row_index(self.row_index)
-    }
-}
-
-impl RenderView for RowOfTable {
-    type Protocol = BoxProtocol;
-    type RenderObject = RenderTable;
-
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderTable {
-        let mut table = RenderTable::new(self.columns.sizes.len());
-        // A render object that is not in a tree has no mark to make.
-        let _ = self.configure(&mut table, ctx);
-        table
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut RenderTable,
-    ) -> RenderUpdateImpact {
-        self.configure(render_object, ctx)
+        _shown: Option<&RenderTable>,
+    ) -> RenderTable {
+        let border = self.border.as_ref();
+        RenderTable::new(Rc::clone(&self.columns.sizes))
+            .with_vertical_alignment(self.columns.vertical_alignment)
+            .with_text_baseline(self.columns.text_baseline)
+            .with_border(border.map(|border| border.outer))
+            .with_rows_around(
+                border.is_some_and(|border| border.line_above),
+                border.is_some_and(|border| border.line_below),
+            )
+            .with_row_decorations(vec![self.decoration.clone()])
+            .with_text_direction(Directionality::of_render_object(ctx))
+            .with_shared_content(Some(self.columns.content.clone()))
+            .with_row_index(self.row_index)
     }
 
     fn has_children(&self) -> bool {
