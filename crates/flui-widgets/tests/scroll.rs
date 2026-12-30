@@ -61,9 +61,9 @@ use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec,
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
-    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, GestureDetector, NestedScroll,
-    ScrollController, ScrollView, SharedScrollPhysics, SingleChildScrollView, SizedBox, Text,
-    Transform, Wrap,
+    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, DragSlot, GestureDetector,
+    NestedScroll, ScrollController, ScrollView, SharedScrollPhysics, SingleChildScrollView,
+    SizedBox, Text, Transform, Wrap,
 };
 
 /// The point `(x, y)` of the window.
@@ -5942,7 +5942,7 @@ pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narro
             .wraps_first(true)
             .child(boxes);
         let swiped = GestureDetector::new()
-            .on_horizontal_drag_update(move |_ctx, _details| told.set(true))
+            .drag(DragSlot::horizontal().on_update(move |_ctx, _details| told.set(true)))
             .child(view);
         let mut t = show(width, 200.0, swiped);
         assert_eq!(controller.max_scroll_extent(), scrolled, "{width}");
@@ -5959,7 +5959,7 @@ pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narro
             heard,
             "{width}: the drag reached the outer one"
         );
-        assert_eq!(controller.offset() > 0.0, !heard, "{width}: it scrolled");
+        assert_eq!(controller.pixels() > 0.0, !heard, "{width}: it scrolled");
         t.finish();
     }
 }
