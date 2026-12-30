@@ -53,7 +53,8 @@ const UNBOUNDED: (f64, f64) = (300.0, 150.0);
 /// ```
 #[derive(Clone, StatefulView)]
 pub struct NativeView {
-    source: NativeViewSource,
+    /// `None` where there is nothing to show yet, and the placeholder stands.
+    source: Option<NativeViewSource>,
     placeholder: Child,
     on_event: Option<ValueCallback<NativeViewEvent>>,
     focus_node: Option<Rc<FocusNode>>,
@@ -66,6 +67,12 @@ impl NativeView {
     #[must_use]
     #[track_caller]
     pub fn new(source: NativeViewSource) -> Self {
+        Self::of(Some(source))
+    }
+
+    /// The view `source` makes, or its placeholder alone.
+    #[track_caller]
+    pub(crate) fn of(source: Option<NativeViewSource>) -> Self {
         Self {
             source,
             placeholder: Child::empty(),
@@ -286,12 +293,14 @@ impl StatefulView for NativeView {
             on_event: RefCell::new(self.on_event.clone()),
             writer: ctx.writer_source(),
         });
-        match open(ctx, &self.source, &stands, &heard) {
-            Ok(view) => {
+        let opened = self.source.as_ref();
+        match opened.map(|source| open(ctx, source, &stands, &heard)) {
+            None => {}
+            Some(Ok(view)) => {
                 let is_first = heard.view.set(view).is_ok();
                 debug_assert!(is_first, "BUG: a widget opens one view");
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 // After the frame: a build writes no signal.
                 let heard = Rc::downgrade(&heard);
                 if let Some(frame) = ctx.post_frame_handle() {

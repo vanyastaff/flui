@@ -5,7 +5,7 @@
 //! table is a command, `flui drive <group> <member>`, whose flags come from the schema of the
 //! method's parameters ([`flag`]), and `flui drive call <method> --params <json>` takes any
 //! method whole. A call of the app goes through `flui_driver`, which composes the gestures an
-//! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`) goes to the
+//! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`, `app.check`) goes to the
 //! run's own endpoint.
 //!
 //! What a call leaves in a window (a clock's rate, a recording, a contact down) is held by the

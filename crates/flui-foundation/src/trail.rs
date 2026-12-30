@@ -102,7 +102,7 @@ fn is_crate_dir(dir: &str, name: &str) -> bool {
 
 /// The framework's crates, by the name of their package: what a [`type_name`](std::any::type_name)
 /// and a path are compared with, so an application named `flui-notes` is an application.
-const FRAMEWORK_CRATES: [&str; 30] = [
+const FRAMEWORK_CRATES: [&str; 31] = [
     "flui-animation",
     "flui-app",
     "flui-assets",
@@ -132,6 +132,7 @@ const FRAMEWORK_CRATES: [&str; 30] = [
     "flui-system",
     "flui-testing",
     "flui-view",
+    "flui-webview",
     "flui-widgets",
 ];
 

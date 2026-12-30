@@ -404,6 +404,60 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
         t.finish();
     }
 }
+/// A toolbar under the line that the window's end pushes up over the room kept for
+/// the handle still points its arrow at the line.
+///
+/// Red-check: tell the look the handle's foot in place of the line.
+/// ```diff
+/// /crates/flui-widgets/src/text/selection_menu/toolbar.rs
+/// -            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom() - HANDLE_ROOM),
+/// +            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+/// ```
+pub fn a_toolbar_pushed_over_the_handle_still_points_at_the_line() {
+    let shown = |height| {
+        let mut t = app(
+            Brightness::Light,
+            TextDirection::Ltr,
+            TargetPlatform::iOS,
+            400,
+            1.0,
+            height,
+            Align::new(Alignment::TOP_CENTER)
+                .child(SelectionArea::new(Text::new("alpha beta gamma")))
+                .boxed(),
+        );
+        long_press_middle(&mut t);
+        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let word = highlight(&mut t, 1.0);
+        let [(body, _)] = found.bars.as_slice() else {
+            panic!("the toolbar draws one bar: {found:?}");
+        };
+        let body = *body;
+        t.finish();
+        (body, word, found.arrows)
+    };
+    let (free, _, _) = shown(300);
+    // The window keeps 8 px under the box, which ends 7 px under the bar; fourteen
+    // pixels less than that push the box up by fourteen, over the handle's room.
+    let height = (free.bottom() + 7.0 + 8.0 - 14.0).ceil();
+    let (body, word, arrows) = shown(height as u32);
+    let pushed = free.top() - body.top();
+    assert!(
+        pushed > 12.0 && pushed < 18.0 && body.top() - 7.0 > word.bottom(),
+        "the bar moved up by {pushed} and covers no word: {body:?}, {word:?}"
+    );
+    let [arrow] = arrows.as_slice() else {
+        panic!("the toolbar draws one arrow: {arrows:?}");
+    };
+    let [_, tip, _] = arrow.as_slice() else {
+        panic!("the arrow is a triangle: {arrow:?}");
+    };
+    assert!(
+        near(tip.y, body.top() - 7.0) && near(tip.x, word.center().x),
+        "the arrow points up at the word {word:?}: {arrow:?}, bar {body:?}"
+    );
+}
+
 /// A window with room for the toolbar on neither side of the line, the
 /// toolbar placed over it and under it: the bar covers the selection and
 /// draws no arrow, which would point away from it.

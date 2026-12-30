@@ -10,16 +10,21 @@
 //! content stands and one of whose children changed takes the change instead
 //! where it can ([`grown`]): a bound is four extremes, and a child that held
 //! none of them, or held one a neighbour holds too, can leave without the
-//! rest being read. That keeps a small change deep in a wide tree at the
+//! rest being read. Where one cannot, a long parent is folded over what runs of its
+//! slots draw ([`runs`]). That keeps a small change deep in a wide tree at the
 //! cost of its depth.
+
+mod runs;
 
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
+use self::runs::RunsBeside;
+pub(crate) use self::runs::SlotRuns;
 use super::content::{Entry, EntryIndex};
 use super::footprint::PatchFacts;
 use super::geometry::{Geometry, Links, Reach, Scope};
-use super::id::NodeKey;
+use super::id::{NodeKey, SceneVersionId};
 use super::table::TableCost;
 use super::version::{Address, NodeRecord, VersionInner};
 
@@ -31,6 +36,8 @@ pub(super) struct BoundsRefit {
     waiting: BinaryHeap<Waiting>,
     /// The children of the node being refitted that changed in it.
     changed: Vec<NodeKey>,
+    /// What runs of the slots of the parents folded last draw.
+    runs: RunsBeside,
 }
 
 /// One reason to refit a node. The order is the one the heap serves them in:
@@ -68,6 +75,7 @@ impl BoundsRefit {
         reads: &mut u64,
     ) {
         self.waiting.clear();
+        self.runs.start(base, next);
         for &key in facts.touched.as_slice() {
             let kept = match (base.record(key), next.record(key)) {
                 (Some(before), Some(after)) => Arc::ptr_eq(before.content(), after.content()),
@@ -105,8 +113,16 @@ impl BoundsRefit {
                 self.waiting.pop();
             }
             let taken = match why {
-                Why::Child(_) => grown(base, next, node, &self.changed, reads),
-                Why::Content => None,
+                // A child costs its chain here and one step of the fold there.
+                Why::Child(_) if self.changed.len() * 2 < structural_len(next, node) => {
+                    self.runs.mark(next, node, &self.changed);
+                    grown(base, next, node, &self.changed, reads)
+                        .or_else(|| self.runs.fold(next, node, reads))
+                }
+                Why::Child(_) | Why::Content => {
+                    self.runs.forget(node);
+                    None
+                }
             };
             let scope = taken.unwrap_or_else(|| {
                 let geometry = Geometry::new(next);
@@ -132,6 +148,11 @@ impl BoundsRefit {
         }
     }
 
+    /// The version the last run brought up to date is applied as `id`.
+    pub(super) fn applied(&mut self, id: SceneVersionId) {
+        self.runs.applied(id);
+    }
+
     /// Queues `node`, unless `next` holds it no more.
     fn push(&mut self, next: &VersionInner, node: NodeKey, why: Why) {
         if let Some(record) = next.record(node) {
@@ -149,6 +170,12 @@ impl BoundsRefit {
             self.push(next, parent, Why::Child(child));
         }
     }
+}
+
+/// How many effects and slots `node`'s content holds.
+fn structural_len(next: &VersionInner, node: NodeKey) -> usize {
+    next.record(node)
+        .map_or(0, |record| record.content().structural().len())
 }
 
 /// `node`'s scope once its `changed` children draw where `next` has them,
@@ -174,10 +201,6 @@ fn grown(
         .record(node)
         .expect("BUG: a node whose bounds are refitted is in its version");
     let content = record.content();
-    // A child costs its chain here and one step of the fold there.
-    if changed.len() * 2 >= content.structural().len() {
-        return None;
-    }
     let held = record.scope();
     let mut scope = held;
     for &child in changed {

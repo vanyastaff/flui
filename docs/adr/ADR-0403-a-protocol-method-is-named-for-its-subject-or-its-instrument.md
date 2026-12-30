@@ -814,7 +814,7 @@ shipped server have it until the record named in "Context" decides it.
 ### Confirmation
 
 Two changes built this record: the names, events and conventions with protocol 0.43, and
-`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95.
+`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95 and `app.check` with 0.97.
 `docs/gaps.md` has a bullet for the `Tester` verb table of §3, one for §5 and one for the version of the
 application in §6.
 
