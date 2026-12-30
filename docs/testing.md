@@ -1600,6 +1600,13 @@ shortcut with the controller. A failure prints the shortest list of steps `propt
 found becomes a row of `editable_text_history`, not a kept seed. A new method of the controller is a `Step`
 of the model.
 
+`crates/flui-widgets/tests/router_model.rs` holds a mounted `Router` to a list of entries. Navigations
+through the Router's handle, a run's, a page's and the system's Back come with frames between them or none,
+so that an edit meets a transition the one before it started. The stack and what a call answered are
+compared after each, and at rest the pages and the popups that are mounted: a page kept is the one that was
+there. A new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what stays is a rule of its
+`Model`.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or

@@ -301,6 +301,8 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
+#[path = "router_model.rs"]
+mod router_model;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
 mod router_refusals;

@@ -2342,3 +2342,74 @@ fn an_outlet_takes_its_run_over_though_an_earlier_page_panics_as_it_goes() {
     settle(&mut app.t);
     assert_eq!(app.router.stack().len(), before - 1);
 }
+
+/// A page dismissed under another takes the popups over it, and the last page of a run those over
+/// the shell. A page below it in the run is under none.
+#[test]
+fn a_dismissed_page_takes_its_popups_with_it() {
+    let (index, privacy) = (SettingsRoute::Index, SettingsRoute::Privacy);
+    let stack = vec![
+        AppRoute::Home,
+        settings(index.clone()),
+        settings(privacy.clone()),
+    ];
+    let opened = |stack: &[AppRoute]| {
+        let (mut t, seen, _) = open(stack.to_vec());
+        let popup = seen.inner_page(&privacy).push_popup(popup());
+        assert!(popup.is_ok(), "the page is on the stack");
+        settle(&mut t);
+        assert_eq!(seen.outer_pages(), 3, "home, the shell and the popup");
+        (t, seen)
+    };
+
+    let (mut t, seen) = opened(&stack);
+    let (_, shell) = seen.top_shell();
+    assert_eq!(seen.router().push(AppRoute::Login), Ok(()));
+    settle(&mut t);
+    assert_eq!(shell.dismiss(), Ok(true));
+    settle(&mut t);
+    assert_eq!(seen.stack(), [AppRoute::Home, AppRoute::Login]);
+    assert_eq!(seen.outer_pages(), 2, "no popup is left of the shell");
+
+    let (mut t, seen) = opened(&stack);
+    assert_eq!(seen.inner_page(&privacy).dismiss(), Ok(true));
+    settle(&mut t);
+    assert_eq!(seen.stack(), stack[..2]);
+    assert_eq!(seen.outer_pages(), 2, "no popup is left over the shell");
+
+    let (mut t, seen) = opened(&stack);
+    // A covered page builds once it is shown, so the handle is taken after a page below it is.
+    let covered = seen.inner_page(&index);
+    assert_eq!(covered.dismiss(), Ok(true));
+    settle(&mut t);
+    assert_eq!(seen.stack(), [AppRoute::Home, settings(privacy.clone())]);
+    assert_eq!(seen.outer_pages(), 3, "the popup is of the page shown");
+}
+
+/// A `go` takes the popups under the pages it takes off, however many it adds. A `replace` is of
+/// one page and leaves those below it.
+#[test]
+fn a_go_leaves_no_popup_under_the_page_it_puts_in_place_of_another() {
+    let covered = || {
+        let (mut t, seen, _) = open(vec![AppRoute::Home]);
+        drop(seen.outer().push(popup()));
+        settle(&mut t);
+        assert_eq!(seen.router().push(AppRoute::Login), Ok(()));
+        settle(&mut t);
+        assert_eq!(seen.outer_pages(), 3, "a push keeps the popup of home");
+        (t, seen)
+    };
+
+    for location in ["/settings", "/settings/privacy", "/"] {
+        let (mut t, seen) = covered();
+        assert_eq!(seen.router().go(location), Ok(()));
+        settle(&mut t);
+        let shown = if location == "/" { 1 } else { 2 };
+        assert_eq!(seen.outer_pages(), shown, "{location}");
+    }
+
+    let (mut t, seen) = covered();
+    assert_eq!(seen.router().replace(other()), Ok(()));
+    settle(&mut t);
+    assert_eq!(seen.outer_pages(), 3, "a replacement keeps it");
+}
