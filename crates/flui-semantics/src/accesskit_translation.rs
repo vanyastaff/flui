@@ -1064,6 +1064,21 @@ pub(crate) fn to_published_node(
     if is_root && data.attrs.role == SemanticsRole::None && is_nothing_else {
         node.set_role(Role::Window);
     }
+    // What the tooltip of a control says is its name where nothing else names it, as `title` is in
+    // HTML-AAM: an icon says nothing by itself. Words that are the name are not said again.
+    if let Some(tooltip) = data.attrs.rare().tooltip.as_deref() {
+        let is_named = node.label().is_some()
+            || !node.labelled_by().is_empty()
+            || !data.children.is_empty()
+            || node.role() == Role::Label
+            || prohibits_name(data.attrs.role);
+        if !is_named {
+            node.set_label(tooltip);
+        }
+        if node.label() == Some(tooltip) {
+            node.clear_tooltip();
+        }
+    }
     // A group is not named by what is in it (ARIA 1.2, "name from: author"),
     // so one that holds presses or commands and has no name says nothing.
     if node.role() == Role::Group

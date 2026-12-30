@@ -1,0 +1,424 @@
+//! [`Tip`]: when the tooltip of one view shows, and the overlay entry it shows in.
+//!
+//! Everything that happens to the view changes one of the [`Reasons`] and calls
+//! [`Tip::reconsider`], which alone opens, waits and closes. So no order of events leaves a tip
+//! that nothing holds open, or a wait that nothing asked for.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use flui_foundation::TextDirection;
+use flui_foundation::panic::FirstPanic;
+use flui_interaction::focus::{FocusManager, GlobalKeyRegistration, KeyEventResult};
+use flui_layer::LayerLink;
+use flui_objects::SubtreeAnchor;
+use flui_platform::input::keyboard::{ImeComposition, Key, KeyState, NamedKey};
+use flui_rendering::pipeline::PipelineCell;
+use flui_scheduler::{AsyncDriver, Instant, TaskToken, TimerHandle};
+use flui_view::BoxedView;
+use flui_view::prelude::*;
+
+use super::{TooltipLook, layer};
+use crate::overlay::{InsertPosition, OverlayEntry, OverlayHandle};
+use crate::popup_menu::{rect_in_overlay, rect_in_root};
+
+/// How long a tip stays once the pointer left, so that it can go over to the tip itself (WCAG
+/// 1.4.13, "hoverable"). Flutter's `RawTooltip.dismissDelay`.
+const WAY_TO_THE_TIP: Duration = Duration::from_millis(100);
+/// How long after one tip closed the next shows without a wait: the user reads along a toolbar.
+const STILL_READING: Duration = Duration::from_millis(300);
+
+/// Why the tip is to show. It does while one of them holds, unless the user sent it away.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Reasons {
+    /// The pointer is over the view.
+    pub(super) hovered: bool,
+    /// The pointer is over the tip.
+    pub(super) reading: bool,
+    /// The keyboard or assistive technology brought the focus into the view.
+    pub(super) focused: bool,
+    /// A finger rests on the view.
+    pub(super) held: bool,
+    /// Assistive technology asked for it.
+    pub(super) asked: bool,
+}
+
+impl Reasons {
+    /// Those that wait for nothing: the user has already gone to the view.
+    const fn at_once(self) -> bool {
+        self.focused || self.held || self.asked
+    }
+}
+
+/// What a tip needs of the presentation its view is mounted in.
+pub(super) struct Site {
+    pub(super) overlay: Option<OverlayHandle>,
+    pub(super) pipeline: Option<PipelineCell>,
+    pub(super) focus: Rc<FocusManager>,
+    /// `None` in a tree no runtime drives: nothing is waited for there.
+    pub(super) clock: Option<(AsyncDriver, TimerHandle)>,
+}
+
+/// What the tip says and how, as of the last build of its view.
+#[derive(Clone)]
+pub(super) struct Said {
+    pub(super) message: Rc<str>,
+    pub(super) look: TooltipLook,
+    pub(super) direction: TextDirection,
+    /// How long the pointer rests on the view before the tip shows.
+    pub(super) hover_delay: Duration,
+    /// How long the tip stays once the finger that held the view lifted.
+    pub(super) reading_time: Duration,
+}
+
+struct Shown {
+    entry: OverlayEntry,
+    /// Hears Escape before the focused view does.
+    _escape: Option<GlobalKeyRegistration>,
+}
+
+/// What a wait ends in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Show,
+    Hide,
+}
+
+/// The tooltip of one mounted view.
+pub(super) struct Tip {
+    this: Weak<Tip>,
+    /// The leader around the view, which the tip follows.
+    pub(super) link: LayerLink,
+    pub(super) target: SubtreeAnchor,
+    pub(super) site: RefCell<Option<Site>>,
+    pub(super) said: RefCell<Said>,
+    reasons: Cell<Reasons>,
+    /// The user sent the tip away, or pressed the view: it stays away until a new reason comes.
+    is_dismissed: Cell<bool>,
+    /// The tip of a view around this one, which keeps back while this one has the pointer or the
+    /// focus.
+    around: RefCell<Weak<Tip>>,
+    /// Tips of views inside this one that have the pointer, and that have the focus.
+    covered: [Cell<usize>; 2],
+    wait: RefCell<Option<(Then, TaskToken)>>,
+    shown: RefCell<Option<Shown>>,
+}
+
+impl Tip {
+    pub(super) fn new(said: Said) -> Rc<Self> {
+        Rc::new_cyclic(|this| Self {
+            this: Weak::clone(this),
+            link: LayerLink::new(),
+            target: SubtreeAnchor::new(),
+            site: RefCell::new(None),
+            said: RefCell::new(said),
+            reasons: Cell::default(),
+            is_dismissed: Cell::new(false),
+            around: RefCell::new(Weak::new()),
+            covered: Default::default(),
+            wait: RefCell::new(None),
+            shown: RefCell::new(None),
+        })
+    }
+
+    /// The tip of the nearest view around this one that has a tooltip too.
+    pub(super) fn inside(&self, around: Option<Weak<Tip>>) {
+        let around = around.unwrap_or_default();
+        let before = self.around.replace(Weak::clone(&around));
+        if Weak::ptr_eq(&before, &around) {
+            return;
+        }
+        let reasons = self.reasons.get();
+        for (axis, has) in [reasons.hovered, reasons.focused].into_iter().enumerate() {
+            if has {
+                before.upgrade().inspect(|tip| tip.let_go(axis));
+                around.upgrade().inspect(|tip| tip.cover(axis, true));
+            }
+        }
+    }
+
+    /// Changes why the tip is to show.
+    pub(super) fn because(&self, change: impl FnOnce(&mut Reasons)) {
+        let before = self.reasons.get();
+        let mut now = before;
+        change(&mut now);
+        if now == before {
+            return;
+        }
+        self.reasons.set(now);
+        let comes = (now.hovered && !before.hovered)
+            || (now.focused && !before.focused)
+            || (now.held && !before.held)
+            || (now.asked && !before.asked);
+        if comes {
+            self.is_dismissed.set(false);
+        }
+        // The view around keeps back first, so only one of the two begins to wait.
+        if let Some(around) = self.around() {
+            if now.hovered != before.hovered {
+                around.cover(0, now.hovered);
+            }
+            if now.focused != before.focused {
+                around.cover(1, now.focused);
+            }
+        }
+        self.reconsider(before);
+    }
+
+    fn around(&self) -> Option<Rc<Tip>> {
+        self.around.borrow().upgrade()
+    }
+
+    /// A view inside this one took the pointer (`0`) or the focus (`1`), or let it go.
+    fn cover(&self, axis: usize, covers: bool) {
+        let count = &self.covered[axis];
+        count.set(if covers {
+            count.get().saturating_add(1)
+        } else {
+            count.get().saturating_sub(1)
+        });
+        self.reconsider(self.reasons.get());
+    }
+
+    /// [`Self::cover`] ends as the view inside goes away, which is in the middle of a build: the tip
+    /// waits, also where the user reads along.
+    fn let_go(&self, axis: usize) {
+        let count = &self.covered[axis];
+        count.set(count.get().saturating_sub(1));
+        if self.is_wanted() && !self.is_shown() {
+            let delay = self.said.borrow().hover_delay.max(WAY_TO_THE_TIP);
+            self.after(delay, Then::Show);
+        }
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.own_reasons() != Reasons::default()
+            && !self.is_dismissed.get()
+            && !self.said.borrow().message.is_empty()
+    }
+
+    /// The reasons that no view inside this one has taken over.
+    fn own_reasons(&self) -> Reasons {
+        let mut reasons = self.reasons.get();
+        reasons.hovered &= self.covered[0].get() == 0;
+        reasons.focused &= self.covered[1].get() == 0;
+        reasons
+    }
+
+    /// Shows, hides or waits, as the reasons are now. `before` are those that held until then.
+    fn reconsider(&self, before: Reasons) {
+        let reasons = self.own_reasons();
+        let is_wanted = self.is_wanted();
+        match (is_wanted, self.is_shown()) {
+            (true, true) | (false, false) => drop(self.wait.take()),
+            (true, false) => {
+                if reasons.at_once() || self.reads_along() {
+                    self.show();
+                } else {
+                    let delay = self.said.borrow().hover_delay;
+                    self.after(delay, Then::Show);
+                }
+            }
+            (false, true) => {
+                if self.is_dismissed.get() || before.focused {
+                    self.hide();
+                } else if before.held {
+                    let time = self.said.borrow().reading_time;
+                    self.after(time, Then::Hide);
+                } else {
+                    self.after(WAY_TO_THE_TIP, Then::Hide);
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_shown(&self) -> bool {
+        self.shown.borrow().is_some()
+    }
+
+    /// Whether another tip is open or has just closed.
+    fn reads_along(&self) -> bool {
+        let site = self.site.borrow();
+        let Some(site) = site.as_ref() else {
+            return false;
+        };
+        let now = site.clock.as_ref().map(|(_, timer)| timer.now());
+        site.overlay
+            .as_ref()
+            .zip(now)
+            .is_some_and(|(overlay, now)| overlay.tips().is_read(now))
+    }
+
+    fn after(&self, time: Duration, then: Then) {
+        if matches!(&*self.wait.borrow(), Some((waited, _)) if *waited == then) {
+            return;
+        }
+        let clock = self
+            .site
+            .borrow()
+            .as_ref()
+            .and_then(|site| site.clock.clone());
+        let clock = clock.filter(|_| !time.is_zero());
+        let Some((driver, timer)) = clock else {
+            self.end_wait(then);
+            return;
+        };
+        let (tip, sleep) = (Weak::clone(&self.this), timer.sleep(time));
+        let task = driver.spawn_local(Box::pin(async move {
+            sleep.await;
+            if let Some(tip) = tip.upgrade() {
+                tip.end_wait(then);
+            }
+        }));
+        drop(self.wait.replace(Some((then, task))));
+    }
+
+    fn end_wait(&self, then: Then) {
+        match then {
+            Then::Show => self.show(),
+            Then::Hide => self.hide(),
+        }
+    }
+
+    fn show(&self) {
+        drop(self.wait.take());
+        if self.is_shown() {
+            return;
+        }
+        let Some((overlay, focus)) = self.site.borrow().as_ref().and_then(|site| {
+            let overlay = site.overlay.clone()?;
+            Some((overlay, Rc::clone(&site.focus)))
+        }) else {
+            return;
+        };
+        let Some(placed) = self.place() else {
+            return;
+        };
+        let mut failure = FirstPanic::new();
+        if let Some(open) = overlay.tips().open(&self.this) {
+            failure.contain(|| open.hide());
+        }
+        let tip = Weak::clone(&self.this);
+        let entry = OverlayEntry::new(move |ctx| layer::shown(&tip, placed, ctx));
+        let tip = Weak::clone(&self.this);
+        let escape = focus.register_global_key_handler(Rc::new(move |event| {
+            let is_escape = matches!(event.state, KeyState::Down(_))
+                && event.key == Key::Named(NamedKey::Escape)
+                && event.composition == ImeComposition::Inactive;
+            match tip.upgrade() {
+                Some(tip) if is_escape => {
+                    tip.dismiss();
+                    KeyEventResult::Handled
+                }
+                _ => KeyEventResult::Ignored,
+            }
+        }));
+        drop(self.shown.replace(Some(Shown {
+            entry: entry.clone(),
+            _escape: escape.ok(),
+        })));
+        failure.contain(|| overlay.insert(&entry, &InsertPosition::Top));
+        failure.resume();
+    }
+
+    /// Where the view is in the overlay. `None` before both are laid out.
+    fn place(&self) -> Option<layer::Placed> {
+        let site = self.site.borrow();
+        let site = site.as_ref()?;
+        let (overlay, owner) = (site.overlay.as_ref()?.render_id()?, site.pipeline.as_ref()?);
+        let view = rect_in_overlay(owner, overlay, rect_in_root(owner, &self.target)?)?;
+        let room = owner
+            .try_with_layout(|owner| owner.box_size(overlay))
+            .flatten()?;
+        Some(layer::Placed { view, room })
+    }
+
+    /// The user is done with the tip: it goes at once and stays away until the pointer or the
+    /// focus comes anew.
+    pub(super) fn dismiss(&self) {
+        self.is_dismissed.set(true);
+        self.because(|reasons| {
+            reasons.held = false;
+            reasons.asked = false;
+        });
+        self.reconsider(self.reasons.get());
+    }
+
+    fn hide(&self) {
+        drop(self.wait.take());
+        let Some(shown) = self.shown.take() else {
+            return;
+        };
+        // Its layer goes without an exit event.
+        let mut reasons = self.reasons.get();
+        reasons.reading = false;
+        self.reasons.set(reasons);
+        if let Some(site) = self.site.borrow().as_ref()
+            && let Some(overlay) = &site.overlay
+        {
+            let now = site.clock.as_ref().map(|(_, timer)| timer.now());
+            overlay.tips().closed(&self.this, now);
+        }
+        shown.entry.remove();
+    }
+
+    /// The view was built anew: what shows says what it says now.
+    pub(super) fn say(&self, said: Said) {
+        let is_silent = said.message.is_empty();
+        drop(self.said.replace(said));
+        if is_silent {
+            self.hide();
+        } else if let Some(shown) = &*self.shown.borrow() {
+            shown.entry.mark_needs_build();
+        }
+    }
+
+    /// The view is going away.
+    pub(super) fn retire(&self) {
+        self.hide();
+        self.is_dismissed.set(true);
+        let reasons = self.reasons.take();
+        if let Some(around) = self.around() {
+            for (axis, has) in [reasons.hovered, reasons.focused].into_iter().enumerate() {
+                if has {
+                    around.let_go(axis);
+                }
+            }
+        }
+        drop(self.site.take());
+    }
+
+    /// What the tip shows.
+    pub(super) fn content(&self, ctx: &dyn BuildContext) -> BoxedView {
+        let said = self.said.borrow().clone();
+        (said.look)(&said.message, ctx)
+    }
+}
+
+/// The tips of the views under one overlay: one shows at a time.
+#[derive(Default)]
+pub(crate) struct Tips {
+    open: RefCell<Weak<Tip>>,
+    closed: Cell<Option<Instant>>,
+}
+
+impl Tips {
+    /// `tip` opens: the one that was open before.
+    fn open(&self, tip: &Weak<Tip>) -> Option<Rc<Tip>> {
+        self.open.replace(Weak::clone(tip)).upgrade()
+    }
+
+    fn closed(&self, tip: &Weak<Tip>, at: Option<Instant>) {
+        if Weak::ptr_eq(&self.open.borrow(), tip) {
+            drop(self.open.take());
+        }
+        self.closed.set(at);
+    }
+
+    fn is_read(&self, now: Instant) -> bool {
+        self.open.borrow().upgrade().is_some()
+            || (self.closed.get())
+                .is_some_and(|closed| now.saturating_duration_since(closed) < STILL_READING)
+    }
+}

@@ -10,13 +10,13 @@ use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 /// Publishes its child's laid-out size and placement under `link`, and is
 /// otherwise transparent: it lays out, paints and hit-tests as its child.
 #[derive(Debug, Clone)]
-pub(super) struct ObservedLeader {
+pub(crate) struct ObservedLeader {
     link: LayerLink,
     child: Child,
 }
 
 impl ObservedLeader {
-    pub(super) fn new(link: LayerLink, child: Child) -> Self {
+    pub(crate) fn new(link: LayerLink, child: Child) -> Self {
         Self { link, child }
     }
 }

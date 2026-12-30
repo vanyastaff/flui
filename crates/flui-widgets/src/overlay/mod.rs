@@ -91,6 +91,7 @@ pub use placement::{AnchoredLayout, PlacementArea, PlacementMemory};
 use self::theater::Theater;
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::hidden_scope::HiddenScope;
+use crate::tooltip::Tips;
 
 /// Where [`OverlayHandle::insert`] places a new entry in the bottom → top list.
 ///
@@ -153,6 +154,9 @@ pub(crate) struct OverlayShared {
     /// mounted hands its overlay over this way. Bounded by the elements mounted
     /// over the handle: each leaves its entry when it is disposed.
     waiting: RefCell<Vec<Waiter>>,
+
+    /// The tooltips of the views under this overlay: one shows at a time.
+    tips: Tips,
 }
 
 /// An `Overlay` element waiting for a handle's rebuild slot, with the
@@ -410,8 +414,14 @@ impl OverlayHandle {
                 anchor: SubtreeAnchor::new(),
                 pipeline: RefCell::new(None),
                 waiting: RefCell::new(Vec::new()),
+                tips: Tips::default(),
             }),
         }
+    }
+
+    /// The tooltips that show in this overlay.
+    pub(crate) fn tips(&self) -> &Tips {
+        &self.shared.tips
     }
 
     /// The render node of the [`Overlay`] serving this handle, whose space

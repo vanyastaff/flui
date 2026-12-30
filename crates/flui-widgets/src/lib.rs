@@ -140,6 +140,7 @@ mod stack;
 mod surface_point;
 mod swipe;
 mod text;
+mod tooltip;
 mod transitions;
 mod value_listenable_builder;
 mod video;
@@ -399,6 +400,7 @@ pub use text::{
     ToolbarPagesState, ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold,
     ToolbarUnfoldState,
 };
+pub use tooltip::{RawTooltip, RawTooltipState};
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
     MatrixTransition, PositionedTransition, RotationTransition, ScaleTransition, SizeTransition,

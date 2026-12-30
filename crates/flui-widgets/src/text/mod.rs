@@ -13,7 +13,7 @@ mod placeholder_press;
 mod primary_selection;
 mod replaced;
 mod rich_text;
-mod selection_area;
+pub(crate) mod selection_area;
 mod selection_menu;
 mod selection_style;
 mod spelling;

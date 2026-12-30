@@ -27,7 +27,7 @@ mod mouse_region;
 pub mod node;
 mod offstage;
 mod operation;
-mod over_popups;
+pub(crate) mod over_popups;
 pub(crate) mod page_actions;
 mod pan_claim_region;
 mod press;
