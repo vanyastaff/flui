@@ -80,8 +80,8 @@ pub(crate) fn each_platform_has_its_keys_to_an_end_and_by_word() {
 /// Red-check: take Right for the way on in every text.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -let direction = self.sides_direction(&ordered, selection.anchor());
-/// +let direction = TextDirection::Ltr;
+/// -(memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
+/// +(memory.sides).unwrap_or(TextDirection::Ltr);
 /// ```
 pub(crate) fn an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right() {
     let text = || {
@@ -112,8 +112,9 @@ pub(crate) fn an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right() {
 /// Red-check: turn at each text to its own sides.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -let direction = self.sides_direction(&ordered, selection.anchor());
-/// +let direction = self.sides_direction(&ordered, selection.focus());
+/// -(memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
+/// +(memory.sides.filter(|_| false))
+/// +.unwrap_or_else(|| self.sides_direction(&ordered, selection.focus()));
 /// ```
 pub(crate) fn an_arrow_goes_through_a_text_of_the_other_direction() {
     let texts = || {
