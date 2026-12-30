@@ -1989,8 +1989,8 @@ impl ClosingApp for RunnerApp {
 /// +        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
 /// ```
 ///
-/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the handler
-/// hears `Owner`.
+/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the record
+/// reads `Owner`.
 /// ```diff
 /// src/app/window_control.rs
 /// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
