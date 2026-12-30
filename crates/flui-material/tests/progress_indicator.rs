@@ -58,9 +58,10 @@ fn expected_bars(t: f64) -> [(f64, f64); 2] {
 fn painted_bars(laid: &LaidOut, primary: Color) -> Vec<(f64, f64)> {
     laid.draw_ops()
         .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Rect { rect, paint } if paint.color == primary => {
-                Some((rect.left(), rect.right()))
+        .filter_map(|command| match &command.op {
+            DrawOp::RRect { rrect, paint } if paint.color == primary => {
+                let bar = command.payload(*rrect).rect;
+                Some((bar.left(), bar.right()))
             }
             _ => None,
         })
@@ -201,9 +202,10 @@ fn bars(t: &mut Tester) -> Vec<(f64, f64)> {
     t.frame()
         .shown_commands()
         .into_iter()
-        .filter_map(|shown| match shown.command.op {
-            DrawOp::Rect { rect, paint } if paint.color == primary => {
-                Some((rect.left(), rect.right()))
+        .filter_map(|shown| match &shown.command.op {
+            DrawOp::RRect { rrect, paint } if paint.color == primary => {
+                let bar = shown.command.payload(*rrect).rect;
+                Some((bar.left(), bar.right()))
             }
             _ => None,
         })
@@ -370,12 +372,13 @@ pub fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
         let shown = t.frame().shown_commands();
         let mut seen = [0; 2];
         for shown in shown {
-            let DrawOp::Rect { rect, paint } = shown.command.op else {
+            let DrawOp::RRect { rrect, paint } = &shown.command.op else {
                 continue;
             };
             let Some(of) = colors.iter().position(|color| *color == paint.color) else {
                 continue;
             };
+            let rect = shown.command.payload(*rrect).rect;
             seen[of] += 1;
             assert_eq!(
                 (rect.top(), rect.bottom()),
@@ -421,9 +424,10 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
             .frame()
             .shown_commands()
             .into_iter()
-            .filter_map(|shown| match shown.command.op {
-                DrawOp::Rect { rect, paint } if paint.color == track => {
-                    Some((rect.left(), rect.right()))
+            .filter_map(|shown| match &shown.command.op {
+                DrawOp::RRect { rrect, paint } if paint.color == track => {
+                    let bar = shown.command.payload(*rrect).rect;
+                    Some((bar.left(), bar.right()))
                 }
                 _ => None,
             })

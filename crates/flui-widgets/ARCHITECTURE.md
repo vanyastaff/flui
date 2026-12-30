@@ -1682,11 +1682,11 @@ reach the row builds every row between the viewport and it (ADR-0265). **Tests:*
 
 ### The focus ring is two bands inside the control, shown only for visible focus
 
-**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) sets
+**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) with the control's outline sets
 its `RenderInteractive`'s ring while its node has visible focus (a key, traversal or assistive
 technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
 bands around any child under a `Focus`. The ring is painted after the child and inside the
-control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
+control's box, so a neighbour painted later cannot cover it: an outer band along the outline and an inner band within it, by
 default 2 px black and 3 px white (`FocusRingStyle::BUILT_IN`), so one
 band contrasts with any fill and, alone, covers the area WCAG 2.4.13 asks of a focus indicator (a 2 px band along the edge) on a control of at least 24 by 24 px. The style is inherited from `DefaultFocusRingStyle`; Material's
 `Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
