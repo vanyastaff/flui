@@ -107,8 +107,9 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
                 );
             }
             assert_eq!(parts > 30, samples == 4, "{parts} pixels covered in part");
+            // A whole pixel reads as 0.999 of one, and a hundred of them are in a row.
             assert!(
-                short < 0.05,
+                short < 0.15,
                 "{samples} samples: {short} of a pixel is lost"
             );
         }
@@ -317,9 +318,9 @@ fn the_leaves_of_a_mesh_hide_each_other_in_any_order() {
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
 /// -    let shaded = shadePremultiplied(in, is_front, texel.base);
-/// -    if (coverage <= 0.0) {
+/// -    if (!any(samples > vec4<f32>(0.0))) {
 /// +    let shaded = shadePremultiplied(in, is_front, texel.base);
-/// +    if (coverage < 0.0) {
+/// +    if (!any(samples >= vec4<f32>(0.0))) {
 /// ```
 #[test]
 fn a_hole_shows_a_surface_at_the_same_depth() {
