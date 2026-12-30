@@ -1324,6 +1324,7 @@ fn selection_area_handles() {
         &[
             ("selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end", crate::selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end as fn()),
             ("selection_area_handles::a_text_that_leaves_its_area_publishes_no_end", crate::selection_area_handles::a_text_that_leaves_its_area_publishes_no_end),
+            ("selection_area_handles::a_handle_goes_to_the_text_the_selection_ends_in_after_new_words", crate::selection_area_handles::a_handle_goes_to_the_text_the_selection_ends_in_after_new_words),
             ("selection_area_handles::dragging_a_handle_moves_its_end", crate::selection_area_handles::dragging_a_handle_moves_its_end),
             ("selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles", crate::selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles),
             ("selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay", crate::selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay),

@@ -95,7 +95,8 @@ impl SelectionMembership {
         let hosts = hosted(&placeholders);
         let hosted_before = hosted(&self.entry.placeholders.replace(placeholders));
         self.registry.text_replaced(&self.entry, &old);
-        if is_other && (hosts || hosted_before) {
+        let has_handle = self.entry.handles.get() != (None, None);
+        if is_other && (hosts || hosted_before || has_handle) {
             self.registry.tell(TextsChange::Reworded);
         }
     }

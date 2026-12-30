@@ -1026,7 +1026,8 @@ pub(super) enum TextsChange<'a> {
     /// This one stands in another widget of a text, or in one of another text.
     Moved(&'a SemanticsAnchor),
     /// A text with widgets among its words shows other words, so an end of the selection in it may
-    /// have come to the other side of one of them.
+    /// have come to the other side of one of them, or one that holds the link of a handle does, so
+    /// the end can stand in another text now.
     Reworded,
     /// This one left it.
     Left(&'a SemanticsAnchor),

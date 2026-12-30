@@ -320,6 +320,45 @@ pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
     scene.t.finish();
 }
 
+/// New words that leave nothing selected of the last text hand its handle to the text before it.
+///
+/// Red-check: give the parts anew for the words of a text with widgets alone.
+/// ```diff
+/// src/text/selection_area/membership.rs
+/// -(hosts || hosted_before || has_handle)
+/// +(hosts || hosted_before)
+/// ```
+/// Red-check: end the selection at the byte inside the new character.
+/// ```diff
+/// src/text/selection_area/order.rs
+/// -            let edge = |byte| text_boundaries::grapheme_floor(&text.text, byte);
+/// +            let edge = |byte| byte;
+/// ```
+pub(crate) fn a_handle_goes_to_the_text_the_selection_ends_in_after_new_words() {
+    let page = |last: &'static str| {
+        let texts = Column::new((Text::new(WORDS), Text::new(last)));
+        WidgetsApp::new(menuless(texts))
+    };
+    let mut scene = Scene::mounted(page("ab"), Heard::default());
+    let gamma = scene.along(width_of("alpha beta ga"));
+    scene.long_press(gamma);
+    let last = paragraphs(&mut scene.t).remove(1);
+    let end = scene.handle_at(width_of(WORDS));
+    // The handle holds its end by the middle of the line above it.
+    let grip = end.y - scene.along(0.0).y;
+    let to = last.along(width_of("a"));
+    scene.touch_drag(end, shifted(to, 0.0, grip));
+    assert_eq!(paragraphs(&mut scene.t)[1].selection, Some(0..1));
+    assert_eq!((scene.handles(), scene.leaders()), (2, 2));
+
+    scene.t.replace_root(page("éb"));
+    scene.settle();
+
+    assert_eq!(paragraphs(&mut scene.t)[1].selection, None);
+    assert_eq!((scene.handles(), scene.leaders()), (2, 2));
+    scene.t.finish();
+}
+
 /// Dragging a handle moves its end and leaves the other; an end never
 /// passes the other.
 ///

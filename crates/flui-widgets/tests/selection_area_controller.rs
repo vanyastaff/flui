@@ -474,6 +474,21 @@ pub(crate) fn an_end_inside_a_new_character_stands_before_it() {
     let by_key = SelectionChangeCause::User(SelectionInput::Keyboard);
     assert_eq!(scene.last(), Some((Some("é".to_owned()), by_key)));
     assert_eq!(scene.painted("éb"), Some(0..2));
+
+    // The text of the other end leaves: what was highlighted stays selected.
+    let texts = |words: &[&'static str]| {
+        let texts = words.iter().map(|&words| Text::new(words).boxed());
+        Column::new(texts.collect::<Vec<_>>()).boxed()
+    };
+    scene.replace(texts(&["ab", "two", "three"]));
+    let names = scene.controller.texts();
+    let at = |text: usize, byte| DocumentPosition::new(names[text].clone(), byte);
+    let across = DocumentSelection::new(at(0, 1), at(2, 2));
+    scene.controller.select(across).expect("a range");
+    scene.replace(texts(&["éb", "two", "three"]));
+    scene.replace(texts(&["éb", "two"]));
+    let removed = SelectionChangeCause::TextRemoved;
+    assert_eq!(scene.last(), Some((Some("éb\ntwo".to_owned()), removed)));
     scene.t.finish();
 }
 
