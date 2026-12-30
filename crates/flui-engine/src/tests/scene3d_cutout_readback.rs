@@ -675,5 +675,3 @@ fn each_material_cuts_an_image_by_its_own_cutoff() {
         }
     }
 }
-
-mod zz_probe;
