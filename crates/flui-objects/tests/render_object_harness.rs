@@ -10649,9 +10649,7 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
 ///
 /// Red-check:
 /// ```diff
-/// --- a/crates/flui-rendering/src/layout/node.rs
-/// +++ b/crates/flui-rendering/src/layout/node.rs
-/// @@
+/// /crates/flui-rendering/src/layout/node.rs
 /// -                Some(clip) if clip.is_empty() && self.laid().is_some() => {}
 /// +                Some(clip) if clip.is_empty() => {}
 /// ```

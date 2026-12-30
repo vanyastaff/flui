@@ -1099,14 +1099,8 @@ impl Render for Shut {
     });
 }
 
-/// A shape that holds nothing leaves no picture, and its line, which contains the points on it, is
-/// not hit.
+/// A shape that holds nothing is not hit on its line, though the line contains the points on it.
 ///
-/// Red-check: paint inside an empty clip.
-/// ```diff
-/// src/layout/node.rs
-/// -                Some(clip) if clip.is_empty() => {}
-/// ```
 /// Red-check: ask an empty shape what it contains.
 /// ```diff
 /// src/layout/node.rs
@@ -1114,18 +1108,12 @@ impl Render for Shut {
 /// +            .is_none_or(|clip| clip.contains(at))
 /// ```
 #[test]
-fn an_empty_clip_shows_nothing_and_is_not_hit() {
+fn an_empty_clip_is_not_hit_on_its_line() {
     let run = RenderTester::mount(
         box_node(Mounted::new(Shut {})).child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_size(Size::new(40.0, 40.0))
     .run_frame();
-    let layers = run.layer_tree().map_or(0, |tree| {
-        tree.iter()
-            .filter(|(_, node)| matches!(node.layer(), Layer::ClipRect(_) | Layer::Picture(_)))
-            .count()
-    });
-    assert_eq!(layers, 0);
     assert_eq!(run.hit_first(0.0, 20.0), None);
 }
 
