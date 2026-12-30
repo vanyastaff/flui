@@ -13,3 +13,8 @@
   application it is pasted into.
 - **`flui-native`**: on Windows a request to a server that asks for a client certificate, and
   answers without one, no longer fails with `HttpError::Tls`.
+- **`flui-native`**: in the browser a screen reader's click on the text of a card that is pressed as
+  a whole presses the card.
+- **`flui-native`**: a browser's screen reader is told a control's value beside its label, an
+  invalid field and its error, a placeholder, a tooltip, a cell's place in a table, a column's sort
+  order, a text's language and a list that takes several choices.

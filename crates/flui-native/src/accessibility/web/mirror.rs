@@ -398,6 +398,27 @@ impl Mirror {
         })
     }
 
+    /// What a DOM event of `kind` on `id`'s element asks for, and of which node.
+    ///
+    /// A screen reader clicks the element its cursor is on, which may be the
+    /// text inside a card that is pressed as a whole: the event goes up to the
+    /// nearest node that answers it, as it does on a page. The focus is the
+    /// element's own.
+    pub(crate) fn asked(&self, kind: &str, id: NodeId) -> Option<(NodeId, Action)> {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let entry = self.nodes.get(&id)?;
+            if let Some(action) = aria::event_action(kind, &entry.node) {
+                return Some((id, action));
+            }
+            if kind == "focusin" || aria::keeps_events(&entry.node) {
+                return None;
+            }
+            at = entry.parent;
+        }
+        None
+    }
+
     /// Every child named by the update, and the root, is either sent or
     /// already mirrored.
     fn check(&self, update: &TreeUpdate, root: NodeId) -> Result<(), Refused> {
@@ -1120,5 +1141,52 @@ mod tests {
             "the link is named by its words"
         );
         assert_eq!(mirror.text_position(FIRST, 10), Some(at(SECOND_RUN, 1)));
+    }
+
+    /// A click on the text of a card that is pressed as a whole presses the
+    /// card, one on a disabled control or in a field inside it does not, and
+    /// the focus is the element's own.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/accessibility/web/mirror.rs
+    /// -            at = entry.parent;
+    /// +            at = None;
+    /// ```
+    #[test]
+    fn a_click_inside_a_pressed_card_is_the_card_s() {
+        const CARD: NodeId = NodeId(4);
+        const OFF: NodeId = NodeId(5);
+        const FIELD: NodeId = NodeId(6);
+        let mut card = Node::new(Role::GenericContainer);
+        card.set_children(vec![COUNT, BUTTON, OFF, FIELD]);
+        for action in [Action::Click, Action::ShowContextMenu, Action::Focus] {
+            card.add_action(action);
+        }
+        let mut off = Node::new(Role::Button);
+        off.set_disabled();
+        let mut mirror = Mirror::new(ElementIds::new("t"));
+        let nodes = vec![
+            (ROOT, root(&[CARD])),
+            (CARD, card),
+            (COUNT, count("Total")),
+            (BUTTON, button()),
+            (OFF, off),
+            (FIELD, Node::new(Role::TextInput)),
+        ];
+        mirror.apply(full(nodes, ROOT)).expect("a whole tree");
+
+        let click = |id| mirror.asked("click", id);
+        assert_eq!(click(COUNT), Some((CARD, Action::Click)));
+        assert_eq!(click(BUTTON), Some((BUTTON, Action::Click)));
+        assert_eq!(click(OFF), None, "a disabled control answers for itself");
+        assert_eq!(click(FIELD), None, "a click in a field places the caret");
+        assert_eq!(click(ROOT), None);
+        assert_eq!(
+            mirror.asked("contextmenu", BUTTON),
+            Some((CARD, Action::ShowContextMenu))
+        );
+        assert_eq!(mirror.asked("focusin", COUNT), None);
+        assert_eq!(mirror.asked("focusin", CARD), Some((CARD, Action::Focus)));
     }
 }

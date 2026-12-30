@@ -2647,8 +2647,10 @@ browser's accessibility tree itself (ADR-0255 decision 18; the tree is the host'
 element per AccessKit node, nested as the tree is, inside a
 `flui-semantics-host` in the window's semantics slot. The pure part runs on the Linux
 host: `aria::describe` maps a node to its element (`role`, the name as
-`aria-label` or as the element's text for a role named by its content,
-states, ranges, `data-flui-id` from `author_id`, relations such as
+`aria-label` or as the element's text for a role named by its content, a
+control's value after its label ("Size Large"), since ARIA says a value of
+its own only for a range and a field; states, ranges, a table's extent and a
+cell's place in it, `data-flui-id` from `author_id`, relations such as
 `aria-labelledby` and `aria-controls` as lists of the targets' element `id`s
 (a random scope per host, then the node's identifier; a node named directly
 emits no `aria-labelledby`, which would override its name), the box in its
@@ -2687,7 +2689,9 @@ and writes only what changed between two specs.
   itself for `click`, `focusin`, `contextmenu`, `input` and `scroll` of every
   element, so no element keeps a listener. An event that finds the mirror
   borrowed is the host's own and is dropped, and a `Focus` on the node the
-  tree already focuses is not echoed.
+  tree already focuses is not echoed. A `click` or a `contextmenu` on an
+  element whose node answers neither goes up to the nearest node that does,
+  and stops at a disabled control and at a field.
 - **Where the browser must act, the element is the native one.** A link with
   an address is an `<a href>`, so a screen reader reads and offers the
   address; a `click` on it never navigates, it is the node's action. A slider
@@ -2796,6 +2800,7 @@ and writes only what changed between two specs.
 Linux. In headless Chrome,
 `the_tree_reaches_the_dom_once_the_placeholder_is_activated`,
 `a_click_on_an_element_reaches_the_action_listener`,
+`a_click_on_the_text_of_a_card_presses_the_card`,
 `a_link_is_an_anchor_whose_click_is_the_node_s_action`,
 `moving_a_slider_s_input_asks_the_node_for_its_value`,
 `scrolling_a_scroller_asks_the_node_for_its_offset`,

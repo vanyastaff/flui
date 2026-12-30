@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use accesskit::{
-    Action, ActionData, AriaCurrent, HasPopup, Live, Node, NodeId, Orientation, Point, Rect, Role,
-    Toggled,
+    Action, ActionData, AriaCurrent, HasPopup, Invalid, Live, Node, NodeId, Orientation, Point,
+    Rect, Role, SortDirection, Toggled,
 };
 use flui_foundation::ShortSort as _;
 use flui_semantics::grafted_native_view;
@@ -282,15 +282,15 @@ pub(crate) fn describe(
     let text = if static_text {
         node.value().or_else(|| node.label()).map(str::to_owned)
     } else if name_is_content {
-        node.label().or_else(|| node.value()).map(str::to_owned)
+        name(node)
     } else {
-        None
+        shown_value(node)
     };
     if !name_is_content
         && role.is_some()
-        && let Some(label) = node.label()
+        && let Some(name) = name(node)
     {
-        attributes.push(("aria-label", label.to_owned()));
+        attributes.push(("aria-label", name));
     }
     if let Some(description) = node.description() {
         attributes.push(("aria-description", description.to_owned()));
@@ -302,6 +302,7 @@ pub(crate) fn describe(
         attributes.push(("data-flui-id", author_id.to_owned()));
     }
     states(node, role, &mut attributes);
+    table(node, &mut attributes);
     relations(node, ids, &mut attributes);
     let slider = movable_slider(node);
     let tag = if slider.is_some() {
@@ -346,6 +347,10 @@ pub(crate) fn describe(
                 attributes.push(("readonly", String::new()));
             }
             value = Some(node.value().unwrap_or_default().to_owned());
+            attributes.extend(
+                node.placeholder()
+                    .map(|text| ("placeholder", text.to_owned())),
+            );
         }
         _ => range(node, &mut attributes),
     }
@@ -460,6 +465,55 @@ pub(crate) fn slider_request(node: &Node, value: f64) -> Option<(Action, Option<
     node.supports_action(action).then_some((action, None))
 }
 
+/// What a node is called, its value after its label: ARIA says the value of a
+/// range alone (`range`), and a text's value is the text it holds
+/// ([`shown_value`]). A dropdown called "Size" that holds "Large" is
+/// "Size Large".
+fn name(node: &Node) -> Option<String> {
+    let value = node
+        .value()
+        .filter(|_| !is_range(node.role()) && !takes_text(node));
+    match (node.label(), value) {
+        (Some(label), Some(value)) if !value.is_empty() && value != label => {
+            Some(format!("{label} {value}"))
+        }
+        (Some(label), _) => Some(label.to_owned()),
+        (None, value) => value.map(str::to_owned),
+    }
+}
+
+/// The text a field with no element of its own holds: the content of an ARIA
+/// `textbox` or `combobox` is its value.
+fn shown_value(node: &Node) -> Option<String> {
+    (takes_text(node) && !is_range(node.role()) && node.children().is_empty())
+        .then(|| node.value().map(str::to_owned))
+        .flatten()
+}
+
+/// The node's place in a table, or the table's extent. AccessKit counts rows
+/// and columns from zero, ARIA from one.
+fn table(node: &Node, attributes: &mut Vec<(&'static str, String)>) {
+    let from_one = |index: usize| index.saturating_add(1);
+    for (name, value) in [
+        ("aria-rowcount", node.row_count()),
+        ("aria-colcount", node.column_count()),
+        ("aria-rowindex", node.row_index().map(from_one)),
+        ("aria-colindex", node.column_index().map(from_one)),
+        ("aria-rowspan", node.row_span()),
+        ("aria-colspan", node.column_span()),
+    ] {
+        attributes.extend(value.map(|value| (name, value.to_string())));
+    }
+    if let Some(direction) = node.sort_direction() {
+        let value = match direction {
+            SortDirection::Ascending => "ascending",
+            SortDirection::Descending => "descending",
+            SortDirection::Other => "other",
+        };
+        attributes.push(("aria-sort", value.to_owned()));
+    }
+}
+
 /// The node's relations, as IDREF lists of the targets' elements.
 fn relations(node: &Node, ids: &ElementIds, attributes: &mut Vec<(&'static str, String)>) {
     // A node named directly is named by that, as AccessKit's own name reads
@@ -475,6 +529,8 @@ fn relations(node: &Node, ids: &ElementIds, attributes: &mut Vec<(&'static str, 
         ("aria-controls", node.controls()),
         ("aria-details", node.details()),
         ("aria-flowto", node.flow_to()),
+        ("aria-errormessage", node.error_message().as_slice()),
+        ("aria-activedescendant", node.active_descendant().as_slice()),
     ] {
         if !targets.is_empty() {
             attributes.push((name, ids.list(targets)));
@@ -510,6 +566,13 @@ pub(crate) fn takes_text(node: &Node) -> bool {
             | Role::EditableComboBox
             | Role::SpinButton
     )
+}
+
+/// Whether an event on `node`'s element is its own even when it asks for nothing: a
+/// disabled control answers a click with nothing, and a click in a field
+/// places the caret.
+pub(crate) fn keeps_events(node: &Node) -> bool {
+    node.is_disabled() || takes_text(node)
 }
 
 /// The action a DOM event of `kind` on `node`'s element asks for: `click`,
@@ -553,6 +616,31 @@ fn states(node: &Node, role: Option<&str>, attributes: &mut Vec<(&'static str, S
     }
     if node.is_modal() {
         attributes.push(("aria-modal", flag(true)));
+    }
+    if node.is_multiselectable() {
+        attributes.push(("aria-multiselectable", flag(true)));
+    }
+    if let Some(invalid) = node.invalid() {
+        let value = match invalid {
+            Invalid::True => "true",
+            Invalid::Grammar => "grammar",
+            Invalid::Spelling => "spelling",
+        };
+        attributes.push(("aria-invalid", value.to_owned()));
+    }
+    // An element of its own says its placeholder itself.
+    if text_field(node).is_none()
+        && let Some(text) = node.placeholder()
+    {
+        attributes.push(("aria-placeholder", text.to_owned()));
+    }
+    // The host takes no pointer, so the browser never shows it over the
+    // canvas.
+    if let Some(text) = node.tooltip().filter(|text| node.label() != Some(text)) {
+        attributes.push(("title", text.to_owned()));
+    }
+    if let Some(language) = node.language() {
+        attributes.push(("lang", language.to_owned()));
     }
     if let Some(toggled) = node.toggled() {
         let value = match toggled {
@@ -619,11 +707,16 @@ fn states(node: &Node, role: Option<&str>, attributes: &mut Vec<(&'static str, S
     }
 }
 
-fn range(node: &Node, attributes: &mut Vec<(&'static str, String)>) {
-    if !matches!(
-        node.role(),
+/// Whether ARIA says the value of `role` by itself (`aria-valuenow`).
+fn is_range(role: Role) -> bool {
+    matches!(
+        role,
         Role::Slider | Role::ProgressIndicator | Role::Meter | Role::ScrollBar | Role::SpinButton
-    ) {
+    )
+}
+
+fn range(node: &Node, attributes: &mut Vec<(&'static str, String)>) {
+    if !is_range(node.role()) {
         return;
     }
     for (name, value) in [
@@ -817,7 +910,7 @@ pub(crate) const fn aria_role(role: Role) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use accesskit::{Action, Affine, Node, NodeId, Rect, Role, Toggled};
+    use accesskit::{Action, Affine, Invalid, Node, NodeId, Rect, Role, SortDirection, Toggled};
     use flui_foundation::{IdMint, NativeViewId};
     use flui_semantics::{SemanticsNode, SemanticsTree, tree_to_update};
 
@@ -1472,5 +1565,150 @@ mod tests {
         );
         assert_eq!(event_action("click", &field), None);
         assert_eq!(event_action("click", &Node::new(Role::Label)), None);
+    }
+
+    /// A property AccessKit's node carries is said by its ARIA counterpart, and
+    /// the value of a control that is no range is said after its name.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/accessibility/web/aria.rs
+    /// -            Some(format!("{label} {value}"))
+    /// +            Some(label.to_owned())
+    /// ```
+    #[test]
+    fn what_a_node_says_beside_its_name_is_written() {
+        let of = |role: Role, set: fn(&mut Node)| {
+            let mut node = Node::new(role);
+            set(&mut node);
+            describe(
+                NodeId(7),
+                &node,
+                ParentFrame::default(),
+                false,
+                &ElementIds::new("t"),
+            )
+        };
+        let dropdown = |node: &mut Node| {
+            node.set_label("Size");
+            node.set_value("Large");
+        };
+        assert_eq!(
+            of(Role::Button, dropdown).text.as_deref(),
+            Some("Size Large")
+        );
+        let combo_box = of(Role::ComboBox, dropdown);
+        assert_eq!(attribute(&combo_box, "aria-label"), Some("Size Large"));
+        let editable = of(Role::EditableComboBox, dropdown);
+        assert_eq!(attribute(&editable, "aria-label"), Some("Size"));
+        assert_eq!(editable.text.as_deref(), Some("Large"));
+        let meter = of(Role::Meter, dropdown);
+        assert_eq!(attribute(&meter, "aria-label"), Some("Size"));
+        assert_eq!(attribute(&meter, "aria-valuetext"), Some("Large"));
+
+        type Case = (&'static str, Role, fn(&mut Node), &'static str);
+        let cases: [Case; 17] = [
+            (
+                "aria-invalid",
+                Role::CheckBox,
+                |node| node.set_invalid(Invalid::True),
+                "true",
+            ),
+            (
+                "aria-errormessage",
+                Role::TextInput,
+                |node| node.set_error_message(NodeId(3)),
+                "t-3",
+            ),
+            (
+                "aria-activedescendant",
+                Role::ListBox,
+                |node| node.set_active_descendant(NodeId(4)),
+                "t-4",
+            ),
+            (
+                "placeholder",
+                Role::TextInput,
+                |node| node.set_placeholder("Name"),
+                "Name",
+            ),
+            (
+                "aria-placeholder",
+                Role::DateInput,
+                |node| node.set_placeholder("Day"),
+                "Day",
+            ),
+            (
+                "title",
+                Role::Button,
+                |node| node.set_tooltip("Save"),
+                "Save",
+            ),
+            ("lang", Role::Label, |node| node.set_language("fr"), "fr"),
+            (
+                "aria-multiselectable",
+                Role::ListBox,
+                Node::set_multiselectable,
+                "true",
+            ),
+            (
+                "aria-sort",
+                Role::ColumnHeader,
+                |node| node.set_sort_direction(SortDirection::Descending),
+                "descending",
+            ),
+            (
+                "aria-rowcount",
+                Role::Table,
+                |node| node.set_row_count(9),
+                "9",
+            ),
+            (
+                "aria-colcount",
+                Role::Table,
+                |node| node.set_column_count(4),
+                "4",
+            ),
+            (
+                "aria-rowindex",
+                Role::Row,
+                |node| node.set_row_index(0),
+                "1",
+            ),
+            (
+                "aria-colindex",
+                Role::Cell,
+                |node| node.set_column_index(2),
+                "3",
+            ),
+            ("aria-rowspan", Role::Cell, |node| node.set_row_span(2), "2"),
+            (
+                "aria-colspan",
+                Role::Cell,
+                |node| node.set_column_span(3),
+                "3",
+            ),
+            (
+                "aria-sort",
+                Role::ColumnHeader,
+                |node| node.set_sort_direction(SortDirection::Ascending),
+                "ascending",
+            ),
+            (
+                "aria-invalid",
+                Role::TextInput,
+                |node| node.set_invalid(Invalid::Spelling),
+                "spelling",
+            ),
+        ];
+        for (name, role, set, value) in cases {
+            assert_eq!(attribute(&of(role, set), name), Some(value), "{name}");
+            assert_eq!(attribute(&of(role, |_| {}), name), None, "{name} unset");
+        }
+        let named_by_its_tooltip = of(Role::Button, |node| {
+            node.set_label("Save");
+            node.set_tooltip("Save");
+        });
+        assert_eq!(attribute(&named_by_its_tooltip, "title"), None, "said once");
     }
 }
