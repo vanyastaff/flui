@@ -9,7 +9,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (the Rust front end is `flui_testing::Tester` over the driver's `Device`)
+  (the Rust front end is `flui_testing::Tester` over `flui_driver::Driver`)
 - **Market survey:** [2026-10-18](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/2026-10-18-flui-driver-market-survey.md). It
   covers AI design agents, layout and visual verification, automation tools, computer-use and MCP
   servers, and performance and exploration tooling; its corrections are folded in here.
@@ -28,7 +28,7 @@
  flui_testing::Tester ─┐   flui drive (CLI) ─┐   flui mcp (stdio) ─┐
             ▼                        ▼                        ▼
    ┌─────────────────────── flui-driver ──────────────────────────────┐
-   │ Device ─ Target ─ lanes             (sync, typed; a Connection)  │
+   │ Driver ─ Target ─ lanes             (sync, typed; a Connection)  │
    │ method table (flui-protocol) · waits · actionability · effects   │
    │ pixels (capture, baselines, predicates) · trace writer/replayer  │
    │ ┌──────────────┐ ┌──────────────────────────────────────────────┐│
@@ -77,7 +77,7 @@ built (requirements R3), and Android and web drive no hook. ADR-0239 moves the s
 | Render and layer inspection | `flui-rendering`, `flui-layer` (non-test `inspect` modules; the existing `testing::inspect` builds on them) | Same, for their trees |
 | Owner-side agent ops (frame-boundary execution, input injection, journal, waits, events) | `flui-runtime` (`ui_runtime::agent`, extended) | It owns the owner inbox and the frame transaction |
 | Endpoint server, transports, launch contract, presented-frame capture | `flui-app` (`app::agent`) | The composition root owns windows, the raster lane and the platform; ADR-0239 |
-| Client: `Device`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Device` implements, and has no edge to `flui-testing` and no `headless` feature (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
+| Client: `Driver`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Driver` implements, and has an edge to `flui-testing` only through its feature `headless` (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
 | CLI `flui drive …`, `flui mcp`, `flui inspect` | `flui-cli` | The `flui` binary is the user's entry point |
 | MCP adapter | `flui-driver`, feature `mcp`, its JSON-RPC written by hand | Reused by `flui mcp` and testable without the CLI; `rmcp` is async over tokio, and the client here blocks on threads |
 | Inspector | `tools/flui-inspector`, an application on the facade and `flui-driver` | Dogfoods FLUI (D10) |
@@ -147,7 +147,7 @@ The trait is sealed, so the table is closed. `METHODS` drives the MCP tool list 
 deterministic), the CLI subcommand coverage test, the schema golden file and the agent's
 dispatch. A unit test fails when a method lacks a CLI subcommand or an MCP tool (R28).
 `ServedBy::Agent` methods are what the app's
-endpoint answers. `Driver` and `Lane` methods are composed in `flui-driver`'s `Device`, so the
+endpoint answers. `Driver` and `Lane` methods are composed in `flui-driver`, so the
 app never sees `launch`, OS input or baseline comparison.
 
 A group is a subject, an instrument, an examination or a lane (ADR-0403 §1), and a method is
@@ -438,7 +438,7 @@ follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `kee
 | iOS Simulator | Unix socket on the host filesystem (the simulator shares it) | `SIMCTL_CHILD_FLUI_AGENT_*` env on `simctl launch` |
 | Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, read by the Android runner through the Java view (ADR-0237) |
 | Chrome | the driver adds a script that installs the launch object (the export's name as the endpoint, and the token) in each new document of the app's origin before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a function that reports each line through a DevTools binding, and sends each line with `send` on the connection `connect` answered (`Runtime.callFunctionOn`), over two pipes nobody else holds (ADR-0531) | the preload script; no URL parameter carries the token |
-| Headless | none: `flui_testing::Headless` calls the runtime's agent in-process; `flui-driver` has no headless lane (ADR-0400 §1) | — |
+| Headless | none: `flui_testing::Headless` calls the runtime's agent in-process, and so does `Launch::headless`, for exploration (ADR-0400 §1) | none |
 
 `FLUI_AGENT_EXIT_ON_DISCONNECT=1` (env or extra) makes a launched app exit when its driver's
 connection closes. Together with OS-level ownership (a Windows job object with kill-on-close,
@@ -455,10 +455,10 @@ the feature contain none of the code.
 ### API
 
 A Rust test is a `flui_testing::Tester` over a connection (ADR-0400 §1). `flui-driver` supplies
-the connection to a running app, `Device`:
+the connection to a running app, `Driver`:
 
 ```rust
-use flui_driver::{Device, Launch};
+use flui_driver::{Driver, Launch};
 use flui_testing::{Tester, find, value};
 
 fn increments<C: Connection>(t: &mut Tester<C>) {
@@ -468,29 +468,28 @@ fn increments<C: Connection>(t: &mut Tester<C>) {
 flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }  // headless tests, and `each`
 
 // a crate's `device` target: the same functions against a launched app, through `each`
-let mut t = Tester::attach(Device::launch(Launch::executable(exe))?, spec);  // or Launch::cargo_example
+let mut t = Tester::attach(Driver::launch(Launch::executable(exe))?, spec);  // or Launch::cargo_example
 increments(&mut t);
 ```
 
 The headless `#[test]` that `scenarios!` makes mounts its root with `Tester::mount_in` over
 `flui_testing::Headless`; `flui-driver` is not involved. Captures and baselines (`screenshot`,
 `expect_baseline`) join with the pixels task (FD10). The handle-chaining front end this spec first
-described is replaced by this shape: its element handles are gone, and task TP18 of
-[the testing-platform spec](../testing-platform/tasks.md) deletes the rest (`Driver`, `Window`,
-`Launch::headless`).
+described is replaced by this shape: its element handles are gone. `Launch::headless` stays for
+exploration, which starts the app many times on a virtual clock.
 
-- `Device` owns one launched target, its lanes and its connection, and implements
+- `Driver` owns one launched target, its lanes and its connection, and implements
   `flui_protocol::client::Connection`. It is `Send` but not `Sync`; front ends wrap it in a worker
   when they need concurrency. Methods are synchronous. Lanes that need a thread affinity (UIA's
   COM apartment, AppKit's main thread) run on a lane worker thread the target owns, as
   desktop-mcp's `worker.rs` does today. A queued job is cancellable by one compare-and-swap.
-- `Tester` holds the scenario's verbs; `Device` holds the method table. A finder is a
+- `Tester` holds the scenario's verbs; `Driver` holds the method table. A finder is a
   `flui_testing::Find` over the protocol's `Locator`, resolved again at each use, and an action
   takes a `Find<One>`, so a locator that matches two elements is `TestError::Ambiguous` with every
   candidate. The options of a gesture are set on the verb (an input path, `.require(..)`,
   `.force()`, `.timeout(..)`, `.snapshot(..)`); the methods the table gives a real target alone
   (`perform_via(InputPath::Os)`, `os_tree`, `release_input`) are inherent methods of
-  `Tester<Device>`.
+  `Tester<Driver>`.
 - `Tester::expect(&find, matcher)` is one `wait.until` whose condition the matcher lowers to
   (`exists`, `gone`, `count`, `name`, `value`, `checked`, `enabled`, `focused`, …), with a 5 s
   default and never a client-side poll loop. `Tester::checks` collects soft failures into the
@@ -499,8 +498,8 @@ described is replaced by this shape: its element handles are gone, and task TP18
   area). It checks the window's placement against it and refuses another with
   `TestError::WindowMismatch`: a scenario fixes its window (F9). `Tester::try_attach` returns the
   error, and a spec that names no platform convention is met by a window of any.
-- `Launch` describes the target and artifact (exe, `.app`, `.apk`, wasm bundle). It has no headless
-  view factory: a headless run is `Tester::mount`. Building is not the driver's business:
+- `Launch` describes the target and artifact (exe, `.app`, `.apk`, wasm bundle), or, for exploration,
+  a view to host in memory (`Launch::headless`). A test mounts its view with `Tester::mount`. Building is not the driver's business:
   `flui drive launch` and the xtask scenarios use `flui-cli`'s per-target build pipeline.
   `Launch::cargo_example` covers host-desktop tests.
 - Errors: `flui_driver::Error`, a `thiserror` enum with a variant per ADR-0080/0238 code carrying
@@ -511,7 +510,7 @@ described is replaced by this shape: its element handles are gone, and task TP18
 
 ### Connections
 
-`Device` implements the public `flui_protocol::client::Connection` (ADR-0400 §1), the one trait
+`Driver` implements the public `flui_protocol::client::Connection` (ADR-0400 §1), the one trait
 `flui_testing::Tester` is generic over:
 
 ```rust
@@ -523,14 +522,13 @@ pub trait Connection {
 }
 ```
 
-Below it `Device` has two transports: `SocketConnection` (NDJSON plus blob frames over
+Below it `Driver` has two transports to a running app: `SocketConnection` (NDJSON plus blob frames over
 `interprocess`, or over the `adb`-forwarded TCP loopback) and `PageConnection`
-(the page's export through the DevTools protocol, with the Chrome lane). A `Device` has a real clock, so
-it is not a `VirtualClock`. There is no `headless` feature and no in-process lane in
-`flui-driver`: `flui_testing::Headless` and `flui_app::testing::AppRun` implement the same trait
-over the agent's own conversation (`flui_runtime::agent::Session`, which `flui-runtime` admits to
+(the page's export through the DevTools protocol, with the Chrome lane); the feature `headless` adds a
+third, an app hosted in memory for exploration. A `Driver` is not a `VirtualClock`. For tests
+`flui_testing::Headless` and `flui_app::testing::AppRun` implement the same trait over the agent's own conversation (`flui_runtime::agent::Session`, which `flui-runtime` admits to
 the hosts only) and count a wait in the host's virtual time. The transports are private to the
-crate; a front end sees `Device`.
+crate; a front end sees `Driver`.
 
 ### Coordinates (F9)
 
@@ -877,12 +875,12 @@ The verdict is `Fail` if any check failed, else `CannotVerify` if any requested 
 run or nothing was checked, else `Pass`. The report lists `checked` and `not_checked` (with reasons) for every check, so
 a pass always says what it covered. `Report::exit_code()` maps them to 0, 1 and 2. A report prints the same way everywhere: a
 human block plus one final line `FLUI_DRIVER_VERDICT=<pass|fail|cannot_verify>`, or `--json`. A
-device scenario is `fn(&mut Device, &mut Report) -> Result<()>`. An `Error` that `is_cannot_verify`
+device scenario is `fn(&mut Driver, &mut Report) -> Result<()>`. An `Error` that `is_cannot_verify`
 becomes a cannot-verify check, never a failure.
 
 ## Front ends
 
-- **Rust:** `flui_testing::Tester` (re-exported as `flui::testing`) over `flui_driver::Device` for a
+- **Rust:** `flui_testing::Tester` (re-exported as `flui::testing`) over `flui_driver::Driver` for a
   real target, and over `flui_testing::Headless` for a headless run. A crate's `device` test target
   takes `flui-driver` as a dev-dependency; the facade has no `device` feature and re-exports
   nothing of the driver.

@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 103);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 104);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,6 +532,15 @@ pub const BREAKING: &[Break] = &[
         adr: "ADR-0610",
         // What a person grants gains a value a client reads alone (`references`): an app speaking 0.103
         // refuses older clients, which do not know it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 104),
+        adr: "ADR-0421",
+        // The lines an app writes gain one a client reads alone (`queued`): an app speaking 0.104 refuses
+        // older clients, which do not know it.
         renamed: &[],
         removed: &[],
         required: &[],

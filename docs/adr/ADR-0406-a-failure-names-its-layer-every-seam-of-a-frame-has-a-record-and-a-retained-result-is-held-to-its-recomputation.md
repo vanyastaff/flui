@@ -226,7 +226,7 @@ lands beside an earlier run's.
 
 The tester writes a capture in one of two ways, each answered in the step's `Diagnosis` with a
 typed outcome: written at a path, refused at a path with the file system's reason, no frame on
-this connection (`AppRun`, `Device`, a window whose test has ended), a name the run lacks,
+this connection (`AppRun`, `Driver`, a window whose test has ended), a name the run lacks,
 capture off, no files on this target, or a write that panicked. The frame a step raises at is
 written through the connection's one hook, which reads the trees as they stand with no owner
 turn; a parted recomputation writes the two captures it already took and compared. Writing runs
