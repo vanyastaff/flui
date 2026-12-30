@@ -13,6 +13,7 @@ mod skin;
 mod step_pane;
 mod steps_pane;
 mod timeline_pane;
+mod track_rows;
 mod tree_pane;
 mod work_pane;
 
