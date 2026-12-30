@@ -1,4 +1,4 @@
-//! Box intrinsics, dry layout, and dry baseline queries on harness runs.
+//! Box intrinsics, dry layout, dry baseline and baseline queries on harness runs.
 //!
 //! Wraps [`PipelineOwner::box_intrinsic_dimension`], [`PipelineOwner::box_dry_layout`],
 //! and [`PipelineOwner::box_dry_baseline`] with panic-on-error ergonomics for tests.
@@ -82,6 +82,14 @@ pub trait BoxQueryRun {
         self.pipeline_mut()
             .box_dry_baseline(id, constraints, baseline)
             .unwrap_or_else(|e| panic!("dry baseline query failed for {id:?}: {e}"))
+    }
+
+    /// The distance from the top of a box that is laid out to its line of `baseline`, as a parent that
+    /// aligns by it reads it. `None` where it has none.
+    fn baseline(&mut self, id: RenderId, baseline: TextBaseline) -> Option<f64> {
+        self.pipeline_mut()
+            .box_actual_baseline(id, baseline)
+            .unwrap_or_else(|e| panic!("baseline query failed for {id:?}: {e}"))
     }
 
     /// Hold the predictions of every laid-out box of the run's tree to its layout

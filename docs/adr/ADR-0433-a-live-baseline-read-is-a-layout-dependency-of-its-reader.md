@@ -8,8 +8,8 @@
   for §3 only, where a container keeps its line
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (owned `f64` geometry)
 - **Revised:** 2026-12-29: a line read over a `LayoutBuilder` that has not run is an answer of its own
-  (§2); 2026-12-30: the walk also enters every child of a box whose line is the highest of theirs (§1),
-  so a stack reads no line in its layout (§3)
+  (§2); 2026-12-30: the walk also enters the children of a box whose line is the highest or the first of theirs (§1),
+  so a stack, a row and a column read no line of their own in their layout (§3)
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline
 
@@ -109,13 +109,13 @@ from the box's committed layout.
 
 ### §1 Baselines compose through committed child offsets
 
-A box names whose line is its own, `RenderObject::line_owner`: itself, its first child, or the
+A box names whose line is its own, `RenderObject::line_owner`: itself, the first child that has one, or the
 highest of its children (`LineOwner`). The pipeline resolves the answer against its tree. Each edge it
 follows adds the child's committed vertical layout offset, and a child the box did not place has no line
-in it. Where the line is the highest one, the walk enters each child. It is bounded by the
+in it. Where there are several children the walk enters each, up to the one the line is of where it is the first. It is bounded by the
 lease's node count, which admits every valid tree and ends a malformed cycle; a node entered up
 the stack ends its branch with no baseline. A line that is not finite is no baseline, and a composed one
-past what an `f64` holds stands at the largest distance there is; a wrap, a flex and an overflow bar, which
+past what an `f64` holds stands at the largest distance there is; a wrap and an overflow bar, which
 compose theirs in their layout, answer none then. Paint-only transforms do not move a layout line.
 
 Single-child sizing and positioning objects opt into this walk instead of keeping a copy of the
@@ -139,7 +139,7 @@ the reader that reads across a boundary and writes it, so such a record costs at
 layout of the reader.
 
 After each relayout root's walk that did not unwind, the pipeline climbs from the root through the
-boxes whose line is that of the child it came from, or the highest of several, and notes each one with
+boxes whose line may be that of the child it came from, one or several, and notes each one with
 a record. When the roots of the batch are laid out, `PipelineOwner::mark_readers_of_moved_lines` reads
 the line of each noted box again as the reader would, once however many roots lie below it: a stack may
 have a thousand children that are roots, and its line is read from all of them. When any kind the reader saw
@@ -161,8 +161,9 @@ Removing or detaching a subtree evicts its records with its poison records.
 
 ### §3 Multi-child objects select the line their layout exposes
 
-Stack reports the highest natural line of the children it shows, aligned and positioned alike
-(`Line::Highest`, ADR-0521 §6): the walk of §1 reads it where it is asked for, and a dry query runs the
+Stack reports the highest natural line of the children it shows, aligned and positioned alike, a row the highest,
+and a column that of the first child that has one
+(`Line::Highest` and `Line::Child`, ADR-0521 §6): the walk of §1 reads it where it is asked for, and a dry query runs the
 body of the layout. Wrap reports the highest positioned
 child baseline, with run formation, direction and alignment shared between layout and dry
 queries. Theater reports the highest onstage child baseline and clears it when no onstage child
@@ -188,7 +189,9 @@ that policy is not adopted.
 - Good, because the record lives in the owner and holds only reads across a boundary: a node
   carries no field for it.
 - Bad, because a batch with a relayout root below a recorded box asks that box's line once more per kind
-  read, and for a line that is the highest of several children that is a walk over them all.
+  read, and for a line that is that of one of several children that is a walk over them.
+- Bad, because no container written as its configuration keeps its line: rows aligned by their lines and
+  nested in each other walk to it again at each level.
 - Neutral, because a sliver node has no baseline and is never recorded.
 
 ### Confirmation

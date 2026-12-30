@@ -1901,11 +1901,11 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
 
 fn harness_interactive_preserves_child_baselines() {
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(interactive()))
                 .label("interactive")
@@ -3950,11 +3950,11 @@ impl RenderBox for SizedBaselineProbe {
 /// child sits flush at the cross start.
 fn harness_ignore_baseline_hides_its_child_from_a_baseline_row() {
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderIgnoreBaseline))
                 .label("ignored")
@@ -4908,7 +4908,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
     }
     // A transform with no child paints nothing, so it has no layer, and no change brings one.
     let mut childless = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary))
                 .child(box_node(Mounted::new(RenderTransform::new(turn))).label("transform")),
         ),
@@ -5117,7 +5117,7 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
 
 fn harness_limited_box_caps_unbounded_width_in_row() {
     let run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderLimitedBox::width(60.0)))
                 .child(box_node(RenderColoredBox::green(200.0, 20.0)).label("child")),
         ),
@@ -5224,7 +5224,7 @@ fn exercise_static_opacity_updates(sliver: bool) {
                 )),
         )
     } else {
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(render)
                 .label("opacity")
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
@@ -5484,7 +5484,7 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     let sigma = Rc::new(animation_from(&controller));
     let stated = |track| RenderAnimatedBlur::new(sigma.clone()).with_track(track);
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(stated(None)))
                     .label("blur")
@@ -5651,7 +5651,7 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             Rc::new(value.animate(Rc::new(controller.clone())));
         let stated = |track, behavior| cut_by(Rc::clone(&value), behavior).with_track(track);
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderFlex::row())).child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(stated(None, Clip::AntiAlias)))
                         .label("clip")
@@ -6096,7 +6096,7 @@ fn harness_container_states_the_track_of_its_colour() {
         ColorTrack::new([way(from, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)])
     };
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(
                     RenderContainer::new().with_color(Color::BLACK),
@@ -6187,7 +6187,7 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
             .with_group(group.cloned())
     };
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(stated(None, None)))
                     .label("glass")
@@ -6599,7 +6599,7 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
             box_node(fading(animation_from(&controller), false)).child(content)
         };
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(RenderColoredBox::green(10.0, 10.0)).label("other"))
                 .child(box_node(Mounted::new(RenderRepaintBoundary)).child(opacity)),
         )
@@ -6685,7 +6685,7 @@ fn animated_scale(controller: &AnimationController) -> FrameRun {
     // A boundary below the root: its retained capture is what a layer update
     // patches.
     RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
                     Rc::new(animation_from(controller)),
@@ -6768,7 +6768,7 @@ fn harness_animated_transform_tick_dirty_marking() {
         std::rc::Rc::new(slide.clone()) as std::rc::Rc<dyn Animation<f64>>,
     )) as std::rc::Rc<dyn Animation<TranslationFraction>>);
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderAnimatedTransform::<Sliding>::new(
                     Rc::new(offset),
@@ -6832,7 +6832,7 @@ fn harness_animated_transform_translates_by_logical_pixels() {
         std::rc::Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>,
     )) as std::rc::Rc<dyn Animation<Offset>>);
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderAnimatedTransform::<Shifting>::new(
                     Rc::new(offset),
@@ -8271,7 +8271,7 @@ fn harness_skeleton_band_spans_its_paint_anchor() {
     };
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderPaintAnchor)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(sized().child(bone()))
                 .child(box_node(RenderSizedBox::new(Some(30.0), Some(20.0))))
                 .child(sized().child(box_node(Mounted::new(RenderRepaintBoundary)).child(bone()))),
@@ -8865,7 +8865,7 @@ fn harness_custom_paint_region_barriers_follow_painter_placement_and_updates() {
             custom_paint(Some(painter), None, Size::new(40.0, 40.0))
         };
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(annotation("earlier sibling"))
                 .child(box_node(object).child(annotation("render child")))
                 .child(annotation("later sibling")),
@@ -9436,7 +9436,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
             )]))
         })
         .collect();
-    let mut spec = box_node(RenderFlex::row());
+    let mut spec = box_node(Mounted::new(RenderFlex::row()));
     for (index, regions) in lists.iter().enumerate() {
         spec = spec.child(
             annotated(RenderSemanticsAnnotations::default().with_container(true)).child(
@@ -11648,7 +11648,7 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(flex)
+                        box_node(Mounted::new(flex))
                             .child(
                                 box_node(SizedBaselineProbe {
                                     box_size: Size::new(20.0, 10.0),
@@ -11686,26 +11686,27 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
     }
 }
 
-/// A child baseline that overflows once offset to the child's finite position
-/// is no baseline of the flex, live or dry, so a baseline-aligned sibling
-/// keeps a finite placement.
-fn harness_flex_drops_an_overflowing_child_baseline() {
+/// A child baseline that overflows once offset to the child's finite position is the
+/// largest finite one, live and dry, so a baseline-aligned sibling keeps a finite placement.
+fn harness_flex_holds_an_overflowing_child_baseline_finite() {
     let tall = BoxConstraints::tight(Size::new(100.0, f64::MAX));
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderConstrainedBox::new(tall)))
                 .label("candidate")
                 .child(
-                    box_node(RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::End))
-                        .child(box_node(SizedBaselineProbe {
-                            box_size: Size::new(20.0, 10.0),
-                            alphabetic_offset: Some(f64::MAX),
-                        })),
+                    box_node(Mounted::new(
+                        RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::End),
+                    ))
+                    .child(box_node(SizedBaselineProbe {
+                        box_size: Size::new(20.0, 10.0),
+                        alphabetic_offset: Some(f64::MAX),
+                    })),
                 ),
         )
         .child(
@@ -11727,13 +11728,13 @@ fn harness_flex_drops_an_overflowing_child_baseline() {
             BoxConstraints::loose(Size::new(200.0, f64::MAX)),
             TextBaseline::Alphabetic
         ),
-        None
+        Some(f64::MAX)
     );
 }
 
 fn harness_flex_row_positions_children_on_main_axis() {
     let run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("a"))
             .child(box_node(RenderColoredBox::green(50.0, 20.0)).label("b")),
     )
@@ -14211,9 +14212,10 @@ fn harness_viewport_is_a_repaint_boundary() {
         |count: usize| shrink_wrapping_viewport(fixed_extent_list(20.0, rows(count)));
     let single_child = |count: usize| {
         box_node(RenderSingleChildViewport::new(AxisDirection::TopToBottom)).child(
-            rows(count)
-                .into_iter()
-                .fold(box_node(RenderFlex::column()), TreeNode::child),
+            rows(count).into_iter().fold(
+                box_node(Mounted::new(RenderFlex::column())),
+                TreeNode::child,
+            ),
         )
     };
     let viewports: [(&str, &dyn Fn(usize) -> TreeNode); 3] = [
@@ -14224,7 +14226,7 @@ fn harness_viewport_is_a_repaint_boundary() {
     for (kind, viewport) in viewports {
         let repainted_beside = |rows: usize| {
             let mut run = RenderTester::mount(
-                box_node(RenderFlex::column())
+                box_node(Mounted::new(RenderFlex::column()))
                     .child(box_node(RenderColoredBox::green(300.0, 10.0)).label("beside"))
                     .child(
                         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -15073,11 +15075,11 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
     let mut failures = Vec::new();
     for &(name, wrap, expected) in cases {
         let mut run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderFlex::row()
                     .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                     .with_text_baseline(TextBaseline::Alphabetic),
-            )
+            ))
             .child(
                 wrap(box_node(SizedBaselineProbe {
                     box_size: Size::new(40.0, 50.0),
@@ -15329,11 +15331,11 @@ fn harness_deep_proxy_nesting_preserves_live_baselines() {
         child = box_node(Mounted::new(RenderOpacity::opaque())).child(child);
     }
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(child)
         .child(
             box_node(SizedBaselineProbe {
@@ -15351,11 +15353,11 @@ fn harness_deep_proxy_nesting_preserves_live_baselines() {
 fn harness_mouse_region_preserves_child_baselines() {
     let constraints = loose(200.0);
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderMouseRegion::new()))
                 .label("region")
@@ -15463,11 +15465,11 @@ fn harness_wrap_intrinsics_include_required_spacing() {
 fn harness_custom_paint_preserves_child_baselines() {
     let constraints = loose(200.0);
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(custom_paint(None, None, Size::ZERO))
                 .label("paint")
@@ -15640,7 +15642,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
             captured: Rc::clone(&captured),
         })
         .child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .label("flex")
                 .child(box_node(RenderColoredBox::red(50.0, 30.0)))
                 .child(box_node(RenderColoredBox::red(50.0, 30.0))),
@@ -19923,7 +19925,7 @@ fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
 
 /// A right-to-left `Row` lays its children out from the right.
 ///
-/// `RenderFlex::flip_main_axis` is consulted only by a horizontal flex, and
+/// The text direction turns only a horizontal flex, and
 /// until now nothing in this crate set `TextDirection::Rtl` at all — the whole
 /// suite passes with the flip hard-coded to `false`, so the behaviour lived
 /// entirely on widget-level coverage one layer up. This pins it where it is
@@ -19931,11 +19933,11 @@ fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
 fn harness_flex_row_rtl_lays_children_out_from_the_right() {
     let row = |direction| {
         RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderFlex::row()
                     .with_main_axis_alignment(MainAxisAlignment::Start)
                     .with_text_direction(direction),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("first"))
             .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("second")),
         )
@@ -21181,8 +21183,8 @@ fn family_multi_child() {
                 harness_flex_vertical_direction_positions_and_reports_baselines,
             ),
             (
-                "flex_drops_an_overflowing_child_baseline",
-                harness_flex_drops_an_overflowing_child_baseline,
+                "flex_holds_an_overflowing_child_baseline_finite",
+                harness_flex_holds_an_overflowing_child_baseline_finite,
             ),
             (
                 "flex_row_rtl_lays_children_out_from_the_right",

@@ -105,6 +105,10 @@
   by `Kid::data`, and with `Kept` its node knows whether a child it shows leaves it
   (`Shown::overflows`). `Kid::prepare` lays out a child that is not shown now, and `Line::Highest` makes
   the line of the box the highest of the children it shows.
+- **`flui-rendering`**: the hook `in_sequence`, for a box that places its children one after another: a hit
+  test searches them. The hook `holds_children`, for one whose children are meant to stand in it: an audit
+  of the screen reports the one past its edge. `Line::Child` of several children is the line of the first
+  that has one, and `Line::Of` that of the child in one slot. `testing::BoxQueryRun::baseline` reads the line of a box that is laid out.
 
 ### Changed
 
@@ -258,9 +262,15 @@
   the layout of a child beside it failed.
 - **`flui-rendering`**: `RenderObject::line_owner` stands in place of
   `RenderObject::forwards_baseline_to_only_child` and says whose line is that of the box: its own, its
-  first child's or the highest of its children's (`LineOwner`). The method of `RenderBox` is as it was.
+  first one of a child or the highest of its children's (`LineOwner`). The method of `RenderBox` is as it was.
 - **`flui-rendering`**: `Laid::is_sound` answers of the child it is asked of, and not of every child laid
   out before it.
+- **`flui-objects`**: `RenderFlex` is a configuration, mounted as `Mounted::new(RenderFlex::row())` and changed
+  by `Mounted::update`; `along` takes the `FlexDirection`. It asks its children for no line of text in its layout
+  unless it is aligned by them, where it asked each for two, so a line that moves in a child of a fixed
+  size lays out neither the flex nor what is above it unless something above reads the line. A line past what
+  an `f64` holds stands at `f64::MAX`, where a flex had none. A row or a column of more than eight children
+  allocates once in a layout, not three times or four.
 
 ### Fixed
 
@@ -316,6 +326,9 @@
   leaves the others of that node unheard, nor the node showing what it was before the update.
 - **`flui-rendering`**: a mark an animation or a subscription makes while the host is asked for a frame
   rides that frame. An animation that changed at each such request asked for another without end.
+- **`flui-objects`**: a row asked how high it is asks each child at the width the child takes while its height
+  is open, at the most its share of the row, and one without a flex factor in an open width, as its layout
+  does. It asked a loose child at its whole share, and one without a factor at its widest content.
 
 ### Removed
 
@@ -397,3 +410,5 @@
   the size of the node less `margin()`.
 - **`flui-objects`**: the setters of `RenderStack` and `RenderIndexedStack`, their `has_visual_overflow`,
   and `PositionedSpec`, which nothing outside them took.
+- **`flui-objects`**: `RenderFlex::new`, which was `row`, and its `update_directions`,
+  `update_layout_configuration` and `set_vertical_direction`.

@@ -49,7 +49,7 @@ fn mount_layout(spec: TreeNode) -> PipelineOwner {
 /// Measures the cost of one root-layout pass across `n` same-depth children.
 pub fn build_flat(n: usize) -> PipelineOwner {
     mount_layout(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .children((0..n).map(|_| box_node(RenderColoredBox::red(1.0, 1.0)))),
     )
 }
@@ -136,7 +136,7 @@ pub fn build_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, 
     const LABELS: [&str; 8] = [
         "leaf-0", "leaf-1", "leaf-2", "leaf-3", "leaf-4", "leaf-5", "leaf-6", "leaf-7",
     ];
-    let spec = box_node(RenderFlex::row()).children((0..n).map(|i| {
+    let spec = box_node(Mounted::new(RenderFlex::row())).children((0..n).map(|i| {
         let leaf = box_node(RenderColoredBox::red(1.0, 1.0));
         // Label a bounded sample rather than all `n`: the labels only exist so
         // the bench can dirty specific leaves, and one is enough for the
@@ -179,11 +179,11 @@ pub fn build_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, 
 /// Returns the owner and the leaf inside item 0's inner boundary: marking it
 /// dirties only that inner boundary, the case a blinking caret produces.
 pub fn build_nested_boundary_tree_painted_once(n: usize) -> (PipelineOwner, SceneHost, RenderId) {
-    let spec = box_node(RenderFlex::row()).children((0..n).map(|i| {
+    let spec = box_node(Mounted::new(RenderFlex::row())).children((0..n).map(|i| {
         let caret = box_node(RenderColoredBox::red(1.0, 1.0));
         let caret = if i == 0 { caret.label("caret") } else { caret };
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0)))
                 .child(box_node(Mounted::new(RenderRepaintBoundary)).child(caret)),
@@ -246,7 +246,7 @@ pub fn build_effect_tree(
     subtree: usize,
     effect: impl RenderObject<BoxProtocol> + 'static,
 ) -> (PipelineOwner, SceneHost, RenderId) {
-    let content = box_node(RenderFlex::row()).children((0..subtree).map(|_| {
+    let content = box_node(Mounted::new(RenderFlex::row())).children((0..subtree).map(|_| {
         let leaf = box_node(RenderColoredBox::red(1.0, 1.0));
         if layered {
             box_node(Mounted::new(RenderRepaintBoundary)).child(leaf)
@@ -255,7 +255,7 @@ pub fn build_effect_tree(
         }
     }));
 
-    let spec = box_node(RenderFlex::row()).children([
+    let spec = box_node(Mounted::new(RenderFlex::row())).children([
         box_node(Mounted::new(RenderRepaintBoundary))
             .child(box_node(effect).label("effect").child(content)),
         box_node(Mounted::new(RenderRepaintBoundary))

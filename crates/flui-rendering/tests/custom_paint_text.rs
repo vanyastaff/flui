@@ -97,7 +97,7 @@ fn mount(
 }
 
 fn label_and_fill() -> tree::TreeNode {
-    box_node(RenderFlex::column())
+    box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(custom_paint(LabelPainter("42 %"))).label("label"))
         .child(box_node(custom_paint(FillPainter)).label("fill"))
 }

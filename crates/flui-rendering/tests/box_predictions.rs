@@ -585,7 +585,7 @@ fn a_child_listed_twice_is_asked_once() {
 fn a_check_leaves_the_walks_of_earlier_marks() {
     let steps = |check: bool| {
         let mut run = RenderTester::mount(
-            box_node(flui_objects::RenderFlex::row())
+            box_node(Mounted::new(flui_objects::RenderFlex::row()))
                 .label("row")
                 .children([
                     box_node(Leaf40::new(Lie::Honest)).label("first"),
@@ -615,7 +615,7 @@ fn a_check_leaves_the_walks_of_earlier_marks() {
 #[test]
 fn the_boxes_are_asked_in_tree_order_and_a_marked_one_is_not() {
     let mut run = RenderTester::mount(
-        box_node(flui_objects::RenderFlex::row())
+        box_node(Mounted::new(flui_objects::RenderFlex::row()))
             .label("row")
             .children([
                 box_node(Leaf40::new(Lie::DryLayout)).label("first"),

@@ -827,7 +827,7 @@ struct Crossed {
 ///
 /// A box cannot reach its children from `actual_baseline_raw` (that query takes no context), so it
 /// names the one whose line is its own ([`LineOwner`]) and the walk continues there, adding that
-/// child's committed vertical offset. Where that is the highest of several, the walk enters each
+/// child's committed vertical offset. Where that is one of several, the walk enters each
 /// child the box shows. A valid chain cannot visit more nodes than the lease holds, which bounds a
 /// malformed cycle without truncating a deep valid tree. A node entered up the stack (a cyclic edge
 /// back to a frame of the walk) ends the chain with no baseline.
@@ -883,15 +883,32 @@ fn line_below(
                     .actual_baseline_raw(baseline)
                     .map(seen);
             }
+            LineOwner::Child(slot) => {
+                let Some(&child) = node.children().get(slot) else {
+                    return Ok(None);
+                };
+                node_id = child;
+            }
             LineOwner::FirstChild => {
                 // Walk on; a proxy with no child has no baseline.
-                let Some(&child) = node.children().first() else {
+                let Some((&child, others)) = node.children().split_first() else {
                     return Ok(None);
                 };
                 // A box that says where its line is over a child, whatever the child has.
                 let own = entry.render_object().actual_baseline_raw(baseline);
                 if !matches!(own, Ok(None)) {
                     return own.map(seen);
+                }
+                if !others.is_empty() {
+                    for &child in node.children() {
+                        let line = ensure_stack(|| {
+                            line_below(lease, child, Some(here), baseline, crossed)
+                        })?;
+                        if line.is_some() {
+                            return Ok(seen(line));
+                        }
+                    }
+                    return Ok(None);
                 }
                 node_id = child;
             }
