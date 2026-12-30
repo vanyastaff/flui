@@ -22298,6 +22298,10 @@ fn family_sticky_rows() {
                 "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
                 sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
             ),
+            (
+                "a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place",
+                sticky_rows::harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place,
+            ),
         ],
     );
 }
