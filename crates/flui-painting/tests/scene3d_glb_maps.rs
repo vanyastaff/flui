@@ -125,8 +125,8 @@ fn a_material_takes_its_maps_and_their_factors() {
 /// Red-check: a material that states nothing is painted
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        .alpha_mode(AlphaMode::Opaque)
-/// +        .alpha_mode(AlphaMode::Painted)
+/// -            .alpha_mode(AlphaMode::Opaque);
+/// +            .alpha_mode(AlphaMode::Painted);
 /// ```
 #[test]
 fn a_material_takes_the_meaning_of_its_alpha() {
