@@ -2393,6 +2393,10 @@ fn golden_store_contract() {
                 gs::another_adapter_cannot_verify_and_blesses_nothing,
             ),
             (
+                "another_adapter_is_held_to_look_alike_where_the_record_says_how",
+                gs::another_adapter_is_held_to_look_alike_where_the_record_says_how,
+            ),
+            (
                 "a_bless_rewrites_only_a_changed_reference",
                 gs::a_bless_rewrites_only_a_changed_reference,
             ),

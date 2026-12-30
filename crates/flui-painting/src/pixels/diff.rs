@@ -74,6 +74,31 @@ pub struct SizeMismatch {
     expected: usize,
 }
 
+impl SizeMismatch {
+    /// How many pixels each of the two buffers holds.
+    pub(super) fn check(
+        actual: &[u8],
+        expected: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<usize, Self> {
+        let pixels = (width as usize).checked_mul(height as usize);
+        let needed = pixels.and_then(|pixels| pixels.checked_mul(4));
+        match (pixels, needed) {
+            (Some(pixels), Some(needed)) if [actual.len(), expected.len()] == [needed; 2] => {
+                Ok(pixels)
+            }
+            _ => Err(Self {
+                width,
+                height,
+                needed,
+                actual: actual.len(),
+                expected: expected.len(),
+            }),
+        }
+    }
+}
+
 /// Compares `actual` and `expected` tightly-packed `RGBA8` buffers (`width * height * 4`
 /// bytes) under per-channel tolerance `channel_tolerance`.
 ///
@@ -107,26 +132,11 @@ pub fn try_compare_rgba8(
     height: u32,
     channel_tolerance: u8,
 ) -> Result<PixelDiff, SizeMismatch> {
-    let mismatch = |needed| SizeMismatch {
-        width,
-        height,
-        needed,
-        actual: actual.len(),
-        expected: expected.len(),
-    };
-    let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
-        return Err(mismatch(None));
-    };
-    let Some(expected_bytes) = pixel_count.checked_mul(4) else {
-        return Err(mismatch(None));
-    };
-    if actual.len() != expected_bytes || expected.len() != expected_bytes {
-        return Err(mismatch(Some(expected_bytes)));
-    }
+    let pixel_count = SizeMismatch::check(actual, expected, width, height)?;
 
     let mut max_channel_diff = 0u8;
     let mut mismatched_pixels = 0usize;
-    let mut diff_rgba8 = Vec::with_capacity(expected_bytes);
+    let mut diff_rgba8 = Vec::with_capacity(expected.len());
 
     for (act, exp) in actual
         .as_chunks::<4>()
