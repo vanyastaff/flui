@@ -1654,9 +1654,16 @@ screen a plain gesture (a tap, two quick ones, a hold, a stroke along an axis, a
 taken by the one detector the model names, but for a tap of two fingers over a double tap or a scale and a pinch
 over a drag, whose taker it leaves open. A new slot of the detector is a field of the model's `Slots`.
 
+`crates/flui-widgets/tests/field_model.rs` holds a mounted `EditableText` to a document that an input method, the
+keyboard, the application and the focus edit in turn. After each step the text store answers the model's text,
+selection and composition. The input method's copy, kept from its own edits and from what the observer is told, is
+that document, and the text the owner got from `on_changed` is the committed one. Of the breaks the input method
+writes the field takes what its lines allow, and keeps every break of the application that no write covered. At the
+end every step is undone and made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
 controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

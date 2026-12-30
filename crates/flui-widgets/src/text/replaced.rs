@@ -80,18 +80,23 @@ impl Replaced {
         self.0.clear();
     }
 
+    /// Where the working copy holds what was written, in the order of the text.
+    pub(super) fn written(&self) -> impl DoubleEndedIterator<Item = Range<usize>> {
+        self.0.iter().map(|stretch| stretch.written.clone())
+    }
+
     /// `original`, the value the lock opened with, once each stretch replaced its place in it by
     /// what `written`, the working copy, holds there. Without a stretch it is `original` itself: a write
     /// of nothing for nothing leaves none, and the working copy has no placeholders to tell.
     pub(super) fn apply(
-        self,
+        &self,
         original: &EditingSnapshot,
         written: EditingSnapshot,
     ) -> EditingSnapshot {
         if self.0.is_empty() {
             return original.clone();
         }
-        let writes = self.0.into_iter();
+        let writes = self.0.iter().cloned();
         original.rewritten(
             written,
             writes.map(|stretch| (stretch.original, stretch.written)),
