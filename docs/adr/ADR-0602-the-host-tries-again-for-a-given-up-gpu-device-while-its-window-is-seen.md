@@ -7,8 +7,8 @@
   surface and give it back (§4 and its consequences); and of
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §8 the
   sentence "nothing retries on its own" and the probe that blocks the owner thread for a retry
-- **Related:** [ADR-0244](ADR-0244-platform-version-floors-and-availability-gates.md) decision 1 (the
-  probe over the backends), [ADR-0389](ADR-0389-a-covered-window-keeps-its-surface-and-no-window-seen-runs-no-frames.md)
+- **Related:** [ADR-0244](ADR-0244-os-version-floors-and-gates.md) decision 1 (the
+  probe over the backends), [ADR-0389](ADR-0389-the-frame-a-covered-window-owes-its-surface-is-asked-of-that-window.md)
   (a window nobody sees runs no frames)
 - **Sources:** `flutter/flutter@3.50.4`; Chromium's `content/browser/gpu/gpu_process_host.cc` and
   `content/browser/gpu/fallback.md` on `main`
