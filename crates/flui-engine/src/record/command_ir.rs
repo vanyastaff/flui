@@ -1797,9 +1797,17 @@ impl BackdropOp {
 
     /// The box of the pixels the filter writes; `None` where its clips leave none.
     pub(crate) fn written(&self) -> Option<Rect<f64>> {
+        let own = self.within_own_clips()?;
+        (self.layer_clip_bounds)
+            .map_or(Some(own), |shown| own.intersect(&shown))
+            .filter(|written| !written.is_empty())
+    }
+
+    /// The box of the filter in the layer that holds it: under the clips in that layer, whatever the
+    /// clips around the layer show of it. `None` where its clips leave none.
+    pub(crate) fn within_own_clips(&self) -> Option<Rect<f64>> {
         let shown = [
             self.scissor.map(crate::pixel_space::RootRect::bounds),
-            self.layer_clip_bounds,
             // Replay reports a clip whose bounds are refused.
             self.clip.chain.root_pixels().ok().flatten(),
         ];
