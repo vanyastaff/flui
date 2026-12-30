@@ -16,6 +16,7 @@ use flui::semantics::NumericRange;
 use flui::view::SignalError;
 use flui::widgets::ExcludeSemantics;
 use flui_driver::protocol::events::FrameWork;
+use flui_driver::protocol::timeline::WorkKind;
 
 use super::Notice;
 use super::along::{Along, leap, strip};
@@ -44,6 +45,10 @@ pub(super) struct Inks {
     pub(super) raster: Color,
     pub(super) gpu: Color,
     pub(super) late: Color,
+    /// The lines behind what is drawn.
+    pub(super) grid: Color,
+    /// What is written on a bar.
+    pub(super) on_bar: Color,
     /// The marks of the inputs and the line of the display.
     pub(super) line: Color,
     /// The ground under the frame that is chosen.
@@ -58,18 +63,18 @@ impl Inks {
     pub(super) fn of(colors: &ColorScheme) -> Self {
         let (build, layout, paint, raster, gpu) = match colors.brightness {
             Brightness::Light => (
-                0xFF25_7DE0,
-                0xFFF4_7230,
-                0xFF00_B894,
-                0xFF8E_5BD6,
-                0xFFC9_3C86,
+                0xFF7D_B4F8,
+                0xFFF3_AE69,
+                0xFF67_CDA2,
+                0xFFBF_A6F5,
+                0xFFF0_9BBE,
             ),
             Brightness::Dark => (
-                0xFF33_8CED,
-                0xFFE7_6624,
-                0xFF00_A888,
-                0xFF9B_6BE0,
-                0xFFD4_4A92,
+                0xFF69_ABFA,
+                0xFFF2_A65A,
+                0xFF56_C596,
+                0xFFB7_9BF5,
+                0xFFEE_8DB5,
             ),
         };
         Self {
@@ -80,9 +85,21 @@ impl Inks {
             raster: Color::from_argb(raster),
             gpu: Color::from_argb(gpu),
             late: colors.error,
+            grid: colors.outline_variant,
+            on_bar: Color::from_argb(0xFF10_1317),
             line: colors.on_surface_variant,
             chosen: colors.primary.with_opacity(0.3),
             pointed: colors.primary.with_opacity(0.12),
+        }
+    }
+
+    /// The colour of a piece of work of `kind`.
+    pub(super) const fn of_kind(&self, kind: WorkKind) -> Color {
+        match kind {
+            WorkKind::Build => self.build,
+            WorkKind::Layout => self.layout,
+            WorkKind::Paint => self.paint,
+            _ => self.rest,
         }
     }
 }
@@ -537,7 +554,7 @@ fn parts(frame: &Frame, inks: &Inks) -> [(u64, Color); 6] {
 }
 
 /// How long the display shows a frame, as the last frame that knows it says.
-fn period_us(strip: &Strip) -> Option<u64> {
+pub(super) fn period_us(strip: &Strip) -> Option<u64> {
     let mut last = strip.frames.iter().rev();
     last.find_map(|frame| frame.work?.period_us)
 }

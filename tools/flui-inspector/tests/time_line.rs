@@ -65,7 +65,7 @@ fn a_recorded_segment_is_drawn_and_says_what_it_is() {
     t.press_keys(&["PageDown"]);
     t.pump_for(Duration::from_millis(100));
     let told = chosen(&mut t);
-    assert!(told.starts_with("phase frame, "), "{told}");
+    assert!(told.starts_with("frame "), "{told}");
     assert!(told.contains("segment "), "{told}");
     // The segment fills the chart now, so its build is wide enough to have its place found.
     let chart = t.rect(&find::id("work"));
@@ -154,4 +154,49 @@ fn a_new_recording_begins_with_nothing_chosen_and_followed() {
         widest > chart.width / 2.0,
         "the last frame of the second recording is followed: {widest}"
     );
+}
+
+/// A frame chosen in the strip over the chart is the one the chart shows, until the last one is
+/// followed again.
+#[test]
+fn a_frame_chosen_in_the_strip_is_shown_on_the_chart() {
+    let (mut app, mut t) = recording();
+    work_until_charted(&mut app, &mut t);
+    let strip = t.rect(&find::id("frames"));
+    let last = LogicalPoint::new(strip.x + strip.width - 2.0, strip.y + strip.height / 2.0);
+    t.perform(&tap_at(last));
+    // The recording learns the number of a frame a little after its work.
+    let began = Instant::now();
+    while !chosen(&mut t).starts_with("frame ") {
+        assert!(began.elapsed() < Duration::from_secs(10), "no frame came");
+        t.pump_for(Duration::from_millis(50));
+    }
+    let told = t.read(&find::id("frames")).value.unwrap_or_default();
+    let number = |told: &str| told.split([' ', ',', ':']).nth(1).map(str::to_owned);
+    assert_eq!(number(&chosen(&mut t)), number(&told), "{told}");
+
+    t.tap(&find::id("follow-work"));
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(chosen(&mut t), "", "the last frame is followed again");
+}
+
+/// Under the chart stand the bar that a click chose and what took the most of its frame.
+#[test]
+fn a_chosen_bar_is_told_with_what_its_frame_went_to() {
+    let (mut app, mut t) = recording();
+    work_until_charted(&mut app, &mut t);
+    t.expect(&find::text("Point at a bar to see what it is"), exists());
+
+    let chart = t.rect(&find::id("work"));
+    let bars = filled(&mut t, chart).into_iter();
+    let whole = bars.max_by(|one, other| one.width().total_cmp(&other.width()));
+    let whole = whole.expect("the frame's own bar");
+    let at = LogicalPoint::new(whole.left() + 2.0, whole.top() + whole.height() / 2.0);
+    t.perform(&tap_at(at));
+    t.pump_for(Duration::from_millis(100));
+    let told = chosen(&mut t);
+    assert!(told.starts_with("frame "), "{told}");
+    let (name, _) = told.split_once(',').expect("a name and a time");
+    t.expect(&find::text(name), exists());
+    t.expect(&find::text("Heaviest in the frame"), exists());
 }

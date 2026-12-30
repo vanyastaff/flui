@@ -105,10 +105,10 @@ impl Sheet {
 }
 
 /// How tall a row of the chart is.
-pub(crate) const ROW: f64 = 18.0;
+pub(crate) const ROW: f64 = 22.0;
 
 /// How tall the axis over the rows is.
-pub(crate) const AXIS: f64 = 18.0;
+pub(crate) const AXIS: f64 = 24.0;
 
 /// The shortest and the longest time one pixel stands for, in microseconds: a tenth of what the
 /// app's clock tells apart, and a minute across a narrow pane.
@@ -270,6 +270,24 @@ pub(crate) fn short(name: &str) -> String {
     short
 }
 
+/// How far apart the ticks of the ruler are where a pixel stands for `us_per_px`: one, two or five
+/// of a power of ten, at least 90 pixels.
+pub(crate) fn tick_us(us_per_px: f64) -> f64 {
+    let least = us_per_px * 90.0;
+    let power = 10_f64.powf(least.log10().floor());
+    [1.0, 2.0, 5.0]
+        .into_iter()
+        .map(|times| times * power)
+        .find(|&tick| tick >= least)
+        .unwrap_or(10.0 * power)
+}
+
+/// `us`, a tick of a ruler whose ticks are `tick` apart, with as many digits as tell two apart.
+pub(crate) fn told_tick(us: f64, tick: f64) -> String {
+    let digits = (3.0 - tick.log10().floor()).clamp(0.0, 5.0) as usize;
+    format!("{:.digits$} ms", us / 1000.0)
+}
+
 /// `us` as a person reads a time.
 pub(crate) fn told_time(us: f64) -> String {
     if us < 1000.0 {
@@ -363,7 +381,7 @@ impl Sheet {
 
     /// The segment `mark` is of; `None` once it is kept no longer, or for a mark of another
     /// window or run.
-    fn segment_of(&self, mark: Mark) -> Option<&Arc<Segment>> {
+    pub(crate) fn segment_of(&self, mark: Mark) -> Option<&Arc<Segment>> {
         self.segment(mark.segment)
             .filter(|_| mark.take == self.take)
     }
@@ -421,7 +439,11 @@ impl Sheet {
         } else {
             let bar = segment.bars.get(mark.index)?;
             Some(Told {
-                what: format!("{} {}", bar.kind.name(), self.name_of(bar.subject)),
+                what: match (bar.kind, segment.frame) {
+                    (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
+                    (WorkKind::Phase, None) => "frame".to_owned(),
+                    (kind, _) => format!("{} {}", kind.name(), short(self.name_of(bar.subject))),
+                },
                 spent_us: bar.spent_us,
                 of,
                 created_at: self.created_at(bar.subject).map(str::to_owned),
@@ -452,16 +474,26 @@ impl Sheet {
                 .filter(with_work)
                 .find(|segment| segment.number < mark.segment),
         }?;
-        let index = beside
-            .bars
-            .iter()
-            .rposition(|bar| bar.kind == WorkKind::Phase)
-            .unwrap_or(beside.bars.len() - 1);
+        self.whole_of(beside)
+    }
+
+    /// The whole of frame `number`; `None` where the recording does not hold it.
+    pub(crate) fn whole_of_frame(&self, number: u64) -> Option<Mark> {
+        // The frame that is looked for is most often one of the last.
+        let mut segments = self.segments.iter().rev();
+        let segment = segments.find(|segment| segment.frame == Some(number))?;
+        self.whole_of(segment)
+    }
+
+    /// The bar of the whole of `segment`; `None` where it has no bar yet.
+    fn whole_of(&self, segment: &Segment) -> Option<Mark> {
+        let whole = |bar: &Bar| bar.kind == WorkKind::Phase;
+        let last = segment.bars.len().checked_sub(1)?;
         Some(Mark {
             take: self.take,
-            segment: beside.number,
+            segment: segment.number,
             lane: None,
-            index,
+            index: segment.bars.iter().rposition(whole).unwrap_or(last),
         })
     }
 
@@ -477,14 +509,14 @@ impl Sheet {
     /// its person, so the end of the time line by its length would show a line a pixel wide; and
     /// a window turns many times with nothing to do, as a pointer moves over it.
     pub(crate) fn followed(&self, width: f64) -> Option<Shown> {
-        let last = self.segments.iter().rev().find(|segment| did_work(segment));
-        let last = last.or_else(|| {
-            self.segments
-                .iter()
-                .rev()
-                .find(|segment| !segment.bars.is_empty())
-        });
-        fit(last?, width)
+        fit(self.last_with_work()?, width)
+    }
+
+    /// The last segment that built, laid out or painted something, or else the last one.
+    pub(crate) fn last_with_work(&self) -> Option<&Arc<Segment>> {
+        let mut last = self.segments.iter().rev();
+        let with_work = last.clone().find(|segment| did_work(segment));
+        with_work.or_else(|| last.find(|segment| !segment.bars.is_empty()))
     }
 }
 
@@ -738,6 +770,18 @@ mod tests {
         assert_eq!(numbers(8000.0, 9050.0), [2]);
         assert_eq!(numbers(0.0, 15_000.0), [1, 2]);
         assert_eq!(numbers(0.0, 30_000.0), [1, 2, 3]);
+    }
+
+    /// The ticks are round, never closer than 90 pixels, and two of them never read alike.
+    #[test]
+    fn the_ruler_has_round_ticks_with_room_between() {
+        assert_eq!(tick_us(1.0), 100.0);
+        assert_eq!(tick_us(10.0), 1000.0);
+        assert_eq!(tick_us(15.0), 2000.0);
+        assert_eq!(tick_us(50.0), 5000.0);
+        assert_eq!(told_tick(12_300.0, 100.0), "12.3 ms");
+        assert_eq!(told_tick(12_000.0, 1000.0), "12 ms");
+        assert_eq!(told_tick(0.2, 0.1), "0.0002 ms");
     }
 
     /// A bar is named by its types without their modules.

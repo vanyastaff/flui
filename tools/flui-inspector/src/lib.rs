@@ -13,6 +13,7 @@
 //! steps of the session, and the window before and after each. [`Player`] is its root view then
 //! and [`Recording`] the trace.
 
+mod breakdown;
 mod deck;
 mod desk;
 mod facts;
