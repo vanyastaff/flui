@@ -18,11 +18,12 @@ use flui_objects::{
 use flui_painting::DrawOp;
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
-use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{FrameRun, Probe, RenderTester, box_node, update_render_object};
+use flui_rendering::{RenderObject, RenderUpdateImpact as Impact};
 
 const CHILD: Color = Color::RED;
 const INK: Color = Color::BLUE;
@@ -207,9 +208,13 @@ pub(crate) fn harness_interactive_listens_to_the_painter_it_shows() {
     let last = control(Some(&ink), PaintOrder::UnderChild);
     assert_eq!(show(&mut run, last), Impact::PAINT);
     assert_eq!(ink.source.len(), 1);
-    let root = run.root();
-    run.owner_mut().remove_render_object(root);
-    assert_eq!(ink.source.len(), 0, "a control that left hears nothing");
+    // A node that leaves the tree and is kept is silent at once, not when it is dropped.
+    let id = run.id("control");
+    update_render_object::<Mounted<RenderInteractive>>(run.owner_mut(), id, |node| {
+        RenderObject::<BoxProtocol>::detach(node);
+        assert_eq!(ink.source.len(), 0);
+        Impact::NONE
+    });
 }
 
 /// A painter that panics as it is compared leaves the shown one. One that panics as it is listened
