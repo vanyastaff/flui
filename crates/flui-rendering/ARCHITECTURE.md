@@ -189,9 +189,14 @@ question for an infinite width.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
-- **Several children come once each, in their order.** `Many<BoxProtocol>` lends a body the iterator
+- **Several children come once each, in their order.** `Many<BoxProtocol, D, K>` lends a body the iterator
   `Kids`. They are painted in that order and hit in the reverse of it, whatever order the body places
   them in; one it drops is hidden, and one the hook `only_drawn` names is painted and nothing else.
+  `Kid::data` copies what the box is told of a child; the node keeps of them, with `Kept`, one bit:
+  whether it holds each child it shows.
+- **The highest line of several children is read where it is asked for** (`Line::Highest`,
+  `LineOwner::HighestChild`), from the children the box shows. The box reads no line in its layout, so
+  its children stay relayout boundaries for it and a move of a line reaches the reader above alone.
 - **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
   change without a paint, so a measure out of view cannot rely on it and draws what is inside.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
@@ -219,15 +224,15 @@ remembers nor starts a motion. It leaves a draft: the memory it would have next 
 
 `tests/drafts.rs` holds each of these; `RenderAnimatedSize` is the first user.
 
-### Single-child baseline forwarding uses committed layout edges
+### A baseline taken from a child uses committed layout edges
 
-The driver adds each forwarded child's vertical layout offset and bounds the
-walk by its arena's node count. A wrapper need not mirror child baselines or
+The driver follows `RenderObject::line_owner` from box to box, adds each child's vertical layout offset
+and bounds the walk by its arena's node count. A wrapper need not mirror child baselines or
 truncate valid nesting at a fixed depth. Paint effects do not alter layout
 baselines. A layout's read that crosses a relayout boundary records, in the
-owner's `BaselineReads`, the box asked and the line it answered. After a
-relayout root's walk the pipeline reads the line again for each recorded box on
-the root's forwarding chain and marks the parent of each box whose line moved,
+owner's `BaselineReads`, the box asked and the line it answered. After the roots of
+a layout batch the pipeline reads the line again, once, for each recorded box whose line may be
+that of one of them, and marks the parent of each box whose line moved,
 or was read over a `LayoutBuilder` that had not run,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).

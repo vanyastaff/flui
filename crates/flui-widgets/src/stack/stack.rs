@@ -10,11 +10,27 @@ use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
 use flui_view::ViewExt;
-use flui_view::ViewSeq;
+use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
 use crate::interaction::hidden_scope::HiddenScope;
 use crate::localization::{Directionality, resolve_alignment};
 use crate::support::generic_render_view_element;
+
+/// The stack of these values where `ctx` stands. The reading direction is read also where the
+/// alignment does not need it: it says which edge the `start` of a positioned child is.
+fn configured(
+    alignment: AlignmentGeometry,
+    fit: StackFit,
+    clip_behavior: Clip,
+    ctx: &RenderObjectContext<'_>,
+) -> RenderStack {
+    let text_direction = Directionality::of_render_object(ctx);
+    RenderStack::new()
+        .with_alignment(resolve_alignment(alignment, || text_direction))
+        .with_text_direction(text_direction)
+        .with_fit(fit)
+        .with_clip_behavior(clip_behavior)
+}
 
 /// Overlaps its children, sizing itself to the largest non-positioned child and
 /// aligning each by `alignment`.
@@ -90,38 +106,15 @@ impl<C: ViewSeq> fmt::Debug for Stack<C> {
     }
 }
 
-impl<C> flui_view::RenderView for Stack<C>
+impl<C> ConfiguredView for Stack<C>
 where
     C: ViewSeq + Clone + 'static,
 {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderStack;
+    type Render = RenderStack;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        // Read unconditionally: the direction also resolves directional
-        // `Positioned` children's `start`/`end`, which the stack cannot see.
-        let text_direction = Directionality::of_render_object(ctx);
-        RenderStack::new()
-            .with_alignment(resolve_alignment(self.alignment, || text_direction))
-            .with_text_direction(text_direction)
-            .with_fit(self.fit)
-            .with_clip_behavior(self.clip_behavior)
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // Read unconditionally: the direction also resolves directional
-        // `Positioned` children's `start`/`end`, which the stack cannot see.
-        let text_direction = Directionality::of_render_object(ctx);
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_alignment(resolve_alignment(self.alignment, || text_direction));
-        impact |= render_object.set_text_direction(text_direction);
-        impact |= render_object.set_fit(self.fit);
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact
+    fn configure(&self, ctx: &RenderObjectContext<'_>, _: Option<&RenderStack>) -> RenderStack {
+        configured(self.alignment, self.fit, self.clip_behavior, ctx)
     }
 
     fn has_children(&self) -> bool {
@@ -216,40 +209,25 @@ impl<C: ViewSeq> fmt::Debug for IndexedStack<C> {
     }
 }
 
-impl<C> flui_view::RenderView for IndexedStack<C>
+impl<C> ConfiguredView for IndexedStack<C>
 where
     C: ViewSeq + Clone + 'static,
 {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIndexedStack;
+    type Render = RenderIndexedStack;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        // Read unconditionally: the direction also resolves directional
-        // `Positioned` children's `start`/`end`, which the stack cannot see.
-        let text_direction = Directionality::of_render_object(ctx);
-        RenderIndexedStack::new()
-            .with_alignment(resolve_alignment(self.alignment, || text_direction))
-            .with_text_direction(text_direction)
-            .with_fit(self.fit)
-            .with_clip_behavior(self.clip_behavior)
-            .with_index(self.index)
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // Read unconditionally: the direction also resolves directional
-        // `Positioned` children's `start`/`end`, which the stack cannot see.
-        let text_direction = Directionality::of_render_object(ctx);
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_alignment(resolve_alignment(self.alignment, || text_direction));
-        impact |= render_object.set_text_direction(text_direction);
-        impact |= render_object.set_fit(self.fit);
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_index(self.index);
-        impact
+        ctx: &RenderObjectContext<'_>,
+        _: Option<&RenderIndexedStack>,
+    ) -> RenderIndexedStack {
+        RenderIndexedStack::of(configured(
+            self.alignment,
+            self.fit,
+            self.clip_behavior,
+            ctx,
+        ))
+        .with_index(self.index)
     }
 
     fn has_children(&self) -> bool {

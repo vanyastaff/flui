@@ -69,7 +69,7 @@ struct Hidden {
 impl Hidden {
     fn new(hides: TreeNode) -> Self {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let root = box_node(flui_objects::RenderStack::new())
+        let root = box_node(Mounted::new(flui_objects::RenderStack::new()))
             .child(square())
             .child(hides.label("hides"));
         let (root, labels) = tree::mount(&mut owner, root);
@@ -146,14 +146,14 @@ fn a_mark_under_a_covered_page_is_not_warned_of() {
 #[test]
 fn a_mark_in_a_page_not_shown_is_not_warned_of() {
     let mut hidden = Hidden::new(
-        box_node(RenderIndexedStack::new())
+        box_node(Mounted::new(RenderIndexedStack::new()))
             .child(marked())
             .child(square()),
     );
     assert_eq!(hidden.frame(), (2, 0));
     let hides = hidden.hides;
-    update_render_object::<RenderIndexedStack>(&mut hidden.owner, hides, |stack| {
-        stack.set_index(Some(1))
+    update_render_object::<Mounted<RenderIndexedStack>>(&mut hidden.owner, hides, |stack| {
+        stack.update(&mut RenderIndexedStack::new().with_index(Some(1)))
     });
     hidden.owner.mark_needs_paint(hidden.inside);
     assert_eq!(hidden.frame(), (2, 0), "in the frame that shows the other");
@@ -234,7 +234,8 @@ fn a_mark_in_a_sliver_scrolled_out_of_view_is_not_warned_of() {
 /// A mark no paint can come to, in a tree beside the one of the root, is a warning.
 #[test]
 fn a_mark_no_paint_reaches_is_warned_of() {
-    let mut shown = Hidden::new(box_node(flui_objects::RenderStack::new()).child(marked()));
+    let mut shown =
+        Hidden::new(box_node(Mounted::new(flui_objects::RenderStack::new())).child(marked()));
     assert_eq!(shown.frame(), (2, 0));
     let (stray, _) = tree::mount(
         &mut shown.owner,
