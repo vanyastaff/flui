@@ -49,6 +49,13 @@
 //! applied on the main thread like a publish (ADR-0255 decision 3). The
 //! published adapter keeps where TalkBack's cursor is to itself, so this
 //! bridge reports no assistive focus.
+//!
+//! # The frame around the cursor
+//!
+//! The framework draws the frame of accessibility focus over what it draws
+//! itself, which is nothing in a window whose surface NativeActivity took, so
+//! `FluiReaderFrame` shows one in a panel window of its own while a service's
+//! cursor is on a node, and each applied update places it again.
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,8 +63,8 @@ use std::sync::{Arc, OnceLock};
 
 use accesskit::TreeUpdate;
 use accesskit_android::{Adapter, PlatformAction, QueuedEvents};
-use jni::Env;
 use jni::objects::JObject;
+use jni::{Env, jni_sig, jni_str};
 
 use crate::accessibility::bridge::BridgeShared;
 use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTree};
@@ -370,7 +377,9 @@ impl PlatformAccessibility for AndroidAccessibility {
         let provider = Arc::clone(&self.provider);
         self.view.post(move |env, view| {
             provider.apply(env, view, update);
-            Ok(())
+            // The frame around the screen reader's node follows the tree.
+            env.call_method(view, jni_str!("nodesChanged"), jni_sig!("()V"), &[])
+                .map(drop)
         });
     }
 
