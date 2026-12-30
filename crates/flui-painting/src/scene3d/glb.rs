@@ -14,6 +14,7 @@ mod json;
 mod lights;
 mod materials;
 mod meshes;
+mod meshopt;
 mod nodes;
 mod skins;
 mod targets;
@@ -39,7 +40,9 @@ pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 pub const MAX_GLB_TOTAL_VERTICES: usize = 1_048_576;
 
 /// The extensions a file may require.
-const READ_EXTENSIONS: [&str; 5] = [
+const READ_EXTENSIONS: [&str; 7] = [
+    meshopt::EXTENSIONS[0],
+    meshopt::EXTENSIONS[1],
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
     "KHR_mesh_quantization",

@@ -617,7 +617,8 @@ pub(super) fn compute_normals_and_tangents(
                 raw_t[2] - n[2] * ndott,
             ];
             let len = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
-            if len > 1e-6 {
+            // Its square is past an `f32` where the mesh stands on next to nothing of the texture.
+            if len.is_finite() && len > 1e-6 {
                 let [tx, ty, tz] = ortho.map(|axis| axis / len);
                 // The bitangent, `cross(n, t) * w`, points up the texture, so a mirrored
                 // mapping has `w` of -1.

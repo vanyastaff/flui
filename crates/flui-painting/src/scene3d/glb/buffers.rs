@@ -1,12 +1,15 @@
 //! The binary chunk of a `.glb` as its accessors describe it: runs of elements at a stride, every
 //! one read inside the view that holds it.
 
+use std::borrow::Cow;
+
 use flui_foundation::geometry::Matrix4;
 
 use super::super::{mesh::MAX_MESH_INDICES, morph::unit};
 use super::{
-    GlbError,
+    GlbError, MAX_GLB_BYTES,
     json::{JsonObject, JsonValue, whole_number},
+    meshopt::Packed,
 };
 
 const BYTE: u32 = 5120;
@@ -23,10 +26,15 @@ pub(super) const MAX_VECTORS: usize = 4_194_304;
 /// How the bytes of one component are its number.
 type Component = fn(&[u8]) -> f32;
 
-/// A range of the binary chunk, and how far apart its elements stand where they are not packed.
-struct View {
-    offset: usize,
-    length: usize,
+/// The most bytes the packed views of a file may unpack to, together: as many as a file may have. A few bytes
+/// may stand for thousands of zeros, and many views may name them.
+const MAX_UNPACKED_BYTES: usize = MAX_GLB_BYTES;
+
+/// The bytes of a view, and how far apart its elements stand where they are not packed.
+struct View<'a> {
+    /// `None` for a view of what the file does not hold: a range past the end of its binary chunk, another
+    /// buffer, or elements packed as this reader does not know.
+    bytes: Option<Cow<'a, [u8]>>,
     stride: Option<usize>,
 }
 
@@ -55,22 +63,20 @@ struct Sparse {
 
 /// What the accessors of a file read.
 pub(super) struct Buffers<'a> {
-    binary: &'a [u8],
-    views: Vec<View>,
+    views: Vec<View<'a>>,
     accessors: Vec<Accessor>,
 }
 
 impl<'a> Buffers<'a> {
-    /// The views and accessors `root` lists over `binary`. A range past its end is refused by the read
-    /// that meets it, so a file may hold one that nothing names.
+    /// The views and accessors `root` lists over `binary`. A view the file does not hold is refused by the read
+    /// that meets it, so a file may state one that nothing names.
     pub(super) fn read(root: &JsonObject, binary: &'a [u8]) -> Result<Self, GlbError> {
         let list = |name| root.get(name).and_then(JsonValue::as_arr).unwrap_or(&[]);
+        let mut unpacked = MAX_UNPACKED_BYTES;
+        let views = list("bufferViews").iter();
+        let views = views.map(|item| View::read(item, binary, &mut unpacked));
         Ok(Self {
-            binary,
-            views: list("bufferViews")
-                .iter()
-                .map(View::read)
-                .collect::<Result<_, _>>()?,
+            views: views.collect::<Result<_, _>>()?,
             accessors: list("accessors")
                 .iter()
                 .map(Accessor::read)
@@ -79,10 +85,8 @@ impl<'a> Buffers<'a> {
     }
 
     /// The bytes of the view `view`.
-    pub(super) fn view(&self, view: usize) -> Option<&'a [u8]> {
-        let view = self.views.get(view)?;
-        let end = view.offset.checked_add(view.length)?;
-        self.binary.get(view.offset..end)
+    pub(super) fn view(&self, view: usize) -> Option<&[u8]> {
+        self.views.get(view)?.bytes.as_deref()
     }
 
     /// How many elements the accessor `at` has.
@@ -289,7 +293,7 @@ impl<'a> Buffers<'a> {
         offset: usize,
         size: usize,
         count: usize,
-    ) -> Result<impl Iterator<Item = &'a [u8]> + use<'a>, GlbError> {
+    ) -> Result<impl Iterator<Item = &[u8]>, GlbError> {
         let run = || {
             let bytes = self.view(view)?;
             let stride = self.views[view].stride.unwrap_or(size);
@@ -325,15 +329,28 @@ fn whole(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(whole)
 }
 
-impl View {
-    fn read(item: &JsonValue) -> Result<Self, GlbError> {
+impl<'a> View<'a> {
+    /// The view `item` states over `binary`, which takes what it unpacks to from `unpacked`.
+    fn read(item: &JsonValue, binary: &'a [u8], unpacked: &mut usize) -> Result<Self, GlbError> {
         let view = item.as_obj().ok_or(GlbError::MalformedChunk)?;
         let number = |name| whole_number(view, name);
-        Ok(Self {
-            offset: number("byteOffset")?.unwrap_or(0),
-            length: number("byteLength")?.ok_or(GlbError::MalformedChunk)?,
-            stride: number("byteStride")?,
-        })
+        let offset = number("byteOffset")?.unwrap_or(0);
+        let length = number("byteLength")?.ok_or(GlbError::MalformedChunk)?;
+        let stride = number("byteStride")?;
+        let bytes = if let Some(packed) = Packed::read(view)? {
+            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+            let left = left.and_then(|bytes| unpacked.checked_sub(bytes));
+            left.and_then(|left| {
+                *unpacked = left;
+                packed.unpack(binary).map(Cow::Owned)
+            })
+        } else {
+            let is_in_file = number("buffer")?.unwrap_or(0) == 0;
+            let end = offset.checked_add(length).filter(|_| is_in_file);
+            let bytes = end.and_then(|end| binary.get(offset..end));
+            bytes.map(Cow::Borrowed)
+        };
+        Ok(Self { bytes, stride })
     }
 }
 
