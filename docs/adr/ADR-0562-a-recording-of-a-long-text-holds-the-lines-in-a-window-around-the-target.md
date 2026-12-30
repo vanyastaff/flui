@@ -120,6 +120,8 @@ impl ChunkRecording {
 - `a_long_text_in_a_layer_shows_what_its_filter_reads` (`recordings.rs`) holds the pixels of a long text in
   an opacity, a blur, a dilation, a transform and a program to those of a target three times as tall, and
   which of them leave lines out.
+- `a_faded_text_is_drawn_by_one_route_while_it_is_captured` (`recordings.rs`) holds that a group is not judged by the
+  letters of the margin, which a replay leaves out.
 - `a_text_outside_the_window_shows_once_scrolled_to` (`recordings.rs`) holds the same of a text or a shadow the
   window holds nothing of.
 

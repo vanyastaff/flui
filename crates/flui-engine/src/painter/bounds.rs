@@ -59,7 +59,9 @@ impl ContentBounds {
 /// What a scissor hides is cut from a shape too: whether a draw it hides whole is
 /// recorded at all is the recorder's choice, and another one while a chunk is
 /// captured for its later frames (ADR-0562). Inside a layer a scissor is one of the
-/// clips in it, never the damage, so the box is every frame's.
+/// clips in it, never the damage. A chunk being captured there holds letters of a margin its
+/// replay leaves out: the box is larger by them, past what can show, and a filter that goes by all
+/// its content holds every letter in every frame.
 fn segment_bounds(segment: &DrawSegment, reach: Reach) -> ContentBounds {
     let mut held = PixelBox::EMPTY;
     for run in &segment.runs {

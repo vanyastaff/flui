@@ -76,7 +76,7 @@ mod tests {
     use crate::record::batches::ParagraphDrawn;
 
     /// The window holds the target and the pixels that show, with half the target on each side. In a
-    /// layer (`None`) there is none, and a draw under a scissor of the chunk's own, or in a layer it
+    /// layer whose filter goes by all its content (`None`) there is none, and a draw under a scissor of the chunk's own, or in a layer it
     /// opened, is culled by that one.
     #[test]
     fn a_window_stands_around_the_target_and_the_scissor() {

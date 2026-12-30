@@ -247,7 +247,7 @@ impl LayerCompositor {
         self.layer_stack.len()
     }
 
-    /// The pixels of what is drawn now that can come to the target, wherever the clips and the
+    /// The pixels of what is drawn now that can come to the target, whatever the clips and the
     /// damage leave of them: all of the target's outside of layers, [`SavedLayer::reads`] inside.
     pub(crate) fn reads(&self, size: (u32, u32)) -> ScissorRect {
         match self.layer_stack.last() {

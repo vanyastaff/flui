@@ -2177,7 +2177,7 @@ enum Within {
     Root,
     Clip(Rect<f64>),
     Opacity,
-    /// In a layer the filter of which this builds, for a target with that many rows above.
+    /// In an opacity in a layer the filter of which this builds, for a target with that many rows above.
     Filter(fn(f64) -> flui_painting::paint::ImageFilter, f64),
 }
 
@@ -2217,7 +2217,15 @@ fn publish_scrolled(
         if let Some(effect) = effect {
             top.push_effect(effect, RenderId::new(10 + index), 0);
         }
+        let is_filtered = matches!(within, Within::Filter(..));
+        if is_filtered {
+            let opacity = Effect::from(OpacityLayer::new(0.5));
+            top.push_effect(opacity, RenderId::new(20 + index), 0);
+        }
         top.slot(node);
+        if is_filtered {
+            top.pop_effect();
+        }
         if is_within {
             top.pop_effect();
         }
@@ -2363,6 +2371,7 @@ fn a_long_text_in_a_layer_shows_what_its_filter_reads() {
         ImageFilter::try_magnify(middle, 0.5).expect("a finite scale")
     };
     let grown = |_: f64| ImageFilter::dilate(FilterLength::new(3.0));
+    let thinned = |_: f64| ImageFilter::erode(FilterLength::new(0.5));
     let smeared = |_: f64| {
         let sigma = FilterLength::new(12.0);
         ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Clamp)
@@ -2381,10 +2390,11 @@ fn a_long_text_in_a_layer_shows_what_its_filter_reads() {
         ImageFilter::try_program(program.shader(), 0.0, 0.0).expect("no reach")
     };
     type Filter = fn(f64) -> ImageFilter;
-    let layers: [(&str, Option<Filter>, bool); 7] = [
+    let layers: [(&str, Option<Filter>, bool); 8] = [
         ("an opacity", None, true),
         ("a blur", Some(blurred), true),
         ("a dilation", Some(grown), true),
+        ("an erosion", Some(thinned), true),
         ("a transform", Some(shrunk), true),
         ("a blur under a transform", Some(shrunk_blur), true),
         ("a blur of its edges", Some(smeared), false),
@@ -2409,10 +2419,13 @@ fn a_long_text_in_a_layer_shows_what_its_filter_reads() {
             let target = shown.pixels.len();
             let middle = &taller.pixels[target..2 * target];
             assert!(shows_ink(&shown), "{layer} at {down}: precondition");
-            assert_eq!(
-                pixels_differing(&shown.pixels, middle),
-                0,
-                "{layer} at {down}"
+            // The frame of a blur is as wide as the lines recorded, and its passes round by it.
+            let furthest = (shown.pixels.iter().zip(middle))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(
+                furthest <= Some(1),
+                "{layer} at {down}: {furthest:?} levels apart"
             );
             assert_eq!(
                 shown.ir.len() * 5 < taller.ir.len() * 4,
@@ -2422,6 +2435,52 @@ fn a_long_text_in_a_layer_shows_what_its_filter_reads() {
                 taller.ir.len()
             );
         }
+    }
+}
+
+/// A letter, and two touching ones below the target, in the margin of a window.
+fn paint_letters_that_touch_below(canvas: &mut Canvas) {
+    paint_text(canvas, "a", Offset::new(0.0, 20.0));
+    for x in [0.0, 1.0] {
+        paint_text(canvas, "b", Offset::new(x, f64::from(SIDE) + 20.0));
+    }
+}
+
+/// A faded text whose letters lie apart where it shows takes no target, in the frame that captures
+/// it with the margin of its window as in the ones that replay it: letters that touch in the margin
+/// show nowhere.
+///
+/// Red-check: hold the letters of the margin against each other, and the frame that captures them
+/// takes a target the next one does not.
+/// ```diff
+/// src/painter/opacity_elision.rs
+/// -    (letters.iter()).filter(move |&letter| !outside_scissor(letter, reads))
+/// +    (letters.iter()).filter(move |_| reads.is_some() || reads.is_none())
+/// ```
+#[test]
+fn a_faded_text_is_drawn_by_one_route_while_it_is_captured() {
+    use flui_layer::FullReason;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut owner = SceneOwner::new();
+    let chunk = chunk_of(&mut owner.writer(), 2, paint_letters_that_touch_below);
+    let places = [(0.0, Within::Opacity)];
+    let version = publish_scrolled(&mut owner, &mut Vec::new(), &chunk, &places);
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    capture.keep_recorded_ir();
+    let frames: Vec<Drawn> = (0..DRAWS_TO_ADMIT + 2)
+        .map(|_| full_frame(&mut capture, &version, FullReason::FirstFrame))
+        .collect();
+    assert!(
+        (frames.iter()).any(|frame| frame.counters.recording_cache_hits == 1),
+        "precondition: the text is kept"
+    );
+    for (at, frame) in frames.iter().enumerate() {
+        let takes_a_target = frame.ir.windows(6).any(|bytes| bytes == b"<item>");
+        assert!(!takes_a_target, "frame {at}");
+        assert_eq!(pixels_differing(&frame.pixels, &frames[0].pixels), 0);
     }
 }
 
