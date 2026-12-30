@@ -1693,13 +1693,14 @@ impl Default for DrawSegment {
 ///
 /// ## AA note
 ///
-/// The tessellated geometry draws into its offscreen target in a four-sample
-/// pass that resolves into it (ADR-0454 §2), so its edges are smoothed before
+/// A path in a colour is tiles, which cover by area in a pass at one sample
+/// (ADR-0512 §4). Tessellated geometry draws into its offscreen target in a four-sample
+/// pass that resolves into it (ADR-0454 §2). Either way the edges are smoothed before
 /// the blend reads them.
 #[derive(Clone)]
 pub(crate) struct AdvancedShapeOp {
-    /// Tessellated geometry for this shape (vertices already baked to device
-    /// space; indices relative to segment-local base).
+    /// The one draw of this shape: an instance of a path's tiles, or tessellated geometry
+    /// (vertices already baked to device space; indices relative to segment-local base).
     pub(crate) segment: SealedSegment,
     /// The mode the shape is mixed with the backdrop by.
     pub(crate) mode: BlendMode,
@@ -1707,6 +1708,8 @@ pub(crate) struct AdvancedShapeOp {
     ///
     /// For tessellated shapes: computed as the AABB of `segment.vertices[*].position`
     /// (baked to device space at record time).
+    ///
+    /// For tiles: the box their instance takes the bounds of the tiles to.
     ///
     /// For gradient and image producers: the transformed quad/rect or union of
     /// tile/sprite destination rects in device space (no vertex array is stored for

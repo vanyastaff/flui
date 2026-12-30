@@ -474,8 +474,8 @@ fn a_fill_of_twelve_thousand_pixels_keeps_its_smooth_edge() {
     let hexagon: Vec<(f64, f64)> = (0..6).map(|at| corner(f64::from(at))).collect();
     let path = polygon(&hexagon, PathFillType::NonZero);
     let ((x0, y0), (x1, y1)) = (hexagon[0], hexagon[1]);
-    let across = 64.3 - 0.5 * (x0 + x1);
-    let down = 63.6 - 0.5 * (y0 + y1);
+    let across = 64.3 - f64::midpoint(x0, x1);
+    let down = 63.6 - f64::midpoint(y0, y1);
     let (work, pixels) = bench.frame(|painter| {
         painter.save();
         painter.translate(Offset::new(across, down));
