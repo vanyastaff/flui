@@ -688,32 +688,6 @@ pub struct DefaultFocusTraversalState {
     convention: Rc<ConventionBindings>,
 }
 
-/// Which clipboard intent a default binding carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClipboardBinding {
-    Copy,
-    Cut,
-    Paste,
-}
-
-/// The clipboard chords `platform` uses: Cmd on macOS and iOS, Control
-/// everywhere else, and there the older Ctrl+Insert and Shift+Insert too. Shift+Delete is
-/// [`CutInFieldIntent`]'s.
-fn clipboard_activators(platform: TargetPlatform) -> Vec<(SingleActivator, ClipboardBinding)> {
-    let chord = |key: &str| command_activator(platform, key);
-    let mut chords = vec![
-        (chord("c"), ClipboardBinding::Copy),
-        (chord("x"), ClipboardBinding::Cut),
-        (chord("v"), ClipboardBinding::Paste),
-    ];
-    if !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
-        let insert = SingleActivator::named(NamedKey::Insert);
-        chords.push((insert.clone().control(), ClipboardBinding::Copy));
-        chords.push((insert.shift(), ClipboardBinding::Paste));
-    }
-    chords
-}
-
 /// The chords that go back one page on `platform`: Cmd+[ on macOS and iOS,
 /// where Option+Left moves by word, Alt+Left elsewhere, which a text field leaves to the route,
 /// unlike Flutter 3.50 (its caret goes to the line's start); `BrowserBack`
@@ -959,46 +933,38 @@ fn convention_bindings(platform: TargetPlatform) -> Vec<Binding> {
     bindings
 }
 
-/// The chords that edit text on `platform`.
+/// The chords that edit text on `platform`: select all, the clipboard and history on the command
+/// modifier. Outside macOS and iOS the older Ctrl+Insert and Shift+Insert copy and paste too, Ctrl+Y
+/// redoes, and Shift+Delete is [`CutInFieldIntent`]'s; there the Control chords are Cocoa's.
 fn text_bindings(platform: TargetPlatform) -> Vec<Binding> {
-    let mut bindings: Vec<Binding> = vec![(
-        command_activator(platform, "a"),
-        Rc::new(SelectAllTextIntent),
-    )];
-    for (activator, binding) in clipboard_activators(platform) {
-        let intent: Rc<dyn Intent> = match binding {
-            ClipboardBinding::Copy => Rc::new(CopySelectionTextIntent::Copy),
-            ClipboardBinding::Cut => Rc::new(CopySelectionTextIntent::Cut),
-            ClipboardBinding::Paste => Rc::new(PasteTextIntent),
-        };
-        bindings.push((activator, intent));
-    }
-    for (activator, intent) in history_activators(platform) {
-        bindings.push((activator, Rc::new(intent)));
-    }
+    let chord = |key: &str| command_activator(platform, key);
+    let copy: Rc<dyn Intent> = Rc::new(CopySelectionTextIntent::Copy);
+    let paste: Rc<dyn Intent> = Rc::new(PasteTextIntent);
+    let redo: Rc<dyn Intent> = Rc::new(TextHistoryIntent::Redo);
+    let mut bindings: Vec<Binding> = Vec::with_capacity(16);
+    bindings.extend([
+        (chord("a"), Rc::new(SelectAllTextIntent) as Rc<dyn Intent>),
+        (chord("c"), Rc::clone(&copy)),
+        (chord("x"), Rc::new(CopySelectionTextIntent::Cut)),
+        (chord("v"), Rc::clone(&paste)),
+        (chord("z"), Rc::new(TextHistoryIntent::Undo)),
+        (chord("z").shift(), Rc::clone(&redo)),
+    ]);
     if matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
         for (activator, intent) in apple_text_activators() {
             bindings.push((activator, Rc::new(intent)));
         }
     } else {
-        let cut = SingleActivator::named(NamedKey::Delete).shift();
-        bindings.push((cut, Rc::new(CutInFieldIntent)));
+        let insert = SingleActivator::named(NamedKey::Insert);
+        let delete = SingleActivator::named(NamedKey::Delete);
+        bindings.extend([
+            (insert.clone().control(), copy),
+            (insert.shift(), paste),
+            (chord("y"), redo),
+            (delete.shift(), Rc::new(CutInFieldIntent)),
+        ]);
     }
     bindings
-}
-
-/// The chords that undo and redo on `platform`: Cmd+Z and Cmd+Shift+Z on macOS and iOS, Control
-/// elsewhere, where Ctrl+Y redoes too.
-fn history_activators(platform: TargetPlatform) -> Vec<(SingleActivator, TextHistoryIntent)> {
-    let chord = |key| command_activator(platform, key);
-    let mut chords = vec![
-        (chord("z"), TextHistoryIntent::Undo),
-        (chord("z").shift(), TextHistoryIntent::Redo),
-    ];
-    if !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
-        chords.push((chord("y"), TextHistoryIntent::Redo));
-    }
-    chords
 }
 
 /// The Control chords every text field of macOS and iOS answers, those of the Cocoa text

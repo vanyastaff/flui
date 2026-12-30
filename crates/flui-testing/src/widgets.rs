@@ -1296,28 +1296,33 @@ impl LaidOut {
         })
     }
 
-    /// Whether the render node at `id` must clip its children to its size:
-    /// the `has_visual_overflow()` of the boxes that clip at their overflow
-    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
-    /// `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-    /// `RenderAnimatedInset`). It is `true` when a child of the last layout
-    /// that committed an answer lies outside the box, and before the first
-    /// layout and after a layout that failed, that a descendant degraded or
-    /// whose size the walk refused. `RenderFittedBox`, `RenderAnimatedSize`,
-    /// `RenderConstraintsTransformBox`
-    /// and `RenderAnimatedInset` answer by the clip they report, so `false` under `Clip::None`. Panics
-    /// if `id` is none of them.
+    /// Whether the render node at `id` must clip its children to its size. It is one of the boxes
+    /// that clip at their overflow (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
+    /// `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
+    /// `RenderAnimatedInset`), and the call panics for another.
+    ///
+    /// It is `true` when a child of the last layout that committed an answer lies outside the box,
+    /// and after a layout that failed, that a descendant degraded or whose size the walk refused.
+    /// `RenderWrap` and `RenderGrid` answer whatever their clip is, and `true` before their first
+    /// layout. The others answer by the clip they report: `false` under `Clip::None` and before the
+    /// first layout.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            if let Some(render) = node.downcast_render_object::<RenderStack>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderStack>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderIndexedStack>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderIndexedStack>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if let Some(render) = node.downcast_render_object::<RenderWrap>() {
                 return render.has_visual_overflow();
@@ -2129,14 +2134,16 @@ impl LaidOut {
     }
 }
 
-/// Whether a laid out box reports a clip for its first child.
+/// Whether a laid out box reports a clip for a child it shows.
 fn clips_a_child(node: &RenderNode) -> bool {
     node.as_box().is_some_and(|entry| {
         entry.state().geometry().is_some_and(|size| {
-            entry
-                .render_object()
-                .describe_approximate_paint_clip(0, size)
-                .is_some()
+            (0..node.children().len()).any(|slot| {
+                entry
+                    .render_object()
+                    .describe_approximate_paint_clip(slot, size)
+                    .is_some()
+            })
         })
     })
 }

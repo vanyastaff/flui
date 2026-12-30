@@ -55,6 +55,7 @@
 
 pub(crate) mod backdrop;
 mod content_fit;
+mod pointer_targets;
 
 use std::fmt;
 
@@ -65,6 +66,7 @@ use flui_painting::styling::Color;
 use crate::pipeline::PipelineOwner;
 use backdrop::{Backdrop, Boldness, PaintedText};
 pub use content_fit::{ContentFitReading, Misfit, MisfitContent};
+pub use pointer_targets::{ShownTarget, TargetElement};
 
 /// The ratio normal text needs (WCAG 2.2, 1.4.3).
 const NORMAL_TEXT_CONTRAST: f64 = 4.5;

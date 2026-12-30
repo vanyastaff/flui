@@ -1,5 +1,6 @@
 //! A configuration as the render tree holds it.
 
+use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
@@ -100,9 +101,9 @@ impl<T: Render> Mounted<T> {
         self.child.begin();
     }
 
-    /// A layout ended with the child at `place`.
-    pub(super) fn end_layout(&mut self, place: ChildPlace) {
-        self.child.commit(place);
+    /// A layout of `size` ended with the child at `place`, or the children in those bounds.
+    pub(super) fn end_layout(&mut self, place: ChildPlace, size: Size) {
+        self.child.commit(place, size);
     }
 
     /// The layout of a sliver ended with `laid`.

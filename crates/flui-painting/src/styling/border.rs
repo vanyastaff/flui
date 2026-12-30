@@ -185,7 +185,12 @@ where
         if t == 1.0 {
             return b;
         }
-        let width = a.width * (1.0 - t) + b.width * t;
+        // What is alike on both sides stays as it is, to the last bit.
+        let width = if a.width == b.width {
+            a.width
+        } else {
+            a.width * (1.0 - t) + b.width * t
+        };
         if width < T::zero() {
             return Self::none();
         }
@@ -205,7 +210,7 @@ where
         } else if is_hidden(&b) {
             a.stroke_align
         } else {
-            share(&a) * (1.0 - t) + share(&b) * t
+            share(&a) + (share(&b) - share(&a)) * t
         };
         #[expect(
             clippy::float_cmp,

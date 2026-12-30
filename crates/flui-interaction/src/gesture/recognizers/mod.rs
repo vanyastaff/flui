@@ -76,6 +76,7 @@ pub use drag::{
     DragGestureRecognizer, DragGestureRecognizerBuilder, DragPointerStrategy, DragStartBehavior,
     DragStartCallback, DragStartDetails, DragUpdateCallback, DragUpdateDetails, GestureEndReason,
 };
+pub use flui_foundation::PointerGestures;
 pub use force_press::{
     FORCE_PRESS_PEAK_PRESSURE, FORCE_PRESS_START_PRESSURE, ForcePressEndCallback,
     ForcePressGestureRecognizer, ForcePressGestureRecognizerBuilder, ForcePressPeakCallback,

@@ -87,13 +87,13 @@ pub(super) fn read_targets(
 
 /// How far `target` takes each vertex. A normal or a tangent the file leaves to be computed is computed for
 /// the target too, from the vertices where it takes them.
-fn read_offsets(
+fn read_offsets<'a, 'b>(
     target: &JsonObject,
     rest: &Rest<'_>,
-    buffers: &Buffers<'_>,
+    buffers: &'b Buffers<'a>,
 ) -> Result<Vec<VertexOffset3d>, GlbError> {
-    let stated = |name| {
-        let offsets = whole_number(target, name)?.map(|at| buffers.floats::<3>(at));
+    let stated = |name, read: fn(&'b Buffers<'a>, usize) -> Result<Vec<_>, GlbError>| {
+        let offsets = whole_number(target, name)?.map(|at| read(buffers, at));
         let offsets = offsets.transpose()?;
         let fits = |offsets: &Vec<_>| offsets.len() == rest.vertices.len();
         if offsets.as_ref().is_none_or(fits) {
@@ -102,16 +102,16 @@ fn read_offsets(
             Err(GlbError::InvalidAccessor)
         }
     };
-    let positions = stated("POSITION")?;
+    let positions = stated("POSITION", Buffers::quantized::<3>)?;
     let normals = if rest.computes_normals {
         Vec::new()
     } else {
-        stated("NORMAL")?
+        stated("NORMAL", Buffers::signed_shares::<3>)?
     };
     let tangents = if rest.computes_tangents {
         Vec::new()
     } else {
-        stated("TANGENT")?
+        stated("TANGENT", Buffers::signed_shares::<3>)?
     };
 
     if positions.is_empty() && normals.is_empty() && tangents.is_empty() {

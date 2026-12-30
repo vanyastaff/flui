@@ -1161,7 +1161,7 @@ impl flui_rendering::delegates::CustomPainter for StateReader {
 /// unsubscribed (nothing paints).
 /// ```diff
 /// /crates/flui-objects/src/painter_part.rs
-/// -                || self.painter.repaint(),
+/// -                || part.painter.repaint(),
 /// +                || None,
 /// ```
 pub(crate) fn hover_repaints_without_rebuilding() {

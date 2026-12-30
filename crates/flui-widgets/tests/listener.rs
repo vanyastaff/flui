@@ -445,6 +445,9 @@ pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
         ) -> Option<flui_interaction::gesture::DownTake> {
             Some(flui_interaction::gesture::DownTake::Press)
         }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
+        }
         fn add_pointer(&self, _: PointerDispatch<'_>) {
             self.0.borrow_mut().push("down");
         }
@@ -505,6 +508,9 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
             _: PointerDispatch<'_>,
         ) -> Option<flui_interaction::gesture::DownTake> {
             Some(flui_interaction::gesture::DownTake::Press)
+        }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
         }
         fn add_pointer(&self, _: PointerDispatch<'_>) {
             self.0.set(self.0.get() + 1);
@@ -575,6 +581,9 @@ pub(crate) fn custom_recognizer_competes_through_a_listener() {
             _: PointerDispatch<'_>,
         ) -> Option<flui_interaction::gesture::DownTake> {
             Some(flui_interaction::gesture::DownTake::Press)
+        }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
         }
         fn add_pointer(&self, down: PointerDispatch<'_>) {
             self.contact

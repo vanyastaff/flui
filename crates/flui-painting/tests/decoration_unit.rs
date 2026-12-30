@@ -1962,6 +1962,13 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
     for (from, to) in [(hidden, around), (around, hidden)] {
         assert_eq!(BorderSide::lerp(from, to, 0.5).stroke_align, 1.0);
     }
+    // A width alike on both sides is that width at every share of the way.
+    for width in [1.3, 0.7, f64::INFINITY] {
+        for share in [0.1, 0.3, 0.7, 0.9] {
+            let (red, blue) = (side(Color::RED, width), side(Color::BLUE, width));
+            assert_eq!(BorderSide::lerp(red, blue, share).width, width);
+        }
+    }
     // A share past either end is that end, and one that is not a number is inside.
     for (from, to, middle) in [
         (f64::INFINITY, f64::INFINITY, 1.0),

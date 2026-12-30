@@ -18,17 +18,18 @@ use flui_view::LifecycleContext;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out_animated, loose, tight};
 use crate::motion_tracks::Untold;
-use flui_animation::{Cubic, MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
+use flui_animation::{Cubic, Curve, MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_objects::RenderAnimatedOpacity;
 use flui_objects::TranslationFraction;
 use flui_objects::{RenderContainer, RenderOpacity, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
-use flui_painting::styling::Color;
+use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
@@ -458,47 +459,87 @@ pub(crate) fn container_property_motion_settles_and_unmounts_independently() {
     }
 }
 
-fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: usize) {
-    use flui_animation::Curve;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+/// A border a twentieth of `size` wide: as it grows the tree moves it.
+fn bordered(size: f64) -> BoxDecoration {
+    let side = BorderSide::new(Color::BLACK, size / 20.0, BorderStyle::Solid);
+    BoxDecoration::new().set_border(Some(Border::all(side)))
+}
 
-    struct RefusingCurve {
-        calls: AtomicUsize,
-        accepted: usize,
-        refused: Arc<AtomicBool>,
-    }
-    impl Curve for RefusingCurve {
-        fn transform(&self, t: f64) -> f64 {
-            t
-        }
-        fn slope(&self, _t: f64) -> f64 {
-            if self.calls.fetch_add(1, Ordering::Relaxed) < self.accepted {
-                1.0
-            } else {
-                self.refused.store(true, Ordering::Relaxed);
-                f64::NAN
-            }
-        }
+/// A linear curve that tells its slope `accepted` times, and no number after that.
+struct RefusingCurve {
+    calls: Arc<AtomicUsize>,
+    accepted: usize,
+}
+
+impl Curve for RefusingCurve {
+    fn transform(&self, t: f64) -> f64 {
+        t
     }
 
+    fn slope(&self, _t: f64) -> f64 {
+        if self.calls.fetch_add(1, Ordering::Relaxed) < self.accepted {
+            1.0
+        } else {
+            f64::NAN
+        }
+    }
+}
+
+/// The properties a container is given, each with those before it, in the order it prepares them.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Given {
+    SizeAndTransform,
+    Color,
+    Decoration,
+}
+
+/// A container whose every property differs with `size` and `scale`.
+fn sent_container(
+    registry: &Vsync,
+    size: f64,
+    scale: f64,
+    given: Given,
+    curve: SharedCurve,
+) -> VsyncScope {
+    let mut container = AnimatedContainer::new()
+        .child(SizedBox::shrink())
+        .width(size)
+        .height(size)
+        .transform(Matrix4::scaling(scale, scale, 1.0))
+        .duration(RUN)
+        .curve(curve);
+    if given >= Given::Color {
+        container = container.color(if scale == 3.0 {
+            Color::RED
+        } else {
+            Color::BLUE
+        });
+    }
+    if given >= Given::Decoration {
+        container = container.decoration(bordered(size));
+    }
+    VsyncScope::new(registry.clone(), container)
+}
+
+/// How many slopes the update of a container that is refused none asks its curve for.
+fn slopes_of_an_update(given: Given) -> usize {
     let registry = Vsync::new();
-    let tree = |size, scale, curve| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::shrink())
-                .width(size)
-                .height(size)
-                .transform(Matrix4::scaling(scale, scale, 1.0))
-                .color(if scale == 3.0 {
-                    Color::RED
-                } else {
-                    Color::BLUE
-                })
-                .duration(RUN)
-                .curve(curve),
-        )
-    };
+    let linear = SharedCurve::new(curves::LINEAR);
+    let before = sent_container(&registry, 20.0, 1.0, given, linear);
+    let mut laid = lay_out_animated(before, loose(300.0), registry.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let curve = SharedCurve::new(RefusingCurve {
+        calls: Arc::clone(&calls),
+        accepted: usize::MAX,
+    });
+    laid.pump_widget(sent_container(&registry, 200.0, 3.0, given, curve));
+    calls.load(Ordering::Relaxed)
+}
+
+fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: usize) {
+    let registry = Vsync::new();
+    let tree =
+        |size, scale, curve| sent_container(&registry, size, scale, Given::Decoration, curve);
     let linear = || SharedCurve::new(curves::LINEAR);
     let mut laid = lay_out_animated(tree(20.0, 1.0, linear()), loose(300.0), registry.clone());
     laid.pump_widget(tree(100.0, 2.0, linear()));
@@ -509,18 +550,17 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
     assert!(seam.width > 20.0 && seam.width < 100.0);
     assert!(scale > 1.0 && scale < 2.0);
 
-    let refused = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
     laid.pump_widget(tree(
         200.0,
         3.0,
         SharedCurve::new(RefusingCurve {
-            calls: AtomicUsize::new(0),
+            calls: Arc::clone(&calls),
             accepted: accepted_slopes,
-            refused: Arc::clone(&refused),
         }),
     ));
     assert!(
-        refused.load(Ordering::Relaxed),
+        calls.load(Ordering::Relaxed) > accepted_slopes,
         "the update must encounter refusal"
     );
     assert_eq!(laid.size(laid.current_root()), seam);
@@ -536,6 +576,17 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
         layer_scale(&mut laid),
         2.0,
         "refused progress must preserve the previously admitted matrix run"
+    );
+    let owner = laid.pipeline_owner();
+    let look = owner.with(|owner| {
+        let node = owner.render_object::<Mounted<RenderContainer>>(laid.current_root());
+        let container = node.expect("a container").configuration();
+        (container.color(), container.decoration().cloned())
+    });
+    assert_eq!(
+        look,
+        (Some(Color::BLUE), Some(bordered(100.0))),
+        "a refused property must preserve the admitted look"
     );
 
     laid.pump_widget(tree(200.0, 4.0, linear()));
@@ -560,9 +611,21 @@ pub(crate) fn container_refused_transform_motion_preserves_the_admitted_matrix()
     assert_refused_container_motion_preserves_the_admitted_run(4);
 }
 
-/// The colour is prepared last, after both sizes and the progress of the matrix.
+/// Refuses each slope that `last` adds to those of the properties before it.
+fn assert_refusing_a_property_preserves_the_admitted_run(before: Given, last: Given) {
+    let (before, with_it) = (slopes_of_an_update(before), slopes_of_an_update(last));
+    assert!(before < with_it, "the property has a motion of its own");
+    for accepted in before..with_it {
+        assert_refused_container_motion_preserves_the_admitted_run(accepted);
+    }
+}
+
 pub(crate) fn container_refused_colour_motion_preserves_the_admitted_goals() {
-    assert_refused_container_motion_preserves_the_admitted_run(6);
+    assert_refusing_a_property_preserves_the_admitted_run(Given::SizeAndTransform, Given::Color);
+}
+
+pub(crate) fn container_refused_decoration_motion_preserves_the_admitted_goals() {
+    assert_refusing_a_property_preserves_the_admitted_run(Given::Color, Given::Decoration);
 }
 
 pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
@@ -673,6 +736,7 @@ pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
                 .width(size)
                 .height(size)
                 .color(color)
+                .decoration(bordered(size))
                 .transform(Matrix4::scaling(scale, scale, 1.0))
                 .duration(RUN)
                 // Told to no raster side, the colour runs as an animation on the registry.

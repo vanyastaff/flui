@@ -454,6 +454,12 @@ impl GestureRecognizer for SwipeGestureRecognizer {
         is_primary_down(down.local).then_some(super::recognizer::DownTake::Motion)
     }
 
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        match self.start.axis() {
+            Axis::Horizontal => flui_foundation::PointerGestures::DRAG_X,
+            Axis::Vertical => flui_foundation::PointerGestures::DRAG_Y,
+        }
+    }
     fn add_pointer(&self, down: crate::pointer::PointerDispatch<'_>) {
         if self.takes_down(down).is_some() {
             self.admit(down);

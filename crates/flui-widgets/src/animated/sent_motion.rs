@@ -2,11 +2,15 @@
 //! decoration: a track of runs (ADR-0439 §2) where the raster side can draw it, run on the UI thread where it
 //! cannot.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_animation::{Animatable, Animation, MotionSpec, Vsync};
+use flui_animation::{
+    Animatable, Animation, AnimationError, MotionSpec, MotionUpdate, Vsync, VsyncUpdate,
+};
 use flui_foundation::geometry::Lerp;
+use flui_foundation::{ChangeNotifier, Subscription};
 use flui_layer::{
     DecorationTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackSample, TrackTime,
 };
@@ -16,6 +20,7 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::LifecycleContext;
 
 use super::implicitly_animated::ImplicitMotion;
+use super::property_motion::relay_to;
 use super::tracked_motion::{clock_of, raster_track};
 
 /// A track that is sent on from what it shows.
@@ -171,6 +176,8 @@ pub(crate) struct SentMotion<T: SentTrack> {
     source: Rc<dyn Animation<T::Value>>,
     /// The run stated last, kept after it settles until the tree moves the value instead.
     track: Option<T>,
+    /// Whether a track may lead from one value to another.
+    may_track: fn(&T::Value, &T::Value) -> bool,
     clock: Option<ClockSource>,
     vsync: Option<Vsync>,
 }
@@ -191,6 +198,16 @@ impl<T: SentTrack> SentMotion<T> {
         motion: &MotionSpec,
         ctx: &dyn LifecycleContext,
     ) -> Self {
+        Self::on(label, value, motion, clock_of(ctx))
+    }
+
+    /// At rest at `value`, its runs stated on `clock`.
+    pub(crate) fn on(
+        label: &'static str,
+        value: T::Value,
+        motion: &MotionSpec,
+        clock: Option<ClockSource>,
+    ) -> Self {
         let progress = ImplicitMotion::new(label, 1.0, 1.0, motion);
         let ends = Ends {
             begin: value.clone(),
@@ -201,14 +218,35 @@ impl<T: SentTrack> SentMotion<T> {
             ends,
             progress,
             track: None,
-            clock: clock_of(ctx),
+            may_track: |_, _| true,
+            clock,
             vsync: None,
         }
     }
 
+    /// The same with the tree moving the value between any two that `may_track` refuses: a change of
+    /// the box's layout is no motion for the raster side.
+    pub(crate) const fn tracked_where(
+        mut self,
+        may_track: fn(&T::Value, &T::Value) -> bool,
+    ) -> Self {
+        self.may_track = may_track;
+        self
+    }
+
+    /// Tells `notifications` of each move the tree makes.
+    pub(crate) fn relay_to(&self, notifications: &Rc<ChangeNotifier>) -> Subscription {
+        relay_to(notifications, &self.progress.stream())
+    }
+
     /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.bind_to(VsyncScope::maybe_of(ctx));
+    }
+
+    /// Follow `vsync`.
+    pub(crate) fn bind_to(&mut self, vsync: Option<Vsync>) {
+        self.vsync = vsync;
         self.progress.bind_to(self.vsync.as_ref());
     }
 
@@ -260,17 +298,42 @@ impl<T: SentTrack> SentMotion<T> {
 
     /// Move toward `end` by `motion`; the same end leaves a stated track alone.
     pub(crate) fn retarget(&mut self, end: T::Value, motion: &MotionSpec) {
+        let label = self.progress.label();
+        let staged = Cell::new(None);
+        // Dropped once the run is under way: what it held is the application's.
+        let mut replaced = None;
+        let result = MotionUpdate::run_with(
+            |update| {
+                staged.set(self.stage(update, end, motion)?);
+                Ok(())
+            },
+            || replaced = staged.take().map(StagedSend::commit),
+        );
+        if let Err(error) = result {
+            tracing::warn!(%error, label, "implicit motion refused; retaining the published run");
+        }
+        drop(replaced);
+    }
+
+    /// Stages [`retarget`](Self::retarget) in an `update` of several values, whose `admitted` is to
+    /// [commit](StagedSend::commit) what this answers: `None` where the motion goes on as it was.
+    pub(crate) fn stage<'owners>(
+        &'owners mut self,
+        update: &mut MotionUpdate<'owners>,
+        end: T::Value,
+        motion: &MotionSpec,
+    ) -> Result<Option<StagedSend<'owners, T>>, AnimationError> {
         if end == self.ends.end {
             // A motion change alone applies to a run the tree moves.
             if self.track.is_none() {
-                self.progress.retarget(1.0, motion);
+                update.retarget(self.progress.owner_mut(), 1.0, motion.clone())?;
             }
-            return;
+            return Ok(None);
         }
         let now = self.now();
         let shown = self.shown(now);
         let meets = T::meets(&shown, &end);
-        let track = if meets {
+        let track = if meets && (self.may_track)(&shown, &end) {
             self.lay(&shown, &end, motion, now)
         } else {
             None
@@ -280,19 +343,50 @@ impl<T: SentTrack> SentMotion<T> {
         let ends = Ends { begin, end };
         let source = Rc::new(ends.clone().animate(Rc::new(self.progress.stream())));
         let origin = if moves { 0.0 } else { 1.0 };
-        let (ends_slot, source_slot, track_slot) =
-            (&mut self.ends, &mut self.source, &mut self.track);
-        // Installed as the run is admitted: a motion that is refused leaves the run as it was.
-        let mut replaced = None;
-        self.progress.restart_then(origin, 1.0, motion, || {
-            *ends_slot = ends;
-            *track_slot = track;
-            replaced = Some(std::mem::replace(source_slot, source));
-        });
-        drop(replaced);
+        update.restart(self.progress.owner_mut(), origin, 1.0, motion.clone())?;
+        Ok(Some(StagedSend {
+            ends: (&mut self.ends, ends),
+            source: (&mut self.source, source),
+            track: (&mut self.track, track),
+        }))
+    }
+
+    /// Stages [`bind_to`](Self::bind_to) in an `update` of several values.
+    pub(crate) fn stage_binding<'owners>(
+        &'owners mut self,
+        update: &mut VsyncUpdate<'owners>,
+        vsync: Option<Vsync>,
+    ) {
+        update.rebind(self.progress.owner_mut(), vsync.as_ref());
+        self.vsync = vsync;
+    }
+
+    /// Stages [`dispose`](Self::dispose) in an `update` of several values.
+    pub(crate) fn stage_disposal<'owners>(&'owners mut self, update: &mut MotionUpdate<'owners>) {
+        update.dispose(self.progress.owner_mut());
     }
 
     pub(crate) fn dispose(&mut self) {
         self.progress.dispose();
+    }
+}
+
+/// A run whose motion is staged, to take its place once that is admitted.
+pub(crate) struct StagedSend<'owners, T: SentTrack> {
+    ends: Replacing<'owners, Ends<T>>,
+    source: Replacing<'owners, Rc<dyn Animation<T::Value>>>,
+    track: Replacing<'owners, Option<T>>,
+}
+
+/// A place and what it is to hold.
+type Replacing<'owners, V> = (&'owners mut V, V);
+
+impl<T: SentTrack> StagedSend<'_, T> {
+    /// Puts the run in its place and answers the source it replaces, to be dropped once the update is
+    /// over.
+    pub(crate) fn commit(self) -> Rc<dyn Animation<T::Value>> {
+        *self.ends.0 = self.ends.1;
+        *self.track.0 = self.track.1;
+        std::mem::replace(self.source.0, self.source.1)
     }
 }
