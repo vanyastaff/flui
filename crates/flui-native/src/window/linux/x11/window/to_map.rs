@@ -4,8 +4,8 @@
 //! While a window is mapped the window manager keeps its `_NET_WM_STATE`; it
 //! empties the property as it lets go of a window that withdraws (EWMH), and
 //! places the window anew as it maps it. So a window that hides keeps both
-//! here, an unmapped window's commands change them here, and the window
-//! writes them again as it is shown.
+//! here, an unmapped window's commands change them here, and it asks for
+//! them again as it is shown.
 
 use std::time::Instant;
 
