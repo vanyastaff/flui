@@ -64,6 +64,8 @@ pub(crate) struct PackageSpec<'a> {
     /// The resource that lists the application's languages, which the manifest
     /// names; `None` for an application that declares none.
     pub(crate) locales: Option<&'a Path>,
+    /// The files of the theme the manifest names.
+    pub(crate) theme: &'a [PathBuf],
 }
 
 /// What `aapt2 link` writes.
@@ -214,10 +216,15 @@ impl BuildTools {
         )?;
         let mut link = Command::new(&self.aapt2);
         link.args(self.link_args(&manifest, output, format, spec));
-        if let Some(locales) = spec.locales {
+        if spec.locales.is_some() || !spec.theme.is_empty() {
             let compiled = work_dir.join("resources.zip");
             let mut compile = Command::new(&self.aapt2);
-            compile.arg("compile").arg(locales).arg("-o").arg(&compiled);
+            compile
+                .arg("compile")
+                .args(spec.locales)
+                .args(spec.theme)
+                .arg("-o")
+                .arg(&compiled);
             process::run(&mut compile).await?;
             link.arg(&compiled);
         }
@@ -607,6 +614,7 @@ mod tests {
             signing: &signing,
             assets: &[],
             locales: None,
+            theme: &[],
         };
         let args = tools.link_args(
             Path::new("AndroidManifest.xml"),
