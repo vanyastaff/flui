@@ -2854,7 +2854,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::{SemanticsAnchor, TextRun};
+    use flui_semantics::SemanticsAnchor;
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2874,21 +2874,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
         assert_eq!(
             config
                 .text_content()
-                .map_or(0, |content| content.runs().len()),
+                .map_or(0, flui_semantics::TextContent::run_count),
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
         if let Some(content) = config.text_content() {
-            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            let lines: Vec<usize> = content.runs().map(|run| run.line()).collect();
             assert_eq!(lines, [0, 1], "each run names its line");
             assert!(
                 content
                     .runs()
-                    .iter()
                     .all(|run| run.character_positions()[0] == 0.0),
                 "a run counts its characters from its own edge"
             );
-            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            let boxes: Vec<_> = content.runs().map(|run| run.rect()).collect();
             assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
             assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
         }
@@ -2917,11 +2916,7 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
             .iter()
             .find_map(|(_, node)| node.config().text_content())
             .expect("the paragraph publishes its text");
-        let bytes: Vec<_> = content
-            .runs()
-            .iter()
-            .map(flui_semantics::TextRun::byte_range)
-            .collect();
+        let bytes: Vec<_> = content.runs().map(|run| run.byte_range()).collect();
         assert_eq!(bytes, [0..4, 4..7], "{before:?}");
     }
 }
@@ -20569,6 +20564,10 @@ fn family_text_and_image() {
             (
                 "editable_lines_keep_the_selection_inside_a_shorter_text",
                 editable_lines::harness_editable_lines_keep_the_selection_inside_a_shorter_text,
+            ),
+            (
+                "editable_lines_publish_what_a_new_field_would",
+                editable_lines::harness_editable_lines_publish_what_a_new_field_would,
             ),
             (
                 "editable_lines_paint_what_is_in_view",

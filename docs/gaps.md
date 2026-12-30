@@ -1097,13 +1097,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A scroll of a nested scrollable reaches the outer scroll view only as the remainder the nested one leaves at its edge (ADR-0209 §1, §5): the outer view takes part as a scrollable link, which is offered remainders and never a step before its child (`Participant::Scrollable` in `crates/flui-widgets/src/scroll/nested/chain.rs`). The remainder moves the outer view as a user scroll, in the user's direction, so the header returns by it and snaps when the sequence ends (`ScrollOwner::take_remainder`, `a_floating_header_returns_on_a_scroll_of_its_nested_body`).
 - The entry closes when a floating header can take a scroll toward the start before the scrollable nested after it, through a connection the outer view offers its children or a decision of ADR-0209 that lets a scrollable link take part before its child, with a row in `flui-widgets` where the header returns while the nested list is away from its start.
 
-### A subtree moved between a failed layout and the next loses the baselines read inside it
-
-> **Environments:** all · **Who it hurts:** Apps that move a subtree by its `GlobalKey` in the frame after a layout that failed (a text whose font is not ready), where the subtree holds a row aligned on a box of a fixed size: the row keeps the old line, and a scroll view keeps its range back while the box holds a `LayoutBuilder` · **Parity:** none (found by reading, not reproduced)
-
-- Detaching a subtree evicts its baseline records (`BaselineReads::evict`, ADR-0433 §2), and attaching it marks only its root for layout. A box inside it that takes the constraints it had is served, so a reader below that box does not read again and has no record: when the line it aligned on moves, nothing marks it.
-- The entry closes when attaching a moved subtree marks the parents of the boxes whose records its detaching evicted, with a case in `crates/flui-rendering/tests/baseline_reads.rs`.
-
 ### A drag at a nested scrollable's edge never stretches the scrollable around it
 
 > **Environments:** all · **Who it hurts:** Apps with a clamping list inside a bouncing scroll view: a drag past the inner list's start moves neither list, while a fling into the same edge bounces the outer view · **Parity:** [Quality bar](platform-parity.md#quality-bar)
@@ -1128,11 +1121,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### A field of many lines describes its whole text on every edit
 
-> **Environments:** all · **Who it hurts:** Users who edit long texts (notes, logs, source code) with a screen reader, on Android or on the Web: a key and a caret move cost in proportion to the text · **Parity:** none (text editing has no row)
+> **Environments:** all · **Who it hurts:** Users who edit long texts (notes, logs, source code) with a screen reader, or on Android or the Web: a key and a caret move still cost something for each line · **Parity:** none (text editing has no row)
 
-- With semantics on, an edit or a caret move publishes a text run for every line again: 2.5 ms over 1 000 lines and about 30 ms over 10 000 (headless, 2.3 GHz Xeon), where the field without a reader takes 0.4 ms. The blocks an edit left alone ([ADR-0492](adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md) §2) can keep their runs.
+- With semantics on, a key describes the block of lines it falls in and publishes the runs it changed ([ADR-0492](adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md) §2), and the field's node lists every run as a child again: 0.6 ms over 1 000 lines and 2.9 ms over 10 000 (headless, 2.3 GHz Xeon), where the field without a reader takes 0.4 ms. A list that does not grow with the text needs a node between the field and its runs, which [ADR-0204](adr/ADR-0204-synthetic-semantics-nodes.md) does not have.
+- An edit that adds or takes a line, and a scroll, move the lines after it or all of them, and each moved run is published again with its new rectangle. A field that is scaled or turned describes every run again at each key: only a translation keeps the blocks.
 - Android reads the whole text for a key and for a caret move, and sends it at each edit (`Ledger::publish`, `crates/flui-native/src/text/android.rs`). The Web host reads all of it for both too (`push_text`, `push_selection`, `crates/flui-native/src/text/web.rs`), to send an `EditContext` the part that changed and a `textarea` the whole value.
-- The entry closes when a key in a text of 10 000 lines costs what it costs in one of 100 with semantics on, as `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` holds it without, and when neither host reads a whole text to pass on an edit of it or a caret move.
+- The entry closes when a key in a text of 10 000 lines, a new line and a scroll among them, costs what it costs in one of 100 with semantics on, as `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` holds a letter without, and when neither host reads a whole text to pass on an edit of it or a caret move.
 
 ### Text Parley still breaks or places at each width
 

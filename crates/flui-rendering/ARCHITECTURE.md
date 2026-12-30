@@ -58,6 +58,9 @@ Fresh attachment reenrolls every repaint boundary in the batch, including
 nested retained boundaries. A root-only invalidation could replay a stale
 capture over a painter updated while detached; old paint flags cannot stand
 in for a queue entry from the new attachment interval.
+Every relayout boundary that still needs layout is marked again for the same reason: a box between
+it and the batch root that takes the constraints it had is served, so the root's own layout does
+not reach it.
 `isolated_keyed_indicator_moves_between_configured_permissions_without_restarting`
 in flui-widgets exercises relocation, pause and resumed visible motion through
 the public widget composition.
