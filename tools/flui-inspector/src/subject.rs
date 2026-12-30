@@ -11,18 +11,23 @@ use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::inspect::{InspectHandle, InspectLevel, InspectParams, InspectReading};
 use flui_driver::protocol::method::{
     AppTrail, EventsSubscribe, EventsUnsubscribe, InspectLayerTree, InspectRenderTree,
-    InspectWidgetTree, Method, RecordingStart, RecordingStop, WindowScreenshot,
+    InspectWidgetTree, Method, PerfStart, PerfStop, RecordingStart, RecordingStop,
+    WindowScreenshot,
 };
+use flui_driver::protocol::perf::PerfStartParams;
 use flui_driver::protocol::record::{RecordParams, RecordStopParams, RecordingNumber};
+use flui_driver::protocol::session::WindowParams;
 use flui_driver::protocol::trail::{TrailEntry, TrailParams};
 use flui_driver::protocol::tree::{ReadQuery, TreeRevision, WindowId};
 use flui_driver::protocol::window::ScreenshotParams;
+use flui_driver::time_line::TimeLine;
 use flui_driver::{Driver, Endpoint, Error};
 use tokio::sync::watch;
 
 use crate::facts::{Facts, Property, announced, properties};
 use crate::timeline::{ChosenFrame, Timeline};
 use crate::tree::{Cure, Forest, Handle, Pick, Refusal, Stage, Tree, TreeKind};
+use crate::work::Sheet;
 
 /// How long the app has for an answer.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -233,6 +238,8 @@ pub struct Subject {
     followed: Option<Followed>,
     /// The last scene read.
     last: Option<Scene>,
+    /// The time line the app records for this conversation, and the window it is of.
+    recorded: Option<(Stage, TimeLine)>,
 }
 
 /// What the app was asked to tell unasked of one window.
@@ -284,6 +291,7 @@ impl Subject {
             timeline,
             followed: None,
             last: None,
+            recorded: None,
         })
     }
 
@@ -394,6 +402,66 @@ impl Subject {
             omitted: trail.omitted,
             framework: trail.framework,
         }))
+    }
+
+    /// Has the app record the time line of the window that was read last while it is `wanted`,
+    /// and answers what it recorded so far, or why it records none. `None` where none is wanted
+    /// or no window was read yet.
+    ///
+    /// The app keeps a time line for as long as a span of this conversation asks, so one that is
+    /// wanted no longer costs the app nothing more.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Ended`] once the conversation is over.
+    pub(crate) fn record(
+        &mut self,
+        wanted: bool,
+    ) -> Result<Option<Result<Sheet, Refusal>>, ReadError> {
+        let run = Some(self.driver.hello().epoch);
+        let window = self.followed.map(|followed| followed.window);
+        let wanted = window
+            .filter(|_| wanted)
+            .map(|window| Stage { run, window });
+        if let Some((stage, _)) = &self.recorded
+            && wanted != Some(*stage)
+        {
+            // The window may have closed, and its span with it.
+            let _ = self
+                .driver
+                .call::<PerfStop>(WindowParams::new(stage.window));
+            self.recorded = None;
+        }
+        let Some(stage) = wanted else {
+            return Ok(None);
+        };
+        let mut line = if let Some((_, line)) = self.recorded.take() {
+            line
+        } else {
+            let mut start = PerfStartParams::new(stage.window);
+            start.timeline = Some(true);
+            let started = self.driver.call::<PerfStart>(start);
+            match self.or_why(started) {
+                Ok(Ok(_)) => TimeLine::of(stage.window),
+                Ok(Err(refusal)) => return Ok(Some(Err(refusal))),
+                Err(error) => return Err(self.failed(error)),
+            }
+        };
+        let read = line.read(&mut self.driver);
+        let sheet = Sheet::of(stage, &line);
+        self.recorded = Some((stage, line));
+        match self.or_why(read) {
+            Ok(Ok(_)) => Ok(Some(Ok(sheet))),
+            Ok(Err(refusal)) => {
+                // The span may have gone with its window: the next reading asks for one anew.
+                let _ = self
+                    .driver
+                    .call::<PerfStop>(WindowParams::new(stage.window));
+                self.recorded = None;
+                Ok(Some(Err(refusal)))
+            }
+            Err(error) => Err(self.failed(error)),
+        }
     }
 
     /// `error`, which a call answered with, by what it means for the next reading.
