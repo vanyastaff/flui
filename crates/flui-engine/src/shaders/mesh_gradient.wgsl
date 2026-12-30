@@ -62,7 +62,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         mesh.geometry,
         mesh.focal,
     );
-    let straight = gradientColorAt(gradient, in.place, in.clip_position.xy);
+    let straight = gradientColorAt(gradient, in.place, in.world_pos);
     let color = blendVertexColor(
         vec4<f32>(straight.rgb * straight.a, straight.a),
         in.vertex_color,

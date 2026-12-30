@@ -14,5 +14,5 @@ fn fillVertex(output: ptr<function, VertexOutput>, position: vec2<f32>, drawn: v
 fn fillColor(input: VertexOutput) -> vec4<f32> {
     let gradient =
         GradientHeader(1.0, input.box_size, input.ramp, input.geometry, input.focal);
-    return gradientColorAt(gradient, input.place, input.clip_position.xy);
+    return gradientColorAt(gradient, input.place, input.world_pos);
 }

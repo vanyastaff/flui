@@ -32,7 +32,9 @@ struct VertexOutput {
     @location(0) world_pos: vec2<f32>,      // World space position
     /// `stepsThrough` the map of the box.
     @location(1) @interpolate(flat) steps: vec4<f32>,
-    @location(2) @interpolate(flat) linear_parameter: vec4<f32>,
+    /// How far a step of one device pixel to the right and one down move the parameter, then the
+    /// parameter at the middle of the box.
+    @location(2) @interpolate(flat) along: vec3<f32>,
     /// The width and height of the box, then its middle (`middleInPass`).
     @location(4) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(5) @interpolate(flat) corner_radii: vec4<f32>,
@@ -87,7 +89,12 @@ fn vertexStage(
     out.world_pos = world_pos;
     out.clip_place = placeInClip(instance.stops_and_clip.z, world_pos);
     out.steps = stepsThrough(instance.transform);
-    out.linear_parameter = instance.geometry;
+    let parameter = instance.geometry.xyz;
+    out.along = vec3<f32>(
+        dot(parameter.xy, out.steps.xy),
+        dot(parameter.xy, out.steps.zw),
+        linearParameter(0.5 * instance.bounds.zw, parameter),
+    );
     let middle = middleInPass(
         instance.transform,
         instance.transform_translate.xy,
@@ -115,8 +122,6 @@ fn vertexStage(
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let half = 0.5 * in.size_and_middle.xy;
     let place = placeInBox(in.steps, in.size_and_middle.zw, in.clip_position.xy);
-    // From the top left corner, as the parameters of the gradient are.
-    let local_pos = place.p + half;
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
@@ -133,14 +138,15 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     );
 
     let flags = in.clip_and_flags.y;
-    let t = linearParameter(local_pos, in.linear_parameter.xyz);
+    // From the pixel itself: the middle of the box, without an edge, needs no place in it.
+    let t = dot(in.clip_position.xy - in.size_and_middle.zw, in.along.xy) + in.along.z;
     let parameter = tiledParameter(t, 1.0, flags & 3u);
     let color = interpolateGradientInSpace(
         parameter.x,
         gradientStopCount(in.stop_count),
         in.stop_offset,
         gradientEncoding(flags),
-        in.clip_position.xy,
+        in.world_pos,
     );
 
     var shaded: ShadedFragment;

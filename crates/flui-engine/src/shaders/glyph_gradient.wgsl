@@ -89,7 +89,7 @@ fn glyphFragment(in: VertexOutput) -> GlyphFragment {
     var color = in.color;
     if ((in.page & GLYPH_GRADIENT) != 0u) {
         let gradient = GradientHeader(1.0, in.box_size, in.ramp, in.geometry, in.focal);
-        color = gradientColorAt(gradient, in.place, in.position.xy);
+        color = gradientColorAt(gradient, in.place, in.world_pos);
         color.a = color.a * in.color.a;
     }
     return GlyphFragment(in.page, in.uv, uv_fwidth, in.edge_bias, color, clip_alpha);
