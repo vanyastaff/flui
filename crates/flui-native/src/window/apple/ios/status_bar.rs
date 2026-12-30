@@ -406,11 +406,14 @@ impl crate::host::Chrome<crate::owner::apple::ios::ViewRef> for IOSSystemChrome 
 
 impl PlatformSystemChrome for IOSSystemChrome {
     /// UIKit draws no navigation bar, and colours the home indicator itself.
-    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, bar: SystemBar, style: Option<SystemUiOverlayStyle>) {
         if bar != SystemBar::Status {
             return;
         }
-        self.0.icons.asked.store(encode(style), Ordering::Release);
+        self.0
+            .icons
+            .asked
+            .store(style.map_or(UNSET, encode), Ordering::Release);
         if let Some(mtm) = MainThreadMarker::new() {
             self.0.refresh(mtm);
             return;

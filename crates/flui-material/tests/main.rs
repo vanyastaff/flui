@@ -1075,6 +1075,14 @@ fn navigation_and_layout_contracts() {
             app_bar::a_back_button_is_named_in_the_ambient_language,
         ),
         (
+            "app_bar::the bar names the icons seen on its background",
+            app_bar::the_bar_names_the_icons_seen_on_its_background,
+        ),
+        (
+            "app_bar::a page names the icons over its picture",
+            app_bar::a_page_names_the_icons_over_its_picture,
+        ),
+        (
             "app_bar::the title announces as a level one heading",
             app_bar::the_title_announces_as_a_level_one_heading,
         ),

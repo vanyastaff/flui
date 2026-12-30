@@ -36,6 +36,7 @@ pub enum SystemBar {
 /// attaches again. Applying it is best-effort: a system without one of the bars
 /// (iOS has no navigation bar) ignores its style.
 pub trait PlatformSystemChrome: std::any::Any {
-    /// Style `bar` over this window.
-    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle);
+    /// Style `bar` over this window. `None` once the content names no style any more: the bar
+    /// draws the icons that are seen on the colour the window's frames clear to, as before the first call.
+    fn set_overlay_style(&self, bar: SystemBar, style: Option<SystemUiOverlayStyle>);
 }
