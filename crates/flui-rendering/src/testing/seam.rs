@@ -60,7 +60,7 @@ pub fn layout(owner: &PipelineOwner) -> String {
 }
 
 /// The `Semantics` record: each node of the semantics tree the pipeline assembled, from its
-/// root, a line a node, indented by its depth: its role, its names, the states it declares, the
+/// root, a line a node, indented by its depth: everything its configuration publishes, the
 /// actions it offers, its rect and its transform, as `flui_semantics` describes a node. `None`
 /// when the pipeline keeps no semantics, which is not an empty tree.
 #[must_use]
