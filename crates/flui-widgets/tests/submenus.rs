@@ -1,5 +1,6 @@
 //! Submenus (ADR-0557 §14): how the keyboard and the pointer open and close
-//! them. The popups they stand on are in `popup_surfaces`.
+//! them, and where they stand as a menu longer than its window scrolls. The popups they stand on
+//! are in `popup_surfaces`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,6 +11,7 @@ use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::{Locator, StateFilter};
 use flui_protocol::wire::Role;
+use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -404,5 +406,115 @@ fn a_submenu_of_nothing_is_not_shown() {
     );
     menu.press(&["Tab", "Enter"]);
     assert_eq!(menu.lines(), ["Open"]);
+    menu.t.finish();
+}
+
+/// A menu of 20 lines, "Line 0" to "Line 19", of which the 6th and the last have a submenu, open
+/// in the middle of a window that has room for 12 of them. `Menu::lines` does not list them.
+fn open_long() -> Menu {
+    let labels = (0..20).map(|at| &*Box::leak(format!("Line {at}").into_boxed_str()));
+    let anchor = labels.enumerate().fold(
+        MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(100.0, 40.0)
+                .child(RawButton::new(Text::new("Menu")).on_pressed(move |ctx| menu.toggle(ctx)))
+        }),
+        |anchor, (at, label)| match at {
+            5 => anchor.item(MenuEntry::submenu(label, [command("Fifth").into()])),
+            19 => anchor.item(MenuEntry::submenu(label, [command("Last").into()])),
+            _ => anchor.item(command(label)),
+        },
+    );
+    let mut menu = mount(
+        Align::new(Alignment::TOP_CENTER).child(anchor),
+        TextDirection::Ltr,
+    );
+    menu.press(&["Tab", "Enter"]);
+    menu
+}
+
+impl Menu {
+    /// The top and the bottom of a line, or of the menu named by its role.
+    fn span(&mut self, at: Locator) -> (f64, f64) {
+        let at = self.t.rect(&Find::from_locator(at));
+        (at.y, at.y + at.height)
+    }
+
+    fn wheel(&mut self, by: f64) {
+        let at = LogicalPoint::new(400.0, 300.0);
+        let turned = Wheel::at(at).scroll(0.0, by);
+        self.t.perform(&Gesture::new().wheel(turned).build());
+        self.settle();
+    }
+}
+
+/// A menu with more lines than its window has room for stays inside the window, and the wheel
+/// and the keyboard bring the lines past its end into view.
+///
+/// Red-check: without a scroll view the lines past the window's end are out of reach.
+/// ```diff
+/// src/popup_menu.rs
+/// -        let mut lines = SingleChildScrollView::new().child(keys).boxed();
+/// +        let mut lines = keys.boxed();
+/// ```
+#[test]
+fn a_menu_longer_than_the_window_scrolls() {
+    let mut menu = open_long();
+    let (top, bottom) = menu.span(Locator::role(Role::Menu));
+    assert!(top >= 0.0 && bottom <= 600.0, "{top} to {bottom}");
+    menu.wheel(200.0);
+    menu.wheel(1000.0);
+    let (first, last) = menu.span(item("Line 18"));
+    assert!(first >= top && last <= bottom, "{first} to {last}");
+    let at = menu.center("Line 18");
+    menu.mouse.press(&mut menu.t, at);
+    menu.mouse.release(&mut menu.t);
+    menu.settle();
+    assert_eq!(menu.ran(), ["Line 18"]);
+
+    menu.press(&["Enter", "End"]);
+    let (first, last) = menu.span(item("Line 19"));
+    assert!(first >= top && last <= bottom, "{first} to {last}");
+    menu.press(&["ArrowUp", "Enter"]);
+    assert_eq!(menu.ran(), ["Line 18"], "the arrows go from line to line");
+    menu.t.finish();
+}
+
+/// The submenu of a line that scrolls into view as it opens stands beside the line, and a scroll
+/// of the menu around it closes the submenu.
+///
+/// Red-check: a submenu left where its line stood as it opened is not beside the line.
+/// ```diff
+/// src/popup_menu/submenus.rs
+/// -            level.anchor.move_to(anchor);
+/// ```
+/// Red-check: left open, it hangs beside another line.
+/// ```diff
+/// src/popup_menu/submenus.rs
+/// -            ScrollChange::Started => self.close_from(depth),
+/// ```
+#[test]
+fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
+    let mut menu = open_long();
+    let (_, bottom) = menu.span(item("Line 5"));
+    let (top, _) = menu.span(Locator::role(Role::Menu));
+    // A part of the line is left at the top of the menu. A keyboard opens the submenu, so the
+    // line takes a focus that is shown.
+    menu.wheel(bottom - top - 20.0);
+    let (first, last) = menu.span(item("Line 5"));
+    assert!(last - top < 40.0 && first < last, "{first} to {last}");
+    menu.press(&["L", "L", "L", "L", "L"]);
+    let at = menu.center("Line 5");
+    menu.wheel(30.0);
+    let at = LogicalPoint::new(at.x, menu.center("Line 5").y);
+    menu.move_to(at);
+    menu.mouse.press(&mut menu.t, at);
+    menu.mouse.release(&mut menu.t);
+    menu.settle();
+    let (line, _) = menu.span(item("Line 5"));
+    let (submenu, _) = menu.span(item("Fifth"));
+    assert!((line - submenu).abs() < 1.0, "{line} and {submenu}");
+
+    menu.wheel(-60.0);
+    assert!(!menu.finds(item("Fifth")), "the scroll closed it");
     menu.t.finish();
 }

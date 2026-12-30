@@ -47,8 +47,8 @@ use crate::surface_point::surface_point_in_root;
 use crate::{
     Align, BackdropFilter, Center, ClipRRect, ColoredBox, Column, ConstrainedBox, DecoratedBox,
     ExcludeSemantics, Expanded, IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide,
-    PopupOrigin, PopupPlacement, Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems,
-    ToolbarPlacementWatch,
+    PopupOrigin, PopupPlacement, Row, ScrollListener, SelectionMenu, SelectionPopup, Semantics,
+    SingleChildScrollView, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 use flui_foundation::RenderId;
 use flui_semantics::{HasPopup, SemanticsRole, Toggled};
@@ -816,8 +816,11 @@ impl MenuPanel {
     /// Whether the pointer's way over the panel matters: only a submenu opens
     /// and closes by it.
     fn follows_pointer(&self) -> bool {
-        let has_submenu = |line: &PanelLine| matches!(line.of, RowOf::Submenu(_));
-        self.depth > 0 || self.lines.iter().any(has_submenu)
+        self.depth > 0 || self.has_submenu()
+    }
+
+    fn has_submenu(&self) -> bool {
+        (self.lines.iter()).any(|line| matches!(line.of, RowOf::Submenu(_)))
     }
 
     /// The label of `line`.
@@ -964,26 +967,8 @@ impl ViewState<MenuPanel> for MenuPanelState {
         let column = Column::new(rows.collect::<Vec<BoxedView>>())
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let content = Padding::new(style.padding).child(column);
-        let surface = match &style.backdrop {
-            Some(_) if OnPopupSurface::of(ctx) => {
-                let mut surface = style.surface.clone();
-                surface.color = surface.color.map(|color| color.with_alpha(u8::MAX));
-                DecoratedBox::new(surface).child(content).boxed()
-            }
-            Some(filter) => frosted(&style.surface, filter.clone(), content),
-            None => DecoratedBox::new(style.surface.clone())
-                .child(content)
-                .boxed(),
-        };
-        let sized = match style.width {
-            Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
-                .child(surface)
-                .boxed(),
-            None => IntrinsicWidth::new().child(surface).boxed(),
-        };
         let mut keys = Shortcuts::new(
-            Actions::new(sized)
+            Actions::new(column)
                 .action(MoveFocus(view.clone()))
                 .action(ChooseByKey(choices)),
         );
@@ -1007,10 +992,36 @@ impl ViewState<MenuPanel> for MenuPanelState {
             .can_request_focus(false)
             .debug_label("menu keys")
             .on_key_event(move |_ctx, event| panel.key(event));
+        // The keys stand under the scroll view, which would take the arrows for itself.
+        let mut lines = SingleChildScrollView::new().child(keys).boxed();
+        if view.has_submenu() {
+            let (submenus, depth) = (Rc::clone(&view.submenus), view.depth);
+            lines = ScrollListener::new(lines)
+                .on_scroll(move |_ctx, scrolled| submenus.scrolled(depth, scrolled.change))
+                .boxed();
+        }
+        let content = Padding::new(style.padding).child(lines);
+        let surface = match &style.backdrop {
+            Some(_) if OnPopupSurface::of(ctx) => {
+                let mut surface = style.surface.clone();
+                surface.color = surface.color.map(|color| color.with_alpha(u8::MAX));
+                DecoratedBox::new(surface).child(content).boxed()
+            }
+            Some(filter) => frosted(&style.surface, filter.clone(), content),
+            None => DecoratedBox::new(style.surface.clone())
+                .child(content)
+                .boxed(),
+        };
+        let sized = match style.width {
+            Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
+                .child(surface)
+                .boxed(),
+            None => IntrinsicWidth::new().child(surface).boxed(),
+        };
         let panel = Semantics::new()
             .container(true)
             .role(SemanticsRole::Menu)
-            .child(Directionality::new(*direction, keys));
+            .child(Directionality::new(*direction, sized));
         if !follows_pointer {
             return panel.boxed();
         }

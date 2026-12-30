@@ -26,7 +26,7 @@ use crate::navigator::anchored_page::{
     AnchorRect, AnchoredPage, PageAnchor, PagePopup, ParentPage,
 };
 use crate::surface_point::surface_point_in_root;
-use crate::{NoFit, PlacementAlignment, PlacementSide, Stack};
+use crate::{NoFit, PlacementAlignment, PlacementSide, ScrollChange, Stack};
 
 /// How long the pointer rests on a line before its submenu opens, so that a
 /// pointer on its way down a menu opens none.
@@ -104,7 +104,7 @@ struct Level {
     opener: Rc<Opener>,
     anchor: AnchorRect,
     /// The anchor from the corner of the menu's page.
-    on_page: Rect,
+    on_page: Cell<Rect>,
     popup: PagePopup,
     panel: MenuPanel,
 }
@@ -211,7 +211,7 @@ impl Submenus {
             key,
             opener: Rc::clone(opener),
             anchor: AnchorRect::new(anchor),
-            on_page,
+            on_page: Cell::new(on_page),
             popup: PagePopup::default(),
             panel,
         };
@@ -271,6 +271,30 @@ impl Submenus {
         }
         if closed.iter().any(|level| level.panel.has_focus()) {
             let _ = outermost.opener.node.request_focus();
+        }
+    }
+
+    /// The lines of the menu at `depth` scrolled. A scroll of the user's closes the submenu that
+    /// hangs from one of them; a line that came into view as it took the focus takes its
+    /// submenu along.
+    pub(super) fn scrolled(self: &Rc<Self>, depth: usize, change: ScrollChange) {
+        match change {
+            ScrollChange::Started => self.close_from(depth),
+            ScrollChange::Moved { .. } if self.has_open(depth) => {
+                self.after_frame(move |submenus| submenus.hang_again(depth));
+            }
+            _ => {}
+        }
+    }
+
+    /// Hang the submenu of the menu at `depth` from where its line stands now.
+    fn hang_again(&self, depth: usize) {
+        let level = self.open.borrow().get(depth).map(Rc::clone);
+        if let Some(level) = level
+            && let Some((anchor, on_page)) = self.anchor_of(&level.opener)
+        {
+            level.on_page.set(on_page);
+            level.anchor.move_to(anchor);
         }
     }
 
@@ -437,7 +461,9 @@ impl Submenus {
             let page = submenus.in_overlay(page);
             if let (Some(level), Some(page)) = (level, page) {
                 let corner = Offset::new(page.left(), page.top());
-                level.anchor.move_to(level.on_page.translate_offset(corner));
+                level
+                    .anchor
+                    .move_to(level.on_page.get().translate_offset(corner));
             }
         });
     }
