@@ -450,6 +450,9 @@ impl X11Windows {
         let events = EventMask::STRUCTURE_NOTIFY
             | EventMask::PROPERTY_CHANGE
             | EventMask::FOCUS_CHANGE
+            // The keys down as the focus or the pointer comes, or a grab of
+            // the keyboard ends.
+            | EventMask::KEYMAP_STATE
             | EventMask::VISIBILITY_CHANGE
             | EventMask::EXPOSURE;
         let owner_xid = options

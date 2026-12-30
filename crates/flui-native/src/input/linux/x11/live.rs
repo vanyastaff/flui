@@ -125,6 +125,8 @@ impl LabelAtoms {
 struct CoreKeyboard {
     keyboard: Keyboard,
     source: KeymapSource,
+    /// The window its keys are typed in.
+    typed_in: Option<xproto::Window>,
     /// The layouts' names, by index, as XKB names the groups.
     layouts: Vec<String>,
 }
@@ -540,6 +542,7 @@ impl X11Input {
         Some(CoreKeyboard {
             keyboard,
             source,
+            typed_in: None,
             layouts,
         })
     }
@@ -763,10 +766,12 @@ impl X11Input {
         let time = EventTime::from_nanos(event_timestamp_ns());
         let shared = Rc::downgrade(&self.state);
         self.with_state(|input| {
-            let target = input.windows.get(&input.window_under(event.event))?;
+            let typed_in = input.window_under(event.event);
+            let target = input.windows.get(&typed_in)?;
             let window = target.window;
             let delivery = Rc::clone(&target.delivery);
             let core = input.keyboard.as_mut()?;
+            core.typed_in = Some(typed_in);
             let keysym = core.keyboard.keysym(event.detail);
             let keycode = event.detail;
             let (held, held_keysym) = core.keyboard.key_held(keycode, state, time)?;
@@ -892,6 +897,51 @@ impl X11Input {
                 .into_iter()
                 .map(|input| (Rc::clone(&delivery), Delivery::Input(input)))
                 .collect()
+        })
+    }
+
+    /// The server says which keys are down, a bit each from key code 8, as
+    /// the focus or the pointer comes to a window and as a grab of the keyboard
+    /// ends. A key let go under a grab (a window manager's switcher) was
+    /// released to the client that had it, and the focus may never have
+    /// moved: it is released here, in the window it was pressed in.
+    fn keys_down(&self, down: &[u8]) -> Vec<(Rc<WindowDelivery>, Delivery)> {
+        let is_down = |keycode: u32| {
+            let byte = usize::try_from(keycode / 8)
+                .ok()
+                .and_then(|at| at.checked_sub(1));
+            byte.and_then(|at| down.get(at))
+                .is_some_and(|bits| bits & (1 << (keycode % 8)) != 0)
+        };
+        let typed_in = self.with_state(|state| {
+            let core = state.keyboard.as_ref()?;
+            core.typed_in
+                .filter(|_| core.keyboard.holds_any_but(is_down))
+        });
+        let Some(window) = typed_in else {
+            return Vec::new();
+        };
+        // The presses the input method still has come before the releases.
+        self.text.pointer_pressed(window);
+        let time = EventTime::from_nanos(event_timestamp_ns());
+        self.with_state(|state| {
+            let Some(core) = state.keyboard.as_mut() else {
+                return Vec::new();
+            };
+            let released = core.keyboard.release_all_but(is_down, time);
+            for (keycode, _) in &released {
+                state.presses.key_let_go(*keycode);
+            }
+            // A window that closed hears nothing more.
+            let Some(target) = state.windows.get(&window) else {
+                return Vec::new();
+            };
+            let keys = released.into_iter().map(|(_, key)| key);
+            keys.map(|key| {
+                let input = Delivery::Input(PlatformInput::Keyboard(key));
+                (Rc::clone(&target.delivery), input)
+            })
+            .collect()
         })
     }
 
@@ -1387,6 +1437,7 @@ impl LoopInput for X11Input {
                 self.keymap_stale.set(true);
                 Vec::new()
             }
+            Event::KeymapNotify(keymap) => self.keys_down(&keymap.keys),
             Event::FocusOut(focus) => {
                 // A grab of the keyboard (a window manager's switcher)
                 // moves no focus, but the focus may move while one is on, a
