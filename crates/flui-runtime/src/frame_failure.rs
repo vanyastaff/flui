@@ -588,8 +588,9 @@ pub enum FrameFailureKind {
 /// The renderer's owner rebuilds the device on a backoff that grows to about
 /// a second, and gives up after a bounded run of failed rebuilds at that
 /// ceiling. A presentation whose rebuild was given up attempts no more frames
-/// until the application asks for a rebuild again
-/// (`flui_app::AppHandle::retry_render_device`).
+/// until another device came. The host tries for one by itself, less and less
+/// often and then no more, and at once when the user acts (ADR-0602); an
+/// application can ask with `flui_app::AppHandle::retry_render_device`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum DeviceRecovery {
@@ -603,8 +604,9 @@ pub enum DeviceRecovery {
         attempts: u32,
     },
     /// The rebuild was given up after `attempts` consecutive failures: the
-    /// presentation attempts no frames until the application asks for a new
-    /// rebuild. Reported once, when the rebuild is given up.
+    /// presentation attempts no frames until another device came, for which the
+    /// host tries by itself (ADR-0602). Reported once, when the rebuild is given
+    /// up, and again when a try the application asked for brought no device.
     Abandoned {
         /// Consecutive failed rebuilds when the rebuild was given up.
         attempts: u32,
@@ -620,8 +622,7 @@ pub enum DeviceRecovery {
 }
 
 impl DeviceRecovery {
-    /// Whether the rebuild was given up and waits for the application to ask
-    /// for another.
+    /// Whether the rebuild was given up and another device is waited for.
     #[must_use]
     pub fn is_abandoned(self) -> bool {
         matches!(self, Self::Abandoned { .. })

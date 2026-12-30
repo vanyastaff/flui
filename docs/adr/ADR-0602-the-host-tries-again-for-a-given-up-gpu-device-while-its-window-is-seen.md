@@ -2,7 +2,7 @@
 
 - **Status:** Proposed (2026-12-30)
 - **Date:** 2026-12-30
-- **Supersedes:** once accepted, of [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)
+- **Supersedes:** of [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)
   the rule that a given-up device waits for the application or for the platform to take the window's
   surface and give it back (§4 and its consequences); and of
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §8 the

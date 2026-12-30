@@ -194,8 +194,8 @@ impl AppHandle {
         state.quit.ask();
         Ok(())
     }
-    /// Ask every window whose GPU device rebuild was given up to try again
-    /// (ADR-0267).
+    /// Ask every window whose GPU device rebuild was given up to try for
+    /// another device now (ADR-0267).
     ///
     /// A device that keeps failing to rebuild is given up after ten failures
     /// at the one-second retry ceiling, about twelve seconds after the loss
@@ -203,11 +203,11 @@ impl AppHandle {
     /// its five-second deadline, so about ninety seconds when every one does):
     /// the window reports
     /// [`DeviceRecovery::Abandoned`](crate::DeviceRecovery::Abandoned) through
-    /// its [`FrameFailureHandler`](crate::FrameFailureHandler), attempts no
-    /// more frames and stays as it was until this call, typically after the
-    /// user installed a driver or reconnected a GPU. The rebuild then starts
-    /// over at once, with a fresh streak. A window whose device is healthy,
-    /// still being rebuilt, or whose renderer is
+    /// its [`FrameFailureHandler`](crate::FrameFailureHandler) and shows its last
+    /// frame until another device came. The host tries for one by itself, on a
+    /// delay that grows to minutes and ends, and when the user acts (ADR-0602);
+    /// this call tries at once, typically after the user installed a driver or
+    /// reconnected a GPU. A window whose device is healthy,
     /// [`DeviceRecovery::Dead`](crate::DeviceRecovery::Dead) ignores the
     /// request: a dead raster thread still holds the device, so no rebuild
     /// can replace it.
