@@ -4,8 +4,9 @@ mod order;
 
 use std::cell::OnceCell;
 
-use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Size};
 use flui_foundation::{Variable, inspect};
+use flui_painting::paint::{Clip, Path, PathFillType};
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -17,7 +18,7 @@ use flui_rendering::{
     traits::{Motion, PaintTransform, RenderBox, TextBaseline},
 };
 
-use order::{Plane, from_the_farthest};
+use order::{Cut, Keep, Part, Plane, from_the_farthest};
 
 /// What the back of a plane in a [`RenderSpace3d`] shows once it is turned towards the viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,9 +57,9 @@ impl Placement3d {
 /// largest. A pose does not change the layout.
 ///
 /// The nearest plane is hit first. Which of two is nearer is asked where their boxes share the screen,
-/// so a wide one behind a narrow one is drawn before it, whichever has the nearer middle. Two that cross
-/// are drawn whole, the one that is nearer on the whole there last. What a child draws past its box
-/// is not asked about. The line of its text is that of the highest child, before any pose.
+/// so a wide one behind a narrow one is drawn before it, whichever has the nearer middle. Of two that
+/// cross, one is drawn in two parts, before the other and after it, and a hit takes the one that shows.
+/// What a child draws past its box is not asked about, and a cut goes through it. The line of its text is that of the highest child, before any pose.
 #[derive(Debug)]
 pub struct RenderSpace3d {
     placements: Vec<Placement3d>,
@@ -70,8 +71,9 @@ pub struct RenderSpace3d {
     children: Vec<Size>,
     /// The alphabetic line and the ideographic one.
     lines: [Option<f64>; 2],
-    /// The children that show, from the farthest. Emptied by what it is worked out from.
-    drawn: OnceCell<Vec<usize>>,
+    /// The children that show, or parts of them, from the farthest. Emptied by what it is worked out
+    /// from.
+    drawn: OnceCell<Vec<Part>>,
 }
 
 impl RenderSpace3d {
@@ -157,7 +159,7 @@ impl RenderSpace3d {
         middle(self.size, own)
     }
 
-    fn drawn(&self) -> &[usize] {
+    fn drawn(&self) -> &[Part] {
         self.drawn.get_or_init(|| {
             let (children, planes): (Vec<_>, Vec<_>) = self
                 .children
@@ -170,9 +172,57 @@ impl RenderSpace3d {
                     shows.then_some((child, plane))
                 })
                 .unzip();
-            let order = from_the_farthest(&planes);
-            order.into_iter().map(|index| children[index]).collect()
+            let mut order = from_the_farthest(&planes);
+            for part in &mut order {
+                part.plane = children[part.plane];
+            }
+            order
         })
+    }
+
+    /// Paints what `cuts` leave of what `paint` does.
+    fn paint_cut(
+        &self,
+        ctx: &mut PaintContext<'_, Variable>,
+        cuts: &[Cut],
+        paint: &mut dyn FnMut(&mut PaintContext<'_, Variable>),
+    ) {
+        let [cut, rest @ ..] = cuts else {
+            paint(ctx);
+            return;
+        };
+        let (path, clip) = self.clip(cut);
+        ctx.with_clip_path(path, clip, |ctx| self.paint_cut(ctx, rest, paint));
+    }
+
+    fn clip(&self, cut: &Cut) -> (Path, Clip) {
+        let middle = (self.size.width / 2.0, self.size.height / 2.0);
+        let mut path = Path::new();
+        let mut add = |corners: Vec<(f64, f64)>| {
+            let corners = corners.into_iter();
+            let mut corners = corners.map(|(x, y)| Point::new(x + middle.0, y + middle.1));
+            if let Some(first) = corners.next() {
+                path.move_to(first);
+                corners.for_each(|corner| {
+                    path.line_to(corner);
+                });
+                path.close();
+            }
+        };
+        cut.shapes().for_each(&mut add);
+        if cut.keep() == Keep::Outside {
+            Cut::whole().shapes().for_each(&mut add);
+            path.set_fill_type(PathFillType::EvenOdd);
+        }
+        let is_smooth = cut.keep() == Keep::SmoothlyInside;
+        (
+            path,
+            if is_smooth {
+                Clip::AntiAlias
+            } else {
+                Clip::HardEdge
+            },
+        )
     }
 
     fn largest(
@@ -343,13 +393,15 @@ impl RenderBox for RenderSpace3d {
     }
 
     fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
-        self.drawn().contains(&child_slot)
+        self.drawn().iter().any(|part| part.plane == child_slot)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        for &child in self.drawn() {
-            let transform = PaintTransform::new(self.matrix(child), self.motion);
-            ctx.with_transform(transform, |ctx| ctx.paint_child(child));
+        for Part { plane, cuts } in self.drawn() {
+            let transform = PaintTransform::new(self.matrix(*plane), self.motion);
+            self.paint_cut(ctx, cuts, &mut |ctx| {
+                ctx.with_transform(transform, |ctx| ctx.paint_child(*plane));
+            });
         }
     }
 
@@ -366,7 +418,12 @@ impl RenderBox for RenderSpace3d {
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
         let position = *ctx.position();
-        for &child in self.drawn().iter().rev() {
+        let (x, y) = (self.size.width / 2.0, self.size.height / 2.0);
+        for part in self.drawn().iter().rev() {
+            if !part.holds(position.dx - x, position.dy - y) {
+                continue;
+            }
+            let child = part.plane;
             let matrix = self.matrix(child);
             let on_plane = matrix
                 .flattened()
