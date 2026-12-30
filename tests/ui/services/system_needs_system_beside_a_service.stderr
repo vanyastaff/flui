@@ -1,0 +1,13 @@
+error[E0433]: cannot find `system` in `services`
+ --> tests/ui/services/system_needs_system_beside_a_service.rs:2:29
+  |
+2 |     let _ = flui::services::system::SystemPlugin::new();
+  |                             ^^^^^^ could not find `system` in `services`
+  |
+note: found an item that was configured out
+ --> src/lib.rs
+  |
+  |     #[cfg(feature = "system")]
+  |           ------------------ the item is gated behind the `system` feature
+  |     pub use flui_system as system;
+  |                            ^^^^^^

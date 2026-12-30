@@ -27,7 +27,6 @@
 use std::time::Duration;
 
 use flui_foundation::PresentationId;
-use flui_interaction::pointer::SamplingClock;
 use flui_platform::{FrameRequest, RefreshPeriod, SubpixelOrder, WindowDisplay};
 
 use super::UiRuntime;
@@ -160,9 +159,7 @@ impl UiRuntime {
     /// The pointer resampler's frame-aligned window is the time between two
     /// frames, so it follows them instead of the 60 Hz the binding starts with.
     fn sample_pointers_each(presentation: &PresentationState, period: Duration) {
-        presentation
-            .gestures()
-            .set_sampling_clock(SamplingClock::Fixed { period });
+        presentation.gestures().set_sample_period(period);
     }
 }
 

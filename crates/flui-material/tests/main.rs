@@ -1059,6 +1059,10 @@ fn navigation_and_layout_contracts() {
             tabs::a_selection_change_keeps_every_tab_in_place,
         ),
         (
+            "app_bar::a title stands clear of the edge and its neighbours",
+            app_bar::a_title_stands_clear_of_the_edge_and_its_neighbours,
+        ),
+        (
             "app_bar::actions without a title stay at the end edge",
             app_bar::actions_without_a_title_stay_at_the_end_edge,
         ),

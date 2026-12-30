@@ -381,10 +381,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - AppKit moves and scales a view and does not turn it, so a turned one gives way to its placeholder on macOS.
 - A key that a view of AppKit's or UIKit's does not use goes up its own chain of responders, past FLUI's view, so a shortcut of the page is not heard while the view has the keyboard (§7).
 - UIKit tells neither which view is the first responder nor that Tab leaves a view (§7). The source says the latter. The keyboard that goes from one native view to another, neither of them a text field of the system's, with no change of the keyboard on the screen, is noticed at the next change.
-- No crate brings a view yet: a web page, a map and a player are the application's to make in a `NativeViewSource`.
+- A web page is a widget's (`WebView`); a map and a player are the application's to make in a `NativeViewSource`.
 - A shape drawn with `SrcOut` or `Xor` right over a view, inside a group that is drawn aside, adds its colour to the page there (§2). Under a perspective a view gives way to its placeholder: the picture of a camera goes through an image filter, which composites in one mode.
 - A page that moves its own canvas without resizing it, and with no frame due, has the views where the canvas was until the next frame: a browser tells of no such move.
 - The part of a turned view that takes presses is cut from the box around it, so a press beside its slanted side can reach it (§6).
+
+### A web page is shown in a browser alone, and not yet on the other systems
+
+> **Environments:** all · **Who it hurts:** Apps that show help, terms, an article or a report · **Parity:** [Windows](platform-parity.md#windows)
+
+- [ADR-0597](adr/ADR-0597-a-web-page-is-an-object-the-application-holds-and-does-nothing-nobody-named.md) is built for the browser's `iframe` (`crates/flui-webview/src/web.rs`) and for the scripted engine: `WebPage`, `WebView`, the rules and the life of a page.
+- Windows (WebView2), macOS and iOS (WKWebView) have no engine yet and refuse a page with `NotYetOnThisHost`, as do X11, Wayland and Android, which show no native view either. The gallery's `NativeView` page shows an Edge page and a `WKWebView` of its own making.
+- In a browser: a page is shown under `WebPageRules::anywhere` alone, its address, title, history and failure are never told, `go_back` and `go_forward` do nothing, and a reload is the target again. A page that rests goes on sounding. Without `Element.moveBefore` (Safari) it is ended, and loads anew as it is shown again. A page whose server forbids frames (`X-Frame-Options`, `frame-ancestors`) shows the browser's error, and is told finished. A page of the application's own origin can reach the application's document, as any code of that origin can.
+- A page has no camera, download, popup or print, and no way for the application to run a script in it or to choose where its cookies are kept.
 
 ### Video and external content never reach an OS compositor layer
 
@@ -957,6 +966,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   - **ADR-0544 §5.8.** A reveal of an item under an effect that depends on its place asks for the hidden part of the rectangle as it is drawn, so an item that grows on the way in stops short of the edge.
 - **[ADR-0557](adr/ADR-0557-an-applications-menus-are-one-widget-and-an-entry-is-the-command-a-key-performs.md), the menus of an application.** Built: the entries of §1 (`MenuEntry`, `GestureCommand::checked`), the keys, marks and lines a menu inside the window shows, and an entry that is asked whether it can run and follows its action (§8). An action that follows the focus itself and says so is shown as it is with the focus in the menu. `MenuAnchor` takes a command with an empty label, and `ContextMenuArea` refuses two of one label, both against §1. The keys of `EditableText::menu_command` and `SelectionArea::menu_command` are bound by nobody, and their menu shows none. `MenuBar` with its strip, its places and its keys, worked by the pointer and by the keyboard (§2, §4 to §6, §13). Submenus (§14), each on a popup of the one it hangs from; that popup of a popup ran on the scripted compositor and headless, and on no real desktop yet. Inside the window a submenu stays where it was as a resize moves its menu. Alt opens the strip (§13), checked headless and on no real Windows. The entries in the bar of macOS (§3, §7 to §12), checked headless and as values, and on no Mac yet: that the bar shows them, dims them, sends a choice once and finds the key the user gave in System Settings is AppKit's part, which `the_bar_has_the_entries_of_the_window_in_front` reads there. A page a `PageView` has scrolled away counts as shown for `Actions::of_page`, as nothing below a pager says which of its pages is seen. The names of the modifiers and keys (`SingleActivator::label`) are the same in every language.
 - **ADR-0572 §3.** A miss of `perf-gates` over main is reported without the commit that brought it: `tools/perf-culprit.sh` searches only the counts of `perf-counts`, since a run of the instructions is a release build under callgrind. A count is wrong on main for up to a day before the nightly run reports it.
+- **ADR-0597 §4 and §5, the engines.** Built: §1 to §3, the contract of §4, and the `iframe`. WebView2 and WKWebView are not, nor the table of conformance every engine runs through ([gaps](#a-web-page-is-shown-in-a-browser-alone-and-not-yet-on-the-other-systems)).
 - **[ADR-0577](adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §4 and §7, native views on a system of their own.** Not built for Wayland and Android, and on Windows, macOS and iOS without the place in the semantics tree (§7): [what each lacks](#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android).
 
 ### A menu opened on a word stays where the word was
@@ -980,14 +990,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A reader of the whole chain, the cull and the footprint of a node, adds three device pixels for a motion track that turns (`Sweep::loose`). A turned pixel that shows what a clip in a child node or a display list left stands up to half a pixel beside it, as many times farther as a map above the track scales the axes apart, and a map below the track takes what the child holds as many times farther as it does, twice over ([ADR-0517](adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)). The two multiply, so the three pixels can be short past a ratio of about six in one map alone, or of about three in one above the track and in one below it together, and a pixel beside the corner of a cut is left stale. A bound a node stores takes the track step by step and is not short. No test pins this miss.
 - The entry closes when the chain's fold carries that distance through a track as `Scope::turned` does, with a case of a track in `a_pixel_that_shows_ink_through_a_clip_is_never_lost`.
 
-### A child that alone held a side folds its parent
+### A partial frame asks about each slot of a long list alone
 
-> **Environments:** all · **Who it hurts:** Apps where one row of a long unclipped list, or a tile at the edge of a wide grid, shrinks over several frames · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps where a long unclipped list, or a wide grid, holds every row as a boundary, and one repaints · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- A scene node's stored bound is exact ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4). A child that draws back from a side leaves it to the parent's other children, and `held_beside` (`crates/flui-layer/src/scene/bounds.rs`) looks at four entries on each side of its slot for one that holds the side too. Where none does, the parent's effects and slots are all read, about 260 instructions each: once a frame while the child shrinks, and in each ancestor whose side the parent alone held. In a grid of five columns or more the nearest tile at the same edge is out of that reach.
-- A partial frame's walk asks about each slot of a parent alone for the same reason, where it steps over its chunks and effects a block at a time (`SubtreeCull::missed`).
-- `a_patch_over_a_list_reads_only_what_it_has_to` (`crates/flui-layer/tests/scene_bounds.rs`) holds the reads of each case.
-- The entry closes when a content keeps the bounds of runs of its slots, so a fold reads runs and not slots, with that test holding fewer reads than the list has rows. The cull and the damage read the same runs.
+- A partial frame's walk steps over a parent's chunks and effects a block at a time and asks about each of its slots alone (`SubtreeCull::missed`): what a slot draws is its child's stored bound, which a content does not hold.
+- The refit of the stored bounds keeps what runs of 16 slots draw for the last eight long parents it folded (`SlotRuns` in `crates/flui-layer/src/scene/bounds/runs.rs`), so a child that draws back from a side it alone held costs the runs over it. Slots that each stand under an effect of their own make no run: such a parent is read whole, about 260 instructions for each effect and slot.
+- The entry closes when the walk reads such runs too, and a slot under an effect of its own is part of one. `a_patch_over_a_list_reads_only_what_it_has_to` (`crates/flui-layer/tests/scene_bounds.rs`) holds the reads of the refit.
 
 ### A settled motion track can stay in the scene
 
