@@ -1,7 +1,7 @@
 //! The file of a time line: a trace of Chrome's trace event format, which `ui.perfetto.dev` and
 //! `chrome://tracing` open too (ADR-0625).
 //!
-//! Every fact stands once, on the event it is about, and what those viewers alone need (the names
+//! What is known stands on the event it is about, and what those viewers alone need (the names
 //! of the tracks, the counters) is passed over by a reading. A viewer nests the events of a track
 //! by their times, which the app tells in whole microseconds: two small pieces of work that ran one
 //! after the other in the same one would be drawn as one in the other. So a bar is drawn from where
@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
@@ -19,7 +19,10 @@ use std::sync::Arc;
 use flui_protocol::input::{DeviceClass, InputKind};
 use flui_protocol::timeline::{WorkKind, WorkSubject};
 use flui_protocol::tree::WindowId;
-use serde::{Deserialize, Serialize};
+use serde::de::value::StrDeserializer;
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::error::Category;
 use serde_json::value::RawValue;
 
 use super::breakdown::places;
@@ -62,13 +65,13 @@ impl Track {
     }
 }
 
-/// The file as it is read.
+/// The file as it is read: its events are taken in one after another, and none is kept.
 #[derive(Deserialize)]
-struct Trace<'a> {
+struct Trace {
     #[serde(rename = "otherData")]
     about: About,
-    #[serde(rename = "traceEvents", borrow)]
-    events: Vec<Told<'a>>,
+    #[serde(rename = "traceEvents")]
+    events: Reading,
 }
 
 /// What the file says of the whole time line.
@@ -138,6 +141,9 @@ struct OfBar<'a> {
     subject: u64,
     #[serde(default, borrow, skip_serializing_if = "Option::is_none")]
     created_at: Option<Cow<'a, str>>,
+    /// Whether its subject was not learned, and the name is none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_unknown: bool,
     /// When it began, where it is drawn from another microsecond.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     began_us: Option<u64>,
@@ -295,11 +301,20 @@ fn drawn(segment: &Segment, free: u64) -> Vec<(u64, u64)> {
     drawn
 }
 
+/// From when on the next piece of each track may be drawn, in nanoseconds.
+#[derive(Default)]
+struct Free {
+    work: u64,
+    raster: u64,
+    gpu: u64,
+}
+
 impl TimeLine {
     /// The file of this time line, which [`open`](Self::open) reads back as it is and
     /// `ui.perfetto.dev` opens too: a trace of Chrome's trace event format.
     ///
-    /// It names the types of the app's views and where in its sources each was created.
+    /// It names the types of the app's views and where in its sources each was created; a subject that no
+    /// kept bar is about is left out.
     #[must_use]
     pub fn to_file(&self) -> Vec<u8> {
         let mut file = Writer::new(&About {
@@ -326,20 +341,23 @@ impl TimeLine {
                 },
             });
         }
-        let mut free = 0;
+        let mut free = Free::default();
         for segment in &self.segments {
-            free = self.tell_segment(&mut file, segment, free);
+            self.tell_segment(&mut file, segment, &mut free);
         }
         file.done()
     }
 
-    /// Writes `segment`, whose bars are drawn from `free` on, and answers where the next one's may
-    /// begin.
-    fn tell_segment(&self, file: &mut Writer, segment: &Segment, free: u64) -> u64 {
+    /// Writes `segment`, drawn from where the tracks are `free`.
+    fn tell_segment(&self, file: &mut Writer, segment: &Segment, free: &mut Free) {
         let number = segment.number;
-        let drawn = drawn(segment, free);
-        let from = drawn.iter().map(|(from, _)| *from).min().unwrap_or(free);
-        let to = drawn.iter().map(|(_, to)| *to).max().unwrap_or(free);
+        let drawn = drawn(segment, free.work);
+        let from = drawn.iter().map(|(from, _)| *from).min();
+        let from = from.unwrap_or(free.work);
+        let to = drawn.iter().map(|(_, to)| *to).max();
+        // One with no work stands where it was.
+        let to = to.unwrap_or_else(|| free.work.saturating_add(1));
+        free.work = to;
         let mut name = String::new();
         let _ = match segment.frame {
             Some(frame) => write!(name, "Frame {frame}"),
@@ -373,6 +391,7 @@ impl TimeLine {
                     nth: placed.bar as u64,
                     depth: bar.depth,
                     subject: bar.subject,
+                    is_unknown: subject.is_none(),
                     created_at: subject
                         .and_then(|subject| subject.created_at.as_deref())
                         .map(Cow::Borrowed),
@@ -382,14 +401,20 @@ impl TimeLine {
             );
         }
         for step in &segment.steps {
-            let (track, cat) = match step.lane {
-                Lane::Raster => (Track::Raster, OF_RASTER),
-                Lane::Gpu => (Track::Gpu, OF_GPU),
+            let (track, cat, free) = match step.lane {
+                Lane::Raster => (Track::Raster, OF_RASTER, &mut free.raster),
+                Lane::Gpu => (Track::Gpu, OF_GPU, &mut free.gpu),
             };
+            // One that began in the microsecond the one before it ended in stands after it.
+            let began = step.began_us.saturating_mul(1000);
+            let is_beside = (began..began.saturating_add(1000)).contains(free);
+            let from = if is_beside { *free } else { began };
+            let spent = step.spent_us.saturating_mul(1000).max(1);
+            *free = from.saturating_add(spent);
             file.span(
                 track,
                 (&step.name, cat),
-                (step.began_us as f64, step.spent_us as f64),
+                (in_us(from), in_us(spent)),
                 OfStep {
                     segment: number,
                     set: step.set,
@@ -404,7 +429,6 @@ impl TimeLine {
                 file.counter(name, in_us(to), bytes);
             }
         }
-        to
     }
 
     /// The time line in the file at `path`, as [`to_file`](Self::to_file) wrote it.
@@ -445,7 +469,10 @@ impl TimeLine {
             flui_time_line: u32,
         }
         let form = serde_json::from_slice::<Any>(told)
-            .map_err(|why| format!("it is no time line saved by `flui inspect`: {why}"))?
+            .map_err(|why| match why.classify() {
+                Category::Data => format!("it is no time line saved by `flui inspect`: {why}"),
+                _ => format!("it is damaged: {why}"),
+            })?
             .about
             .flui_time_line;
         if form != FORM {
@@ -455,13 +482,7 @@ impl TimeLine {
         }
         let Trace { about, events } =
             serde_json::from_slice(told).map_err(|why| format!("it is damaged: {why}"))?;
-
-        let mut read = Reading::default();
-        for event in &events {
-            read.take(event)
-                .map_err(|why| format!("the event `{}` is damaged: {why}", event.name))?;
-        }
-        Ok(read.done(&about))
+        Ok(events.done(&about))
     }
 }
 
@@ -473,11 +494,9 @@ fn began_of(ts: f64) -> u64 {
     ts as u64
 }
 
-/// The time `us` where it is one: a number from 0 up that microseconds are counted to.
+/// The time `us` where it is one: a number from 0 up.
 fn time(us: f64) -> Result<f64, String> {
-    /// The last number up to which a `f64` holds every whole one.
-    const LAST: f64 = 9_007_199_254_740_992.0;
-    if (0.0..=LAST).contains(&us) {
+    if us.is_finite() && us >= 0.0 {
         Ok(us)
     } else {
         Err(format!("{us} is no time"))
@@ -498,6 +517,30 @@ struct Reading {
     subjects: BTreeMap<u64, Arc<WorkSubject>>,
     /// Their times from the making of the time line.
     inputs: Vec<Input>,
+}
+
+impl<'de> Deserialize<'de> for Reading {
+    fn deserialize<D: Deserializer<'de>>(events: D) -> Result<Self, D::Error> {
+        struct Events;
+        impl<'de> Visitor<'de> for Events {
+            type Value = Reading;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list of events")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut events: A) -> Result<Reading, A::Error> {
+                let mut read = Reading::default();
+                while let Some(event) = events.next_element::<Told<'de>>()? {
+                    read.take(&event).map_err(|why| {
+                        de::Error::custom(format_args!("the event `{}`: {why}", event.name))
+                    })?;
+                }
+                Ok(read)
+            }
+        }
+        events.deserialize_seq(Events)
+    }
 }
 
 impl Reading {
@@ -545,10 +588,8 @@ impl Reading {
                 self.segment(of.segment).0.steps.push(step);
             }
             cat => {
-                let kind = WorkKind::deserialize(serde::de::value::StrDeserializer::<
-                    serde::de::value::Error,
-                >::new(cat))
-                .map_err(|why| why.to_string())?;
+                let kind = StrDeserializer::<de::value::Error>::new(cat);
+                let kind = WorkKind::deserialize(kind).map_err(|why| why.to_string())?;
                 let of: OfBar<'_> = args(event)?;
                 let bar = Bar {
                     began_us: of.began_us.unwrap_or_else(|| began_of(ts)),
@@ -558,10 +599,12 @@ impl Reading {
                     subject: of.subject,
                 };
                 self.segment(of.segment).1.push((of.nth, bar));
-                self.subjects.entry(of.subject).or_insert_with(|| {
-                    let created_at = of.created_at.map(Cow::into_owned);
-                    Arc::new(WorkSubject::new(of.subject, &*event.name, created_at))
-                });
+                if !of.is_unknown {
+                    self.subjects.entry(of.subject).or_insert_with(|| {
+                        let created_at = of.created_at.map(Cow::into_owned);
+                        Arc::new(WorkSubject::new(of.subject, &*event.name, created_at))
+                    });
+                }
             }
         }
         Ok(())

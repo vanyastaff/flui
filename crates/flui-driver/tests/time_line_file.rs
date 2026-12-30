@@ -128,7 +128,8 @@ fn a_saved_time_line_reads_back_as_it_was_written() {
     let inputs = |read: &TimeLine| -> Vec<Input> { read.inputs().collect() };
     assert_eq!(inputs(&read).len(), 2, "the fixture has inputs");
     assert_eq!(inputs(&opened), inputs(&read));
-    for number in 1..=3 {
+    // Those of 4 and on were never learned.
+    for number in 1..=9 {
         assert_eq!(opened.subject(number), read.subject(number), "{number}");
     }
     assert_eq!(opened.window(), read.window());
@@ -211,14 +212,15 @@ fn refused(told: &[u8]) -> String {
 fn a_file_that_is_no_time_line_says_what_it_is() {
     let saved = String::from_utf8(full().to_file()).expect("the file is text");
     assert!(refused(b"{\"traceEvents\":[]}").starts_with("it is no time line"));
-    assert!(refused(&saved.as_bytes()[..saved.len() / 2]).starts_with("it is no time line"));
+    assert!(refused(&saved.as_bytes()[..saved.len() / 2]).starts_with("it is damaged"));
     let later = saved.replacen("\"flui_time_line\":1", "\"flui_time_line\":2", 1);
     assert!(refused(later.as_bytes()).starts_with("its form is 2"));
     let backwards = saved.replacen("\"ts\":20.0,\"dur\":30.0", "\"ts\":-20.0,\"dur\":30.0", 1);
     assert_ne!(backwards, saved, "the raster's step is in the file");
-    assert_eq!(
-        refused(backwards.as_bytes()),
-        "the event `encode` is damaged: -20 is no time"
+    let why = refused(backwards.as_bytes());
+    assert!(
+        why.starts_with("it is damaged: the event `encode`: -20 is no time"),
+        "{why}"
     );
 }
 
@@ -251,4 +253,32 @@ fn work_at_the_end_of_time_is_written() {
         ),
     ]);
     assert_eq!(drawn(&read).len(), 3);
+    let segments = |read: &TimeLine| -> Vec<Arc<Segment>> { read.segments().cloned().collect() };
+    assert_eq!(segments(&reopened(&read)), segments(&read));
+}
+
+/// The engine's steps are told in whole microseconds too, and several take less than one.
+#[test]
+fn small_steps_of_the_engine_are_drawn_one_after_another() {
+    let mut read = worked(vec![entry(1, true, SMALL)]);
+    let mut submitted = FrameFact::new(1, FrameFactKind::Submitted, 40);
+    submitted.segment = Some(1);
+    let mut steps = FrameFact::new(2, FrameFactKind::Steps, 40);
+    steps.spans = vec![
+        TimedSpan::new("plan", 20, 0),
+        TimedSpan::new("encode", 20, 5),
+        TimedSpan::new("present", 25, 0),
+    ];
+    let mut answer = Timeline::new(500);
+    answer.frames = vec![submitted, steps];
+    read.take(TimelineJournal::Frames, answer);
+
+    let file: Value = serde_json::from_slice(&read.to_file()).expect("the file is JSON");
+    let events = file["traceEvents"].as_array().expect("events").iter();
+    let steps: Vec<_> = events
+        .filter(|event| event["cat"] == "raster")
+        .map(|event| (event["ts"].as_f64(), event["dur"].as_f64()))
+        .collect();
+    let expected = [(20.0, 0.001), (20.001, 5.0), (25.001, 0.001)];
+    assert_eq!(steps, expected.map(|(ts, dur)| (Some(ts), Some(dur))));
 }

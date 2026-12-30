@@ -9,7 +9,6 @@ mod ledger_pane;
 mod picture_pane;
 mod player;
 mod saved;
-mod saving;
 mod scrolling;
 mod skin;
 mod step_pane;

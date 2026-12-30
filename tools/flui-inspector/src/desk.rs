@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use crate::facts::Facts;
 use crate::look::Look;
 use crate::reader::{Connect, Reader};
+use crate::saving::Saving;
 use crate::subject::Code;
 use crate::timeline::{ChosenFrame, Strip};
 use crate::tree::{Stage, TreeKind};
@@ -77,6 +78,8 @@ pub(crate) struct Desk {
     pub(crate) sheet: Signal<Option<Sheet>>,
     /// Why the app records none, where it was asked and does not.
     pub(crate) no_sheet: Signal<Option<Arc<str>>>,
+    /// Writes the time line to a file.
+    pub(crate) saving: Rc<Saving>,
     /// Rung when the strip may move on.
     pub(crate) released: Rc<Notify>,
 }
@@ -135,6 +138,7 @@ impl Desk {
             records: ctx.signal(false),
             sheet: ctx.signal(sheet),
             no_sheet: ctx.signal(None),
+            saving: Saving::new(ctx),
             released: Rc::new(Notify::new()),
         }
     }

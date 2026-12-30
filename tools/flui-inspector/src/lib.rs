@@ -23,6 +23,7 @@ mod look;
 mod outline;
 mod reader;
 mod recording;
+mod saving;
 mod subject;
 mod timeline;
 mod tracks;

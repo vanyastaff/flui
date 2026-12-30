@@ -16,12 +16,22 @@ use flui::view::{SignalError, SignalWriteExt, WriterSource};
 
 use crate::work::{Sheet, Take};
 
-/// What became of the recording that was saved last: where it is, or why it is nowhere.
-pub(super) type Saved = Option<(Take, Result<Arc<str>, Arc<str>>)>;
+/// How the last saving stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Saved {
+    /// Nothing was asked for, or it was called off.
+    Nothing,
+    /// The person is asked where, or the file is made or written.
+    Underway,
+    /// That recording is in a file, in words, or is not and why.
+    Done(Take, Result<Arc<str>, Arc<str>>),
+}
 
-/// Writes a sheet to a file.
-pub(super) struct Saving {
-    pub(super) saved: Signal<Saved>,
+/// Writes a sheet to a file, one at a time. It is the window's and not a pane's: a person who goes
+/// to another tab meanwhile finds the answer when they come back.
+#[derive(Debug)]
+pub(crate) struct Saving {
+    pub(crate) saved: Signal<Saved>,
     dialogs: Result<FileDialogs, Unsupported>,
     hands: Option<(Background, AsyncDriver)>,
     writer: WriterSource,
@@ -30,10 +40,10 @@ pub(super) struct Saving {
 }
 
 impl Saving {
-    pub(super) fn new(ctx: &dyn LifecycleContext) -> Rc<Self> {
+    pub(crate) fn new(ctx: &dyn LifecycleContext) -> Rc<Self> {
         let background = ctx.capability::<BackgroundCapability>().ok();
         Rc::new(Self {
-            saved: ctx.signal(None),
+            saved: ctx.signal(Saved::Nothing),
             dialogs: ctx.capability::<FileDialogCapability>(),
             hands: background.zip(ctx.async_driver()),
             writer: ctx.writer_source(),
@@ -41,23 +51,25 @@ impl Saving {
         })
     }
 
-    /// Asks where, and writes what the sheet holds now there. One that is asked of already is
-    /// asked of anew.
-    pub(super) fn save(
+    /// Asks where, and writes what `sheet` holds there, unless another is being saved.
+    pub(crate) fn save(
         &self,
         ctx: &mut EventContext<'_>,
         sheet: &Sheet,
     ) -> Result<(), SignalError> {
+        if self.saved.peek(ctx, |saved| *saved == Saved::Underway)? {
+            return Ok(());
+        }
         let take = sheet.take;
         let (dialogs, (background, tasks)) = match (&self.dialogs, &self.hands) {
             (Ok(dialogs), Some(hands)) => (dialogs.clone(), hands.clone()),
-            (Err(why), _) => return self.saved.set(ctx, Some((take, Err(said(why))))),
+            (Err(why), _) => return self.saved.set(ctx, Saved::Done(take, Err(not_saved(why)))),
             (_, None) => {
                 let why = "this window has no background work to write it with";
-                return self.saved.set(ctx, Some((take, Err(said(why)))));
+                return self.saved.set(ctx, Saved::Done(take, Err(not_saved(why))));
             }
         };
-        self.saved.set_if_changed(ctx, None)?;
+        self.saved.set(ctx, Saved::Underway)?;
         let (read, saved, writer) = (Arc::clone(&sheet.read), self.saved, self.writer.clone());
         let task = tasks.spawn_local(Box::pin(async move {
             // The text of a long time line takes a moment.
@@ -71,18 +83,19 @@ impl Saving {
                         .contents(file);
                     match dialogs.save(request).into_future().await {
                         Ok(answer) => told(answer),
-                        // The window goes, and nobody is left to be told.
-                        Err(_) => return,
+                        // The window has gone, or the system dropped the question unanswered.
+                        Err(why) => Some(Err(not_saved(why))),
                     }
                 }
-                Err(why) => Some(Err(said(why))),
+                Err(why) => Some(Err(not_saved(why))),
             };
-            // Refused only once the pane has gone, and this task goes with it.
-            let _ = writer.write(|ctx| saved.set(ctx, answer.map(|answer| (take, answer))));
+            let answer = answer.map_or(Saved::Nothing, |answer| Saved::Done(take, answer));
+            // Refused only once the inspector's element has gone, and this task goes with it.
+            let _ = writer.write(|ctx| saved.set(ctx, answer));
         }));
-        // The one before it may hold the window's dialog, and is dropped before this one is run.
-        let before = self.task.replace(Some(task));
-        drop(before);
+        // The one before it has answered.
+        let answered = self.task.replace(Some(task));
+        drop(answered);
         Ok(())
     }
 }
@@ -99,10 +112,10 @@ fn told(answer: SaveResult) -> Option<Result<Arc<str>, Arc<str>>> {
             Some(Ok(format!("Saved{place}").into()))
         }
         Ok(None) => None,
-        Err(why) => Some(Err(said(why))),
+        Err(why) => Some(Err(not_saved(why))),
     }
 }
 
-fn said(why: impl std::fmt::Display) -> Arc<str> {
+fn not_saved(why: impl std::fmt::Display) -> Arc<str> {
     format!("Not saved: {why}").into()
 }

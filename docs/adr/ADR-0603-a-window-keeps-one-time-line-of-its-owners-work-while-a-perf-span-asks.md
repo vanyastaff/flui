@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-30)
 - **Date:** 2026-12-30
 - **Superseded-by:** [ADR-0625](ADR-0625-a-saved-time-line-is-a-chrome-trace-the-driver-writes-and-reads-back-as-it-was.md)
-  for §5 only (the file)
+  for §5 (the file), with the driver and the consequence of one writer of trace files
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) §10 (`perf.start` and `perf.stop`, which
   this extends); [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §1 (a span is a hold of its lease);
@@ -238,8 +238,7 @@ track.
 - The cost of a write is measured by `crates/flui-foundation/benches/work_track.rs`, run by hand;
   no check in CI holds a wall-clock bar, and no perf scenario holds the cost on a whole screen yet
   ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
-- §5 is held by `a_saved_time_line_reads_back_as_it_was_written` of `flui-inspector` once it is
-  built, and by the file opened in `ui.perfetto.dev` once by hand.
+- §5 is replaced, and what holds the file stands in ADR-0625.
 
 ## Pros and cons of the options
 

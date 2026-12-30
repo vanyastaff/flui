@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
 - **Supersedes:** [ADR-0603](ADR-0603-a-window-keeps-one-time-line-of-its-owners-work-while-a-perf-span-asks.md)
-  for §5 only (the file)
+  for §5 (the file), with the driver and the consequence of one writer of trace files
 - **Related:** [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) §8 (the trace that
   `flui-devtools` writes of a process that reads itself, which stays)
 - **Sources:** the trace event format Chrome and Perfetto read,
@@ -27,7 +27,8 @@ What writes the file, and in which form, so that it opens elsewhere and loses no
 
 ## Decision drivers
 
-- A file reads back as the time line that was saved: the same segments, bars, steps, inputs and names.
+- A file reads back as the time line that was saved: the same segments, bars, steps and inputs, and the name
+  of whatever a bar is about.
 - `ui.perfetto.dev` opens it and nests it as the inspector does.
 - Whoever has the time line can save it, with no framework linked.
 
@@ -41,8 +42,7 @@ What writes the file, and in which form, so that it opens elsewhere and loses no
 
 ## Decision
 
-Chosen option: 1, because one file serves both readers, each fact stands in it once, and every client
-of the driver has it.
+Chosen option: 1, because one file serves both readers, and every client of the driver has it.
 
 ### §1. Who writes and reads
 
@@ -61,7 +61,7 @@ holds, in one process:
 |---|---|---|---|
 | Frames | one for each segment | `frame` | its number, epoch and frame, what was lost, the heap, the GPU's memory |
 | Input | an instant for each input | `input` | device, kind, the frame that followed it |
-| Work | one for each bar | the name of its `WorkKind` | segment, place in it, depth, subject, where a view was created |
+| Work | one for each bar | the name of its `WorkKind` | segment, place in it, depth, subject, whether that has no name yet, where a view was created |
 | Raster, GPU | one for each step | `raster`, `gpu` | segment, which set of its frame |
 
 The names of the tracks and the two curves of memory are there for the viewers. They have no category,
@@ -73,11 +73,14 @@ A bar is drawn after the one before it, within the one that held it, and for a n
 a viewer puts one that took no time into the next. Where that differs from what was measured, the
 arguments hold the measured number (`began_us`, `spent_us`), and a reading takes that one.
 
+The engine's steps are told in whole microseconds too. One that began in the microsecond the one before it
+ended in is drawn after it, and for a nanosecond at the least.
+
 ### §4. A file is untrusted
 
-A file is refused by its length before it is read (512 MB, several times a full time line), and so are
-a time that is negative or past what a `f64` counts, and an event whose arguments do not read. The
-answer names the event.
+A file is refused by its length before it is read (512 MB, several times a full time line). Its events are
+taken in one after another, so what the file makes a reader hold is what the time line of it holds. A time
+that is negative, or an event whose arguments do not read, refuses the file, and the answer names the event.
 
 ### Consequences
 
@@ -94,9 +97,10 @@ answer names the event.
 
 - `flui-driver`: `a_saved_time_line_reads_back_as_it_was_written`,
   `small_pieces_of_work_are_drawn_one_after_another_in_what_held_them`,
+  `small_steps_of_the_engine_are_drawn_one_after_another`, `work_at_the_end_of_time_is_written`,
   `a_file_that_is_no_time_line_says_what_it_is`, `a_file_larger_than_any_time_line_is_not_read`.
 - `flui-inspector`: `a_recording_is_saved_to_a_file_and_shown_from_it`,
-  `a_file_that_was_not_written_is_told`; `flui-cli`:
+  `a_file_that_was_not_written_is_told`, `a_saving_outlives_the_tab_and_the_recording_it_began_in`; `flui-cli`:
   `a_saved_time_line_is_shown_with_no_app_running`.
 - Perfetto's own engine reads a scroll of the gallery (471 segments, 22 254 bars) with no import error and nests
   every bar as the app told it. The same bars drawn from their measured times overlap 1397 times, and 6762 of

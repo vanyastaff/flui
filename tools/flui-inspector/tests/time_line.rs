@@ -4,11 +4,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flui::geometry::Rect;
-use flui::services::system::dialog::{PickedFile, SaveLocation, SaveResult};
+use flui::services::system::dialog::{PickedFile, SaveLocation};
 use flui::services::system::testing::{ScriptedFileDialogs, ScriptedLauncher, ScriptedSystem};
 use flui::testing::LogicalPoint;
 use flui::testing::scenario::gesture::tap_at;
-use flui::testing::scenario::matcher::{checked, exists, focused, gone};
+use flui::testing::scenario::matcher::{checked, disabled, enabled, exists, focused, gone};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_inspector::SavedTimeLine;
 use tempfile::TempDir;
@@ -549,9 +549,9 @@ fn recording_with_dialogs() -> (LookedInto, Tester, ScriptedFileDialogs) {
 }
 
 /// The person who names `path` in the dialog.
-fn chooses(path: &Path) -> SaveResult {
+fn chooses(path: &Path) -> SaveLocation {
     let file = PickedFile::try_new(path).expect("an absolute path");
-    Ok(Some(SaveLocation::new(file, None)))
+    SaveLocation::new(file, None)
 }
 
 /// What was recorded is written where the person says, and opened from there it is the same time
@@ -570,7 +570,7 @@ fn a_recording_is_saved_to_a_file_and_shown_from_it() {
 
     let dir = TempDir::new().expect("a directory");
     let path = dir.path().join("slow.json");
-    dialogs.answer_next_save(chooses(&path));
+    dialogs.answer_next_save(Ok(Some(chooses(&path))));
     t.tap(&find::id("Save"));
     eventually(&mut t, &find::text_containing("slow.json"), exists);
 
@@ -593,19 +593,59 @@ fn a_recording_is_saved_to_a_file_and_shown_from_it() {
     );
 }
 
-/// A dialog that was called off leaves nothing said, and one that failed says why.
+/// Presses "Save" and waits for the dialog, which stays open.
+fn ask_where(t: &mut Tester, dialogs: &ScriptedFileDialogs, nth: usize) {
+    t.tap(&find::id("Save"));
+    let began = Instant::now();
+    while dialogs.requests().len() < nth {
+        assert!(began.elapsed() < Duration::from_secs(10), "no dialog came");
+        t.pump_for(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A dialog that was called off leaves nothing said, and one that failed says why. One is asked at
+/// a time.
 #[test]
 fn a_file_that_was_not_written_is_told() {
     let (mut app, mut t, dialogs) = recording_with_dialogs();
     work_until_charted(&mut app, &mut t);
-    dialogs.answer_next_save(Ok(None));
-    t.tap(&find::id("Save"));
-    t.pump_for(Duration::from_millis(300));
+    let _held = dialogs.hold();
+    ask_where(&mut t, &dialogs, 1);
+    t.expect(&find::id("Save"), disabled());
+    assert!(dialogs.release_save(Ok(None)));
+    eventually(&mut t, &find::id("Save"), enabled);
     t.expect(&find::text_containing("aved"), gone());
 
     let dir = TempDir::new().expect("a directory");
-    dialogs.answer_next_save(chooses(&dir.path().join("none").join("slow.json")));
-    t.tap(&find::id("Save"));
+    let nowhere = dir.path().join("none").join("slow.json");
+    ask_where(&mut t, &dialogs, 2);
+    assert!(dialogs.release_save(Ok(Some(chooses(&nowhere)))));
     eventually(&mut t, &find::text_containing("Not saved: "), exists);
-    assert_eq!(dialogs.requests().len(), 2);
+    t.expect(&find::id("Save"), enabled());
+}
+
+/// The saving is the window's: a person who goes to another tab once they said where, or records
+/// anew, is told what became of the file all the same.
+#[test]
+fn a_saving_outlives_the_tab_and_the_recording_it_began_in() {
+    let (mut app, mut t, dialogs) = recording_with_dialogs();
+    work_until_charted(&mut app, &mut t);
+    let _held = dialogs.hold();
+    ask_where(&mut t, &dialogs, 1);
+    let dir = TempDir::new().expect("a directory");
+    let nowhere = dir.path().join("none").join("slow.json");
+    assert!(dialogs.release_save(Ok(Some(chooses(&nowhere)))));
+
+    // The dialog holds the window's input until its answer is taken.
+    t.pump_for(Duration::from_millis(1));
+    t.tap(&find::id("tab-Inspect"));
+    t.pump_for(Duration::from_millis(100));
+    t.tap(&find::id("tab-Time line"));
+    t.tap(&find::id("record"));
+    t.pump_for(Duration::from_millis(600));
+    t.tap(&find::id("record"));
+    eventually(&mut t, &find::text("0 segments, 0 events"), exists);
+    let told = find::text_containing("The recording before: Not saved: ");
+    eventually(&mut t, &told, exists);
 }

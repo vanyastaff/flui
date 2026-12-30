@@ -25,12 +25,12 @@ use flui_driver::time_line::{Bar, Breakdown, Segment, Share};
 use super::Notice;
 use super::along::leap;
 use super::ledger_pane::{self, Ledger, Table};
-use super::saving::Saving;
 use super::skin::{self, Toggle, line};
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
 use crate::ledger::Extent;
 use crate::look::Chosen;
+use crate::saving::Saved;
 use crate::tracks::Track;
 use crate::work::{
     AXIS, Mark, ROW, Sheet, Shown, Take, row_of, short, tick_us, told_tick, told_time,
@@ -86,7 +86,6 @@ pub(super) struct WorkPaneState {
     kept: ledger_pane::Kept,
     /// The segments on the chart, as they were told last.
     extent: LastExtent,
-    saving: Rc<Saving>,
 }
 
 impl StatefulView for WorkPane {
@@ -103,7 +102,6 @@ impl StatefulView for WorkPane {
             table: ctx.signal(Table::Frame),
             kept: ledger_pane::Kept::new(ctx),
             extent: Rc::default(),
-            saving: Saving::new(ctx),
         }
     }
 }
@@ -467,16 +465,24 @@ impl WorkPaneState {
         };
         parts.push(Expanded::new(line(state, color)).boxed());
         if let Some(sheet) = sheet.filter(|_| !is_saved) {
-            let saved = self.saving.saved.get(ctx);
-            if let Some((_, saved)) = saved.filter(|(take, _)| *take == sheet.take) {
-                let (told, color) = match saved {
-                    Ok(place) => (place, colors.on_surface_variant),
-                    Err(why) => (why, colors.error),
-                };
+            let saved = desk.saving.saved.get(ctx);
+            let is_underway = saved == Saved::Underway;
+            let told = match saved {
+                Saved::Done(take, Err(why)) if take == sheet.take => Some((why, colors.error)),
+                // That one is on the screen no more, and in no file either.
+                Saved::Done(_, Err(why)) => {
+                    Some((format!("The recording before: {why}").into(), colors.error))
+                }
+                Saved::Done(take, Ok(place)) if take == sheet.take => {
+                    Some((place, colors.on_surface_variant))
+                }
+                Saved::Done(..) | Saved::Nothing | Saved::Underway => None,
+            };
+            if let Some((told, color)) = told {
                 parts.push(Flexible::new(line(told.to_string(), color)).boxed());
             }
-            let (saving, sheet) = (Rc::clone(&self.saving), sheet.clone());
-            let save = sheet.span_us().is_some();
+            let (saving, sheet) = (Rc::clone(&desk.saving), sheet.clone());
+            let save = sheet.span_us().is_some() && !is_underway;
             let save = save.then_some(move |ctx: &mut EventContext<'_>| saving.save(ctx, &sheet));
             parts.push(leap("Save", colors, save));
         }
