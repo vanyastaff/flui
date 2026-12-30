@@ -380,6 +380,8 @@ fn a_close_that_finds_the_state_busy_is_carried_over() {
 struct PostedStore {
     inner: MemoryStorage,
     poster: flui_platform::capability::OwnerPoster,
+    /// A write posts its job once this is free.
+    held: Arc<flui_foundation::sync::CrossThreadMutex<()>>,
 }
 
 /// A write's answer and the waker of whoever waits for it.
@@ -427,7 +429,9 @@ impl Storage for PostedStore {
         let slot: WriteSlot = Arc::default();
         let mut job = Some((self.inner.clone(), *name, bytes, Arc::clone(&slot)));
         let poster = self.poster.clone();
+        let held = Arc::clone(&self.held);
         std::thread::spawn(move || {
+            drop(held.lock());
             let _ = poster.post(move || {
                 let Some((inner, name, bytes, answer)) = job.take() else {
                     return;
@@ -469,6 +473,7 @@ fn the_final_flush_takes_answers_posted_to_the_owner() {
             Ok(StorageHandle::new(Arc::new(PostedStore {
                 inner: provided.clone(),
                 poster: ctx.owner().clone(),
+                held: Arc::default(),
             }) as Arc<dyn Storage>))
         });
     let (run, _clock) = start_on_manual_clock(application);
@@ -765,6 +770,8 @@ fn an_open_let_go_while_its_placement_read_holds_it_leaves_no_window() {
 fn the_last_windows_placement_is_stored_while_no_window_is_open() {
     let inner = MemoryStorage::new();
     let provided = inner.clone();
+    let writes: Arc<flui_foundation::sync::CrossThreadMutex<()>> = Arc::default();
+    let held = Arc::clone(&writes);
     let application = Application::new()
         .config(
             AppConfig::new()
@@ -775,22 +782,38 @@ fn the_last_windows_placement_is_stored_while_no_window_is_open() {
             Ok(StorageHandle::new(Arc::new(PostedStore {
                 inner: provided.clone(),
                 poster: ctx.owner().clone(),
+                held: Arc::clone(&writes),
             }) as Arc<dyn Storage>))
         });
     let (run, _clock) = start_on_manual_clock(application);
+    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let turns_until = |stored: &dyn Fn() -> bool| {
+        while !stored() && std::time::Instant::now() < given_up {
+            run.run_owner_turn();
+            std::thread::yield_now();
+        }
+        stored()
+    };
+    assert!(
+        turns_until(&|| inner.contents(&NAME).is_some()),
+        "the window stores where it opened"
+    );
+    let opened_at = inner.contents(&NAME);
+    let held = held.lock();
     let window = run.open_windows().remove(0);
+    window.simulate_move(Point::new(321.0, 123.0));
     assert!(window.simulate_close(), "the user closes the window");
     drop(window);
     assert!(run.open_windows().is_empty(), "no window is open");
-
-    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while inner.contents(&NAME).is_none() && std::time::Instant::now() < given_up {
+    // The last window's own turn is over before its storage answers.
+    for _ in 0..3 {
         run.run_owner_turn();
-        std::thread::yield_now();
     }
+    drop(held);
+
     assert!(
-        inner.contents(&NAME).is_some(),
-        "the closed window's placement is stored"
+        turns_until(&|| inner.contents(&NAME) != opened_at),
+        "where the user left it is stored"
     );
     run.join().expect("the run ends");
 }

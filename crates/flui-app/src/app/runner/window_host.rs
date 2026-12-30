@@ -196,7 +196,7 @@ pub(super) fn waiting_opens_remember(name: &flui_platform::StorageName) {
     for open in host.waiting.borrow().iter() {
         let mut config = open.config.borrow_mut();
         let config = config.as_mut().expect("a waiting open keeps its config");
-        config.placement = Some(name.clone());
+        config.placement = Some(*name);
     }
 }
 

@@ -237,7 +237,7 @@ pub(crate) fn a_window_the_user_closes_reads_closed() {
 /// `Closed`: the open is installed at the owner turn before the quit's, and
 /// the quit asks every window to close, the opened one included. A quit the
 /// platform delivers fails an open still waiting or mounting as `Quitting`
-/// instead (`a_restart_ends_the_opens_of_the_earlier_application`
+/// instead (in-crate, `an_open_not_finished_fails_as_the_application_ends`; the restart
 /// drives that cancel).
 pub(crate) fn a_quit_closes_a_window_on_ready_opened() {
     let kept = Kept::default();

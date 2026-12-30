@@ -181,7 +181,8 @@ Held now:
   root that panics reaches `Failed(Panicked)` and its window closes; a guard dropped while the
   window opens leaves no window; a held window refuses its owner and `close_now` passes the hold;
   a quit and a user's close read `Closed`; a development restart fails the earlier application's
-  pending open as `Failed(Quitting)`. An admitted open holds a window reservation until it is
+  pending open as `Failed(Quitting)`, and so does a quit however far the open came
+  (`an_open_not_finished_fails_as_the_application_ends`). An admitted open holds a window reservation until it is
   cancelled or installed (`window_host_tests`).
 - `crates/flui-view/tests/ui/build_context_has_no_windows.rs` (trybuild): `BuildContext` has no
   `windows`.

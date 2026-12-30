@@ -705,7 +705,7 @@ fn an_open_not_finished_fails_as_the_application_ends() {
                     run.run_owner_turn();
                 }
                 assert_eq!(run.open_windows().len(), main, "its window closed");
-                assert!(super::window_host::mounting_addresses().is_empty());
+                assert_eq!(super::window_host::mounting_addresses(), []);
                 assert_eq!(waited_for(), 0);
                 drop(run);
             }
