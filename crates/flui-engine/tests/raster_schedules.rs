@@ -243,8 +243,14 @@ fn is_varied(explored: Explored) {
 /// later one, the last one is shown, and the owner hears of each by a wake,
 /// whichever wait its platform has. Nothing is drawn after the detach.
 ///
-/// Red-check: with `SharedState::ring` left out of the drain that frees a
-/// ring's place, neither thread can go on.
+/// Red-check: with `SharedState::ring` left out of the drain that frees a ring's place, neither
+/// thread can go on.
+/// ```diff
+/// src/executor/sender.rs
+/// - self.shared.ring();
+///   }
+///   (drained, failure)
+/// ```
 #[test]
 fn every_frame_settles_in_order_and_the_last_is_shown() {
     for through_the_platform in [false, true] {
@@ -291,8 +297,14 @@ fn every_frame_settles_in_order_and_the_last_is_shown() {
 /// A stop that comes while frames are on their way answers each of them, and
 /// takes each window down once.
 ///
-/// Red-check: with the frame of an attach still queued not settled by the
-/// executor's stop, it is never answered.
+/// Red-check: with the frame of an attach still queued not settled by the executor's stop, it is
+/// never answered.
+/// ```diff
+/// src/executor.rs
+///   first.contain(move || drop(target));
+/// - inbox
+/// + continue
+/// ```
 #[test]
 fn a_stop_answers_every_frame_it_overtakes() {
     let goals = Goals::new();
@@ -331,8 +343,13 @@ fn a_stop_answers_every_frame_it_overtakes() {
 /// The owner is told its surface is let go only once the thread let go of it,
 /// with no frame in its hands, and the frames around the release are answered.
 ///
-/// Red-check: with `ExecutorHandle::release` not looking at
-/// `pending_releases`, it returns ahead of the thread.
+/// Red-check: with `ExecutorHandle::release` not looking at `pending_releases`, it returns ahead
+/// of the thread.
+/// ```diff
+/// src/executor/thread.rs
+/// - let on_its_way = record.pending_releases > 0;
+/// + let on_its_way = false;
+/// ```
 #[test]
 fn a_surface_is_handed_back_once_the_thread_let_go_of_it() {
     let goals = Goals::new();
@@ -365,8 +382,13 @@ fn a_surface_is_handed_back_once_the_thread_let_go_of_it() {
 /// A frame that panics is answered as one, its panic reaches the owner, and
 /// the thread draws the next.
 ///
-/// Red-check: with the settlement not taking the mark of the held panic, the
-/// owner cannot tell which frame it came with.
+/// Red-check: with the settlement not taking the mark of the held panic, the owner cannot tell
+/// which frame it came with.
+/// ```diff
+/// src/executor/inbox.rs
+/// - panicked: std::mem::take(&mut self.panicked),
+/// + panicked: false,
+/// ```
 #[test]
 fn a_panicking_frame_is_answered_and_its_panic_is_there_to_take() {
     let goals = Goals::new();
@@ -398,8 +420,13 @@ fn a_panicking_frame_is_answered_and_its_panic_is_there_to_take() {
 /// A window the backend refuses is refused for the owner that waits for the
 /// answer, and a frame sent ahead of it is answered.
 ///
-/// Red-check: with the frame left in the inbox at the refusal, the owner
-/// waits for it for ever.
+/// Red-check: with the frame left in the inbox at the refusal, the owner waits for it for ever.
+/// ```diff
+/// src/executor.rs
+///   let extra = state.hold_failure(failure);
+/// - let frame = state.frame.take().map(|(frame, _queued_at)| frame);
+/// + let frame: Option<SceneSnapshot> = None;
+/// ```
 #[test]
 fn a_refused_window_answers_the_frame_sent_ahead_of_it() {
     let goals = Goals::new();
@@ -435,8 +462,14 @@ fn a_refused_window_answers_the_frame_sent_ahead_of_it() {
 /// An owner that gives the thread up at an arbitrary moment gets every frame
 /// of its other window answered, in order, and no send accepted after it.
 ///
-/// Red-check: with the owner settling every pending frame at the death, one
-/// behind a render under way settles ahead of it.
+/// Red-check: with the owner settling every pending frame at the death, one behind a render under
+/// way settles ahead of it.
+/// ```diff
+/// src/executor/sender.rs
+/// - if behind_a_render {
+/// -     continue;
+/// - }
+/// ```
 #[test]
 fn an_executor_given_up_still_answers_the_other_windows_frames() {
     let goals = Goals::new();
@@ -478,8 +511,13 @@ fn an_executor_given_up_still_answers_the_other_windows_frames() {
 /// out for: one stamped before the size settles stale once the size applied,
 /// and the frame stamped after it is shown.
 ///
-/// Red-check: with a frame drawn whatever generation it is stamped with, one
-/// laid out for the old size is drawn at the new one.
+/// Red-check: with a frame drawn whatever generation it is stamped with, one laid out for the old
+/// size is drawn at the new one.
+/// ```diff
+/// src/executor/turn.rs
+/// - if stamped == SurfaceGeneration::ZERO || stamped != slot.applied {
+/// + if stamped == SurfaceGeneration::ZERO {
+/// ```
 #[test]
 fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
     let goals = Goals::new();
@@ -535,8 +573,13 @@ fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
 /// woken by the executor alone, gives it the surface it asks for and draws,
 /// while a worker answers the request for another device at any moment.
 ///
-/// Red-check: with no wake for a device whose health moved, the owner waits
-/// for ever for the rebuilt device.
+/// Red-check: with no wake for a device whose health moved, the owner waits for ever for the
+/// rebuilt device.
+/// ```diff
+/// src/executor.rs
+/// - if outcome.settled > 0 || outcome.snapshots > 0 || device_moved || told {
+/// + if outcome.settled > 0 || outcome.snapshots > 0 || told {
+/// ```
 #[test]
 fn a_window_draws_again_once_its_lost_device_is_rebuilt() {
     let goals = Goals::new();

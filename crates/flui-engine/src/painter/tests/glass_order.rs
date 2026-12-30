@@ -47,8 +47,19 @@ fn clip_to(painter: &mut FramePainter, kind: u32, area: Rect<f64>) {
 /// Frames of panes of two groups and of none, under clips of every form and in layers, with draws of
 /// every kind on them and between them.
 ///
-/// Red-check: let a pane stand under an open segment that it meets (`DrawSegment::is_apart_from`), or
-/// let panes go past one that captures (`FrameGraphBuilder::show_beneath`).
+/// Red-check: let a pane stand under an open segment that it meets (`DrawSegment::is_apart_from`).
+/// ```diff
+/// src/record/command_ir/parted.rs
+/// -        !self.parted.boxes.iter().any(|drawn| drawn.meets(pane))
+/// +        let _ = pane;
+/// +        true
+/// ```
+/// Let panes go past one that captures (`FrameGraphBuilder::show_beneath`), and it fails too.
+/// ```diff
+/// src/graph/frame.rs
+/// -            if reads_what_is_drawn {
+/// +            if false && reads_what_is_drawn {
+/// ```
 #[test]
 fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
     let mut stage = Stage::new(SIZE);
@@ -216,8 +227,18 @@ fn a_page_of_cards_is_its_panes_and_one_segment() {
 /// read: a bar at the top and one at the bottom, each with a mark on it, are one pass. A pane that reads
 /// what lies on another, or its glass, captures what is there then, and is what the next may read with.
 ///
-/// Red-check: take the draws of the open segment, or the panes between, out of
-/// `FramePainter::join_an_earlier_pane`.
+/// Red-check: take the draws of the open segment out of `FramePainter::join_an_earlier_pane`.
+/// ```diff
+/// src/painter/backdrop.rs
+/// -        if !self.current_segment.is_empty() && !self.current_segment.is_apart_from(read) {
+/// +        if false && !self.current_segment.is_apart_from(read) {
+/// ```
+/// Take the panes between out of it, and a pane beside the first joins it.
+/// ```diff
+/// src/painter/backdrop.rs
+/// -                    if pane.region_pass == op.region_pass && !pane.ends_a_rect && !meets(pane))
+/// +                    if pane.region_pass == op.region_pass && !pane.ends_a_rect)
+/// ```
 #[test]
 fn panes_in_no_group_that_read_nothing_drawn_since_share_a_pass() {
     let bar = |top: f64| Rect::from_xywh(0.0, top, 640.0, 50.0);
@@ -266,8 +287,16 @@ fn panes_in_no_group_that_read_nothing_drawn_since_share_a_pass() {
 /// A pane in no group shows what lies under it when it is drawn, in a layer whose edge is past the
 /// window's and in one that composites nothing after a pane of its group stood in the page.
 ///
-/// Red-check: let `FramePainter::join_an_earlier_pane` go on under an image filter, or
-/// take a group the application gave in any layer.
+/// Red-check: let `FramePainter::join_an_earlier_pane` go on under an image filter.
+/// ```diff
+/// src/painter/backdrop.rs
+/// -            || (self.compositor.layers().iter()).any(|layer| layer.image_filter.is_some())
+/// ```
+/// Or take a group the application gave in any layer.
+/// ```diff
+/// src/painter/backdrop.rs
+/// -                && !(is_in_a_layer && pane.is_group_given)
+/// ```
 #[test]
 fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
     let mut stage = Stage::new(SIZE);
@@ -323,8 +352,18 @@ fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
 /// Panes that read one backdrop and lie too far apart to share a run of their filter blur in the passes
 /// of one, as long as what they copy together is no more than the page.
 ///
-/// Red-check: answer no run in `SharedRuns::put_first`, or let `FrameGraphBuilder::capture` share the
-/// blurs of runs whatever they copy.
+/// Red-check: answer no run in `SharedRuns::put_first`.
+/// ```diff
+/// src/record/backdrop_share.rs
+/// -                first += 1;
+/// ```
+/// Or let `FrameGraphBuilder::capture` share the blurs of runs whatever they copy.
+/// ```diff
+/// src/graph/frame.rs
+/// -            let joins = texels <= room
+/// -                && lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+/// +            let joins = lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+/// ```
 #[test]
 fn panes_apart_blur_in_the_passes_of_one() {
     let mut stage = Stage::new((640, 1000));
@@ -443,6 +482,10 @@ fn a_frame_lowered_twice_draws_its_panes_once() {
 /// the next pane by what is left of it.
 ///
 /// Red-check: leave `parted.clear()` out of the segment's `rewind`, and the last pane parts the segment.
+/// ```diff
+/// src/record/cache/capture.rs
+/// -        parted.clear();
+/// ```
 #[test]
 fn a_list_taken_back_leaves_the_segment_open_to_the_next_pane() {
     let group = BackdropGroupKey::new();
@@ -549,8 +592,19 @@ fn cards_with_nothing_on_them_share_a_pass() {
 /// The cards that end a run are one pass also where the last of them belongs to an earlier group than
 /// the one before it, and where a layer that composites nothing goes on with them.
 ///
-/// Red-check: let `RecordTarget::close` compare the last two panes alone, or `RecordTarget::extend`
-/// add its items without a look at what follows the panes.
+/// Red-check: let `RecordTarget::close` compare the last two panes alone.
+/// ```diff
+/// src/record/batches.rs
+/// -            && !reads_what_is_drawn(last, &self.order[..=before.len()])
+/// +            && !reads_what_is_drawn(last, &self.order[before.len()..=before.len()])
+/// ```
+/// Or let `RecordTarget::extend` add its items without a look at what follows the panes.
+/// ```diff
+/// src/record/batches.rs
+/// -        if (items.peek()).is_some_and(|item| !matches!(item, DrawItem::Segment(_))) {
+/// -            self.close();
+/// -        }
+/// ```
 #[test]
 fn cards_of_two_groups_and_of_a_layer_share_a_pass() {
     let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];

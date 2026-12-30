@@ -63,6 +63,11 @@ fn picture(x: u32, y: u32) -> [u8; 4] {
 ///
 /// Red-check: send an image whose key has a chain to `upload_standalone`, and `Medium` and
 /// `High` take twelve calls.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -if (wants_mipmaps && !key.premultiplied)
+/// +if wants_mipmaps
+/// ```
 #[test]
 fn different_small_images_share_a_call_at_every_quality() {
     let mut stage = Stage::new(SIZE);
@@ -147,6 +152,11 @@ fn an_image_of_an_atlas_page_reads_the_levels_a_chain_of_its_own_has() {
 ///
 /// Red-check: end the window at the image's own last texel (`texels_held` answers `size`), and
 /// both levels leave the odd column out: the last pixel is black.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -(true, _) if self.has_levels => size.map(whole_cells),
+/// +(true, _) if self.has_levels => size,
+/// ```
 #[test]
 fn an_odd_last_column_keeps_its_share_at_every_level() {
     let edged = image(33, |x, _| {
@@ -251,8 +261,8 @@ fn area_means(texel: impl Fn(u32, u32) -> [u8; 4], of: u32, side: u32) -> Vec<f6
 /// texels of level zero, and two of them are interpolated. What each level holds is pinned by
 /// `a_generated_level_is_the_area_mean_of_the_one_before`.
 ///
-/// Red-check: leave the last texel of an odd side out of `shares` in `mipmap_downsample.wgsl` and
-/// answer `false` in `TextureKey::is_padded`, and an image comes out 30 codes off.
+/// Without the share of the last texel of an odd side in `mipmap_downsample.wgsl`, and with
+/// `TextureKey::is_padded` answering `false`, an image comes out 30 codes off.
 #[test]
 fn an_odd_image_shows_the_mean_of_its_texels() {
     let opaque = |x: u32, y: u32| {
@@ -296,6 +306,13 @@ fn an_odd_image_shows_the_mean_of_its_texels() {
 /// which stand for no texel of it, so a level that has too little of the crop is not read.
 ///
 /// Red-check: count the repeats in `TexelWindow::stands_for`, and the first columns are gone.
+/// ```diff
+/// src/record/texel_read.rs
+/// -let span = f64::from(source.own_end[axis] - source.first[axis]) * scale;
+/// -let end = if source.own_end[axis] < source.end[axis] {
+/// +let span = f64::from(source.end[axis] - source.first[axis]) * scale;
+/// +let end = if false {
+/// ```
 #[test]
 fn a_crop_at_the_edge_of_an_odd_image_keeps_its_first_columns() {
     let mut stage = Stage::new(SIZE);
@@ -346,6 +363,11 @@ fn a_crop_at_the_edge_of_an_odd_image_keeps_its_first_columns() {
 /// keep theirs.
 ///
 /// Red-check: free the entries of both kinds in `TextureCache::repack_atlas`.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -let is_stale = |t: &CachedTexture| t.is_atlas_entry() && full[kind(t)] && t.last_used < now;
+/// +let is_stale = |t: &CachedTexture| t.is_atlas_entry() && t.last_used < now;
+/// ```
 #[test]
 fn a_full_kind_of_page_frees_no_image_of_the_other() {
     let (device, queue) = noop_device_and_queue();
@@ -371,6 +393,11 @@ fn a_full_kind_of_page_frees_no_image_of_the_other() {
 /// repacked, so its own images go once they are stale.
 ///
 /// Red-check: clear the mark of both kinds in `TextureCache::repack_atlas`.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -*full &= !freed;
+/// +*full = false;
+/// ```
 #[test]
 fn a_kind_of_page_stays_full_while_the_other_is_repacked() {
     let (device, queue) = noop_device_and_queue();
@@ -400,6 +427,13 @@ fn a_kind_of_page_stays_full_while_the_other_is_repacked() {
 /// whole cells, so each level of the sprite is whole texels.
 ///
 /// Red-check: answer `false` in `TextureKey::is_padded`, and the last column is gone.
+/// ```diff
+/// src/resources/texture_cache.rs
+///  fn is_padded(image: &Image) -> bool {
+/// +if true {
+/// +return false;
+/// +}
+/// ```
 #[test]
 fn a_sprite_of_a_sheet_of_any_side_keeps_its_borders() {
     const SPRITE: std::ops::Range<u32> = 32..48;
@@ -458,6 +492,19 @@ fn a_sprite_of_a_sheet_of_any_side_keeps_its_borders() {
 ///
 /// Red-check: give `PendingMipmaps` the texture's sides for the image's in `upload_standalone`, or
 /// answer `None` in `PackedLevels::edge_shares`, and the line is up to eight times as bright.
+/// ```diff
+/// src/resources/texture_cache.rs
+///  texture: texture.clone(),
+/// -image: [width, height],
+/// +image: [held_width, held_height],
+/// ```
+/// ```diff
+/// src/resources/atlas/page_levels.rs
+///  fn edge_shares(&self, axis: usize) -> Option<[u32; 2]> {
+/// +if true {
+/// +return None;
+/// +}
+/// ```
 #[test]
 fn a_line_along_the_edge_of_an_image_keeps_its_light() {
     let mut stage = Stage::new(SIZE);
@@ -500,6 +547,21 @@ fn a_line_along_the_edge_of_an_image_keeps_its_light() {
 ///
 /// Red-check: leave the column or the row out of `write_with_repeats`, or the repeats out of the
 /// bands, and the edge fades to nothing.
+/// ```diff
+/// src/resources/texture_cache/rows.rs
+/// -if past[0] > 0 {
+/// +if false {
+/// ```
+/// ```diff
+/// src/resources/texture_cache/rows.rs
+/// -if past[1] > 0
+/// +if false && past[1] > 0
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -let repeats = [0, (held_width - width) as usize];
+/// +let repeats = [0, 0];
+/// ```
 #[test]
 fn an_enlarged_image_keeps_its_colour_to_the_edge() {
     let mut stage = Stage::new(SIZE);

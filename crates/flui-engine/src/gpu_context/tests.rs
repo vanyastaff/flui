@@ -311,8 +311,14 @@ fn frame(
 /// Before the context, each headless capture and each window built all of
 /// them for itself.
 ///
-/// Red-check: build a painter per slot instead of sharing the context's
-/// (or rebuild it when the format changes) and the counts grow.
+/// Red-check: build a painter for every frame instead of sharing the context's and the
+/// glyph atlas count grows.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// +        self.painter = None;
+///          if self.painter.is_none() {
+/// ```
 #[test]
 fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
     let instances = || INSTANCES_CREATED.with(std::cell::Cell::get);
@@ -432,10 +438,14 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
 /// slot's committed image in place; its `Retry` makes the owner draw it
 /// again.
 ///
-/// Red-check: drop the pipelines with the painter in
-/// `GpuContext::drop_torn_painter` (`PipelineTable::forget`) and the next
-/// painter builds them again; submit the clear on its own before the frame records and
-/// the panicking frame leaves its target cleared.
+/// Red-check: drop the pipelines with the painter in `GpuContext::drop_torn_painter` and
+/// the next painter builds them again.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+///          self.painter_reports.gather(&mut painter);
+/// +        self.domain.pipeline_table().forget();
+/// ```
 #[test]
 fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
     use crate::executor::SlotFailure;
@@ -552,6 +562,12 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
 ///
 /// Red-check: drop the count of the panicked render from the executor's `draw` and the
 /// reset goes unseen.
+///
+/// ```diff
+/// src/executor/draw.rs
+///              Some(payload) => {
+/// -                shared.note_painter_reset();
+/// ```
 #[test]
 fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
     use crate::executor::{SlotChange, SlotVisibility};
@@ -681,10 +697,23 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
 /// atlas built again (ADR-0305 §8). The first rebuild fails, so the
 /// second runs only once the backoff on the executor's clock allows it.
 ///
-/// Red-check: keep the old painter across the rebuild and the frames on
-/// the new device still settle `DeviceLost` through the old device's
-/// painter; skip the restamp in the executor's rebuild and the frames
-/// stamped before it render.
+/// Red-check: keep the old painter across the rebuild and the frames on the new device
+/// still settle `DeviceLost` through the old device's painter.
+///
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -        self.painter = None;
+/// ```
+///
+/// Red-check: skip the new generation in the executor's rebuild and the frames stamped before it
+/// render.
+///
+/// ```diff
+/// src/executor.rs
+///              // A window slot that never had a size has no frame to refuse.
+///              if state.generation != SurfaceGeneration::ZERO {
+/// -                state.generation = state.generation.next();
+/// ```
 #[test]
 fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     use flui_foundation::{ManualClock, MonotonicClock};
@@ -801,9 +830,23 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
 /// that share the context's painter: each slot draws its own image, after
 /// a device rebuild too, and a detach drops a slot's textures.
 ///
-/// Red-check: skip lending the slot's textures to the shared painter in
-/// `lend_textures` and no frame can draw its texture; skip the
-/// re-upload in `KeptTextures::prepare` and the frames after the rebuild fail.
+/// Red-check: skip lending the slot's textures to the shared painter in `lend_textures`
+/// and no frame can draw its texture.
+///
+/// ```diff
+/// src/gpu_context/textures.rs
+/// +        return None;
+///          let mut lent = self.slots.textures_mut(slot)?.lend(&self.domain);
+/// ```
+///
+/// Red-check: skip the re-upload in `KeptTextures::prepare` and the frames after the
+/// rebuild fail.
+///
+/// ```diff
+/// src/resources/external_textures.rs
+///              refused_logged.clear();
+/// +            drawn.clear();
+/// ```
 #[test]
 fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
     use flui_foundation::ManualClock;
@@ -928,8 +971,20 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
 /// device. Its detach leaves them where they are, and the other's
 /// takes them.
 ///
-/// Red-check: leave `apply_lent_textures` out of a turn and the first draw finds no image; keep
-/// `SlotTable::texture_owner` out of `lend_textures` and no draw does.
+/// Red-check: leave `apply_lent_textures` out of a turn and the first draw finds no image.
+///
+/// ```diff
+/// src/executor/turn.rs
+/// -            turn.apply_lent_textures(lender, &inbox);
+/// ```
+///
+/// Red-check: keep `SlotTable::texture_owner` out of `lend_textures` and no draw finds one.
+///
+/// ```diff
+/// src/gpu_context/textures.rs
+/// -        let mut lent = self.slots.textures_mut(slot)?.lend(&self.domain);
+/// +        let mut lent = self.slots.get_mut(slot)?.textures.as_mut()?.lend(&self.domain);
+/// ```
 #[test]
 fn a_slot_draws_the_textures_of_another() {
     use flui_foundation::ManualClock;
@@ -1046,9 +1101,28 @@ fn a_slot_draws_the_textures_of_another() {
 /// the painter: the slot's next frame uploads its kept images again
 /// instead of drawing from the painter's empty registry.
 ///
-/// Red-check: lend by swapping the slot's registry with the painter's,
-/// leaving the painter's empty one in the slot, and the next frame
-/// cannot find the texture.
+/// Red-check: lend by swapping the slot's registry with the painter's, leaving the
+/// painter's empty one in the slot, and the next frame cannot find the texture.
+///
+/// ```diff
+/// src/gpu_context/textures.rs
+/// -        let mut lent = self.slots.textures_mut(slot)?.lend(&self.domain);
+/// -        painter.swap_external_textures(&mut lent);
+/// -        Some(lent)
+/// +        let kept = self.slots.textures_mut(slot)?;
+/// +        let mut lent = kept.lend(&self.domain);
+/// +        painter.swap_external_textures(&mut lent);
+/// +        kept.take_back(lent);
+/// +        Some(ExternalTextureRegistry::new(&self.domain))
+/// @@
+/// -        if let Some(mut registry) = own {
+/// -            painter.swap_external_textures(&mut registry);
+/// -            if let Some(kept) = self.slots.textures_mut(slot) {
+/// +        if own.is_some() {
+/// +            if let Some(kept) = self.slots.textures_mut(slot) {
+/// +                let mut registry = kept.lend(&self.domain);
+/// +                painter.swap_external_textures(&mut registry);
+/// ```
 #[test]
 fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
     use flui_foundation::ManualClock;
@@ -1132,8 +1206,20 @@ fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
 /// none from a hidden slot: it keeps the newest image of each texture,
 /// and shown again, it uploads and draws that one.
 ///
-/// Red-check: upload each frame as it is applied and the hidden slot's
-/// frames reach the queue: nothing is left to upload while it is hidden.
+/// Red-check: upload each frame as it is applied and the hidden slot's frames reach the
+/// queue: nothing is left to upload while it is hidden.
+///
+/// ```diff
+/// src/gpu_context/textures.rs
+/// -        record
+/// -            .textures
+/// -            .get_or_insert_default()
+/// -            .apply(&self.domain, updates)
+/// +        let kept = record.textures.get_or_insert_default();
+/// +        let applied = kept.apply(&self.domain, updates);
+/// +        let _ = kept.prepare(&self.domain);
+/// +        applied
+/// ```
 #[test]
 fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
     use crate::executor::{SlotChange, SlotVisibility};
@@ -1239,8 +1325,13 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
 /// unwound exit; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
 /// holds the same flush on a window slot.
 ///
-/// Red-check: drop the flush from the unwound exit of
-/// `GpuContext::draw_slot` and no flush is counted.
+/// Red-check: drop the flush from the unwound exit of `GpuContext::draw_slot` and no flush
+/// is counted.
+///
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -                clean &= caught.contain(|| self.flush_texture_writes()).is_some();
+/// ```
 #[test]
 fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
     use flui_foundation::ManualClock;
@@ -1354,9 +1445,23 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
 /// slot's record still holds the frame's panic, not the cleanup's, and the
 /// next turn draws the slot (ADR-0305 §7, ADR-0281).
 ///
-/// Red-check: drop the torn painter outside `caught` in
-/// `GpuContext::drop_torn_painter` and the cleanup's panic unwinds out of
-/// the frame, discarding the frame's: the record holds the cleanup's.
+/// Red-check: drop the torn painter outside `caught` in `GpuContext::drop_torn_painter`
+/// and the cleanup's panic unwinds out of the frame, discarding the frame's: the record
+/// holds the cleanup's.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        let dropped = caught.contain(|| {
+/// -            drop(painter);
+/// -            #[cfg(test)]
+/// -            assert!(!cleanup_panics, "injected panic dropping a torn painter");
+/// -        });
+/// -        dropped.is_some()
+/// +        drop(painter);
+/// +        #[cfg(test)]
+/// +        assert!(!cleanup_panics, "injected panic dropping a torn painter");
+/// +        true
+/// ```
 #[test]
 fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
     use crate::executor::SlotFailure;
@@ -1764,8 +1869,13 @@ pub(super) fn cached_context_or_skip(
 /// new device: the install configures the slots left, and the one
 /// detached meanwhile has no target on it.
 ///
-/// Red-check: skip `GpuContext::detach` in the backend's `detach`, so the
-/// closed slot stays in the context's table, and the install serves it.
+/// Red-check: skip `GpuContext::detach` in the backend's `detach`, so the closed slot
+/// stays in the context's table, and the install serves it.
+///
+/// ```diff
+/// src/gpu_context.rs
+/// -        Self::detach(self, slot);
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device() {

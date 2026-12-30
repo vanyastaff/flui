@@ -619,6 +619,27 @@ mod tests {
     /// Red-check: keep nothing in `GradientPipelines`, `PipelineVariants`,
     /// `TextureCompositePipelines` or in the set's own cells, and the emptied table is asked for
     /// that kind again.
+    /// ```diff
+    /// src/pipelines/effects.rs
+    /// +        self.cache.clear();
+    ///  self.cache
+    ///  .entry((kind, blend, samples, depth))
+    /// ```
+    /// ```diff
+    /// src/pipelines/variants.rs
+    /// -        if !self.cache.contains_key(&(blend, samples, depth)) {
+    /// +        if true {
+    /// ```
+    /// ```diff
+    /// src/pipelines/textures.rs
+    /// +        self.composite_cache.clear();
+    ///  self.composite_cache.entry(key).or_insert_with(|| {
+    /// ```
+    /// ```diff
+    /// src/replay/pipeline_set.rs
+    /// -        self.early_z[kind as usize].get_or_init(|| {
+    /// +        Box::leak(Box::new(std::cell::OnceCell::new())).get_or_init(|| {
+    /// ```
     #[test]
     fn a_drawn_pipeline_is_found_without_the_table() {
         let (device, _queue) = support::noop_device_and_queue();

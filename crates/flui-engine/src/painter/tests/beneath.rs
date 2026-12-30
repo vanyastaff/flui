@@ -96,6 +96,20 @@ fn ink(
 ///
 /// Red-check: leave out any one of the tests of `FramePainter::go_beneath`: of the pixels of a pane, of the
 /// open segment's, of a group the application gave.
+/// ```diff
+/// src/painter/beneath.rs
+/// -            if read.meets(drawn) {
+/// +            if false {
+/// ```
+/// ```diff
+/// src/painter/beneath.rs
+/// -            || (!self.current_segment.is_empty() && !self.current_segment.is_apart_from(drawn))
+/// ```
+/// ```diff
+/// src/painter/beneath.rs
+/// -            if pane.is_group_given || end - first == MOST_PANES {
+/// +            if end - first == MOST_PANES {
+/// ```
 #[test]
 fn lists_beneath_the_panes_before_them_look_as_after_them() {
     const SIZE: (u32, u32) = (160, 120);

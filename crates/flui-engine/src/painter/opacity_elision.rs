@@ -539,6 +539,11 @@ mod tests {
     /// A letter in a group that keeps a target of its own is weighed by the tint around the group.
     ///
     /// Red-check: colour the segments of the tinted layer alone, and the letter stays white.
+    ///
+    /// ```diff
+    /// src/painter/opacity_elision.rs
+    /// -colour_letters(items, [r, g, b]);
+    /// ```
     #[test]
     fn a_tint_weighs_the_letters_of_a_group_in_it() {
         use crate::record::command_ir::{DrawRun, LayerFilter};
@@ -593,6 +598,12 @@ mod tests {
     }
 
     /// Red-check: ask the innermost shape alone, and the layer the outer one cuts is elided.
+    ///
+    /// ```diff
+    /// src/painter/opacity_elision.rs
+    /// -&& (self.shapes.iter())
+    /// +&& (self.shapes.iter().take(1))
+    /// ```
     #[test]
     fn a_layer_under_two_rounded_clips_elides_where_both_hold_its_draws() {
         let elides = |area: Rect<f64>| {
@@ -879,6 +890,12 @@ mod tests {
     ///
     /// Red-check: leave `ClipSlot::holds` out of the box check, and the draw at the corner loses
     /// its target and shows the corner.
+    ///
+    /// ```diff
+    /// src/painter/opacity_elision.rs
+    /// -.all(|shape| shape.holds(PixelBox::from([left, top, right, bottom]).rounded_out()))
+    /// +.all(|_| true)
+    /// ```
     #[test]
     fn a_layer_in_a_rounded_clip_takes_a_target_where_the_clip_cuts_it() {
         use flui_foundation::geometry::RRect;

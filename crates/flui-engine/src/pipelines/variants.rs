@@ -256,8 +256,8 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
 /// Whether a tessellated draw, a gradient or an image with `mode` under anti-aliased
 /// coverage needs the portable compositor ([`BlendSources::needs_portable`]).
 ///
-/// A gradient's edge is always anti-aliased, so a gradient under such a mode
-/// is never drawn by a pipeline keyed by that mode.
+/// A gradient with an edge under such a mode is never drawn by a pipeline keyed by that mode: one without
+/// is, where nothing else leaves a part of a pixel (`GradientForm::WholePixels`).
 pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
     BlendSources::of(device).needs_portable(mode)
 }
@@ -717,7 +717,25 @@ mod blend_logic {
     /// table has a factor for. A mode it leaves out is one a single source draws, or one no
     /// factor reaches (ADR-0527 §1).
     ///
-    /// Red-check: move `DstAtop` to `SourceFactor::One`, or take `Multiply` out.
+    /// Red-check: move `DstAtop` to `SourceFactor::One`.
+    /// ```diff
+    /// src/shaders/keys.rs
+    /// -            | BlendMode::Modulate => Self::One,
+    /// +            | BlendMode::Modulate
+    /// +            | BlendMode::DstAtop => Self::One,
+    /// @@
+    /// -            | BlendMode::DstAtop
+    /// -            | BlendMode::Xor
+    /// +            | BlendMode::Xor
+    /// ```
+    ///
+    /// Red-check: take `Multiply` out of `SourceFactor::of`.
+    /// ```diff
+    /// src/shaders/keys.rs
+    /// -            | BlendMode::Multiply => Self::OneMinusDestinationAlpha,
+    /// +            => Self::OneMinusDestinationAlpha,
+    /// +            BlendMode::Multiply => return None,
+    /// ```
     #[test]
     fn a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does() {
         use crate::tests::blend_oracle::premultiplied;

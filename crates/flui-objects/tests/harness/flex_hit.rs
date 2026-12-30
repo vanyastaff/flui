@@ -26,7 +26,7 @@ use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::RenderNode;
 use flui_rendering::testing::{LayoutRun, PipelineProbes, Probe, RenderTester, TreeNode, box_node};
-use flui_rendering::traits::RenderBox;
+use flui_rendering::traits::{PaintTransform, RenderBox};
 use flui_rendering::{RenderObject, RenderResult};
 
 use super::configuration::{ROWS, constraints};
@@ -429,9 +429,9 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("container transform", || {
-            box_node(Mounted::new(
-                RenderContainer::new().with_transform(Matrix4::translation(-40.0, 0.0, 0.0)),
-            ))
+            box_node(Mounted::new(RenderContainer::new().with_transform(
+                PaintTransform::at_rest(Matrix4::translation(-40.0, 0.0, 0.0)),
+            )))
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
     ];
@@ -1018,7 +1018,7 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
                 ] {
                     let cell_labels = &LABELS[..WRAP_CHILDREN];
                     let build = |force_scan: bool| {
-                        let mut node = box_node(
+                        let mut node = box_node(Mounted::new(
                             RenderWrap::new()
                                 .with_direction(direction)
                                 .with_text_direction(text_direction)
@@ -1028,7 +1028,7 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
                                 .with_cross_axis_alignment(cross_alignment)
                                 .with_spacing(3.5)
                                 .with_run_spacing(4.25),
-                        )
+                        ))
                         .label("wrap");
                         for (idx, &label) in cell_labels.iter().enumerate() {
                             let size = child_size(idx, horizontal);
@@ -1110,11 +1110,11 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
     // Overflow indicator with max_runs: the indicator and shown children are hit, hidden children
     // are not.
     let ind_run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderWrap::new()
                 .with_max_runs(std::num::NonZeroUsize::new(1))
                 .with_indicator(true),
-        )
+        ))
         .label("wrap")
         .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("c0"))
         .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("c1"))
@@ -1136,7 +1136,7 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
 
     // Fallback: a child shifted into an earlier run by RenderTransform is still hit.
     let shifted_run = RenderTester::mount(
-        box_node(RenderWrap::new())
+        box_node(Mounted::new(RenderWrap::new()))
             .label("wrap")
             .child(box_node(RenderColoredBox::red(60.0, 20.0)).label("first"))
             .child(
@@ -1159,7 +1159,7 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
     let mut col = box_node(Mounted::new(RenderFlex::column())).label("col");
     for i in 0..12 {
         col = col.child(
-            box_node(RenderWrap::new())
+            box_node(Mounted::new(RenderWrap::new()))
                 .label(LABELS[i])
                 .child(box_node(RenderColoredBox::red(40.0, 10.0)).label(LABELS[12 + i])),
         );
@@ -1173,6 +1173,113 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
         "Column -> RenderWrap -> child should visit <= 3 nodes, got {}",
         counts.hit_test_nodes_visited
     );
+}
+
+/// A search of a wrap's runs finds the child that testing each one finds, whatever the runs are:
+/// children without an extent along or across them, hidden ones, an indicator that ends the last run,
+/// a wrap that overflows, and every direction and alignment.
+#[test]
+fn a_wrap_of_any_runs_finds_the_child_that_a_scan_finds() {
+    use flui_foundation::geometry::Axis;
+
+    let mut seed = 0x9E37_79B9_u32;
+    let mut below = |most: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % most
+    };
+    let alignments = [
+        WrapAlignment::Start,
+        WrapAlignment::End,
+        WrapAlignment::Center,
+        WrapAlignment::SpaceBetween,
+        WrapAlignment::SpaceAround,
+        WrapAlignment::SpaceEvenly,
+    ];
+    let across = [
+        WrapCrossAlignment::Start,
+        WrapCrossAlignment::End,
+        WrapCrossAlignment::Center,
+    ];
+    let mut searched = 0;
+    for case in 0..400 {
+        let mut extent = || match below(6) {
+            0 => 0.0,
+            _ => 5.0 + f64::from(below(300)) / 10.0,
+        };
+        let sizes: Vec<Size> = std::iter::repeat_with(|| Size::new(extent(), extent()))
+            .take(1 + case % 30)
+            .collect();
+        let mut one_of = |count: usize| below(count as u32) as usize;
+        let wrap = RenderWrap::new()
+            .with_direction([Axis::Horizontal, Axis::Vertical][one_of(2)])
+            .with_text_direction([TextDirection::Ltr, TextDirection::Rtl][one_of(2)])
+            .with_vertical_direction([VerticalDirection::Down, VerticalDirection::Up][one_of(2)])
+            .with_alignment(alignments[one_of(6)])
+            .with_run_alignment(alignments[one_of(6)])
+            .with_cross_axis_alignment(across[one_of(3)])
+            .with_spacing([0.0, 0.1, 3.5][one_of(3)])
+            .with_run_spacing([0.0, 0.1, 4.25][one_of(3)])
+            .with_max_runs(std::num::NonZeroUsize::new(one_of(5)))
+            .with_indicator(one_of(2) == 0);
+        let room = BoxConstraints::loose(Size::new(
+            60.0 + one_of(80) as f64,
+            60.0 + one_of(80) as f64,
+        ));
+        let mount = |is_scanned: bool| {
+            let children = sizes.iter().map(|&size| {
+                if is_scanned {
+                    box_node(UndeclaredLeaf(size))
+                } else {
+                    box_node(RenderColoredBox::red(size.width, size.height))
+                }
+            });
+            RenderTester::mount(
+                box_node(Mounted::new(wrap.clone()))
+                    .label("wrap")
+                    .children(children),
+            )
+            .with_constraints(room)
+            .run_layout()
+        };
+        let (search, scan) = (mount(false), mount(true));
+        // The slots hit, the topmost first.
+        let hit = |run: &LayoutRun, x: f64, y: f64| -> Vec<usize> {
+            let tree = run.owner().render_tree();
+            let children = tree.get(run.id("wrap")).expect("it is mounted").children();
+            run.hit(x, y)
+                .into_iter()
+                .filter_map(|id| children.iter().position(|&child| child == id))
+                .collect()
+        };
+        let slots = search
+            .owner()
+            .render_tree()
+            .get(search.id("wrap"))
+            .expect("it is mounted")
+            .children()
+            .to_vec();
+        for &child in &slots {
+            let (at, size) = (search.offset(child), search.box_geometry(child));
+            for x in [at.dx, at.dx + size.width / 2.0, at.dx + size.width] {
+                for y in [at.dy, at.dy + size.height / 2.0, at.dy + size.height] {
+                    for (x, y) in [(x, y), (x.next_down(), y), (x, y.next_down())] {
+                        assert_eq!(
+                            hit(&search, x, y),
+                            hit(&scan, x, y),
+                            "case {case} at ({x}, {y}): {wrap:?} over {sizes:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let size = search.box_geometry(search.id("wrap"));
+        let reads = probes_at(search.owner(), size.width / 2.0, size.height / 2.0)
+            .hit_test_child_rects_read;
+        searched += usize::from(reads > 0);
+    }
+    assert!(searched > 300, "premise: the search ran: {searched}");
 }
 
 /// A `RenderGrid` whose children stay in their cells, have single-row spans in row-major order,

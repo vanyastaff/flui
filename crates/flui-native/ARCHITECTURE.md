@@ -5103,7 +5103,10 @@ connection open
 
 Each seat's keyboard has its own keymap, window and repeat (`SeatKey` on
 every keyboard wire, `keyboards::Keyboards`); a key repeats only while its
-keyboard is in a window, and the modifiers it held leave with it. The
+keyboard is in a window, and the modifiers it held leave with it; those the
+compositor tells after, with no window under the keyboard, hold for the seat's
+pointer until the next `wl_keyboard.modifiers`
+(`wayland_scripted::a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard`). The
 assembly knows each device's seat, so a removed seat ends every device of
 it, tablet tools included. A keymap past 8 MiB is refused.
 
@@ -5211,6 +5214,10 @@ the window manager took that place as the one to return to
 `a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be`). Logical
 numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
+
+A change of the desktop's scale (`Xft.dpi`) changes no X11 window by itself: the window asks for the
+logical content size it had, at the new scale and rounded to its pixels, once it is in normal mode
+(`a_window_keeps_its_logical_size_as_the_scale_changes`).
 
 The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
 256 pixels beside the sizes the application drew (`hints::net_wm_icon`), since a window manager

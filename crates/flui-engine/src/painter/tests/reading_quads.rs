@@ -62,6 +62,11 @@ fn both(stage: &mut Stage, record: impl Fn(&mut FramePainter)) -> [Rendered; 2] 
 /// blender.
 ///
 /// Red-check: leave `CopyLevels::order` out of `RunOrder::join`.
+///
+/// ```diff
+/// src/record/run_order.rs
+/// -        self.levels.order(segment);
+/// ```
 #[test]
 fn a_page_of_layers_that_read_it_takes_one_copy() {
     let mut stage = Stage::new(SIZE);
@@ -114,6 +119,12 @@ fn a_page_of_layers_that_read_it_takes_one_copy() {
 /// them is under the second alone.
 ///
 /// Red-check: have `CopyLevels` give a quad that reads the level of what is under it.
+///
+/// ```diff
+/// src/record/run_order/copy_levels.rs
+/// -            let level = self.raised.level_under(ink) + usize::from(reads);
+/// +            let level = self.raised.level_under(ink);
+/// ```
 #[test]
 fn layers_on_each_other_read_one_another() {
     let mut stage = Stage::new(SIZE);
@@ -200,6 +211,19 @@ fn filters_nested_layers_and_shadows_read_what_is_under_them() {
 ///
 /// Red-check: have `CopyLevels` order such draws by what is under them, as the others, or have
 /// `are_smoothed` answer `false`.
+///
+/// ```diff
+/// src/record/run_order/copy_levels.rs
+/// -        if segment.run_draws_tessellated_edges(&run.kind) {
+/// +        if false && segment.run_draws_tessellated_edges(&run.kind) {
+/// ```
+///
+/// ```diff
+/// src/record/run_order.rs
+/// -    (runs.iter()).any(|run| segment.run_draws_tessellated_edges(&run.kind))
+/// +    let _ = (segment, runs);
+/// +    false
+/// ```
 #[test]
 fn shapes_that_share_an_edge_stay_in_one_pass() {
     let mut stage = Stage::new(SIZE);
@@ -239,6 +263,12 @@ fn shapes_that_share_an_edge_stay_in_one_pass() {
 /// Draws of one run that lie by turns on such a layer and beside it are not drawn one by one.
 ///
 /// Red-check: raise `MAX_PIECES` of `copy_levels` past 40.
+///
+/// ```diff
+/// src/record/run_order/copy_levels.rs
+/// -const MAX_PIECES: usize = 8;
+/// +const MAX_PIECES: usize = 64;
+/// ```
 #[test]
 fn a_run_is_cut_into_few_pieces() {
     let mut stage = Stage::new(SIZE);
@@ -264,6 +294,12 @@ fn a_run_is_cut_into_few_pieces() {
 /// Opaque boxes go on hiding what lies under them on a page with such a layer.
 ///
 /// Red-check: ask `is_drawn_among_occluders` of every run of the segment.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -            && (runs.iter()).all(|run| is_drawn_among_occluders(device, segment, run));
+/// +            && (segment.runs.iter()).all(|run| is_drawn_among_occluders(device, segment, run));
+/// ```
 #[test]
 fn opaque_boxes_hide_the_page_under_a_layer_that_reads_it() {
     let mut stage = Stage::new(SIZE);

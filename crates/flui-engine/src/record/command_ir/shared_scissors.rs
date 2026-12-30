@@ -9,7 +9,6 @@ use std::ops::Range;
 
 use super::{DrawRun, DrawSegment, GradientRun, InstanceSpan, ScissorRect, ScissorRegion};
 use crate::{
-    device::samples::SingleCoverage,
     pixel_space::RootRect,
     record::{
         budget::{BudgetVec, RecordingBudget},
@@ -99,9 +98,7 @@ impl Scissored for GradientRun {
         &mut self.count
     }
     fn draws_with(&self, next: &Self) -> bool {
-        let is_quads =
-            |span: &Self| span.mesh.is_none() && span.single_coverage == SingleCoverage::NotNeeded;
-        self.blend == next.blend && is_quads(self) && is_quads(next)
+        self.is_drawn_like(next)
     }
 }
 

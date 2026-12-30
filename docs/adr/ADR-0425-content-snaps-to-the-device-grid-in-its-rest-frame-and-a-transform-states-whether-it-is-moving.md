@@ -352,8 +352,8 @@ impl RenderTransform {
     pub fn with_motion(self, motion: Motion) -> Self;
 }
 impl RenderContainer {
-    /// The same statement for the container's transform.
-    pub fn with_transform_motion(self, motion: Motion) -> Self;
+    /// The transform with the same statement in it.
+    pub fn with_transform(self, transform: impl Into<Arc<PaintTransform>>) -> Self;
 }
 // flui-widgets
 impl Transform { pub fn motion(self, motion: Motion) -> Self; }

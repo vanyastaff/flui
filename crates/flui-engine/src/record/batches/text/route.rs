@@ -182,6 +182,13 @@ mod tests {
     ///
     /// Red-check: leave the scaled position in `DeviceGrid::offset`, whose floor the glyphs
     /// take, and the paragraph starts a row above the box from a half up.
+    /// ```diff
+    /// src/record/batches/text/route.rs
+    /// -                    whole: (whole_x, origin.y),
+    /// -                    offset: (sx * position.x + fraction_x, 0.0),
+    /// +                    whole: (whole_x, frame.whole()[1]),
+    /// +                    offset: (sx * position.x + fraction_x, sy * position.y + frame.fraction()[1]),
+    /// ```
     #[test]
     fn a_paragraph_top_and_a_rect_edge_share_a_row() {
         for ratio in [1.0, 1.25, 1.5, 2.0] {

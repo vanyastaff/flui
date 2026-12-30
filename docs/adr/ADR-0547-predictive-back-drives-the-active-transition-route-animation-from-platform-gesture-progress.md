@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-27
-- **Revised:** 2026-12-29: the Android host is built (§3), and what waits for the owner is the finger's last place
+- **Revised:** 2026-12-29: the Android host is built (§3), and what waits for the owner is the finger's last place; from Android 15 the finger's place comes through the view tree
 - **Related:** [ADR-0255](ADR-0255-mobile-and-web-hosts.md) decision 3 (Android API 33+ `OnBackInvokedCallback` registration), [ADR-0254](ADR-0254-window-contract.md) §4 (`WindowHandler` requires every method with no default body), [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md) §3 (Back descent from one root)
 
 ## Context and problem statement
@@ -50,6 +50,7 @@ Chosen option: 2, because it drives every existing `PageRoute`, `ParallaxPageTra
 - The callback `AndroidWindow` registers is an `OnBackAnimationCallback` from API 34 and an `OnBackInvokedCallback` on 33, one `java.lang.reflect.Proxy` over `FluiCallback` either way. `FluiCallback` hands the native library the method's name and its arguments as they are, so a further interface needs no change of the dex.
 - **The Java main thread leaves what it hears in a line (`BackCalls`), and the owner takes it at its turn.** An owner that is behind gets the finger's last place in place of each one on the way, and of a gesture that ended before it heard of the start its outcome alone. Android 14 may start a second gesture before it says that the first was cancelled, and that end ends both. So the line holds one gesture and at most 64 Backs, and a page never replays an old swipe.
 - **A Back from a button or a key** has no edge to draw from and stays a `back_requested`. A later Android says `EDGE_NONE` for one; 14 and 15 say the left edge at the point (0, 0), where no finger goes in.
+- **From Android 15 the progress comes from the touches of the view tree.** The system tells the application the start and the end alone, and the decor view reads the finger between them from the moves it hands to the child that took the press. A native Activity hears its touches from the input queue before any view does, and a touch it answers as handled goes no further. So the looper answers a finger's touch as not handled, once it has read it, and `FluiView` takes it. A pen's touch keeps its answer: a pen that reaches the view tree reaches the system's handwriting too.
 - Unregistering the callback, a lost native window and the window's end each cancel the gesture the handler follows. What Android says of it afterwards, to a callback registered again, is dropped until the next gesture starts. A Back that happened before the native window was lost is served.
 
 ### Consequences
@@ -61,7 +62,7 @@ Chosen option: 2, because it drives every existing `PageRoute`, `ParallaxPageTra
 
 ### Confirmation
 
-- What the calls of Android mean, in `crates/flui-native/src/window/back_invoked.rs`: `the_handler_hears_balanced_gestures_in_logical_pixels`, `a_back_that_is_no_swipe_is_a_request`, `an_owner_that_is_behind_hears_the_last_place_of_the_finger`, `a_gesture_that_ended_unheard_leaves_its_outcome`, `a_gesture_cut_off_by_unregistering_is_over` and `only_so_many_backs_wait`. The JNI calls are type-checked; a swipe on an Android 14 device is owed.
+- What the calls of Android mean, in `crates/flui-native/src/window/back_invoked.rs`: `the_handler_hears_balanced_gestures_in_logical_pixels`, `a_back_that_is_no_swipe_is_a_request`, `an_owner_that_is_behind_hears_the_last_place_of_the_finger`, `a_gesture_that_ended_unheard_leaves_its_outcome`, `a_gesture_cut_off_by_unregistering_is_over` and `only_so_many_backs_wait`. Which devices a swipe ran on is in [gaps](../gaps.md).
 - End-to-end headless tests in `crates/flui-widgets/tests/url_owner.rs`: `predictive_back_scrubs_transition_cancels_cleanly_commits_pop_and_respects_pop_scope` and `predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unbalanced_events`.
 
 ## Pros and cons of the options

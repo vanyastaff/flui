@@ -58,8 +58,13 @@ fn draw_tick(context: &mut GpuContext) -> u64 {
 /// `finish_frame`; it is still a draw, and its memory pass runs, so an idle
 /// layer texture ages out over frames that each answer `NoDamage`.
 ///
-/// Red-check: drop the memory pass `GpuContext::draw_slot` runs for a frame
-/// that did not present, and the texture stays in the pool.
+/// Red-check: drop the memory pass a draw closes for a frame that ended before its content,
+/// and the texture stays in the pool.
+///
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        painter.close_draw_memory();
+/// ```
 #[test]
 fn a_window_whose_frames_end_with_no_damage_still_ages_its_entries() {
     let (mut context, slot, _window, _refused) =
@@ -94,8 +99,14 @@ fn a_window_whose_frames_end_with_no_damage_still_ages_its_entries() {
 /// draws, so two windows age an entry as fast as one; a context no executor
 /// drives counts each frame.
 ///
-/// Red-check: advance the clock on every frame in `GpuContext::begin_draw`
-/// and the turn of two frames moves it twice.
+/// Red-check: advance the clock on every frame in `GpuContext::begin_draw` and the turn of
+/// two frames moves it twice.
+///
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            DrawClock::PerTurn { advanced } => (!std::mem::replace(advanced, true), true),
+/// +            DrawClock::PerTurn { advanced } => (std::mem::replace(advanced, true) || true, true),
+/// ```
 #[test]
 fn the_slots_one_turn_draws_share_one_draw_tick() {
     let (mut context, _factory) = noop_context();
@@ -145,8 +156,13 @@ fn the_slots_one_turn_draws_share_one_draw_tick() {
 /// takes it: the first, the one after a panicked frame, the one after a
 /// rebuilt device and the one after an adopted device.
 ///
-/// Red-check: drop `set_explicit_budget` from `GpuContext::take_painter` and
-/// the painter built on the rebuilt device reports the derived budget.
+/// Red-check: drop `set_explicit_budget` from `GpuContext::take_painter` and the painter
+/// built on the rebuilt device reports the derived budget.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -            painter.memory_mut().set_explicit_budget(self.memory_budget);
+/// ```
 #[test]
 fn a_device_rebuild_keeps_the_applications_memory_budget() {
     const BUDGET: u64 = 48 * 1024 * 1024;
@@ -272,8 +288,13 @@ fn critical_keeps_a_shown_windows_one_retained_image_and_drops_a_hidden_one() {
 
 /// A detached window's retained images leave the ledger with it.
 ///
-/// Red-check: drop `release_images` from `GpuContext::detach` and the
-/// detached window's bytes stay counted.
+/// Red-check: drop `release_images` from `GpuContext::detach` and the detached window's
+/// bytes stay counted.
+///
+/// ```diff
+/// src/gpu_context.rs
+/// -            target.release_images(ledger);
+/// ```
 #[test]
 fn a_detached_window_takes_its_retained_images_out_of_the_ledger() {
     let (mut context, slot, _window, _refused) =
@@ -291,8 +312,31 @@ fn a_detached_window_takes_its_retained_images_out_of_the_ledger() {
 /// The share of the budget the windows derive follows a window hidden, shown
 /// again, resized and detached, not only the next frame.
 ///
-/// Red-check: drop `refresh_slot_memory` from `set_visibility`,
-/// `resize_slot` or `detach`, and the share stays at its last value.
+/// Red-check: drop `refresh_slot_memory` from `set_visibility` and the share stays at its
+/// last value.
+///
+/// ```diff
+/// src/gpu_context.rs
+///          self.settle_windows();
+/// -        self.refresh_slot_memory();
+/// ```
+///
+/// Red-check: drop it from `resize_slot` and the share keeps the old size.
+///
+/// ```diff
+/// src/gpu_context.rs
+///              None => Err(not_attached()),
+///          };
+/// -        self.refresh_slot_memory();
+/// ```
+///
+/// Red-check: drop it from `detach` and the detached window keeps its share.
+///
+/// ```diff
+/// src/gpu_context.rs
+///              self.domain.poll();
+/// -            self.refresh_slot_memory();
+/// ```
 #[test]
 fn the_window_budget_follows_a_hide_a_resize_and_a_detach() {
     let (mut context, slot, _window, _refused) =
@@ -329,8 +373,13 @@ fn the_window_budget_follows_a_hide_a_resize_and_a_detach() {
 /// frame, the outgrown target retiring on a resize, and none left once the
 /// slot detaches.
 ///
-/// Red-check: drop `hold_offscreen_targets` from `refresh_slot_memory` and
-/// the resized target is still counted at its first size.
+/// Red-check: drop `hold_offscreen_targets` from `refresh_slot_memory` and the resized
+/// target is still counted at its first size.
+///
+/// ```diff
+/// src/gpu_context.rs
+/// -            ledger.hold_offscreen_targets(offscreen);
+/// ```
 #[test]
 fn an_offscreen_slots_target_is_charged_until_it_detaches() {
     let (mut context, _factory) = noop_context();
@@ -370,8 +419,15 @@ fn an_offscreen_slots_target_is_charged_until_it_detaches() {
 /// frame, after the painter is checked out, and for a second panic while
 /// the torn painter is dropped.
 ///
-/// Red-check: let `MemoryLedger::survivor` charge the holders' bytes
-/// without retiring them, and the torn painter's caches stay counted.
+/// Red-check: let `MemoryLedger::survivor` charge the holders' bytes without retiring them,
+/// and the torn painter's caches stay counted.
+///
+/// ```diff
+/// src/resources/memory.rs
+///                      let charge = self.charge(kind, class, bytes);
+/// -                    self.retire(charge, after);
+/// +                    charge.forget();
+/// ```
 #[test]
 fn a_failed_or_unwound_frame_leaves_only_what_is_still_held() {
     /// A row's name and the fault it arms before the frame.
@@ -443,8 +499,14 @@ fn a_failed_or_unwound_frame_leaves_only_what_is_still_held() {
 /// after every slot has drawn: an entry past its age stays through the
 /// turn's first frame and goes at its end.
 ///
-/// Red-check: run the memory pass at each frame's end inside a turn
-/// (ignore `defer_memory_pass`) and the texture goes after the first frame.
+/// Red-check: run the memory pass at each frame's end inside a turn (ignore
+/// `defer_memory_pass`) and the texture goes after the first frame.
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -        if self.memory_pass_deferred {
+/// +        if false {
+/// ```
 #[test]
 fn a_turns_memory_pass_runs_once_every_slot_has_drawn() {
     let (mut context, _factory) = noop_context();
@@ -504,8 +566,14 @@ fn a_turns_memory_pass_runs_once_every_slot_has_drawn() {
 /// The executor ends each turn by running the turn's memory pass, so an
 /// idle entry ages out over the turns of an application's frames.
 ///
-/// Red-check: drop the `end_turn` call from `RasterExecutor::step` and the
-/// texture stays in the pool.
+/// Red-check: drop the `end_turn` call from `RasterExecutor::step` and the texture stays in
+/// the pool.
+///
+/// ```diff
+/// src/executor.rs
+/// -        self.shared
+/// -            .ask_backend(&mut first, || self.backend.end_turn());
+/// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_executor_turn_runs_the_memory_pass() {

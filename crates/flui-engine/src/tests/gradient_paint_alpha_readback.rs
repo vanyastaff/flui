@@ -74,8 +74,13 @@ fn centre(pixels: &[u8]) -> [u8; 4] {
     ]
 }
 
-/// Red-check: pass `1.0` for the opacity in `dispatch_shader`'s call to `Ramps::pack` and every
-/// case reads pure blue.
+/// Red-check: pass `1.0` for the opacity in `dispatch_shader`'s call to
+/// `Ramps::pack` and a gradient reads pure blue.
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+/// -        let Some(ramp) = (target.ramps).pack(shader, opacity, placed.pixels, budget) else {
+/// +        let Some(ramp) = (target.ramps).pack(shader, 1.0, placed.pixels, budget) else {
+/// ```
 #[test]
 fn a_gradient_paint_draws_at_its_paint_alpha() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

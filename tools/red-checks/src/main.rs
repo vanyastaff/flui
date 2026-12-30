@@ -12,8 +12,8 @@ use red_checks::{Earlier, Part, Sources, Tree};
 /// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
 #[derive(Debug, Parser)]
 struct Options {
-    /// Only the breaks whose package, file or function has this in its name.
-    filter: Option<String>,
+    /// Only the breaks whose package, file or function has one of these in its name.
+    filters: Vec<String>,
     /// Only the breaks written or changed since the branch left this commit.
     #[arg(long, value_name = "COMMIT")]
     since: Option<String>,
@@ -50,11 +50,8 @@ fn main() -> Result<ExitCode> {
                 named.site.file.display(),
                 named.site.function
             );
-            if options
-                .filter
-                .as_ref()
-                .is_some_and(|filter| !label.contains(filter))
-            {
+            let is_named = |filter: &String| label.contains(filter.as_str());
+            if !options.filters.is_empty() && !options.filters.iter().any(is_named) {
                 continue;
             }
             if earlier
@@ -133,6 +130,7 @@ fn main() -> Result<ExitCode> {
                 proofs += 1;
             } else {
                 faults += 1;
+                println!("{named}");
             }
         }
     }

@@ -1,6 +1,7 @@
 //! [`Container`] — the convenience widget that composes padding,
 //! alignment, sizing, decoration, margin, and a transform around a child.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::CreationSite;
@@ -12,7 +13,7 @@ use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::{Motion, PaintTransform};
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// A convenience widget that composes common painting, positioning, and sizing
@@ -81,21 +82,30 @@ pub struct Container {
     alignment: Option<Alignment>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
-    color_track: Option<ColorTrack>,
     /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
     /// decoration once.
     decoration: Option<Arc<BoxDecoration>>,
-    decoration_track: Option<DecorationTrack>,
+    tracks: Option<Rc<GroundTracks>>,
     width: Option<f64>,
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
     margin: Option<EdgeInsets>,
-    /// Shared with the render object: one inline would add 128 bytes to every container, and most
-    /// have no transform.
-    transform: Option<Arc<Matrix4>>,
+    /// Shared with the render object: one inline would add 136 bytes to every container, and most
+    /// have no transform. Its motion is `transform_motion`.
+    transform: Option<Arc<PaintTransform>>,
     transform_motion: Motion,
     child: Child,
     site: CreationSite,
+}
+
+/// The motions of what a container paints behind its child. They are apart from the container, as
+/// most containers state none.
+#[derive(Clone, Debug)]
+pub(crate) struct GroundTracks {
+    /// Toward [`Container::color`].
+    pub(crate) color: Option<ColorTrack>,
+    /// Toward [`Container::decoration`].
+    pub(crate) decoration: Option<DecorationTrack>,
 }
 
 impl Default for Container {
@@ -113,9 +123,8 @@ impl Container {
             alignment: None,
             padding: None,
             color: None,
-            color_track: None,
             decoration: None,
-            decoration_track: None,
+            tracks: None,
             width: None,
             height: None,
             constraints: None,
@@ -192,15 +201,22 @@ impl Container {
     /// Apply a paint-time [`Matrix4`] transform.
     #[must_use]
     pub fn transform(mut self, transform: Matrix4) -> Self {
-        self.transform = Some(Arc::new(transform));
+        self.transform = Some(Arc::new(PaintTransform::new(
+            transform,
+            self.transform_motion,
+        )));
         self
     }
 
     /// States whether a run or a gesture is changing the [`transform`](Self::transform);
     /// [`Motion::AtRest`] by default (ADR-0425 §2).
     #[must_use]
-    pub const fn transform_motion(mut self, motion: Motion) -> Self {
+    pub fn transform_motion(mut self, motion: Motion) -> Self {
         self.transform_motion = motion;
+        if let Some(transform) = &mut self.transform {
+            let matrix = *transform.matrix();
+            *Arc::make_mut(transform) = PaintTransform::new(matrix, motion);
+        }
         self
     }
 
@@ -211,17 +227,9 @@ impl Container {
         self
     }
 
-    /// States the motion of the background colour toward [`color`](Self::color), for the raster
-    /// side to draw.
-    pub(crate) fn color_track(mut self, track: Option<ColorTrack>) -> Self {
-        self.color_track = track;
-        self
-    }
-
-    /// States the motion of the decoration toward [`decoration`](Self::decoration), for the raster
-    /// side to draw.
-    pub(crate) fn decoration_track(mut self, track: Option<DecorationTrack>) -> Self {
-        self.decoration_track = track;
+    /// States the motions of the background, for the raster side to draw.
+    pub(crate) fn tracks(mut self, tracks: Option<Rc<GroundTracks>>) -> Self {
+        self.tracks = tracks;
         self
     }
 
@@ -258,21 +266,21 @@ impl ConfiguredView for Container {
         _ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderContainer>,
     ) -> RenderContainer {
+        let tracks = self.tracks.as_deref();
         let mut configured = RenderContainer::new()
             .with_alignment(self.alignment)
             .with_padding(self.padding)
             .with_margin(self.margin.unwrap_or_default())
             .with_color(self.color)
-            .with_color_track(self.color_track.clone())
-            .with_additional_constraints(self.effective_constraints())
-            .with_transform_motion(self.transform_motion);
+            .with_color_track(tracks.and_then(|tracks| tracks.color.clone()))
+            .with_additional_constraints(self.effective_constraints());
         if let Some(transform) = &self.transform {
             configured = configured.with_transform(Arc::clone(transform));
         }
         if let Some(decoration) = &self.decoration {
             configured = configured
                 .with_decoration(Arc::clone(decoration))
-                .with_decoration_track(self.decoration_track.clone());
+                .with_decoration_track(tracks.and_then(|tracks| tracks.decoration.clone()));
         }
         configured
     }

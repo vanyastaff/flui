@@ -23,6 +23,13 @@ use crate::{
 ///
 /// Red-check: keep the painter only after a frame that succeeded, and the
 /// second frame builds a second atlas.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        self.painter = Some(painter);
+/// +        if drawn.is_ok() {
+/// +            self.painter = Some(painter);
+/// +        }
+/// ```
 #[test]
 fn a_failed_window_frame_keeps_the_shared_caches() {
     use std::sync::Arc;
@@ -73,8 +80,12 @@ fn a_failed_window_frame_keeps_the_shared_caches() {
 /// texture would hold one more batch of staging memory.
 ///
 /// Red-check: drop the `admits_frame` check from
-/// `GpuContext::draw_slot` and both rows count a write and a refused
+/// `GpuContext::draw_once` and both rows count a write and a refused
 /// flush on every frame.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        self.admit_texture_writes(slot)?;
+/// ```
 #[test]
 fn a_frame_the_ledger_refuses_writes_no_texture_image() {
     use std::sync::Arc;
@@ -158,8 +169,13 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
 /// turned into a failed frame that owes a full redraw.
 ///
 /// Red-check: ask `admits_frame` for every window frame in
-/// `GpuContext::draw_slot` and the frame answers the ledger's refusal
+/// `GpuContext::draw_once` and the frame answers the ledger's refusal
 /// instead of `NotShown`.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        if pending {
+/// +        if pending | true {
+/// ```
 #[test]
 fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledger() {
     use std::sync::Arc;
@@ -223,6 +239,34 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
 /// `Acquired::Occluded` as `Ok(NoDamage)` and the occluded row's frame
 /// reports nothing owed; skip `frames_settled_notify` in
 /// `GpuContext::frame_not_presented` and no row's notice reaches its window.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -                if matches!(error, Error::SurfaceReplacementNeeded) {
+/// +                if matches!(error, Error::SurfaceReplacementNeeded) | true {
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -                if matches!(error, Error::SurfaceReplacementNeeded) {
+/// +                if matches!(error, Error::SurfaceReplacementNeeded) && false {
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -        if self.lease.has_surface() {
+/// -            self.lease.release();
+/// -        }
+///          self.layers = None;
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+///          let Some(after_present) = self.acquire(&mut underway.image, draw)? else {
+/// -            return Ok(PresentOutcome::NotShown);
+/// +            return Ok(PresentOutcome::NoDamage);
+/// ```
+/// ```diff
+/// src/gpu_context.rs
+/// -            window.surface_target().frames_settled_notify(settled);
+/// +            let _ = (window, settled);
+/// ```
 #[test]
 fn a_window_frame_without_a_texture_answers_its_acquisition() {
     use std::sync::Arc;
@@ -345,6 +389,11 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
 ///
 /// Red-check: drop the `RasterStep::Blit` time in `encode_frame` and the frame
 /// reports no blit.
+/// ```diff
+/// src/frame/protocol.rs
+///              permits.push(steps.blit(texture, output.texture, output.view, encoder)?);
+/// -            clock.since(RasterStep::Blit, blit_started);
+/// ```
 #[test]
 fn a_window_frame_reports_the_phases_it_ran() {
     use crate::testing::ScriptedAcquire;
@@ -380,8 +429,17 @@ fn a_window_frame_reports_the_phases_it_ran() {
 /// since a lent frame owes it a full repaint, reports steps that fit inside
 /// its own render call, shorter than the lent one.
 ///
-/// Red-check: keep one `PhaseClock` across draws in `GpuContext::draw_slot`
+/// Red-check: keep one `PhaseClock` across draws in `GpuContext::draw_once`
 /// and the frame after the lent one reports the lent frame's steps too.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        let mut clock = PhaseClock::default();
+/// +        thread_local!(static KEPT: std::cell::RefCell<PhaseClock> = Default::default());
+/// +        let mut clock = KEPT.take();
+/// @@
+/// +        KEPT.set(clock);
+///          Ok(Some(outcome))
+/// ```
 #[test]
 fn a_lent_frames_phases_do_not_reach_the_next_report() {
     use crate::{executor::RasterBackend, testing::ScriptedAcquire};
@@ -447,6 +505,21 @@ fn a_lent_frames_phases_do_not_reach_the_next_report() {
 /// Red-check: drop the `pre_present_notify` call from `WindowSlot::draw_lent`
 /// and no present is announced; pass it `None` and the present names no
 /// frame; drop `owed.paid()` and the frame owing nothing presents again.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        self.target
+/// -            .pre_present_notify(frame, swap_chain_statistics(surface, chain.presents));
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -            .pre_present_notify(frame, swap_chain_statistics(surface, chain.presents));
+/// +            .pre_present_notify(None, swap_chain_statistics(surface, chain.presents));
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        owed.paid();
+/// +        drop(owed);
+/// ```
 #[test]
 fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
     use crate::{executor::PresentOutcome, testing::ScriptedAcquire};
@@ -536,6 +609,24 @@ fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
 /// two first frames count the same render passes; answer `false` and the
 /// window without `COPY_SRC` paints its first corner in full; drop the blit
 /// from `FrameProtocol::run` and the two first frames count the same.
+/// ```diff
+/// src/surface/configuration.rs
+/// -        !self.chain.can_be_copied_from()
+/// -            || self.color.output() != OutputEncoding::Identity
+/// -            || self.extent != self.chain.size()
+/// +        true
+/// ```
+/// ```diff
+/// src/surface/configuration.rs
+/// -        !self.chain.can_be_copied_from()
+/// -            || self.color.output() != OutputEncoding::Identity
+/// -            || self.extent != self.chain.size()
+/// +        false
+/// ```
+/// ```diff
+/// src/frame/protocol.rs
+/// -            permits.push(steps.blit(texture, output.texture, output.view, encoder)?);
+/// ```
 #[test]
 fn a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture() {
     use crate::{executor::PresentOutcome, surface::slot::WindowSlot, testing::ScriptedAcquire};
@@ -615,6 +706,21 @@ fn a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture() 
 /// window's passes; answer for the surface's `COPY_SRC` alone in
 /// `Configured::needs_intermediate` and the row that offers it draws straight
 /// into its texture, one pass short.
+/// ```diff
+/// src/blit/transform.rs
+/// -        let blit = self.transform(surface_format);
+/// +        let blit = self.transform(working.format());
+/// ```
+/// ```diff
+/// src/frame/protocol.rs
+/// -            permits.push(steps.blit(texture, output.texture, output.view, encoder)?);
+/// ```
+/// ```diff
+/// src/surface/configuration.rs
+///          !self.chain.can_be_copied_from()
+/// -            || self.color.output() != OutputEncoding::Identity
+/// -            || self.extent != self.chain.size()
+/// ```
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
@@ -709,6 +815,14 @@ fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
 ///
 /// Red-check: unwrap what `FrameProtocol::run` answers in
 /// `WindowSlot::draw_lent` and the frame panics where it answered the refusal.
+/// ```diff
+/// src/surface/slot/draw.rs
+///                  clock: &mut *draw.clock,
+///              },
+/// -        )?;
+/// +        )
+/// +        .expect("the frame runs");
+/// ```
 #[test]
 fn a_window_frame_refused_after_its_acquisition_announces_no_present() {
     use crate::testing::ScriptedAcquire;
@@ -743,6 +857,24 @@ fn a_window_frame_refused_after_its_acquisition_announces_no_present() {
 /// after one present; answer `Presented` in place of the second
 /// `self.present` and the frame presents once; give each frame a new
 /// `OwedConfigures` and the second frame presents twice.
+/// ```diff
+/// src/surface/acquire.rs
+///          *self.swap = swap;
+/// -        self.frame.surface_changed();
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -            return self.present(draw, frame);
+/// +            return Ok(PresentOutcome::Presented);
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+///          self.frame.apply_damage(damage);
+/// +        if let Some(configured) = self.configured.as_mut() {
+/// +            let backend = draw.gpu.adapter.get_info().backend;
+/// +            configured.owed_configures = crate::surface::present::OwedConfigures::on(backend);
+/// +        }
+/// ```
 #[test]
 fn a_suboptimal_window_frame_presents_configures_and_presents_once_more() {
     use crate::{executor::PresentOutcome, testing::ScriptedAcquire};
@@ -824,6 +956,16 @@ fn a_suboptimal_window_frame_presents_configures_and_presents_once_more() {
 /// drop `self.frame.surface_changed()` from `Acquire::reconfigure` and the
 /// second pass owes nothing, so the first frame answers `NoDamage` and the
 /// one after it presents nothing.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -            return self.present(draw, frame);
+/// +            return Ok(PresentOutcome::Presented);
+/// ```
+/// ```diff
+/// src/surface/acquire.rs
+///          *self.swap = swap;
+/// -        self.frame.surface_changed();
+/// ```
 #[test]
 fn a_second_pass_without_a_texture_answers_for_its_frame() {
     use crate::{
@@ -902,6 +1044,11 @@ fn a_second_pass_without_a_texture_answers_for_its_frame() {
 ///
 /// Red-check: drop `self.frame.surface_changed()` from `Acquire::reconfigure`
 /// and the frame after the outdated answer draws its region alone.
+/// ```diff
+/// src/surface/acquire.rs
+///          *self.swap = swap;
+/// -        self.frame.surface_changed();
+/// ```
 #[test]
 fn a_window_frame_whose_acquisition_configured_its_surface_paints_in_full() {
     use crate::{
@@ -980,6 +1127,33 @@ fn a_window_frame_whose_acquisition_configured_its_surface_paints_in_full() {
 /// edge present them whole; drop `self.frame.surface_changed()` from
 /// `WindowSlot::resize` or `Acquire::reconfigure` and those rows present the
 /// corner alone.
+/// ```diff
+/// src/frame/protocol.rs
+/// -            PresentDamage::of_frame(&plan, &owed.old_overlay(), &drawn_overlay, target.size);
+/// +            PresentDamage::FULL;
+/// ```
+/// ```diff
+/// src/frame/present_damage.rs
+/// -            let right = rect.right().min(width);
+/// -            let bottom = rect.bottom().min(height);
+/// +            let right = rect.right();
+/// +            let bottom = rect.bottom();
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+///              configured.settling = Settling::from_now();
+///          }
+/// -        self.frame.surface_changed();
+/// @@
+///              configured.owed_configures.configured();
+///          }
+/// -        self.frame.surface_changed();
+/// ```
+/// ```diff
+/// src/surface/acquire.rs
+///          *self.swap = swap;
+/// -        self.frame.surface_changed();
+/// ```
 #[test]
 fn a_window_frame_presents_the_damage_its_plan_redrew() {
     use crate::{
@@ -1202,9 +1376,23 @@ fn a_window_frame_presents_the_damage_its_plan_redrew() {
 /// `background_downgraded` once per attached surface, again after a release.
 ///
 /// Red-check: pass `false` for the material in `WindowSlot::configure`, or
-/// the default background in `WindowSlot::draw_lent`, and the material window
-/// clears to white; drop the reset of the warning in `WindowSlot::release`
-/// and the surface attached again stays silent.
+/// the default background in `WindowSlot::draw_and_present`, and the material
+/// window clears to white; drop the reset of the warning in
+/// `WindowSlot::release` and the surface attached again stays silent.
+/// ```diff
+/// src/surface/slot.rs
+/// -            self.may_show_material || self.native_views.is_some(),
+/// +            self.native_views.is_some(),
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        let clear = self.clear_of(draw.scene.background());
+/// +        let clear = self.clear_of(SceneBackground::default());
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -        self.background_downgrade_warned = false;
+/// ```
 #[test]
 fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
     use std::sync::Arc;

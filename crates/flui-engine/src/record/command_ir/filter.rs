@@ -396,8 +396,9 @@ pub(crate) struct ProjectivePass {
     /// How the input is read between texels.
     pub(crate) filter: ResampleFilter,
     /// The input this pass may read, in root device pixels: a square of the
-    /// device's texture limit about where the layer's origin lies in it, so the preimage of an
-    /// output near the plane's horizon never asks for a texture past it.
+    /// device's texture limit that holds what shows of the layer's box, or its near part, or about its
+    /// origin without one, so the preimage of an output near the plane's horizon never asks for a
+    /// texture past it.
     pub(crate) input_limit: Rect<f64>,
 }
 
@@ -827,6 +828,12 @@ mod tests {
     /// map shrinks while it enlarges the other included.
     ///
     /// Red-check: charge the area of the input.
+    /// ```diff
+    /// src/record/command_ir/filter.rs
+    /// -        (mean * frame.width() * frame.height()).ceil() as usize
+    /// +        let _ = mean;
+    /// +        (self.input_limit.width() * self.input_limit.height()).ceil() as usize
+    /// ```
     #[test]
     fn a_projective_pass_is_charged_the_samples_it_takes() {
         let output = FilterFrame {

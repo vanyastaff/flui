@@ -241,8 +241,28 @@ fn drawn(renderer: &crate::headless::HeadlessRenderer, scene: &Scene) -> (Vec<u8
 /// are too small to send them there (`among_occluders.rs` draws the same with large ones).
 ///
 /// Red-check: with an opaque rectangle left whole by its scissor (`lay_out`),
-/// with a run moved past one it meets (`apart_since`), or with the scissor of a
-/// circle left out, some pixel is another draw's.
+/// some pixel is another draw's.
+/// ```diff
+/// src/replay/flush/early_z/layout.rs
+/// -                    if let Some(bounds) = cut_by_scissor(rect.bounds, scissor, origin) {
+/// -                        self.add_opaque(bounds, rect, depth_z);
+/// -                    }
+/// +                    self.add_opaque(rect.bounds, rect, depth_z);
+/// ```
+/// Red-check: with a run moved past one it meets (`apart_since`), some pixel is
+/// another draw's.
+/// ```diff
+/// src/record/run_order.rs
+/// -                .all(|placed| placed.place <= place || !placed.ink.meets(ink))
+/// +                .all(|_| true)
+/// ```
+/// Red-check: with the scissor of a circle left out, some pixel is another draw's.
+/// ```diff
+/// src/record/batches/shapes.rs
+///              &mut target.segment.rect_scissors,
+/// -            state.current_scissor(),
+/// +            None,
+/// ```
 #[test]
 fn overlapping_draws_of_every_kind_keep_paint_order() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -357,6 +377,11 @@ fn rows_of_mixed_content_draw_each_kind_once() {
 ///
 /// Red-check: with runs joined under one clip chain alone (`cut_alike`), the
 /// clipped rows take a call a kind and row.
+/// ```diff
+/// src/record/run_order.rs
+/// -        [false, false] => true,
+/// +        [false, false] => last.clip == next.clip,
+/// ```
 #[test]
 fn rows_under_a_viewport_clip_draw_each_kind_once() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

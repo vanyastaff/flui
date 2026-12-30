@@ -614,9 +614,25 @@ mod tests {
     /// as idle, take the kept groups over them along, so nothing holds a dropped
     /// texture alive.
     ///
-    /// Red-check: drop the `forget_scene_groups` or the `forget_wboit_resolve` call
-    /// from `evict_attachments`, or the one of `kept_target`, and a group outlives
-    /// the texture it names.
+    /// Red-check: drop the `forget_wboit_resolve` call from `evict_attachments`
+    /// and a group outlives the target it names.
+    /// ```diff
+    /// src/replay/scene3d/resources.rs
+    ///  if self.kept_targets.evict_before(before) {
+    /// -    self.bind_groups.forget_wboit_resolve();
+    /// ```
+    /// Or drop its `forget_scene_groups` call.
+    /// ```diff
+    /// src/replay/scene3d/resources.rs
+    ///  if shadows > 0 {
+    /// -    self.bind_groups.forget_scene_groups();
+    /// ```
+    /// Or drop the `forget_wboit_resolve` call of `kept_target`.
+    /// ```diff
+    /// src/replay/scene3d/resources.rs
+    ///  if taken.pushed_out {
+    /// -    self.bind_groups.forget_wboit_resolve();
+    /// ```
     #[test]
     fn a_dropped_shadow_atlas_or_wboit_target_drops_the_groups_over_it() {
         let Some((device, queue)) =
@@ -696,8 +712,19 @@ mod tests {
     /// The ledger's order drops the environment map unused the longest, its bytes and the kept
     /// group that names it, and leaves the one drawn since; a map drawn again is uploaded once.
     ///
-    /// Red-check: drop `forget_scene_groups` from `evict_cached` and a group outlives the map it
-    /// names; answer the newest map from `drop_oldest` and the wrong one goes.
+    /// Red-check: drop `forget_scene_groups` from `evict_cached` and a group
+    /// outlives the map it names.
+    /// ```diff
+    /// src/replay/scene3d/resources.rs
+    /// -                self.bind_groups.forget_scene_groups();
+    ///  self.environments.drop_oldest()
+    /// ```
+    /// Answer the newest map from `drop_oldest` and the wrong one goes.
+    /// ```diff
+    /// src/replay/scene3d/environments.rs
+    /// -            .min_by_key(|(_, map)| map.last_used_frame)
+    /// +            .max_by_key(|(_, map)| map.last_used_frame)
+    /// ```
     #[test]
     fn the_environment_map_unused_the_longest_is_evicted_with_its_group() {
         let Some((device, queue)) =
@@ -760,6 +787,16 @@ mod tests {
     ///
     /// Red-check: drop the shadow group's buffer check from
     /// `BindGroupCache::scene` and the shadow group keeps the old buffer.
+    /// ```diff
+    /// src/replay/scene3d/bindings.rs
+    /// -        if self
+    /// -            .shadow
+    /// -            .as_ref()
+    /// -            .is_some_and(|(cached, _)| cached != buffer)
+    /// -        {
+    /// -            self.shadow = None;
+    /// -        }
+    /// ```
     #[test]
     fn a_replaced_frame_buffer_drops_the_groups_over_it() {
         let Some((device, queue)) =

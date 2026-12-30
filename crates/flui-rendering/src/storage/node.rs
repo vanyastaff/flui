@@ -881,7 +881,7 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
     }
 
-    /// Records whether every child of this node was laid out by the layout
+    /// Records whether every child of this node that the layout did not leave out was laid out by the layout
     /// being committed and is hit only inside its own size
     /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`). The box walk alone reads it; a child a sliver placed
     /// under a transform is hit where the transform puts it.
@@ -901,7 +901,7 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().targets())
     }
 
-    /// Whether this node's last committed layout laid out every child and
+    /// Whether this node's last committed layout laid out every child that it did not leave out, and
     /// each is hit only inside its own size. It describes that layout, so a
     /// reader checks [`Self::needs_layout`] too.
     #[inline]

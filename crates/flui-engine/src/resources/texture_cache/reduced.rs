@@ -256,7 +256,25 @@ mod tests {
     /// Every texel of a level is the mean of the texels it covers, by the parts of them it covers,
     /// where a side is odd as well: against the integral in `f64`.
     ///
-    /// Red-check: take `lead` or `tail` for a whole texel, or keep the line of another row.
+    /// Red-check: take `lead` for a whole texel.
+    /// ```diff
+    /// src/resources/texture_cache/reduced.rs
+    /// -            lead: 1.0 - part(start),
+    /// +            lead: 1.0,
+    /// ```
+    ///
+    /// Red-check: take `tail` for a whole texel.
+    /// ```diff
+    /// src/resources/texture_cache/reduced.rs
+    /// -            tail: part(end),
+    /// +            tail: 1.0,
+    /// ```
+    ///
+    /// Red-check: keep the line of another row.
+    /// ```diff
+    /// src/resources/texture_cache/reduced.rs
+    /// -        self.rows.fill([0.0; 4]);
+    /// ```
     #[test]
     fn a_texel_is_the_mean_of_what_it_covers() {
         for (size, level) in [([12, 8], 2), ([13, 11], 1), ([37, 5], 2), ([5, 90], 4)] {

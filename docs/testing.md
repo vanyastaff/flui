@@ -731,13 +731,12 @@ The diff of a test that only one system builds says which as it opens, ` ```diff
 `linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
 The function under the comment is a test, a case that a test of the package runs from its table, or
 one that a test binary with a `main` of its own runs under the name of the function.
-A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
-`tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
-leaves the list with its last one. A break no single file holds is told without the word.
+A `Red-check:` in words alone is refused. A break that no single file holds, or that only a real
+graphics card shows, is told without the word.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
-cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
+cargo run -p red-checks -- flui-assets       # those whose package, file or function has this, or one of several, in its name
 cargo run -p red-checks -- --list            # name them and run none
 cargo run -p red-checks -- --part 2/3        # the second third of them
 cargo run -p red-checks -- --since main      # those the branch wrote or changed since it left main
@@ -1647,9 +1646,17 @@ a frame. At rest the offset lies in its range, the rows in sight follow one anot
 ends, a scroll moved them by what was asked, a header stood at the top until its section ended, and a row that stayed
 in sight kept its state.
 
+`crates/flui-widgets/tests/gesture_model.rs` holds three `GestureDetector`s, one in another, to what their
+callbacks promise. Two fingers and a mouse press, move, lift and are cancelled, with waits between them, while
+the slots of the detectors change and the detectors leave the tree and come back. Whatever a detector says
+began it says ended before the screen is still again, and a cleared slot is told nothing more. On the still
+screen a plain gesture (a tap, two quick ones, a hold, a stroke along an axis, a tap of two fingers, a pinch) is
+taken by the one detector the model names, but for a tap of two fingers over a double tap or a scale and a pinch
+over a drag, whose taker it leaves open. A new slot of the detector is a field of the model's `Slots`.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 512 for the lazy list, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list, 1 024 for the Router and the tabs, 4 096 for the text
 controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
@@ -1895,7 +1902,7 @@ none of FLUI's drawing:
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
-| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `flui test --review` or `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -2067,7 +2074,8 @@ An author runs them by `flui test` and sets no variable:
 ```sh
 flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
-flui test --goldens   # as above, and an unverified picture fails the run: CI
+flui test --review    # shows each one the last runs found to differ, and takes or refuses it alone
+flui test --goldens   # as `flui test`, and an unverified picture fails the run: CI
 ```
 
 The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on. It takes one that
@@ -2125,6 +2133,38 @@ which image moved and why. When the CI image moves the rasteriser, every pull re
 `goldens.toml` (the engine's, the facade's and the showcase's name one adapter) with the
 lines the failed run printed and takes the artifact's `<name>.actual.png` candidates as the
 references, renamed `<name>.png`.
+
+### What differs waits for a review
+
+A hold that differs leaves the bytes a bless would write, with what it was held to and the numbers, in the store
+`target/flui-pending` ([ADR-0610](adr/ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md)).
+`flui test` ends with `2 changes wait: flui test --review`, and that command, which runs no test, asks of each:
+
+- **accept** writes those bytes over the reference: what was shown, and not what another run would draw. The
+  first golden of a crate is still taken by `flui test --bless`, which writes `goldens.toml`;
+- **refuse** drops them, **skip** leaves them, **quit** leaves the rest;
+- a change whose reference or `goldens.toml` is no longer as the test read it is not taken: run the test
+  again. A test that passes again takes its change away by itself;
+- two tests of one file that disagree are two changes, and taking one makes the other out of date.
+
+Under `CI`, without a terminal, with `--non-interactive` or `--json`, the same is listed, nothing is taken, and
+the command exits 1 while something waits. A run drops no change because it did not come to its test: the review
+says who holds each and how old it is, and one whose test is gone is refused. A frame drawn off the named adapter leaves
+nothing, as a bless takes nothing there.
+
+`cargo nextest run` and an editor leave their changes in the same store once the project names it in
+`.cargo/config.toml`; without the variable nothing waits:
+
+```toml
+[env]
+FLUI_PENDING_REFERENCES = { value = "<your target directory>/flui-pending", relative = true }
+```
+
+A test that makes a difference on purpose, by `try_golden` or `try_expect_layout`, leaves it to be taken as
+any other does, and the review names the test. Give such a hold a reference in a temporary directory: what is
+outside the workspace, or in cargo's directory, is counted and not shown, and once its directory is gone it goes
+a day after it was left.
+
 
 ## CI Expectations
 

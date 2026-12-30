@@ -41,7 +41,6 @@ mod shortcuts;
 pub mod slot_focus;
 mod system_gesture_exclusion;
 mod tap_region;
-pub(crate) mod told_gestures;
 mod transformation_controller;
 mod visibility;
 mod visibility_gate;

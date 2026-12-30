@@ -667,9 +667,24 @@ mod tests {
     /// In whatever order a send and the stop meet, a command the send accepted
     /// is in the queue once the stop returns, and one it did not is handed back.
     ///
-    /// Red-check: with no wait for `sending` in `shutdown`, or with the health
-    /// read before `sending` counts the send, an accepted command comes after
-    /// the drain.
+    /// Red-check: with no wait for `sending` in `shutdown`, an accepted command comes
+    /// after the drain.
+    /// ```diff
+    /// src/executor/shared.rs
+    /// -        while self.sending.load(Ordering::SeqCst) != 0 {
+    /// -            spin();
+    /// -        }
+    /// ```
+    /// Red-check: with the health read before `sending` counts the send, an accepted
+    /// command comes after the drain.
+    /// ```diff
+    /// src/executor/shared.rs
+    /// -        self.sending.fetch_add(1, Ordering::SeqCst);
+    /// -        let sent = if self.health.load(Ordering::SeqCst) == RUNNING {
+    /// +        let health = self.health.load(Ordering::SeqCst);
+    /// +        self.sending.fetch_add(1, Ordering::SeqCst);
+    /// +        let sent = if health == RUNNING {
+    /// ```
     #[test]
     fn a_send_racing_the_stop_is_drained_or_handed_back() {
         let explored = Schedules::new(500).run(|| {

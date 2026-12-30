@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 
 use console::style;
 use serde::Serialize;
+use serde_json::json;
 
+use super::pending::{self, Pending};
+use super::programs::Project;
+use super::review::counted;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::runner::CargoCommand;
 use crate::ui;
@@ -37,6 +41,8 @@ pub(crate) enum GoldenPolicy {
 pub(super) struct Goldens {
     policy: GoldenPolicy,
     log: tempfile::NamedTempFile,
+    /// Where what differs waits for a review.
+    store: PathBuf,
 }
 
 /// What the goldens of a run came to.
@@ -51,7 +57,7 @@ struct Told {
 }
 
 impl Goldens {
-    /// Kept in `directory`, which is made.
+    /// Kept in cargo's `directory`, which is made, as what differs is.
     ///
     /// # Errors
     ///
@@ -64,7 +70,11 @@ impl Goldens {
                     .tempfile_in(directory)
             })
             .context("failed to create a file for the goldens")?;
-        Ok(Self { policy, log })
+        Ok(Self {
+            policy,
+            log,
+            store: pending::store(directory),
+        })
     }
 
     /// `cargo`, whose tests hold their frames as the policy says.
@@ -73,7 +83,8 @@ impl Goldens {
             .into_iter()
             .filter(|(variable, _)| std::env::var_os(variable).is_none())
             .fold(cargo, |cargo, (variable, value)| cargo.env(variable, value))
-            .env(LOG, self.log.path());
+            .env(LOG, self.log.path())
+            .env(pending::VARIABLE, &self.store);
         match self.policy {
             GoldenPolicy::Verified => cargo,
             GoldenPolicy::Required => cargo.env(POLICY, "required"),
@@ -81,46 +92,55 @@ impl Goldens {
         }
     }
 
-    /// Says what the goldens came to, their paths from `directory`. Where no test held one, only a
-    /// run that `passed` says so, to the user who asked for them.
+    /// Says what the goldens of `project` came to, and what waits for a review, whichever run left it.
+    /// Where no test held one, only a run that `passed` says so, to the user who asked for them.
     ///
     /// # Errors
     ///
     /// What the tests wrote cannot be read.
-    pub(super) fn report(&self, directory: &Path, passed: bool) -> CliResult<()> {
+    pub(super) fn report(&self, project: &Project, passed: bool) -> CliResult<()> {
+        let waiting = self.waiting(project);
         let log = std::fs::read_to_string(self.log.path())
             .map_err(|error| CliError::command_failed(format!("the goldens: {error}"), None))?;
-        let told = Told::of(&log, directory);
-        if told == Told::default() {
-            if passed && self.policy != GoldenPolicy::Verified {
-                let _ = ui::warning(
-                    "No test held a golden or a layout. `t.settle().golden(&goldens!(), \"name\")` holds a \
-                     golden, with the feature `golden` of flui, and \
-                     `t.settle().expect_layout(\"tests/layouts/name.jsonl\")` a layout",
-                );
-            }
-            return Ok(());
-        }
-        ui::emit("test.goldens", &told);
-        let _ = ui::info(told.line());
-        let groups = [
-            ("taken", &told.blessed),
-            ("differs", &told.differing),
-            ("not verified", &told.unverified),
-        ];
-        for (what, paths) in groups {
-            for path in paths {
-                let _ = ui::info(format!("  {what}: {}", style(path.display()).cyan()));
-            }
-        }
-        if !told.unverified.is_empty() {
-            let _ = ui::info(
-                "  This machine has not the adapter that `goldens.toml` beside a picture names. \
-                 To take the pictures on this machine instead, delete that file and run \
-                 `flui test --bless`",
+        let told = Told::of(&log, project.directory());
+        if told != Told::default() {
+            told.say();
+        } else if passed && self.policy != GoldenPolicy::Verified {
+            let _ = ui::warning(
+                "No test held a golden or a layout. `t.settle().golden(&goldens!(), \"name\")` holds a \
+                 golden, with the feature `golden` of flui, and \
+                 `t.settle().expect_layout(\"tests/layouts/name.jsonl\")` a layout",
             );
         }
+        if waiting > 0 {
+            let review = "flui test --review";
+            ui::emit(
+                "test.waiting",
+                &json!({ "changes": waiting, "review": review }),
+            );
+            let _ = ui::info(format!("{}: {review}", counted(waiting)));
+        }
         Ok(())
+    }
+
+    /// How many changes wait for the files of `project`, once what no one can want is cleared. A store that
+    /// cannot be read costs the run this line, not its end.
+    fn waiting(&self, project: &Project) -> usize {
+        if !self.store.exists() {
+            return 0;
+        }
+        let waiting =
+            Pending::try_of(project.target_directory(), project.root()).and_then(|pending| {
+                pending.clear()?;
+                Ok(pending.changes()?.waiting.len())
+            });
+        waiting.unwrap_or_else(|error| {
+            let _ = ui::warning(format!(
+                "What waits in {} cannot be told: {error}",
+                ui::path(&self.store)
+            ));
+            0
+        })
     }
 }
 
@@ -147,6 +167,28 @@ impl Told {
             }
         }
         told
+    }
+
+    fn say(&self) {
+        ui::emit("test.goldens", self);
+        let _ = ui::info(self.line());
+        let groups = [
+            ("taken", &self.blessed),
+            ("differs", &self.differing),
+            ("not verified", &self.unverified),
+        ];
+        for (what, paths) in groups {
+            for path in paths {
+                let _ = ui::info(format!("  {what}: {}", style(path.display()).cyan()));
+            }
+        }
+        if !self.unverified.is_empty() {
+            let _ = ui::info(
+                "  This machine has not the adapter that `goldens.toml` beside a picture names. \
+                 To take the pictures on this machine instead, delete that file and run \
+                 `flui test --bless`",
+            );
+        }
     }
 
     /// `Goldens: 3 match, 1 differs`, with no word of what there is none of.

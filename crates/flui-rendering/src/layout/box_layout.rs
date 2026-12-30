@@ -152,14 +152,13 @@ impl<'p, D> Kid<'p, D> {
     /// [`RenderError::ContractViolation`] when a box that is laid out itself gives a room that asks
     /// about the content, and the errors of the child's layout that this one does not contain.
     pub fn layout(self, room: Room) -> RenderResult<Laid<'p>> {
-        let room = room.handed_on();
-        let (size, is_sound) = self.walk.layout(self.slot, room)?;
+        let slot = u32::try_from(self.slot).map_err(|_| too_many())?;
+        let (size, run) = self.walk.layout(self.slot, room.handed_on())?;
         Ok(Laid {
             walk: self.walk,
-            slot: self.slot,
-            room,
+            slot,
+            run,
             size,
-            is_sound,
             _run: PhantomData,
         })
     }
@@ -203,11 +202,23 @@ impl<'p, D> Kid<'p, D> {
 #[must_use = "a child that is not placed is hidden"]
 pub struct Laid<'p> {
     walk: &'p (dyn Walk + 'p),
-    slot: usize,
-    room: Room,
     size: Size,
-    is_sound: bool,
+    slot: u32,
+    run: Run,
     _run: PhantomData<fn(&'p ()) -> &'p ()>,
+}
+
+// A box of many children keeps one for each while it lays the others out.
+const _: () = assert!(size_of::<Laid<'_>>() <= 40);
+
+/// What the walk that laid a child out finds again of it: the room it had, where a question has one
+/// to ask about it further, and whether its size is a stand-in, where the result is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Run(u32);
+
+/// A box of more children, or a run that lays out more, than a [`Laid`] tells apart.
+fn too_many() -> RenderError {
+    RenderError::contract_violation("box layout", "laid out more children than `u32::MAX`")
 }
 
 impl Laid<'_> {
@@ -220,8 +231,8 @@ impl Laid<'_> {
     /// Whether the size is what the child takes. It is not where the layout of a descendant failed and
     /// its last size stands in: nothing is to be remembered or proposed of it.
     #[must_use]
-    pub const fn is_sound(&self) -> bool {
-        self.is_sound
+    pub fn is_sound(&self) -> bool {
+        self.walk.is_sound(self.run)
     }
 
     /// The distance from the top of the child to its line of `kind`, or `None` where it has
@@ -232,7 +243,7 @@ impl Laid<'_> {
     /// The errors of the child's own answer that a layout does not contain.
     pub fn line(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
         self.walk
-            .line(self.slot, self.room.answered_by(self.size), kind)
+            .line(self.slot as usize, self.run, self.size, kind)
     }
 
     /// Shows the child with its top left corner at `at`, in the coordinates of the box.
@@ -252,9 +263,9 @@ impl Laid<'_> {
         let shown = Placed {
             rect,
             area,
-            is_sound: self.is_sound,
+            is_sound: self.is_sound(),
         };
-        self.walk.place(self.slot, self.room, shown);
+        self.walk.place(self.slot as usize, self.run, shown);
     }
 }
 
@@ -270,17 +281,22 @@ pub(super) struct Placed {
 
 /// What a run does with the children: lays them out, or asks them.
 pub(super) trait Walk: std::fmt::Debug {
-    /// The size child `slot` takes in `room`, and whether it is no stand-in for a failed layout below it.
-    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, bool)>;
+    /// The size child `slot` takes in `room`.
+    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, Run)>;
 
     /// The size child `slot` would take in `room`, and nothing else.
     fn ask(&self, slot: usize, room: Room) -> RenderResult<Size>;
 
-    /// The distance from the top of child `slot`, laid out in `room`, to its line of `kind`.
+    /// Whether the size `run` answered is no stand-in for a failed layout below the child.
+    fn is_sound(&self, run: Run) -> bool;
+
+    /// The distance from the top of child `slot`, which `run` laid out and which took `size`, to its
+    /// line of `kind`.
     fn line(
         &self,
         slot: usize,
-        room: BoxConstraints,
+        run: Run,
+        size: Size,
         kind: TextBaseline,
     ) -> RenderResult<Option<f64>>;
 
@@ -296,8 +312,8 @@ pub(super) trait Walk: std::fmt::Debug {
     /// The ratio of the presentation, whose change runs the box again: the read records it.
     fn device_pixel_ratio(&self) -> DevicePixelRatio;
 
-    /// Shows child `slot`, laid out in `room`, in `shown`.
-    fn place(&self, slot: usize, room: Room, shown: Placed);
+    /// Shows child `slot`, which `run` laid out, in `shown`.
+    fn place(&self, slot: usize, run: Run, shown: Placed);
 }
 
 /// The run whose result is shown.
@@ -311,6 +327,9 @@ pub(super) struct Commit<'a> {
 }
 
 impl<'a> Commit<'a> {
+    const SOUND: Run = Run(0);
+    const STAND_IN: Run = Run(1);
+
     pub(super) const fn new(
         walk: &'a mut (dyn ErasedBoxLayoutContext + 'a),
         kind: &'static str,
@@ -337,7 +356,7 @@ impl std::fmt::Debug for Commit<'_> {
 }
 
 impl Walk for Commit<'_> {
-    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, bool)> {
+    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, Run)> {
         let constraints = room.constraints().ok_or_else(|| {
             RenderError::contract_violation(
                 self.kind,
@@ -349,19 +368,26 @@ impl Walk for Commit<'_> {
         let size = walk.layout_child(slot, constraints)?;
         // Hidden until it is placed.
         walk.leave_out_child(slot);
-        Ok((size, walk.descendant_failures() == failures))
+        let is_sound = walk.descendant_failures() == failures;
+        Ok((
+            size,
+            if is_sound {
+                Self::SOUND
+            } else {
+                Self::STAND_IN
+            },
+        ))
     }
 
     fn ask(&self, slot: usize, room: Room) -> RenderResult<Size> {
         self.walk.borrow_mut().ask_child(slot, room)
     }
 
-    fn line(
-        &self,
-        slot: usize,
-        _: BoxConstraints,
-        kind: TextBaseline,
-    ) -> RenderResult<Option<f64>> {
+    fn is_sound(&self, run: Run) -> bool {
+        run == Self::SOUND
+    }
+
+    fn line(&self, slot: usize, _: Run, _: Size, kind: TextBaseline) -> RenderResult<Option<f64>> {
         self.walk
             .borrow()
             .child_distance_to_actual_baseline(slot, kind)
@@ -385,7 +411,7 @@ impl Walk for Commit<'_> {
         self.walk.borrow().device_pixel_ratio()
     }
 
-    fn place(&self, slot: usize, _: Room, shown: Placed) {
+    fn place(&self, slot: usize, _: Run, shown: Placed) {
         let at = shown.rect.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
@@ -411,8 +437,12 @@ pub(super) enum Reader {
     Highest,
 }
 
+/// How many rooms a question holds without an allocation: those of a flex whose children differ in
+/// factor and in fit.
+const ROOMS: usize = 8;
+
 /// A child as a question placed it: its slot, the room it had and where its top is.
-type Stood = (usize, Room, f64);
+type Stood = (usize, Run, f64);
 
 /// The run whose size is an answer, and which leaves nothing behind.
 pub(super) struct Question<'a> {
@@ -426,6 +456,8 @@ pub(super) struct Question<'a> {
     reader: Option<Reader>,
     /// The children whose line may be the answer.
     placed: RefCell<SmallVec<[Stood; 8]>>,
+    /// The rooms the run gave its children, by [`Run`].
+    rooms: RefCell<SmallVec<[Room; ROOMS]>>,
 }
 
 impl<'a> Question<'a> {
@@ -436,6 +468,7 @@ impl<'a> Question<'a> {
             data,
             reader: None,
             placed: RefCell::default(),
+            rooms: RefCell::default(),
         }
     }
 
@@ -446,6 +479,33 @@ impl<'a> Question<'a> {
         question
     }
 
+    /// Keeps `room` for what the box asks of the child it is given to.
+    fn run_in(&self, room: Room) -> RenderResult<Run> {
+        let mut rooms = self.rooms.borrow_mut();
+        // The children of a box share a few rooms: one of the last it gave, mostly.
+        let looked_at = rooms.len().saturating_sub(ROOMS);
+        let given = rooms[looked_at..].iter().rposition(|given| *given == room);
+        let at = given.map_or(rooms.len(), |given| looked_at + given);
+        if at == rooms.len() {
+            rooms.push(room);
+        }
+        u32::try_from(at).map(Run).map_err(|_| too_many())
+    }
+
+    fn room_of(&self, run: Run) -> Room {
+        self.rooms.borrow()[run.0 as usize]
+    }
+
+    fn line_in(
+        &self,
+        slot: usize,
+        room: BoxConstraints,
+        kind: TextBaseline,
+    ) -> RenderResult<Option<f64>> {
+        let request = DryLayoutChildRequest::Baseline(room, kind);
+        (self.ask.borrow_mut())(slot, request)?.baseline()
+    }
+
     /// The distance from the top of the box to the line it was asked about, of the children the run
     /// placed.
     pub(super) fn line_of_children(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
@@ -454,14 +514,14 @@ impl<'a> Question<'a> {
             placed.sort_unstable_by_key(|&(slot, ..)| slot);
         }
         let mut highest: Option<f64> = None;
-        for &(slot, room, top) in &placed {
-            let Some(constraints) = room.constraints() else {
+        for &(slot, run, top) in &placed {
+            let Some(constraints) = self.room_of(run).constraints() else {
                 return Err(RenderError::contract_violation(
                     "dry baseline query",
                     "the box laid its child out in a room that asks about the content",
                 ));
             };
-            let line = Walk::line(self, slot, constraints, kind)?;
+            let line = self.line_in(slot, constraints, kind)?;
             if let Some(line) = line.and_then(|line| line_seen_from_above(line, top)) {
                 if self.reader == Some(Reader::First) {
                     return Ok(Some(line));
@@ -483,7 +543,7 @@ impl std::fmt::Debug for Question<'_> {
 }
 
 impl Walk for Question<'_> {
-    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, bool)> {
+    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, Run)> {
         // A child has no choice in a tight room, so nobody below is asked.
         let size = match room.constraints() {
             Some(constraints)
@@ -493,7 +553,7 @@ impl Walk for Question<'_> {
             }
             _ => self.ask(slot, room)?,
         };
-        Ok((size, true))
+        Ok((size, self.run_in(room)?))
     }
 
     fn ask(&self, slot: usize, room: Room) -> RenderResult<Size> {
@@ -504,14 +564,18 @@ impl Walk for Question<'_> {
         (self.ask.borrow_mut())(slot, request)?.dry_layout()
     }
 
+    fn is_sound(&self, _: Run) -> bool {
+        true
+    }
+
     fn line(
         &self,
         slot: usize,
-        room: BoxConstraints,
+        run: Run,
+        size: Size,
         kind: TextBaseline,
     ) -> RenderResult<Option<f64>> {
-        let request = DryLayoutChildRequest::Baseline(room, kind);
-        (self.ask.borrow_mut())(slot, request)?.baseline()
+        self.line_in(slot, self.room_of(run).answered_by(size), kind)
     }
 
     fn data(&self, slot: usize, read: &mut dyn FnMut(&dyn ParentData)) {
@@ -532,13 +596,13 @@ impl Walk for Question<'_> {
         read_ratio(self.text)
     }
 
-    fn place(&self, slot: usize, room: Room, shown: Placed) {
+    fn place(&self, slot: usize, run: Run, shown: Placed) {
         if self
             .reader
             .is_some_and(|reader| !matches!(reader, Reader::Of(read) if read != slot))
         {
             let top = shown.rect.origin().y;
-            self.placed.borrow_mut().push((slot, room, top));
+            self.placed.borrow_mut().push((slot, run, top));
         }
     }
 }

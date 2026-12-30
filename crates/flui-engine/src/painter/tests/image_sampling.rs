@@ -369,8 +369,19 @@ fn magnified() -> Placement {
 /// or darken the grey beside the step. `Low`'s bilinear taps miss the oracle, and the cubic
 /// costs no render pass or draw `Low` does not.
 ///
-/// Red-check: drop the `KERNEL_CUBIC` branch of `read_point` in `texture_image.wgsl`, or
-/// answer an unclamped `sum` from `read_cubic`, and the comparison fails.
+/// Red-check: drop the `KERNEL_CUBIC` branch of `read_point` in
+/// `texture_image.wgsl`, and the comparison fails.
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -    if (read_kernel(in.read) == KERNEL_CUBIC) {
+/// +    if (false && read_kernel(in.read) == KERNEL_CUBIC) {
+/// ```
+/// Answer an unclamped `sum` from `read_cubic`, and it fails too.
+/// ```diff
+/// src/shaders/texture_sampled.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return sum;
+/// ```
 #[test]
 fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
     let (device, queue) = test_device_and_queue();
@@ -470,9 +481,15 @@ fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
 /// at its full weight. The taps past the image's edge repeat its edge texels rather than read
 /// what lies beside it in its texture.
 ///
-/// Red-check: filter each fetch of `read_cubic` in `texture_sampled.wgsl` instead of the
-/// sample in `sampledImage`, or leave out the clamp of `read_level`, and the comparison
-/// fails.
+/// Red-check: filter each fetch of `read_cubic` in `texture_sampled.wgsl` before
+/// it is weighed, and the comparison fails.
+/// ```diff
+/// src/shaders/texture_sampled.wgsl
+/// -            let texel = read_level(in, vec2<f32>(at_x[column], at_y[row]), in.near, 0);
+/// +            let texel = filterSampledImage(read_level(in, vec2<f32>(at_x[column], at_y[row]), in.near, 0));
+/// ```
+/// The clamp of `read_level`, which cuts the taps of a part of an image, is held by
+/// `the_sampler_and_the_walk_read_the_same_picture`: the sampler itself repeats a whole one's edge.
 #[test]
 fn bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds() {
     let (device, queue) = test_device_and_queue();
@@ -536,6 +553,11 @@ fn bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds() {
 ///
 /// Red-check: answer `false` for `is_cubic` in `footprintOf` of `include/tiled_read.wgsl` and
 /// the comparison fails.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    let is_cubic = (image.bits & TILED_BICUBIC) != 0u && is_bounded && magnifies_for_cubic(dpx_dx, dpx_dy);
+/// +    let is_cubic = false;
+/// ```
 #[test]
 fn image_shader_high_quality_matches_mitchell_weights() {
     let (device, queue) = test_device_and_queue();
@@ -588,7 +610,13 @@ fn image_shader_high_quality_matches_mitchell_weights() {
 /// red above green and blue at the edge. Opaque white would hide it: the sum is
 /// clamped to its alpha.
 ///
-/// Red-check: leave the texels as they are given in `uploaded` and the edge turns pink.
+/// Red-check: leave the texels as they are given in `premultiply_rgba8` and the
+/// edge turns pink.
+/// ```diff
+/// src/resources/texture_cache/rows.rs
+/// -        *texel = (red_blue | (green_alpha << 8)).to_le_bytes();
+/// +        let _ = (red_blue, green_alpha);
+/// ```
 #[test]
 fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
     let (device, queue) = test_device_and_queue();
@@ -807,11 +835,45 @@ impl Footprint {
 /// fades to nothing over one texel, half of it past the image. The sampler interpolates the texels,
 /// or reads them one by one where their colour is not multiplied by their alpha.
 ///
-/// Red-check: with `AddressMode::ClampToEdge` for a repeat or a mirror in `samplers::Tiling::of`,
-/// its rows miss on both routes; with `corner` for `corner + 0.5` in `weighedLevel`, the straight
-/// ones; with `decalShare` answering one, or `cubicWeights` its `weights`, a decal's; with the
-/// texel's own colour in `premultipliedTexel`, the straight ones; with `share` left out of
-/// `readPoint`, `Medium`'s.
+/// Red-check: with `AddressMode::ClampToEdge` for a repeat or a mirror in
+/// `samplers::Tiling::of`, its rows miss on both routes.
+/// ```diff
+/// src/pipelines/samplers.rs
+/// -            TileMode::Repeat => wgpu::AddressMode::Repeat,
+/// -            TileMode::Mirror => wgpu::AddressMode::MirrorRepeat,
+/// +            TileMode::Repeat => wgpu::AddressMode::ClampToEdge,
+/// +            TileMode::Mirror => wgpu::AddressMode::ClampToEdge,
+/// ```
+/// With `corner` for `corner + 0.5` in `weighedLevel`, the straight ones miss.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    let first = (corner + vec2<f32>(0.5)) / size;
+/// +    let first = corner / size;
+/// ```
+/// With `decalShare` answering one, a decal's miss.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    return share.x * share.y;
+/// +    return 1.0;
+/// ```
+/// With `cubicWeights` answering its `weights`, a decal's miss.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    if (tile != TILE_DECAL) {
+/// +    if (true) {
+/// ```
+/// With the texel's own colour in `premultipliedTexel`, the straight ones miss.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    return vec4<f32>(straight.rgb * straight.a, straight.a);
+/// +    return straight;
+/// ```
+/// With `share` left out of `readPoint`, `Medium`'s miss.
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    if (read.share == 0.0) {
+/// +    if (true) {
+/// ```
 #[test]
 fn an_image_shader_reads_its_tiled_plane() {
     let (device, queue) = test_device_and_queue();
@@ -914,9 +976,19 @@ fn an_image_shader_reads_its_tiled_plane() {
 /// its footprint from the adapter's derivatives, so its `High` read is held to its `Medium`
 /// one, which never takes the cubic.
 ///
-/// Red-check: compare the larger singular value with `1.01` instead of `0.999`, in
-/// `TexelRead::new` for the image draw and in `magnifies_for_cubic` of `cubic.wgsl` for the
-/// shader, and the steps soften.
+/// Red-check: compare the larger singular value with `1.01` instead of `0.999` in
+/// `TexelRead::new`, and the image draw softens the steps.
+/// ```diff
+/// src/record/texel_read.rs
+/// -        if sampling.cubic && footprint.largest() < 0.999 {
+/// +        if sampling.cubic && footprint.largest() < 1.01 {
+/// ```
+/// The same in `magnifies_for_cubic` of `cubic.wgsl` softens the shader's.
+/// ```diff
+/// src/shaders/cubic.wgsl
+/// -    return largest < 0.999;
+/// +    return largest < 1.01;
+/// ```
 #[test]
 fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
     let (device, queue) = test_device_and_queue();
@@ -991,8 +1063,20 @@ fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
 /// the larger singular value of the pixel-to-texel map. One-texel stripes squeezed two and
 /// a half to a pixel average to grey through the chain, where level zero's taps would alias.
 ///
-/// Red-check: answer the smaller singular value from `Footprint::largest`, and take it in
-/// `magnifies_for_cubic` of `cubic.wgsl`, and `High` differs from `Medium` on either route.
+/// Red-check: answer the smaller singular value from `Footprint::largest`, and
+/// `High` differs from `Medium` on the image draw.
+/// ```diff
+/// src/record/texel_read.rs
+/// -        (0.5 * (xx + yy + (xx - yy).hypot(2.0 * xy))).sqrt()
+/// +        (0.5 * (xx + yy - (xx - yy).hypot(2.0 * xy))).sqrt()
+/// ```
+/// Take it in `magnifies_for_cubic` of `cubic.wgsl`, and it differs on the image
+/// shader.
+/// ```diff
+/// src/shaders/cubic.wgsl
+/// -    let largest = sqrt(max(0.5 * (xx + yy + spread), 0.0));
+/// +    let largest = sqrt(max(0.5 * (xx + yy - spread), 0.0));
+/// ```
 #[test]
 fn high_quality_minified_along_one_axis_reads_as_medium() {
     let (device, queue) = test_device_and_queue();
@@ -1068,6 +1152,11 @@ fn high_quality_minified_along_one_axis_reads_as_medium() {
 ///
 /// Red-check: drop the cubic where a texture has levels in `TexelRead::new` and the
 /// comparison fails.
+/// ```diff
+/// src/record/texel_read.rs
+/// -        if sampling.cubic && footprint.largest() < 0.999 {
+/// +        if sampling.cubic && !matches!(sampling.minified, Minified::Trilinear { .. }) && footprint.largest() < 0.999 {
+/// ```
 #[test]
 fn high_quality_reads_the_cubic_over_a_ktx2_image() {
     use flui_painting::paint::{Ktx2Format, Ktx2Image};

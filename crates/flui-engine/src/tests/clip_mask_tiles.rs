@@ -663,6 +663,11 @@ fn the_work_of_a_mask_follows_its_contours() {
 ///
 /// Red-check: leave out `Cutter::hold`, and seventeen halvings hold two
 /// million edges each.
+/// ```diff
+/// src/replay/clip_mask/tiles.rs
+/// -        if requested > HELD_EDGES {
+/// +        if false {
+/// ```
 #[test]
 fn a_mask_holds_a_bounded_number_of_edges() {
     let mut knot = Path::new();

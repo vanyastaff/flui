@@ -27,6 +27,7 @@ import android.text.Editable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.view.DragEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -374,6 +375,17 @@ public final class FluiView extends View {
         if (handle != 0) {
             nativePointerCaptureChanged(handle, hasCapture);
         }
+    }
+
+    /**
+     * Takes every touch the native input queue passes on, which the library
+     * has read by then. From Android 15 the decor view reads the progress of
+     * a back swipe from the touches it hands to a child, and it hands a move
+     * only to the child that took the press (ADR-0547).
+     */
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return true;
     }
 
     /** Every view of the window hears the window's focus change. */

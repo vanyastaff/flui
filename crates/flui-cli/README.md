@@ -100,7 +100,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `--pgo` has a desktop build [learn from the tests](#a-build-that-learns-from-the-tests). `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
-| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran, `--bless` takes the golden pictures and `--goldens` requires them. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
+| `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran, `--bless` takes the golden pictures and layouts, `--review` shows each that differs and takes it alone, and `--goldens` requires them. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -582,6 +582,18 @@ connected to goes on as it was, one that keeps a single instance too: a process 
   those of the layer or the semantics node that belongs to it as well. The heading of each leads to it
   in its own tree. A node stays selected as you go from one tree to another.
 
+"Time line" in the bar shows the work of the window in place of the three panes. While "Record" is
+on, the app times every build, layout and paint of the window, and the inspector draws them as
+nested bars on one axis of time, under the steps of the raster and the passes of the GPU of each
+frame. While "Follow" is on the chart shows the last frame that built, laid out or painted
+something, fit to the pane. A wheel zooms around the pointer and a drag moves the chart; Page Down
+and Page Up go from one such frame to the next, passing over the turns of the window that had
+nothing to do, Home shows all that is still kept (the oldest frames go once a quarter of a million
+events are held) and End follows the app again. The bar under the pointer, or the one a click
+chose, says what it timed, how long it took, the frame it belongs to and, for a view, the line that
+created it. What was recorded stays on the screen once "Record" is off, and the next recording
+begins an empty chart; an app that records nothing times nothing.
+
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A
 widget that was rebuilt and draws the same is read with the next frame. An app that was closed stays on
@@ -850,6 +862,7 @@ flui test --watch               # after each save, the tests it reaches; key a r
 flui test --junit report.xml    # the run as JUnit's XML too, for a CI service
 flui test --coverage            # which lines of the project no test ran
 flui test --bless               # take the golden pictures that are missing or differ
+flui test --review              # look at each that differs, and accept or refuse it
 flui test --goldens             # fail a golden this machine cannot verify, for CI
 ```
 
@@ -891,13 +904,40 @@ names, so a picture taken on one machine holds on another with the same drivers,
 ●  Goldens: 1 matches, 1 differs
 │
 ●    differs: tests/goldens/dark.png
+
+●  1 change waits: flui test --review
+```
+
+`flui test --review` runs no test. It shows each change with its numbers and files, and asks:
+
+```text
+1/1 golden tests/goldens/dark.png
+    held by     dark_card in cards_it of shop, left 2 minutes ago
+    dark differs from /home/a/shop/tests/goldens/dark.png: 1204 of 480000 pixels beyond 0 per channel, largest channel difference 61
+    before      tests/goldens/dark.png
+    after       target/flui-pending/5c1f0a9e77d03b12/9f31c05ad2e4b771/candidate.png
+    difference  target/flui-pending/5c1f0a9e77d03b12/9f31c05ad2e4b771/difference.png
+    [a]ccept [r]efuse [s]kip [q]uit > a
+    taken: tests/goldens/dark.png
+```
+
+What is accepted is the picture shown, byte for byte, and not what another run would draw. A change whose
+picture was edited since is not taken: run the test again. Layouts that `expect_layout` holds wait and are
+taken the same way, the first one of a project too. Under CI or without a terminal the changes are listed,
+nothing is taken, and the command exits 1 while any waits. A change whose test is gone waits until you refuse it.
+With `cargo nextest`, name the store in `.cargo/config.toml`:
+
+```toml
+[env]
+FLUI_PENDING_REFERENCES = { value = "<your target directory>/flui-pending", relative = true }
 ```
 
 The failure of the test names the frame, the picture and their difference as files. A machine
 without the named adapter verifies nothing and says so: the tests pass, or fail with `--goldens`.
 Where `goldens.toml` has a `[likeness]` table (`beyond = 6`, `drift = 4.0`), a picture drawn there still has to
 look like its reference, or its test fails.
-`--json` tells `test.goldens`.
+`--json` tells `test.goldens`, `test.waiting` and, with `--review`, a `test.candidate` for each change and a `test.unreadable` for each slot
+it cannot read.
 
 ### Lines no test runs
 
@@ -1375,7 +1415,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}`, `run.agent.taken {session}` | `run --agent` (`taken` where `flui mcp` asked for a run and another serves the project; `forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
+| `test.start {captures, every_step}`, `test.plan {tests, at_once}` (the programs are built; documentation examples are not among `tests`), `test.case {package?, target, executable?, name, outcome, reason?, duration_ms?, attempts?}` (a test that ended: `"passed"`, `"failed"`, `"timed_out"` or `"ignored"`, with the reason its attribute gives; `attempts` when it ran more than once; a documentation example and a test for another machine have no `package` and no `duration_ms`), `test.failure {package?, target, executable?, name, output, truncated}` (what a failed test printed, its last 64 KiB), `test.done {ok, exit_code?, overtaken?, duration_ms, targets, passed, failed, ignored, filtered_out, failed_before?}` (`targets` is 0 when the tests did not build, or a save reached none; in a watch there is no `exit_code`, `overtaken` says that a save or a key ended the run, and `failed_before` counts the tests that still fail out of a save's reach), `test.waiting {changes, review}` (how many changes of goldens and layouts wait, and the command that shows them), `test.candidate {id, kind, reference, is_new, candidate, difference?, summary, held_by, trouble?}` (`--review`: one of them, with the files of what would be taken and of what differs, the tests that hold it in `held_by`, `[{test, secs_ago}]`, and why it cannot be taken as things are), `test.unreadable {slot, reason}` (`--review`: a directory of the store that cannot be read as a change, and why), `test.coverage {report, lines, ran, files}` (`--coverage`: how many lines hold code and how many of them ran, and as much of each of `files`, `{file, lines, ran, missed}`, where `missed` is the first and the last line of each stretch that did not), `test.watch {packages}` (a `--watch` waits for a save), `test.change {files}` (a save starts a run), `test.written {files}` (a change of these started none: they are taken for files the tests write) | `test` |
 | `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
 | `drive.answer {method, result, file?}` (`file`: where a screenshot went), `drive.error {method, error}` (the protocol's error object: `code`, `message`, `retry`, …) | `drive` |
@@ -1404,7 +1444,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | Code | Meaning |
 |-----:|---------|
 | 0 | Success (also: a prompt cancelled on purpose, and `flui mcp` or `flui drive session start` told to end) |
-| 1 | Generic failure; for `flui drive`, a call the app refused or a check that does not hold |
+| 1 | Generic failure; for `flui drive`, a call the app refused or a check that does not hold; for `flui test --review`, changes that wait where nobody is asked, or a slot of the store that cannot be read |
 | 2 | Usage error (unknown flag, conflicting selectors) or an unsupported target |
 | 3 | Environment: a required tool, Rust target, Android SDK part or environment variable is missing, or `doctor` found errors |
 | 4 | The project's build, tests, lints or format check failed |

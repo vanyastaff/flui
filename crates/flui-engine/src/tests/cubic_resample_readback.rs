@@ -471,6 +471,11 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
 /// far edge of the moved layer, the pixel whose centre lies on that edge included.
 ///
 /// Red-check: let `inside` of `resample.wgsl` leave the far edge out, and the row fades to half.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -    let inside = front && all(source >= u.decal.xy) && all(source <= u.decal.zw);
+/// +    let inside = front && all(source >= u.decal.xy) && all(source < u.decal.zw);
+/// ```
 #[test]
 fn a_clamped_blur_after_a_move_carries_on_the_edge_of_the_layer() {
     use flui_painting::paint::{FilterLength, TileMode};

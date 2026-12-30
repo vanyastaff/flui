@@ -239,9 +239,13 @@ impl<T: Render> Mounted<T> {
             Seen::Nowhere => return false,
             Seen::Under(presented) if presented.is_hit_where_seen() => presented,
             Seen::Under(_) | Seen::InPlace => {
+                let asks_each = T::HOOKS.only_drawn.is_some();
+                if let Some(runs) = T::HOOKS.in_runs.filter(|_| !asks_each) {
+                    return ctx.hit_test_children_in_runs(runs(self.configuration()));
+                }
                 let in_sequence = T::HOOKS
                     .in_sequence
-                    .filter(|_| T::HOOKS.only_drawn.is_none())
+                    .filter(|_| !asks_each)
                     .and_then(|axis| axis(self.configuration()));
                 if let Some(axis) = in_sequence {
                     return ctx.hit_test_children_in_sequence(axis);

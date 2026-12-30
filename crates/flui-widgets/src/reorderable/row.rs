@@ -15,7 +15,6 @@ use flui_platform::input::capabilities::PointerKindSet;
 
 use crate::__private::AnchoredBox;
 use crate::interaction::FeedbackFrame;
-use crate::interaction::told_gestures::ToldGestures;
 use crate::{DecoratedBox, DefaultFocusRingStyle, Opacity};
 use flui_foundation::TextDirection;
 use flui_interaction::gesture::PointerGestures;
@@ -72,14 +71,11 @@ impl HandleSource {
         let (shown, shown_key) = (Rc::clone(&self.list), Rc::clone(&self.key));
         let (landed, landed_key) = (Rc::clone(&self.list), Rc::clone(&self.key));
         // The one row of a list has nowhere to go, and no command moves it.
-        let alone = Rc::clone(&self.list);
-        let told = ToldGestures::Now(Rc::new(move || {
-            if alone.view.borrow().item_count > 1 {
-                PointerGestures::DRAG | PointerGestures::LONG_PRESS
-            } else {
-                PointerGestures::NONE
-            }
-        }));
+        let told = if self.list.view.borrow().item_count > 1 {
+            PointerGestures::DRAG | PointerGestures::LONG_PRESS
+        } else {
+            PointerGestures::NONE
+        };
         let (feedback, index) = (self.feedback.clone(), self.index);
         Draggable::bare(
             move || {
