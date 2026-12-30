@@ -3,6 +3,7 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use super::super::{
     FramePainter,
@@ -256,7 +257,7 @@ impl FramePainter {
             filters,
             composite_clip: composite.clip,
             half: composite.half,
-            shown_as: None,
+            shown_as: SmallVec::new(),
             shared: None,
             stage: None,
         }

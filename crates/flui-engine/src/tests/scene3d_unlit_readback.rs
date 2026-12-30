@@ -48,8 +48,8 @@ fn middle(
 /// Red-check: the surface is lit as any other
 /// ```diff
 /// src/replay/scene3d/materials.rs
-/// -        (true, _) => 2.0,
-/// +        (true, _) => 1.0,
+/// -        (true, _) => 2,
+/// +        (true, _) => 1,
 /// ```
 #[test]
 fn an_unlit_surface_shows_its_own_colour() {

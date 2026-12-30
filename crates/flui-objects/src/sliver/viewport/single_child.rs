@@ -4,7 +4,8 @@
 //! The two viewports beside it scroll slivers, and a sliver is told its cross
 //! extent before it lays out, so each of them needs a bounded cross axis and
 //! `RenderViewport` a bounded main one. A box can be measured first. This
-//! viewport lays its child out unbounded along the scroll axis, under its own
+//! viewport lays its child out unbounded along the scroll axis (or in its own
+//! room there, for one that wraps first), under its own
 //! constraints across it, and takes the child's size as far as its parent
 //! allows: on an axis the parent leaves unbounded (the height of a list's row,
 //! the width of a row's cell) it is as large as its content, and there is
@@ -20,6 +21,7 @@ use flui_rendering::{
     context::{BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
+    storage::IntrinsicDimension,
     traits::{RenderBox, SemanticsClip},
     view::{ScrollPosition, ViewportLayout as _, ViewportOffset},
 };
@@ -27,6 +29,10 @@ use flui_rendering::{
 use super::core::{DEFAULT_CACHE_EXTENT, ScrollRange, grow_along_axis};
 use super::subscribed_offset::SubscribedOffset;
 use crate::shown::OverflowClip;
+
+/// How far, in logical pixels, a child that wraps first may miss its room by the rounding of sums of
+/// extents and still be laid out in it, with nothing to scroll.
+const FIT_TOLERANCE: f64 = 1e-6;
 
 /// A box that shows a window into one larger box and scrolls it by a
 /// [`ViewportOffset`].
@@ -40,6 +46,8 @@ use crate::shown::OverflowClip;
 #[derive(Debug)]
 pub struct RenderSingleChildViewport<O = ScrollPosition> {
     axis_direction: AxisDirection,
+    /// See [`set_wraps_first`](Self::set_wraps_first).
+    wraps_first: bool,
     scroll: SubscribedOffset<O>,
     /// The scroll offset the last layout placed the child at.
     scroll_offset: f64,
@@ -65,6 +73,7 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
     pub const fn with_offset(axis_direction: AxisDirection, offset: O) -> Self {
         Self {
             axis_direction,
+            wraps_first: false,
             scroll: SubscribedOffset::new(offset),
             scroll_offset: 0.0,
             range: ScrollRange::UNKNOWN,
@@ -98,6 +107,18 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         RenderUpdateImpact::LAYOUT
     }
 
+    /// Lays the child out within this box's constraints along the scroll axis too, though in no
+    /// less than the child's least intrinsic extent there, so its content wraps before there is
+    /// anything to scroll. CSS lays a table out so in a box with `overflow-x: auto`.
+    #[inline]
+    pub fn set_wraps_first(&mut self, wraps_first: bool) -> RenderUpdateImpact {
+        if self.wraps_first == wraps_first {
+            return RenderUpdateImpact::NONE;
+        }
+        self.wraps_first = wraps_first;
+        RenderUpdateImpact::LAYOUT
+    }
+
     fn main_axis_extent(&self, size: Size) -> f64 {
         match self.axis_direction.axis() {
             Axis::Horizontal => size.width,
@@ -105,23 +126,49 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         }
     }
 
-    /// The child's constraints: this box's own across the scroll axis, none
-    /// along it.
-    fn content_constraints(&self, constraints: &BoxConstraints) -> BoxConstraints {
+    /// The child's constraints: this box's own across the scroll axis, and along it none, or for
+    /// a child that [wraps first](Self::set_wraps_first) this box's own with room for `least`,
+    /// the child's least extent there.
+    fn content_constraints(&self, constraints: &BoxConstraints, least: f64) -> BoxConstraints {
+        let along = |min: f64, max: f64| {
+            if self.wraps_first {
+                let is_too_narrow = least > max + FIT_TOLERANCE;
+                (min, if is_too_narrow { least } else { max })
+            } else {
+                (0.0, f64::INFINITY)
+            }
+        };
+        let mut content = *constraints;
         match self.axis_direction.axis() {
-            Axis::Horizontal => BoxConstraints::new(
-                0.0,
-                f64::INFINITY,
-                constraints.min_height,
+            Axis::Horizontal => {
+                (content.min_width, content.max_width) =
+                    along(constraints.min_width, constraints.max_width);
+            }
+            Axis::Vertical => {
+                (content.min_height, content.max_height) =
+                    along(constraints.min_height, constraints.max_height);
+            }
+        }
+        content
+    }
+
+    /// The query for the least extent [`content_constraints`](Self::content_constraints) needs:
+    /// `None` where the extent changes nothing, so a child is not measured for it.
+    fn least_extent_query(
+        &self,
+        constraints: &BoxConstraints,
+    ) -> Option<(IntrinsicDimension, f64)> {
+        let (query, room) = match self.axis_direction.axis() {
+            Axis::Horizontal => (
+                (IntrinsicDimension::MinWidth, constraints.max_height),
+                constraints.max_width,
+            ),
+            Axis::Vertical => (
+                (IntrinsicDimension::MinHeight, constraints.max_width),
                 constraints.max_height,
             ),
-            Axis::Vertical => BoxConstraints::new(
-                constraints.min_width,
-                constraints.max_width,
-                0.0,
-                f64::INFINITY,
-            ),
-        }
+        };
+        (self.wraps_first && room.is_finite()).then_some(query)
     }
 
     /// Where a child of size `content` stands in a box of size `size` when it
@@ -160,7 +207,11 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         }
         let mut proposal = self.scroll.offset.begin_layout();
         let content = if ctx.has_children() {
-            ctx.layout_child(0, self.content_constraints(&constraints))?
+            let least = match self.least_extent_query(&constraints) {
+                Some((dimension, extent)) => ctx.child_intrinsic(0, dimension, extent)?,
+                None => 0.0,
+            };
+            ctx.layout_child(0, self.content_constraints(&constraints, least))?
         } else {
             Size::ZERO
         };
@@ -196,22 +247,36 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         Ok((size, OverflowClip::leaves(size, place, content)))
     }
 
-    /// The height to ask the child's intrinsic width at. Across the scroll
-    /// axis it is none: layout gives the child no extent along that axis, so
-    /// the extent this box would have there does not wrap the content.
-    fn extent_for_width(&self, height: f64) -> f64 {
+    /// The height to ask the child's intrinsic width at: the one layout would give it in a box
+    /// `height` tall. Along the scroll axis that is none, so the extent this box would have there
+    /// does not wrap the content, unless the content [wraps first](Self::set_wraps_first).
+    fn extent_for_width(
+        &self,
+        height: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
         match self.axis_direction.axis() {
-            Axis::Horizontal => height,
-            Axis::Vertical => f64::INFINITY,
+            Axis::Vertical if !self.wraps_first => Ok(f64::INFINITY),
+            Axis::Vertical if height.is_finite() => {
+                Ok(height.max(ctx.child_min_intrinsic_height(0, f64::INFINITY)?))
+            }
+            Axis::Vertical | Axis::Horizontal => Ok(height),
         }
     }
 
     /// The width to ask the child's intrinsic height at, by the rule of
     /// [`extent_for_width`](Self::extent_for_width).
-    fn extent_for_height(&self, width: f64) -> f64 {
+    fn extent_for_height(
+        &self,
+        width: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
         match self.axis_direction.axis() {
-            Axis::Horizontal => f64::INFINITY,
-            Axis::Vertical => width,
+            Axis::Horizontal if !self.wraps_first => Ok(f64::INFINITY),
+            Axis::Horizontal if width.is_finite() => {
+                Ok(width.max(ctx.child_min_intrinsic_width(0, f64::INFINITY)?))
+            }
+            Axis::Vertical | Axis::Horizontal => Ok(width),
         }
     }
 }
@@ -233,6 +298,7 @@ impl<O: ViewportOffset + 'static> Inspect for RenderSingleChildViewport<O> {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("axis_direction", &self.axis_direction);
+        out.field("wraps_first", &self.wraps_first);
     }
 }
 
@@ -283,7 +349,8 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         if ctx.child_count() == 0 {
             return Ok(0.0);
         }
-        ctx.child_min_intrinsic_width(0, self.extent_for_width(height))
+        let extent = self.extent_for_width(height, ctx)?;
+        ctx.child_min_intrinsic_width(0, extent)
     }
 
     fn compute_max_intrinsic_width(
@@ -294,7 +361,8 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         if ctx.child_count() == 0 {
             return Ok(0.0);
         }
-        ctx.child_max_intrinsic_width(0, self.extent_for_width(height))
+        let extent = self.extent_for_width(height, ctx)?;
+        ctx.child_max_intrinsic_width(0, extent)
     }
 
     fn compute_min_intrinsic_height(
@@ -305,7 +373,8 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         if ctx.child_count() == 0 {
             return Ok(0.0);
         }
-        ctx.child_min_intrinsic_height(0, self.extent_for_height(width))
+        let extent = self.extent_for_height(width, ctx)?;
+        ctx.child_min_intrinsic_height(0, extent)
     }
 
     fn compute_max_intrinsic_height(
@@ -316,7 +385,8 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         if ctx.child_count() == 0 {
             return Ok(0.0);
         }
-        ctx.child_max_intrinsic_height(0, self.extent_for_height(width))
+        let extent = self.extent_for_height(width, ctx)?;
+        ctx.child_max_intrinsic_height(0, extent)
     }
 
     fn compute_dry_layout(
@@ -327,7 +397,11 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
         if ctx.child_count() == 0 {
             return Ok(constraints.smallest());
         }
-        let content = ctx.child_dry_layout(0, self.content_constraints(&constraints))?;
+        let least = match self.least_extent_query(&constraints) {
+            Some((dimension, extent)) => ctx.child_intrinsic(0, dimension, extent)?,
+            None => 0.0,
+        };
+        let content = ctx.child_dry_layout(0, self.content_constraints(&constraints, least))?;
         Ok(constraints.constrain(content))
     }
 

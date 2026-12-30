@@ -288,6 +288,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )))
         .child(leaf())
     }),
+    ("RenderAnimatedMatrix", || {
+        box_node(Mounted::new(RenderAnimatedMatrix::new(Rc::new(held(
+            Matrix4::scaling(1.5, 1.5, 1.0),
+        )))))
+        .child(leaf())
+    }),
     ("RenderAnimatedTransform", || {
         box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
             Rc::new(held(1.5)),

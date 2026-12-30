@@ -4,6 +4,7 @@ use super::super::{
     mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, Mesh3d, Vertex3d, compute_normals_and_tangents},
     morph::MorphWeights3d,
     scene::PbrMaterial,
+    second_uvs::MaterialMap,
     skin::VertexJoints,
 };
 use super::{
@@ -126,10 +127,15 @@ pub(super) fn read_meshes(
             let FileMaterial {
                 material,
                 coordinates,
+                second,
             } = material.unwrap_or_default();
             let names = target_names(mesh);
-            let triangles =
-                read_triangles(primitive, names, &coordinates, buffers, &mut allowance)?;
+            let uvs = Uvs {
+                first: &coordinates,
+                second: second.as_ref(),
+                along_second: material.second_uvs.contains(MaterialMap::Normal),
+            };
+            let triangles = read_triangles(primitive, names, &uvs, buffers, &mut allowance)?;
             parts.push((triangles, material));
         }
         read.push(Parts::try_new(mesh, parts)?);
@@ -137,17 +143,25 @@ pub(super) fn read_meshes(
     Ok(read)
 }
 
+/// Where the maps of a material lie on a primitive.
+struct Uvs<'a> {
+    first: &'a Coordinates,
+    second: Option<&'a Coordinates>,
+    /// Whether the map of the normals is read at the second, and the tangents go along it.
+    along_second: bool,
+}
+
 fn read_triangles(
     primitive: &JsonObject,
     names: &[JsonValue],
-    coordinates: &Coordinates,
+    uvs: &Uvs<'_>,
     buffers: &Buffers<'_>,
     allowance: &mut Allowance,
 ) -> Result<Mesh3d, GlbError> {
     allowance.take_primitive()?;
     let attributes = primitive.get("attributes").and_then(JsonValue::as_obj);
     let attributes = attributes.ok_or(GlbError::InvalidAccessor)?;
-    let named = |name| whole_number(attributes, name);
+    let named = |name: &str| whole_number(attributes, name);
 
     let positions = named("POSITION")?.ok_or(GlbError::InvalidAccessor)?;
     allowance.take_vertices(buffers.count(positions)?)?;
@@ -156,10 +170,11 @@ fn read_triangles(
     let normals = normals.transpose()?;
     let tangents = named("TANGENT")?.map(|at| buffers.directions::<4>(at));
     let tangents = tangents.transpose()?;
-    let set = coordinates.attribute();
-    let uvs = named(&set)?.map(|at| buffers.quantized::<2>(at));
-    let uvs = uvs.transpose()?;
-    let uvs = uvs.map(|uvs| coordinates.place(uvs));
+    let uvs_at = |coordinates: &Coordinates| {
+        let read = named(&coordinates.attribute())?.map(|at| buffers.quantized::<2>(at));
+        Ok::<_, GlbError>(read.transpose()?.map(|uvs| coordinates.place(uvs)))
+    };
+    let first_uvs = uvs_at(uvs.first)?;
     let colors = named("COLOR_0")?.map(|at| buffers.colors(at)).transpose()?;
     let joints = named("JOINTS_0")?
         .map(|at| buffers.joints(at))
@@ -167,10 +182,14 @@ fn read_triangles(
     let weights = named("WEIGHTS_0")?.map(|at| buffers.shares(at));
     let weights = weights.transpose()?;
     let count = positions.len();
+    // The place of a map on a primitive without its coordinates is the corner of the picture, at the first pair too.
+    let second_uvs = uvs.second.map(uvs_at).transpose()?;
+    let second_uvs = second_uvs.map(|uvs| uvs.unwrap_or_else(|| vec![[0.0; 2]; count]));
     let lengths = [
         normals.as_ref().map(Vec::len),
         tangents.as_ref().map(Vec::len),
-        uvs.as_ref().map(Vec::len),
+        first_uvs.as_ref().map(Vec::len),
+        second_uvs.as_ref().map(Vec::len),
         joints.as_ref().map(Vec::len),
         weights.as_ref().map(Vec::len),
         colors.as_ref().map(Vec::len),
@@ -194,6 +213,12 @@ fn read_triangles(
         return Err(GlbError::InvalidAccessor);
     }
 
+    // The tangents, those of the targets with them, go along the map of the normals.
+    let normal_uvs = if uvs.along_second {
+        &second_uvs
+    } else {
+        &first_uvs
+    };
     let mut vertices: Vec<Vertex3d> = (positions.into_iter().enumerate())
         .map(|(at, position)| {
             Vertex3d::new(
@@ -202,7 +227,7 @@ fn read_triangles(
                 tangents
                     .as_ref()
                     .map_or([1.0, 0.0, 0.0, 1.0], |all| all[at]),
-                uvs.as_ref().map_or([0.0, 0.0], |all| all[at]),
+                normal_uvs.as_ref().map_or([0.0, 0.0], |all| all[at]),
             )
         })
         .collect();
@@ -215,11 +240,18 @@ fn read_triangles(
         computes_tangents,
     };
     let targets = read_targets(primitive, names, &rest, buffers, &mut allowance.targets)?;
+    for (at, vertex) in vertices.iter_mut().enumerate() {
+        vertex.uv = first_uvs.as_ref().map_or([0.0, 0.0], |all| all[at]);
+    }
     let mesh = Mesh3d::try_new(vertices, indices);
     let mesh = if targets.is_empty() {
         mesh
     } else {
         mesh.and_then(|mesh| mesh.with_morph_targets(targets))
+    };
+    let mesh = match second_uvs {
+        Some(uvs) => mesh.and_then(|mesh| mesh.with_second_uvs(uvs)),
+        None => mesh,
     };
     let mesh = match colors {
         Some(colors) => mesh.and_then(|mesh| mesh.with_colors(colors)),

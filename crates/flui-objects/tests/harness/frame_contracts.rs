@@ -400,6 +400,10 @@ const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
         "it filters what others drew, past any ink of its own",
     ),
     (
+        "RenderAnimatedMatrix",
+        "a paint keeps no box of what it draws under a matrix",
+    ),
+    (
         "RenderAnimatedTransform",
         "a paint keeps no box of what it draws under a matrix",
     ),

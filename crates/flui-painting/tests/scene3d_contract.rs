@@ -560,7 +560,7 @@ pub fn content_hash_follows_equality_and_every_builder() {
     use flui_foundation::geometry::Size;
     use flui_painting::{
         paint::Image,
-        scene3d::{LayerSurface, MeshSurfaceId, Projection3d, TextureWrap},
+        scene3d::{LayerSurface, MaterialMap, MeshSurfaceId, Projection3d, TextureWrap},
     };
 
     let mesh = Mesh3d::quad(1.0, 1.0);
@@ -751,6 +751,10 @@ pub fn content_hash_follows_equality_and_every_builder() {
         ),
         ("pixelated", with_material(&|m| m.pixelated(true))),
         (
+            "second coordinates",
+            with_material(&|m| m.at_second_uvs([MaterialMap::Normal])),
+        ),
+        (
             "unlit",
             with_material(&|mut m| {
                 m.unlit = true;
@@ -799,6 +803,7 @@ pub fn content_hash_follows_equality_and_every_builder() {
     );
     let read_otherwise = [
         material().pixelated(true),
+        material().at_second_uvs([MaterialMap::Occlusion]),
         material().wrap(TextureWrap::Clamp, TextureWrap::Repeat),
     ];
     for read in read_otherwise {

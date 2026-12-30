@@ -20,7 +20,6 @@ use flui_rendering::testing::{
 use flui_rendering::traits::RenderBox as _;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset as _};
 use flui_rendering::{RenderError, RenderUpdateImpact};
-use flui_semantics::TextRun;
 
 use super::inline_children::{Asked, CHILDREN, Chip, near};
 
@@ -306,7 +305,7 @@ pub(super) fn harness_editable_offsets_agree_beside_a_multi_unit_character() {
             .get(root)
             .and_then(|node| node.config().text_content());
         let runs = content.expect("the field publishes its text").runs();
-        let bytes: Vec<_> = runs.iter().map(TextRun::byte_range).collect();
+        let bytes: Vec<_> = runs.map(|run| run.byte_range()).collect();
         assert_eq!(bytes.first().map(|run| run.start), Some(0), "{lines:?}");
         assert_eq!(
             bytes.last().map(|run| run.end),

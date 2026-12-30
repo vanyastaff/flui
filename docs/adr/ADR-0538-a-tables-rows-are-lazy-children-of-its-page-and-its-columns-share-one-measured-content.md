@@ -186,7 +186,7 @@ The header takes every pointer within it, so a tap beside its cells does not rea
 scrolled under it.
 
 `flui-material` gets `SliverDataTable`, which has `DataTable`'s columns, theme and selection over
-`SliverTable`, with `DataTable`'s 48 px rows. `DataTable` stays for a table that is content: a
+`SliverTable`, with rows 48 px high. `DataTable` stays for a table that is content: a
 handful of rows inside a card, sized by all of them. The documentation of each opens with which of
 the two to take.
 

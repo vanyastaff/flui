@@ -128,8 +128,8 @@ stays on the line it was pressed in.
   ([ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)).
   What still reads the whole text runs over its bytes (§6 there), and the Android and Web hosts take it
   whole ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
-- Bad, because a screen reader costs more: with semantics on, the field publishes a run for every line at
-  each key and caret move ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
+- Bad, because a screen reader costs more: with semantics on, the field lists a run for every line at
+  each key, and publishes again the ones it moves ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
 - Neutral, because a touch focuses the field as it goes down, as in a field of one line, so a finger
   that scrolls the page from a field focuses it.
 

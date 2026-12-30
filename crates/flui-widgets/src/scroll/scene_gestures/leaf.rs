@@ -1,9 +1,9 @@
-//! The viewer's leaf of the nested scroll channel: the contact and contactless
+//! The scene's leaf of the nested scroll channel: the contact and contactless
 //! sequences it dispatches through the chain, and the gesture bookkeeping that
 //! spans the scale updates of one interaction.
 
 #[cfg(doc)]
-use super::types::PanAxis;
+use super::input::PanAxis;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -15,8 +15,6 @@ use flui_interaction::gesture::RemainderHandoff;
 use flui_platform::input::keyboard::Code;
 use flui_platform::input::pointer::PointerKind;
 
-use super::InteractiveViewer;
-use super::types::{EndCallback, StartCallback, UpdateCallback};
 use crate::scroll::nested::{
     ChainNode, PlaneSource, ScrollCause, ScrollDevice, ScrollEndReason, ScrollSequence,
     SequenceSource, WheelRest,
@@ -37,7 +35,7 @@ pub(super) struct GestureTracking {
     pub(super) scale: Cell<f64>,
     pub(super) rotation: Cell<f64>,
     /// The gesture is a native trackpad pinch, not contacts: it transforms
-    /// the viewer directly instead of through the channel.
+    /// the scene directly instead of through the channel.
     pub(super) native: Cell<bool>,
 }
 
@@ -62,47 +60,30 @@ impl GestureTracking {
     }
 }
 
-#[derive(Clone, Default)]
-pub(super) struct ViewerCallbacks {
-    pub(super) start: Option<StartCallback>,
-    pub(super) update: Option<UpdateCallback>,
-    pub(super) end: Option<EndCallback>,
-}
-
-impl ViewerCallbacks {
-    pub(super) fn of(view: &InteractiveViewer) -> Self {
-        Self {
-            start: view.on_interaction_start.clone(),
-            update: view.on_interaction_update.clone(),
-            end: view.on_interaction_end.clone(),
-        }
-    }
-}
-
-/// The viewer's place in the nested scroll channel: the chain above it, the
+/// The scene's place in the nested scroll channel: the chain above it, the
 /// binding's sequence issuer, and the sequences it leads.
 #[derive(Default)]
-pub(super) struct ViewerLeaf {
+pub(super) struct SceneLeaf {
     pub(super) parent: RefCell<Option<Rc<ChainNode>>>,
     pub(super) sequences: SequenceSource,
     pub(super) settings: RefCell<GestureSettingsProvider>,
-    /// The device of the last contact that went down on the viewer.
+    /// The device of the last contact that went down on the scene.
     pub(super) device: Cell<Option<ScrollDevice>>,
     /// The live contact's sequence: from its pan's start until it lifts.
     pub(super) contact: RefCell<Option<Rc<ScrollSequence>>>,
     /// The latest contactless sequence: a wheel latch, or a key held down.
     pub(super) contactless: RefCell<Option<Contactless>>,
-    /// The plane the viewer's deltas are local to: its own box, outside its
+    /// The plane the scene's deltas are local to: its own box, outside its
     /// transform.
     pub(super) plane: PlaneSource,
 }
 
-/// The input a contactless step of the viewer comes from.
+/// The input a contactless step of the scene comes from.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ContactlessInput {
     /// A key, whose auto-repeats continue its sequence.
     Key(Code),
-    /// A wheel or trackpad packet pointing at this point of the viewer's box.
+    /// A wheel or trackpad packet pointing at this point of the scene's box.
     Wheel(Offset<f64>),
 }
 
@@ -112,7 +93,7 @@ pub(super) struct Contactless {
     pub(super) key: Option<Code>,
 }
 
-impl ViewerLeaf {
+impl SceneLeaf {
     pub(super) fn mint(&self) -> Option<InputSequenceId> {
         self.sequences.mint()
     }
@@ -133,7 +114,7 @@ impl ViewerLeaf {
         }
     }
 
-    /// Snapshot the chain above the viewer for `id` and tell it the
+    /// Snapshot the chain above the scene for `id` and tell it the
     /// sequence started.
     pub(super) fn begin(
         &self,
@@ -163,7 +144,7 @@ impl ViewerLeaf {
         }
     }
 
-    /// A contact's pan started on the viewer: its sequence begins, and the
+    /// A contact's pan started on the scene: its sequence begins, and the
     /// contactless one it interrupts ends.
     pub(super) fn begin_contact(&self) {
         let mut failure = FirstPanic::new();
@@ -184,8 +165,8 @@ impl ViewerLeaf {
         failure.resume();
     }
 
-    /// One delta of the live contact at `focal` (the viewer's box) through
-    /// the chain; without a sequence (identities exhausted) the viewer alone
+    /// One delta of the live contact at `focal` (the scene's box) through
+    /// the chain; without a sequence (identities exhausted) the scene alone
     /// takes it.
     pub(super) fn contact_step(
         &self,
@@ -210,7 +191,7 @@ impl ViewerLeaf {
         consumed
     }
 
-    /// The axes the live contact's viewer holds.
+    /// The axes the live contact's scene holds.
     pub(super) fn contact_holds(&self) -> [bool; 2] {
         self.contact
             .borrow()
@@ -220,7 +201,7 @@ impl ViewerLeaf {
 
     /// The contact lifted with `velocity` (physical channel axes): the
     /// release settles every scrollable the pan moved. Returns the sequence,
-    /// for the viewer's own inertia, and the axes the viewer holds. A
+    /// for the scene's own inertia, and the axes the scene holds. A
     /// participant's failure stays in `failure`: the caller resumes it only
     /// once the sequence has a run or an end.
     pub(super) fn release(
@@ -246,7 +227,7 @@ impl ViewerLeaf {
         failure.resume();
     }
 
-    /// Whether `id` is the contactless sequence the viewer leads now.
+    /// Whether `id` is the contactless sequence the scene leads now.
     pub(super) fn leads(&self, id: InputSequenceId) -> bool {
         self.contactless
             .borrow()
@@ -254,7 +235,7 @@ impl ViewerLeaf {
             .is_some_and(|current| current.sequence.id() == id && !current.sequence.is_ended())
     }
 
-    /// One step of contactless sequence `id`: the one the viewer leads, or a
+    /// One step of contactless sequence `id`: the one the scene leads, or a
     /// new one that ends it.
     pub(super) fn contactless_step(
         &self,
@@ -271,7 +252,7 @@ impl ViewerLeaf {
             .borrow()
             .as_ref()
             // An id is one sequence: a packet still naming one whose latch
-            // lapsed pans the viewer alone.
+            // lapsed pans the scene alone.
             .filter(|current| current.sequence.id() == id)
             .map(|current| Rc::clone(&current.sequence));
         let sequence = if let Some(sequence) = current {
@@ -297,7 +278,7 @@ impl ViewerLeaf {
         consumed
     }
 
-    /// A wheel or trackpad packet reached the viewer, panning it or not:
+    /// A wheel or trackpad packet reached the scene, panning it or not:
     /// the sequence it leads for the packet's latch ends where the binding
     /// says the latch ends (ADR-0209 §5).
     pub(super) fn wheel_latch(&self) {
@@ -355,7 +336,7 @@ impl ViewerLeaf {
         consumed
     }
 
-    /// The viewer went away: what it leads ends cancelled.
+    /// The scene went away: what it leads ends cancelled.
     pub(super) fn retire(&self) {
         let mut failure = FirstPanic::new();
         // Taken before its end tells a participant: no borrow is held while

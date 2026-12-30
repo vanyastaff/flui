@@ -480,7 +480,7 @@ fn directional_navigation_enters_a_scope_with_nothing_focused() {
 }
 
 /// A page with no controls holds the focus in its scope: a move goes on to what is
-/// around it, unless the scope keeps it.
+/// around it, or out of the view, unless the scope keeps it.
 fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::{FocusDirection, TraversalEdgeBehavior};
@@ -497,6 +497,7 @@ fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
     for edge in [
         TraversalEdgeBehavior::ParentScope,
         TraversalEdgeBehavior::ClosedLoop,
+        TraversalEdgeBehavior::LeaveView,
     ] {
         for (row, (step, expected)) in moves.into_iter().enumerate() {
             let manager = FocusManager::new();
@@ -525,6 +526,12 @@ fn a_scope_with_nothing_to_enter_is_left_for_the_one_around_it() {
             assert_eq!(
                 nodes[expected].has_primary_focus(),
                 leaves,
+                "{edge:?}, move {row}"
+            );
+            // Out of the view, unless it moved on or was kept.
+            assert_eq!(
+                manager.primary_focus().is_none(),
+                edge == TraversalEdgeBehavior::LeaveView,
                 "{edge:?}, move {row}"
             );
         }
