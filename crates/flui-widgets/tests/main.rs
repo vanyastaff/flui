@@ -343,6 +343,8 @@ mod selection_area_handles;
 )]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[path = "selection_area_keys.rs"]
+mod selection_area_keys;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

@@ -83,8 +83,13 @@ where
 impl Scene {
     /// An area over `content`, in an app that binds the platform shortcuts.
     pub(crate) fn over(content: impl Into<BoxedView>) -> Self {
+        Self::in_window(content, window())
+    }
+
+    /// [`over`](Self::over) in `window`.
+    pub(crate) fn in_window(content: impl Into<BoxedView>, window: TestWindow) -> Self {
         let heard: Heard = Rc::default();
-        let t = Tester::mount_in(area(content, &heard), window());
+        let t = Tester::mount_in(area(content, &heard), window);
         Self { t, heard }
     }
 
@@ -1212,9 +1217,9 @@ fn command_modifier() -> Modifiers {
 /// "Hello world").
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -            Key::Named(NamedKey::ArrowRight) => ordered.after(rank, byte, by_word),
-/// +            Key::Named(NamedKey::ArrowRight) => ordered
-/// +                .after(rank, byte, by_word)
+/// -            } => ordered.after(rank, byte, size),
+/// +            } => ordered
+/// +                .after(rank, byte, size)
 /// +                .filter(|_| byte < ordered[rank].shown),
 /// ```
 pub(crate) fn keys_extend_select_everything_copy_and_clear() {

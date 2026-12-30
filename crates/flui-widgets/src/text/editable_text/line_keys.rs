@@ -72,7 +72,7 @@ enum LineIntent {
     ScrollEnd { forward: bool },
 }
 
-pub(super) const fn is_apple(platform: TargetPlatform) -> bool {
+pub(crate) const fn is_apple(platform: TargetPlatform) -> bool {
     matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS)
 }
 
