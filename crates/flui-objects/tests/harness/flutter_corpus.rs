@@ -25,6 +25,7 @@ use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{
     FlexFit, FlexParentData, StackParentData, TableCellParentData, TableCellVerticalAlignment,
 };
+use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::{LayoutRun, RenderTester, TreeNode, box_node, inspect};
 use flui_rendering::traits::TextBaseline;
 use serde_json::{Map, Value};
@@ -554,4 +555,47 @@ fn every_corpus_case_builds_its_boxes() {
 fn every_corpus_case_lays_out_as_flutter_does() {
     let asked: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
     assert_parts_only_where_it_says(&asked, ANSWERS, lay_out);
+}
+
+/// Every table of the corpus answers, before its layout, the size it is then laid out in: its
+/// intrinsic height for a width and its dry layout are the laid-out height.
+///
+/// Fails if a query adds up a row in another way than the layout does. Flutter's own answers
+/// cannot show it: its intrinsic height leaves the baselines out.
+#[test]
+fn every_table_of_the_corpus_answers_the_height_it_lays_out_in() {
+    let corpus: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
+    let mut tables = 0;
+    for case in cases(&corpus) {
+        let trees = preorder(&case["tree"]);
+        for table in trees
+            .into_iter()
+            .filter(|node| text(node, "kind") == "Table")
+        {
+            tables += 1;
+            let offered = BoxConstraints::new(200.0, 200.0, 0.0, f64::INFINITY);
+            let mut run = RenderTester::mount(tree(table))
+                .with_constraints(offered)
+                .run_layout();
+            let root = run.root();
+            let laid_out = layout(&run)[0][3];
+            let owner = run.owner_mut();
+            let dry = owner
+                .box_dry_layout(root, offered)
+                .expect("a table answers a dry layout");
+            let asked =
+                [IntrinsicDimension::MinHeight, IntrinsicDimension::MaxHeight].map(|dimension| {
+                    owner
+                        .box_intrinsic_dimension(root, dimension, 200.0)
+                        .expect("a table answers its intrinsic height")
+                });
+            assert_eq!(
+                (dry.height, asked),
+                (laid_out, [laid_out; 2]),
+                "{}",
+                text(case, "name")
+            );
+        }
+    }
+    assert!(tables >= 10, "{tables} tables, at least 10");
 }

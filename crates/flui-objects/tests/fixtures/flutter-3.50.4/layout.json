@@ -6966,6 +6966,126 @@
      40.0
     ]
    ]
+  },
+  {
+   "name": "baseline_row_over_table",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 30,
+       "baseline": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "Table",
+       "tracks": [
+        {
+         "fixed": 60
+        },
+        {
+         "fixed": 60
+        }
+       ],
+       "alignment": "baseline",
+       "textDirection": "ltr",
+       "children": [
+        {
+         "child": {
+          "kind": "Line",
+          "width": 40,
+          "height": 40,
+          "baseline": 8
+         }
+        },
+        {
+         "child": {
+          "kind": "Line",
+          "width": 40,
+          "height": 30,
+          "baseline": 30
+         }
+        },
+        {
+         "child": {
+          "kind": "Line",
+          "width": 40,
+          "height": 20,
+          "baseline": 10
+         }
+        },
+        {
+         "child": {
+          "kind": "Line",
+          "width": 40,
+          "height": 20,
+          "baseline": 20
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     300.0,
+     92.0
+    ],
+    [
+     0.0,
+     10.0,
+     40.0,
+     30.0
+    ],
+    [
+     40.0,
+     0.0,
+     120.0,
+     92.0
+    ],
+    [
+     40.0,
+     22.0,
+     60.0,
+     40.0
+    ],
+    [
+     100.0,
+     0.0,
+     60.0,
+     30.0
+    ],
+    [
+     40.0,
+     72.0,
+     60.0,
+     20.0
+    ],
+    [
+     100.0,
+     62.0,
+     60.0,
+     20.0
+    ]
+   ]
   }
  ]
 }
