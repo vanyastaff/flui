@@ -35,6 +35,10 @@ const GUESS: f64 = 40.0;
 /// How far a place may be from the model's: the list adds up `f64` extents in another order.
 const NEAR: f64 = 1e-6;
 
+/// How far a scroll may miss: the content stands at whole device pixels (ADR-0425 §6) before it
+/// and after.
+const SNAP: f64 = 1.0;
+
 /// One row: a name nothing else has, and its extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Row {
@@ -193,6 +197,7 @@ struct Run<'a> {
     model: Given,
     controller: ScrollController,
     next: u16,
+    finds: bool,
     shown: Vec<Shown>,
     reached: &'a Reached,
 }
@@ -216,6 +221,7 @@ impl<'a> Run<'a> {
             next: u16::try_from(extents.len()).expect("a case has few rows"),
             model,
             controller,
+            finds,
             shown: Vec::new(),
             reached,
         }
@@ -327,18 +333,24 @@ impl<'a> Run<'a> {
                 self.reached.middle.reach();
             }
         }
+        // A list stands at an index and an offset, not at a row (ADR-0051), so what is put in or
+        // taken out above it brings other rows in sight, and a row that leaves the band by that
+        // and comes back is another row.
+        let stands = before.first().is_none_or(|top| shown.first().is_some_and(|now| now.name == top.name && now.index == top.index));
         for row in &shown {
             let Some(was) = before.iter().find(|was| was.name == row.name) else { continue };
             self.reached.kept.reach_if(was.index != row.index);
             self.reached.relocated.reach_if(was.index.abs_diff(row.index) > 3);
-            assert_eq!(was.life, row.life, "row {} lost its state {}", row.name, told());
+            // Without `find_index_by_key` a row is matched among the indices built before.
+            let sought = stands && (self.finds || before.iter().any(|was| was.index == row.index));
+            assert!(!sought || was.life == row.life, "row {} lost its state {}", row.name, told());
             if let Some((from, delta)) = by
                 && pixels > NEAR
                 && end - pixels > NEAR
                 && from + delta > NEAR
             {
                 self.reached.moved.reach_if(delta < 0.0);
-                assert!((was.top - delta - row.top).abs() < NEAR, "row {} was at {} {}", row.name, was.top, told());
+                assert!((was.top - delta - row.top).abs() <= SNAP, "row {} was at {} {}", row.name, was.top, told());
             }
         }
     }
