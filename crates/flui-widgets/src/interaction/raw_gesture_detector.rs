@@ -273,12 +273,11 @@ impl KeptFactories {
         let made = FactoryEntry::keyed(key, make());
         let replaced = {
             let mut entries = self.entries.borrow_mut();
-            match at {
-                Some(at) => Some(std::mem::replace(&mut entries[at], made.clone())),
-                None => {
-                    entries.push(made.clone());
-                    None
-                }
+            if let Some(at) = at {
+                Some(std::mem::replace(&mut entries[at], made.clone()))
+            } else {
+                entries.push(made.clone());
+                None
             }
         };
         drop(replaced);

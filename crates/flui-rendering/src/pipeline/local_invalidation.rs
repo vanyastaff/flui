@@ -625,6 +625,6 @@ mod tests {
             handle.withdraw();
         }
         assert!(!inbox.has_pending());
-        assert!(drained(&inbox).is_empty());
+        assert_eq!(drained(&inbox), [] as [RenderId; 0]);
     }
 }
