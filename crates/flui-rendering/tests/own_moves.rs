@@ -88,7 +88,7 @@ impl RenderBox for Moves {
 
 /// A 20 x 10 box that remembers the paint anchor it saw last.
 #[derive(Clone, Debug, Default)]
-struct Reads(Rc<Cell<Option<PaintAnchor>>>);
+pub(crate) struct Reads(pub(crate) Rc<Cell<Option<PaintAnchor>>>);
 
 impl flui_foundation::inspect::Inspect for Reads {
     fn kind(&self) -> &'static str {
@@ -124,7 +124,7 @@ fn inset(child: TreeNode) -> TreeNode {
     .child(child)
 }
 
-fn apart(child: TreeNode) -> TreeNode {
+pub(crate) fn apart(child: TreeNode) -> TreeNode {
     box_node(Mounted::new(RenderRepaintBoundary)).child(child)
 }
 
@@ -136,7 +136,7 @@ fn clipped(child: TreeNode) -> TreeNode {
     box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(child)
 }
 
-fn run(tree: TreeNode) -> FrameRun {
+pub(crate) fn run(tree: TreeNode) -> FrameRun {
     RenderTester::mount(tree)
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
         .run_frame()
@@ -144,7 +144,7 @@ fn run(tree: TreeNode) -> FrameRun {
 
 /// What the window shows of a frame, and the coordinates its nodes have.
 #[derive(Debug, PartialEq)]
-struct Shows {
+pub(crate) struct Shows {
     filled: Vec<(Rect, Color)>,
     clips: usize,
     /// The box of each node as it is drawn, and the part its clips leave.
@@ -153,7 +153,7 @@ struct Shows {
     leaf_reads: Option<PaintAnchor>,
 }
 
-fn shows(run: &FrameRun, reads: &Reads) -> Shows {
+pub(crate) fn shows(run: &FrameRun, reads: &Reads) -> Shows {
     let draws = run.draw_list();
     let owner = run.owner();
     Shows {
@@ -171,9 +171,9 @@ fn shows(run: &FrameRun, reads: &Reads) -> Shows {
 }
 
 /// How a tree puts the node that moves, over its leaf, into its surroundings.
-type Around = fn(TreeNode, TreeNode) -> TreeNode;
+pub(crate) type Around = fn(TreeNode, TreeNode) -> TreeNode;
 
-const AROUND: [(&str, Around); 10] = [
+pub(crate) const AROUND: [(&str, Around); 10] = [
     ("alone", |moves, leaf| inset(moves.child(leaf))),
     ("under a boundary", |moves, leaf| {
         inset(apart(inset(moves.child(leaf))))

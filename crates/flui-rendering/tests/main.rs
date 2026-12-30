@@ -45,6 +45,7 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod moved_space;
 mod own_moves;
 mod shown_box;
 #[path = "snapshot_paints.rs"]

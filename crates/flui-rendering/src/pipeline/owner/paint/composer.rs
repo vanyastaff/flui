@@ -301,6 +301,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             }
             FragmentOp::Push(_)
             | FragmentOp::PushTransform(_)
+            | FragmentOp::PushMove(_)
             | FragmentOp::Pop
             | FragmentOp::Children(_)
             | FragmentOp::ChildAt { .. }

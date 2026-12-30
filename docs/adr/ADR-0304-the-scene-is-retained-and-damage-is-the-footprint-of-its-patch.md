@@ -69,8 +69,8 @@
   which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
   read each effect and slot whenever a child drew back from a side it alone held.
   2026-12-30: §2 takes the stretch of a clean child over without a walk of it; a repaint ran the paint of every
-  node of the boundary in view. §4 reads a footprint with no bound in its space by its parts; it took
-  all the clips around it showed.
+  node of the boundary in view. It asks a place within a rounding, and clips by what they show (ADR-0622).
+  §4 reads a footprint with no bound in its space by its parts; it took all the clips around it showed.
 
 ## Context and problem statement
 
@@ -253,7 +253,7 @@ begins in the one around it, how long it is, what the walk learned of the child'
 walk took from outside the child: its origin, the place of its layer space, the paint anchor in
 force and the clips open around it. The next paint of the content copies the stretch whole, its
 chunks shared, its effects, its slots and its followers with it, and calls no render object of the
-subtree, when the child owes no paint work, stands at the same values, and nothing below it may have
+subtree, when the child owes no paint work, stands where it stood, and nothing below it may have
 changed without a mark that reaches it. A boundary queued below the child and a composited-layer
 update are such changes: they set a stretch aside at the points that forget its reach
 ([ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
@@ -267,6 +267,12 @@ each of them would take in a node and a content, and what surrounds the children
 once for all of them. The records no lookup answers with, as those inside a child that left the content,
 go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
 keeps those of about what shows.
+
+A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same when
+they are equal, or when they show all the child reached both when it was painted and now: a viewport's clip
+moves over the rows it scrolls ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §4).
+The place of the layer space and the paint anchor count where the stretch slots a boundary or an anchor is
+in force, since nothing else in it is told of them.
 
 §3. **Paint writes a patch of typed operations, applied all or nothing.**
 

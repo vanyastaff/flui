@@ -1172,7 +1172,9 @@ content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the con
 - the child owes no paint work (`owes_paint_work`), which a mark or a layout anywhere below it in the
   boundary sets on the way up;
 - it stands at the same `Spot`: every field of its `PaintSite` a recording can depend on. `Spot` takes a site
-  apart by name, so a field added to the site does not compile until someone decides whether it counts;
+  apart by name, so a field added to the site does not compile until someone decides whether it counts.
+  Its origin and space count within a rounding, its clips by whether both show all the child reached, and the
+  space and the anchor only where something in the stretch is told of them (`Spot::records_alike`);
 - the stretch is settled. What changes below a child with no mark that reaches it, a queued boundary or a
   composited-layer update, forgets the reach kept over it and unsettles its stretch in the same call
   (`ReachCache`);
@@ -1194,6 +1196,21 @@ stretches inside such a child go at the start of a later pass, when they may be 
 `random_edits::a_retained_scene_is_a_fresh_one_after_random_edits` compares every frame with a fresh owner's;
 `hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is` moves an anchor.
 `flui-layer`'s `tests/splice.rs` holds the copy to a recording of the same entries.
+
+### What a node scrolls is painted in a space that moves
+
+**Rule ([ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)):**
+`PaintContext::in_moved_space(by, f)` puts one `TransformLayer` around what `f` paints and records everything
+in it less `by`. So a child moved by what the space moved by stands where it stood, and its stretch or its slot
+is kept. A walk that keeps a place, a reach or a cull of its own carries it over the edge of the space:
+`Standing::in_moved_space` (origin, layer space, anchor), `ScopeReach::Moved` and `Cull::moved_by`. Whatever is
+read in the window's coordinates, a hit test, a box, a semantics rect, is answered from layout and knows nothing
+of the space.
+
+**What breaks it:** a value a paint reads that is not carried over the edge. It shows as a picture that differs
+between a space and none.
+
+**Tests:** `tests/moved_space.rs`.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 
