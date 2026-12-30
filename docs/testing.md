@@ -1894,7 +1894,7 @@ none of FLUI's drawing:
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
-| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `flui test --review` or `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -2066,7 +2066,8 @@ An author runs them by `flui test` and sets no variable:
 ```sh
 flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
-flui test --goldens   # as above, and an unverified picture fails the run: CI
+flui test --review    # shows each one the last runs found to differ, and takes or refuses it alone
+flui test --goldens   # as `flui test`, and an unverified picture fails the run: CI
 ```
 
 The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on. It takes one that
@@ -2124,6 +2125,38 @@ which image moved and why. When the CI image moves the rasteriser, every pull re
 `goldens.toml` (the engine's, the facade's and the showcase's name one adapter) with the
 lines the failed run printed and takes the artifact's `<name>.actual.png` candidates as the
 references, renamed `<name>.png`.
+
+### What differs waits for a review
+
+A hold that differs leaves the bytes a bless would write, with what it was held to and the numbers, in the store
+`target/flui-pending` ([ADR-0610](adr/ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md)).
+`flui test` ends with `2 changes wait: flui test --review`, and that command, which runs no test, asks of each:
+
+- **accept** writes those bytes over the reference: what was shown, and not what another run would draw. The
+  first golden of a crate is still taken by `flui test --bless`, which writes `goldens.toml`;
+- **refuse** drops them, **skip** leaves them, **quit** leaves the rest;
+- a change whose reference or `goldens.toml` is no longer as the test read it is not taken: run the test
+  again. A test that passes again takes its change away by itself;
+- two tests of one file that disagree are two changes, and taking one makes the other out of date.
+
+Under `CI`, without a terminal, with `--non-interactive` or `--json`, the same is listed, nothing is taken, and
+the command exits 1 while something waits. A run drops no change because it did not come to its test: the review
+says who holds each and how old it is, and one whose test is gone is refused. A frame drawn off the named adapter leaves
+nothing, as a bless takes nothing there.
+
+`cargo nextest run` and an editor leave their changes in the same store once the project names it in
+`.cargo/config.toml`; without the variable nothing waits:
+
+```toml
+[env]
+FLUI_PENDING_REFERENCES = { value = "<your target directory>/flui-pending", relative = true }
+```
+
+A test that makes a difference on purpose, by `try_golden` or `try_expect_layout`, leaves it to be taken as
+any other does, and the review names the test. Give such a hold a reference in a temporary directory: what is
+outside the workspace, or in cargo's directory, is counted and not shown, and once its directory is gone it goes
+a day after it was left.
+
 
 ## CI Expectations
 
