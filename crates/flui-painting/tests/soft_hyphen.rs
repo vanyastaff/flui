@@ -218,7 +218,8 @@ fn a_hyphen_is_as_bold_as_the_text_it_ends() {
     assert!(widths.into_iter().all(|(a, b)| (a - b).abs() < 0.001));
 }
 
-/// What a line with a hyphen is measured to draw, before anything is painted, has the hyphen in it.
+/// What a line with a hyphen is measured to draw holds what it paints, and its ink is not told
+/// before it is painted: the layout has a hidden glyph where the hyphen stands.
 ///
 /// Red-check: take the ink of the text for the ink of the line.
 /// ```diff
@@ -229,14 +230,22 @@ fn a_hyphen_is_as_bold_as_the_text_it_ends() {
 #[test]
 fn a_hyphen_is_measured_with_its_line() {
     let mut ctx = TextContext::new(&fonts());
-    // The first line is the longer one.
-    let mut soft = painter(TextSpan::new("international\u{ad}ly"));
-    let width = width_of("international\u{2010}", &mut ctx) + 0.5;
-    soft.layout(&mut ctx, 0.0, width).expect("lays out");
-    let measured = extent(&mut MeasuringCanvas::new(), &soft);
-    let drawn = painted(&soft).ink_bounds().expect("a face with bounds");
-    assert_eq!(inked(&soft).len(), "international-ly".len());
-    assert!(measured.contains_rect(&drawn), "{measured:?}, {drawn:?}");
+    // The first line is the longer one. The letters of the second do not join.
+    let arabic = "\u{62f}\u{627}\u{631}\u{62f}";
+    for (word, rest, direction) in [
+        ("international", "ly", TextDirection::Ltr),
+        (arabic, "\u{62f}", TextDirection::Rtl),
+    ] {
+        let text = TextSpan::new(format!("{word}\u{ad}{rest}"));
+        let mut soft = painter(text).with_text_direction(direction);
+        let width = width_of(&format!("{word}\u{2010}"), &mut ctx) + 0.5;
+        soft.layout(&mut ctx, 0.0, width).expect("lays out");
+        let measured = extent(&mut MeasuringCanvas::new(), &soft);
+        let drawn = painted(&soft).ink_bounds().expect("a face with bounds");
+        assert_eq!(soft.line_metrics().len(), 2, "{word}");
+        assert!(measured.contains_rect(&drawn), "{measured:?}, {drawn:?}");
+        assert_eq!(soft.ink_bounds(), None, "{word}");
+    }
 }
 
 /// A face without U+2010 ends the line with its hyphen-minus.
