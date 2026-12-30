@@ -1623,9 +1623,14 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
+`crates/flui-widgets/tests/list_model.rs` does it for a mounted `ListView::builder` whose rows have their
+own heights and keys. Scrolls, rows put in, taken out, moved and resized, and a viewport that changes come one
+a frame. At rest the offset lies in its range, the rows in sight follow one another with no gap and reach the
+ends, a scroll moved them by what was asked, and a row that stayed in sight kept its state.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 512 for the lazy list, 1 024 for the Router and the tabs, 4 096 for the text
 controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

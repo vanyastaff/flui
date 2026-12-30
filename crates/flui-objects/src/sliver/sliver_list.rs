@@ -27,6 +27,7 @@
 //! the list measures it, places it and shows it last. Its extent is the list's scroll
 //! obstruction.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -99,6 +100,8 @@ pub struct RenderSliverList {
     // ── virtualization state ─────────────────────────────────────────────────
     /// Protocol-agnostic windowing engine.
     virtualizer: Virtualizer,
+    /// Whether it learned an extent the estimate of the others does not follow yet.
+    learned: Cell<bool>,
 
     /// Logical → dense-slot map rebuilt from parent-data on every pass.
     /// Kept as a field to reuse the allocation across passes.
@@ -155,6 +158,7 @@ impl RenderSliverList {
             announced: AnnouncedSet::of_items(flui_semantics::SemanticsCollectionKind::List),
             default_extent_estimate,
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
+            learned: Cell::new(false),
             slots: KeySlots::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
@@ -333,6 +337,7 @@ impl Clone for RenderSliverList {
             announced: self.announced.clone(),
             default_extent_estimate: self.default_extent_estimate,
             virtualizer: self.virtualizer.clone(),
+            learned: self.learned.clone(),
             slots: KeySlots::new(), // transient: reset each pass
             settlement: AnswerSettlement::new(),
             shown: self.shown.clone(),
@@ -384,6 +389,9 @@ impl RenderSliverList {
         let mut requested = false;
         let mut walk_moves = 0.0;
         let mut demand = ctx.demand_pass(&mut self.demand);
+        let extents = BandExtents::Measured {
+            learned: &self.learned,
+        };
         let WalkedBand {
             mut geometry,
             band,
@@ -396,7 +404,7 @@ impl RenderSliverList {
             &mut self.warned_unbounded,
             &constraints,
             ctx,
-            &BandExtents::Measured,
+            &extents,
             &mut |index| {
                 let outcome = demand.want(index);
                 requested |= matches!(outcome, ChildLayout::Scheduled);
@@ -464,7 +472,7 @@ impl RenderSliverList {
                     }
                 })
             },
-            &BandExtents::Measured,
+            &extents,
             &mut sticky_moves,
         )?;
         // A stuck header the band left, measured for the first time, moves the anchor.
