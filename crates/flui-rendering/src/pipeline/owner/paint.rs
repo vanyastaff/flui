@@ -1418,7 +1418,8 @@ impl PipelineOwner {
         if let Some(record) = kept {
             let patch = patch?;
             let work = &mut *composer.work;
-            work.consumed_updates.extend(patch.consumed.iter().copied());
+            work.consumed_updates
+                .extend_from_slice(&work.patched[patch.consumed.clone()]);
             if patch.layers.is_empty() {
                 return None;
             }

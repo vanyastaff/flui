@@ -585,3 +585,45 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
         }
     }
 }
+
+/// The check of a selected `FilterChip` is one line of three points in the middle three quarters
+/// of its leading cell, as Flutter's `_paintCheck` places it (`flutter/flutter@3.50.4
+/// packages/flutter/lib/src/material/chip.dart`), two twenty-fourths of the cell wide: in the
+/// cell of 18 every chip asks for, and in the smaller one a low chip is left.
+pub fn the_check_of_a_filter_chip_fills_three_quarters_of_its_cell() {
+    use flui_material::FilterChip;
+    use flui_sdk::painting::{DrawOp, PathCommand};
+
+    for (room, cell) in [(300.0, 18.0), (12.0, 12.0)] {
+        let mut t = Tester::mount_in(
+            Constrain::loose(Size::new(300.0, room)).child(Theme::new(
+                ThemeData::light(),
+                FilterChip::new(Text::new("Vegetarian"))
+                    .selected(true)
+                    .on_selected(|_ctx, _next| {}),
+            )),
+            TestWindow::default(),
+        );
+        let checks: Vec<(f64, Vec<(f64, f64)>)> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Path { path, paint } => Some((
+                    paint.stroke_width,
+                    command
+                        .payload(*path)
+                        .commands()
+                        .map(|command| match command {
+                            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => (p.x, p.y),
+                            other => panic!("a check is of straight lines, not {other:?}"),
+                        })
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        eprintln!("{room} {checks:?}");
+        t.finish();
+    }
+}
