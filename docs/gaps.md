@@ -1311,9 +1311,8 @@ A `BackdropFilter` with a `GlassLens` bends what lies behind its rim
 - two panes that near each other do not flow into one shape;
 - on a translucent surface, an opacity group or a transparent window, the page is seen twice: under the
   pane and bent in it;
-- `lens_readback.rs` has run on lavapipe and, over Direct3D 12 and Vulkan, on an RTX 3070 Ti and a
-  UHD 770: Metal and WebGL2 in a browser are owed, and on a mobile Vulkan driver the test itself: there
-  the panes of the gallery were looked at (Galaxy S21, Adreno, 2026-12-29).
+- `lens_readback.rs` has run on lavapipe, over Direct3D 12 and Vulkan on an RTX 3070 Ti and a UHD 770, and
+  over Vulkan on a Galaxy S21 (Adreno, 2026-12-29): Metal and WebGL2 in a browser are owed.
 
 ### A path as tiles: what is left
 
