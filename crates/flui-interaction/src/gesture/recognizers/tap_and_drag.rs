@@ -811,6 +811,10 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
             && down.global.position().is_some())
         .then_some(super::recognizer::DownTake::Press)
     }
+    /// Its taps are counted, and a drag may follow the last.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::DOUBLE_TAP | flui_foundation::PointerGestures::DRAG
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         if self.takes_down(down).is_none() {
             return;

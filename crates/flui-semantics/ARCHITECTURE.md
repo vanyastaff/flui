@@ -1081,6 +1081,9 @@ panel), nor is one a clip hides whole, which is published hidden and no agent re
 An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
 barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
 tab, an option or a check box with no handler is not judged.
+`no_alternative` (`audit_no_alternative`, ADR-0596) judges claims its caller reads from the detectors: an element, the
+gestures taken on it, and whether the detector holds it. The way from the element to the root answers each kind of
+gesture by the kinds of action it meets, up to a scroll view, a dialog or a popup, past which only a scroll answers.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the

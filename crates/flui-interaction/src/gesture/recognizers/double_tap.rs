@@ -383,6 +383,9 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
         (is_primary_down(down.local) && down.local.position().is_some())
             .then_some(super::recognizer::DownTake::Press)
     }
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::DOUBLE_TAP
+    }
     fn add_pointer(&self, dispatch: PointerDispatch<'_>) {
         if self.takes_down(dispatch).is_none() {
             return;

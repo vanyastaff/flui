@@ -38,6 +38,7 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod no_alternative;
 mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
@@ -345,6 +346,8 @@ mod selection_area_handles;
 )]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[path = "selection_area_keys.rs"]
+mod selection_area_keys;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -455,6 +458,8 @@ mod unchanged_child;
 mod url_owner;
 #[path = "varied_extent_list.rs"]
 mod varied_extent_list;
+#[path = "video.rs"]
+mod video;
 #[path = "visibility.rs"]
 mod visibility;
 #[path = "visibility_observer.rs"]

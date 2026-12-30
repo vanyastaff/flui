@@ -4,7 +4,7 @@
 use std::iter::zip;
 
 use super::{clip_frames::Stage, *};
-use crate::tests::support::shaped_paragraph;
+use crate::tests::support::shaped_and_filled;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
 use flui_painting::{
     BlurSigma, BoxShadowSide, FontCollection, ShapedParagraph,
@@ -31,13 +31,13 @@ fn fill(red: u8, green: u8, blue: u8) -> Paint {
 /// The texture of an application, which [`Stage::lend`] fills.
 const TEXTURE: TextureId = TextureId::new(10);
 
-fn styled(text: &str, style: TextStyle) -> Arc<ShapedParagraph> {
+fn styled(text: &str, style: TextStyle) -> (Arc<ShapedParagraph>, flui_painting::GlyphFill) {
     let text = TextSpan::styled(text.to_owned(), style.with_font_size(20.0));
-    shaped_paragraph(&FontCollection::new(), text)
+    shaped_and_filled(&FontCollection::new(), text)
 }
 
 fn words(text: &str) -> Arc<ShapedParagraph> {
-    styled(text, TextStyle::new())
+    styled(text, TextStyle::new()).0
 }
 
 /// A page and a card on it, which hide what is painted before them.
@@ -81,7 +81,7 @@ fn kinds() -> Vec<(&'static str, Draw)> {
     let masked = opaque.clone();
     let text = words("Turned");
     let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
-    let shaded_text = styled("Shaded", TextStyle::new().with_gradient(gradient));
+    let (shaded_text, shade) = styled("Shaded", TextStyle::new().with_gradient(gradient));
     let elliptical = RRect::from_rect_and_corners(
         area,
         Radius::elliptical(30.0, 10.0),
@@ -116,7 +116,7 @@ fn kinds() -> Vec<(&'static str, Draw)> {
         (
             "text in a gradient",
             Box::new(move |painter| {
-                painter.draw_paragraph(&shaded_text, Point::new(0.0, 0.0), Color::BLACK);
+                painter.draw_paragraph(&shaded_text, Point::ZERO, shade.clone());
             }),
         ),
         (

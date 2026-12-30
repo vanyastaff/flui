@@ -373,6 +373,10 @@ fn navigation_contracts() {
             route::cupertino_app_page_pops_on_an_edge_swipe_through_the_tester,
         ),
         (
+            "route::the back swipe of a page is no finding and a card on it is",
+            route::the_back_swipe_of_a_page_is_no_finding_and_a_card_on_it_is,
+        ),
+        (
             "tab_scaffold::a tab that leaves with the focus gives it back",
             tab_scaffold::a_tab_that_leaves_with_the_focus_gives_it_back,
         ),

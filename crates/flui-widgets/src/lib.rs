@@ -142,6 +142,7 @@ mod swipe;
 mod text;
 mod transitions;
 mod value_listenable_builder;
+mod video;
 mod web_page;
 mod widget_state;
 mod wrap;
@@ -395,6 +396,7 @@ pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilde
 // The interactive-state vocabulary a widget's visual properties can vary
 // over (hover/focus/press/…) — see the module's own docs for named
 // deferrals.
+pub use video::{Video, VideoProgress, VideoProgressState, VideoView, VideoViewState};
 pub use web_page::{WebPage, WebView, WebViewState};
 pub use widget_state::{
     WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,

@@ -632,6 +632,9 @@ impl flui::interaction::GestureRecognizer for DistanceRecognizer {
         Some(flui::interaction::DownTake::Motion)
     }
 
+    fn gestures(&self) -> flui::interaction::PointerGestures {
+        flui::interaction::PointerGestures::DRAG
+    }
     fn add_pointer(&self, dispatch: flui::interaction::PointerDispatch<'_>) {
         self.contact
             .begin(dispatch, &flui::interaction::GestureSettings::default())

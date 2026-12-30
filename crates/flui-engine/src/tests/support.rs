@@ -55,6 +55,16 @@ pub(crate) fn shaped_lines(count: usize) -> Arc<ShapedParagraph> {
 /// engine.
 #[cfg(feature = "testing")]
 pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<ShapedParagraph> {
+    shaped_and_filled(fonts, text).0
+}
+
+/// [`shaped_paragraph`] with the fill of the whole text, which its style names: a gradient lies there
+/// and not in the paragraph.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_and_filled(
+    fonts: &FontCollection,
+    text: TextSpan,
+) -> (Arc<ShapedParagraph>, flui_painting::GlyphFill) {
     use flui_foundation::{TextDirection, geometry::Offset};
     use flui_painting::{Canvas, DrawOp, TextContext, TextPainter};
 
@@ -70,7 +80,9 @@ pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<Sh
         .finish()
         .iter()
         .find_map(|command| match &command.op {
-            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            DrawOp::Paragraph {
+                paragraph, fill, ..
+            } => Some((Arc::clone(paragraph), fill.clone())),
             _ => None,
         })
         .expect("public paint records the paragraph")

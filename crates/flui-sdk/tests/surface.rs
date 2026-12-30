@@ -661,6 +661,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_interaction::gesture::ObserverHandle;",
         "pub use flui_interaction::gesture::PanClaim;",
         "pub use flui_interaction::gesture::PhysicalEdge;",
+        "pub use flui_interaction::gesture::PointerGestures;",
         "pub use flui_interaction::gesture::PrimaryContact;",
         "pub use flui_interaction::gesture::RejectionReason;",
         "pub use flui_interaction::gesture::SequencedBranch;",

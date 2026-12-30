@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-21)
 - **Date:** 2026-12-21
+- **Revised:** 2026-12-30: the noise of a gradient does not depend on the rect (ADR-0525 §4).
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   for the area a `Four` pass covers only: its rejection of option 10, and §3's rule that the
   attachment of a pass with a tessellated edge has the size of its target (of its damage rect in a
@@ -97,7 +98,6 @@ store of the target, and WebGPU and GLES do not say. It also stays for:
 - Bad, because the weights are fitted on two GPUs, and an adapter's type stands for its bandwidth.
 - Neutral, because the hard side of a rotated image (ADR-0559 §3) takes the sample mask's coverage only where it
   crosses a rect; outside, it is drawn as in a pass without a path.
-- Neutral, because a gradient's dither pattern starts at a rect's corner inside it, within 1/255.
 - Neutral, because a rect places its vertices from its own corner, where `f32` rounds them apart from
   the whole target's: a vertex at the boundary of two subpixel steps may take the other one, which
   can move a sample. On lavapipe one edge pixel of 43 464 differed, by 13/255, over a triangle and

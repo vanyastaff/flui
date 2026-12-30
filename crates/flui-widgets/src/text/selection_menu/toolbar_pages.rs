@@ -321,6 +321,7 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
         let pager = Rc::clone(&self.pager);
         let row = GestureDetector::new()
+            .gestures_offered_by("the back and next buttons of the row")
             .drag(DragSlot::horizontal().on_end(move |_ctx, details| {
                 let velocity = details.fling_velocity().pixels_per_second.dx;
                 if let Some(step) = swiped(velocity, direction) {

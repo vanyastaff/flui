@@ -43,7 +43,7 @@ use crate::interaction::actions::{
     ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
     CopySelectionTextIntent, CutInFieldIntent, DismissIntent, EnclosingActions, FocusRecord,
     PasteTextIntent, SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action,
-    layered_chain,
+    layered_chain, shared_action,
 };
 use crate::scroll::ScrollReveal;
 use crate::support::command_modifiers;
@@ -90,6 +90,7 @@ use field_semantics::FieldSemantics;
 pub(crate) use key_handler::is_word_jump_modifier;
 use key_handler::{KeptByTheField, KeyRules, build_key_handler, is_field_cut};
 pub(super) use line_keys::admitted;
+pub(crate) use line_keys::is_apple;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};
@@ -1305,13 +1306,15 @@ impl EditableTextState {
         {
             return;
         }
-        let action = self.clipboard_action();
+        // One action answers several intents, and is made once.
+        let clipboard = Rc::new(self.clipboard_action());
+        let kept = Rc::new(KeptByTheField);
         let chain = layered_chain(
             enclosing.clone(),
             Rc::new(vec![
-                erased_action::<CopySelectionTextIntent>(action.clone()),
-                erased_action::<CutInFieldIntent>(action.clone()),
-                erased_action::<PasteTextIntent>(action),
+                shared_action::<CopySelectionTextIntent, _>(&clipboard),
+                shared_action::<CutInFieldIntent, _>(&clipboard),
+                shared_action::<PasteTextIntent, _>(&clipboard),
                 erased_action::<SelectAllTextIntent>(self.select_all_action()),
                 erased_action::<TextHistoryIntent>(self.history_action()),
                 erased_action::<AppleTextKeyIntent>(self.apple_text_keys()),
@@ -1319,9 +1322,9 @@ impl EditableTextState {
                     field: Rc::clone(&self.spelling),
                     edits: self.edit_observer(),
                 }),
-                erased_action::<ActivateIntent>(KeptByTheField),
-                erased_action::<ActivationPressIntent>(KeptByTheField),
-                erased_action::<DismissIntent>(KeptByTheField),
+                shared_action::<ActivateIntent, _>(&kept),
+                shared_action::<ActivationPressIntent, _>(&kept),
+                shared_action::<DismissIntent, _>(&kept),
                 erased_action::<ShowContextMenuIntent>(ShowSelectionMenu::new(
                     self.touch_handles.menu(),
                     enclosing.as_ref(),

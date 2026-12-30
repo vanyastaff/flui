@@ -369,10 +369,10 @@ impl TextContext {
         if let Some(alignment) = alignment
             && !cutting.as_ref().is_some_and(|cutting| cutting.is_hard())
         {
-            // The last line of a cut text runs on to its hard break.
+            // A cut line runs on to its hard break; one the box has whole is broken as the others are.
             let above = match &cutting {
-                Some(_) => kept.count.saturating_sub(1),
-                None => usize::MAX,
+                Some(cutting) if !cutting.lines.is_empty() => kept.count - cutting.lines.len(),
+                _ => usize::MAX,
             };
             let aligned = Some((alignment, alignment_width));
             let text = shaped.text.clone();
@@ -399,6 +399,8 @@ impl TextContext {
         });
         // Its lines may be others than the ones the box was found of.
         shaped.ink = OnceLock::new();
+        // A line edge shapes the clusters beside it anew, a mark away from its letter among them.
+        shaped.overhang = OnceLock::new();
         shaped.has_broken |= shaped.laid_out().len() > 1;
         let mut layout = ParagraphLayout {
             shaping,

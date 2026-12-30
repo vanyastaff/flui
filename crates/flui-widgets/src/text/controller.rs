@@ -1167,7 +1167,8 @@ impl TextEditingController {
     // Undo and redo
     // =========================================================================
 
-    /// Undo the newest step: letters typed one after another up to the next word, characters
+    /// Undo the newest step: letters typed one after another up to the next word, with what the
+    /// first of them was typed over, characters
     /// deleted one after another, or one paste, replacement, or text an input method committed.
     /// The selection goes back to what it was before the step. Whether anything was undone: not
     /// with nothing left to undo, and not while an input method composes.
@@ -1178,7 +1179,8 @@ impl TextEditingController {
     /// their text.
     ///
     /// A placeholder a step took out comes back with the id and the content it had. One that is
-    /// inserted or removed is a step of its own, joined to none of the letters beside it.
+    /// inserted or removed is a step of its own, joined to none of the letters beside it, but for
+    /// one a letter was typed over, which is in the step of that letter.
     pub fn undo(&self) -> bool {
         self.travel(EditHistory::undo)
     }

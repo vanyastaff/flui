@@ -98,7 +98,8 @@ follower's chain being counted: **Unasserted:** no test pins this.
 
 Both anchors, the follower's own `size` and its `LeaderClip` live on the layer so
 `FollowerLayer::linked_offset` (`Alignment::along_size` on both rectangles, plus
-`target_offset`, in the leader's coordinates) and the clip test run from the layer tree alone —
+`target_offset`, less the place its subtree is painted from, `FollowerLayer::origin`, in the
+leader's coordinates) and the clip test run from the layer tree alone. It is
 the same transform the GPU walk, the damage producers, the annotation lookup and the follower
 hit-test side table all read. Anchors outside `[-1, 1]` are legal off-rectangle pivots. Under
 `LeaderClip::Hide` the leader's anchor point is mapped up the leader's chain and tested against
@@ -225,8 +226,8 @@ that path; the height grows by one new root per level when a slot passes the cap
 lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, tables of the
 same shape index link layers (leaders and followers by `LayerLink`), texture users (by
 `TextureId`) and the nodes whose content holds what a pass looks for: an effect that reads outside
-itself, a track, a follower, an annotated region or a native view (`src/scene/holders.rs`). Versions share the
-last ones, all of them behind one count, until a patch adds or takes out a node that holds one.
+itself, a track, a follower, an annotated region or a native view (`src/scene/holders.rs`). One of the
+last is written only as a node comes to hold its feature or holds it no more.
 
 A node is a `SceneNodeId`: its owner's `Lineage` and a generational slot key the `SceneOwner`
 mints through `GenSlots`. Minting advances the slot's generation, so an id of a patch never

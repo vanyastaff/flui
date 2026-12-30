@@ -345,7 +345,7 @@ fn a_gradient_leaves_srgb_no_further_than_its_colors() {
                 let expected = over_white(ramp.color_at((f64::from(x) + 0.5) / ACROSS));
                 assert!(
                     (pixel.iter().zip(expected)).all(|(shown, expected)| {
-                        // Half a step of the dither, and the rounding of a half float.
+                        // The dither, 0.4 of a step, and the rounding of a half float.
                         (shown - expected).abs() < 0.004
                     }),
                     "{pair:?}, {alpha:?}, a mesh {meshed}: {pixel:?} at {x}, the ramp is {expected:?}"

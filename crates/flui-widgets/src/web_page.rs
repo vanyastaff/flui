@@ -7,14 +7,14 @@ use std::rc::Rc;
 
 use flui_foundation::{CreationSite, Subscription, ValueKey};
 use flui_interaction::focus::FocusNode;
-use flui_platform::Unsupported;
 use flui_platform::http::HttpUrl;
 use flui_platform::launch::LauncherCapability;
 use flui_platform::native_view::NativeViewEvent;
 use flui_platform::web_page::{
     HeldPage, Loading, PageEngine, PageMessage, PageShowing, PageState, PageStep, PageTarget,
-    Refusals, Shown, TextTooLong, Told, WebPageCapability, WebPageRules,
+    Refusals, Shown, TextTooLong, WebPageCapability, WebPageRules,
 };
+use flui_platform::{Told, Unsupported};
 use flui_view::UnmountHook;
 use flui_view::handler::value_callback;
 use flui_view::prelude::*;
@@ -32,7 +32,8 @@ use crate::NativeView;
 ///
 /// ```
 /// use flui_platform::http::HttpUrl;
-/// use flui_platform::web_page::{Told, WebPageRules};
+/// use flui_platform::Told;
+/// use flui_platform::web_page::WebPageRules;
 /// use flui_widgets::prelude::*;
 /// use flui_widgets::{WebPage, WebView};
 ///

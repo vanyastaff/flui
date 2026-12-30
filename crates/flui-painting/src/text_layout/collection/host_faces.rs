@@ -7,6 +7,7 @@ use flui_foundation::panic::catch;
 use super::embedded::EMBEDDED_ICON_FAMILIES;
 use crate::text_layout::fallback_chain::{install_into, resolve};
 use crate::text_layout::host::{HostData, HostFaces};
+use crate::text_layout::registered_faces::RegisteredFaces;
 
 /// How [`feed_host_faces`] registers each source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub(super) fn feed_host_faces(
     collection: &mut parley::fontique::Collection,
     host: &HostFaces,
     registration: Registration,
+    registered: &RegisteredFaces,
 ) -> bool {
     use std::collections::HashMap;
 
@@ -125,7 +127,7 @@ pub(super) fn feed_host_faces(
         }
     }
     let order = resolve(&host.system, collection);
-    let reordered = install_into(&host.chain, &order, collection);
+    let reordered = install_into(&host.chain, &order, collection, registered);
     // The span above records how long the feed took; no clock is read here,
     // since `std::time::Instant` panics on wasm32-unknown-unknown.
     tracing::debug!(

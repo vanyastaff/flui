@@ -20,11 +20,12 @@ mod words;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_platform::Told;
 use flui_platform::http::HttpUrl;
 use flui_platform::native_view::{FocusSide, NativeViewEvents, NativeViewMounting};
 use flui_platform::web_page::{
     EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, NavigationId, PageFacts,
-    PageStep, PageTarget, Shown, Told, WebPageEngine,
+    PageStep, PageTarget, Shown, WebPageEngine,
 };
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol as _;

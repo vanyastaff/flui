@@ -368,6 +368,9 @@ fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
     // margin: `[25, 39)` for width 3 at `x = 32.0` and `[29, 36)` for width 0
     // at `x = 32.5`. `halo_dx` samples strictly past that unblurred damage box:
     // `x = 39` (`dx = 7`) and `x = 36` (`dx = 4`).
+    // A card rounds the tail of a blur its own way: the hairline's halo there is 248 of green on an
+    // RTX 3070 Ti, where one cut off is 255.
+    const HALO: u8 = 252;
     for (label, width, sigma, points, halo_dx) in [
         ("width 3", 3.0, 5.0, &wide_points, 7_u32),
         ("hairline width 0", 0.0, 3.0, &hairline_points, 4_u32),
@@ -420,7 +423,7 @@ fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
 
         let initial = capture.read_rgba().expect("initial readback");
         assert!(
-            px(&initial, 32 + halo_dx, 32)[1] < 248,
+            px(&initial, 32 + halo_dx, 32)[1] < HALO,
             "{label}: precondition: blur halo is visible past unblurred reach at ({}, 32), got {:?}",
             32 + halo_dx,
             px(&initial, 32 + halo_dx, 32)
@@ -452,7 +455,7 @@ fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
             32 + halo_dx
         );
         assert!(
-            px(&partial, 32 + halo_dx, 92)[1] < 248,
+            px(&partial, 32 + halo_dx, 92)[1] < HALO,
             "{label}: new blur halo at ({}, 92) is painted unclipped, got {:?}",
             32 + halo_dx,
             px(&partial, 32 + halo_dx, 92)
