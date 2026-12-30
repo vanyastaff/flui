@@ -15,8 +15,9 @@
 //! as a whole, runs and selection together, and reported.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use smol_str::SmolStr;
 
 use crate::identity::AccessibilityNodeId;
@@ -79,13 +80,14 @@ pub struct TextRunParts {
     /// The run's text: the mask, for a field that hides its input. Read
     /// through [`TextRun::text`] once the run is built.
     pub(crate) text: SmolStr,
-    /// Where the run starts in the field's value, in bytes.
+    /// Where the run starts, in bytes of what it is counted from: a [`TextBlock`], or the whole
+    /// value for [`TextContent::try_new`].
     pub start: usize,
-    /// The visual line the run lies on, from 0.
+    /// The visual line the run lies on, counted from the same place.
     pub line: usize,
     /// The run's direction.
     pub direction: TextDirection,
-    /// The run's bounds, in the field's coordinate space.
+    /// The run's bounds, from the same origin.
     pub rect: Rect<f64>,
     /// Each character's length in UTF-8 bytes, in logical order.
     pub character_lengths: Vec<u8>,
@@ -176,8 +178,9 @@ pub enum TextRunError {
         /// The run.
         run: usize,
     },
-    /// A run lies on an earlier line than the one before it.
-    #[error("run {run} lies on an earlier line than the run before it")]
+    /// A run lies on an earlier line than the one before it, or a block starts on the line the
+    /// block before it ends on.
+    #[error("run {run} lies on an earlier line than it may after the run before it")]
     LinesDecrease {
         /// The run.
         run: usize,
@@ -201,7 +204,8 @@ pub enum TextRunError {
 }
 
 /// One run a field publishes: built with [`TextRun::try_new`], which checks
-/// it against AccessKit's model.
+/// it against AccessKit's model, and read where its text places it
+/// ([`PlacedTextRun`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRun {
     parts: TextRunParts,
@@ -267,85 +271,229 @@ impl TextRun {
         Ok(Self { parts })
     }
 
+    fn byte_range(&self) -> Range<usize> {
+        self.parts.start..self.parts.start + self.parts.text.len()
+    }
+}
+
+/// A stretch of whole lines of a text as runs, counted from its own first byte, line and origin.
+///
+/// It is shared and never changes: a text that is edited describes itself again by the blocks
+/// the edit left alone and new ones for the rest, and a block it holds as before costs no look at
+/// its runs, whether they are given identities or published.
+#[derive(Debug, Clone)]
+pub struct TextBlock(Arc<Runs>);
+
+#[derive(Debug)]
+struct Runs {
+    runs: Box<[TextRun]>,
+    /// The box around every run.
+    bounds: Rect<f64>,
+}
+
+impl TextBlock {
+    /// The block of `runs`.
+    ///
+    /// # Errors
+    ///
+    /// [`TextRunError::NoRuns`], [`TextRunError::RunsNotContiguous`] or
+    /// [`TextRunError::LinesDecrease`].
+    pub fn try_new(runs: Vec<TextRun>) -> Result<Self, TextRunError> {
+        let bounds = runs
+            .iter()
+            .map(|run| run.parts.rect)
+            .reduce(|one, other| {
+                Rect::from_ltrb(
+                    one.left().min(other.left()),
+                    one.top().min(other.top()),
+                    one.right().max(other.right()),
+                    one.bottom().max(other.bottom()),
+                )
+            })
+            .ok_or(TextRunError::NoRuns)?;
+        let mut end = 0;
+        let mut line = 0;
+        for (run, text) in runs.iter().enumerate() {
+            if text.parts.start != end {
+                return Err(TextRunError::RunsNotContiguous { run });
+            }
+            if text.parts.line < line {
+                return Err(TextRunError::LinesDecrease { run });
+            }
+            end = text.byte_range().end;
+            line = text.parts.line;
+        }
+        Ok(Self(Arc::new(Runs {
+            runs: runs.into_boxed_slice(),
+            bounds,
+        })))
+    }
+
+    /// The block in a text: its first byte at `start`, its first line at `line` and its origin at
+    /// `offset`.
+    #[must_use]
+    pub fn at(self, start: usize, line: usize, offset: Offset) -> PlacedTextBlock {
+        PlacedTextBlock {
+            block: self,
+            start,
+            line,
+            offset,
+            first_run: 0,
+        }
+    }
+
+    /// How many runs it holds, one at least.
+    #[must_use]
+    pub fn run_count(&self) -> usize {
+        self.0.runs.len()
+    }
+
+    /// The text of each run, in order.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.0.runs.iter().map(|run| run.parts.text.as_str())
+    }
+
+    /// Whether `self` and `other` are one block, as two texts that share it hold it. Two blocks
+    /// built apart are not, though their runs be equal.
+    #[must_use]
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn last(&self) -> &TextRunParts {
+        let last = self.0.runs.last();
+        &last.expect("BUG: a block holds a run").parts
+    }
+}
+
+impl PartialEq for TextBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(other) || self.0.runs == other.0.runs
+    }
+}
+
+/// A [`TextBlock`] where a text has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedTextBlock {
+    block: TextBlock,
+    /// The byte of the text its runs count from.
+    start: usize,
+    /// The line of the text its runs count from.
+    line: usize,
+    offset: Offset,
+    /// How many runs of the text are before it.
+    first_run: usize,
+}
+
+impl PlacedTextBlock {
+    /// The block.
+    #[must_use]
+    pub fn block(&self) -> &TextBlock {
+        &self.block
+    }
+
+    fn runs(&self) -> impl DoubleEndedIterator<Item = PlacedTextRun<'_>> + Clone {
+        let at = move |run| PlacedTextRun { run, at: self };
+        self.block.0.runs.iter().map(at)
+    }
+
+    /// The block `by` further, or `None` where an edge of it is not finite.
+    fn moved(&self, by: Offset) -> Option<Self> {
+        let offset = self.offset + by;
+        let bounds = self.block.0.bounds.translate_offset(offset);
+        [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+            .iter()
+            .all(|edge| edge.is_finite())
+            .then(|| Self {
+                offset,
+                ..self.clone()
+            })
+    }
+}
+
+/// A run of a text, where the text has it.
+#[derive(Debug, Clone, Copy)]
+pub struct PlacedTextRun<'a> {
+    run: &'a TextRun,
+    at: &'a PlacedTextBlock,
+}
+
+impl<'a> PlacedTextRun<'a> {
     /// The run's text.
     #[must_use]
-    pub fn text(&self) -> &str {
-        &self.parts.text
+    pub fn text(&self) -> &'a str {
+        &self.run.parts.text
     }
 
     /// Its bytes in the field's value.
     #[must_use]
     pub fn byte_range(&self) -> Range<usize> {
-        self.parts.start..self.parts.start + self.parts.text.len()
+        let range = self.run.byte_range();
+        self.at.start + range.start..self.at.start + range.end
     }
 
     /// The visual line it lies on.
     #[must_use]
     pub fn line(&self) -> usize {
-        self.parts.line
+        self.at.line + self.run.parts.line
     }
 
     /// Its direction.
     #[must_use]
     pub fn direction(&self) -> TextDirection {
-        self.parts.direction
+        self.run.parts.direction
     }
 
     /// Its bounds in the field's coordinate space.
     #[must_use]
     pub fn rect(&self) -> Rect<f64> {
-        self.parts.rect
+        self.run.parts.rect.translate_offset(self.at.offset)
     }
 
     /// Each character's length in UTF-8 bytes.
     #[must_use]
-    pub fn character_lengths(&self) -> &[u8] {
-        &self.parts.character_lengths
+    pub fn character_lengths(&self) -> &'a [u8] {
+        &self.run.parts.character_lengths
     }
 
     /// Each character's offset from the run's start edge.
     #[must_use]
-    pub fn character_positions(&self) -> &[f32] {
-        &self.parts.character_positions
+    pub fn character_positions(&self) -> &'a [f32] {
+        &self.run.parts.character_positions
     }
 
     /// Each character's advance.
     #[must_use]
-    pub fn character_widths(&self) -> &[f32] {
-        &self.parts.character_widths
+    pub fn character_widths(&self) -> &'a [f32] {
+        &self.run.parts.character_widths
     }
 
     /// The characters that start a word.
     #[must_use]
-    pub fn word_starts(&self) -> &[u8] {
-        &self.parts.word_starts
+    pub fn word_starts(&self) -> &'a [u8] {
+        &self.run.parts.word_starts
     }
 
     /// How many characters it holds.
     #[must_use]
     pub fn character_count(&self) -> usize {
-        self.parts.character_lengths.len()
+        self.run.parts.character_lengths.len()
     }
 
     /// The byte of the field's value before `character`, or after the last
     /// character when `character` is the count.
     fn byte_offset(&self, character: usize) -> Option<usize> {
-        let lengths = self.parts.character_lengths.get(..character)?;
-        Some(
-            self.parts.start
-                + lengths
-                    .iter()
-                    .map(|&length| usize::from(length))
-                    .sum::<usize>(),
-        )
+        let lengths = self.character_lengths().get(..character)?;
+        let before: usize = lengths.iter().map(|&length| usize::from(length)).sum();
+        Some(self.byte_range().start + before)
     }
 
     /// The character that starts at byte `byte` of the field's value, or the
     /// count when `byte` is the run's end. `None` inside a character or
     /// outside the run.
     fn character_at(&self, byte: usize) -> Option<usize> {
-        let mut at = self.parts.start;
-        for (character, &length) in self.parts.character_lengths.iter().enumerate() {
+        let mut at = self.byte_range().start;
+        for (character, &length) in self.character_lengths().iter().enumerate() {
             if at == byte {
                 return Some(character);
             }
@@ -362,9 +510,11 @@ impl TextRun {
 /// node to sit on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextContent {
-    runs: Box<[TextRun]>,
+    /// One at least.
+    blocks: Box<[PlacedTextBlock]>,
     selection: Option<TextRunSelection>,
-    identities: Option<Box<[AccessibilityNodeId]>>,
+    /// A list a block.
+    identities: Option<Box<[Arc<[SemanticsRegionId]>]>>,
 }
 
 impl TextContent {
@@ -372,26 +522,41 @@ impl TextContent {
     ///
     /// # Errors
     ///
-    /// [`TextRunError::NoRuns`], [`TextRunError::RunsNotContiguous`] or
-    /// [`TextRunError::LinesDecrease`].
+    /// Those of [`TextBlock::try_new`].
     pub fn try_new(runs: Vec<TextRun>) -> Result<Self, TextRunError> {
-        if runs.is_empty() {
+        Self::of_blocks(vec![TextBlock::try_new(runs)?.at(0, 0, Offset::ZERO)])
+    }
+
+    /// The content of `blocks`, with no selection. An error counts the runs through the whole text.
+    ///
+    /// # Errors
+    ///
+    /// [`TextRunError::NoRuns`], [`TextRunError::RunsNotContiguous`],
+    /// [`TextRunError::LinesDecrease`] or [`TextRunError::NonFiniteGeometry`].
+    pub fn of_blocks(mut blocks: Vec<PlacedTextBlock>) -> Result<Self, TextRunError> {
+        if blocks.is_empty() {
             return Err(TextRunError::NoRuns);
         }
-        let mut end = 0;
-        let mut line = 0;
-        for (run, text) in runs.iter().enumerate() {
-            if text.byte_range().start != end {
+        let (mut run, mut end, mut line) = (0, 0, 0);
+        for block in &mut blocks {
+            if block.start != end {
                 return Err(TextRunError::RunsNotContiguous { run });
             }
-            if text.line() < line {
+            // A run links to the ones on its line, and a block is read alone.
+            if run > 0 && block.line + block.block.0.runs[0].parts.line <= line {
                 return Err(TextRunError::LinesDecrease { run });
             }
-            end = text.byte_range().end;
-            line = text.line();
+            if block.moved(Offset::ZERO).is_none() {
+                return Err(TextRunError::NonFiniteGeometry);
+            }
+            block.first_run = run;
+            run += block.block.run_count();
+            let last = block.block.last();
+            end = block.start + last.start + last.text.len();
+            line = block.line + last.line;
         }
         Ok(Self {
-            runs: runs.into_boxed_slice(),
+            blocks: blocks.into_boxed_slice(),
             selection: None,
             identities: None,
         })
@@ -410,35 +575,63 @@ impl TextContent {
         Ok(self)
     }
 
-    /// This content published under `identities`, one per run in order: the
-    /// pipeline assigns them from the presentation's identity source.
+    /// This content published under `identities`, a list a block with one per
+    /// run in order: the pipeline assigns them from the presentation's identity
+    /// source, and gives a block it had before the list it had.
     ///
     /// # Errors
     ///
     /// [`TextRunError::IdentityCountMismatch`].
     pub fn with_run_identities(
         mut self,
-        identities: Vec<SemanticsRegionId>,
+        identities: Vec<Arc<[SemanticsRegionId]>>,
     ) -> Result<Self, TextRunError> {
-        if identities.len() != self.runs.len() {
+        let counts = self.blocks.iter().map(|block| block.block.run_count());
+        if !counts.eq(identities.iter().map(|ids| ids.len())) {
             return Err(TextRunError::IdentityCountMismatch {
-                runs: self.runs.len(),
-                identities: identities.len(),
+                runs: self.run_count(),
+                identities: identities.iter().map(|ids| ids.len()).sum(),
             });
         }
-        self.identities = Some(
-            identities
-                .into_iter()
-                .map(SemanticsRegionId::accessibility_id)
-                .collect(),
-        );
+        self.identities = Some(identities.into_boxed_slice());
         Ok(self)
     }
 
-    /// The runs, in order.
+    /// The blocks, in order.
     #[must_use]
-    pub fn runs(&self) -> &[TextRun] {
-        &self.runs
+    pub fn blocks(&self) -> &[PlacedTextBlock] {
+        &self.blocks
+    }
+
+    /// The runs, in order.
+    pub fn runs(&self) -> impl DoubleEndedIterator<Item = PlacedTextRun<'_>> + Clone {
+        self.blocks.iter().flat_map(PlacedTextBlock::runs)
+    }
+
+    /// How many runs it holds, one at least.
+    #[must_use]
+    pub fn run_count(&self) -> usize {
+        let last = self.blocks.last();
+        last.map_or(0, |block| block.first_run + block.block.run_count())
+    }
+
+    /// Run `index`, or `None` past the last one.
+    #[must_use]
+    pub fn run(&self, index: usize) -> Option<PlacedTextRun<'_>> {
+        let (at, within) = self.place_of(index)?;
+        let at = &self.blocks[at];
+        let run = &at.block.0.runs[within];
+        Some(PlacedTextRun { run, at })
+    }
+
+    /// The block that holds run `index`, and the run in it.
+    fn place_of(&self, index: usize) -> Option<(usize, usize)> {
+        let after = self
+            .blocks
+            .partition_point(|block| block.first_run <= index);
+        let at = after.checked_sub(1)?;
+        let within = index - self.blocks[at].first_run;
+        (within < self.blocks[at].block.run_count()).then_some((at, within))
     }
 
     /// The selection, if any.
@@ -447,10 +640,49 @@ impl TextContent {
         self.selection
     }
 
-    /// The identities the runs publish under, once assigned.
+    /// The identities the runs publish under, in order, once assigned.
+    pub fn run_identities(
+        &self,
+    ) -> Option<impl DoubleEndedIterator<Item = AccessibilityNodeId> + Clone + '_> {
+        let identities = self.identities.as_deref()?;
+        let ids = identities.iter().flat_map(|ids| ids.iter());
+        Some(ids.map(|id| id.accessibility_id()))
+    }
+
+    /// The identity run `index` publishes under, once assigned.
     #[must_use]
-    pub fn run_identities(&self) -> Option<&[AccessibilityNodeId]> {
-        self.identities.as_deref()
+    pub fn run_identity(&self, index: usize) -> Option<AccessibilityNodeId> {
+        let (block, within) = self.place_of(index)?;
+        let ids = self.identities.as_deref()?.get(block)?;
+        Some(ids.get(within)?.accessibility_id())
+    }
+
+    /// The runs whose nodes may differ from the ones they had in `before`, with their
+    /// identities: all but those of a block that both hold under the same identities in the
+    /// same place.
+    pub(crate) fn runs_since<'a>(
+        &'a self,
+        before: Option<&'a Self>,
+    ) -> impl Iterator<Item = (usize, PlacedTextRun<'a>)> {
+        let same = |at: usize, was: usize| {
+            let Some(before) = before else { return false };
+            let (Some(ids), Some(old_ids)) = (&self.identities, &before.identities) else {
+                return false;
+            };
+            let (block, old) = (&self.blocks[at], &before.blocks[was]);
+            block.block.is(&old.block)
+                && block.offset == old.offset
+                && Arc::ptr_eq(&ids[at], &old_ids[was])
+        };
+        let (count, old_count) = (self.blocks.len(), before.map_or(0, |old| old.blocks.len()));
+        let shorter = count.min(old_count);
+        let head = (0..shorter).take_while(|&at| same(at, at)).count();
+        let tail = (1..=shorter - head)
+            .take_while(|from_end| same(count - from_end, old_count - from_end))
+            .count();
+        self.blocks[head..count - tail]
+            .iter()
+            .flat_map(|block| (block.first_run..).zip(block.runs()))
     }
 
     /// The byte of the field's value at `position`.
@@ -459,8 +691,7 @@ impl TextContent {
     ///
     /// [`TextRunError::PositionOutOfRange`].
     pub fn byte_offset(&self, position: TextRunPosition) -> Result<usize, TextRunError> {
-        self.runs
-            .get(position.run)
+        self.run(position.run)
             .and_then(|run| run.byte_offset(position.character))
             .ok_or(TextRunError::PositionOutOfRange {
                 run: position.run,
@@ -468,21 +699,33 @@ impl TextContent {
             })
     }
 
+    /// The runs of the last block that starts at or before byte `byte`, and those after it,
+    /// each with its index.
+    fn runs_from(&self, byte: usize) -> impl Iterator<Item = (usize, PlacedTextRun<'_>)> {
+        // A block of an empty text's one run aside, a block holds bytes, so no two start at one.
+        let after = self.blocks.partition_point(|block| block.start <= byte);
+        self.blocks[after.saturating_sub(1)..]
+            .iter()
+            .flat_map(|block| (block.first_run..).zip(block.runs()))
+    }
+
     /// The position of byte `byte` of the field's value: the start of the run
     /// that begins there, or the end of the last run at the value's end.
     /// `None` inside a character or past the end.
     #[must_use]
     pub fn position_at(&self, byte: usize) -> Option<TextRunPosition> {
-        self.runs.iter().enumerate().find_map(|(index, run)| {
-            let range = run.byte_range();
-            let last = index + 1 == self.runs.len();
-            let reaches =
-                range.contains(&byte) || (byte == range.end && (last || range.is_empty()));
-            reaches
-                .then(|| run.character_at(byte))
-                .flatten()
-                .map(|character| TextRunPosition::new(index, character))
-        })
+        let last = self.run_count() - 1;
+        self.runs_from(byte)
+            .take_while(|(_, run)| run.byte_range().start <= byte)
+            .find_map(|(index, run)| {
+                let range = run.byte_range();
+                let reaches = range.contains(&byte)
+                    || (byte == range.end && (index == last || range.is_empty()));
+                reaches
+                    .then(|| run.character_at(byte))
+                    .flatten()
+                    .map(|character| TextRunPosition::new(index, character))
+            })
     }
 
     /// The position of the published character boundary at or before byte
@@ -492,15 +735,12 @@ impl TextContent {
     #[must_use]
     pub fn position_at_or_before(&self, byte: usize) -> Option<TextRunPosition> {
         let (index, run) = self
-            .runs
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, run)| run.byte_range().start <= byte)
-            .or_else(|| self.runs.first().map(|run| (0, run)))?;
-        let mut at = run.parts.start;
+            .runs_from(byte)
+            .take_while(|(_, run)| run.byte_range().start <= byte)
+            .last()?;
+        let mut at = run.byte_range().start;
         let mut character = 0;
-        for &length in &run.parts.character_lengths {
+        for &length in run.character_lengths() {
             let next = at.saturating_add(usize::from(length));
             if next > byte {
                 break;
@@ -525,76 +765,96 @@ impl TextContent {
             focus: self.byte_offset(selection.focus)?,
         })
     }
-}
 
-impl TextContent {
     /// This content with its geometry carried through `transform`, from the
     /// space of the render object that declared it into the space its node
     /// is published in: each run's bounds become the box around its moved
     /// corners, and positions and widths scale with the transform's
     /// horizontal scale. `None` when the moved geometry is not finite.
+    ///
+    /// A translation keeps the blocks; another transform builds them again.
     #[must_use]
     pub fn transformed(&self, transform: &Matrix4) -> Option<Self> {
-        let point = |x: f64, y: f64| {
-            let (x, y) = transform.transform_point(x, y);
-            (x.is_finite() && y.is_finite()).then_some((x, y))
+        let blocks: Option<Box<[_]>> = match transform.as_translation() {
+            Some((x, y)) => {
+                let by = Offset::new(x, y);
+                self.blocks.iter().map(|block| block.moved(by)).collect()
+            }
+            None => self
+                .blocks
+                .iter()
+                .map(|block| transformed(block, transform))
+                .collect(),
         };
-        let (origin_x, origin_y) = point(0.0, 0.0)?;
-        let (unit_x, unit_y) = point(1.0, 0.0)?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "AccessKit's character metrics are f32; the scale is checked finite after"
-        )]
-        let scale = (unit_x - origin_x).hypot(unit_y - origin_y) as f32;
-        if !scale.is_finite() {
-            return None;
-        }
-        let mut runs = Vec::with_capacity(self.runs.len());
-        for run in &self.runs {
-            let rect = run.parts.rect;
-            let corners = [
-                point(rect.left(), rect.top())?,
-                point(rect.right(), rect.top())?,
-                point(rect.right(), rect.bottom())?,
-                point(rect.left(), rect.bottom())?,
-            ];
-            let (mut left, mut top, mut right, mut bottom) = (
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            );
-            for (x, y) in corners {
-                left = left.min(x);
-                top = top.min(y);
-                right = right.max(x);
-                bottom = bottom.max(y);
-            }
-            let mut parts = run.parts.clone();
-            parts.rect = Rect::from_ltrb(left, top, right, bottom);
-            for metric in parts
-                .character_positions
-                .iter_mut()
-                .chain(&mut parts.character_widths)
-            {
-                *metric *= scale;
-                if !metric.is_finite() {
-                    return None;
-                }
-            }
-            runs.push(TextRun { parts });
-        }
         Some(Self {
-            runs: runs.into_boxed_slice(),
+            blocks: blocks?,
             selection: self.selection,
             identities: self.identities.clone(),
         })
     }
 
     /// Moves every run by `by`.
-    pub(crate) fn translate(&mut self, by: flui_foundation::geometry::Offset) {
-        for run in &mut self.runs {
-            run.parts.rect = run.parts.rect.translate_offset(by);
+    pub(crate) fn translate(&mut self, by: Offset) {
+        for block in &mut self.blocks {
+            block.offset += by;
         }
     }
+}
+
+/// `block` with every run carried through `transform`.
+fn transformed(block: &PlacedTextBlock, transform: &Matrix4) -> Option<PlacedTextBlock> {
+    let point = |x: f64, y: f64| {
+        let (x, y) = transform.transform_point(x, y);
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    };
+    let (origin_x, origin_y) = point(0.0, 0.0)?;
+    let (unit_x, unit_y) = point(1.0, 0.0)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "AccessKit's character metrics are f32; the scale is checked finite after"
+    )]
+    let scale = (unit_x - origin_x).hypot(unit_y - origin_y) as f32;
+    if !scale.is_finite() {
+        return None;
+    }
+    let mut runs = Vec::with_capacity(block.block.run_count());
+    for run in block.runs() {
+        let rect = run.rect();
+        let corners = [
+            point(rect.left(), rect.top())?,
+            point(rect.right(), rect.top())?,
+            point(rect.right(), rect.bottom())?,
+            point(rect.left(), rect.bottom())?,
+        ];
+        let (mut left, mut top, mut right, mut bottom) = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for (x, y) in corners {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        let mut parts = run.run.parts.clone();
+        parts.rect = Rect::from_ltrb(left, top, right, bottom);
+        for metric in parts
+            .character_positions
+            .iter_mut()
+            .chain(&mut parts.character_widths)
+        {
+            *metric *= scale;
+            if !metric.is_finite() {
+                return None;
+            }
+        }
+        runs.push(TextRun { parts });
+    }
+    Some(PlacedTextBlock {
+        block: TextBlock::try_new(runs).ok()?,
+        offset: Offset::ZERO,
+        ..block.clone()
+    })
 }

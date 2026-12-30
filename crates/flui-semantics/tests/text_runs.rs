@@ -100,7 +100,7 @@ fn content(
     }
     (
         content
-            .with_run_identities(ids.clone())
+            .with_run_identities(vec![ids.clone().into()])
             .expect("one identity per run"),
         ids,
     )

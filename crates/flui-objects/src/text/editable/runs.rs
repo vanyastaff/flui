@@ -1,11 +1,22 @@
-//! The field's text as runs for assistive technology, built by the shared
-//! [`text_runs`], with the selection.
+//! The field's text as blocks of runs for assistive technology, built by the
+//! shared [`text_block`], with the selection.
+
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_semantics::{TextContent, TextRunError, TextRunSelection};
+use flui_painting::typography::TextPosition;
+use flui_semantics::{TextBlock, TextContent, TextRunError, TextRunSelection};
 
 use super::RenderEditable;
-use crate::text::runs::text_runs;
+use super::field_text::LaidLines;
+use crate::text::runs::text_block;
+
+/// What is kept with the lines of a block that an edit elsewhere leaves alone.
+struct Described {
+    /// The width and the height of the caret, which an empty line's run is as large as.
+    caret: (f64, Option<f64>),
+    block: TextBlock,
+}
 
 impl RenderEditable {
     /// The laid-out text as runs, with the selection, or `None` before
@@ -25,25 +36,47 @@ impl RenderEditable {
     }
 
     fn describe_runs(&self) -> Result<TextContent, TextRunError> {
-        let mut runs = Vec::new();
-        for (laid, top) in self.text.laid_lines() {
-            text_runs(
-                &mut runs,
-                laid,
-                self.text.text_direction(),
-                self.scroll() - Offset::new(0.0, top),
-                |start, _| {
-                    self.local_rect_for_range(start..start)
-                        .unwrap_or_else(|| Rect::from_origin_size(Point::ZERO, Size::ZERO))
-                },
-                &[],
-            )?;
+        let mut blocks = Vec::new();
+        for laid in self.text.laid_lines() {
+            let offset = Offset::new(0.0, laid.top) - self.scroll();
+            let block = self.describe_lines(&laid)?;
+            blocks.push(block.at(laid.start, laid.first_line, offset));
         }
-        let content = TextContent::try_new(runs)?;
+        let content = TextContent::of_blocks(blocks)?;
         match self.run_selection(&content) {
             Some(selection) => content.with_selection(selection),
             None => Ok(content),
         }
+    }
+
+    /// The runs of `laid`, the ones they were described by last time where neither the lines nor
+    /// the caret has changed.
+    fn describe_lines(&self, laid: &LaidLines<'_>) -> Result<TextBlock, TextRunError> {
+        let caret = (self.caret_width, self.caret_height);
+        if let Some(kept) = laid.memo.and_then(|memo| memo.get::<Described>())
+            && kept.caret == caret
+        {
+            return Ok(kept.block.clone());
+        }
+        let block = text_block(
+            laid.text,
+            laid.lines,
+            self.text.text_direction(),
+            |start, _| {
+                let at = TextPosition::downstream(laid.start + start);
+                let (at, line_height) = self.caret_in_text(at);
+                Rect::from_origin_size(
+                    Point::new(at.dx, at.dy - laid.top),
+                    Size::new(self.caret_width, self.caret_height.unwrap_or(line_height)),
+                )
+            },
+            &[],
+        )?;
+        if let Some(memo) = laid.memo {
+            let block = block.clone();
+            memo.keep(Arc::new(Described { caret, block }));
+        }
+        Ok(block)
     }
 
     /// The selection, focus at the caret, as positions in `content`: `None`

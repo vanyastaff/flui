@@ -1,7 +1,9 @@
 //! The blocks of a long text: how much text each holds, where it lies and its
 //! layout.
 
+use std::any::Any;
 use std::cell::{OnceCell, RefCell};
+use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -27,6 +29,36 @@ pub(super) struct LaidBlock {
     sides: OnceLock<Option<(f64, f64)>>,
     /// Where the lines have the boxes in its text, once one is asked for.
     boxes: OnceCell<Box<[Option<Rect<f64>>]>>,
+    pub(super) memo: LinesMemo,
+}
+
+/// What a reader of a block's lines has worked out of them and would again, kept with them: it is
+/// forgotten once they end or stand elsewhere in the block, or are other lines.
+///
+/// Empty until its reader fills it, so a text nobody reads this way holds nothing more.
+#[derive(Default)]
+pub struct LinesMemo(RefCell<Option<Arc<dyn Any + Send + Sync>>>);
+
+impl LinesMemo {
+    /// What was kept, where it is a `T`.
+    #[must_use]
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let kept = self.0.borrow().clone();
+        kept.and_then(|kept| kept.downcast().ok())
+    }
+
+    /// Keeps `made` in place of what was kept.
+    pub fn keep<T: Any + Send + Sync>(&self, made: Arc<T>) {
+        let replaced = self.0.replace(Some(made));
+        drop(replaced);
+    }
+}
+
+impl fmt::Debug for LinesMemo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kept = self.0.borrow().is_some();
+        f.debug_tuple("LinesMemo").field(&kept).finish()
+    }
 }
 
 /// A block's glyphs with its first line `lead` below their top.
@@ -44,6 +76,7 @@ impl LaidBlock {
             decor: OnceLock::new(),
             sides: OnceLock::new(),
             boxes: OnceCell::new(),
+            memo: LinesMemo::default(),
         }
     }
 
@@ -52,6 +85,7 @@ impl LaidBlock {
         self.glyphs = RefCell::new(None);
         self.sides = OnceLock::new();
         self.boxes = OnceCell::new();
+        self.memo = LinesMemo::default();
         if let Some(Some(decor)) = self.decor.get_mut() {
             decor.lines_moved();
         }

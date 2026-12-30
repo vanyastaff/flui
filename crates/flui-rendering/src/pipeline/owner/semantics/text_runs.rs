@@ -1,19 +1,36 @@
 //! The identities of the text runs a field publishes.
 
+use std::sync::Arc;
+
 use flui_foundation::arena::FrameArena;
 use flui_semantics::{
-    SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegionId, TextRun,
+    PlacedTextBlock, SemanticsIdentityExhausted, SemanticsIdentitySource, SemanticsRegionId,
+    TextBlock,
 };
 use rustc_hash::FxHashMap;
 
 use super::regions::SemanticsSource;
 use super::{BuiltSemanticsNode, SemanticsChild};
 
-/// A run as the last pass published it.
+/// A block of a field's text as the last pass published it: an identity a run.
 #[derive(Debug)]
-struct NamedRun {
-    text: Box<str>,
+struct NamedBlock {
+    block: TextBlock,
+    ids: Arc<[SemanticsRegionId]>,
+}
+
+/// A run of an edited block as the last pass published it.
+#[derive(Clone, Copy, Debug)]
+struct NamedRun<'a> {
+    text: &'a str,
     id: SemanticsRegionId,
+}
+
+fn runs_of(blocks: &[NamedBlock]) -> impl Iterator<Item = NamedRun<'_>> {
+    blocks.iter().flat_map(|named| {
+        let runs = named.block.texts().zip(named.ids.iter());
+        runs.map(|(text, &id)| NamedRun { text, id })
+    })
 }
 
 /// Every field's runs as they were last published, in order (ADR-0487).
@@ -25,7 +42,7 @@ struct NamedRun {
 /// leaves out gives its own back.
 #[derive(Debug, Default)]
 pub(super) struct TextRunIdentities {
-    fields: FxHashMap<SemanticsSource, Vec<NamedRun>>,
+    fields: FxHashMap<SemanticsSource, Vec<NamedBlock>>,
     /// The identity space ran out before a field's runs were given theirs.
     exhausted: bool,
 }
@@ -48,7 +65,7 @@ impl TextRunIdentities {
         stack.extend(roots);
         while let Some(node) = stack.pop() {
             if let Some(content) = node.config.text_content() {
-                match self.follow(node.source, content.runs(), source) {
+                match self.follow(node.source, content.blocks(), source) {
                     Ok(ids) => {
                         let content = content
                             .clone()
@@ -64,74 +81,83 @@ impl TextRunIdentities {
                     }
                     Err(SemanticsIdentityExhausted) => {}
                 }
-            } else if let Some(runs) = self.fields.remove(&node.source) {
-                give_back(source, runs.iter().map(|run| run.id));
+            } else if let Some(blocks) = self.fields.remove(&node.source) {
+                give_back(source, runs_of(&blocks).map(|run| run.id));
             }
             stack.extend(node.children.iter_mut().filter_map(|child| match child {
                 SemanticsChild::Built(built) => Some(&mut **built),
                 SemanticsChild::Kept(_) => None,
             }));
         }
-        self.fields.retain(|&field, runs| {
+        self.fields.retain(|&field, blocks| {
             let keep = stands(field);
             if !keep {
-                give_back(source, runs.iter().map(|run| run.id));
+                give_back(source, runs_of(&blocks).map(|run| run.id));
             }
             keep
         });
     }
 
-    /// The identities of `runs`, the runs of `field` now, each the one [`matched`] gives it or a
-    /// new one. The runs before and after an edit are compared in place; only those between are
-    /// matched and named again.
+    /// The identities of the runs of `blocks`, the text of `field` now, a list a block. A block the
+    /// field had keeps its list, and no run of it is looked at. The runs of those between are each
+    /// given the identity [`matched`] gives it or a new one.
     fn follow(
         &mut self,
         field: SemanticsSource,
-        runs: &[TextRun],
+        blocks: &[PlacedTextBlock],
         source: &mut SemanticsIdentitySource,
-    ) -> Result<Vec<SemanticsRegionId>, SemanticsIdentityExhausted> {
+    ) -> Result<Vec<Arc<[SemanticsRegionId]>>, SemanticsIdentityExhausted> {
         let named = self.fields.entry(field).or_default();
-        let (head, tail) = equal_ends(named, runs);
-        let before = head..named.len() - tail;
-        let edited = &runs[head..runs.len() - tail];
-        let matched = matched(&named[before.clone()], edited);
+        let (head, tail) = kept_ends(named, blocks);
+        let replaced = head..named.len() - tail;
+        let edited = &blocks[head..blocks.len() - tail];
+        let before: Vec<NamedRun<'_>> = runs_of(&named[replaced.clone()]).collect();
+        let after: Vec<&str> = edited.iter().flat_map(|at| at.block().texts()).collect();
+        let matched = matched(&before, &after);
         let added = matched.iter().filter(|run| run.is_none()).count();
         let mut added = source.allocate(added)?.into_iter();
         let mut stay = matched.iter().flatten().copied().peekable();
-        let gone = named[before.clone()]
+        let gone = before
             .iter()
             .enumerate()
             .filter(|&(at, _)| stay.next_if_eq(&at).is_none());
         give_back(source, gone.map(|(_, run)| run.id));
-        let edited: Vec<NamedRun> = edited
+        let mut ids = matched.into_iter().map(|was| {
+            was.map_or_else(
+                || added.next().expect("BUG: one identity per added run"),
+                |at| before[at].id,
+            )
+        });
+        let edited: Vec<NamedBlock> = edited
             .iter()
-            .zip(matched)
-            .map(|(run, was)| NamedRun {
-                text: run.text().into(),
-                id: was.map_or_else(
-                    || added.next().expect("BUG: one identity per added run"),
-                    |at| named[head + at].id,
-                ),
+            .map(|at| NamedBlock {
+                block: at.block().clone(),
+                ids: ids.by_ref().take(at.block().run_count()).collect(),
             })
             .collect();
-        named.splice(before, edited);
-        Ok(named.iter().map(|run| run.id).collect())
+        named.splice(replaced, edited);
+        Ok(named.iter().map(|named| Arc::clone(&named.ids)).collect())
     }
 }
 
-fn same((named, run): &(&NamedRun, &TextRun)) -> bool {
-    *named.text == *run.text()
+/// How many blocks at the start and, past those, at the end of `before` and `after` are the same.
+fn kept_ends(before: &[NamedBlock], after: &[PlacedTextBlock]) -> (usize, usize) {
+    let same = |(named, at): &(&NamedBlock, &PlacedTextBlock)| named.block.is(at.block());
+    let head = before.iter().zip(after).take_while(same).count();
+    let rest = before[head..].iter().rev().zip(after[head..].iter().rev());
+    (head, rest.take_while(same).count())
 }
 
 /// How many runs at the start and, past those, at the end of `before` and `after` have the same text.
-fn equal_ends(before: &[NamedRun], after: &[TextRun]) -> (usize, usize) {
+fn equal_ends(before: &[NamedRun<'_>], after: &[&str]) -> (usize, usize) {
+    let same = |(named, text): &(&NamedRun<'_>, &&str)| named.text == **text;
     let head = before.iter().zip(after).take_while(same).count();
     let rest = before[head..].iter().rev().zip(after[head..].iter().rev());
     (head, rest.take_while(same).count())
 }
 
 /// Which run of `before` each run of `after` is, `None` for an added one; the runs named rise.
-fn matched(before: &[NamedRun], after: &[TextRun]) -> Vec<Option<usize>> {
+fn matched(before: &[NamedRun<'_>], after: &[&str]) -> Vec<Option<usize>> {
     let mut matched = vec![None; after.len()];
     match_between(before, after, 0, &mut matched, GAP_LEVELS);
     matched
@@ -151,8 +177,8 @@ const GAP_LEVELS: u32 = 8;
 ///
 /// `first` is the place of `before`'s first run in the field's edited runs.
 fn match_between(
-    before: &[NamedRun],
-    after: &[TextRun],
+    before: &[NamedRun<'_>],
+    after: &[&str],
     first: usize,
     matched: &mut [Option<usize>],
     levels: u32,
@@ -201,7 +227,7 @@ fn match_between(
 
 /// The places in `before` and in `after` of the runs whose text stands once in each, the most of
 /// them that come in the same order in both.
-fn alone_in_both(before: &[NamedRun], after: &[TextRun]) -> Vec<(usize, usize)> {
+fn alone_in_both(before: &[NamedRun<'_>], after: &[&str]) -> Vec<(usize, usize)> {
     fn once<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<(&'a str, usize)> {
         let mut sorted: Vec<_> = texts.enumerate().map(|(at, text)| (text, at)).collect();
         sorted.sort_unstable();
@@ -213,8 +239,8 @@ fn alone_in_both(before: &[NamedRun], after: &[TextRun]) -> Vec<(usize, usize)> 
             })
             .collect()
     }
-    let in_after = once(after.iter().map(TextRun::text));
-    let mut both: Vec<(usize, usize)> = once(before.iter().map(|run| &*run.text))
+    let in_after = once(after.iter().copied());
+    let mut both: Vec<(usize, usize)> = once(before.iter().map(|run| run.text))
         .into_iter()
         .filter_map(|(text, old)| {
             let found = in_after

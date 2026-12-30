@@ -698,9 +698,9 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
         .find_map(|(_, node)| node.config().text_content())
         .expect("the field publishes its text");
     let lines: Vec<&str> = text.split('\n').collect();
-    assert_eq!(content.runs().len(), lines.len());
+    assert_eq!(content.run_count(), lines.len());
     let mut start = 0;
-    for (index, (published, words)) in content.runs().iter().zip(&lines).enumerate() {
+    for (index, (published, words)) in content.runs().zip(&lines).enumerate() {
         let end = start + words.len();
         let painted = read(&widths, |editable| {
             editable.local_rect_for_range(start..end)
@@ -767,7 +767,6 @@ pub(super) fn harness_editable_lines_cut_a_long_line_into_runs() {
             .expect("the field publishes its text");
         let runs: Vec<_> = content
             .runs()
-            .iter()
             .map(|run| (run.line(), run.byte_range()))
             .collect();
         assert_eq!(runs, expected);
