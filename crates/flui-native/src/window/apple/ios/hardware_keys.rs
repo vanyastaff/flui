@@ -10,10 +10,10 @@ use objc2_foundation::NSSet;
 use objc2_ui_kit::UIPress;
 
 use super::FluiView;
+use crate::input::apple::ios_keys::KeyboardField;
 use crate::input::apple::ios_keys::{Fired, PressPhase};
 use crate::owner::apple::ios::NativeOwner;
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
-use crate::text::KeyboardField;
 
 impl FluiView {
     /// Deliver each hardware keyboard press of `presses` the window hears,
@@ -63,15 +63,11 @@ impl FluiView {
         let text = self.ivars().text.get();
         let field = text.map_or(KeyboardField::None, |text| text.keyboard_field());
         let now = web_time::Instant::now();
-        let (route, ends) = {
-            let mut keys = self.ivars().hardware_keys.borrow_mut();
-            let route = keys.press(usage, &event, field, now);
-            (route, keys.is_ending_composition())
-        };
-        if let Some(text) = text {
-            text.composition_ends(ends);
-        }
+        let route = (self.ivars().hardware_keys.borrow_mut()).press(usage, &event, field, now);
         if route.reaches_keyboard() {
+            if let Some(text) = text {
+                text.keyboard_given(usage, &event, field);
+            }
             left.push(press);
         }
         self.arm_key_repeat();
@@ -81,9 +77,13 @@ impl FluiView {
         }
     }
 
-    /// The held key repeats no more.
+    /// The keyboard left the view: the held key repeats no more, and the
+    /// release of one the system's keyboard was given may go elsewhere.
     pub(super) fn stop_key_repeat(&self) {
         self.ivars().hardware_keys.borrow_mut().held.stop();
+        if let Some(text) = self.ivars().text.get() {
+            text.keyboard_left();
+        }
     }
 
     /// Whether the window has the keyboard: this view or its text input is

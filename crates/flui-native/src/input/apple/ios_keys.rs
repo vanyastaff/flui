@@ -21,7 +21,18 @@ use crate::input::apple::keys::{modifiers_of_flags, named_key, typed_text};
 use crate::input::keys::is_modifier;
 use crate::input::keys::repeat::{KeyRepeat, RepeatSettings};
 use crate::input::physical_keys::code_of_hid_usage;
-use crate::text::KeyboardField;
+
+/// What the window's field makes of a hardware key: whether the system's
+/// keyboard types into one now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardField {
+    /// No field has the keyboard.
+    None,
+    /// The keyboard types into the focused field.
+    Served,
+    /// It does, and an input method holds marked text there.
+    Composing,
+}
 
 /// Which `UIResponder` press callback delivered a hardware key press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,8 +314,6 @@ impl HeldKey {
 pub(crate) struct HardwareKeys {
     routes: PressRoutes,
     pub(crate) held: HeldKey,
-    /// The Enter or Tab pressed into a composition, while it is down.
-    ending: Option<isize>,
 }
 
 impl HardwareKeys {
@@ -326,21 +335,89 @@ impl HardwareKeys {
         } else if is_down {
             self.held.stop();
         }
-        let ends = field == KeyboardField::Composing
-            && matches!(&event.key, Key::Named(NamedKey::Enter | NamedKey::Tab));
-        if is_down {
-            self.ending = (ends && route.reaches_keyboard()).then_some(usage);
-        } else if self.ending == Some(usage) {
-            self.ending = None;
-        }
         route
     }
+}
 
-    /// Whether a line break or a tab the keyboard sends now is of the key
-    /// that ended a composition. It did its work there: the field takes
-    /// neither (after a dead key AppKit sends both, `keys::ends_marked_text`).
-    pub(crate) const fn is_ending_composition(&self) -> bool {
-        self.ending.is_some()
+/// The Enter, Tab or Backspace given to the system's keyboard, while it is
+/// down. The keyboard answers one with `insertText:` or `deleteBackward`,
+/// which say nothing of the key: neither its place, nor that it repeats, nor
+/// that it ended a composition.
+#[derive(Debug, Default)]
+pub(crate) struct TypingKey {
+    down: Option<Down>,
+}
+
+#[derive(Debug)]
+struct Down {
+    usage: isize,
+    event: KeyEvent,
+    /// It was pressed into a composition, which it ends.
+    ends_composition: bool,
+    /// The field heard it already: what the keyboard sends next is its repeat.
+    is_typed: bool,
+}
+
+impl TypingKey {
+    /// The keyboard is given `event` of the key at `usage` while the field
+    /// stands as `field`. A key of another kind types nothing that could be
+    /// taken for this one's, so this one stays.
+    pub(crate) fn given(&mut self, usage: isize, event: &KeyEvent, field: KeyboardField) {
+        let Key::Named(named @ (NamedKey::Enter | NamedKey::Tab | NamedKey::Backspace)) =
+            &event.key
+        else {
+            return;
+        };
+        if event.state != KeyState::Up {
+            self.down = Some(Down {
+                usage,
+                event: event.clone(),
+                ends_composition: field == KeyboardField::Composing
+                    && *named != NamedKey::Backspace,
+                is_typed: false,
+            });
+        } else if self.down.as_ref().is_some_and(|down| down.usage == usage) {
+            self.down = None;
+        }
+    }
+
+    /// Its release may not come.
+    pub(crate) fn lost(&mut self) {
+        self.down = None;
+    }
+
+    /// Whether `text` is the line break or the tab of a key that ended a
+    /// composition. It did its work there, so the field takes neither.
+    pub(crate) fn has_ended_composition_with(&self, text: &str) -> bool {
+        let named = match text {
+            "\n" => NamedKey::Enter,
+            "\t" => NamedKey::Tab,
+            _ => return false,
+        };
+        (self.down.as_ref())
+            .is_some_and(|down| down.ends_composition && down.event.key == Key::Named(named))
+    }
+
+    /// The press and the release the window hears as the keyboard answers
+    /// `named` at `time`: of the hardware key that is down, a repeat after
+    /// its first, or of the key at `code` on the screen's keyboard.
+    pub(crate) fn typed(&mut self, named: NamedKey, code: Code, time: EventTime) -> [KeyEvent; 2] {
+        let key = Key::Named(named);
+        let down = self.down.as_mut().filter(|down| down.event.key == key);
+        let mut press = match down {
+            Some(down) => {
+                let mut event = down.event.clone();
+                if std::mem::replace(&mut down.is_typed, true) {
+                    event.state = KeyState::Down(KeyPress::AutoRepeat);
+                }
+                event
+            }
+            None => KeyEvent::new(KeyState::Down(KeyPress::First), key, code, time),
+        };
+        press.time = time;
+        let mut release = press.clone();
+        release.state = KeyState::Up;
+        [press, release]
     }
 }
 
@@ -541,6 +618,7 @@ mod tests {
             routes.route(225, &shift(DOWN), KeyboardField::Served),
             PressRoute::Both
         );
+        assert!(PressRoute::Both.reaches_keyboard() && PressRoute::Both.reaches_window());
         assert_eq!(
             routes.route(225, &shift(KeyState::Up), KeyboardField::None),
             PressRoute::Both
@@ -639,28 +717,79 @@ mod tests {
         assert!(keys.held.event.is_none(), "a letter");
     }
 
-    /// Enter and Tab pressed into a composition end it while they are down;
-    /// neither does anything of the kind without one.
+    /// Enter and Tab pressed into a composition end it while they are down,
+    /// whatever else goes down meanwhile; a key pressed into none does not.
     #[test]
     fn enter_and_tab_end_a_composition() {
-        let now = Instant::now();
-        for (key, usage) in [(NamedKey::Enter, 40), (NamedKey::Tab, 43)] {
-            for (field, ending) in [
+        for (named, usage, text, other) in [
+            (NamedKey::Enter, 40, "\n", "\t"),
+            (NamedKey::Tab, 43, "\t", "\n"),
+        ] {
+            for (field, ends) in [
                 (KeyboardField::Composing, true),
                 (KeyboardField::Served, false),
-                (KeyboardField::None, false),
             ] {
-                let mut keys = HardwareKeys::default();
-                let key = |state| event(state, Key::Named(key), Modifiers::NONE);
-                keys.press(usage, &key(DOWN), field, now);
-                assert_eq!(keys.is_ending_composition(), ending, "{field:?}");
-                keys.press(usage, &key(KeyState::Up), field, now);
-                assert!(!keys.is_ending_composition(), "released");
+                let mut typing = TypingKey::default();
+                let key = |state| event(state, Key::Named(named), Modifiers::NONE);
+                typing.given(usage, &key(DOWN), field);
+                assert_eq!(typing.has_ended_composition_with(text), ends, "{field:?}");
+                assert!(!typing.has_ended_composition_with(other), "{field:?}");
+                let shift = event(DOWN, Key::Named(NamedKey::Shift), Modifiers::SHIFT);
+                typing.given(225, &shift, KeyboardField::Served);
+                assert_eq!(typing.has_ended_composition_with(text), ends, "with Shift");
+                typing.given(usage, &key(KeyState::Up), field);
+                assert!(!typing.has_ended_composition_with(text), "released");
             }
         }
-        let mut keys = HardwareKeys::default();
-        let down = event(DOWN, Key::Named(NamedKey::ArrowDown), Modifiers::NONE);
-        keys.press(81, &down, KeyboardField::Composing, now);
-        assert!(!keys.is_ending_composition(), "an arrow picks a candidate");
+        let mut typing = TypingKey::default();
+        let backspace = event(DOWN, Key::Named(NamedKey::Backspace), Modifiers::NONE);
+        typing.given(42, &backspace, KeyboardField::Composing);
+        assert!(!typing.has_ended_composition_with("\n"), "it erases there");
+        typing.given(
+            40,
+            &event(DOWN, Key::Named(NamedKey::Enter), Modifiers::NONE),
+            KeyboardField::Composing,
+        );
+        typing.lost();
+        assert!(!typing.has_ended_composition_with("\n"), "a lost release");
+    }
+
+    /// What the keyboard answers of a held hardware key is a press and then
+    /// repeats of that key, where it stands; with none held it is a press of
+    /// the key on the screen each time.
+    #[test]
+    fn the_keyboard_answers_a_held_key_with_its_repeats() {
+        let mut typing = TypingKey::default();
+        let numpad = KeyEvent::new(
+            DOWN,
+            Key::Named(NamedKey::Enter),
+            Code::NumpadEnter,
+            EventTime::from_nanos(1),
+        )
+        .with_location(Location::Numpad);
+        typing.given(88, &numpad, KeyboardField::Served);
+        let mut answer = |named, at| {
+            let time = EventTime::from_nanos(at);
+            let [press, release] = typing.typed(named, Code::Enter, time);
+            assert_eq!(release.state, KeyState::Up);
+            assert_eq!(release.code, press.code);
+            assert_eq!((press.time, release.time), (time, time));
+            (press.state, press.code, press.location)
+        };
+        let repeat = KeyState::Down(KeyPress::AutoRepeat);
+        let first = answer(NamedKey::Enter, 2);
+        assert_eq!(first, (DOWN, Code::NumpadEnter, Location::Numpad));
+        let second = answer(NamedKey::Enter, 3);
+        assert_eq!(second, (repeat, Code::NumpadEnter, Location::Numpad));
+        let other = answer(NamedKey::Backspace, 4);
+        assert_eq!(other, (DOWN, Code::Enter, Location::Standard));
+
+        let mut release = numpad;
+        release.state = KeyState::Up;
+        typing.given(88, &release, KeyboardField::Served);
+        for _ in 0..2 {
+            let [press, _] = typing.typed(NamedKey::Enter, Code::Enter, EventTime::from_nanos(5));
+            assert_eq!((press.state, press.code), (DOWN, Code::Enter));
+        }
     }
 }

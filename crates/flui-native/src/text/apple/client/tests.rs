@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Bounds, Point, Size};
+use flui_platform::EventTime;
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
     CommitGate, Composition, CompositionEnd, EditCommand, LockGrant, PointMode, PressTarget,
@@ -17,6 +19,7 @@ use flui_testing::text_store_kit::InMemoryTextStore;
 
 use super::super::secure_input::SecureHold;
 use super::super::selection_rects::SelectionRect;
+use crate::input::apple::ios_keys::KeyboardField;
 use crate::text::mirror_host::MirrorHost;
 
 use super::{DocumentChange, InputContext, MarkedText, TextClient, Typed};
@@ -1398,22 +1401,34 @@ fn a_lone_line_break_is_the_return_key() {
     }
 }
 
-/// A line break or a tab of the key that ended a composition is dropped; the
+/// The line break of the Enter that ended a composition is dropped; the
 /// text it committed and what is typed after it are not.
 #[test]
 fn a_key_that_ends_a_composition_types_nothing_else() {
     let store = InMemoryTextStore::new("");
     let (client, _context) = serving(&store);
-    client.composition_ends(true);
+    let enter = |state| {
+        KeyEvent::new(
+            state,
+            Key::Named(NamedKey::Enter),
+            Code::Enter,
+            EventTime::from_nanos(1),
+        )
+    };
+    let given = |state| {
+        let mut key = client.typing_key.borrow_mut();
+        key.given(40, &enter(state), KeyboardField::Composing);
+    };
+    given(KeyState::Down(KeyPress::First));
     for (typed, answer, text) in [
         ("´", Typed::Inserted, "´"),
         ("\n", Typed::Dropped, "´"),
-        ("\t", Typed::Dropped, "´"),
+        ("\n", Typed::Dropped, "´"),
     ] {
         assert_eq!(client.type_text(typed.to_owned()), answer, "{typed:?}");
         assert_eq!(store.text(), text, "{typed:?}");
     }
-    client.composition_ends(false);
+    given(KeyState::Up);
     assert_eq!(client.type_text("\n".to_owned()), Typed::Return);
 }
 
