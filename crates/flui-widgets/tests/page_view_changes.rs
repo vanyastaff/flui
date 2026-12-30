@@ -414,3 +414,51 @@ fn a_pager_with_all_its_pages_in_sight_offers_no_turn() {
     laid.tick();
     assert_eq!(turns(&laid), ["Next page"], "one is out of sight now");
 }
+
+/// A finger that catches a pager on its way holds it, which who follows the position can ask, until
+/// it lifts or goes on as a drag.
+///
+/// Red-check: stop the pager and say nothing of the finger.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        self.controller.writer().hold();
+/// +        let _ = self.controller.writer();
+/// ```
+#[test]
+fn a_finger_that_catches_a_pager_is_told_to_hold_it() {
+    let controller = on(0, 1.0);
+    let mut t = Tester::mount(pager(&controller, 4, WINDOW));
+    t.settle();
+    let at = |x| LogicalPoint::new(x, 100.0);
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let position = controller.position();
+    let _listening = position.add_activity_listener(Rc::new({
+        let (states, position) = (Rc::clone(&states), position.clone());
+        move || {
+            let state = (position.is_scrolling(), position.is_held());
+            states.borrow_mut().push(state);
+        }
+    }));
+    for drags in [false, true] {
+        controller
+            .animate_to_page(3, TURN, ease())
+            .expect("no build runs");
+        t.pump_for(Duration::from_millis(64));
+        states.borrow_mut().clear();
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, at(200.0));
+        assert_eq!(*states.borrow(), [(false, true)], "caught");
+        if drags {
+            finger.sweep(&mut t, &[at(170.0), at(130.0), at(90.0)]);
+            assert!(
+                position.is_scrolling() && !position.is_held(),
+                "it goes on as a drag"
+            );
+        }
+        finger.release(&mut t);
+        t.settle();
+        assert!(!position.is_scrolling() && !position.is_held(), "it let go");
+        assert!(!states.borrow()[1..].contains(&(false, true)));
+    }
+    t.finish();
+}

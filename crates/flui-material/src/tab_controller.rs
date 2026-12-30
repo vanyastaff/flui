@@ -15,7 +15,7 @@ use flui_sdk::foundation::{
     ChangeNotifier, CreationSite, Listenable, ListenerCallback, ListenerObserver,
     MutatedDuringBuild, Subscription,
 };
-use flui_sdk::pipeline::ScrollDirection;
+use flui_sdk::scheduler::PostFrameHandle;
 use flui_sdk::semantics::SemanticsAnchor;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
@@ -29,9 +29,8 @@ use flui_sdk::widgets::{
 /// [`TabBarView`](crate::TabBarView)'s commands perform without a swipe, and
 /// what tapping the adjacent tab of a [`TabBar`](crate::TabBar) does.
 ///
-/// The view answers it through the controller, not by turning its pager: a
-/// controller commits the selection when the user lets go of the pager, so a
-/// page turned by the pager's own intent would leave the selection behind.
+/// The view answers it through the controller, not by turning its pager: the tab is selected at once
+/// then, and not as the page comes to rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TabStep {
     /// The tab after the selected one.
@@ -93,35 +92,13 @@ enum Change {
     Animate,
 }
 
-/// Who is moving an attached pager, as far as committing a page goes: only
-/// the user letting go of the pager commits the page it rests on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PagerDriver {
-    /// Nobody this controller tracks: the pager rests, runs a motion this
-    /// controller started in an earlier call, or stops because it is torn
-    /// down.
-    Idle,
-    /// The user: a drag or its fling, which sets a user scroll direction.
-    User,
-    /// This controller, for the length of one `Shared::follow`. Moving the
-    /// pager can stop its current activity synchronously, and that stop must
-    /// not commit the page it was interrupted on over the index just
-    /// committed.
-    Controller,
-}
-
-/// The attached `TabBarView`'s pager, this controller's subscriptions to it,
-/// and who is moving it. Both subscriptions detach when the link is dropped.
-/// Each attachment makes its own link, so nothing one view's pager recorded
-/// reaches the next view's.
+/// The attached `TabBarView`'s pager and this controller's subscriptions to it, which detach when
+/// the link is dropped. Each attachment makes its own link.
 struct PagerLink {
     pager: PageController,
-    driver: Cell<PagerDriver>,
-    /// Set while the view that owns the pager is deactivated or being torn
-    /// down: the pager's activity then ends because its owner is leaving, not
-    /// because the user let go. The view's lifecycle sets it, independently
-    /// of who is moving the pager.
-    suspended: Cell<bool>,
+    post_frame: Option<PostFrameHandle>,
+    /// Whether the end of this frame looks where the pager rests.
+    is_look_due: Cell<bool>,
     /// Both held only to detach at the link's drop; no read.
     #[expect(dead_code, reason = "the subscriptions detach at the link's drop")]
     pixel_listener: Subscription,
@@ -135,27 +112,10 @@ impl PagerLink {
         Rc::ptr_eq(&self.pager.listenable(), pixels)
     }
 
-    /// Records that the pager's scroll activity changed: it is `scrolling`
-    /// or not, `by_user` when its user scroll direction is not idle. Returns
-    /// whether this is the user letting go of the pager, which commits the
-    /// page it rests on.
-    fn activity_changed(&self, scrolling: bool, by_user: bool) -> bool {
-        match (self.driver.get(), scrolling) {
-            (PagerDriver::Idle | PagerDriver::User, true) => {
-                if by_user {
-                    self.driver.set(PagerDriver::User);
-                }
-                false
-            }
-            // What the controller's own move starts or stops is its own; an
-            // idle stop ends a run the controller started, or one teardown
-            // stopped.
-            (PagerDriver::Controller, _) | (PagerDriver::Idle, false) => false,
-            (PagerDriver::User, false) => {
-                self.driver.set(PagerDriver::Idle);
-                !self.suspended.get()
-            }
-        }
+    /// Whether nothing moves the pager, and no finger holds it.
+    fn rests(&self) -> bool {
+        let position = self.pager.position();
+        !position.is_scrolling() && !position.is_held()
     }
 }
 
@@ -272,7 +232,6 @@ impl Shared {
             self.drive_owner(index as f64, change);
             return;
         };
-        let _driving = DrivingPager::enter(self, &pager);
         let (duration, curve) = match change {
             // A zero-duration run jumps through the scroll controller, which
             // stops whatever run is driving the pager.
@@ -366,25 +325,39 @@ impl Shared {
         });
     }
 
-    /// The pager's scroll activity changed. When the user lets go of it,
-    /// commit the page it rests on; see [`PagerLink::activity_changed`] for
-    /// what else a change can be.
-    fn pager_activity_changed(&self) {
-        let Some(pager) = self.pager() else {
+    /// The pager moved, started or stopped. Where it stands still now, whether it rests is known at
+    /// the end of the frame: a key that turns the next page stops the turn before, and a move of
+    /// this controller stops whatever ran.
+    fn pager_changed(self: &Rc<Self>, pixels: &Rc<dyn Listenable>) {
+        let look = self.with_link(pixels, |link| {
+            if !link.rests() || link.is_look_due.replace(true) {
+                return None;
+            }
+            link.post_frame.clone()
+        });
+        let Some(post_frame) = look.flatten() else {
             return;
         };
-        let position = pager.position();
-        let scrolling = position.is_scrolling();
-        let by_user = position.user_scroll_direction() != ScrollDirection::Idle;
-        let user_let_go = self
-            .with_link(&pager.listenable(), |link| {
-                link.activity_changed(scrolling, by_user)
-            })
-            .unwrap_or(false);
-        if !user_let_go {
-            return;
+        let (shared, looked) = (Rc::downgrade(self), Rc::clone(pixels));
+        // Without a frame to come nothing moves the pager, and nothing brings it to rest.
+        let look = move |_: &_| {
+            if let Some(shared) = shared.upgrade() {
+                shared.pager_rests(&looked);
+            }
+        };
+        if post_frame.schedule(look).is_ok() {
+            let _ = post_frame.schedule_frame();
         }
-        let Some(page) = pager.page().filter(|page| page.is_finite()) else {
+    }
+
+    /// The end of a frame after which the pager may rest: the page in sight is the selection,
+    /// whoever brought it there.
+    fn pager_rests(&self, pixels: &Rc<dyn Listenable>) {
+        let page = self.with_link(pixels, |link| {
+            link.is_look_due.set(false);
+            link.rests().then(|| link.pager.page()).flatten()
+        });
+        let Some(page) = page.flatten().filter(|page| page.is_finite()) else {
             return;
         };
         let last = self.length.saturating_sub(1) as f64;
@@ -469,40 +442,6 @@ fn pager_motion(motion: &MotionSpec) -> (Duration, SharedCurve) {
             TabController::DEFAULT_DURATION,
             SharedCurve::new(curves::EASE_IN_OUT),
         ),
-    }
-}
-
-/// Makes the controller the attached pager's driver for one call. On return
-/// and on unwind the driver is the controller again if an outer call still
-/// drives, and otherwise nobody: the controller took the pager over from
-/// whatever the user was doing. A link that was replaced meanwhile is left
-/// alone.
-struct DrivingPager<'a> {
-    shared: &'a Shared,
-    pixels: Rc<dyn Listenable>,
-    after: PagerDriver,
-}
-
-impl<'a> DrivingPager<'a> {
-    fn enter(shared: &'a Shared, pager: &PageController) -> Self {
-        let pixels = pager.listenable();
-        let outer = shared.with_link(&pixels, |link| link.driver.replace(PagerDriver::Controller));
-        let after = match outer {
-            Some(PagerDriver::Controller) => PagerDriver::Controller,
-            Some(PagerDriver::Idle | PagerDriver::User) | None => PagerDriver::Idle,
-        };
-        Self {
-            shared,
-            pixels,
-            after,
-        }
-    }
-}
-
-impl Drop for DrivingPager<'_> {
-    fn drop(&mut self) {
-        self.shared
-            .with_link(&self.pixels, |link| link.driver.set(self.after));
     }
 }
 
@@ -760,6 +699,17 @@ impl TabController {
         self.change_index(index, Change::Animate)
     }
 
+    /// Selects `index` as [`animate_to`](Self::animate_to) does, and brings the pages back to it
+    /// where it is selected and a finger sent them to another: what a tap on a tab asks for.
+    pub(crate) fn go_to(&self, index: usize) -> Result<(), MutatedDuringBuild> {
+        let is_selected = self.index() == index;
+        self.change_index(index, Change::Animate)?;
+        if is_selected && self.shared.pager().is_some() {
+            self.shared.follow(index, Change::Animate);
+        }
+        Ok(())
+    }
+
     fn change_index(&self, index: usize, change: Change) -> Result<(), MutatedDuringBuild> {
         assert_set_index_in_range(self.shared.length, index);
         MutatedDuringBuild::check(self.shared.building(), "TabController")?;
@@ -853,26 +803,33 @@ impl TabController {
     /// returned attachment drops, or returns `None` while another attachment
     /// holds it: the position has one source, so a controller drives at most
     /// one [`TabBarView`](crate::TabBarView) at a time.
-    pub(crate) fn attach_pager(&self) -> Option<PagerAttachment> {
+    pub(crate) fn attach_pager(
+        &self,
+        post_frame: Option<PostFrameHandle>,
+    ) -> Option<PagerAttachment> {
         if self.shared.pager.borrow().is_some() {
             return None;
         }
         let pager = PageController::with_params(self.index(), ViewportFraction::FULL);
         let pixels = pager.listenable();
         let forward = self.shared.position_listeners.clone();
+        let (weak, moved) = (Rc::downgrade(&self.shared), Rc::clone(&pixels));
         let pixel_listener = pixels.listen_with_recovery(Rc::new(move |recovery| {
             forward.notify_listeners_with_recovery(recovery);
+            if let Some(shared) = weak.upgrade() {
+                shared.pager_changed(&moved);
+            }
         }));
-        let weak = Rc::downgrade(&self.shared);
+        let (weak, changed) = (Rc::downgrade(&self.shared), pixels);
         let activity_listener = pager.position().add_activity_listener(Rc::new(move || {
             if let Some(shared) = weak.upgrade() {
-                shared.pager_activity_changed();
+                shared.pager_changed(&changed);
             }
         }));
         *self.shared.pager.borrow_mut() = Some(PagerLink {
             pager: pager.clone(),
-            driver: Cell::new(PagerDriver::Idle),
-            suspended: Cell::new(false),
+            post_frame,
+            is_look_due: Cell::new(false),
             pixel_listener,
             activity_listener,
         });
@@ -894,36 +851,6 @@ pub(crate) struct PagerAttachment {
 impl PagerAttachment {
     pub(crate) fn pager(&self) -> &PageController {
         &self.pager
-    }
-
-    /// A handle for the pages to mark the view as leaving (or back).
-    pub(crate) fn suspender(&self) -> PagerSuspender {
-        PagerSuspender {
-            shared: self.shared.clone(),
-            pixels: self.pager.listenable(),
-        }
-    }
-}
-
-/// Marks a pager's owner as leaving, so the activity that ends with it is not
-/// taken for the user settling a page. Unmounting runs deepest first, so the
-/// scrollable stops its activity before the view that owns the attachment is
-/// told anything; the pages, which sit below it, are told first.
-///
-/// It marks only the link of the attachment that made it: once that
-/// attachment has dropped, a mark from the leaving view reaches no later
-/// view's pager.
-#[derive(Clone)]
-pub(crate) struct PagerSuspender {
-    shared: Weak<Shared>,
-    pixels: Rc<dyn Listenable>,
-}
-
-impl PagerSuspender {
-    pub(crate) fn set(&self, suspended: bool) {
-        if let Some(shared) = self.shared.upgrade() {
-            shared.with_link(&self.pixels, |link| link.suspended.set(suspended));
-        }
     }
 }
 

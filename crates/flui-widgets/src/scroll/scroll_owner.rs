@@ -718,6 +718,7 @@ impl ScrollOwner {
                     .end(ScrollEndReason::Cancelled, &mut failure);
             }
         }
+        let _: Option<()> = failure.contain(|| self.controller.writer().release_hold());
         failure.resume();
     }
 
@@ -1275,6 +1276,7 @@ impl ScrollOwner {
     fn end_activity_at_rest(&self, failure: &mut FirstPanic) {
         if !self.runs_motion() {
             self.env.activity.end(&self.controller, failure);
+            let _: Option<()> = failure.contain(|| self.controller.writer().release_hold());
         }
     }
 
@@ -2609,6 +2611,8 @@ impl ScrollOwner {
         if let Some(sequence) = self.begin_contact_with(id, device, &mut failure) {
             sequence.set_held(true);
         }
+        // Before the stop, whose listeners read it.
+        self.controller.writer().hold();
         self.stop_fling(&mut failure);
         failure.resume();
     }
@@ -2627,6 +2631,7 @@ impl ScrollOwner {
             return;
         };
         sequence.set_held(false);
+        let is_open = end == HoldEnd::Yielded && !sequence.is_drag_lost();
         match end {
             HoldEnd::Lifted => sequence.release(Vec2::ZERO, &mut failure),
             // This scrollable's own drag may take the contact next and stop
@@ -2645,7 +2650,12 @@ impl ScrollOwner {
         {
             Self::settle(&sequence, sequence.end_reason(), &mut failure);
         }
-        self.end_activity_at_rest(&mut failure);
+        if !is_open {
+            self.end_activity_at_rest(&mut failure);
+        } else if !self.runs_motion() {
+            // The press still holds the content: this scrollable's drag takes it next, or loses it.
+            self.env.activity.end(&self.controller, &mut failure);
+        }
         failure.resume();
     }
 
@@ -2660,6 +2670,7 @@ impl ScrollOwner {
             sequence.set_end_reason(ScrollEndReason::ArenaLost);
             let mut failure = FirstPanic::new();
             Self::settle(&sequence, ScrollEndReason::ArenaLost, &mut failure);
+            let _: Option<()> = failure.contain(|| self.controller.writer().release_hold());
             failure.resume();
         }
     }

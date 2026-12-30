@@ -284,22 +284,20 @@ own `AnimatedValue<f64>` when no `TabBarView` is attached, the attached view's
 `PageController::page()` while one is — so there is no offset write-back from
 the pager and no "index is changing" counter. `animate_to` commits the index at
 once and retargets the source (`animate_to_page` for a pager); `set_index`
-jumps it. A swipe moves the pager directly and the index commits only when the
-pager's scroll activity stops, to the page it rests on. The owned value runs on
+jumps it. A swipe, a key of the pages or a reveal moves the pager directly, and the index
+commits where the pager rests, to the page in sight. The controller does not ask who moved it: at
+the end of each frame in which the pager stopped or stands elsewhere it looks whether the pager
+scrolls and whether a finger holds it (`ScrollPosition::is_held`), and only a pager at rest
+commits. So a jump that stops a running tab animation commits nothing of the page it passed, a
+finger that catches the pages holds them (`a_finger_that_catches_the_pages_holds_them`), a view
+that left takes its look with it (`unmounting_the_view_mid_drag_keeps_the_index`), and index and
+position agree at every rest, which `the_tabs_and_their_pages_are_where_the_model_says` holds for
+random steps. A tap on the selected tab brings back pages a finger sent elsewhere
+(`TabController::go_to`); `animate_to` and `set_index` of the selected index change nothing, since
+an application may repeat them during a drag. The owned value runs on
 the `VsyncScope` clock that a `TabBar` or `DefaultTabController` binds, so
 reduced motion settles it on the next frame; a drag is direct manipulation and
-follows the finger under reduced motion too. Who moves the pager is one
-`PagerDriver` on the link an attachment makes: nobody, the user (a drag or its
-fling) or the controller, for the length of the call that moves it. Only the
-user letting go commits a page. While the controller itself moves the pager, a
-stop it causes (a jump interrupting a running tab animation) does not commit
-the interrupted page; a jump goes through the scroll controller so it stops
-that run instead of being overtaken by it. Beside the driver the link keeps
-whether the view that owns the pager is leaving, which its lifecycle sets: a
-drag the teardown ends commits nothing. A view mounted again on the controller
-makes a new link, so the leaving of the last one does not stop its swipes from
-committing; `a_view_mounted_again_commits_a_released_drag` fails with the
-leaving mark kept on the controller. A controller has one position
+follows the finger under reduced motion too. A controller has one position
 source, so it drives at most one mounted `TabBarView`: a second view on it is
 refused at build (an `ErrorView`) and the first keeps the pager. The owned value is taken out of its
 cell while it is driven, so a position listener that re-enters the controller
@@ -318,9 +316,8 @@ commands, and the `TabBar` on the same controller is their companion: it registe
 the controller's `CompanionLink` in `resolve_controller` and releases the registration
 in `dispose`, and each tab is a `SemanticsRole::Tab` node declaring an anchor made once
 per controller. The commands perform a private `TabStep` intent that `TabBarView`
-answers through `TabController::animate_to`, not `PageIntent`: the pager's own intent
-would move the pages, but the controller commits the selection only when the user lets
-go of the pager, so the selection would stay behind. A step past either end is a
+answers through `TabController::animate_to`, not `PageIntent`: the tab is selected at once, as a tap
+selects it, where the pager's own intent selects it once the page rests. A step past either end is a
 disabled action and the bar publishes no node for it
 (`the_end_tabs_have_no_step_beyond_them`); unmounting the bar unregisters it
 (`unmounting_the_tab_bar_unregisters_it`); a view with no bar is rejected by

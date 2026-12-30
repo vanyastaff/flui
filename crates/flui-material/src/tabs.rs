@@ -877,7 +877,7 @@ fn build_tab_cell(
             // callback: both run, then the first failure resumes.
             let mut failure = FirstPanic::new();
             failure.contain(|| {
-                let _ = tap_controller.animate_to(index);
+                let _ = tap_controller.go_to(index);
             });
             if let Some(callback) = &tap_callback {
                 failure.contain(|| callback(ctx, index));
