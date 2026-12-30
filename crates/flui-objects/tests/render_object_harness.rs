@@ -1698,7 +1698,7 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
         // Two layers in a stack: a hittable box behind, the control in
         // front with no child to be hit.
         let run = RenderTester::mount(
-            box_node(RenderStack::new())
+            box_node(Mounted::new(RenderStack::new()))
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
                     box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
@@ -1861,7 +1861,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                 InputRegionKind::WindowMove,
             )))
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
                         box_node(Mounted::new(follower))
@@ -9641,7 +9641,7 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
         box_node(Mounted::new(RenderMergeSemantics::default()))
             .label("merge")
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(annotated(RenderSemanticsAnnotations::from_configuration(
                         alpha,
                     )))
@@ -10267,7 +10267,7 @@ fn harness_leader_layer_always_pushes_layer_even_with_zero_children() {
 fn harness_leader_and_follower_children_are_painted_in_their_places() {
     let (link, inner) = (LayerLink::new(), LayerLink::new());
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(
                 box_node(Mounted::new(RenderPadding::all(20.0))).child(
                     box_node(Mounted::new(RenderLeaderLayer::new(link)))
@@ -10281,7 +10281,7 @@ fn harness_leader_and_follower_children_are_painted_in_their_places() {
             .child(
                 box_node(Mounted::new(RenderPadding::all(70.0))).child(
                     box_node(Mounted::new(RenderFollowerLayer::new(link))).child(
-                        box_node(RenderStack::new())
+                        box_node(Mounted::new(RenderStack::new()))
                             .child(box_node(RenderColoredBox::red(10.0, 10.0)))
                             .child(
                                 box_node(Mounted::new(RenderPadding::all(5.0))).child(
@@ -10374,9 +10374,13 @@ fn harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundari
                 ),
         );
 
-    let run = RenderTester::mount(box_node(RenderStack::new()).child(branch_a).child(branch_b))
-        .with_size(Size::new(300.0, 300.0))
-        .run_frame();
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(branch_a)
+            .child(branch_b),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
 
     // (a) A hit at the follower's RESOLVED on-screen position — the
     // leader's absolute anchor at `branch_a`'s Stack offset (50,60), well
@@ -10447,7 +10451,7 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
     );
 
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(scaled)
             .child(follower_overlay(RenderFollowerLayer::new(link))),
     )
@@ -10502,9 +10506,13 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
             ),
         );
 
-    let run = RenderTester::mount(box_node(RenderStack::new()).child(scaled).child(overlay))
-        .with_size(Size::new(300.0, 300.0))
-        .run_frame();
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(scaled)
+            .child(overlay),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
 
     assert_eq!(run.hit_first(15.0, 5.0), Some(run.id("follower_child")));
     assert_eq!(run.hit_first(25.0, 5.0), None);
@@ -10606,9 +10614,13 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
                 .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
             );
 
-        let run = RenderTester::mount(box_node(RenderStack::new()).child(viewport).child(
-            follower_overlay(RenderFollowerLayer::new(link).with_leader_clip(leader_clip)),
-        ))
+        let run = RenderTester::mount(
+            box_node(Mounted::new(RenderStack::new()))
+                .child(viewport)
+                .child(follower_overlay(
+                    RenderFollowerLayer::new(link).with_leader_clip(leader_clip),
+                )),
+        )
         .with_size(Size::new(300.0, 300.0))
         .run_frame();
 
@@ -10642,7 +10654,7 @@ fn harness_a_leader_in_a_mask_of_no_size_still_leads() {
         .child(box_node(Mounted::new(RenderLeaderLayer::new(link))));
 
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(anchor)
             .child(follower_overlay(
                 RenderFollowerLayer::new(link)
@@ -11754,7 +11766,7 @@ fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
         ),
     ] {
         for width in [true, false] {
-            let stack = box_node(RenderStack::new())
+            let stack = box_node(Mounted::new(RenderStack::new()))
                 .label("stack")
                 .child(box_node(RenderSizedBox::new(Some(20.0), Some(30.0))))
                 .child(
@@ -11787,7 +11799,7 @@ fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
 
 fn harness_stack_positioned_child_layout_and_hit_test() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(60.0, 60.0)).label("base"))
             .child(
                 box_node(RenderColoredBox::green(20.0, 20.0))
@@ -11878,9 +11890,13 @@ fn harness_stack_resolves_directional_insets_against_its_text_direction() {
                 )
                 .label("badge");
             let stack = if indexed {
-                box_node(RenderIndexedStack::new().with_text_direction(direction))
+                box_node(Mounted::new(RenderIndexedStack::of(
+                    RenderStack::new().with_text_direction(direction),
+                )))
             } else {
-                box_node(RenderStack::new().with_text_direction(direction))
+                box_node(Mounted::new(
+                    RenderStack::new().with_text_direction(direction),
+                ))
             };
             let run = RenderTester::mount(stack.child(child))
                 .with_size(Size::new(100.0, 100.0))
@@ -11940,22 +11956,24 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(RenderStack::new().with_alignment(Alignment::BOTTOM_RIGHT))
-                            .child(
-                                box_node(SizedBaselineProbe {
-                                    box_size: Size::new(50.0, 20.0),
-                                    alphabetic_offset: Some(15.0),
-                                })
-                                .label("first"),
-                            )
-                            .child(
-                                box_node(SizedBaselineProbe {
-                                    box_size: size,
-                                    alphabetic_offset: Some(baseline),
-                                })
-                                .with_stack_parent_data(parent_data)
-                                .label("second"),
-                            ),
+                        box_node(Mounted::new(
+                            RenderStack::new().with_alignment(Alignment::BOTTOM_RIGHT),
+                        ))
+                        .child(
+                            box_node(SizedBaselineProbe {
+                                box_size: Size::new(50.0, 20.0),
+                                alphabetic_offset: Some(15.0),
+                            })
+                            .label("first"),
+                        )
+                        .child(
+                            box_node(SizedBaselineProbe {
+                                box_size: size,
+                                alphabetic_offset: Some(baseline),
+                            })
+                            .with_stack_parent_data(parent_data)
+                            .label("second"),
+                        ),
                     ),
             ),
         )
@@ -11990,7 +12008,7 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
 
 fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child() {
     let run = RenderTester::mount(
-        box_node(RenderIndexedStack::new().with_index(Some(1)))
+        box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("bottom"))
             .child(box_node(RenderColoredBox::green(80.0, 60.0)).label("selected"))
             .child(box_node(RenderColoredBox::blue(30.0, 30.0)).label("hidden_top")),
@@ -12405,7 +12423,7 @@ fn harness_visibility_reports_effective_semantics_changes() {
 
 fn harness_absorb_pointer_blocks_child_hits() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderAbsorbPointer::new(true)))
@@ -12423,7 +12441,7 @@ fn harness_absorb_pointer_blocks_child_hits() {
 
 fn harness_ignore_pointer_lets_hits_pass_to_sibling_below() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderIgnorePointer::new(true)))
@@ -12507,7 +12525,7 @@ fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
 /// through to what is painted below, while the centre reaches the child.
 fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderContentShape::new(HitShape::Oval)))
@@ -12551,7 +12569,7 @@ fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
 /// still leaves the shape itself on the path, blocking what is below.
 fn harness_content_shape_rounded_rect_is_the_hit_area() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderContentShape::new(HitShape::RoundedRect(
@@ -12576,7 +12594,7 @@ fn harness_content_shape_rounded_rect_is_the_hit_area() {
 /// child; beyond the area the hit falls to what is below.
 fn harness_hit_slop_extends_the_child_hit_area() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("base"))
             .child(
                 box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(10.0), 0.0)))
@@ -12603,7 +12621,7 @@ fn harness_hit_slop_extends_the_child_hit_area() {
 /// changing its layout size.
 fn harness_hit_slop_min_target_centres_on_the_child() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("base"))
             .child(
                 box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::ZERO, 44.0)))
@@ -12629,7 +12647,7 @@ fn harness_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let exclusion = InputRegionKind::SystemGestureExclusion;
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("base"))
             .child(
                 box_node(Mounted::new(RenderInputRegion::new(exclusion)))
@@ -12748,7 +12766,7 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
         InputRegionKind::WindowMove,
     )))
     .child(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 32.0)))
             .child(listener(true).with_stack_parent_data(at(10.0, 6.0)))
             .child(listener(false).with_stack_parent_data(at(40.0, 6.0)))
@@ -12776,7 +12794,7 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
             ),
     );
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(bar)
             .child(listener(true).with_stack_parent_data(at(10.0, 100.0))),
     )
@@ -12816,7 +12834,7 @@ fn harness_press_pass_through_disabled_cuts_out_again() {
     let listener = RenderListener::new(HitTestBehavior::DeferToChild).with_claims_presses(true);
     let pass_through = Mounted::new(RenderPressPassThrough::new(false));
     let run = RenderTester::mount(
-        box_node(RenderStack::new()).child(
+        box_node(Mounted::new(RenderStack::new())).child(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
             )))
@@ -12867,7 +12885,7 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
         box_node(Mounted::new(listener)).child(child)
     };
     let button_with_handle = claiming(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::green(40.0, 20.0)))
             .child(
                 box_node(Mounted::new(RenderPressPassThrough::new(true)))
@@ -12879,12 +12897,12 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
         .child(claiming(box_node(RenderColoredBox::green(20.0, 20.0))))
         .label("ignore");
     let mut run = RenderTester::mount(
-        box_node(RenderStack::new()).child(
+        box_node(Mounted::new(RenderStack::new())).child(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
             )))
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(button_with_handle.with_stack_parent_data(at(10.0, 6.0)))
                     .child(ignored.with_stack_parent_data(at(100.0, 6.0))),
@@ -12955,12 +12973,12 @@ fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
     let text =
         TextSpan::new("drag ").with_child(TextSpan::new("link").with_link("https://flui.dev"));
     let mut run = RenderTester::mount(
-        box_node(RenderStack::new()).child(
+        box_node(Mounted::new(RenderStack::new())).child(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
             )))
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
                         box_node(RenderParagraph::new(text, TextDirection::Ltr))
@@ -13034,9 +13052,13 @@ fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
             ),
         );
 
-    let run = RenderTester::mount(box_node(RenderStack::new()).child(leader).child(follower))
-        .with_size(Size::new(300.0, 300.0))
-        .run_frame();
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(leader)
+            .child(follower),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
 
     assert_eq!(
         run.owner().input_regions(),
@@ -15191,21 +15213,22 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
     }
 }
 
-fn harness_positioned_baselines_refuse_unrepresentable_sums() {
+/// A line whose distance from the top is past what an `f64` holds: a wrap has none, and a stack has it
+/// at the largest distance there is, as a box of one child has. Neither answers an infinite one.
+fn harness_positioned_baselines_answer_no_infinite_sum() {
     let constraints = BoxConstraints::tight(Size::new(100.0, f64::MAX));
-    let mut failures = Vec::new();
-    for (name, candidate) in [
+    let stack = || RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT);
+    for (name, candidate, expected) in [
         (
             "wrap",
             box_node(RenderWrap::new().with_run_alignment(WrapAlignment::End)),
+            None,
         ),
-        (
-            "stack",
-            box_node(RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT)),
-        ),
+        ("stack", box_node(Mounted::new(stack())), Some(f64::MAX)),
         (
             "indexed stack",
-            box_node(RenderIndexedStack::new().with_alignment(Alignment::BOTTOM_LEFT)),
+            box_node(Mounted::new(RenderIndexedStack::of(stack()))),
+            Some(f64::MAX),
         ),
     ] {
         let mut run = RenderTester::mount(candidate.child(box_node(SizedBaselineProbe {
@@ -15216,18 +15239,9 @@ fn harness_positioned_baselines_refuse_unrepresentable_sums() {
         .run_layout();
         let root = run.root();
         let answer = run.dry_baseline(root, constraints, TextBaseline::Alphabetic);
-        if answer.is_some() {
-            failures.push((name, answer));
-        }
-        assert!(
-            run.box_geometry(root).is_finite(),
-            "{name}: committed geometry"
-        );
+        assert_eq!(answer, expected, "{name}");
+        assert!(run.box_geometry(root).is_finite(), "{name}");
     }
-    assert!(
-        failures.is_empty(),
-        "unrepresentable baseline sum must be absent: {failures:?}"
-    );
 }
 
 fn harness_theater_baselines_follow_only_onstage_children() {
@@ -20173,8 +20187,8 @@ fn family_alignment() {
         "alignment",
         &[
             (
-                "positioned_baselines_refuse_unrepresentable_sums",
-                harness_positioned_baselines_refuse_unrepresentable_sums,
+                "positioned_baselines_answer_no_infinite_sum",
+                harness_positioned_baselines_answer_no_infinite_sum,
             ),
             (
                 "wrap_reports_its_highest_positioned_baseline",
@@ -23782,7 +23796,7 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
     let mut list_body = box_node(RenderListBody::with_axis_direction(
         AxisDirection::BottomToTop,
     ));
-    let mut stack = box_node(RenderStack::new());
+    let mut stack = box_node(Mounted::new(RenderStack::new()));
     let mut wrap = box_node(RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0));
     for idx in 0..16 {
         list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));

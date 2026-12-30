@@ -10,7 +10,7 @@ use flui_layer::TrackTime;
 use flui_painting::paint::Clip;
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
-use super::box_layout::{Commit, Question, Walk, line_seen_from_above};
+use super::box_layout::{Commit, Question, Reader, Walk, line_seen_from_above};
 use super::children::{InBox, InSliver};
 use super::hooks::{Cut, HitAt, Outside};
 use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
@@ -30,7 +30,7 @@ use crate::pipeline::{LocalRenderInvalidationHandle, TextSource};
 use crate::protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol};
 use crate::storage::IntrinsicDimension;
 use crate::traits::{
-    HitTestOutcome, PaintClip, PaintEffects, PaintTransform, RenderObject, TextBaseline,
+    HitTestOutcome, LineOwner, PaintClip, PaintEffects, PaintTransform, RenderObject, TextBaseline,
 };
 use crate::{RenderResult, RenderUpdateImpact};
 
@@ -515,17 +515,17 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         let size = self.size_in(room, &walk, count, &mut draft)?;
         let placed = walk.placed();
 
-        if (T::Children::KNOWS_PLACE || T::Recall::KEEPS_DRAFTS)
+        if (T::Children::KEEPS_PLACE || T::Recall::KEEPS_DRAFTS)
             && BoxProtocol::validate_layout_output("Mounted", &constraints, &size).is_ok()
         {
-            // Over a stand-in for a failed descendant the child is shown where it was placed, and
-            // what it really takes is not known.
-            let is_sound = !ctx.descendant_layout_degraded();
-            self.end_layout(ChildPlace {
+            let place = ChildPlace {
                 rect: placed.map(|placed| placed.rect),
                 area: placed.and_then(|placed| placed.area),
-                is_sound,
-            });
+                // Over a stand-in for a failed descendant a child is shown where it was placed, and
+                // what it really takes is not known. One that is not shown decides nothing.
+                is_sound: placed.is_none_or(|placed| placed.is_sound),
+            };
+            self.end_layout(place, size);
             self.leave(draft);
         }
         Ok(size)
@@ -742,26 +742,30 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         if self.is_offstage() || count == 0 {
             return Ok(None);
         }
-        match self.line(baseline) {
-            Line::Child => {}
+        let reader = match self.line(baseline) {
+            Line::Child => Reader::First,
+            Line::Highest => Reader::Highest,
             Line::None => return Ok(None),
             Line::At(line) => return Ok(line_seen_from_above(line, 0.0)),
-        }
+        };
         if T::Children::PASSES_QUESTIONS_ON {
             return ctx.child_dry_baseline(0, constraints, baseline);
         }
-        let question = Question::about_line(ctx.route());
+        let question = Question::about_line(ctx.route(), reader);
         self.size_in(Room::from(constraints), &question, count, &mut Draft::new())?;
-        question.line_of_child(baseline)
+        question.line_of_children(baseline)
     }
 
-    fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
-        !self.is_offstage()
-            && match self.line(baseline) {
-                Line::Child => true,
-                Line::None => false,
-                Line::At(line) => line_seen_from_above(line, 0.0).is_some(),
-            }
+    fn line_owner(&self, baseline: TextBaseline) -> LineOwner {
+        if self.is_offstage() {
+            return LineOwner::Itself;
+        }
+        match self.line(baseline) {
+            Line::Child => LineOwner::FirstChild,
+            Line::Highest => LineOwner::HighestChild,
+            Line::At(line) if line_seen_from_above(line, 0.0).is_some() => LineOwner::FirstChild,
+            Line::At(_) | Line::None => LineOwner::Itself,
+        }
     }
 
     fn actual_baseline_raw(&self, baseline: TextBaseline) -> RenderResult<Option<f64>> {
@@ -773,7 +777,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     fn child_parent_data_type_id(&self) -> TypeId {
-        TypeId::of::<BoxParentData>()
+        TypeId::of::<<T::Children as InBox>::Data>()
     }
 }
 

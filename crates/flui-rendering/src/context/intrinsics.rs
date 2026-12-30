@@ -16,6 +16,18 @@ use crate::pipeline::{TextContextMut, TextSource, lend_text};
 use crate::storage::IntrinsicDimension;
 use crate::traits::TextBaseline;
 
+/// Answers a question of the walk about one child of the box asked.
+pub(crate) type AskChild<'a> = dyn FnMut(usize, DryLayoutChildRequest) -> crate::error::RenderResult<DryLayoutChildResponse>
+    + 'a;
+
+/// What the walk lends a question: its answers about the children, what the box reads of the
+/// presentation, and what it is told of each child.
+pub(crate) type Route<'a> = (
+    &'a mut AskChild<'a>,
+    TextSource<'a>,
+    &'a [Option<&'a dyn ParentData>],
+);
+
 // ============================================================================
 // DryLayoutChildRequest / DryLayoutChildResponse
 // ============================================================================
@@ -144,20 +156,9 @@ impl<'a> BoxDryBaselineContext<'a> {
     }
 
     /// The walk's answers to a question of a child, whatever it asks, and what the node reads of
-    /// the presentation.
-    pub(crate) fn route(
-        &mut self,
-    ) -> (
-        &mut (
-                 dyn FnMut(
-            usize,
-            DryLayoutChildRequest,
-        ) -> crate::error::RenderResult<DryLayoutChildResponse>
-                     + '_
-             ),
-        TextSource<'_>,
-    ) {
-        (self.query, self.text)
+    /// the presentation, and its children's parent data.
+    pub(crate) fn route(&mut self) -> Route<'_> {
+        (self.query, self.text, self.child_parent_data)
     }
 
     /// The presentation's device pixel ratio, for a width or an inset this
@@ -330,20 +331,9 @@ impl<'a> BoxIntrinsicsContext<'a> {
     }
 
     /// The walk's answers to a question of a child, whatever it asks, and what the node reads of
-    /// the presentation.
-    pub(crate) fn route(
-        &mut self,
-    ) -> (
-        &mut (
-                 dyn FnMut(
-            usize,
-            DryLayoutChildRequest,
-        ) -> crate::error::RenderResult<DryLayoutChildResponse>
-                     + '_
-             ),
-        TextSource<'_>,
-    ) {
-        (self.query, self.text)
+    /// the presentation, and its children's parent data.
+    pub(crate) fn route(&mut self) -> Route<'_> {
+        (self.query, self.text, self.child_parent_data)
     }
 
     /// The presentation's device pixel ratio, for a width or an inset this
@@ -539,20 +529,9 @@ impl<'a> BoxDryLayoutContext<'a> {
     }
 
     /// The walk's answers to a question of a child, whatever it asks, and what the node reads of
-    /// the presentation.
-    pub(crate) fn route(
-        &mut self,
-    ) -> (
-        &mut (
-                 dyn FnMut(
-            usize,
-            DryLayoutChildRequest,
-        ) -> crate::error::RenderResult<DryLayoutChildResponse>
-                     + '_
-             ),
-        TextSource<'_>,
-    ) {
-        (self.query, self.text)
+    /// the presentation, and its children's parent data.
+    pub(crate) fn route(&mut self) -> Route<'_> {
+        (self.query, self.text, self.child_parent_data)
     }
 
     /// The presentation's device pixel ratio, for a width or an inset this

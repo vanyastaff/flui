@@ -223,8 +223,8 @@ fn a_curve_of_rotations_is_a_rotation_all_along() {
 /// Red-check: a signed byte is read as an unsigned one
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -                (f32::from(part[0].cast_signed()) / 127.0).max(-1.0)
-/// +                f32::from(part[0]) / 127.0
+/// -            BYTE => (1, |part| f32::from(part[0].cast_signed()), 127.0),
+/// +            BYTE => (1, |part| f32::from(part[0]), 127.0),
 /// ```
 #[test]
 fn a_rotation_turns_along_the_shorter_arc() {

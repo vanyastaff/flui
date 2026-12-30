@@ -378,6 +378,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   recomputation that sent its reassemble always has two comparable captures
   (`a_window_the_reassemble_minimizes_presents_the_frame_it_computed`,
   `a_resize_asked_by_the_reassemble_leaves_the_window_compared`).
+  With `FLUI_TEST_RECOMPUTE` set to anything but an empty value the end of every headless tester, one with
+  no agent too, makes the same comparison after its other reads of the tree and before the unmount, as the
+  check `recompute` (`Headless::stale_at_the_end`, `a_stale_result_fails_the_end_of_its_test`).
 - **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place

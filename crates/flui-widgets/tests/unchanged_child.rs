@@ -68,8 +68,9 @@ fn builds(dependent: bool, fresh: bool, rebox: bool) -> u32 {
     for direction in [TextDirection::Rtl, TextDirection::Ltr] {
         t.replace_root(Directionality::new(direction, offer()));
     }
+    let built = builds.get();
     t.finish();
-    builds.get()
+    built
 }
 
 /// Rows: (case, dependent, fresh, rebox, builds across the mount and two

@@ -214,7 +214,7 @@ pub struct PipelineOwner {
     paint_panics: paint_panic::PaintPanicQueue,
 
     /// The baselines parents' layouts read across a relayout boundary, which
-    /// a relayout root's walk compares to mark the reader of a moved line
+    /// the end of a layout batch compares to mark the reader of a moved line
     /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
     baseline_reads: baseline_reads::BaselineReads,
 
