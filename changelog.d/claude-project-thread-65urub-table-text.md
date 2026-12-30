@@ -2,6 +2,7 @@
 
 - **`flui-widgets`**: `SingleChildScrollView::wraps_first` lays the child out in the room of the
   view, so its text wraps, and scrolls only once the room is less than the least the child can take.
+  While the child fits, a drag and a reader find no scroll view.
 
 ### Changed
 

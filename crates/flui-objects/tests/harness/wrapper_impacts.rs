@@ -302,6 +302,11 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             SEM,
         ),
         (
+            "RenderSemanticsAnnotations.silent_while_it_fits",
+            marks!(|is| about().with_silence_while_it_fits(is), false, true),
+            SEM,
+        ),
+        (
             "RenderSemanticsAnnotations.custom_actions",
             marks!(offering, false, true),
             SEM,

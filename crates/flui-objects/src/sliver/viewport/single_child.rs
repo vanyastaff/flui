@@ -4,7 +4,8 @@
 //! The two viewports beside it scroll slivers, and a sliver is told its cross
 //! extent before it lays out, so each of them needs a bounded cross axis and
 //! `RenderViewport` a bounded main one. A box can be measured first. This
-//! viewport lays its child out unbounded along the scroll axis, under its own
+//! viewport lays its child out unbounded along the scroll axis (or in its own
+//! room there, for one that wraps first), under its own
 //! constraints across it, and takes the child's size as far as its parent
 //! allows: on an axis the parent leaves unbounded (the height of a list's row,
 //! the width of a row's cell) it is as large as its content, and there is

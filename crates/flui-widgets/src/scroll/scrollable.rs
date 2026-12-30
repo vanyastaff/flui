@@ -261,8 +261,8 @@ pub struct Scrollable {
     /// Set when a control scrolls its own content through this scrollable: see
     /// [`Scrollable::part_of_control`].
     part_of_control: bool,
-    /// See [`Scrollable::leaves_drags_when_it_fits`].
-    leaves_drags_when_it_fits: bool,
+    /// See [`Scrollable::steps_aside_when_it_fits`].
+    steps_aside_when_it_fits: bool,
     /// What an audit is told of the drag: see [`Scrollable::told_gestures`].
     told_gestures: Option<ToldGestures>,
     #[view(site)]
@@ -276,7 +276,7 @@ impl std::fmt::Debug for Scrollable {
             .field("axis_direction", &self.axis_direction)
             .field("anchored", &self.anchored.is_some())
             .field("part_of_control", &self.part_of_control)
-            .field("leaves_drags_when_it_fits", &self.leaves_drags_when_it_fits)
+            .field("steps_aside_when_it_fits", &self.steps_aside_when_it_fits)
             .finish_non_exhaustive()
     }
 }
@@ -309,7 +309,7 @@ impl Scrollable {
             viewport,
             anchored: None,
             part_of_control: false,
-            leaves_drags_when_it_fits: false,
+            steps_aside_when_it_fits: false,
             told_gestures: None,
             site: CreationSite::here(),
         }
@@ -348,11 +348,11 @@ impl Scrollable {
         self
     }
 
-    /// A drag that starts while the content fits is left to what encloses this scrollable, such as
-    /// a row swiped away along the same axis.
+    /// While the content fits, assistive technology reads it as though no scroll view held it, and a
+    /// drag is left to what encloses this scrollable, such as a row swiped away along the same axis.
     #[must_use]
-    pub(crate) fn leaves_drags_when_it_fits(mut self, leaves: bool) -> Self {
-        self.leaves_drags_when_it_fits = leaves;
+    pub(crate) fn steps_aside_when_it_fits(mut self, steps_aside: bool) -> Self {
+        self.steps_aside_when_it_fits = steps_aside;
         self
     }
 
@@ -1195,7 +1195,7 @@ impl ScrollableState {
             .as_ref()
             .and_then(|leaf| leaf.admission.clone());
         let admission = admission.or_else(|| {
-            view.leaves_drags_when_it_fits.then(|| {
+            view.steps_aside_when_it_fits.then(|| {
                 let position = self.scroll_controller.position();
                 ContactAdmission::new(move |_| can_move(&position))
             })
@@ -1631,6 +1631,9 @@ impl ScrollableState {
             &view.config,
             applied.position_label,
         );
+        let aside = view.steps_aside_when_it_fits;
+        let viewport_semantics = viewport_semantics.silent_while_it_fits(aside);
+        let position_semantics = position_semantics.silent_while_it_fits(aside);
         let position = if view.config.is_tab_stop {
             PositionStop {
                 semantics: position_semantics,

@@ -51,6 +51,7 @@ use flui_objects::{
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
+use flui_protocol::wire::Role;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
 use flui_rendering::view::{ScrollDirection, ViewportOffset};
@@ -5923,7 +5924,11 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
 /// Red-check: take every drag; pass the choice on to no viewport.
 /// ```diff
 /// src/scroll/single_child_scroll_view.rs
-/// -        .leaves_drags_when_it_fits(wraps_first)
+/// -        .steps_aside_when_it_fits(wraps_first)
+/// ```
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -        let position_semantics = position_semantics.silent_while_it_fits(aside);
 /// ```
 /// ```diff
 /// src/scroll/single_child_scroll_view.rs
@@ -5946,6 +5951,8 @@ pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narro
             .child(view);
         let mut t = show(width, 200.0, swiped);
         assert_eq!(controller.max_scroll_extent(), scrolled, "{width}");
+        let positions = t.find_all(&find::role(Role::Slider).all()).len();
+        assert_eq!(positions == 0, heard, "{width}: a reader hears of it");
         seq::drag_stepped(
             &mut t,
             Device::Touch,

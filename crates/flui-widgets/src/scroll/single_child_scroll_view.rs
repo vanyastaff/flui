@@ -85,7 +85,7 @@ impl SingleChildScrollView {
     ///
     /// The child is asked for its least intrinsic extent, which a child that has none, such as a
     /// lazy list, cannot answer. While the child fits, a drag along the scroll axis goes to what
-    /// encloses this view.
+    /// encloses this view, and assistive technology hears of no scroll view.
     ///
     /// ```rust
     /// use flui_foundation::geometry::Axis;
@@ -130,7 +130,7 @@ impl StatelessView for SingleChildScrollView {
                 .boxed()
             }),
         )
-        .leaves_drags_when_it_fits(wraps_first)
+        .steps_aside_when_it_fits(wraps_first)
     }
 }
 
