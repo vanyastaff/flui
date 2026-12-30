@@ -13,9 +13,12 @@ use super::{
 
 mod animation;
 mod light;
+mod pose;
 
+use animation::mix;
 pub(super) use animation::{Channel, Interpolation, Keys, Motion, Track};
 pub(super) use light::{NodeLight, Shape};
+pub use pose::ModelPose3d;
 
 /// A model with the nodes it is made of, for one that moves: [`Scene3d`] is what it shows at one moment.
 ///
@@ -121,6 +124,19 @@ pub(super) struct Pose {
 }
 
 impl Place {
+    /// The place `share` of the way from this one to `to`, which is another of the same node.
+    fn toward(&self, to: &Self, share: f64) -> Self {
+        match (self, to) {
+            (Self::Posed(from), Self::Posed(to)) => Self::Posed(Pose {
+                translation: mix(from.translation, to.translation, share),
+                rotation: from.rotation.slerp(to.rotation, share),
+                scale: mix(from.scale, to.scale, share),
+            }),
+            // No animation moves what a matrix placed, so the two are one.
+            _ => *self,
+        }
+    }
+
     fn matrix(&self) -> Matrix4 {
         match *self {
             Self::Fixed(matrix) => matrix,
@@ -135,9 +151,27 @@ impl Place {
 }
 
 impl ModelParts {
-    /// The model with its nodes at `nodes` and its meshes shaped by `weights`.
-    fn shown(&self, nodes: &[Node], weights: &[MorphWeights3d]) -> Scene3d {
-        let transforms = transforms(nodes);
+    /// Where each node stands in the one that holds it, at rest.
+    fn places_at_rest(&self) -> Vec<Place> {
+        self.nodes.iter().map(|node| node.place).collect()
+    }
+
+    /// Where each node stands in the scene, with the nodes at `places` in the ones that hold them.
+    fn transforms(&self, places: &[Place]) -> Vec<Matrix4> {
+        let mut transforms = Vec::with_capacity(places.len());
+        for (node, place) in self.nodes.iter().zip(places) {
+            let local = place.matrix();
+            transforms.push(match node.parent {
+                Some(parent) => transforms[parent] * local,
+                None => local,
+            });
+        }
+        transforms
+    }
+
+    /// The model with its nodes at `places` and its meshes shaped by `weights`.
+    fn shown(&self, places: &[Place], weights: &[MorphWeights3d]) -> Scene3d {
+        let transforms = self.transforms(places);
         let poses = self.skins.iter().map(|skin| skin.pose(&transforms));
         let poses: Vec<Option<SkinPose3d>> = poses.collect();
         let places = self.held.iter().map(|held| {
@@ -167,19 +201,6 @@ impl ModelParts {
     }
 }
 
-/// Where each of `nodes` stands in the scene.
-fn transforms(nodes: &[Node]) -> Vec<Matrix4> {
-    let mut transforms = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let local = node.place.matrix();
-        transforms.push(match node.parent {
-            Some(parent) => transforms[parent] * local,
-            None => local,
-        });
-    }
-    transforms
-}
-
 /// Whether every number of `transform` is finite in the `f32` the shaders read.
 fn is_drawable(transform: &Matrix4) -> bool {
     transform.m.iter().all(|part| (*part as f32).is_finite())
@@ -189,7 +210,7 @@ impl Model3d {
     /// The model of `parts`. `None` where a light has a value none can have, or a node stands, at rest, where
     /// the `f32` the shaders read cannot say.
     pub(super) fn try_new(mut parts: ModelParts) -> Option<Self> {
-        let at_rest = transforms(&parts.nodes);
+        let at_rest = parts.transforms(&parts.places_at_rest());
         // A light is judged where it has a direction, which an animation may give its node only later.
         let is_sound = |(_, light): &(usize, NodeLight)| {
             let placed = light.placed(&Matrix4::IDENTITY);
@@ -215,12 +236,18 @@ impl Model3d {
     /// The model at rest, as [`Scene3d::from_glb_bytes`] reads it.
     #[must_use]
     pub fn scene(&self) -> Scene3d {
-        self.parts.shown(&self.parts.nodes, &self.parts.weights)
+        self.pose().scene()
+    }
+
+    /// The pose of the model at rest, for an animation to fade in from or out to.
+    #[must_use]
+    pub fn pose(&self) -> ModelPose3d {
+        ModelPose3d::at_rest(&self.parts)
     }
 
     /// The animations of the model, in the order of its file.
     pub fn animations(&self) -> impl ExactSizeIterator<Item = Animation3d<'_>> {
-        let model = &*self.parts;
+        let model = &self.parts;
         let motions = model.motions.iter();
         motions.map(move |motion| Animation3d { model, motion })
     }
@@ -235,7 +262,7 @@ impl Model3d {
 /// An animation of a [`Model3d`]: the scene it shows at each moment.
 #[derive(Clone, Copy, Debug)]
 pub struct Animation3d<'a> {
-    model: &'a ModelParts,
+    model: &'a Arc<ModelParts>,
     motion: &'a Motion,
 }
 
@@ -260,21 +287,28 @@ impl<'a> Animation3d<'a> {
     /// numbers a shader has is not drawn while it is there, and a light so placed does not shine.
     #[must_use]
     pub fn scene_at(&self, time: Duration) -> Scene3d {
-        let mut nodes = self.model.nodes.clone();
-        let mut weights = self.model.weights.clone();
+        self.pose_at(time).scene()
+    }
+
+    /// How the model stands `time` after the animation starts, to mix with another pose of it
+    /// ([`ModelPose3d::toward`]). [`scene_at`](Self::scene_at) is the scene of this pose.
+    #[must_use]
+    pub fn pose_at(&self, time: Duration) -> ModelPose3d {
+        let mut pose = ModelPose3d::at_rest(self.model);
+        let time = time.as_secs_f64();
         for channel in &self.motion.channels {
-            let time = time.as_secs_f64();
             match channel {
                 Channel::Node { node, track } => {
-                    if let Place::Posed(pose) = &mut nodes[*node].place {
-                        track.pose(pose, time);
+                    if let Place::Posed(place) = &mut pose.places[*node] {
+                        track.pose(place, time);
                     }
                 }
-                Channel::Weights { weights: at, keys } => {
-                    weights[*at] = MorphWeights3d::new(keys.row(time).map(|weight| weight as f32));
+                Channel::Weights { weights, keys } => {
+                    pose.weights[*weights] =
+                        MorphWeights3d::new(keys.row(time).map(|weight| weight as f32));
                 }
             }
         }
-        self.model.shown(&nodes, &weights)
+        pose
     }
 }

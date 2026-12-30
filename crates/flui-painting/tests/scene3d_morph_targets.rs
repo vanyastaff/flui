@@ -492,7 +492,7 @@ fn along_x(file: &mut File, by: [f32; 3]) -> usize {
 }
 
 /// How far each instance of `scene` has its second vertex, made at `x = 1`, from there.
-fn drawn(scene: &Scene3d) -> Vec<f32> {
+pub(crate) fn drawn(scene: &Scene3d) -> Vec<f32> {
     let instances = scene.instances().iter();
     let second = |instance| vertices(instance)[1].position[0] - 1.0;
     instances.map(second).collect()
@@ -500,7 +500,7 @@ fn drawn(scene: &Scene3d) -> Vec<f32> {
 
 /// A file whose mesh has a primitive of two targets, which take a vertex 1 and 10 along `x`, and one of none,
 /// under `nodes`. The mesh says what `stated` does beside them.
-fn two_targets(nodes: &str, stated: &str) -> File {
+pub(crate) fn two_targets(nodes: &str, stated: &str) -> File {
     let mut file = File::new(nodes);
     let one = along_x(&mut file, [0.0, 1.0, 0.0]);
     let ten = along_x(&mut file, [10.0; 3]);

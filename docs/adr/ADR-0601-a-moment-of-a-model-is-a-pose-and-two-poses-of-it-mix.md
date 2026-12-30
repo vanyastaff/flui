@@ -1,0 +1,124 @@
+# ADR-0601: A moment of a model is a pose, and two poses of it mix
+
+- **Status:** Implemented (2026-12-30)
+- **Date:** 2026-12-30
+- **Related:** [ADR-0588](ADR-0588-a-model-keeps-its-nodes-and-an-animation-answers-a-scene-for-each-moment.md)
+  (a model, its animations and the scene of a moment),
+  [ADR-0592](ADR-0592-a-mesh-that-bends-at-its-joints-is-bent-once-before-the-passes-that-draw-it.md)
+  (the pose of a skin, made from the places of its joints),
+  [ADR-0600](ADR-0600-a-mesh-has-other-shapes-as-the-vertices-they-move-and-an-instance-says-how-much-of-each.md)
+  (the weights a pose has beside its places)
+- **Sources:** Filament, `google/filament@4ba9a34739acd325f3fad13cbd5fde3ca8b33eac` `libs/gltfio`; three.js,
+  `mrdoob/three.js@33f7dedd58bd75e16e468e7c84cd7fa6a70ee888` `src/animation/PropertyMixer.js`; Bevy,
+  `bevyengine/bevy@0438cc105c4d53f3f640a20e9604df241fd52028` `crates/bevy_animation/src/graph.rs`;
+  ozz-animation, `guillaumeblanc/ozz-animation@744eb9d99f606eda849acb0b1204f7a3dc20bca1`
+  `src/animation/runtime/blending_job.cc`; flutter_scene,
+  `bdero/flutter_scene@2dc99664966035be003851e1b507f30b19907be9` `packages/flutter_scene/CHANGELOG.md`;
+  D. Holden, ["Dead Blending"](https://theorangeduck.com/page/dead-blending), 2023
+
+## Context and problem statement
+
+An animation answers a scene for a time (ADR-0588 §1). A scene has the places of its instances in the world
+and no nodes, so two scenes cannot be mixed: half way between two world matrices an arm is shorter than it
+is. An application that goes from one animation to another, a figure that stops walking, could only cut. What
+stands between the time and the scene, and who mixes it?
+
+## Decision drivers
+
+- What is shown stays a function of what the application says (ADR-0588): no player with a state of its own.
+- A fade is cut short by the next one, and goes on from what is on the screen without a jump.
+- The mix is of what the file animates, in the space it animates it: a bone keeps its length.
+- Nodes mean something in one model only.
+- The defects others record: a mirrored bone collapses (flutter_scene `CHANGELOG.md:768`), clips lessen each
+  other where they move different nodes (`CHANGELOG.md:87`), and Filament fades from one earlier animation
+  alone, by its index and its time (`Animator.h:76`), and reads the parts back from matrices to mix them
+  (`Animator.cpp:533-534`), which loses the axis a mirror is on.
+
+## Considered options
+
+1. A graph of blends the model evaluates, with a weight for each clip.
+2. A method that shows two animations at two times with a share.
+3. A pose as a value, and the mix of two of them.
+4. Inertialization: the next animation alone, and an offset from the last one that dies away.
+
+## Decision
+
+Chosen: option 3.
+
+### §1 A pose stands between the time and the scene
+
+`Animation3d::pose_at(Duration)` answers a `ModelPose3d`: where each node stands in the one that holds it,
+as a translation, a rotation and a scale, and the weights of the morph targets. `ModelPose3d::scene` places
+the nodes in the world, the joints of the skins and the lights. `Animation3d::scene_at` is the one after the
+other, and `Model3d::pose` is the model at rest.
+
+A pose shares its model by an `Arc` and borrows nothing, so the state of a view may keep one after the build
+that made it.
+
+### §2 Two poses of one model mix
+
+`pose.toward(&other, share)` answers the pose `share` of the way: a translation, a scale and a weight go
+straight, a rotation along the shorter arc. The share is held between 0 and 1, since a spring that overshoots
+would fold a model past its poses, and one that is not a number is 0. The mix is a pose, so three are mixed
+by two calls.
+
+The answer is `None` where the two are poses of different models, told by the identity of the model and not
+by the number of its nodes. A clone is the same model, and a file read again is another.
+
+A node one of the two animations does not move is at rest in its pose, and goes to its rest or from it. No
+weight is divided among clips, so none lessens another.
+
+### §3 The course of a fade is the caller's
+
+How long a fade takes, along which curve, and at which time each animation is while it goes, the application
+says by the share and the times it asks for. One that is cut short keeps the pose it showed last and goes on
+from there.
+
+### Consequences
+
+- Good, because whatever gives a number drives a fade: a controller, a scroll offset, a joystick between a
+  walk and a run.
+- Good, because the engine and the scene are not touched: a mix ends in the same `Scene3d`.
+- Good, because a mix costs its lists: one allocation for the nodes, however many, and one for each row of
+  weights beside their list.
+- Bad, because a fade evaluates two animations, which inertialization does not. A held pose saves the first:
+  it is not evaluated again, and stands still while the second takes over.
+- Bad, because a node that two poses turn half a turn apart goes by the shorter arc, which changes sides where
+  the two move past the half. Every mix by the shorter arc does.
+- Neutral, because a part of a model that plays another animation, an arm that waves over a walk, needs a
+  share for each node. It is a mix of the same poses with more to say, and is not here.
+
+### Confirmation
+
+- `scene3d_poses`: `a_node_goes_between_two_poses`, `a_share_past_an_end_stays_at_it`,
+  `a_shape_goes_between_two_poses`, `a_mirrored_node_stays_mirrored_between_two_poses`,
+  `poses_of_two_models_do_not_mix`, `a_mix_allocates_once_for_any_number_of_nodes`.
+- The pose of `Animation3d::pose_at` has no lifetime: the example of `ModelPose3d` keeps one.
+
+## Pros and cons of the options
+
+### Option 1: a graph of blends
+
+- Good, because a tool may write it: Bevy loads its `BlendGraph` from a file (`graph.rs:114`), with masks and
+  with nodes that add.
+- Bad, because it is a second tree beside that of the views, with its own nodes, weights and identities, to
+  say what an expression over poses says: `idle.toward(&walk.toward(&run, 0.5), share)`.
+
+### Option 2: two animations and a share
+
+- Good, because it is the shortest call, and what Filament has.
+- Bad, because a fade that is cut short is a mix of three, and then of four.
+
+### Option 3: a pose as a value
+
+- Good, because the mix is closed over poses: what is on the screen is one, whatever made it. ozz-animation
+  mixes buffers of local transforms the same way, and three.js a buffer for each property
+  (`PropertyMixer.js:130`), both under weights that are then divided by their sum.
+- Bad, because a pose of another model has to be refused at run time.
+
+### Option 4: inertialization
+
+- Good, because one animation is evaluated, and the speed of the last one carries on into the next.
+- Bad, because it needs the speed of every node at the change and the time since it, a state the application
+  would hold or a player for it. Holden's form of it is a cross-fade from a pose that is carried on by its
+  speed, so it can be built over the poses of this record by who wants it.

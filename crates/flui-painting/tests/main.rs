@@ -420,6 +420,8 @@ mod scene3d_glb_lights;
 mod scene3d_glb_maps;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
+#[path = "scene3d_poses.rs"]
+mod scene3d_poses;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
 
