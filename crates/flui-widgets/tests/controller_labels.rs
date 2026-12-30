@@ -8,7 +8,7 @@ use std::time::Duration;
 use flui_animation::Vsync;
 use flui_foundation::geometry::{Angle, EdgeInsets};
 use flui_painting::Alignment;
-use flui_painting::styling::Color;
+use flui_painting::styling::{BoxDecoration, Color};
 use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
@@ -163,12 +163,14 @@ fn implicit_properties() {
                     .padding(EdgeInsets::all(2.0))
                     .margin(EdgeInsets::all(2.0))
                     .alignment(Alignment::CENTER)
-                    .color(Color::rgb(1, 2, 3)),
+                    .color(Color::rgb(1, 2, 3))
+                    .decoration(BoxDecoration::with_color(Color::RED)),
             )
         },
         &[
             "AnimatedContainer.alignment",
             "AnimatedContainer.color",
+            "AnimatedContainer.decoration",
             "AnimatedContainer.height",
             "AnimatedContainer.margin",
             "AnimatedContainer.padding",

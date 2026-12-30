@@ -28,7 +28,7 @@ use flui_objects::RenderAnimatedOpacity;
 use flui_objects::TranslationFraction;
 use flui_objects::{RenderContainer, RenderOpacity, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
-use flui_painting::styling::Color;
+use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
@@ -458,6 +458,12 @@ pub(crate) fn container_property_motion_settles_and_unmounts_independently() {
     }
 }
 
+/// A border a twentieth of `size` wide: as it grows the tree moves it.
+fn bordered(size: f64) -> BoxDecoration {
+    let side = BorderSide::new(Color::BLACK, size / 20.0, BorderStyle::Solid);
+    BoxDecoration::new().set_border(Some(Border::all(side)))
+}
+
 fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: usize) {
     use flui_animation::Curve;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -495,6 +501,7 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
                 } else {
                     Color::BLUE
                 })
+                .decoration(bordered(size))
                 .duration(RUN)
                 .curve(curve),
         )
@@ -560,9 +567,14 @@ pub(crate) fn container_refused_transform_motion_preserves_the_admitted_matrix()
     assert_refused_container_motion_preserves_the_admitted_run(4);
 }
 
-/// The colour is prepared last, after both sizes and the progress of the matrix.
+/// The colour is prepared after both sizes and the progress of the matrix.
 pub(crate) fn container_refused_colour_motion_preserves_the_admitted_goals() {
     assert_refused_container_motion_preserves_the_admitted_run(6);
+}
+
+/// The decoration is prepared last, after the colour.
+pub(crate) fn container_refused_decoration_motion_preserves_the_admitted_goals() {
+    assert_refused_container_motion_preserves_the_admitted_run(8);
 }
 
 pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
@@ -673,6 +685,7 @@ pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
                 .width(size)
                 .height(size)
                 .color(color)
+                .decoration(bordered(size))
                 .transform(Matrix4::scaling(scale, scale, 1.0))
                 .duration(RUN)
                 // Told to no raster side, the colour runs as an animation on the registry.

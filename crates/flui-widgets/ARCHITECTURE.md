@@ -796,7 +796,7 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 `AnimatedContainer` uses the same independent property ownership for alignment,
 insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
 raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
-as they were. Its decoration is a `SentMotion`, sent on once that update is admitted: a
+as they were. Its decoration is a `SentMotion`, staged in the same update: a
 `DecorationTrack`, or the tree's where the borders inset the child differently, since the child moves
 with them (`a_container_moves_its_child_with_the_border_that_insets_it`). Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color

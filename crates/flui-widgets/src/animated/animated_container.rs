@@ -17,7 +17,7 @@ use flui_view::{Child, IntoView, ViewState};
 use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder, TransformTween};
 use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::{PropertyMotion, relay_to};
-use crate::animated::sent_motion::SentMotion;
+use crate::animated::sent_motion::{SentMotion, StagedSend};
 use crate::animated::tracked_motion::{StagedRun, TrackedMotion, clock_of};
 use crate::{AnimatedBuilder, Container};
 use flui_view::environment::VsyncScope;
@@ -31,8 +31,8 @@ use flui_view::environment::VsyncScope;
 /// overshooting curve may carry a value past its target; padding, margin, width
 /// and height are clamped at zero, the other properties extrapolate.
 /// Matrix replacement preserves the displayed decomposition with C⁰ continuity;
-/// its progress has separate motion. Non-finite initial properties are omitted,
-/// and non-finite updates preserve all previously admitted property targets.
+/// its progress has separate motion. Non-finite initial numbers are omitted, and an update with one
+/// preserves all previously admitted property targets; a decoration is taken as it is given.
 ///
 /// Driven by a binding under a [`VsyncScope`]. Under a [`spring`](MotionBuilder::spring), a cubic
 /// curve (the default) or a linear one the colour and the decoration are each stated once as a motion
@@ -255,6 +255,13 @@ enum StagedColor<'owners> {
     },
 }
 
+/// As [`StagedColor`], of the decoration.
+enum StagedDecoration<'owners> {
+    Run(Box<StagedSend<'owners, DecorationTrack>>),
+    /// The decoration of the view comes or goes.
+    Owner(&'owners mut Option<MovingDecoration>),
+}
+
 /// State for [`AnimatedContainer`] — owns independent property trajectories.
 #[derive(Debug)]
 pub struct AnimatedContainerState {
@@ -361,11 +368,11 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             if let Some(color) = &mut self.color {
                 color.motion.stage_binding(update, self.vsync.clone());
             }
+            if let Some(decoration) = &mut self.decoration {
+                (decoration.motion).stage_binding(update, self.vsync.clone());
+            }
         }) {
             tracing::error!(%error, "container animation has no clock");
-        }
-        if let Some(decoration) = &mut self.decoration {
-            decoration.motion.bind_to(self.vsync.clone());
         }
     }
 
@@ -447,8 +454,11 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 .value()
         });
         let color = Cell::new(None);
+        let decoration = Cell::new(None);
         // Closed once the others have told of their change.
         let mut gone = None;
+        let mut gone_decoration = None;
+        let mut replaced = None;
         let result = MotionUpdate::run_with(
             |update| {
                 self.alignment.stage(
@@ -510,6 +520,13 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     // An appearing colour has no value to come from.
                     (slot, target) => Some(StagedColor::Owner { slot, target }),
                 });
+                decoration.set(match (&mut self.decoration, &new_view.decoration) {
+                    (Some(decoration), Some(target)) => decoration
+                        .motion
+                        .stage(update, target.clone(), &new_view.motion)?
+                        .map(|run| StagedDecoration::Run(Box::new(run))),
+                    (slot, _) => Some(StagedDecoration::Owner(slot)),
+                });
                 Ok(())
             },
             || {
@@ -530,18 +547,34 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     }
                     None => {}
                 }
+                match decoration.take() {
+                    Some(StagedDecoration::Run(run)) => replaced = Some(run.commit()),
+                    Some(StagedDecoration::Owner(slot)) => {
+                        let next = new_view.decoration.clone().map(|decoration| {
+                            MovingDecoration::at(
+                                decoration,
+                                &new_view.motion,
+                                self.clock.clone(),
+                                self.vsync.clone(),
+                                &self.notifications,
+                            )
+                        });
+                        gone_decoration = std::mem::replace(slot, next);
+                    }
+                    None => {}
+                }
             },
         );
-        let is_admitted = result.is_ok();
         if let Err(error) = result {
             tracing::warn!(%error, "container motion refused; retaining its admitted properties");
         }
         if let Some(mut gone) = gone {
             gone.motion.dispose();
         }
-        if is_admitted {
-            self.decorate(new_view);
+        if let Some(mut gone) = gone_decoration {
+            gone.motion.dispose();
         }
+        drop(replaced);
     }
 
     fn dispose(&mut self) {
@@ -555,31 +588,12 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             if let Some(color) = &mut self.color {
                 color.motion.stage_disposal(update);
             }
+            if let Some(decoration) = &mut self.decoration {
+                decoration.motion.stage_disposal(update);
+            }
             Ok(())
         })
         .expect("BUG: retiring motion owners has no preparation refusal");
-        if let Some(mut decoration) = self.decoration.take() {
-            decoration.motion.dispose();
-        }
-    }
-}
-
-impl AnimatedContainerState {
-    /// Sends the decoration to the one of `view`; one that appears or goes does so at once.
-    fn decorate(&mut self, view: &AnimatedContainer) {
-        match (&mut self.decoration, view.decoration.clone()) {
-            (Some(shown), Some(target)) => shown.motion.retarget(target, &view.motion),
-            (slot, target) => {
-                let next = target.map(|target| {
-                    let (clock, vsync) = (self.clock.clone(), self.vsync.clone());
-                    let notifications = &self.notifications;
-                    MovingDecoration::at(target, &view.motion, clock, vsync, notifications)
-                });
-                if let Some(mut gone) = std::mem::replace(slot, next) {
-                    gone.motion.dispose();
-                }
-            }
-        }
     }
 }
 
