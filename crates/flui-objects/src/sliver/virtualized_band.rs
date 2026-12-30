@@ -151,13 +151,20 @@ pub(super) fn stored_extent(v: &Virtualizer, logical_i: usize) -> f64 {
     v.extent_of(logical_i).map_or(0.0, |extent| extent.extent())
 }
 
+/// What a measured band learned from its residents in one layout.
+#[derive(Default)]
+pub(super) struct MeasuredExtents {
+    /// Whether a resident's size was one the index did not hold for it.
+    learned: Cell<bool>,
+}
+
 /// Where the walk takes the extent of an item in its band.
 pub(super) enum BandExtents<'a> {
     /// A resident is laid out with an unbounded main axis and the full
     /// cross-axis extent, and its own main-axis size is stored, unless the
     /// walk substituted it (a stand-in keeps the item's last extent or its
     /// estimate, ADR-0054). An absent item keeps its estimate.
-    Measured,
+    Measured(MeasuredExtents),
     /// Each item is asked of a delegate once, stored, and its resident laid
     /// out tight on the main axis at the stored extent; the child's size is
     /// never written back.
@@ -469,7 +476,7 @@ impl BandExtents<'_> {
             Self::Authored(AuthoredExtents {
                 rows: Some(rows), ..
             }) => rows.window(virtualizer, constraints),
-            Self::Measured | Self::Authored(_) => constraints_to_scroll_window(constraints),
+            Self::Measured(_) | Self::Authored(_) => constraints_to_scroll_window(constraints),
         }
     }
 
@@ -481,7 +488,7 @@ impl BandExtents<'_> {
             Self::Authored(AuthoredExtents {
                 rows: Some(rows), ..
             }) => (full - rows.inset(logical_i, full)).max(0.0),
-            Self::Measured | Self::Authored(_) => full,
+            Self::Measured(_) | Self::Authored(_) => full,
         }
     }
 
@@ -489,21 +496,23 @@ impl BandExtents<'_> {
     /// held or asked; zero for a measured one.
     fn asked(&self) -> usize {
         match self {
-            Self::Measured => 0,
+            Self::Measured(_) => 0,
             Self::Authored(authored) => authored.asked.get(),
         }
     }
 
     /// Whether this pass re-hints the items not yet measured with the band's
-    /// mean. A measured list does in every pass. An authored one does only in
-    /// a walk that asked something: a walk over answers it already holds keeps
-    /// the estimate the last asking walk left (a list scrolled back to rows it
-    /// asked does not move its scroll extent). A walk that leaves every item
+    /// mean: a measured list where a size it stored was new, an authored one in
+    /// a walk that asked something. A walk over extents the index already holds
+    /// keeps the estimate, so a list scrolled back to rows it knows does not
+    /// move its scroll extent, and two bands of different means, each brought
+    /// in sight by the other's estimate, do not trade places until the
+    /// viewport's layout cycles run out. An authored walk that leaves every item
     /// answered then sets the mean of every answer instead
     /// ([`estimate_at_the_mean_of_every_answer`]).
     fn adapts_estimate(&self, asked_before_walk: usize) -> bool {
         match self {
-            Self::Measured => true,
+            Self::Measured(measured) => measured.learned.get(),
             Self::Authored(_) => self.asked() > asked_before_walk,
         }
     }
@@ -512,7 +521,7 @@ impl BandExtents<'_> {
     /// once it has asked [`AUTHORED_BAND_LIMIT`] answers.
     fn may_widen(&self, asked_before_walk: usize) -> bool {
         match self {
-            Self::Measured => true,
+            Self::Measured(_) => true,
             Self::Authored(_) => self.asked() - asked_before_walk < AUTHORED_BAND_LIMIT,
         }
     }
@@ -520,7 +529,7 @@ impl BandExtents<'_> {
     /// The most items that take room the band spans.
     fn band_limit(&self) -> usize {
         match self {
-            Self::Measured => usize::MAX,
+            Self::Measured(_) => usize::MAX,
             Self::Authored(_) => AUTHORED_BAND_LIMIT,
         }
     }
@@ -530,7 +539,7 @@ impl BandExtents<'_> {
     fn rows(&self) -> Option<&dyn BandRows> {
         match self {
             Self::Authored(AuthoredExtents { rows, .. }) => *rows,
-            Self::Measured => None,
+            Self::Measured(_) => None,
         }
     }
 
@@ -547,7 +556,7 @@ impl BandExtents<'_> {
         slots: &KeySlots<usize>,
     ) -> usize {
         match self {
-            Self::Measured => index,
+            Self::Measured(_) => index,
             Self::Authored(AuthoredExtents { rows, .. }) => {
                 let resident = slots.first_in(index..last).unwrap_or(last);
                 next_visible_taking_room(virtualizer, *rows, index, last).min(resident)
@@ -561,7 +570,7 @@ impl BandExtents<'_> {
     /// reveal clip.
     fn builds_absent(&self, virtualizer: &Virtualizer, logical_i: usize) -> bool {
         match self {
-            Self::Measured => true,
+            Self::Measured(_) => true,
             Self::Authored(AuthoredExtents { rows, .. }) => {
                 takes_room(virtualizer, logical_i)
                     && !rows.is_some_and(|rows| rows.is_hidden(virtualizer, logical_i))
@@ -588,14 +597,18 @@ impl BandExtents<'_> {
         pending_correction: &mut f64,
     ) -> flui_rendering::RenderResult<bool> {
         match self {
-            Self::Measured => {
+            Self::Measured(measured) => {
                 let Some(slot) = slot else {
                     return Ok(false);
                 };
                 let loose = constraints.as_box_constraints(0.0, f64::INFINITY, None);
                 if let Some(extent) = resident_extent(ctx, slot, loose, constraints.axis_direction)?
                 {
+                    let held = virtualizer.extent_of(logical_i);
                     let correction = virtualizer.set_measured(logical_i, extent, anchor);
+                    if held != virtualizer.extent_of(logical_i) {
+                        measured.learned.set(true);
+                    }
                     accumulate_anchor_correction(pending_correction, correction);
                 }
                 Ok(true)
