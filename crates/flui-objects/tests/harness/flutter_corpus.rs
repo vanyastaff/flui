@@ -4,24 +4,28 @@
 //! 3.50.4's answer, the offset from the case's root and the size of every node.
 //!
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
-//! `IntrinsicWidth`, `IntrinsicHeight`, `Baseline`, `Flex`, `Stack` or `Wrap`, named as the
-//! widget whose render object it is, or a `Line`: a box of a size and a baseline of its own, what
-//! a line of text is without a font. A `Flex` child's slot carries `flex` and `fit`, a `Stack`
-//! child's slot its insets and size. The answers list the nodes in the order the case does: a
-//! node, then its children. A case whose layout FLUI keeps apart from Flutter's on purpose says
-//! why in `departs` (ADR-0027).
+//! `IntrinsicWidth`, `IntrinsicHeight`, `Baseline`, `Flex`, `Stack`, `Table` or `Wrap`, named as
+//! the widget whose render object it is, or a `Line`: a box of a size and a baseline of its own,
+//! what a line of text is without a font. A `Flex` child's slot carries `flex` and `fit`, a
+//! `Stack` child's slot its insets and size, a `Table` child's slot its `alignment`. The answers
+//! list the nodes in the order the case does: a node, then its children. A case whose layout FLUI
+//! keeps apart from Flutter's on purpose says why in `departs` (ADR-0027).
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset, Size};
 use flui_objects::{
     AspectRatioFactor, CrossAxisAlignment, MainAxisAlignment, MainAxisSize, RenderAlign,
     RenderAspectRatio, RenderBaseline, RenderConstrainedBox, RenderFlex, RenderIntrinsicHeight,
-    RenderIntrinsicWidth, RenderPadding, RenderStack, RenderWrap, StackFit, WrapAlignment,
-    WrapCrossAlignment,
+    RenderIntrinsicWidth, RenderPadding, RenderStack, RenderTable, RenderWrap, StackFit, TrackSize,
+    WrapAlignment, WrapCrossAlignment,
 };
 use flui_painting::Alignment;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
-use flui_rendering::parent_data::{FlexFit, FlexParentData, StackParentData};
+use flui_rendering::parent_data::{
+    FlexFit, FlexParentData, StackParentData, TableCellParentData, TableCellVerticalAlignment,
+};
+use flui_rendering::storage::IntrinsicDimension;
 use flui_rendering::testing::{LayoutRun, RenderTester, TreeNode, box_node, inspect};
 use flui_rendering::traits::TextBaseline;
 use serde_json::{Map, Value};
@@ -34,15 +38,16 @@ const CASES: &str = include_str!("../fixtures/flutter-3.50.4/cases.json");
 /// Where the generator writes Flutter's answers, below the crate's directory.
 const ANSWERS: &str = "tests/fixtures/flutter-3.50.4/layout.json";
 
-/// The path of [`ANSWERS`]: the run's `CARGO_MANIFEST_DIR` first, which a nextest archive run
-/// on another machine sets to where the sources are, the compiled-in path as the fallback.
-fn answers_path() -> std::path::PathBuf {
+/// The path of `answers`, a file below the crate's directory: the run's `CARGO_MANIFEST_DIR`
+/// first, which a nextest archive run on another machine sets to where the sources are, the
+/// compiled-in path as the fallback.
+fn answers_path(answers: &str) -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR")
         .map_or_else(
             || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             std::path::PathBuf::from,
         )
-        .join(ANSWERS)
+        .join(answers)
 }
 
 /// The fewest cases the corpus holds. A floor on the count, not a claim about what the cases
@@ -54,21 +59,21 @@ const FEWEST: usize = 60;
 const TOLERANCE: f64 = 1e-6;
 
 /// The cases of `corpus`, a parsed `cases.json` or `layout.json`.
-fn cases(corpus: &Value) -> &[Value] {
+pub(super) fn cases(corpus: &Value) -> &[Value] {
     corpus["cases"]
         .as_array()
         .expect("a corpus holds a list of cases")
 }
 
 /// `value`'s number, read as an `f64`.
-fn number(value: &Value, field: &str) -> f64 {
+pub(super) fn number(value: &Value, field: &str) -> f64 {
     value[field]
         .as_f64()
         .unwrap_or_else(|| panic!("{field} is a number in {value}"))
 }
 
 /// `value`'s number, or `None` where it is absent or `null`.
-fn maybe(value: &Value, field: &str) -> Option<f64> {
+pub(super) fn maybe(value: &Value, field: &str) -> Option<f64> {
     value.get(field).and_then(Value::as_f64)
 }
 
@@ -78,7 +83,7 @@ fn bound(value: &Value, field: &str) -> f64 {
 }
 
 /// `value`'s string field.
-fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+pub(super) fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value[field]
         .as_str()
         .unwrap_or_else(|| panic!("{field} is a string in {value}"))
@@ -92,6 +97,16 @@ fn constraints(case: &Value) -> BoxConstraints {
         bound(c, "maxWidth"),
         number(c, "minHeight"),
         bound(c, "maxHeight"),
+    )
+}
+
+/// The insets of a padding node: `EdgeInsets::new` takes them clockwise from the top, as CSS does.
+pub(super) fn edges(node: &Value) -> EdgeInsets {
+    EdgeInsets::new(
+        number(node, "top"),
+        number(node, "right"),
+        number(node, "bottom"),
+        number(node, "left"),
     )
 }
 
@@ -144,6 +159,48 @@ fn wrap_cross_alignment(name: &str) -> WrapCrossAlignment {
     }
 }
 
+fn cell_alignment(name: &str) -> TableCellVerticalAlignment {
+    match name {
+        "top" => TableCellVerticalAlignment::Top,
+        "middle" => TableCellVerticalAlignment::Middle,
+        "bottom" => TableCellVerticalAlignment::Bottom,
+        "baseline" => TableCellVerticalAlignment::Baseline,
+        "fill" => TableCellVerticalAlignment::Fill,
+        "intrinsicHeight" => TableCellVerticalAlignment::IntrinsicHeight,
+        other => panic!("no alignment of a cell {other}"),
+    }
+}
+
+/// The width of a table's column: one entry named for its kind.
+fn track(width: &Value) -> TrackSize {
+    let both = |field: &str| {
+        let [a, b] = width[field].as_array().expect("two widths").as_slice() else {
+            panic!("{field} is of two widths in {width}");
+        };
+        (track(a), track(b))
+    };
+    let (kind, value) = width
+        .as_object()
+        .and_then(|width| width.iter().next())
+        .unwrap_or_else(|| panic!("a width names its kind: {width}"));
+    let given = value.as_f64();
+    match (kind.as_str(), given) {
+        ("fixed", Some(extent)) => TrackSize::Fixed(extent),
+        ("flex", Some(factor)) => TrackSize::Flex(factor),
+        ("fraction", Some(fraction)) => TrackSize::Fraction(fraction),
+        ("intrinsic", flex) => TrackSize::Intrinsic { flex },
+        ("max", None) => {
+            let (a, b) = both("max");
+            TrackSize::max(a, b)
+        }
+        ("min", None) => {
+            let (a, b) = both("min");
+            TrackSize::min(a, b)
+        }
+        _ => panic!("no column width {width}"),
+    }
+}
+
 /// The render box of `node` with its subtree, the render objects FLUI's widgets of those names
 /// build.
 fn tree(node: &Value) -> TreeNode {
@@ -172,13 +229,7 @@ fn tree(node: &Value) -> TreeNode {
                 bound(node, "maxHeight"),
             ),
         )))),
-        // `EdgeInsets::new` takes the edges clockwise from the top, as CSS does.
-        "Padding" => with_child(box_node(Mounted::new(RenderPadding::new(EdgeInsets::new(
-            number(node, "top"),
-            number(node, "right"),
-            number(node, "bottom"),
-            number(node, "left"),
-        ))))),
+        "Padding" => with_child(box_node(Mounted::new(RenderPadding::new(edges(node))))),
         "Align" => {
             let mut align = RenderAlign::new(alignment(node, "x", "y"));
             if let Some(factor) = maybe(node, "widthFactor") {
@@ -257,6 +308,25 @@ fn tree(node: &Value) -> TreeNode {
                 tree(&slot["child"]).with_stack_parent_data(data)
             }))
         }
+        "Table" => {
+            let tracks = node["tracks"].as_array().expect("a table lists its tracks");
+            let table = RenderTable::new(tracks.len())
+                .with_column_widths(tracks.iter().map(track).enumerate().collect())
+                .with_default_vertical_alignment(cell_alignment(text(node, "alignment")))
+                .with_text_baseline(Some(TextBaseline::Alphabetic))
+                .with_text_direction(match text(node, "textDirection") {
+                    "ltr" => TextDirection::Ltr,
+                    "rtl" => TextDirection::Rtl,
+                    other => panic!("no text direction {other}"),
+                });
+            box_node(table).children(slots(node).iter().map(|slot| {
+                let mut data = TableCellParentData::zero();
+                if slot.get("alignment").is_some() {
+                    data = data.with_alignment(cell_alignment(text(slot, "alignment")));
+                }
+                tree(&slot["child"]).with_table_parent_data(data)
+            }))
+        }
         "Wrap" => {
             let wrap = RenderWrap::new()
                 .with_direction(match text(node, "direction") {
@@ -276,7 +346,7 @@ fn tree(node: &Value) -> TreeNode {
 }
 
 /// The children of a multi-child node.
-fn slots(node: &Value) -> &[Value] {
+pub(super) fn slots(node: &Value) -> &[Value] {
     node["children"]
         .as_array()
         .expect("a multi-child node lists its children")
@@ -306,7 +376,7 @@ fn layout(run: &LayoutRun) -> Vec<[f64; 4]> {
 /// in its slot, a `Wrap` child is the node itself.
 fn child_nodes(node: &Value) -> Vec<&Value> {
     match text(node, "kind") {
-        "Flex" | "Stack" => slots(node).iter().map(|slot| &slot["child"]).collect(),
+        "Flex" | "Stack" | "Table" => slots(node).iter().map(|slot| &slot["child"]).collect(),
         "Wrap" => slots(node).iter().collect(),
         _ => node.get("child").into_iter().collect(),
     }
@@ -331,19 +401,11 @@ fn lay_out(case: &Value) -> Vec<[f64; 4]> {
     layout(&run)
 }
 
-/// Every case of the corpus builds the boxes it names and lays them out, one answer a node, and
-/// the corpus holds at least [`FEWEST`] cases, each named once.
-///
-/// Fails if a case names a kind or a value FLUI's reader does not take, or leaves out a field it
-/// reads, if a laid-out tree has another number of nodes than its case, if a padding's child
-/// does not sit inside its four insets, or if a number is not finite.
-#[test]
-fn every_corpus_case_builds_its_boxes() {
-    let corpus: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
-    let cases = cases(&corpus);
+/// Fails unless there are at least `fewest` cases, each named once.
+pub(super) fn assert_names_each_case_once(cases: &[Value], fewest: usize) {
     assert!(
-        cases.len() >= FEWEST,
-        "{} cases, at least {FEWEST}",
+        cases.len() >= fewest,
+        "{} cases, at least {fewest}",
         cases.len()
     );
     let mut names = cases
@@ -354,6 +416,98 @@ fn every_corpus_case_builds_its_boxes() {
     let count = names.len();
     names.dedup();
     assert_eq!(names.len(), count, "each case is named once");
+}
+
+/// Holds `lay_out` of every case of `asked` to Flutter's answers in the file `answers`, below the
+/// crate's directory: the same rows of numbers, or a reason in `departs` and other rows.
+///
+/// Fails if the file answers other cases, naming each case and row that differ from Flutter's, or
+/// naming a case that says it departs and agrees.
+pub(super) fn assert_parts_only_where_it_says<Row: AsRef<[f64]> + std::fmt::Debug>(
+    asked: &Value,
+    answers: &str,
+    lay_out: impl Fn(&Value) -> Vec<Row>,
+) {
+    let path = answers_path(answers);
+    let answers = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}; run generator/ (its README)", path.display()));
+    let answers: Value = serde_json::from_str(&answers).expect("the answers are JSON");
+    let strip = |case: &Value| {
+        let mut case: Map<String, Value> = case.as_object().cloned().expect("a case");
+        case.remove("layout");
+        Value::Object(case)
+    };
+    assert_eq!(
+        cases(&answers).iter().map(strip).collect::<Vec<Value>>(),
+        cases(asked).to_vec(),
+        "{} answers the cases that are asked; run generator/ again",
+        path.display()
+    );
+    let agree = |theirs: &[f64], ours: &[f64]| {
+        theirs.len() == ours.len()
+            && theirs
+                .iter()
+                .zip(ours)
+                .all(|(theirs, ours)| (theirs - ours).abs() <= TOLERANCE)
+    };
+    let mut differing = Vec::new();
+    for case in cases(&answers) {
+        let name = text(case, "name");
+        let flutter = case["layout"]
+            .as_array()
+            .expect("an answered case holds its layout")
+            .iter()
+            .map(|row| {
+                let numbers = row.as_array().expect("an answer is rows of numbers");
+                numbers
+                    .iter()
+                    .map(|number| number.as_f64().expect("an answer is rows of numbers"))
+                    .collect()
+            })
+            .collect::<Vec<Vec<f64>>>();
+        let flui = lay_out(case);
+        let mut parts = flutter
+            .iter()
+            .zip(&flui)
+            .enumerate()
+            .filter(|(_, (theirs, ours))| !agree(theirs, ours.as_ref()))
+            .map(|(row, (theirs, ours))| format!("  row {row}: Flutter {theirs:?}, FLUI {ours:?}"))
+            .collect::<Vec<String>>();
+        if flutter.len() != flui.len() {
+            parts.push(format!(
+                "  Flutter answers {} rows, FLUI {}",
+                flutter.len(),
+                flui.len()
+            ));
+        }
+        let departs = case.get("departs").and_then(Value::as_str);
+        match (parts.is_empty(), departs) {
+            (false, None) => differing.push(format!("{name}:\n{}", parts.join("\n"))),
+            (true, Some(reason)) => differing.push(format!(
+                "{name} agrees with Flutter now, so it no longer departs ({reason})"
+            )),
+            _ => {}
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "{} case(s) part from Flutter 3.50.4:\n{}",
+        differing.len(),
+        differing.join("\n")
+    );
+}
+
+/// Every case of the corpus builds the boxes it names and lays them out, one answer a node, and
+/// the corpus holds at least [`FEWEST`] cases, each named once.
+///
+/// Fails if a case names a kind or a value FLUI's reader does not take, or leaves out a field it
+/// reads, if a laid-out tree has another number of nodes than its case, if a padding's child
+/// does not sit inside its four insets, or if a number is not finite.
+#[test]
+fn every_corpus_case_builds_its_boxes() {
+    let corpus: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
+    let cases = cases(&corpus);
+    assert_names_each_case_once(cases, FEWEST);
     for case in cases {
         let layout = lay_out(case);
         let tree = preorder(&case["tree"]);
@@ -399,65 +553,49 @@ fn every_corpus_case_builds_its_boxes() {
 /// departing whose layout now agrees.
 #[test]
 fn every_corpus_case_lays_out_as_flutter_does() {
-    let path = answers_path();
-    let answers = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}; run generator/ (its README)", path.display()));
-    let answers: Value = serde_json::from_str(&answers).expect("layout.json is JSON");
     let asked: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
-    let strip = |case: &Value| {
-        let mut case: Map<String, Value> = case.as_object().cloned().expect("a case");
-        case.remove("layout");
-        Value::Object(case)
-    };
-    assert_eq!(
-        cases(&answers).iter().map(strip).collect::<Vec<Value>>(),
-        cases(&asked).to_vec(),
-        "layout.json answers the cases cases.json holds; run generator/ again"
-    );
-    let mut differing = Vec::new();
-    for case in cases(&answers) {
-        let name = text(case, "name");
-        let flutter = case["layout"]
-            .as_array()
-            .expect("an answered case holds its layout")
-            .iter()
-            .map(|node| {
-                let numbers = node.as_array().expect("a node's answer is four numbers");
-                std::array::from_fn::<f64, 4, _>(|index| {
-                    numbers[index]
-                        .as_f64()
-                        .expect("a node's answer is four numbers")
-                })
-            })
-            .collect::<Vec<[f64; 4]>>();
-        let flui = lay_out(case);
-        let parts = flutter
-            .iter()
-            .zip(&flui)
-            .enumerate()
-            .filter(|(_, (theirs, ours))| {
-                theirs
-                    .iter()
-                    .zip(ours.iter())
-                    .any(|(theirs, ours)| (theirs - ours).abs() > TOLERANCE)
-            })
-            .map(|(node, (theirs, ours))| {
-                format!("  node {node}: Flutter {theirs:?}, FLUI {ours:?}")
-            })
-            .collect::<Vec<String>>();
-        let departs = case.get("departs").and_then(Value::as_str);
-        match (parts.is_empty() && flutter.len() == flui.len(), departs) {
-            (false, None) => differing.push(format!("{name}:\n{}", parts.join("\n"))),
-            (true, Some(reason)) => differing.push(format!(
-                "{name} agrees with Flutter now, so it no longer departs ({reason})"
-            )),
-            _ => {}
+    assert_parts_only_where_it_says(&asked, ANSWERS, lay_out);
+}
+
+/// Every table of the corpus answers, before its layout, the size it is then laid out in: its
+/// intrinsic height for a width and its dry layout are the laid-out height.
+///
+/// Fails if a query adds up a row in another way than the layout does. Flutter's own answers
+/// cannot show it: its intrinsic height leaves the baselines out.
+#[test]
+fn every_table_of_the_corpus_answers_the_height_it_lays_out_in() {
+    let corpus: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
+    let mut tables = 0;
+    for case in cases(&corpus) {
+        let trees = preorder(&case["tree"]);
+        for table in trees
+            .into_iter()
+            .filter(|node| text(node, "kind") == "Table")
+        {
+            tables += 1;
+            let offered = BoxConstraints::new(200.0, 200.0, 0.0, f64::INFINITY);
+            let mut run = RenderTester::mount(tree(table))
+                .with_constraints(offered)
+                .run_layout();
+            let root = run.root();
+            let laid_out = layout(&run)[0][3];
+            let owner = run.owner_mut();
+            let dry = owner
+                .box_dry_layout(root, offered)
+                .expect("a table answers a dry layout");
+            let asked =
+                [IntrinsicDimension::MinHeight, IntrinsicDimension::MaxHeight].map(|dimension| {
+                    owner
+                        .box_intrinsic_dimension(root, dimension, 200.0)
+                        .expect("a table answers its intrinsic height")
+                });
+            assert_eq!(
+                (dry.height, asked),
+                (laid_out, [laid_out; 2]),
+                "{}",
+                text(case, "name")
+            );
         }
     }
-    assert!(
-        differing.is_empty(),
-        "{} case(s) part from Flutter 3.50.4:\n{}",
-        differing.len(),
-        differing.join("\n")
-    );
+    assert!(tables >= 10, "{tables} tables, at least 10");
 }

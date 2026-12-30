@@ -154,6 +154,35 @@ Widget _node(Map<String, dynamic> node, List<GlobalKey> keys) {
           );
         }).toList(),
       );
+    case 'Table':
+      final List<dynamic> tracks = node['tracks'] as List<dynamic>;
+      final List<Widget> cells = (node['children'] as List<dynamic>).map((dynamic each) {
+        final Map<String, dynamic> slot = each as Map<String, dynamic>;
+        final Widget inner = _node(slot['child'] as Map<String, dynamic>, keys);
+        final dynamic alignment = slot['alignment'];
+        if (alignment == null) {
+          return inner;
+        }
+        return TableCell(
+          verticalAlignment: TableCellVerticalAlignment.values.byName(alignment as String),
+          child: inner,
+        );
+      }).toList();
+      return Table(
+        key: key,
+        textDirection: TextDirection.values.byName(node['textDirection'] as String),
+        textBaseline: TextBaseline.alphabetic,
+        defaultVerticalAlignment:
+            TableCellVerticalAlignment.values.byName(node['alignment'] as String),
+        columnWidths: <int, TableColumnWidth>{
+          for (final (int x, dynamic track) in tracks.indexed)
+            x: _track(track as Map<String, dynamic>),
+        },
+        children: <TableRow>[
+          for (int first = 0; first < cells.length; first += tracks.length)
+            TableRow(children: cells.sublist(first, first + tracks.length)),
+        ],
+      );
     case 'Stack':
       return Stack(
         key: key,
@@ -193,6 +222,22 @@ Widget _node(Map<String, dynamic> node, List<GlobalKey> keys) {
       );
   }
   throw ArgumentError('no widget for ${node['kind']}');
+}
+
+/// The width of a table's column: one entry named for its kind.
+TableColumnWidth _track(Map<String, dynamic> width) {
+  final MapEntry<String, dynamic>(:String key, :dynamic value) = width.entries.single;
+  TableColumnWidth of(int index) =>
+      _track((value as List<dynamic>)[index] as Map<String, dynamic>);
+  return switch (key) {
+    'fixed' => FixedColumnWidth(_number(value)),
+    'flex' => FlexColumnWidth(_number(value)),
+    'fraction' => FractionColumnWidth(_number(value)),
+    'intrinsic' => IntrinsicColumnWidth(flex: _maybe(value)),
+    'max' => MaxColumnWidth(of(0), of(1)),
+    'min' => MinColumnWidth(of(0), of(1)),
+    _ => throw ArgumentError('no column width $key'),
+  };
 }
 
 /// A box of a size and a baseline of its own, as a line of text is without a font to measure.

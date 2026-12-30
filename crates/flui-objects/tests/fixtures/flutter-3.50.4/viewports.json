@@ -1,0 +1,814 @@
+{
+ "flutter": "3.50.4",
+ "cases": [
+  {
+   "name": "adapters_at_rest",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "adapters_scrolled",
+   "direction": "down",
+   "offset": 90,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "adapters_scrolled_up",
+   "direction": "up",
+   "offset": 90,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "adapters_scrolled_left",
+   "direction": "left",
+   "offset": 45,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "padding_partly_scrolled_off",
+   "direction": "down",
+   "offset": 10,
+   "slivers": [
+    {
+     "kind": "Padding",
+     "left": 5,
+     "top": 25,
+     "right": 10,
+     "bottom": 3,
+     "child": {
+      "kind": "Adapter",
+      "extent": 100
+     }
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "padding_to_the_right",
+   "direction": "right",
+   "offset": 110,
+   "slivers": [
+    {
+     "kind": "Padding",
+     "left": 25,
+     "top": 5,
+     "right": 10,
+     "bottom": 3,
+     "child": {
+      "kind": "Adapter",
+      "extent": 100
+     }
+    },
+    {
+     "kind": "Adapter",
+     "extent": 300
+    }
+   ]
+  },
+  {
+   "name": "padding_up_ends_below",
+   "direction": "up",
+   "offset": 20,
+   "slivers": [
+    {
+     "kind": "Padding",
+     "left": 5,
+     "top": 25,
+     "right": 10,
+     "bottom": 3,
+     "child": {
+      "kind": "Adapter",
+      "extent": 100
+     }
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "pinned_header_stays",
+   "direction": "down",
+   "offset": 100,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "Pinned",
+     "extent": 40
+    },
+    {
+     "kind": "Adapter",
+     "extent": 400
+    }
+   ]
+  },
+  {
+   "name": "pinned_headers_stack",
+   "direction": "down",
+   "offset": 150,
+   "slivers": [
+    {
+     "kind": "Pinned",
+     "extent": 20
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Pinned",
+     "extent": 40
+    },
+    {
+     "kind": "Adapter",
+     "extent": 400
+    }
+   ]
+  },
+  {
+   "name": "group_header_pinned",
+   "direction": "down",
+   "offset": 100,
+   "slivers": [
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 200
+      }
+     ]
+    },
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 200
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "group_header_pushed_out",
+   "direction": "down",
+   "offset": 220,
+   "slivers": [
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 200
+      }
+     ]
+    },
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 200
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "group_header_pushed_out_up",
+   "direction": "up",
+   "offset": 220,
+   "slivers": [
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 200
+      }
+     ]
+    },
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 200
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "group_below_pinned_header",
+   "direction": "down",
+   "offset": 130,
+   "slivers": [
+    {
+     "kind": "Pinned",
+     "extent": 30
+    },
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Adapter",
+       "extent": 100
+      }
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 300
+    }
+   ]
+  },
+  {
+   "name": "cross_group_shares_by_flex",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "CrossAxisGroup",
+     "children": [
+      {
+       "flex": 1,
+       "child": {
+        "kind": "Adapter",
+        "extent": 150
+       }
+      },
+      {
+       "flex": 2,
+       "child": {
+        "kind": "Adapter",
+        "extent": 100
+       }
+      }
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "cross_group_limits_a_track",
+   "direction": "down",
+   "offset": 40,
+   "slivers": [
+    {
+     "kind": "CrossAxisGroup",
+     "children": [
+      {
+       "maxExtent": 80,
+       "child": {
+        "kind": "Adapter",
+        "extent": 150
+       }
+      },
+      {
+       "child": {
+        "kind": "Adapter",
+        "extent": 100
+       }
+      }
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ]
+  },
+  {
+   "name": "fixed_list_scrolled",
+   "direction": "down",
+   "offset": 130,
+   "slivers": [
+    {
+     "kind": "FixedExtentList",
+     "extent": 50,
+     "count": 40
+    }
+   ]
+  },
+  {
+   "name": "fixed_list_scrolled_up",
+   "direction": "up",
+   "offset": 130,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "FixedExtentList",
+     "extent": 50,
+     "count": 40
+    }
+   ]
+  },
+  {
+   "name": "fixed_list_ends_inside",
+   "direction": "right",
+   "offset": 60,
+   "slivers": [
+    {
+     "kind": "FixedExtentList",
+     "extent": 120,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "name": "varied_list_scrolled",
+   "direction": "down",
+   "offset": 150,
+   "slivers": [
+    {
+     "kind": "VariedExtentList",
+     "extents": [
+      10,
+      100,
+      60,
+      40,
+      150
+     ]
+    }
+   ]
+  },
+  {
+   "name": "list_measures_its_children",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "List",
+     "extents": [
+      40,
+      60,
+      10,
+      30
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    }
+   ]
+  },
+  {
+   "name": "grid_by_count",
+   "direction": "down",
+   "offset": 70,
+   "slivers": [
+    {
+     "kind": "Grid",
+     "count": 20,
+     "mainAxisSpacing": 10,
+     "crossAxisSpacing": 25,
+     "crossAxisCount": 3,
+     "childAspectRatio": 1
+    }
+   ]
+  },
+  {
+   "name": "grid_by_count_up",
+   "direction": "up",
+   "offset": 70,
+   "slivers": [
+    {
+     "kind": "Grid",
+     "count": 20,
+     "mainAxisSpacing": 10,
+     "crossAxisSpacing": 0,
+     "crossAxisCount": 3,
+     "childAspectRatio": 0.5
+    }
+   ]
+  },
+  {
+   "name": "grid_by_width",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "Grid",
+     "count": 7,
+     "mainAxisSpacing": 3,
+     "crossAxisSpacing": 0,
+     "maxCrossAxisExtent": 170,
+     "mainAxisExtent": 45
+    },
+    {
+     "kind": "Adapter",
+     "extent": 60
+    }
+   ]
+  },
+  {
+   "name": "grid_by_width_left",
+   "direction": "left",
+   "offset": 60,
+   "slivers": [
+    {
+     "kind": "Grid",
+     "count": 7,
+     "mainAxisSpacing": 25,
+     "crossAxisSpacing": 0,
+     "maxCrossAxisExtent": 100,
+     "mainAxisExtent": 90
+    }
+   ]
+  },
+  {
+   "name": "grid_under_a_group_header",
+   "direction": "down",
+   "offset": 80,
+   "slivers": [
+    {
+     "kind": "MainAxisGroup",
+     "children": [
+      {
+       "kind": "Pinned",
+       "extent": 40
+      },
+      {
+       "kind": "Padding",
+       "left": 10,
+       "top": 10,
+       "right": 10,
+       "bottom": 10,
+       "child": {
+        "kind": "Grid",
+        "count": 6,
+        "mainAxisSpacing": 0,
+        "crossAxisSpacing": 0,
+        "crossAxisCount": 2,
+        "childAspectRatio": 2
+       }
+      }
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 200
+    }
+   ]
+  },
+  {
+   "name": "pages_of_half",
+   "direction": "right",
+   "offset": 200,
+   "slivers": [
+    {
+     "kind": "FillViewport",
+     "fraction": 0.5,
+     "count": 5
+    }
+   ]
+  },
+  {
+   "name": "fill_remaining_grows_a_child",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "FillRemaining",
+     "extent": 40,
+     "hasScrollBody": false
+    }
+   ]
+  },
+  {
+   "name": "fill_remaining_of_a_long_child",
+   "direction": "down",
+   "offset": 45,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "FillRemaining",
+     "extent": 250,
+     "hasScrollBody": false
+    }
+   ]
+  },
+  {
+   "name": "fill_remaining_scroll_body",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "FillRemaining",
+     "extent": 40,
+     "hasScrollBody": true
+    }
+   ]
+  },
+  {
+   "name": "center_grows_both_ways",
+   "direction": "down",
+   "offset": -50,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 40
+    },
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ],
+   "center": 2
+  },
+  {
+   "name": "center_grows_both_ways_left",
+   "direction": "left",
+   "offset": -30,
+   "slivers": [
+    {
+     "kind": "FixedExtentList",
+     "extent": 50,
+     "count": 7
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ],
+   "center": 1
+  },
+  {
+   "name": "fill_remaining_scroll_body_up",
+   "direction": "up",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "Adapter",
+     "extent": 60
+    },
+    {
+     "kind": "FillRemaining",
+     "extent": 40,
+     "hasScrollBody": true
+    }
+   ],
+   "departs": "Flutter places the child as if it were as long as the scroll extent of the viewport, though it is as long as the room left: in a reversed axis it hangs out by the difference"
+  },
+  {
+   "name": "cross_group_short_track_up",
+   "direction": "up",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "CrossAxisGroup",
+     "children": [
+      {
+       "child": {
+        "kind": "Adapter",
+        "extent": 100
+       }
+      },
+      {
+       "child": {
+        "kind": "Adapter",
+        "extent": 40
+       }
+      }
+     ]
+    }
+   ],
+   "departs": "Flutter leaves a track shorter than the group at the group's top, which in a reversed axis is its far end"
+  },
+  {
+   "name": "cross_group_track_below_pinned_header",
+   "direction": "down",
+   "offset": 60,
+   "slivers": [
+    {
+     "kind": "Pinned",
+     "extent": 20
+    },
+    {
+     "kind": "CrossAxisGroup",
+     "children": [
+      {
+       "child": {
+        "kind": "Adapter",
+        "extent": 300
+       }
+      },
+      {
+       "child": {
+        "kind": "Pinned",
+        "extent": 30
+       }
+      }
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 200
+    }
+   ],
+   "departs": "Flutter leaves a track's paint origin out, so a header pinned in it lies under the one above the group"
+  },
+  {
+   "name": "cross_group_header_gone_with_it",
+   "direction": "down",
+   "offset": 100,
+   "slivers": [
+    {
+     "kind": "CrossAxisGroup",
+     "children": [
+      {
+       "child": {
+        "kind": "Pinned",
+        "extent": 20
+       }
+      }
+     ]
+    },
+    {
+     "kind": "Adapter",
+     "extent": 400
+    }
+   ],
+   "departs": "Flutter reports a group that is scrolled off as painting its pinned header still"
+  },
+  {
+   "name": "pinned_header_partly_shown_before_center",
+   "direction": "down",
+   "offset": -30,
+   "slivers": [
+    {
+     "kind": "Pinned",
+     "extent": 40
+    },
+    {
+     "kind": "Adapter",
+     "extent": 100
+    },
+    {
+     "kind": "Adapter",
+     "extent": 150
+    }
+   ],
+   "center": 1,
+   "departs": "Flutter shows a header that grows backwards from its far end, so its other end covers the sliver after it"
+  },
+  {
+   "name": "padding_before_a_cached_child",
+   "direction": "down",
+   "offset": 330,
+   "slivers": [
+    {
+     "kind": "Padding",
+     "left": 0,
+     "top": 25,
+     "right": 0,
+     "bottom": 0,
+     "child": {
+      "kind": "Adapter",
+      "extent": 400
+     }
+    },
+    {
+     "kind": "Adapter",
+     "extent": 300
+    }
+   ],
+   "departs": "Flutter starts the child's cache area later by the padding, and leaves that much out of the cache extent"
+  },
+  {
+   "name": "varied_list_knows_its_extent",
+   "direction": "down",
+   "offset": 0,
+   "slivers": [
+    {
+     "kind": "VariedExtentList",
+     "extents": [
+      10,
+      100,
+      60,
+      250,
+      100,
+      300,
+      40
+     ]
+    }
+   ],
+   "departs": "Flutter estimates the extent of a varied list from the items it laid out, though the extents are given"
+  }
+ ]
+}

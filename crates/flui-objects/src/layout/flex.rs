@@ -6,6 +6,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, Offset, Size};
 
+use super::cross_extent::CrossExtent;
 use crate::VerticalDirection;
 
 use flui_rendering::{
@@ -94,37 +95,6 @@ impl ChildFlexSpec {
                 fit: pd.fit,
             },
         )
-    }
-}
-
-/// What the children of a flex take across it: the largest of them, or the reach of those on a
-/// shared baseline above it and below it.
-#[derive(Clone, Copy, Debug, Default)]
-struct CrossExtent {
-    largest: f64,
-    /// The greatest ascent and the greatest descent, once a child has a baseline.
-    around_line: Option<(f64, f64)>,
-}
-
-impl CrossExtent {
-    /// Takes in a child `cross` long, `baseline` from its start where it is aligned on one.
-    fn take(&mut self, cross: f64, baseline: Option<f64>) {
-        self.largest = self.largest.max(cross);
-        if let Some(ascent) = baseline {
-            let descent = cross - ascent;
-            self.around_line = Some(
-                self.around_line
-                    .map_or((ascent, descent), |(above, below)| {
-                        (above.max(ascent), below.max(descent))
-                    }),
-            );
-        }
-    }
-
-    fn extent(self) -> f64 {
-        self.around_line.map_or(self.largest, |(above, below)| {
-            self.largest.max(above + below)
-        })
     }
 }
 
