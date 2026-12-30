@@ -447,6 +447,8 @@ mod tester_verbs;
 mod text_scale_audit;
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
+#[path = "ticking.rs"]
+mod ticking;
 #[path = "timer.rs"]
 mod timer;
 mod trail;

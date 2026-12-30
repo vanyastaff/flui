@@ -23,7 +23,7 @@ use crate::{
 
 use super::{
     alpha::AlphaMode,
-    bvh::{CardHit, SceneHit, Sides, moller_trumbore},
+    bvh::{CardHit, MeshHit, SceneHit, Sides, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
@@ -868,7 +868,7 @@ impl MeshInstance3d {
             (true, false) => Sides::Front,
             (true, true) => Sides::MirroredFront,
         };
-        let is_there = |uv| self.material.is_there(uv);
+        let is_there = |hit: &MeshHit| self.material.is_there(hit.uv, self.mesh.alpha_at(hit));
         let local_hit = self.meet(local_ray, sides, is_there)?;
         let world_point = self
             .transform

@@ -187,6 +187,7 @@ impl PlatformWindow for X11Window {
             }
             record.shown = true;
         }
+        self.before_it_is_mapped();
         self.map();
         if let Err(error) = self.xcb().flush() {
             tracing::debug!(%error, "cannot map an X11 window after its first frame");

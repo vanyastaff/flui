@@ -11,11 +11,15 @@
 
 use std::fmt::Write as _;
 
+use flui_foundation::geometry::Size;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::testing::strategy::bounded_constraints;
 use flui_rendering::testing::{
     BoxMisprediction, BoxQueryRun, Coverage, Misprediction, RenderTester,
 };
 
-use super::configuration::{ROWS, constraints};
+use super::any_constraints::each_row;
+use super::configuration::{BuildTree, ROWS, constraints};
 
 /// The types that cannot predict their dry layout, each with the reason. Each answers
 /// `Size::ZERO`, which a parent that asks takes for a size, since a box has no way to say it has
@@ -41,6 +45,61 @@ fn cannot_predict(each: &BoxMisprediction) -> bool {
         && NO_DRY_LAYOUT.iter().any(|(kind, _)| *kind == each.kind)
 }
 
+/// What one row's tree predicted under one pair of constraints.
+struct Checked {
+    /// Each type of the tree that predicted another dry layout and is listed as unable to.
+    unable: Vec<&'static str>,
+    /// Every other prediction that disagrees with the layout, as text.
+    disagreeing: Option<String>,
+    /// The boxes the check could not ask, where one of them is the row's or stale.
+    unasked: Option<String>,
+}
+
+/// Lays the tree of row `name` out under `constraints` and asks its boxes.
+fn check(name: &str, tree: BuildTree, constraints: BoxConstraints) -> Checked {
+    let mut run = RenderTester::mount(tree())
+        .with_constraints(constraints)
+        .run_layout();
+    let checked = run.check_predictions();
+    let coverage: &Coverage = match &checked {
+        Ok(coverage) => coverage,
+        Err(mispredictions) => mispredictions.coverage(),
+    };
+    let named =
+        |list: &[(flui_foundation::RenderId, &str)]| list.iter().any(|&(_, kind)| kind == name);
+    let unasked = (!coverage.stale.is_empty()
+        || (!named(&coverage.asked)
+            && (named(&coverage.never_laid_out) || named(&coverage.stale))))
+    .then(|| format!("{name} under {constraints:?}: {coverage:?}"));
+    let Err(mispredictions) = checked else {
+        return Checked {
+            unable: Vec::new(),
+            disagreeing: None,
+            unasked,
+        };
+    };
+    let (excused, held): (Vec<&BoxMisprediction>, Vec<&BoxMisprediction>) = mispredictions
+        .as_slice()
+        .iter()
+        .partition(|each| cannot_predict(each));
+    let disagreeing = (!held.is_empty()).then(|| {
+        held.iter()
+            .fold(format!("{name} under {constraints:?}:"), |mut out, each| {
+                let _ = write!(
+                    out,
+                    "\n- {} {:?}: {}",
+                    each.kind, each.node, each.misprediction
+                );
+                out
+            })
+    });
+    Checked {
+        unable: excused.iter().map(|each| each.kind).collect(),
+        disagreeing,
+        unasked,
+    }
+}
+
 /// Every box of every row predicts the layout it commits: finite intrinsics that are not
 /// negative, each minimum at most its maximum, a dry layout of its size and a dry baseline at its
 /// baseline. A type that cannot predict its dry layout is held to the rest, and to being unable:
@@ -52,48 +111,15 @@ fn cannot_predict(each: &BoxMisprediction) -> bool {
 /// both.
 #[test]
 fn every_box_predicts_its_own_layout() {
-    let mut unable = Vec::new();
-    let mut unasked = Vec::new();
-    let disagreeing = ROWS
-        .iter()
-        .flat_map(|(name, tree)| constraints().map(|constraints| (*name, *tree, constraints)))
-        .filter_map(|(name, tree, constraints)| {
-            let mut run = RenderTester::mount(tree())
-                .with_constraints(constraints)
-                .run_layout();
-            let checked = run.check_predictions();
-            let coverage: &Coverage = match &checked {
-                Ok(coverage) => coverage,
-                Err(mispredictions) => mispredictions.coverage(),
-            };
-            let named = |list: &[(flui_foundation::RenderId, &str)]| {
-                list.iter().any(|&(_, kind)| kind == name)
-            };
-            if !coverage.stale.is_empty()
-                || (!named(&coverage.asked)
-                    && (named(&coverage.never_laid_out) || named(&coverage.stale)))
-            {
-                unasked.push(format!("{name} under {constraints:?}: {coverage:?}"));
-            }
-            let mispredictions = checked.err()?;
-            let (excused, held): (Vec<&BoxMisprediction>, Vec<&BoxMisprediction>) = mispredictions
-                .as_slice()
-                .iter()
-                .partition(|each| cannot_predict(each));
-            unable.extend(excused.iter().map(|each| each.kind));
-            (!held.is_empty()).then(|| {
-                held.iter()
-                    .fold(format!("{name} under {constraints:?}:"), |mut out, each| {
-                        let _ = write!(
-                            out,
-                            "\n- {} {:?}: {}",
-                            each.kind, each.node, each.misprediction
-                        );
-                        out
-                    })
-            })
-        })
-        .collect::<Vec<String>>();
+    let (mut unable, mut disagreeing, mut unasked) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, tree) in ROWS {
+        for constraints in constraints() {
+            let checked = check(name, *tree, constraints);
+            unable.extend(checked.unable);
+            disagreeing.extend(checked.disagreeing);
+            unasked.extend(checked.unasked);
+        }
+    }
     assert!(
         disagreeing.is_empty(),
         "{} row(s) predict another layout than they commit:\n{}",
@@ -112,4 +138,27 @@ fn every_box_predicts_its_own_layout() {
             "{kind} predicts its dry layout now, so it leaves the list ({reason})"
         );
     }
+}
+
+/// The same under constraints drawn at random, where a rounding, a zero or a range shows what the
+/// two of the table do not.
+///
+/// Fails if a type's prediction disagrees with its layout under constraints within a window of 400
+/// by 300 logical pixels, printing the smallest ones found.
+#[test]
+fn every_box_predicts_its_own_layout_under_any_constraints() {
+    let window = bounded_constraints(Size::new(400.0, 300.0));
+    each_row(&window, |name, tree, constraints| {
+        match check(name, tree, constraints) {
+            Checked {
+                disagreeing: Some(what),
+                ..
+            }
+            | Checked {
+                unasked: Some(what),
+                ..
+            } => Err(what),
+            Checked { .. } => Ok(()),
+        }
+    });
 }

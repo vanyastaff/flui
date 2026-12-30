@@ -137,6 +137,8 @@ mod editable_text_apple_keys;
 mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
+#[path = "editable_text_composing.rs"]
+mod editable_text_composing;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

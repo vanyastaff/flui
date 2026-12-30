@@ -28,6 +28,7 @@ use super::popups::Popups;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
+use super::to_map::ToMap;
 use super::{FixedSize, NativeWindow, Record, WindowAtoms, X11Window};
 use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
@@ -450,6 +451,9 @@ impl X11Windows {
         let events = EventMask::STRUCTURE_NOTIFY
             | EventMask::PROPERTY_CHANGE
             | EventMask::FOCUS_CHANGE
+            // The keys down as the focus or the pointer comes, or a grab of
+            // the keyboard ends.
+            | EventMask::KEYMAP_STATE
             | EventMask::VISIBILITY_CHANGE
             | EventMask::EXPOSURE;
         let owner_xid = options
@@ -545,6 +549,8 @@ impl X11Windows {
                 fixed: (!options.resizable)
                     .then(|| FixedSize::At(Size::new(i32::from(width), i32::from(height)))),
                 limits_lifted: false,
+                to_map: ToMap::opening(position.is_some()),
+                level_asked: None,
                 // No title bar of the application's here yet: one asked for
                 // opens with the system's frame.
                 frame: options.frame,
@@ -562,6 +568,7 @@ impl X11Windows {
                 support,
                 scale,
                 hints_rescaled: false,
+                kept_through_rescale: None,
                 resize_increments: None,
                 aspect_ratio: None,
                 asks_attention: false,
@@ -594,7 +601,7 @@ impl X11Windows {
             tracing::warn!(%error, "an X11 window opens without its icon");
         }
         if opens_in != WindowMode::Normal {
-            window.seed_mode(opens_in);
+            window.map_in_mode(opens_in);
         }
         self.roster
             .add(id, Rc::clone(&window))
@@ -614,9 +621,9 @@ impl X11Windows {
         );
         window.input.window_opened(target);
         // Mapped now unless it waits for its first frame or the application
-        // asked for it hidden; one opened in a mode has it in its properties
-        // by now.
+        // asked for it hidden.
         if options.visible && !plan.hidden_until_first_frame {
+            window.it_is_on_its_way();
             window.map();
         }
         if let Err(error) = xcb.flush() {

@@ -52,8 +52,8 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, CrossingLayer, DecorationMotionLayer, DecorationTrack, FollowerLayer, LayerFilter,
-    LeaderLayer, LensTrack, MeshTrack, MotionTrack, TransformTrack,
+    ColorTrack, CrossingLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack,
+    MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -193,8 +193,8 @@ pub enum FragmentScope {
     Crossing(CrossingLayer),
     /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
     MoveMesh(MeshTrack),
-    /// Draws the moving decoration of a box in place of what is drawn inside (ADR-0439 §2).
-    MoveDecoration(DecorationMotionLayer),
+    /// Draws a picture that moves in place of what is drawn inside (ADR-0606).
+    MovePicture(PictureMotionLayer),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),
     /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
@@ -599,6 +599,17 @@ impl FragmentRecorder {
         self.within([FragmentScope::Tint(track)], f);
     }
 
+    /// Records the picture of `layer`, which draws in place of the command recorded here: that one draws
+    /// nothing and tells where the picture is.
+    pub(crate) fn draw_moving_picture(&mut self, layer: PictureMotionLayer) {
+        let reach = layer.reach();
+        self.within([FragmentScope::MovePicture(layer)], |recorder| {
+            recorder.draw_within(reach, |canvas| {
+                canvas.draw_rect(reach, &Paint::fill(Color::TRANSPARENT));
+            });
+        });
+    }
+
     /// Records what `f` draws inside `scopes`, the outermost first.
     pub(crate) fn within(
         &mut self,
@@ -989,14 +1000,8 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// Paints the decoration `track` has at each time into `rect`, stated once and drawn by the raster
     /// side at each tick (ADR-0439 §2).
     pub fn draw_moving_decoration(&mut self, track: DecorationTrack, rect: Rect<f64>) {
-        let layer = DecorationMotionLayer::new(track, rect, self.device_pixel_ratio());
-        let reach = layer.reach();
-        self.rec.push_scope(FragmentScope::MoveDecoration(layer));
-        // The layer draws in place of this, which tells where.
-        self.draw_within(reach, |canvas: &mut Canvas| {
-            canvas.draw_rect(reach, &Paint::fill(Color::TRANSPARENT));
-        });
-        self.rec.pop_scope();
+        let layer = PictureMotionLayer::decoration(track, rect, self.device_pixel_ratio());
+        self.rec.draw_moving_picture(layer);
     }
 
     /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by

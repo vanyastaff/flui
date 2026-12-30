@@ -1313,6 +1313,8 @@ The constitution requires `///` doc comments on every public item and `//!` over
   refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
   Each says [where its cases have to get](#where-random-cases-have-to-get).
+  A strategy for a type of a crate is in its kit: `flui_rendering::testing::strategy` draws box constraints,
+  behind the feature `strategy`, so the kit alone links no `proptest`.
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
 
@@ -1398,7 +1400,10 @@ baseline. `tests/harness/frame_contracts.rs` holds each type's frame under two c
 geometry and the draw commands are finite and the frame after it is idle
 (`every_frame_is_finite_and_the_next_one_is_idle`), a layout depends on its constraints alone
 (`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`), and a hit names only
-boxes under the point (`a_hit_names_only_boxes_under_the_point`). A type a contract cannot hold of
+boxes under the point (`a_hit_names_only_boxes_under_the_point`). The predictions, the finite and idle
+frame and the layout by its constraints alone are asked again of each row under 256 constraints drawn at
+random (`any_constraints::each_row`), which names the smallest that break them; of a type that keeps a place,
+a scrolled viewport for one, the last asks the sizes alone. A type a contract cannot hold of
 is listed beside it with the reason. A new type's row in the table gives it all of them, and its
 hand-written rows hold what the type alone does.
 

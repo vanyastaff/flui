@@ -470,9 +470,7 @@ impl Scene3dResources {
             }
         }
 
-        let gpu_verts: Vec<_> = (mesh.vertices().iter().copied())
-            .map(GpuVertex3d::from)
-            .collect();
+        let gpu_verts: Vec<_> = GpuVertex3d::all(mesh, mesh.vertices().iter().copied()).collect();
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("FLUI Mesh3d Vertex Buffer"),
             contents: bytemuck::cast_slice(&gpu_verts),

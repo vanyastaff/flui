@@ -178,6 +178,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod harness_snapshot;
 
 // The modules of `harness/`, listed in `FAMILY_FILES`.
+#[path = "harness/any_constraints.rs"]
+mod any_constraints;
 #[path = "harness/blend_group.rs"]
 mod blend_group;
 #[path = "harness/child_sized_header.rs"]
@@ -8130,7 +8132,10 @@ fn harness_animated_decorated_box_states_its_track_until_it_settles() {
         let tree = run.layer_tree().expect("a painted frame");
         tree.iter()
             .filter_map(|(_, node)| match node.layer() {
-                Layer::DecorationMotion(layer) => Some(layer.track().clone()),
+                Layer::PictureMotion(layer) => match layer.picture() {
+                    flui_layer::MovingPicture::Decoration(moving) => Some(moving.track().clone()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -18402,6 +18407,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     pointer_areas,
     popup,
     predictions,
+    any_constraints,
     shown,
     single_child_viewport,
     sliver_clip,

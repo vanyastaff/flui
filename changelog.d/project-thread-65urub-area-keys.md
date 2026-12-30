@@ -7,7 +7,7 @@
 ### Changed
 
 - On macOS and iOS Shift+Home and Shift+End in a `SelectionArea` select to the ends of the texts, not
-  of the line, and Option+Shift with an arrow goes over the punctuation between words.
+  of the line, and Option+Shift with Left or Right goes over the punctuation between words.
 
 ### Fixed
 
