@@ -1,21 +1,62 @@
 //! The pointer handlers of a field: a tap places the caret, a drag extends the
 //! selection and a double tap selects a word.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
-use flui_interaction::events::{PointerButton, PointerEventExt};
+use flui_interaction::events::{PointerButton, PointerEvent, PointerEventExt};
+use flui_interaction::focus::FocusNode;
 use flui_interaction::gesture::GestureSettingsProvider;
 use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_painting::typography::TextPosition;
+use flui_platform::TargetPlatform;
+use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::text::store::OwnerCalls;
 use flui_view::prelude::*;
 
+use super::line_keys::{is_apple, paragraph_end};
 use super::obscuring::{source_position_at_global, source_word_range_at_global};
-use super::{ContactMotion, EditableText, EditableTextState, KeyboardRequest, SelectionDrag};
+use super::press::{ContactMotion, PressRun, PressUnit, SelectionDrag};
+use super::{EditableText, EditableTextState, KeyboardRequest};
 use crate::surface_point::surface_point_in_root;
+use crate::text::controller::TextEditingController;
+use crate::text::text_store::with_editable_global;
+
+/// Where a Shift press at `to` selects from: the end of the selection the caret is not at. On
+/// Apple platforms it is the end farther from the press, so the selection only grows, and the
+/// start of the text for a field that had no focus.
+fn shift_anchor(
+    controller: &RefCell<TextEditingController>,
+    focus_node: &FocusNode,
+    platform: TargetPlatform,
+    to: TextPosition,
+) -> usize {
+    let controller = controller.borrow();
+    let selection = controller.selection();
+    let caret = controller.caret_byte_offset();
+    let anchor = if caret == selection.start {
+        selection.end
+    } else {
+        selection.start
+    };
+    if !is_apple(platform) {
+        return anchor;
+    }
+    if !focus_node.has_primary_focus() {
+        return 0;
+    }
+    if to.offset.abs_diff(anchor) < to.offset.abs_diff(caret) {
+        caret
+    } else {
+        anchor
+    }
+}
 
 impl EditableTextState {
     /// Attach the pointer handlers that turn a tap into a caret and a drag
@@ -25,15 +66,12 @@ impl EditableTextState {
     /// no state of its own beyond `drag_anchor`, shared with
     /// [`Self::wrap_double_tap_word_select`] (see its doc).
     ///
-    /// # What is deliberately absent
+    /// # How much a press selects
     ///
-    /// Shift-click extension and triple-tap line selection. Each needs a
-    /// click-count or a modifier this level does not see — `Listener`
-    /// delivers raw pointer events, and the tap/multi-tap arbitration that
-    /// produces those lives in `flui-interaction`'s recognisers. Double-tap
-    /// word selection lives one level up, in
-    /// [`Self::wrap_double_tap_word_select`], composed around this
-    /// method's own return value rather than added here.
+    /// A press places the caret, or with Shift extends the selection to it. The second of a run
+    /// of clicks selects a word, which [`Self::wrap_double_tap_word_select`] finds around this
+    /// method's own return value; the ones after it are counted here from that one, by
+    /// [`PressUnit::of`]. A drag goes on by what its press selected.
     pub(super) fn install_pointer_handlers(
         &self,
         field: crate::interaction::Listener,
@@ -47,6 +85,8 @@ impl EditableTextState {
         let owner = self.pipeline_owner.clone();
         let anchor = self.inner_anchor.clone();
         let controller = Rc::clone(&self.controller);
+        let platform = Rc::clone(&self.platform);
+        let presses = Rc::clone(&self.presses);
         // The first active contact owns `drag_anchor`, in SOURCE byte space,
         // the one cell `wrap_double_tap_word_select` holds too. `None` means
         // no contact of ours is down, so a move does nothing where it started
@@ -73,6 +113,46 @@ impl EditableTextState {
             }
         };
 
+        // The text a press of `unit` selects at a point, and where the caret goes: the end of
+        // that text, or the point's own place for a press that places the caret.
+        let select_unit = {
+            let resolve = resolve.clone();
+            let controller = Rc::clone(&controller);
+            let (owner, anchor) = (self.pipeline_owner.clone(), self.inner_anchor.clone());
+            move |unit: PressUnit, pointer: Offset<f64>| -> Option<(Range<usize>, TextPosition)> {
+                let at = resolve(pointer)?;
+                let range = match unit {
+                    PressUnit::Character => return Some((at.offset..at.offset, at)),
+                    PressUnit::Word => {
+                        let owner = owner.as_ref()?;
+                        let global = surface_point_in_root(owner, &anchor, pointer)?;
+                        let text = controller.borrow().value();
+                        let obscured = obscuring.map(|_| text.as_str());
+                        source_word_range_at_global(owner, &anchor, global, obscured)?
+                    }
+                    PressUnit::Line if obscuring.is_none() => {
+                        with_editable_global(owner.as_ref()?, &anchor, |editable, _| {
+                            editable.line_range_at(at)
+                        })?
+                    }
+                    PressUnit::Line | PressUnit::Paragraph => {
+                        let text = controller.borrow().value();
+                        let text = text.as_str();
+                        let end = paragraph_end(text, at.offset, true);
+                        paragraph_end(text, at.offset, false)..text.len().min(end + 1)
+                    }
+                };
+                // Upstream keeps the caret on the line that was selected, whose end is the
+                // start of the next one too where it wraps.
+                let end = if unit == PressUnit::Line {
+                    TextPosition::upstream(range.end)
+                } else {
+                    TextPosition::downstream(range.end)
+                };
+                Some((range, end))
+            }
+        };
+
         // Places the caret under a press or a tap of the contact recorded as
         // `admitted`. The contact is recorded before any owner code runs (the
         // commit's `on_changed`, focus observers): a press they dispatch
@@ -81,12 +161,16 @@ impl EditableTextState {
         // checks here see. The place is resolved once the commit has laid the
         // text out as committed.
         let place = {
-            let resolve = resolve.clone();
+            let select_unit = select_unit.clone();
             let controller = Rc::clone(&controller);
             let focus_node = Rc::clone(&self.focus_node);
             let drag_anchor = Rc::clone(&drag_anchor);
             let commit = self.composition_commit();
-            move |admitted: SelectionDrag, position: Offset<f64>, calls: &mut OwnerCalls| {
+            let platform = Rc::clone(&platform);
+            move |admitted: SelectionDrag,
+                  position: Offset<f64>,
+                  extends: bool,
+                  calls: &mut OwnerCalls| {
                 // A composition in this field is committed before the caret
                 // moves (ADR-0142 item 4); the press is still handled when
                 // the commit's owner code fails, and that failure is resumed
@@ -96,16 +180,18 @@ impl EditableTextState {
                     if drag_anchor.get() != Some(admitted) {
                         return;
                     }
-                    let Some(to) = resolve(position) else {
+                    let Some((range, to)) = select_unit(admitted.unit, position) else {
                         drag_anchor.set(None);
                         return;
                     };
+                    let extended_from =
+                        extends.then(|| shift_anchor(&controller, &focus_node, platform.get(), to));
+                    let anchor = extended_from.map_or((range.start, range.end), |at| (at, at));
                     let placed = SelectionDrag {
                         motion: match admitted.motion {
-                            ContactMotion::Selects { held_at, .. } => ContactMotion::Selects {
-                                source_anchor: to.offset,
-                                held_at,
-                            },
+                            ContactMotion::Selects { held_at, .. } => {
+                                ContactMotion::Selects { anchor, held_at }
+                            }
                             scrolls @ ContactMotion::Scrolls { .. } => scrolls,
                         },
                         ..admitted
@@ -114,13 +200,21 @@ impl EditableTextState {
                     let _ = focus_node.request_focus();
                     if drag_anchor.get() == Some(placed) {
                         let ctrl = controller.borrow().clone();
-                        ctrl.move_caret_to(to, false);
+                        if let Some(from) = extended_from {
+                            ctrl.select_to(from, to);
+                        } else if admitted.unit == PressUnit::Character {
+                            ctrl.move_caret_to(to, false);
+                        } else {
+                            ctrl.select_to(range.start, to);
+                        }
                     }
                 });
             }
         };
 
         let down = {
+            let settings = settings.clone();
+            let presses = Rc::clone(&presses);
             let resolve = resolve.clone();
             let place = place.clone();
             let focus_node = Rc::clone(&self.focus_node);
@@ -130,7 +224,7 @@ impl EditableTextState {
             let handles = Rc::clone(&self.touch_handles);
             let scroll = self.scroll.clone();
             move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
-                let flui_interaction::events::PointerEvent::Down(press) = dispatch.global else {
+                let PointerEvent::Down(press) = dispatch.global else {
                     return;
                 };
                 let Some(position) = dispatch.global.position() else {
@@ -146,6 +240,7 @@ impl EditableTextState {
                 if !enabled || drag_anchor.get().is_some() {
                     return;
                 }
+                let presses_before = presses.take();
                 if press.button() == PointerButton::SECONDARY {
                     // The popup opens when this press's secondary tap wins the
                     // arena (`wrap_double_tap_word_select`), so an enclosing
@@ -174,9 +269,16 @@ impl EditableTextState {
                 let Some(provisional) = resolve(position) else {
                     return;
                 };
+                // Shift keeps where the selection began, so its press belongs to no run.
+                let extends = press.modifiers.contains(Modifiers::SHIFT);
+                let count = presses_before
+                    .filter(|run| !extends && run.goes_on_with(press, position, &settings))
+                    .map_or(1, |run| run.count + 1);
+                presses.set(Some(PressRun::new(count, press, position)));
                 let admitted = SelectionDrag {
                     contact: press.pointer.id,
                     touch,
+                    unit: PressUnit::of(count, platform.get(), !scrolls),
                     motion: if touch && scrolls {
                         // A finger that catches a field still scrolling only
                         // stops it.
@@ -185,7 +287,7 @@ impl EditableTextState {
                         }
                     } else {
                         ContactMotion::Selects {
-                            source_anchor: provisional.offset,
+                            anchor: (provisional.offset, provisional.offset),
                             held_at: (!placeholders.is_the_fields(dispatch)).then_some(position),
                         }
                     },
@@ -193,7 +295,7 @@ impl EditableTextState {
                 drag_anchor.set(Some(admitted));
                 if matches!(admitted.motion, ContactMotion::Selects { .. }) {
                     let mut calls = OwnerCalls::new();
-                    place(admitted, position, &mut calls);
+                    place(admitted, position, extends, &mut calls);
                     calls.resume();
                 }
             }
@@ -208,6 +310,7 @@ impl EditableTextState {
         };
 
         let moved = {
+            let presses = Rc::clone(&presses);
             let controller = Rc::clone(&controller);
             let drag_anchor = Rc::clone(&drag_anchor);
             let left_tap = left_tap.clone();
@@ -221,25 +324,27 @@ impl EditableTextState {
                 let Some(position) = dispatch.global.position() else {
                     return;
                 };
-                let source_anchor = match drag.motion {
-                    ContactMotion::Selects {
-                        source_anchor,
-                        held_at,
-                    } => {
+                let kind = dispatch.global.pointer_kind();
+                if presses.get().is_some_and(|run| {
+                    kind.is_none_or(|kind| left_tap(kind, run.position, position))
+                }) {
+                    presses.set(None);
+                }
+                let anchor = match drag.motion {
+                    ContactMotion::Selects { anchor, held_at } => {
                         if let Some(from) = held_at {
-                            let kind = dispatch.global.pointer_kind();
                             if kind.is_none_or(|kind| !left_tap(kind, from, position)) {
                                 return;
                             }
                             drag_anchor.set(Some(SelectionDrag {
                                 motion: ContactMotion::Selects {
-                                    source_anchor,
+                                    anchor,
                                     held_at: None,
                                 },
                                 ..drag
                             }));
                         }
-                        source_anchor
+                        anchor
                     }
                     ContactMotion::Scrolls { tap } => {
                         if tap.is_some_and(|from| left_tap(PointerKind::Touch, from, position)) {
@@ -251,14 +356,18 @@ impl EditableTextState {
                         return;
                     }
                 };
-                let Some(to) = resolve(position) else {
+                let Some((range, end)) = select_unit(drag.unit, position) else {
                     return;
                 };
-                // The anchor stays where the drag began; the caret follows the
+                // What the press selected stays selected; the caret follows the
                 // pointer, including backwards. `select_to` is a no-op when
                 // neither moved, which a move stream reports constantly.
                 let ctrl = controller.borrow().clone();
-                ctrl.select_to(source_anchor, to);
+                if drag.unit != PressUnit::Character && range.start < anchor.0 {
+                    ctrl.select_to(anchor.1, TextPosition::downstream(range.start));
+                } else {
+                    ctrl.select_to(anchor.0, end);
+                }
             }
         };
 
@@ -266,9 +375,19 @@ impl EditableTextState {
         // cancel makes the NEXT move, which may belong to another gesture,
         // extend a selection the user abandoned.
         let release = {
+            let presses = Rc::clone(&presses);
             let drag_anchor = Rc::clone(&drag_anchor);
             let handles = Rc::clone(&self.touch_handles);
             move |_: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
+                if let Some(run) = presses.get()
+                    && let PointerEvent::Up(release) = dispatch.global
+                    && release.pointer.id == run.pointer.id
+                {
+                    presses.set(Some(PressRun {
+                        up: release.sample.time,
+                        ..run
+                    }));
+                }
                 let Some(drag) = drag_anchor.get().filter(|drag| {
                     Some(drag.contact) == PointerEventExt::pointer_id(dispatch.global)
                 }) else {
@@ -281,7 +400,7 @@ impl EditableTextState {
                         let tapped = tap.zip(dispatch.global.position());
                         match tapped.filter(|&(from, to)| !left_tap(PointerKind::Touch, from, to)) {
                             Some((_, to)) => {
-                                place(drag, to, &mut calls);
+                                place(drag, to, false, &mut calls);
                                 drag_anchor.get() == Some(drag)
                             }
                             None => false,
@@ -302,12 +421,14 @@ impl EditableTextState {
             }
         };
         let cancel = {
+            let presses = Rc::clone(&presses);
             let drag_anchor = Rc::clone(&drag_anchor);
             move |_: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
                 if drag_anchor.get().is_some_and(|drag| {
                     Some(drag.contact) == PointerEventExt::pointer_id(dispatch.global)
                 }) {
                     drag_anchor.set(None);
+                    presses.set(None);
                 }
             }
         };
@@ -389,6 +510,7 @@ impl EditableTextState {
         // win a contact it does nothing with. `gestures` is `enabled` less a
         // field whose selection gestures the platform owns.
         if gestures {
+            let presses = Rc::clone(&self.presses);
             detector = detector.on_double_tap_down(move |_ctx, details| {
                 let Some(owner) = owner.as_ref() else {
                     return;
@@ -406,7 +528,24 @@ impl EditableTextState {
                 ) else {
                     return;
                 };
-                drag_anchor.set(None);
+                // A press the field counted itself, the third and on, selects by its count.
+                let run = presses.get();
+                if run.is_some_and(|run| run.count > 1) {
+                    return;
+                }
+                presses.set(run.map(|run| PressRun { count: 2, ..run }));
+                // The contact goes on by word from here; a finger is seldom still, and
+                // selects nothing more.
+                drag_anchor.set(drag_anchor.get().filter(|drag| !drag.touch).map(|drag| {
+                    SelectionDrag {
+                        unit: PressUnit::Word,
+                        motion: ContactMotion::Selects {
+                            anchor: (range.start, range.end),
+                            held_at: None,
+                        },
+                        ..drag
+                    }
+                }));
                 let ctrl = controller.borrow().clone();
                 let mut failure = FirstPanic::new();
                 failure.contain(|| ctrl.set_selection(range.start, range.end));

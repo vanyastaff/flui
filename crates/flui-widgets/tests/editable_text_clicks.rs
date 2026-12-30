@@ -1,0 +1,240 @@
+//! What a run of clicks and a Shift+click select in an `EditableText`, and how a drag goes on
+//! from there, on each platform.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use flui_platform::TargetPlatform;
+use flui_testing::scenario::HeldPointer;
+use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
+use flui_view::ViewExt;
+use flui_widgets::FieldLines;
+
+use crate::editable_text_lines::Scene;
+
+/// Between two clicks of one run.
+const BETWEEN: Duration = Duration::from_millis(60);
+
+/// Clicks before the character at `offset`, and leaves the button down.
+fn press(scene: &mut Scene, mouse: &HeldPointer, offset: usize) {
+    let at = scene.before(offset);
+    mouse.press(&mut scene.t, at);
+}
+
+/// Goes on with the run: lets the button go and clicks there again.
+fn press_again(scene: &mut Scene, mouse: &HeldPointer, offset: usize) {
+    mouse.release(&mut scene.t);
+    scene.t.pump_for(BETWEEN);
+    press(scene, mouse, offset);
+}
+
+/// The third click selects a paragraph with its break, or on Linux the line as it is wrapped,
+/// and the ones after it go on as the platform's own fields do.
+///
+/// Red-check: count no click past the second.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -.map_or(1, |run| run.count + 1);
+/// +.map_or(1, |_| 1);
+/// ```
+pub(crate) fn a_third_click_selects_a_paragraph_or_a_line() {
+    let text = "one two three four five six seven\neight nine";
+    let paragraph = 0..34;
+    let word = 4..7;
+    let caret = 5..5;
+    for (platform, after) in [
+        (
+            TargetPlatform::MacOS,
+            [&paragraph, &paragraph, &paragraph, &paragraph],
+        ),
+        (
+            TargetPlatform::iOS,
+            [&paragraph, &paragraph, &paragraph, &paragraph],
+        ),
+        (
+            TargetPlatform::Windows,
+            [&paragraph, &word, &paragraph, &word],
+        ),
+        (
+            TargetPlatform::Android,
+            [&paragraph, &caret, &word, &paragraph],
+        ),
+    ] {
+        let mut scene = Scene::on(platform, text, FieldLines::many(..));
+        let mouse = HeldPointer::mouse();
+        press(&mut scene, &mouse, 5);
+        assert_eq!(scene.controller.selection(), caret, "{platform:?}");
+        press_again(&mut scene, &mouse, 5);
+        assert_eq!(scene.controller.selection(), word, "{platform:?}");
+        for (selected, nth) in after.into_iter().zip(3..) {
+            press_again(&mut scene, &mouse, 5);
+            assert_eq!(
+                &scene.controller.selection(),
+                selected,
+                "click {nth} on {platform:?}"
+            );
+        }
+        mouse.release(&mut scene.t);
+        scene.t.finish();
+    }
+
+    let mut scene = Scene::on(TargetPlatform::Linux, text, FieldLines::many(..));
+    let first = scene.before(0).y;
+    let wraps = (0..text.len())
+        .find(|&at| scene.before(at).y > first + 1.0)
+        .expect("the text wraps");
+    assert!(wraps < 34, "the first paragraph takes two lines");
+    let mouse = HeldPointer::mouse();
+    press(&mut scene, &mouse, 5);
+    press_again(&mut scene, &mouse, 5);
+    press_again(&mut scene, &mouse, 5);
+    assert_eq!(scene.controller.selection(), 0..wraps);
+    mouse.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// In a field of one line the third click selects all of it, in one that hides its text too.
+pub(crate) fn a_third_click_in_a_field_of_one_line_selects_all_of_it() {
+    for platform in [TargetPlatform::Linux, TargetPlatform::MacOS] {
+        for hidden in [false, true] {
+            let mut scene = Scene::with(
+                "one two",
+                Some(platform),
+                |field| field.obscure_text(hidden),
+                ViewExt::boxed,
+            );
+            let mouse = HeldPointer::mouse();
+            press(&mut scene, &mouse, 5);
+            press_again(&mut scene, &mouse, 5);
+            press_again(&mut scene, &mouse, 5);
+            assert_eq!(scene.controller.selection(), 0..7, "{platform:?} {hidden}");
+            mouse.release(&mut scene.t);
+            scene.t.finish();
+        }
+    }
+}
+
+/// A click later than the double-click interval, or away from the last, begins a run again.
+pub(crate) fn a_late_or_a_distant_click_begins_a_run_again() {
+    let text = "one two three four";
+    for (pause, at) in [(Duration::from_secs(2), 5), (BETWEEN, 15)] {
+        let mut scene = Scene::on(TargetPlatform::Windows, text, FieldLines::ONE);
+        let mouse = HeldPointer::mouse();
+        press(&mut scene, &mouse, 5);
+        press_again(&mut scene, &mouse, 5);
+        mouse.release(&mut scene.t);
+        scene.t.pump_for(pause);
+        press(&mut scene, &mouse, at);
+        assert_eq!(scene.controller.selection(), at..at, "after {pause:?}");
+        mouse.release(&mut scene.t);
+        scene.t.finish();
+    }
+}
+
+/// Drags on from a run of `clicks` at `from` through `to`: what is selected at each, and the
+/// caret.
+fn dragged(clicks: usize, from: usize, to: &[usize]) -> Vec<(Range<usize>, usize)> {
+    let mut scene = Scene::on(
+        TargetPlatform::Windows,
+        "one two three\nfour\nfive six",
+        FieldLines::many(..),
+    );
+    let mouse = HeldPointer::mouse();
+    press(&mut scene, &mouse, from);
+    for _ in 1..clicks {
+        press_again(&mut scene, &mouse, from);
+    }
+    let selected = to
+        .iter()
+        .map(|&to| {
+            let at = scene.before(to);
+            mouse.move_to(&mut scene.t, at);
+            (
+                scene.controller.selection(),
+                scene.controller.caret_byte_offset(),
+            )
+        })
+        .collect();
+    mouse.release(&mut scene.t);
+    scene.t.finish();
+    selected
+}
+
+/// A drag after two clicks selects word by word and after three paragraph by paragraph, and
+/// what the clicks selected stays selected whichever way the drag goes.
+///
+/// Red-check: let the drag go on by character.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -let Some((range, end)) = select_unit(drag.unit, position) else {
+/// +let Some((range, end)) = select_unit(PressUnit::Character, position) else {
+/// ```
+pub(crate) fn a_drag_goes_on_by_what_the_clicks_selected() {
+    assert_eq!(
+        dragged(2, 5, &[6, 10, 2, 5]),
+        [(4..7, 7), (4..13, 13), (0..7, 0), (4..7, 7)]
+    );
+    assert_eq!(
+        dragged(3, 15, &[16, 21, 2]),
+        [(14..19, 19), (14..27, 27), (0..19, 0)]
+    );
+}
+
+/// Clicks before the character at `offset` with Shift held.
+fn shift_click(scene: &mut Scene, offset: usize) {
+    let at = scene.before(offset);
+    let hold = Duration::from_millis(50);
+    let click = Gesture::new()
+        .keys(Keys::new().down("Shift").hold(hold * 3).up("Shift"))
+        .pointer(Pointer::mouse(at).hold(hold).down().hold(hold).up())
+        .build();
+    scene.t.perform(&click);
+    scene.t.pump();
+}
+
+/// A click with Shift selects from where the selection began. On Apple platforms it goes on
+/// from the end farther from the click, so the selection keeps what it had on that side, and
+/// from the start of the text in a field that had no focus.
+///
+/// Red-check: leave the click to place the caret.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -let extends = press.modifiers.contains(Modifiers::SHIFT);
+/// +let extends = false;
+/// ```
+pub(crate) fn a_click_with_shift_extends_the_selection() {
+    let text = "one two three four";
+    for platform in [
+        TargetPlatform::Linux,
+        TargetPlatform::Windows,
+        TargetPlatform::MacOS,
+    ] {
+        let apple = platform == TargetPlatform::MacOS;
+        for ((anchor, caret), at, selected) in [
+            ((5, 5), 9, 5..9),
+            ((5, 5), 2, 2..5),
+            ((4, 8), 12, 4..12),
+            ((4, 8), 1, if apple { 1..8 } else { 1..4 }),
+            ((8, 4), 12, if apple { 4..12 } else { 8..12 }),
+        ] {
+            let mut scene = Scene::on(platform, text, FieldLines::ONE).focused();
+            scene.controller.set_selection(anchor, caret);
+            scene.t.pump();
+            shift_click(&mut scene, at);
+            assert_eq!(
+                (
+                    scene.controller.selection(),
+                    scene.controller.caret_byte_offset()
+                ),
+                (selected, at),
+                "from {anchor}..{caret} on {platform:?}"
+            );
+            scene.t.finish();
+        }
+    }
+
+    let mut scene = Scene::on(TargetPlatform::MacOS, text, FieldLines::ONE).caret_at(6);
+    shift_click(&mut scene, 9);
+    assert_eq!(scene.controller.selection(), 0..9, "no focus before it");
+    scene.t.finish();
+}

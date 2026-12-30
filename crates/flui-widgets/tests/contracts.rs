@@ -447,6 +447,36 @@ fn spelling_of_a_field() {
     );
 }
 
+/// What a run of clicks and a Shift+click select in an `EditableText`.
+#[test]
+fn text_field_clicks() {
+    run_cases(
+        "text_field_clicks",
+        &[
+            (
+                "editable_text_clicks::a_third_click_selects_a_paragraph_or_a_line",
+                crate::editable_text_clicks::a_third_click_selects_a_paragraph_or_a_line as fn(),
+            ),
+            (
+                "editable_text_clicks::a_third_click_in_a_field_of_one_line_selects_all_of_it",
+                crate::editable_text_clicks::a_third_click_in_a_field_of_one_line_selects_all_of_it,
+            ),
+            (
+                "editable_text_clicks::a_late_or_a_distant_click_begins_a_run_again",
+                crate::editable_text_clicks::a_late_or_a_distant_click_begins_a_run_again,
+            ),
+            (
+                "editable_text_clicks::a_drag_goes_on_by_what_the_clicks_selected",
+                crate::editable_text_clicks::a_drag_goes_on_by_what_the_clicks_selected,
+            ),
+            (
+                "editable_text_clicks::a_click_with_shift_extends_the_selection",
+                crate::editable_text_clicks::a_click_with_shift_extends_the_selection,
+            ),
+        ],
+    );
+}
+
 /// The keys of a text field on macOS and iOS.
 #[test]
 fn apple_text_keys() {

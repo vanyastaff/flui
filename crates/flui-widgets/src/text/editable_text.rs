@@ -21,7 +21,7 @@ use std::{
 use flui_foundation::geometry::{Bounds, Offset, Point, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, TextDirection};
-use flui_interaction::events::PointerId;
+
 use flui_interaction::focus::{
     FocusAttachment, FocusManager, FocusNode, FocusNodeRegistration, FocusPosition, KeyEventHandler,
 };
@@ -69,6 +69,7 @@ mod menu;
 mod obscuring;
 mod platform_selection;
 mod pointer;
+mod press;
 mod view_state;
 use crate::text::{MagnifierChoice, MenuSettings, ShowSelectionMenu};
 use apple_keys::{AppleTextKeys, Killed};
@@ -90,34 +91,9 @@ pub(super) use line_keys::admitted;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};
+use press::{PressRun, SelectionDrag};
 
 type ImeFocusTransition = Rc<dyn Fn(bool)>;
-
-/// The contact a press in the field put down, while the field follows it.
-#[derive(Clone, Copy, PartialEq)]
-struct SelectionDrag {
-    contact: PointerId,
-    /// Whether the contact is a touch, whose release shows the handles.
-    touch: bool,
-    motion: ContactMotion,
-}
-
-/// What a contact in the field does as it moves.
-#[derive(Clone, Copy, PartialEq)]
-enum ContactMotion {
-    /// Extends the selection from where the press placed the caret. A press at
-    /// `held_at` that a widget of a placeholder takes selects nothing while it
-    /// can still be that widget's tap: `None` for any other, and once it moved
-    /// out of a tap's reach.
-    Selects {
-        source_anchor: usize,
-        held_at: Option<Offset<f64>>,
-    },
-    /// Scrolls a field of many lines. It places the caret when it lifts within
-    /// a tap's reach of `tap`, where it went down: `None` once it left that
-    /// reach, and for a contact that caught the field still scrolling.
-    Scrolls { tap: Option<Offset<f64>> },
-}
 
 /// Callback for [`EditableText::on_submitted`] — see that method's doc.
 /// Exported (not crate-private) so [`RawTextField`](super::text_field::RawTextField)'s
@@ -885,6 +861,8 @@ pub struct EditableTextState {
     /// by a middle press.
     primary: Rc<PrimarySelectionOwner>,
     selection_drag: Rc<Cell<Option<SelectionDrag>>>,
+    /// The run of presses the next one may go on with.
+    presses: Rc<Cell<Option<PressRun>>>,
     /// Whether the field is obscured, read by the copy action at key time
     /// and kept current by `did_update_view`.
     obscure: Rc<Cell<bool>>,
@@ -1018,6 +996,7 @@ impl StatefulView for EditableText {
             clipboard: None,
             primary: Rc::default(),
             selection_drag: Rc::new(Cell::new(None)),
+            presses: Rc::new(Cell::new(None)),
             obscure: Rc::new(Cell::new(self.obscure_text)),
             read_only: Rc::new(Cell::new(self.read_only)),
             lines: Rc::new(Cell::new(self.shown_lines())),
