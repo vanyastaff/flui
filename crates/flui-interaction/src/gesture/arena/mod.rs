@@ -586,7 +586,7 @@ impl GestureArenaEntry {
     /// wins on a release joined before this member, as one on a nearer target
     /// does, and still competes. A press this member would show is then the
     /// other one's.
-    pub(crate) fn release_is_anothers(&self) -> bool {
+    pub(crate) fn loses_a_release(&self) -> bool {
         self.slot
             .upgrade()
             .is_some_and(|slot| slot.data.borrow().release_is_before(&self.member))

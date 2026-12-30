@@ -452,12 +452,12 @@ impl TapGestureRecognizer {
             Rc::clone(&sequence.member)
         };
         member.contact.disarm_deadline();
-        let anothers = member
+        let behind = member
             .entry
             .borrow()
             .as_ref()
-            .is_some_and(GestureArenaEntry::release_is_anothers);
-        if anothers {
+            .is_some_and(GestureArenaEntry::loses_a_release);
+        if behind {
             return;
         }
         let (down, button) = {
