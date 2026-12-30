@@ -141,7 +141,8 @@ fn a_map_is_read_at_the_coordinates_its_material_names() {
             first,
             "{of:?} on one set"
         );
-        let bends = wall(Some(0.75)).with_joints(vec![VertexJoints::whole(0); 4]);
+        let bends =
+            wall(Some(0.75)).with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
         let pose = SkinPose3d::new([Matrix4::translation(0.0, 0.1, 0.0)]);
         let bent = shown(bends.expect("four"), second.clone(), Some(pose));
         assert!(

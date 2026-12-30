@@ -295,6 +295,9 @@ enum Commands {
     /// name=Saved` waits for what follows. Start the app with
     /// `flui run --agent`. Exits 1 when the app refuses the call or a check
     /// it answers does not hold.
+    ///
+    /// `flui drive references` asks no app: it lists, shows, takes and refuses what the tests of the
+    /// project in the working directory would change in its goldens and layouts.
     Drive(commands::drive::DriveArgs),
 
     /// Look into a running app in a window of its own
@@ -481,6 +484,11 @@ enum Commands {
             "harness_args",
         ])]
         review: bool,
+
+        /// With `--review`: write what waits to this file as one HTML page, with the pictures before and
+        /// after. The page asks nothing and loads nothing; the review goes on after it
+        #[arg(long, value_name = "FILE", requires = "review")]
+        page: Option<std::path::PathBuf>,
 
         /// Go on after the run: each save runs the tests it reaches, and a save of a source ends the
         /// run it overtakes
@@ -1251,6 +1259,7 @@ fn main() {
             goldens,
             bless,
             review,
+            page,
             harness_args,
             failed,
             jobs,
@@ -1263,6 +1272,7 @@ fn main() {
             coverage,
         } => commands::test::execute(&commands::test::TestOptions {
             review,
+            page,
             watch,
             junit,
             coverage,

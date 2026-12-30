@@ -145,7 +145,7 @@ impl Model3d {
     /// Reads a `.glb` as [`Scene3d::from_glb_bytes`] does, and keeps its nodes and the `animations` that
     /// move, turn or scale them or change the shape of what they hold.
     ///
-    /// A mesh of a node with a `skin` follows the joints of it, the first four of each vertex, and the node
+    /// A mesh of a node with a `skin` follows the joints of it, up to [`MAX_VERTEX_JOINTS`](super::MAX_VERTEX_JOINTS) a vertex, and the node
     /// does not move it. The morph `targets` of a mesh move its positions, normals and tangents, and have the
     /// names of `extras.targetNames`. The properties an extension animates move nothing.
     ///

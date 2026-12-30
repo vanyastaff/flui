@@ -66,6 +66,17 @@ pub fn read(path: &Path) -> Result<Image> {
     decode(&bytes).map_err(|message| Error::unreadable(path, message))
 }
 
+/// The size the PNG file `png` says it is, width first, with none of its pixels decoded; why not, for
+/// people.
+#[cfg(feature = "references")]
+pub(crate) fn declared_size(png: &[u8]) -> std::result::Result<(u32, u32), String> {
+    let mut decoder = Decoder::new(Cursor::new(png));
+    let info = decoder
+        .read_header_info()
+        .map_err(|error| format!("not a PNG: {error}"))?;
+    Ok((info.width, info.height))
+}
+
 /// The image `bytes` hold, as 8-bit RGBA; why not, for people.
 pub(crate) fn decode(bytes: &[u8]) -> std::result::Result<Image, String> {
     let mut decoder = Decoder::new_with_limits(
