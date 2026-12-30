@@ -392,6 +392,10 @@ mod native_windows {
             dead_key_survives_a_transient_focus_loss,
         ),
         (
+            "a_control_chord_is_named_by_the_layout",
+            a_control_chord_is_named_by_the_layout,
+        ),
+        (
             "consumed_alt_space_withdraws_its_system_char",
             consumed_alt_space_withdraws_its_system_char,
         ),
@@ -2030,6 +2034,56 @@ mod native_windows {
     // arrives here and still reports Dead.
     fn dead_key_survives_a_transient_focus_loss() {
         dead_key_reports_dead(DeadKeyCase::FocusReturnsWhileHeld);
+    }
+
+    /// A Control chord on a punctuation key is named by what the thread's
+    /// layout puts on the key: on a German layout the key right of "ü" is "+",
+    /// under Shift "*", and the one right of "l" is "ö".
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn a_control_chord_is_named_by_the_layout() {
+        let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let window = open_shown(&platform);
+        let hwnd = hwnd_of(&window);
+        let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = Rc::clone(&pressed);
+        window.handler.react_to_input(move |event| {
+            if let Some(event) = event.as_keyboard()
+                && matches!(
+                    event.state,
+                    flui_platform::input::keyboard::KeyState::Down(_)
+                )
+            {
+                observed.borrow_mut().push(event.key.clone());
+            }
+            DispatchEventResult::resolved(true, false)
+        });
+        let _layout = ThreadLayout::activate("00000407");
+        for (vk, scan, shift, typed) in [
+            (0xBB_usize, 0x1B_isize, false, "+"),
+            (0xBB, 0x1B, true, "*"),
+            (0xC0, 0x27, false, "\u{f6}"),
+            (0x31, 0x02, false, "1"),
+        ] {
+            let _held = ThreadKeyboardState::with_keys(&[
+                (VK_CONTROL, true),
+                (VK_LCONTROL, true),
+                (VK_SHIFT, shift),
+                (VK_LSHIFT, shift),
+                (VK_MENU, false),
+            ]);
+            let down = LPARAM(1 | (scan << 16));
+            // SAFETY: integer key data for the fixture's own HWND on this
+            // thread's queue.
+            unsafe { PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(vk), down) }
+                .expect("queue key message");
+            pump_translated(hwnd);
+            assert_eq!(
+                pressed.borrow_mut().pop(),
+                Some(flui_platform::input::keyboard::Key::character(typed)),
+                "Ctrl+{typed}"
+            );
+        }
+        window.close_now();
     }
 
     #[derive(Clone, Copy)]
