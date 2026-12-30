@@ -9,6 +9,7 @@
 
 mod breakdown;
 mod call_tree;
+mod file;
 mod input;
 
 use std::collections::{BTreeMap, VecDeque};
