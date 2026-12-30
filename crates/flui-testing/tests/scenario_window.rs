@@ -498,7 +498,11 @@ fn the_published_accessibility_tree_is_read_and_asked() {
         let did = t.platform().accessibility_action(request(Action::Click));
         assert_eq!(did.expect("the button takes a click"), expected);
     }
-    assert_eq!(t.connection().now().frame, frames, "a request runs no frame");
+    assert_eq!(
+        t.connection().now().frame,
+        frames,
+        "a request runs no frame"
+    );
     let refused = t.platform().accessibility_action(request(Action::Expand));
     assert!(refused.is_err(), "the button does not expand: {refused:?}");
     assert_eq!(*opened.borrow(), 2);
