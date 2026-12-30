@@ -11,6 +11,7 @@ use super::{
 use crate::{
     record::{
         budget::RecordingBudget,
+        clip_chain::ClipOp,
         clip_table::MAX_SEGMENT_CLIPS,
         command_ir::{DrawItem, RecordError},
     },
@@ -21,8 +22,8 @@ use flui_layer::BackdropGroupKey;
 use flui_painting::{
     VertexMesh,
     paint::{
-        BlendMode, Clip, FilterLength, GlassLens, ImageFilter, Paint, Path, VertexBlendMode,
-        VertexMode,
+        BlendMode, Clip, ColorMatrix, FilterAmount, FilterLength, GlassLens, ImageFilter, Paint,
+        Path, VertexBlendMode, VertexMode,
     },
     styling::Color,
 };
@@ -32,13 +33,17 @@ fn clip_to(painter: &mut FramePainter, kind: u32, area: Rect<f64>) {
     match kind {
         0 => {}
         1 => painter.clip_rect(area, Clip::AntiAlias),
-        2 => {
+        2 | 5 => {
             let mut path = Path::new();
             path.move_to(Point::new(area.left(), area.top()));
             path.line_to(Point::new(area.right(), area.center().y));
             path.line_to(Point::new(area.left(), area.bottom()));
             path.close();
-            painter.clip_path(&path);
+            if kind == 2 {
+                painter.clip_path(&path);
+            } else {
+                painter.clip_path_operation(&path, Clip::AntiAlias, ClipOp::Intersect);
+            }
         }
         _ => painter.clip_rrect(RRect::from_rect_circular(area, 8.0), Clip::AntiAlias),
     }
@@ -67,7 +72,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
     let groups = [BackdropGroupKey::new(), BackdropGroupKey::new()];
     let (mut own_passes, mut shared_passes) = (0, 0);
     for seed in 1..=30 {
-        let mut reads = false;
+        let (mut reads, mut colours) = (false, false);
         let mut frame = |apart: bool| {
             let mut random = Numbers::new(seed);
             stage
@@ -99,8 +104,15 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                 1 => painter.rotate(0.02),
                                 _ => {}
                             }
-                            clip_to(painter, random.below(5), area);
+                            clip_to(painter, random.below(6), area);
                             let sigma = [1.0, 4.0][random.below(2) as usize];
+                            let mut filter = ImageFilter::blur(FilterLength::new(sigma));
+                            if random.below(3) == 0 {
+                                colours = true;
+                                let much = FilterAmount::new([0.2, 1.7][random.below(2) as usize]);
+                                let coloring = ImageFilter::matrix(ColorMatrix::saturation(much));
+                                filter = ImageFilter::Compose(vec![filter, coloring]);
+                            }
                             let lens = (random.below(4) == 0)
                                 .then(|| GlassLens::new(6.0).depth(FilterLength::new(5.0)));
                             let modes = [BlendMode::SrcOver, BlendMode::Multiply];
@@ -108,7 +120,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                             painter
                                 .record_backdrop_filter(
                                     area,
-                                    &ImageFilter::blur(FilterLength::new(sigma)),
+                                    &filter,
                                     mode,
                                     groups.get(random.below(3) as usize),
                                     lens.as_ref(),
@@ -136,7 +148,12 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
         let worst = farthest(&own.pixels, &shared.pixels);
         // A layer that reads what is under it is cut by a mask where it is composited apart, which tells
         // the share of a cut pixel in steps of 1/64.
-        let most = if reads { 4 } else { 1 };
+        // A pane that saturates what such a layer shows adds to what it is off by: 5 at worst in 80 frames.
+        let most = match (reads, colours) {
+            (true, true) => 6,
+            (true, false) => 4,
+            (false, _) => 1,
+        };
         assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
@@ -477,6 +494,48 @@ fn a_frame_lowered_twice_draws_its_panes_once() {
         panic!("the fill is recorded last");
     };
     assert_eq!((segment.runs.len(), segment.external_images.len()), (2, 2));
+}
+
+/// Panes that masks of their own cut are runs of their own beneath a segment, and a frame lowered again holds each
+/// of them once.
+///
+/// Red-check: take one run back whatever stands beneath.
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -let runs = segment.runs.iter().take_while(of_panes).count();
+/// +let runs = segment.runs.iter().take_while(of_panes).count().min(1);
+/// ```
+#[test]
+fn a_frame_lowered_twice_draws_its_masked_panes_once() {
+    let group = BackdropGroupKey::new();
+    let (mut painter, mut items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..3 {
+            painter.save();
+            if at < 2 {
+                clip_to(painter, 5, card(at));
+            }
+            pane(painter, card(at), &group);
+            painter.restore();
+        }
+        fill(painter, card(1));
+    });
+    let runs = |items: &[DrawItem]| match items.last() {
+        Some(DrawItem::Segment(segment)) => {
+            let ranges = segment.runs.iter().map(|run| run.kind.range());
+            (ranges.collect::<Vec<_>>(), segment.external_images.len())
+        }
+        _ => panic!("the fill is recorded last"),
+    };
+    let once = runs(&items);
+    lower_onto(WINDOW, &mut painter, &mut items);
+    painter.release_frame_graph_for_test();
+    assert_eq!(
+        described(&items).last().expect("a segment"),
+        "segment over 3"
+    );
+    assert_eq!((once.0.len(), once.1), (4, 3));
+    assert_eq!(once.0[..3], [0..1, 1..2, 2..3]);
+    assert_eq!(runs(&items), once);
 }
 
 /// A list that is taken back takes its panes along, and the segment they stood under is told apart from
