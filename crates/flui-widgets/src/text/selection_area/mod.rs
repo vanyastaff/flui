@@ -24,6 +24,7 @@ mod controller;
 mod covered_part;
 pub(crate) mod handles;
 mod input;
+mod keys;
 mod membership;
 mod menu;
 mod order;
