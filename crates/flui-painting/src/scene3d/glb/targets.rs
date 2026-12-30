@@ -93,7 +93,7 @@ fn read_offsets(
     buffers: &Buffers<'_>,
 ) -> Result<Vec<VertexOffset3d>, GlbError> {
     let stated = |name| {
-        let offsets = whole_number(target, name)?.map(|at| buffers.floats::<3>(at));
+        let offsets = whole_number(target, name)?.map(|at| buffers.quantized::<3>(at));
         let offsets = offsets.transpose()?;
         let fits = |offsets: &Vec<_>| offsets.len() == rest.vertices.len();
         if offsets.as_ref().is_none_or(fits) {

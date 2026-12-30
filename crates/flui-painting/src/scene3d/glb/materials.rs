@@ -4,6 +4,7 @@ use super::super::{alpha::AlphaMode, scene::PbrMaterial};
 use super::{
     GlbError,
     buffers::Buffers,
+    coordinates::Coordinates,
     json::{JsonObject, JsonValue, extension},
 };
 use crate::{paint::Image, styling::linear_to_srgb};
@@ -26,11 +27,58 @@ impl Textures {
         }
     }
 
-    /// The image `info` names, and `None` where it names none or one that could not be read.
-    fn image(&self, info: Option<&JsonValue>) -> Option<Image> {
-        let texture = info?.as_obj()?.get("index")?.as_usize()?;
-        let image = (*self.sources.get(texture)?)?;
+    /// The image of the texture `at`, and `None` where there is none or it could not be read.
+    fn image(&self, at: usize) -> Option<Image> {
+        let image = (*self.sources.get(at)?)?;
         self.images.get(image)?.clone()
+    }
+}
+
+/// The maps of one material as they are taken from the file, all of them read at the same coordinates: a
+/// [`Vertex3d`](super::super::mesh::Vertex3d) has one pair.
+struct Maps<'a> {
+    textures: &'a Textures,
+    /// Those of the first map taken.
+    coordinates: Option<Coordinates>,
+}
+
+impl Maps<'_> {
+    /// The image `info`, a `textureInfo`, names. `None` where it names none or one that could not be read, and
+    /// for one read at other coordinates than the map taken first: it would lie on the wrong places.
+    fn take(&mut self, info: Option<&JsonValue>) -> Result<Option<Image>, GlbError> {
+        let Some(info) = info.and_then(JsonValue::as_obj) else {
+            return Ok(None);
+        };
+        let texture = info.get("index").and_then(JsonValue::as_usize);
+        let Some(image) = texture.and_then(|at| self.textures.image(at)) else {
+            return Ok(None);
+        };
+        let coordinates = Coordinates::read(info)?;
+        let shared = self.coordinates.get_or_insert_with(|| coordinates.clone());
+        Ok((*shared == coordinates).then_some(image))
+    }
+}
+
+/// A material of a file, and where its maps lie on what it paints.
+#[derive(Clone)]
+pub(super) struct FileMaterial {
+    pub(super) material: PbrMaterial,
+    pub(super) coordinates: Coordinates,
+}
+
+/// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
+/// factors 1 and an alpha that is ignored, where [`PbrMaterial`]'s own default is a half-glossy
+/// dielectric whose texture may have soft edges. An exporter leaves out what equals this default.
+impl Default for FileMaterial {
+    fn default() -> Self {
+        let material = PbrMaterial::default()
+            .metallic(1.0)
+            .roughness(1.0)
+            .alpha_mode(AlphaMode::Opaque);
+        Self {
+            material,
+            coordinates: Coordinates::default(),
+        }
     }
 }
 
@@ -51,49 +99,45 @@ fn source(item: &JsonValue) -> Option<usize> {
     named(texture).or_else(|| named(extension(texture, "KHR_texture_basisu")?))
 }
 
-/// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
-/// factors 1 and an alpha that is ignored, where [`PbrMaterial`]'s own default is a half-glossy
-/// dielectric whose texture may have soft edges. An exporter leaves out what equals this default.
-pub(super) fn gltf_default_material() -> PbrMaterial {
-    PbrMaterial::default()
-        .metallic(1.0)
-        .roughness(1.0)
-        .alpha_mode(AlphaMode::Opaque)
-}
-
 /// The materials `root` lists. One whose factors no material can have, a number past what an `f32`
 /// holds, a glow or a cutoff below nothing, refuses the file, as a light with such values does.
 pub(super) fn read_materials(
     root: &JsonObject,
     buffers: &Buffers<'_>,
-) -> Result<Vec<PbrMaterial>, GlbError> {
+) -> Result<Vec<FileMaterial>, GlbError> {
     let textures = Textures::read(root, buffers);
     let Some(list) = root.get("materials").and_then(JsonValue::as_arr) else {
         return Ok(Vec::new());
     };
     list.iter()
         .map(|item| {
-            let material = item.as_obj().map_or_else(gltf_default_material, |stated| {
-                read_material(stated, &textures)
-            });
+            let Some(stated) = item.as_obj() else {
+                return Ok(FileMaterial::default());
+            };
+            let read = read_material(stated, &textures)?;
+            let material = &read.material;
             let cuts_below_nothing =
                 matches!(material.alpha_mode, AlphaMode::Cutout { cutoff } if cutoff < 0.0);
             let glows_below_nothing = material.emissive.iter().any(|&glow| glow < 0.0);
             if !material.is_finite() || cuts_below_nothing || glows_below_nothing {
                 return Err(GlbError::MalformedChunk);
             }
-            Ok(material)
+            Ok(read)
         })
         .collect()
 }
 
-fn read_material(stated: &JsonObject, textures: &Textures) -> PbrMaterial {
-    let mut material = gltf_default_material();
+fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMaterial, GlbError> {
+    let mut maps = Maps {
+        textures,
+        coordinates: None,
+    };
+    let mut material = FileMaterial::default().material;
     if let Some(surface) = stated
         .get("pbrMetallicRoughness")
         .and_then(JsonValue::as_obj)
     {
-        material = read_surface(surface, textures, material);
+        material = read_surface(surface, &mut maps, material)?;
     }
     if let Some(glow) = stated.get("emissiveFactor").and_then(JsonValue::as_f32_n) {
         material.emissive = glow;
@@ -103,20 +147,23 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> PbrMaterial {
     {
         material.emissive = material.emissive.map(|glow| glow * strength);
     }
-    if let Some(glow) = textures.image(stated.get("emissiveTexture")) {
-        material = material.emissive_map(glow);
-    }
     // How much of a texture counts, `1` where the file states nothing.
     let part = |texture, name| {
         let info = stated.get(texture).and_then(JsonValue::as_obj);
         info.and_then(|info| info.get(name)?.as_f32())
             .unwrap_or(1.0)
     };
-    if let Some(normals) = textures.image(stated.get("normalTexture")) {
+    if let Some(normals) = maps.take(stated.get("normalTexture"))? {
         let scale = part("normalTexture", "scale");
         material = material.normal_map(normals).normal_scale(scale);
     }
-    if let Some(open) = textures.image(stated.get("occlusionTexture")) {
+    match maps.take(stated.get("emissiveTexture"))? {
+        Some(glow) => material = material.emissive_map(glow),
+        // The factor is for the texels that glow. Without them the whole surface would.
+        None if stated.contains_key("emissiveTexture") => material.emissive = [0.0; 3],
+        None => {}
+    }
+    if let Some(open) = maps.take(stated.get("occlusionTexture"))? {
         let strength = part("occlusionTexture", "strength");
         material = material.occlusion_map(open).occlusion_strength(strength);
     }
@@ -131,15 +178,18 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> PbrMaterial {
         _ => {}
     }
     material.double_sided = stated.get("doubleSided").and_then(JsonValue::as_bool) == Some(true);
-    material
+    Ok(FileMaterial {
+        material,
+        coordinates: maps.coordinates.unwrap_or_default(),
+    })
 }
 
 /// `material` with the colour and the finish `surface` states.
 fn read_surface(
     surface: &JsonObject,
-    textures: &Textures,
+    maps: &mut Maps<'_>,
     mut material: PbrMaterial,
-) -> PbrMaterial {
+) -> Result<PbrMaterial, GlbError> {
     if let Some([red, green, blue, alpha]) =
         surface.get("baseColorFactor").and_then(JsonValue::as_f32_n)
     {
@@ -152,11 +202,14 @@ fn read_surface(
     if let Some(roughness) = surface.get("roughnessFactor").and_then(JsonValue::as_f32) {
         material.roughness = roughness.clamp(0.04, 1.0);
     }
-    if let Some(color) = textures.image(surface.get("baseColorTexture")) {
+    if let Some(color) = maps.take(surface.get("baseColorTexture"))? {
         material = material.base_color_image(color);
     }
-    if let Some(finish) = textures.image(surface.get("metallicRoughnessTexture")) {
-        material = material.metallic_roughness_map(finish);
+    match maps.take(surface.get("metallicRoughnessTexture"))? {
+        Some(finish) => material = material.metallic_roughness_map(finish),
+        // The factor is for the texels that are metal, and most surfaces have none.
+        None if surface.contains_key("metallicRoughnessTexture") => material.metallic = 0.0,
+        None => {}
     }
-    material
+    Ok(material)
 }
