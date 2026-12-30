@@ -190,6 +190,9 @@ mod theme;
 #[path = "theme_fields.rs"]
 mod theme_fields;
 
+#[path = "tooltip.rs"]
+mod tooltip;
+
 /// Buttons, ink and tappable surfaces, one row per behaviour: dispatch, semantics, and theme-slot precedence on the mounted tree.
 #[test]
 fn action_component_contracts() {
