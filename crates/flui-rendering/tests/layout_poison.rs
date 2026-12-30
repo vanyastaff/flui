@@ -430,7 +430,7 @@ pub(crate) fn a_failed_dirty_root_keeps_the_rest_of_its_batch() {
         };
         let mut run =
             RenderTester::mount(
-                box_node(RenderFlex::column())
+                box_node(Mounted::new(RenderFlex::column()))
                     .child(box_node(tight()).child(box_node(leaf(&bad_attempts)).label("bad")))
                     .child(box_node(Mounted::new(RenderPadding::all(0.0))).child(
                         box_node(tight()).child(box_node(leaf(&good_attempts)).label("good")),
@@ -804,7 +804,7 @@ pub(crate) fn a_recovery_beside_a_child_that_still_fails_settles() {
     let (mended_object, mended) = retaining_leaf();
     let (broken_object, broken) = retaining_leaf();
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .label("column")
             .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(

@@ -261,7 +261,7 @@ impl RenderSliver for TripSliver {
 /// the trip at the origin, 40 by 40, its child at its origin, the two siblings 20 by 40 after it.
 fn trip_beside_a_sibling(switches: &Switches) -> FrameRun {
     RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(switches.trip())
                     .label("trip")
@@ -571,13 +571,13 @@ fn a_poisoned_node_retries_on_each_own_invalidation() {
     for (row, invalidate, reports) in rows {
         let switches = Switches::armed();
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
-                    box_node(RenderFlex::row())
+                    box_node(Mounted::new(RenderFlex::row()))
                         .label("first")
                         .child(box_node(switches.trip_with_opacity(0.5)).label("trip")),
                 )
-                .child(box_node(RenderFlex::row()).label("second"))
+                .child(box_node(Mounted::new(RenderFlex::row())).label("second"))
                 .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("sibling")),
         )
         .with_size(Size::new(100.0, 40.0))
@@ -691,7 +691,7 @@ fn a_layer_update_panic_repaints_the_boundary_without_the_node() {
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(switches.trip_with_opacity(0.5)).label("trip"))
                 .child(box_node(other.trip_with_opacity(0.5)).label("other")),
         ),
@@ -781,7 +781,7 @@ fn a_contained_panic_leaves_the_walk_balanced() {
         box_node(Mounted::new(RenderRepaintBoundary)).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderFlex::row())
+                    box_node(Mounted::new(RenderFlex::row()))
                         .child(
                             box_node(switches.trip_with_opacity(0.5))
                                 .label("trip")
@@ -935,7 +935,7 @@ fn a_paint_poisoned_node_still_lays_out() {
 #[test]
 fn paint_panic_reports_are_bounded_per_take() {
     let panicking = 100;
-    let mut row = box_node(RenderFlex::column());
+    let mut row = box_node(Mounted::new(RenderFlex::column()));
     for _ in 0..panicking {
         row = row.child(box_node(Switches::armed().trip()));
     }
@@ -1146,7 +1146,7 @@ fn a_pass_that_unwinds_after_its_walk_leaves_the_retry_whole() {
 fn a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks() {
     let switches = Switches::default();
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(switches.trip()).label("trip").child(
                     box_node(Mounted::new(RenderRepaintBoundary))
@@ -1196,7 +1196,7 @@ fn a_pass_that_unwinds_after_its_commit_keeps_its_semantics_marks() {
 fn a_boundary_inside_a_hole_stays_out_until_its_node_paints() {
     let switches = Switches::default();
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(switches.trip()).label("trip").child(
                     box_node(Mounted::new(RenderRepaintBoundary))
@@ -1310,7 +1310,7 @@ fn a_paint_panic_at_no_area_draws_no_fill() {
 fn paint_panic_reports_are_bounded_across_passes() {
     let first = Switches::armed();
     let second = Switches::default();
-    let mut column = box_node(RenderFlex::column());
+    let mut column = box_node(Mounted::new(RenderFlex::column()));
     for index in 0..20 {
         let switches = if index < 10 { &first } else { &second };
         column = column.child(box_node(switches.trip()));
@@ -1457,7 +1457,7 @@ fn a_recording_whose_destructor_panics_keeps_the_paints_panic() {
 #[test]
 fn two_recordings_whose_destructors_panic_are_each_let_go_of() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let row = box_node(flui_objects::RenderFlex::row())
+    let row = box_node(Mounted::new(flui_objects::RenderFlex::row()))
         .child(box_node(DropsBadly))
         .child(box_node(DropsBadly));
     let (row, _) = tree::mount(&mut owner, row);
@@ -1547,7 +1547,7 @@ fn a_failed_frame_keeps_its_paint_panics_in_its_run() {
     let switches = Switches::default();
     let refused = Rc::new(Cell::new(false));
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(switches.trip()).label("trip"))
             .child(
                 box_node(Refusable {

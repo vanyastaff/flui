@@ -264,7 +264,7 @@ fn tree(node: &Value) -> TreeNode {
             })
             .with_text_baseline(TextBaseline::Alphabetic)
             .with_spacing(number(node, "spacing"));
-            box_node(flex).children(slots(node).iter().map(|slot| {
+            box_node(Mounted::new(flex)).children(slots(node).iter().map(|slot| {
                 // The generator reads an absent fit as `FlexFit.loose`, `Flexible`'s default.
                 let fit = match slot.get("fit").map(|_| text(slot, "fit")) {
                     Some("tight") => FlexFit::Tight,

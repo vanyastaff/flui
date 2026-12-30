@@ -89,8 +89,8 @@ comparisons, and enters them from the highest index. Without rects, or when the 
 tests every child from the last. Both paths enter children through
 `hit_test_child_at_layout_offset`, so the path and its transforms are the scan's.
 
-§5 **Who uses it.** `RenderFlex` calls §4 when its spacing is not negative (a NaN fails the test):
-`compute_child_offsets` clamps the free space, so alignment only adds space between children, and
+§5 **Who uses it.** `RenderFlex` is searched by §4 when its spacing is not negative (`in_sequence`, ADR-0521 §6):
+the free space is never less than zero, so alignment only adds space between children, and
 negative spacing overlaps them. With negative spacing it scans as before. `RenderListBody` calls §4
 along its main axis, placing reversed directions forward from zero so offsets stay non-decreasing.
 Every box of `flui-objects` whose `hit_test` misses outside its size before anything else, and that

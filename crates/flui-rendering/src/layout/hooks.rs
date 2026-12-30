@@ -3,7 +3,7 @@
 use std::fmt;
 
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Axis, Offset, Rect};
 use flui_foundation::inspect::Fields;
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::CursorRequest;
@@ -31,8 +31,12 @@ pub enum Boundary {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Line {
-    /// Where the child's is, that of the first one where there are several.
+    /// Where the child's is; of several, that of the first in their order that the box shows and that
+    /// has one.
     Child,
+    /// Where that of the child in this slot is, whatever the others have. A box that does not show it has
+    /// no line.
+    Of(usize),
     /// Where the one nearest to the top of the box is, of the children the box shows.
     Highest,
     /// Nowhere: the box has no baseline, whatever its child has.
@@ -149,6 +153,8 @@ pub struct Hooks<T: Render> {
     pub(super) hit_over_child: Option<HitAt<T>>,
     pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
+    pub(super) in_sequence: Option<fn(&T) -> Option<Axis>>,
+    pub(super) holds_children: bool,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
     pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
@@ -186,6 +192,8 @@ impl<T: Render> Hooks<T> {
         hit_over_child: None,
         hit_under_child: None,
         outside: Outside::Misses,
+        in_sequence: None,
+        holds_children: false,
         hit_area: None,
         targets: None,
         adds_regions: None,
@@ -638,6 +646,28 @@ impl<T: Render> Hooks<T> {
         self
     }
 
+    /// The axis along which the layout places every child after the one before it or, for each, before
+    /// it, none over another; `None` where they may lie over each other. A hit test then finds
+    /// the child under a position by a search, in place of asking one after another (ADR-0440).
+    ///
+    /// The hook answers for the last layout, so a field that changes the answer marks one. Beside
+    /// [`only_drawn`](Self::only_drawn) each child is asked in turn.
+    #[must_use]
+    pub const fn in_sequence(mut self, hook: fn(&T) -> Option<Axis>) -> Self {
+        self.in_sequence = Some(hook);
+        self
+    }
+
+    /// States that the children are meant to stand inside the box, so that an audit of the screen
+    /// reports one past its edge as content without room
+    /// ([`ContentFit::HoldsChildren`](crate::traits::ContentFit::HoldsChildren)). Without the
+    /// hook, a child may stand anywhere.
+    #[must_use]
+    pub const fn holds_children(mut self) -> Self {
+        self.holds_children = true;
+        self
+    }
+
     /// The area a pointer of a kind reaches the child from beyond the node's size, in its own
     /// coordinates, or `None` for no area but the box. It contains the box, and never outranks
     /// what the position lands on
@@ -804,6 +834,8 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("hit_over_child", &self.hit_over_child.is_some())
             .field("hit_under_child", &self.hit_under_child.is_some())
             .field("outside", &self.outside)
+            .field("in_sequence", &self.in_sequence.is_some())
+            .field("holds_children", &self.holds_children)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
             .field("adds_regions", &self.adds_regions.is_some())

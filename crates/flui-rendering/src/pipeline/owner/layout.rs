@@ -857,6 +857,9 @@ impl PipelineOwner {
     fn note_lines_to_compare(&mut self, root: RenderId) {
         use crate::traits::{LineOwner, TextBaseline};
 
+        if self.baseline_reads.is_empty() {
+            return;
+        }
         let mut asked = Some(root);
         // Each hop climbs one level, so the tree's depth bounds the climb.
         while let Some(id) = asked {
@@ -869,8 +872,9 @@ impl PipelineOwner {
                             .into_iter()
                             .any(|kind| match object.line_owner(kind) {
                                 LineOwner::Itself => false,
-                                LineOwner::FirstChild => node.children().first() == Some(&id),
-                                LineOwner::HighestChild => true,
+                                LineOwner::FirstChild
+                                | LineOwner::Child(_)
+                                | LineOwner::HighestChild => true,
                             })
                     })
                 })

@@ -2,7 +2,7 @@ error[E0080]: evaluation panicked: a render object with a `clip_child` hook has 
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Unpainted>>::hit_test_raw::{constant#3}` failed here
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Unpainted>>::hit_test_raw_with_child_rects::{constant#3}` failed here
   |
  ::: src/layout/node.rs
   |
@@ -25,7 +25,7 @@ note: erroneous constant encountered
   | |         }
   | |_________^
 
-note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Unpainted>>::hit_test_raw`
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Unpainted>>::hit_test_raw_with_child_rects`
   --> tests/compile_fail/a_cut_child_is_painted_by_its_node.rs:22:49
    |
 22 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Unpainted {}));
