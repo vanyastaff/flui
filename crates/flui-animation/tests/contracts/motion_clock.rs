@@ -1861,7 +1861,7 @@ proptest! {
 /// Red-check:
 /// ```diff
 /// src/vsync.rs
-/// -                (RunStart::AtOnce, _) => RunAnchor::Resume(tick.interval(probe.behavior)),
+/// -                (RunStart::AtOnce, _) => RunAnchor::Ahead,
 /// +                (RunStart::AtOnce, _) => RunAnchor::Fresh,
 /// ```
 #[test]
@@ -1909,8 +1909,8 @@ fn a_run_that_answers_an_input_moves_in_its_first_frame() {
 /// Red-check:
 /// ```diff
 /// src/motion.rs
-/// -        let interval = scale(self.interval.min(self.gap), self.rate);
-/// +        let interval = scale(self.interval, self.rate);
+/// -        let passed = scale(self.interval.min(self.gap), self.rate);
+/// +        let passed = scale(self.interval, self.rate);
 /// ```
 #[test]
 fn a_run_that_answers_an_input_is_not_ahead_of_the_time_that_passed() {
