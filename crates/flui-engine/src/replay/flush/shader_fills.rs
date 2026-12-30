@@ -24,6 +24,7 @@ use crate::{
     device::{
         RenderTarget,
         domain::PreparedCost,
+        encoder::CountedPass,
         samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::{Error, Result},
@@ -31,18 +32,19 @@ use crate::{
     pipelines::{
         fragment_program::{
             FillOutput, FragmentProgramHostUniforms, GradientPatchesUniforms, ImageShaderFlags,
-            ImageShaderUniforms, MeshGradientUniforms, ProgramGeometry, ProgramUse, TiledRead,
-            VertexBlendFactors, tile_code,
+            ImageShaderUniforms, LINE_POINT_BYTES, LineMeshUniforms, MeshGradientUniforms,
+            ProgramGeometry, ProgramUse, TiledRead, VertexBlendFactors, tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
     },
     record::{
         command_ir::{
-            DrawRun, DrawSegment, GradientPatches, MeshGradient, RecordedRun, ShaderFill,
+            DrawRun, DrawSegment, GradientPatches, LinePen, MeshGradient, RecordedRun, ShaderFill,
             ShaderFillGeometry, ShaderFillPaint,
         },
         ink::Reach,
+        line_cache::LinePlace,
         path_tiles::pages::PlacedTiles,
         stage_geometry::invert_3x3_affine,
     },
@@ -76,6 +78,41 @@ pub(crate) enum PreparedFill {
         /// Group 2: what is this draw's own.
         block: DynamicUniformBinding,
     },
+    /// The segments of a line mesh, which read nothing at group 1.
+    Lines {
+        points: PreparedLines,
+        /// Group 2: what is this draw's own.
+        block: DynamicUniformBinding,
+    },
+}
+
+/// The points of a line mesh, which a page of the line cache holds.
+pub(crate) struct PreparedLines {
+    page: wgpu::Buffer,
+    /// Which bytes of the page they are.
+    bytes: Range<u64>,
+    /// The segments they make, those a break hides among them.
+    segments: u32,
+}
+
+impl PreparedLines {
+    /// Those at `place` of the cache; `None` where it holds others by now.
+    fn of(place: LinePlace, ctx: &ReplayContext<'_>) -> Option<Self> {
+        let (page, points) = ctx.line_cache?.placed(place)?;
+        Some(Self {
+            page: page.clone(),
+            bytes: u64::from(points.start) * LINE_POINT_BYTES
+                ..u64::from(points.end) * LINE_POINT_BYTES,
+            segments: (points.end - points.start).checked_sub(3)?,
+        })
+    }
+
+    /// Binds the points once for each of the four a segment reads, each a point further on.
+    fn bind(&self, pass: &mut CountedPass<'_>) {
+        for (slot, start) in (0..4).zip((self.bytes.start..).step_by(LINE_POINT_BYTES as usize)) {
+            pass.set_vertex_buffer(slot, self.page.slice(start..self.bytes.end));
+        }
+    }
 }
 
 /// The vertices a fill is drawn from.
@@ -88,6 +125,8 @@ enum FillVertices<'a> {
     Patches(u32),
     /// The tiles of a path.
     Tiles(PlacedTiles<'a>),
+    /// The points of a line mesh, a segment an instance.
+    Lines(&'a PreparedLines),
 }
 
 /// Whose vertices and indices are bound, and with tiles the sheet of their pieces.
@@ -110,11 +149,12 @@ struct ShaderImage {
 /// What `fill` leaves of a pixel.
 fn output_of(fill: &ShaderFill) -> FillOutput {
     if fill.is_unclipped {
-        // A gradient of a mesh has such a pipeline too, with no program that compiles more for it.
+        // A gradient of a mesh and lines have such a pipeline too, with no program that compiles more
+        // for them.
         let geometry = match fill.paint {
-            ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) => {
-                Some(ShaderGeometryKind::Quad)
-            }
+            ShaderFillPaint::Gradient(_)
+            | ShaderFillPaint::Patches(_)
+            | ShaderFillPaint::Pen(_) => Some(ShaderGeometryKind::Quad),
             _ => fill.geometry.kind(),
         };
         let unclipped = geometry.and_then(|geometry| FillOutput::unclipped(fill.blend, geometry));
@@ -156,10 +196,15 @@ fn pipeline_of<'p>(
     let geometry = match &fill.paint {
         ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Patches(_) => return Ok(pipelines.gradient_patches(gpu, output)),
-        _ => (fill.geometry.kind()).expect("BUG: a gradient alone fills patches"),
+        ShaderFillPaint::Pen(_) => return Ok(pipelines.line_mesh(gpu, output)),
+        _ => (fill.geometry.kind())
+            .expect("BUG: a gradient alone fills patches, and a pen alone draws lines"),
     };
     let (program, program_use) = match &fill.paint {
-        ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) => {
+        ShaderFillPaint::Image(_)
+        | ShaderFillPaint::Gradient(_)
+        | ShaderFillPaint::Patches(_)
+        | ShaderFillPaint::Pen(_) => {
             return Ok(pipelines.image_shader(gpu, output, geometry, depth_use));
         }
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
@@ -210,6 +255,15 @@ impl GpuReplay {
                 }
                 ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
                     self.prepare_program_fill(fill, shader, ctx)?
+                }
+                ShaderFillPaint::Pen(pen) => {
+                    let place = fill.geometry.lines();
+                    let points = place.and_then(|place| PreparedLines::of(place, ctx));
+                    prepared.push(points.map_or(PreparedFill::Refused, |points| {
+                        let block = prepare_line_mesh(fill, *pen, ctx);
+                        PreparedFill::Lines { points, block }
+                    }));
+                    continue;
                 }
             };
             prepared.push(bound.map_or(PreparedFill::Refused, |(textures, block)| {
@@ -338,7 +392,8 @@ impl GpuReplay {
             ShaderFillPaint::Mask(_)
             | ShaderFillPaint::Image(_)
             | ShaderFillPaint::Gradient(_)
-            | ShaderFillPaint::Patches(_) => [0.0, 0.0, fill.bounds[2], fill.bounds[3]],
+            | ShaderFillPaint::Patches(_)
+            | ShaderFillPaint::Pen(_) => [0.0, 0.0, fill.bounds[2], fill.bounds[3]],
         };
         host.paint_meta[0] = fill.opacity;
         host.clip = fill.clip;
@@ -381,8 +436,10 @@ impl GpuReplay {
         let mut bound_vertices = None;
         let fills = inputs.segment.shader_fills[range.clone()].iter();
         for (fill, prepared) in fills.zip(&inputs.shader_fills[range]) {
-            let PreparedFill::Drawn { textures, block } = prepared else {
-                continue;
+            let (textures, block) = match prepared {
+                PreparedFill::Refused => continue,
+                PreparedFill::Drawn { textures, block } => (Some(textures), block),
+                PreparedFill::Lines { block, .. } => (None, block),
             };
             let Some(scissor) = scissor_texels(fill.scissor, *size, self.attachment_origin) else {
                 continue;
@@ -399,6 +456,12 @@ impl GpuReplay {
                         0..patches.vertices(),
                         FillVertices::Patches(patches.count()),
                     )
+                }
+                ShaderFillGeometry::Lines(_) => {
+                    let PreparedFill::Lines { points, .. } = prepared else {
+                        continue;
+                    };
+                    (0..4, FillVertices::Lines(points))
                 }
                 ShaderFillGeometry::Mesh(indices) => {
                     (indices.clone(), FillVertices::Mesh(inputs.gradient_mesh))
@@ -427,7 +490,9 @@ impl GpuReplay {
                 pass.set_pipeline(pipeline);
                 bound_pipeline = Some(pipeline.clone());
             }
-            if bound_textures != Some(textures) {
+            if let Some(textures) = textures
+                && bound_textures != Some(textures)
+            {
                 pass.set_bind_group(1, textures, &[]);
                 bound_textures = Some(textures);
             }
@@ -439,6 +504,11 @@ impl GpuReplay {
             match geometry {
                 FillVertices::None => pass.draw(drawn, 0..1),
                 FillVertices::Patches(count) => pass.draw(drawn, 0..count),
+                FillVertices::Lines(points) => {
+                    points.bind(pass);
+                    bound_vertices = None;
+                    pass.draw(drawn, 0..points.segments);
+                }
                 FillVertices::Mesh(buffers) => {
                     let buffers =
                         buffers.expect("BUG: a segment with the mesh of a fill uploads it");
@@ -729,9 +799,10 @@ fn corners_or_placement(fill: &ShaderFill) -> ([f32; 4], f32) {
             let combined = VertexBlendFactors::of(*blend);
             (combined.factors, combined.product)
         }
-        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) | ShaderFillGeometry::Patches => {
-            (fill.corner_radii, 0.0)
-        }
+        ShaderFillGeometry::Box
+        | ShaderFillGeometry::Mesh(_)
+        | ShaderFillGeometry::Patches
+        | ShaderFillGeometry::Lines(_) => (fill.corner_radii, 0.0),
         ShaderFillGeometry::Tiles(placed) => {
             let [x, y] = placed.origin;
             ([placed.unit, x, y, 0.0], 0.0)
@@ -800,6 +871,32 @@ fn prepare_gradient_patches(
         RingBlock::GradientPatches,
         bytemuck::bytes_of(&uniforms),
         &pipelines.gradient_patches_block,
+    )
+}
+
+/// The block of a fill of lines by `pen`.
+fn prepare_line_mesh(
+    fill: &ShaderFill,
+    pen: LinePen,
+    ctx: &mut ReplayContext<'_>,
+) -> DynamicUniformBinding {
+    let [x, y] = fill.translate;
+    let [left, top, _, _] = fill.bounds;
+    let alpha = fill.opacity * pen.share();
+    let [red, green, blue] = pen.color.map(|channel| channel * alpha);
+    let uniforms = LineMeshUniforms {
+        transform: fill.transform,
+        placed: [x, y, left, top],
+        color: [red, green, blue, alpha],
+        half_width: pen.half_width(),
+        unused: [0.0; 3],
+        clip: fill.clip,
+    };
+    let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
+    ctx.resources.uniform_pool_mut().alloc_block(
+        RingBlock::LineMesh,
+        bytemuck::bytes_of(&uniforms),
+        &pipelines.line_mesh_block,
     )
 }
 

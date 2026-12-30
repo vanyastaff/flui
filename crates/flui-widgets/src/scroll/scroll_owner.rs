@@ -366,6 +366,12 @@ struct Residual {
     device_pixel_ratio: DevicePixelRatio,
 }
 
+/// Where a leaf stood as its position last notified, in a viewport of some length.
+struct Told {
+    metrics: ScrollMetrics,
+    snap: Option<SharedSnapPolicy>,
+}
+
 /// See the [module](self) documentation.
 pub(crate) struct ScrollOwner {
     /// This owner, for the runs it starts.
@@ -402,6 +408,10 @@ pub(crate) struct ScrollOwner {
     /// policy at its release.
     contact_origin: Cell<Option<(InputSequenceId, f64)>>,
     driving: RefCell<Option<Driving>>,
+    /// The offset and the extents the position last notified with, and the snap policy it was placed
+    /// under, which tell whether new extents
+    /// moved what this leaf rests on ([`settle_at_new_extents`](Self::settle_at_new_extents)).
+    told: Cell<Option<Told>>,
     /// The key that holds the keyboard sequence open.
     keyboard: RefCell<Option<KeyHold>>,
     /// The drag autoscrolling this leaf, and the sequence its frames step.
@@ -450,6 +460,7 @@ impl ScrollOwner {
             contact: RefCell::new(None),
             contact_origin: Cell::new(None),
             driving: RefCell::new(None),
+            told: Cell::new(None),
             keyboard: RefCell::new(None),
             autoscroll: RefCell::new(None),
         })
@@ -665,6 +676,7 @@ impl ScrollOwner {
             *successor.driving.borrow_mut() = driving;
             *successor.keyboard.borrow_mut() = keyboard;
             *successor.autoscroll.borrow_mut() = autoscroll;
+            successor.told.set(self.told.take());
         }
         self.retire();
     }
@@ -1297,7 +1309,7 @@ impl ScrollOwner {
     /// down, the owner drives no run and its fling controller runs none
     /// (a programmatic animation is the controller's own).
     pub(crate) fn rests(&self) -> bool {
-        self.contact().is_none() && !self.runs_motion() && !self.fling.status().is_directional()
+        self.contact().is_none() && !self.runs_motion() && !self.fling.is_animating()
     }
 
     /// A wheel or trackpad packet stepped the offset with no easing: its
@@ -1336,8 +1348,71 @@ impl ScrollOwner {
     /// ([`follow_extents`](Self::follow_extents)).
     pub(crate) fn follow_content_extents(self: &Rc<Self>) {
         let mut failure = FirstPanic::new();
-        let _ = self.follow_extents(&mut failure);
+        let is_followed = self.follow_extents(&mut failure);
+        let position = self.controller.position();
+        // A pager squeezed to nothing has no place: seen again, it is where it stood before.
+        if position.cached_page().is_none() {
+            let now = ScrollMetrics::from(&position);
+            let snap = self.snap();
+            let told = Told { metrics: now, snap };
+            let before = self.told.replace(Some(told));
+            if let Some(before) = &before
+                && !is_followed
+            {
+                self.settle_at_new_extents(before, &now, &mut failure);
+            }
+            // The last of a policy is user code to drop.
+            failure.retire(before);
+        }
         failure.resume();
+    }
+
+    /// A leaf that rested on a target of its snap policy goes on resting on one: extents that moved
+    /// an end it stood at can leave it between two, and it settles as a release from rest would. One
+    /// that was elsewhere, as a jump puts it, stays where it is.
+    fn settle_at_new_extents(
+        self: &Rc<Self>,
+        before: &Told,
+        now: &ScrollMetrics,
+        failure: &mut FirstPanic,
+    ) {
+        let ends = |metrics: &ScrollMetrics| {
+            [metrics.min_scroll_extent, metrics.max_scroll_extent].map(f64::to_bits)
+        };
+        let is_free =
+            || self.alive.get() && !self.in_pass() && self.rests() && !self.awaits_settle();
+        if ends(&before.metrics) == ends(now) || !is_free() {
+            return;
+        }
+        let (Some(old), Some(new)) = (&before.snap, self.snap()) else {
+            return;
+        };
+        let is_on_target = |snap: &SharedSnapPolicy, metrics: &ScrollMetrics| {
+            let target = snap_target(&**snap, metrics, 0.0, metrics.pixels);
+            (target - metrics.pixels).abs() < AT_TARGET
+        };
+        // The policy is user code, which may move the leaf or replace its owner.
+        let leaves_it =
+            failure.contain(|| is_on_target(old, &before.metrics) && !is_on_target(&new, now));
+        failure.retire(new);
+        let stands = self.controller.pixels().to_bits() == now.pixels.to_bits();
+        if leaves_it == Some(true) && stands && is_free() {
+            self.settle_from_rest(failure);
+        }
+    }
+
+    /// Settles this leaf as a release from rest would, as a scroll of its own.
+    fn settle_from_rest(self: &Rc<Self>, failure: &mut FirstPanic) {
+        let Some(id) = self.mint() else {
+            return;
+        };
+        let sequence = self.begin_programmatic(id, failure);
+        sequence.finish_input();
+        let ratio = self.device_pixel_ratio();
+        if self.start_run(&sequence, 0, 0.0, ratio, failure) != RunStart::Running {
+            Self::settle(&sequence, ScrollEndReason::Released, failure);
+        }
+        self.end_activity_at_rest(failure);
     }
 
     /// Rebuild the release run the owner drives when the content extents
@@ -1366,10 +1441,14 @@ impl ScrollOwner {
         if shown.cached_page().is_some() {
             // A viewport of no length shows no motion: the pager is on the page the run was
             // going to when it is seen again, and a page asked for meanwhile is not run over.
-            if let Some((target, viewport)) = run.aim() {
-                let _ = shown.rest_at_while_collapsed(target, viewport);
-            }
+            let is_moved = run
+                .aim()
+                .is_some_and(|(target, viewport)| shown.rest_at_while_collapsed(target, viewport));
             self.end_run(&sequence, &run, failure);
+            if is_moved {
+                // Who heard of the collapse before this owner did read the page the run was over.
+                failure.contain(|| self.writer().notify());
+            }
             return true;
         }
         let release = match &run.course {
@@ -1446,15 +1525,16 @@ impl ScrollOwner {
         })
     }
 
-    /// The course of a run from the offset shown to `target`.
-    fn course_to(&self, target: f64) -> Course {
+    /// The course of a run from the offset shown, whose values end with `target`, to `asked`: the same
+    /// offset, or one past the end the content has now.
+    fn course_to(&self, target: f64, asked: f64) -> Course {
         let shown = self.controller.position();
         let extents = (shown.min_scroll_extent(), shown.max_scroll_extent());
         Course::To(Aimed {
             last: target,
             way: Cell::new((
                 Way::new(
-                    target,
+                    asked,
                     self.controller.pixels(),
                     extents,
                     shown.corrected_by_layout(),
@@ -1649,7 +1729,9 @@ impl ScrollOwner {
                     // the end that stands in for one out of range.
                     planned = (velocity != 0.0 && target == aim).then_some((snap, target));
                     ReleaseMode::Snap {
-                        target,
+                        // Past the end the content has, the run stops there and goes on to it
+                        // where the content grows.
+                        target: if aim.is_finite() { aim } else { target },
                         viewport: metrics.viewport_dimension,
                         travel: SnapTravel::Spring,
                     }
@@ -2021,7 +2103,7 @@ impl ScrollOwner {
             0,
             ScrollCause::UserInput,
             self.fling.value(),
-            self.course_to(target),
+            self.course_to(target, target),
             &mut failure,
         );
         let started = self.fling.animate_to_curved(
@@ -2226,11 +2308,16 @@ impl ScrollOwner {
             }
             return;
         }
-        let PendingScrollCommand::AnimateTo { target_pixels, .. } = &command else {
+        let PendingScrollCommand::AnimateTo {
+            target_pixels,
+            asked_pixels,
+            ..
+        } = &command
+        else {
             let _ = self.serve_controller_command(command, failure);
             return;
         };
-        let target = *target_pixels;
+        let (target, asked) = (*target_pixels, *asked_pixels);
         let Some(id) = self.mint() else {
             let _ = self.serve_controller_command(command, failure);
             return;
@@ -2242,7 +2329,7 @@ impl ScrollOwner {
             0,
             ScrollCause::Programmatic,
             self.controller.pixels(),
-            self.course_to(target),
+            self.course_to(target, asked),
             failure,
         );
         match self.serve_controller_command(command, failure) {
@@ -2344,7 +2431,8 @@ impl ScrollOwner {
         }
         let (target, viewport) = run.aim()?;
         let position = self.controller.position();
-        Some(position.offset_from_viewport(target, viewport))
+        let target = position.offset_from_viewport(target, viewport);
+        Some(target.clamp(position.min_scroll_extent(), position.max_scroll_extent()))
     }
 
     /// Where this leaf comes to rest if nothing else moves it: on the target it settles to, or where a release
@@ -2379,7 +2467,7 @@ impl ScrollOwner {
         device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
     ) -> ActionOutcome {
-        let in_motion = self.runs_motion() || self.fling.status().is_directional();
+        let in_motion = self.runs_motion() || self.fling.is_animating();
         if cause == ScrollCause::Programmatic {
             // A reveal stops the motion even where the target already shows.
             self.stop_motion(failure);

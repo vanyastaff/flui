@@ -488,6 +488,10 @@ fn scene_patch_damage() {
                 d::a_place_damages_the_subtree_under_both_placements,
             ),
             (
+                "lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are",
+                d::lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are,
+            ),
+            (
                 "an_effect_chain_change_damages_every_slot_under_it",
                 d::an_effect_chain_change_damages_every_slot_under_it,
             ),

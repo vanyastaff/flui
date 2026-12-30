@@ -13,9 +13,13 @@ gets the diff against the merge base and the lenses below, and reads the head fr
 `git grep`), never a working tree the author may still be editing. Its job is one: assume the change
 has a defect and look for the input, the order of events or the state that shows it, in the code
 around the diff as much as in the changed lines. It does not fix, build or sum up what is good.
+Whether a scenario can happen is settled, where the code leaves it open, by a run and not by an argument:
+the finding names the command of [instruments](instruments.md) that would show it, and the author runs
+it for the answer.
 
 - *records*: documents, changelog, replaced forms, edited expectations, judged on the code;
-- *tests*: does each fail without its fix, and does it reach the path its name claims;
+- *tests*: does each fail without its fix, does it reach the path its name claims, and do random cases
+  say by `Goals` that they got there;
 - *obligations*: accepted work, wakes, orders of events, what an answer is attributed to;
 - *unwinding*: user code, and a panic at each point and at two;
 - *boundaries*: untrusted input, identity, arithmetic;
@@ -40,6 +44,15 @@ reads finds in several, at several times the tokens.
   beside it.
 - `since` and `lenses` read a fix: the head the earlier read covered, and the `lenses_with_findings`
   it returned. `unread` names the lenses that could not run then; they read the whole change.
+
+## An audit
+
+An audit reads code no single change touched: a crate, a feature, a way through an application. It
+begins with what is found already (the scheduled runs' open issues, [gaps](../gaps.md)) and with what a
+machine finds in minutes (`flui check` over an application that uses the code, the random models with
+new seeds, the mutants of the files in question), and spends its reading on what those do not reach.
+[Instruments](instruments.md) has the commands. Each finding has the form below and is seen failing in a
+run before it is fixed; what is not fixed at once becomes an issue or an entry of `docs/gaps.md`.
 
 ## A finding and its answer
 
