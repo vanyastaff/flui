@@ -1368,6 +1368,11 @@ mod tests {
     /// longer than two start as soon as they may, as over a full one.
     /// Red-check: start each frame a refresh before it is due, and the light ones show input
     /// of twice the age they need to, and the heavy ones miss every second refresh.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let lead = span(self.before_refresh(steps), pace.interval());
+    /// +        let lead = pace.interval();
+    /// ```
     #[test]
     fn a_frame_starts_as_late_as_it_may() {
         for refresh in [4167, 6944, 10 * MS, 16_667, 33_333] {
@@ -1389,9 +1394,25 @@ mod tests {
     /// to be, and moves what is animated on by that many. A long one now and then costs its own,
     /// and so does a short one.
     /// Red-check: start each frame for the refresh after the last, and the pace is the
-    /// display's; weigh no frame that is done a refresh too early, and those beside a long one
-    /// are seen then; give no frame a lead that has the shortest one done so, and all others
-    /// are late beside one.
+    /// display's.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            next = next.max(follows.min(seen + 2 * shown_for - 1));
+    /// ```
+    /// Or weigh no frame that is done a refresh too early, and those beside a long one are
+    /// seen then.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        self.lead = Some((self.needs.least(refresh) + self.unseen.steps).min(FULL));
+    /// +        let _ = refresh;
+    /// +        self.lead = Some((self.needs.least(None) + self.unseen.steps).min(FULL));
+    /// ```
+    /// Or count the presents a compositor took in place of the refreshes until the last one is
+    /// seen, and the pace is off beside a compositor.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -                    presents = refreshes.count_heard(shown);
+    /// ```
     #[test]
     fn a_frame_is_shown_for_as_many_refreshes_as_the_last() {
         for refresh in [16_667, 8333, 6944, 5556, 4167] {
@@ -1436,6 +1457,10 @@ mod tests {
     /// one in six of them is off it.
     /// Red-check: count the next frame's refresh from where the last was seen, and frames of
     /// half an interval are shown for a refresh less, half of the time.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            next = next.max(follows.min(seen + 2 * shown_for - 1));
+    /// ```
     #[test]
     fn frames_keep_their_pace_on_a_device_that_tells_no_time() {
         for refresh in [8333, 6944, 5556, 4167] {
@@ -1465,6 +1490,11 @@ mod tests {
     /// intervals later, however many there were.
     /// Red-check: have each frame follow the last by the interval whenever that was seen, and
     /// the window stands still for as long as it was resized.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            next = next.max(follows.min(seen + 2 * shown_for - 1));
+    /// +            next = next.max(follows);
+    /// ```
     #[test]
     fn frames_that_start_early_book_no_refreshes_ahead() {
         for refresh in [6944, 4167] {
@@ -1495,8 +1525,13 @@ mod tests {
     /// start comes up to a millisecond late, waits for another window's frame, or lies around
     /// the edge of a refresh.
     /// Red-check: give the animations the time their frame starts at, and two thirds of the
-    /// frames move on by another; give them that of the last refresh, and up to half of those
-    /// do that take about a refresh.
+    /// frames move on by another.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let follows =
+    /// -            (due.zip(pace)).and_then(|(due, pace)| self.follows(due, planned.unwrap_or(due), pace));
+    /// +        let follows = planned;
+    /// ```
     #[test]
     fn animations_move_on_as_the_display_does() {
         for tells_each in [true, false] {
@@ -1521,8 +1556,24 @@ mod tests {
     /// Animations follow a refresh that is past as their frame starts: once a frame had to start
     /// more than one before its own, two before each until the window rests, or they would stand
     /// still for a refresh whenever the lead crosses one.
-    /// Red-check: count them for each frame by itself, or since the last rest that ended at a
-    /// known refresh, or in the intervals of a machine that saves energy.
+    /// Red-check: count them for each frame by itself.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        self.ahead = self.ahead.max(refreshes).clamp(1, most);
+    /// +        self.ahead = refreshes.clamp(1, most);
+    /// ```
+    /// Or since the last rest that ended at a known refresh.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if after_rest || due.is_none() {
+    /// +        if after_rest {
+    /// ```
+    /// Or in the intervals of a machine that saves energy.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let refreshes = lead.div_ceil(pace.refresh().as_nanos().max(1));
+    /// +        let refreshes = lead.div_ceil(pace.interval().as_nanos().max(1));
+    /// ```
     #[test]
     fn animations_keep_their_distance_until_a_rest() {
         let mut lead = FrameLead::default();
@@ -1578,6 +1629,11 @@ mod tests {
     /// refresh old, whether or not the pointer moves at the pace of the display.
     /// Red-check: start the frame at the event that asked for it, and the place is as old as
     /// the refresh is long, and the frame's own time more.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        (if at_once { now } else { latest }, plan)
+    /// +        (if at_once { now } else { ready.wanted }, plan)
+    /// ```
     #[test]
     fn a_frame_shows_a_pointers_newest_place() {
         for (every, most) in [
@@ -1607,8 +1663,17 @@ mod tests {
     /// a thousand are lost while the window finds out, and frames stay as late. A chain that
     /// holds one present says of a late frame only as it is seen, a refresh after it was due.
     /// Red-check: learn nothing of the frames that were late though their time fitted, and
-    /// the frames of a device without a clock miss their refreshes for good; take one that a
-    /// chain of one shows late for one that was seen long ago, and a fifth of them do.
+    /// the frames of a device without a clock miss their refreshes for good.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            self.unseen.was_late();
+    /// ```
+    /// Or count the wait for room as the frame's time, which no lead shortens.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let planned = latest.max(ready.since()).min(now);
+    /// +        let planned = latest.max(ready.wanted).min(now);
+    /// ```
     #[test]
     fn what_is_not_known_well_costs_few_refreshes() {
         let told = [
@@ -1653,8 +1718,12 @@ mod tests {
     /// whole refresh, and nothing tells the time but its own word as it did. Frames start as
     /// late for that moment, and as few refreshes are lost as where each starts at that word.
     /// Red-check: leave the compositor's time out of the lead, and the frames of a device
-    /// without a clock miss up to a third of their refreshes; count the presents in the chain
-    /// in place of when the last one is seen, and the ones a refresh late miss as many.
+    /// without a clock miss up to a third of their refreshes.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        steps + self.taken_before
+    /// +        steps
+    /// ```
     #[test]
     fn a_frame_starts_as_late_as_a_compositor_takes_it() {
         for (refresh, works) in [
@@ -1692,9 +1761,24 @@ mod tests {
     /// of its own now and then, whatever it has for it, hides no need that is there beside it,
     /// and makes frames little older where it does so less often than once in fifty.
     /// Red-check: keep each step that a late frame added, and frames get as old as over a full
-    /// chain without a refresh saved; take all numbers of steps for alike, and no need is met;
-    /// take no two for alike, and frames get old where nothing helps; try no fewer steps after
-    /// a while, and what one try too many added stays.
+    /// chain without a refresh saved.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if self.since >= self.wait && self.steps > 0 {
+    /// +        if false {
+    /// ```
+    /// Or take all numbers of steps for alike, and no need is met.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        self.late as f32 <= expected + deviation + 0.5
+    /// +        true
+    /// ```
+    /// Or take no two for alike, and frames get old where nothing helps.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        self.late as f32 <= expected + deviation + 0.5
+    /// +        false
+    /// ```
     #[test]
     fn a_longer_lead_has_to_help() {
         // How much sooner the compositor needs each frame, in hundredths of a refresh; one in
@@ -1755,8 +1839,12 @@ mod tests {
     /// one, where a frame that waits for its time after the one before it was seen takes a
     /// refresh more.
     /// Red-check: start the frame after a late one at its time, and a chain of one loses six
-    /// refreshes of ten in place of five; leave it unmeasured, and a window without timestamps
-    /// never gets out of such a spell.
+    /// refreshes of ten in place of five.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let at_once = each && (after_late || steps == FULL);
+    /// +        let at_once = each && steps == FULL;
+    /// ```
     #[test]
     fn a_need_no_lead_meets_costs_what_a_full_chain_does() {
         let light = [1800, 1200];
@@ -1792,6 +1880,11 @@ mod tests {
     /// before the refresh as the clock counts it: they lose no more than without a lead.
     /// Red-check: start them two whole refreshes before the one they are for, and those of 8 ms
     /// lose 330 refreshes of 1000 in place of 193.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let at_once = each && (after_late || steps == FULL);
+    /// +        let at_once = each && after_late;
+    /// ```
     #[test]
     fn a_full_lead_waits_for_room_alone() {
         for (built, drawn) in [(6000, 6000), (2000, 5000), (4000, 4000)] {
@@ -1825,6 +1918,11 @@ mod tests {
     /// A need that comes after a long calm is met within a second, as that of a new window.
     /// Red-check: count all frames of the calm, and each step that is tried has to be paid for
     /// by that many times as many late frames.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if self.frames < Self::MOST {
+    /// +        if true {
+    /// ```
     #[test]
     fn a_need_after_a_calm_is_met_soon() {
         for calm in [1_000, 30_000] {
@@ -1846,8 +1944,19 @@ mod tests {
 
     /// That no lead helped holds for a while only: frames late as rarely as then may be so for
     /// a need that a longer one meets.
-    /// Red-check: keep the tallies for good, and one frame in twenty is late for ever; keep
-    /// them for as many frames where each is late, and so is each of thousands after them.
+    /// Red-check: keep the tallies for good, and one frame in twenty is late for ever.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if self.known == 0 {
+    /// +        if false {
+    /// ```
+    /// Or keep them for as many frames where each is late, and so is each of thousands after
+    /// them.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        self.counts(1 + costs);
+    /// +        self.counts(1);
+    /// ```
     #[test]
     fn what_no_lead_helped_is_tried_again() {
         // One in so many frames is late, whatever its lead before a frame, and how many are
@@ -1872,6 +1981,11 @@ mod tests {
     /// more than twice the time that it was there.
     /// Red-check: where one step fewer was too few, leave out one again, and a need that ends
     /// after thousands of frames is given up in some thousands for each few steps.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -                0 => steps,
+    /// +                0 => 1,
+    /// ```
     #[test]
     fn a_need_that_ends_is_forgotten() {
         for (needed, frames) in [(1, 1_000), (20, 1_000), (20, 20_000), (60, 20_000)] {
@@ -1895,8 +2009,12 @@ mod tests {
     /// Two windows on one thread, each of any length, show as many frames as two full chains
     /// do, and newer ones.
     /// Red-check: count no time that a frame waited for the other window's, and the lighter
-    /// one misses a third of its refreshes; take a frame that started late for one of the
-    /// next refresh, and it misses a fifth.
+    /// one misses a third of its refreshes.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let planned = latest.max(ready.since()).min(now);
+    /// +        let planned = now;
+    /// ```
     #[test]
     fn windows_that_share_a_thread_keep_the_pace_of_full_chains() {
         let mut ages = [0; 2];
@@ -1928,10 +2046,20 @@ mod tests {
 
     /// Frames that grow take their time a refresh or two to be known, and a long one now and
     /// then costs its own refresh at most: where it comes often, the others make room for it.
-    /// Red-check: forget a frame's time at the next one's, and each long one is late; leave
-    /// no share of a frame's weight to the steps above it, and a list that grows loses a
-    /// refresh at each step; count the time of the frame after a long one, or a refresh more
-    /// than a lead can save, and light frames are twice as old for one in 300.
+    /// Red-check: leave no share of a frame's weight to the steps above it, and a list that
+    /// grows loses a refresh at each step.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -    const NEAR: f32 = 0.135;
+    /// +    const NEAR: f32 = 0.0;
+    /// ```
+    /// Or count the time of the frame after a long one, and light frames are twice as old for
+    /// one in 300.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if !started.is_some_and(|at| self.started[at].after_late) {
+    /// +        if true {
+    /// ```
     #[test]
     fn long_frames_now_and_then_cost_little() {
         let pages = |frame: usize| about([1000, 3800, 6600][frame / 400 % 3], 1200)(frame);
@@ -2006,7 +2134,18 @@ mod tests {
     /// A frame is measured from when it was to start, so one that a busy thread kept waiting
     /// took that time too; but no frame is to start before it was asked for, or a pointer
     /// that moves late in a refresh would make all of them early.
-    /// Red-check: measure from the time by the refresh alone, or from the frame's start.
+    /// Red-check: measure from the time by the refresh alone.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let planned = latest.max(ready.since()).min(now);
+    /// +        let planned = latest;
+    /// ```
+    /// Or from the frame's start.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let planned = latest.max(ready.since()).min(now);
+    /// +        let planned = now;
+    /// ```
     #[test]
     fn a_frame_is_measured_from_when_it_could_start() {
         let (lead, refresh) = learned(Duration::from_millis(3));
@@ -2035,8 +2174,20 @@ mod tests {
     /// part of its own time: neither of what it was given where the chain had room late, nor of
     /// how long the longest lead is.
     /// Red-check: count it to what the frame was given, and one that was late for want of room
-    /// has the next ones start sooner; leave it out of the refreshes that a frame starts before
-    /// its own, and animations show a time to come.
+    /// has the next ones start sooner.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            let taken = span(self.taken_before, pace.interval());
+    /// +            let taken = Duration::ZERO;
+    /// ```
+    /// Or leave it out of the refreshes that a frame starts before its own, and animations
+    /// show a time to come.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let most = pace.shown_for().get() * CHAIN.get() + u32::try_from(taken).unwrap_or(0);
+    /// +        let _ = taken;
+    /// +        let most = pace.shown_for().get() * CHAIN.get();
+    /// ```
     #[test]
     fn what_the_system_takes_is_no_part_of_a_frames_time() {
         let ms = Duration::from_millis;
@@ -2072,6 +2223,11 @@ mod tests {
     /// is not measured.
     /// Red-check: have it wait for its time, and a click is answered a refresh later than
     /// it could be.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let starts = if ahead == 0 {
+    /// +        let starts = if false {
+    /// ```
     #[test]
     fn a_frame_after_a_rest_starts_at_once() {
         let (mut lead, refresh) = learned(Duration::from_millis(3));
@@ -2106,6 +2262,11 @@ mod tests {
     /// the compositor still takes it for.
     /// Red-check: leave out when the compositor takes it, and it is due at the refresh that
     /// shows it only where nothing is in its way.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let lead = |steps| span(steps + self.taken_before, pace.interval());
+    /// +        let lead = |steps| span(steps, pace.interval());
+    /// ```
     #[test]
     fn a_frame_after_a_rest_is_due_as_the_compositor_takes_it() {
         for (taken_before, due) in [(2, 6), (8, 7)] {
@@ -2140,9 +2301,18 @@ mod tests {
     /// time for the refresh after the presents in the chain, which are not the window's, by
     /// how long such a frame took before; and at once where nobody takes those presents.
     /// Red-check: take them for frames of the window, and one that needs two refreshes
-    /// starts one before it is due; guess the refresh it is seen at by all the time it was
-    /// given, and one woken late is taken for seen at the next; keep the last time alone, and
-    /// one long frame in two is late.
+    /// starts one before it is due.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -                if last_seen && (presents == 0 || asked.drawn_between) {
+    /// +                if last_seen && presents == 0 {
+    /// ```
+    /// Or keep the last time alone, and one long frame in two is late.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            self.rested = Some(steps.max(before));
+    /// +            self.rested = Some(steps);
+    /// ```
     #[test]
     fn a_frame_after_a_rest_waits_for_what_the_renderer_drew() {
         let rests = |lead: &mut FrameLead, presents, told, now| {
@@ -2202,6 +2372,11 @@ mod tests {
     /// What frames were late by though their time fitted counts for the first frame after a
     /// rest too, which is seen a refresh later for it.
     /// Red-check: guess by its time alone.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let takes = (self.rested).map_or(window, |steps| steps + self.unseen.steps);
+    /// +        let takes = (self.rested).map_or(window, |steps| steps);
+    /// ```
     #[test]
     fn a_frame_after_a_rest_allows_for_what_no_clock_tells() {
         let (mut lead, refresh) = learned(Duration::from_millis(3));
@@ -2220,8 +2395,18 @@ mod tests {
     /// Until the time of a frame in a row is known the first one after a rest tells how soon
     /// the next may start: as the chain takes it where that one fitted a refresh, and at once
     /// where it did not, or the second frame of a heavy window misses its refresh.
-    /// Red-check: have the next one wait a refresh whatever the first one took, or let one
-    /// that took the whole refresh pass for one that fitted.
+    /// Red-check: have the next one wait a refresh whatever the first one took.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let unknown = if self.rested >= Some(STEPS) {
+    /// +        let unknown = if false {
+    /// ```
+    /// Or let one that took the whole refresh pass for one that fitted.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let unknown = if self.rested >= Some(STEPS) {
+    /// +        let unknown = if self.rested > Some(STEPS) {
+    /// ```
     #[test]
     fn a_frame_of_a_window_just_awake_starts_as_the_first_one_tells() {
         for (took, waits) in [(REFRESH * 3 / 4, true), (REFRESH, false)] {
@@ -2247,6 +2432,11 @@ mod tests {
     /// covered window, holds the next frame back for three refreshes at most.
     /// Red-check: aim at the refresh after the present in it for as long as it is there, and
     /// the window draws nothing any more.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let at_once = each && (after_late || steps == FULL);
+    /// +        let at_once = each && steps == FULL;
+    /// ```
     #[test]
     fn a_present_nobody_takes_holds_no_frame_back() {
         for told in [true, false] {
@@ -2276,8 +2466,13 @@ mod tests {
     /// late any more, and so is the time of long frames once they are short again.
     /// A chain of one present has no room for a frame before the one before it is seen: that
     /// wait is no work, and what comes of it needs no longer lead.
-    /// Red-check: keep either for good, or count the wait for room as the frame's time, and
-    /// one hard second costs a window its lead.
+    /// Red-check: keep the time of long frames for good, and one hard second costs a window
+    /// its lead.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -    const GROWS: f32 = 1.002_711_3;
+    /// +    const GROWS: f32 = 1.0;
+    /// ```
     #[test]
     fn a_window_that_is_light_again_starts_late_again() {
         let turns_light = |frame: usize| {
@@ -2306,6 +2501,10 @@ mod tests {
     /// A display of another pace starts over from the lead of a window nobody knows.
     /// Red-check: keep what was learned, and frames of three milliseconds start two
     /// before a refresh of four.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            (self.lead, self.rested) = (None, None);
+    /// ```
     #[test]
     fn another_display_starts_over() {
         let (mut lead, _) = learned(Duration::from_millis(3));
@@ -2341,6 +2540,10 @@ mod tests {
     /// What a frame took that nobody measures costs a step of lead, and going without that
     /// step is tried ever more rarely while it is needed.
     /// Red-check: try as often after each time that it was needed.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            self.wait = (self.wait * 2).min(Self::KNOWN);
+    /// ```
     #[test]
     fn a_step_that_is_needed_is_rarely_tried_without() {
         let mut unseen = Unseen::default();
@@ -2358,8 +2561,13 @@ mod tests {
 
     /// A thread that is busy while a frame waits finds late that the one before was seen, and
     /// cannot say when: that costs the frame it kept back, and none after it.
-    /// Red-check: take the refresh before the thread asks for the one the chain let go of the
-    /// frame at, and stalls a second or two apart make every frame early.
+    /// Red-check: take the moment the thread asks for the one the chain let go of the frame
+    /// at, and stalls a second or two apart make every frame early.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        let left = asked.left.filter(|_| presents < wait.presents);
+    /// +        let left = (presents < wait.presents).then_some(now);
+    /// ```
     #[test]
     fn a_busy_thread_makes_no_frame_late() {
         for (depth, tells_each) in [(2, true), (2, false), (1, true), (1, false)] {
@@ -2381,7 +2589,20 @@ mod tests {
     /// it says nothing of. Nor does a frame teach anything that was late without its whole
     /// lead: neither that something is unseen, nor that nothing is.
     /// Red-check: keep the frames before the one without a refresh, and the last of them was
-    /// late; count one that was late for want of its lead as in time.
+    /// late.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            self.started.clear();
+    /// -            self.last_due = None;
+    /// ```
+    /// Or count one that was late for want of its lead as late with all of it.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        } else if let Some(given) = (started.given).filter(|given| steps < given.steps)
+    /// -            && (given.longest || Some(given.steps) >= self.lead)
+    /// -        {
+    /// +        } else if started.given.is_none_or(|given| steps < given.steps) {
+    /// ```
     #[test]
     fn a_frame_that_is_not_measured_teaches_nothing() {
         let frame = Duration::from_millis(3);
@@ -2422,6 +2643,15 @@ mod tests {
     /// one whose time is told after it.
     /// Red-check: judge a frame as its time is told alone, and what a quick GPU tells teaches
     /// nothing of the time that the compositor needs.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if let Some(last) = self.started.last().copied() {
+    /// -            self.settles(last);
+    /// -        }
+    /// @@
+    /// -            if ticket.number != newest {
+    /// +            if true {
+    /// ```
     #[test]
     fn a_frame_is_late_whenever_its_time_is_told() {
         let frame = Duration::from_millis(3);
@@ -2445,8 +2675,19 @@ mod tests {
 
     /// A frame that was late because the system turned out to take it a refresh sooner says
     /// nothing of the time others need, on a machine that shows every second refresh too.
-    /// Red-check: judge it as any other; or measure what changed by the frames' interval, and
-    /// the machine that saves energy does.
+    /// Red-check: judge it as any other.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    ///  // step more of the lead helps those.
+    /// -            self.started.clear();
+    /// ```
+    /// Or measure what changed by the frames' interval, and the machine that saves energy does.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if self.taken_before.abs_diff(taken_before) > steps_of(period / 2, pace.interval()) {
+    /// +        if self.taken_before.abs_diff(taken_before) > steps_of(pace.interval() / 2, pace.interval())
+    /// +        {
+    /// ```
     #[test]
     fn a_frame_late_for_another_refresh_teaches_nothing() {
         let (frame, quick) = (Duration::from_millis(3), Duration::from_millis(8));
@@ -2473,6 +2714,12 @@ mod tests {
     /// What the renderer drew behind the window's frame is in the chain, and says nothing of
     /// that frame.
     /// Red-check: take the presents that are left for the frame's own, and it was late.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -        if asked.drawn_between {
+    /// -            self.started.clear();
+    /// -        }
+    /// ```
     #[test]
     fn a_present_of_the_renderers_own_makes_no_frame_late() {
         let (mut lead, mut refresh) = learned(Duration::from_millis(3));
@@ -2494,7 +2741,22 @@ mod tests {
     /// A moment is counted from the last refresh a display told of, unless that was long ago.
     ///
     /// Red-check: count from an old one, and the error of the period says where the refreshes
-    /// were; count from one ahead as if it were past, and the two times change places.
+    /// were.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -    if now.saturating_duration_since(told) > COUNTED {
+    /// -        return None;
+    /// -    }
+    /// ```
+    /// Or count from one ahead as if it were past, and the two times change places.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            None => match past(known - now) {
+    /// -                Duration::ZERO => Duration::ZERO,
+    /// -                until => period.saturating_sub(until),
+    /// -            },
+    /// +            None => past(known - now),
+    /// ```
     #[test]
     fn a_moment_lies_between_the_refreshes_counted_from_a_told_one() {
         let ms = Duration::from_millis;
@@ -2526,6 +2788,11 @@ mod tests {
     /// present where it needs more than a refresh; never without room.
     /// Red-check: start none over a present, and a window of long frames misses a refresh at
     /// each step of a resize.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            wait.room && (wait.presents == 0 || self.lead.is_none_or(long))
+    /// +            wait.room && wait.presents == 0
+    /// ```
     #[test]
     fn a_frame_starts_early_where_its_wait_may_end_late() {
         for (work, over_one) in [(3, false), (12, true)] {
@@ -2541,6 +2808,15 @@ mod tests {
     /// whose pace nobody knows too; and one that nobody can ask holds no frame back, nor does
     /// that display.
     /// Red-check: leave out the wait where no pace is known, and nothing ends it.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            self.wait = Some(Wait {
+    /// -                presents,
+    /// -                room,
+    /// -                ..wait
+    /// -            });
+    ///              return room.then_some(now);
+    /// ```
     #[test]
     fn a_frame_starts_with_room_alone() {
         let now = Instant::now();

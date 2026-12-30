@@ -125,6 +125,11 @@ mod tests {
     ///
     /// Red-check: map every code to a failed connection (a timeout reads as
     /// one, a certificate error as one too).
+    /// ```diff
+    /// src/http/winhttp/wire.rs
+    /// -    match code {
+    /// +    match 0 {
+    /// ```
     #[test]
     fn winhttp_errors_map_to_what_the_caller_can_act_on() {
         let detail = |code: u32| format!("WinHTTP error {code}");
@@ -164,6 +169,16 @@ mod tests {
     ///
     /// Red-check: send a value's bytes as UTF-8 (a byte past 0x7F doubles);
     /// keep the status line as a header (the parse fails).
+    /// ```diff
+    /// src/http/winhttp/wire.rs
+    /// -    (!block.is_empty()).then(|| block.encode_utf16().collect())
+    /// +    (!block.is_empty()).then(|| block.bytes().map(u16::from).collect())
+    /// ```
+    /// ```diff
+    /// src/http/winhttp/wire.rs
+    /// -    for line in String::from_utf16_lossy(raw).split('\n').skip(1) {
+    /// +    for line in String::from_utf16_lossy(raw).split('\n') {
+    /// ```
     #[test]
     fn headers_keep_their_bytes_both_ways() {
         let mut headers = Headers::new();

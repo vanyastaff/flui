@@ -129,6 +129,15 @@ mod tests {
     /// the timer: a modal loop left open asks nothing until the platform's
     /// code runs again. Red-check: answer no deadline with the old pace (a
     /// timer set every frame), and the first row fails.
+    /// ```diff
+    /// src/owner/modal_pace.rs
+    /// -        let Some(due) = deadline.into_iter().chain(asked_again).min() else {
+    /// -            *self = Self::Stopped;
+    /// -            return TimerChange::Kill;
+    /// -        };
+    /// +        let due = deadline.into_iter().chain(asked_again).min();
+    /// +        let due = due.unwrap_or(now + Duration::from_millis(16));
+    /// ```
     #[test]
     fn a_delivery_sets_the_timer_for_what_is_due_and_nothing_else() {
         let now = web_time::Instant::now();

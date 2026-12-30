@@ -122,6 +122,11 @@ mod tests {
     ///
     /// Red-check: read the first line alone (`gzip` over `br` is decoded as
     /// gzip, into bytes that are no document).
+    /// ```diff
+    /// src/http/decoded.rs
+    ///          .filter(|(name, _)| name.as_str() == CONTENT_ENCODING)
+    /// +        .take(1)
+    /// ```
     #[test]
     fn every_coding_a_head_names_counts() {
         for (lines, expected) in [
@@ -153,6 +158,11 @@ mod tests {
     ///
     /// Red-check: describe every body as decoded (`aws-chunked` bytes arrive
     /// under a head that calls them the document's).
+    /// ```diff
+    /// src/http/decoded.rs
+    /// -    let decoded = matches!(coding_of(headers), Coding::Gzip | Coding::Known);
+    /// +    let decoded = true;
+    /// ```
     #[test]
     fn a_body_no_system_decodes_keeps_its_head() {
         for (coding, decoded, left) in [

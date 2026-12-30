@@ -332,7 +332,7 @@ fn comment(line: &str) -> Option<&str> {
 }
 
 /// The function a line opens.
-fn function(line: &str) -> Option<&str> {
+pub(crate) fn function(line: &str) -> Option<&str> {
     let mut words = line.trim_start();
     while let Some((word, rest)) = words.split_once(' ') {
         match word {

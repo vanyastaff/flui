@@ -1374,6 +1374,18 @@ fn app_title_bar_snapshots_keep_their_wire_values_and_replay() {
 /// Red-check: write `backdrop: false` in `window_state_to_wire`, or read it
 /// so in `window_state_from_wire`, and the second row reads or replays
 /// `false`.
+/// ```diff
+/// src/journal/codec.rs
+/// -backdrop,
+/// +backdrop: false,
+///  popup_area: popup_area_to_wire(&popup_area)?,
+/// ```
+/// ```diff
+/// src/journal/codec.rs
+/// -backdrop,
+/// +backdrop: false,
+///  popup_area: popup_area_from_wire(popup_area)?,
+/// ```
 fn backdrop_snapshots_keep_their_wire_values_and_replay() {
     use flui_native::journal::codec::{Backend, Header, Stream};
     use flui_platform::{PlatformWindow as _, WindowCommand, WindowMaterial};
@@ -1432,6 +1444,16 @@ fn backdrop_snapshots_keep_their_wire_values_and_replay() {
 /// refused, since no window reports one.
 ///
 /// Red-check: write or read `None` for a screen.
+/// ```diff
+/// src/journal/codec.rs
+/// -PopupArea::Inside => None,
+/// +PopupArea::Inside | PopupArea::Screen(_) => None,
+/// ```
+/// ```diff
+/// src/journal/codec.rs
+/// -None => PopupArea::Inside,
+/// +None | Some(wire::PopupArea::Screen { .. }) => PopupArea::Inside,
+/// ```
 fn popup_areas_keep_their_wire_values_and_replay() {
     use flui_foundation::geometry::{Rect, Size};
     use flui_native::journal::codec::{Backend, Header, Stream};

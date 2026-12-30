@@ -49,6 +49,16 @@ mod tests {
     ///
     /// Red-check: keep the query in the base, or leave `%` or `#`
     /// unencoded in a segment.
+    /// ```diff
+    /// src/assets/page_url.rs
+    /// -    let end = page_url.find(['?', '#']).unwrap_or(page_url.len());
+    /// +    let end = page_url.len();
+    /// ```
+    /// ```diff
+    /// src/assets/page_url.rs
+    /// -        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+    /// +        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'#') {
+    /// ```
     #[test]
     fn an_asset_url_stays_under_the_pages_flui_assets() {
         assert_eq!(

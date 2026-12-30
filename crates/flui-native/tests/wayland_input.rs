@@ -362,6 +362,10 @@ mod cases {
     /// window, so the release of its key, which comes after it went, is of no press.
     ///
     /// Red-check: grab with the serial of the key-down after its release.
+    /// ```diff linux
+    /// src/input/presses.rs
+    /// -*known = named;
+    /// ```
     fn a_menu_a_key_opened_stays(session: &Session) {
         let platform = WaylandPlatform::try_new().expect("the harness's Weston answers");
         let handler = RecordingWindowHandler::new();

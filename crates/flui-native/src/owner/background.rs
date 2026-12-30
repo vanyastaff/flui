@@ -112,8 +112,13 @@ mod tests {
     /// whichever of release, expiry and a return to the foreground comes
     /// first; each trip is announced once.
     ///
-    /// Red-check: let a return to the foreground leave the trip announced —
+    /// Red-check: let a return to the foreground leave the trip announced, and
     /// no row announces its next trip.
+    /// ```diff
+    /// src/owner/background.rs
+    /// -        self.end(Self::Foreground)
+    /// +        self.end(Self::Announced)
+    /// ```
     #[test]
     fn background_window_ends_each_task_exactly_once() {
         type Step = fn(&mut BackgroundWindow<u32>) -> Option<u32>;

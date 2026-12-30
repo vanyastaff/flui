@@ -489,6 +489,11 @@ mod tests {
     /// contained by the handler, which answers as if no listener ran.
     /// Red-check: call the listener outside `os_entry` (the panic unwinds
     /// out of the handler, and under UIA aborts the process).
+    /// ```diff windows
+    /// src/accessibility/bridge.rs
+    ///      fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+    /// +        self.0.notify_activation(true);
+    /// ```
     #[test]
     fn a_panicking_listener_stays_inside_its_handler() {
         let shared = Arc::new(BridgeShared::new());
@@ -551,6 +556,16 @@ mod tests {
     /// is kept up to date: the composition root is asked for it as on the
     /// first question. Red-check: keep the asked adapter in
     /// `listeners_changed`, which answers its last tree and asks nobody.
+    /// ```diff windows
+    /// src/accessibility/windows.rs
+    /// -        self.put_back(Self::unasked_adapter(
+    /// -            &self.shared,
+    /// -            self.hwnd,
+    /// -            self.content_has_keyboard(),
+    /// -        ));
+    /// -        drop(ended);
+    /// +        self.put_back(ended);
+    /// ```
     #[test]
     fn a_client_that_asks_after_the_tree_ended_starts_it_again() {
         let (bridge, told) = bridge();
@@ -566,6 +581,13 @@ mod tests {
     /// Red-check: have a loop's end give the focus back whatever the window
     /// told meanwhile. The tree then has a focus the window lost, and the
     /// client hears nothing when the window takes it again.
+    /// ```diff windows
+    /// src/accessibility/windows.rs
+    ///          self.in_loop.set(in_loop);
+    /// +        if !in_loop {
+    /// +            self.focused.set(true);
+    /// +        }
+    /// ```
     #[test]
     fn the_tree_has_the_focus_while_no_loop_takes_the_keyboard_from_it() {
         let (bridge, _) = bridge();
@@ -597,7 +619,12 @@ mod tests {
 
     /// What the class tells of a window moves the focus of that window's tree:
     /// the keyboard, and the loops that take it without a word of it.
-    /// Red-check: leave a step or a message out of the hook.
+    /// Red-check: leave `WM_ENTERSIZEMOVE` out of the hook.
+    /// ```diff windows
+    /// src/accessibility/windows.rs
+    /// -            WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => {
+    /// +            WM_ENTERMENULOOP => {
+    /// ```
     #[test]
     #[expect(
         unsafe_code,
