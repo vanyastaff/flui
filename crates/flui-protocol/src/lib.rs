@@ -53,6 +53,8 @@
 //!   alike on every host, and, behind the `testing` feature, `testing::ScriptedPipe`, a stream
 //!   that answers from a script for tests of it (ADR-0243);
 //! - [`error`]: the fixed [`ErrorCode`](error::ErrorCode)s, [`Retry`](error::Retry) and the [`ErrorObject`](error::ErrorObject) that carries them;
+//! - [`check`]: `app.check`, which that tool serves too: an exploration that also measures, and answers one
+//!   [`CheckReport`](check::CheckReport) with a score;
 //! - [`explore`]: `app.explore`, which the tool that started the app serves at its own endpoint: the
 //!   application is built, started afresh and used as somebody would who tries everything, and an
 //!   [`ExploreReport`](explore::ExploreReport) says what went wrong;
@@ -99,6 +101,7 @@ pub mod act;
 pub mod app;
 pub mod arguments;
 pub mod audit;
+pub mod check;
 pub mod client;
 pub mod clock;
 pub mod dialog;

@@ -4,7 +4,7 @@
 [blend_group_frame]
 draws = 9
 multisample_passes = 0
-render_passes = 7
+render_passes = 5
 sample_downgrades = 0
 texture_copies = 1
 texture_creations = 0

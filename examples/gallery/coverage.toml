@@ -233,6 +233,7 @@ support = [
     "MenuEntry",
     "MenuHandle",
     "MenuItem",
+    "MenuPopup",
     "MenuPresenter",
     "MenuRequest",
     "MenuSpec",

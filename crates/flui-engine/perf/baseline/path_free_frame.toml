@@ -4,7 +4,7 @@
 [path_free_frame]
 draws = 8
 multisample_passes = 0
-render_passes = 6
+render_passes = 4
 sample_downgrades = 0
 texture_copies = 0
 texture_creations = 0

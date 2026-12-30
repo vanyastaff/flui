@@ -844,6 +844,10 @@ fn scene_bounds_follow_the_scene() {
             ),
             ("a_reach_past_f64_is_none", b::a_reach_past_f64_is_none),
             (
+                "a_long_list_keeps_its_bound_as_its_rows_change",
+                b::a_long_list_keeps_its_bound_as_its_rows_change,
+            ),
+            (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
             ),
