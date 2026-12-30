@@ -717,12 +717,7 @@ impl CurrentHost {
                     })
                     .filter(Forwarded::fits)
             });
-            if matches!(launch, Some(None)) {
-                tracing::warn!(
-                    bus_name,
-                    "what this launch opens is too much to hand over: it runs on its own"
-                );
-            }
+            let too_much = matches!(launch, Some(None));
             let instance = match single_instance::claim(&executor, None, bus_name, launch.flatten())
             {
                 Ok(Claim::First(instance)) => Some(instance),
@@ -738,6 +733,14 @@ impl CurrentHost {
                         "another instance took this launch and does not open links of it"
                     );
                     return Ok(HostStart::Refused(refused));
+                }
+                Ok(Claim::Held) if too_much => {
+                    tracing::warn!(
+                        bus_name,
+                        "what this launch opens is more than the running instance takes: this one runs \
+                         beside it"
+                    );
+                    None
                 }
                 Ok(Claim::Held) => {
                     tracing::info!(bus_name, "another instance runs: this one runs beside it");
@@ -769,12 +772,7 @@ impl CurrentHost {
                     .map(Forwarded::of_launch)
                     .filter(|launch| launch.encode().is_some())
             });
-            if matches!(launch, Some(None)) {
-                tracing::warn!(
-                    name,
-                    "what this launch opens is too much to hand over: it runs on its own"
-                );
-            }
+            let too_much = matches!(launch, Some(None));
             let instance = match single_instance::claim(&executor, name, launch.flatten().as_ref())
             {
                 Ok(Claim::First(instance)) => Some(instance),
@@ -790,6 +788,14 @@ impl CurrentHost {
                         "another instance took this launch and does not open links of it"
                     );
                     return Ok(HostStart::Refused(refused));
+                }
+                Ok(Claim::Held) if too_much => {
+                    tracing::warn!(
+                        name,
+                        "what this launch opens is more than the running instance takes: this one runs \
+                         beside it"
+                    );
+                    None
                 }
                 Ok(Claim::Held) => {
                     tracing::info!(name, "another instance runs: this one runs beside it");
