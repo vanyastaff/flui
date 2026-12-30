@@ -1,9 +1,8 @@
 //! Pure sliver layout math shared by render objects and the pipeline.
 
-use flui_foundation::geometry::Axis;
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Axis, Offset, Point};
 
-use super::{SliverConstraints, SliverGeometry, right_way_up};
+use super::{AxisDirection, GrowthDirection, SliverConstraints, SliverGeometry, right_way_up};
 
 /// Computes the paint offset for a box child laid out at `layout_offset` along
 /// the sliver main axis with `child_main_extent`.
@@ -60,5 +59,62 @@ pub fn grid_child_paint_offset(
     match constraints.axis_direction.axis() {
         Axis::Horizontal => Offset::new(main_axis_delta, cross_f),
         Axis::Vertical => Offset::new(cross_f, main_axis_delta),
+    }
+}
+
+/// What it takes to read a hit position in a sliver's paint coordinates: the axis and growth
+/// directions a layout saw, and the paint extent of the geometry it committed.
+///
+/// A sliver's hit test is handed a position along and across its scroll axis, and not the
+/// constraints or the geometry, so what cuts its hits to a shape it painted keeps this.
+///
+/// ```
+/// use flui_foundation::geometry::{AxisDirection, Point};
+/// use flui_rendering::constraints::{GrowthDirection, SliverFrame};
+///
+/// // Scrolls up, so its leading edge is the lower one, 40 down.
+/// let frame = SliverFrame::new(AxisDirection::BottomToTop, GrowthDirection::Forward, 40.0);
+/// assert_eq!(frame.paint_position(10.0, 3.0), Point::new(3.0, 30.0));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SliverFrame {
+    axis_direction: AxisDirection,
+    growth_direction: GrowthDirection,
+    /// Logical pixels along the axis: the committed geometry's `paint_extent`.
+    paint_extent: f64,
+}
+
+impl SliverFrame {
+    /// The frame of a sliver laid out along these directions that committed a geometry of
+    /// `paint_extent`.
+    #[must_use]
+    pub const fn new(
+        axis_direction: AxisDirection,
+        growth_direction: GrowthDirection,
+        paint_extent: f64,
+    ) -> Self {
+        Self {
+            axis_direction,
+            growth_direction,
+            paint_extent,
+        }
+    }
+
+    /// The point in the sliver's paint coordinates that a hit `main` along the scroll axis and
+    /// `cross` across it lands on. It inverts the rule [`child_paint_offset`] places a child by:
+    /// where the axis and the growth direction do not point the same way up ([`right_way_up`]), the
+    /// main axis runs back from the far edge of the paint extent. The cross position is a paint
+    /// coordinate already.
+    #[must_use]
+    pub fn paint_position(self, main: f64, cross: f64) -> Point {
+        let along = if right_way_up(self.axis_direction, self.growth_direction) {
+            main
+        } else {
+            self.paint_extent - main
+        };
+        match self.axis_direction.axis() {
+            Axis::Horizontal => Point::new(along, cross),
+            Axis::Vertical => Point::new(cross, along),
+        }
     }
 }

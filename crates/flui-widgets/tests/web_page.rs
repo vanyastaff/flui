@@ -573,6 +573,9 @@ fn the_commands_and_the_keyboard_of_the_application_reach_the_page() {
     let _ = node.request_focus();
     scene.settle();
     assert_eq!(engine.take_calls(), [PageCall::Focused(FocusSide::Start)]);
+    node.unfocus();
+    scene.settle();
+    assert_eq!(engine.take_calls(), [PageCall::Unfocused]);
 
     scene.page.show_text("<p>Offline").expect("a short text");
     scene.settle();

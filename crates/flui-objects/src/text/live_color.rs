@@ -1,6 +1,9 @@
 //! The colour a text render object reads at paint for the text that names no
 //! fill (ADR-0423 §4).
 
+use std::rc::Rc;
+
+use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
 use flui_painting::PaintValue;
 use flui_painting::styling::Color;
@@ -8,8 +11,6 @@ use flui_rendering::{
     RenderUpdateImpact,
     pipeline::{LocalRenderInvalidationHandle, LocalRenderNode},
 };
-
-use crate::paint_subscriptions::PaintSubscriptions;
 
 /// The live colour of a text, if it has one, and what marks the text for
 /// paint when the colour changes. A text without one asks the heap for
@@ -24,7 +25,9 @@ pub(super) struct LiveColor {
 #[derive(Debug)]
 struct Followed {
     color: PaintValue<Color>,
-    subscription: PaintSubscriptions<1>,
+    /// Held while the object is attached and the colour is read from a source. What it calls is
+    /// not gated (`crate::subscription`).
+    subscription: Option<Subscription>,
 }
 
 impl LiveColor {
@@ -46,7 +49,7 @@ impl LiveColor {
         let next = color.map(|color| {
             Box::new(Followed {
                 color,
-                subscription: PaintSubscriptions::default(),
+                subscription: None,
             })
         });
         let replaced = std::mem::replace(&mut self.live, next);
@@ -69,20 +72,26 @@ impl LiveColor {
 
     /// Marks nothing any more.
     pub(super) fn detach(&mut self) {
-        let mut failure = FirstPanic::new();
-        if let Some(live) = &mut self.live {
-            live.subscription.detach(&mut failure);
-        }
         self.node = None;
-        failure.resume();
+        if let Some(subscription) = self.live.as_mut().and_then(|live| live.subscription.take()) {
+            subscription.detach();
+        }
     }
 
     fn follow(&mut self, failure: &mut FirstPanic) {
         if let (Some(node), Some(live)) = (&self.node, &mut self.live)
             && let Some(handle) = node.handle()
+            && let Some(source) = live.color.listenable()
         {
-            let source = [live.color.listenable()];
-            live.subscription.attach(handle, &source, failure);
+            if let Some(before) = live.subscription.take() {
+                failure.contain(|| before.detach());
+            }
+            live.subscription = failure.contain(|| {
+                source.listen(Rc::new(move || {
+                    // Refused once the attachment is withdrawn: nothing to mark.
+                    let _ = handle.request_update(RenderUpdateImpact::PAINT);
+                }))
+            });
         }
     }
 }

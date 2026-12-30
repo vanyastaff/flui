@@ -439,6 +439,32 @@ impl<T> Table<T> {
         spares.absorb(&mut self.spares);
     }
 
+    /// Becomes a copy of `other`, which shares its nodes, and keeps its own spares.
+    pub(crate) fn share(&mut self, other: &Self)
+    where
+        T: Clone,
+    {
+        self.root.clone_from(&other.root);
+        self.height = other.height;
+        self.len = other.len;
+    }
+
+    /// Lets every value go, and keeps the nodes it alone holds among its own spares, as
+    /// [`Self::harvest`] does.
+    pub(crate) fn empty(&mut self, failed: &mut FirstPanic) {
+        self.height = 0;
+        self.len = 0;
+        if let Some(root) = self.root.take() {
+            harvest_node(root, &mut self.spares, failed);
+        }
+    }
+
+    /// How many emptied nodes it holds.
+    #[cfg(feature = "testing")]
+    pub(crate) fn spares(&self) -> usize {
+        self.spares.len()
+    }
+
     /// Takes apart a table no other version reads: each node it alone holds
     /// is emptied into `spares` (up to their cap) and every value it alone
     /// holds drops here, so a caller runs this with no borrow held (a value

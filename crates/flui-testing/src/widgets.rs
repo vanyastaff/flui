@@ -1277,11 +1277,11 @@ impl LaidOut {
             if let Some(render) = node.downcast_render_object::<Mounted<RenderFittedBox>>() {
                 return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderPhysicalModel>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderPhysicalModel>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderPhysicalShape>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderPhysicalShape>>() {
+                return render.configuration().clip_behavior();
             }
             if let Some(render) =
                 node.downcast_render_object::<Mounted<RenderConstraintsTransformBox>>()

@@ -7,18 +7,30 @@
 //! | System | The engine |
 //! |---|---|
 //! | the Web | an `iframe`, only under [`WebPageRules::anywhere`], and [`PageEngine::Unguarded`] without it: the browser asks nobody where it goes |
+//! | Windows | Edge's WebView2. Where its runtime is not installed, as Windows 10 may be without it, a page is [`PageEngine::Refused`] with `NotOnThisDevice` |
 //! | the others | none yet: a page there is [`PageEngine::Refused`] with `NotYetOnThisHost`, and its widget shows the placeholder |
 //!
 //! [`PageEngine::Refused`]: flui_platform::web_page::PageEngine::Refused
 //! [`PageEngine::Unguarded`]: flui_platform::web_page::PageEngine::Unguarded
 //! [`WebPageRules::anywhere`]: flui_platform::web_page::WebPageRules::anywhere
 
+#[cfg(windows)]
+mod edge;
+/// What of `edge` calls nothing of the system's, so that its tests run on every one.
+#[cfg(all(test, not(windows)))]
+#[expect(dead_code, reason = "the engine that calls the rest is not built here")]
+mod edge {
+    mod kept_back;
+    mod navigation;
+}
+#[cfg(any(windows, test))]
+mod orders;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 use flui_platform::capability::{CapabilityRegistrar, Plugin, ProviderContext};
 use flui_platform::web_page::{WebPageCapability, WebPages};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 use flui_platform::{Unsupported, UnsupportedReason};
 
 /// The provider of web pages for the system the application runs on.
@@ -40,7 +52,14 @@ impl Plugin for WebPagePlugin {
         registrar.provide::<WebPageCapability>(|ctx: &ProviderContext<'_>| {
             Ok(WebPages::new(web::Frames, ctx.completions().clone()))
         });
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(windows)]
+        registrar.provide::<WebPageCapability>(|ctx: &ProviderContext<'_>| {
+            Ok(WebPages::new(
+                edge::Edge::new(ctx),
+                ctx.completions().clone(),
+            ))
+        });
+        #[cfg(not(any(windows, target_arch = "wasm32")))]
         registrar.provide::<WebPageCapability>(|_: &ProviderContext<'_>| {
             let why = UnsupportedReason::NotYetOnThisHost;
             Err::<WebPages, _>(Unsupported::of::<WebPageCapability>(why))

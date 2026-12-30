@@ -7,6 +7,7 @@
   `WebPage::on_message` ([ADR-0597](/docs/adr/ADR-0597-a-web-page-is-an-object-the-application-holds-and-does-nothing-nobody-named.md)).
 - **`flui-platform`**: `web_page` holds the rules and the life of such a page, the same on every system, and what an engine of the
   system implements (`WebPageEngine`); `testing::ScriptedEngine` plays one in a test.
-- **`flui-webview`**: the capability crate of the system's engines, behind the feature `web-page` of `flui` (`flui add web-page`). The Web
-  has one, an `iframe`: it shows a page under `WebPageRules::anywhere` alone, since the browser asks nobody where it goes, and tells
-  neither its title nor its address. Windows, macOS and iOS follow, and refuse a page until then.
+- **`flui-webview`**: the capability crate of the system's engines, behind the feature `web-page` of `flui` (`flui add web-page`). On
+  Windows it is Edge's WebView2, with its own windows, downloads, printing, dialogs and permissions off, and its cookies in the
+  application's folder. On the Web it is an `iframe`: it shows a page under `WebPageRules::anywhere` alone, since the browser asks nobody
+  where it goes, and tells neither its title nor its address. macOS and iOS follow, and refuse a page until then.
