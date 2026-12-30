@@ -159,8 +159,8 @@ fn a_material_takes_the_meaning_of_its_alpha() {
 /// Red-check: the file says nothing of the alpha
 /// ```diff
 /// src/scene3d/glb/writer.rs
-/// -            r#""alphaMode":{alpha_mode}}}"#,
-/// +            r#""was":{alpha_mode}}}"#,
+/// -            r#""alphaMode":{alpha_mode}{light}}}"#,
+/// +            r#""was":{alpha_mode}{light}}}"#,
 /// ```
 #[test]
 fn a_written_material_keeps_the_meaning_of_its_alpha() {
@@ -397,5 +397,56 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
         for vertex in mesh.vertices() {
             assert_eq!(vertex.tangent, expected, "{scale}");
         }
+    }
+}
+
+/// A material that names `KHR_materials_unlit` is one no light reaches, also in a file that requires it, and it is
+/// written as one.
+///
+/// Red-check: the file says nothing of the light
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -    material.unlit = extension(stated, "KHR_materials_unlit").is_some();
+/// +    material.unlit = false;
+/// ```
+///
+/// Red-check: a file that requires it is refused
+/// ```diff
+/// src/scene3d/glb.rs
+/// -    "KHR_materials_unlit",
+/// +    "KHR_materials_lit",
+/// ```
+///
+/// Red-check: a written material is lit
+/// ```diff
+/// src/scene3d/glb/writer.rs
+/// -    let light = if material.unlit {
+/// +    let light = if false {
+/// ```
+///
+/// Red-check: a written file does not list the extension
+/// ```diff
+/// src/scene3d/glb/writer.rs
+/// -            used = used,
+/// +            used = "",
+/// ```
+#[test]
+fn a_file_states_that_no_light_reaches_a_material() {
+    assert!(!load(r#"{"extensions":{"KHR_materials_emissive_strength":{}}}"#).unlit);
+    let sign = load(r#"{"extensions":{"KHR_materials_unlit":{}}}"#);
+    assert!(sign.unlit);
+
+    let requires = r#"{"asset":{"version":"2.0"},"extensionsRequired":["KHR_materials_unlit"]}"#;
+    let read = Scene3d::from_glb_bytes(&build_glb(requires, &[]));
+    assert_eq!(read.err(), Some(GlbError::EmptyScene), "read, and empty");
+
+    for unlit in [false, true] {
+        let material = sign.clone().unlit(unlit);
+        let mesh = Mesh3d::quad(1.0, 1.0);
+        let file = Scene3d::encode_single_mesh_glb(&mesh, &material, Matrix4::IDENTITY);
+        let listed = br#""extensionsUsed":["KHR_materials_unlit"]"#;
+        assert_eq!(file.windows(listed.len()).any(|at| at == listed), unlit);
+        let scene = Scene3d::from_glb_bytes(&file).expect("the file reads");
+        assert_eq!(scene.instances()[0].material.unlit, unlit);
     }
 }

@@ -17,6 +17,8 @@ use flui_painting::{
 
 use flui_painting::pixels::compare_rgba8;
 
+use crate::painter::FramePainter;
+
 pub(super) fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
     [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
@@ -302,6 +304,43 @@ pub(super) fn render_160x100(
     renderer
         .render_scene(&builder.build(), (160, 100))
         .expect("the scene renders")
+}
+
+/// `scene` drawn over the whole of a 16 by 16 target that encodes `sRGB` itself.
+pub(super) fn render_16x16_on_srgb(scene: Scene3d) -> Vec<u8> {
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (device, queue) = crate::tests::support::test_device_and_queue("Scene3d sRGB Device");
+    let mut painter =
+        FramePainter::with_shared_device(Arc::clone(&device), Arc::clone(&queue), format, (16, 16));
+    let (target, view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "Scene3d Rgba8UnormSrgb target",
+        16,
+        16,
+        format,
+    );
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), scene);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::TRANSPARENT);
+    painter.begin_frame().expect("begin sRGB frame");
+    crate::layers::recorder::record_scene(
+        scene.version(),
+        None,
+        crate::record::cache::CachePolicy::Enabled,
+        &mut crate::layers::dispatcher::LayerDispatcher::new(&mut painter),
+    )
+    .expect("record sRGB Scene3d");
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("render Scene3d on Rgba8UnormSrgb");
+    painter.submit_encoder(encoder).expect("submit sRGB");
+    painter.finish_frame();
+    crate::tests::support::readback_bytes(&device, &queue, &target, 16, 16)
 }
 
 /// A scene lit by nothing, so an instance shows its emissive radiance.
