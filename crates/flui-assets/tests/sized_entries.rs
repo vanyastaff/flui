@@ -311,6 +311,15 @@ fn a_decode_of_the_whole_source_keeps_no_bytes() {
 ///
 /// Red-check: keep the decode whatever its pixels (it evicts the kept entry,
 /// then itself).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            if size > self.budget {
+/// -                return image;
+/// -            }
+/// @@
+/// -        state.trim_to(self.budget - size, retired);
+/// +        state.trim_to(self.budget.saturating_sub(size), retired);
+/// ```
 fn a_decode_over_the_budget_evicts_nothing() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let small = 100 * 75 * 4 + encoded;
@@ -627,6 +636,11 @@ fn panic_message(load: &mut ImageLoad) -> String {
 ///
 /// Red-check: ask every joined request inside one containment (the sound
 /// request answers `Panicked` too).
+/// ```diff
+/// src/image_cache/loads.rs
+/// +        sized_by_one &= failed.is_empty();
+///          if !failed.is_empty() {
+/// ```
 fn a_panicking_request_fails_only_its_own_load() {
     let fixture = Fixture::new();
     let mut sound = fixture.load(&sized(100, 75));
@@ -728,6 +742,11 @@ impl std::task::Wake for PanicsOnWake {
 ///
 /// Red-check: drop the departing waiter bare (the second wake panics while
 /// the first unwinds, and the test binary aborts).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -            left.retire(&mut first);
+/// +            drop(left);
+/// ```
 fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
     let fixture = Fixture::new();
     let mut staying = fixture.load(&sized(100, 75));
@@ -898,6 +917,11 @@ fn a_late_request_is_not_failed_by_the_panics_before_it() {
 ///
 /// Red-check: ask the requests before the bytes decode (a size function
 /// runs).
+/// ```diff
+/// src/image_cache/loads.rs
+/// +            let _ = images.decode_size(&key, &ticket, (1, 1), floor);
+///              let decoded = caught.contain(|| {
+/// ```
 fn a_decode_error_reaches_every_joined_request_from_one_read() {
     let fixture = Fixture::new();
     *fixture.assets.bytes.lock() = b"not an image".to_vec();
@@ -977,6 +1001,13 @@ fn a_source_in_memory_is_charged_its_bytes_once() {
 ///
 /// Red-check: remove the source's entry when its load fails (the covered
 /// request misses).
+/// ```diff
+/// src/image_cache/loads.rs
+/// +            if matches!(outcome, Some(Err(_))) {
+/// +                state.entries.pop(&source.key);
+/// +            }
+///              let keeps_bytes = pending.pressure_epoch == state.pressure_epoch;
+/// ```
 fn a_failed_upgrade_keeps_the_entry() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));

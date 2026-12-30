@@ -78,6 +78,16 @@ fn shown(t: &mut Tester) -> Vec<String> {
 /// Red-check: schedule no rebuild on a step (the first page stays); give
 /// the look a label of its own in place of the toolbar's (the buttons are not
 /// found).
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+///              self.settle_on(page);
+/// -            self.handle.schedule(RebuildReason::StateChange);
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -        .label(label)
+/// +        .label("page")
+/// ```
 pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
     let looks: Rc<std::cell::RefCell<Vec<ToolbarPageStep>>> = Rc::default();
     let built = Rc::clone(&looks);
@@ -114,6 +124,10 @@ pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
 ///
 /// Red-check: keep the page across the change of items (the second page
 /// still shows).
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -            self.pager.settle_on(0);
+/// ```
 pub(crate) fn a_toolbar_starts_from_its_first_page_when_its_items_change() {
     let mut t = mount(narrow_buttons(ToolbarPages::new(items(5))));
     t.tap(&find::button("More"));
@@ -136,6 +150,11 @@ pub(crate) fn a_toolbar_starts_from_its_first_page_when_its_items_change() {
 ///
 /// Red-check: build the row without `ExcludeFocus` (the item's node takes
 /// the focus).
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -        ExcludeFocus::new(row)
+/// +        row
+/// ```
 pub(crate) fn nothing_in_a_paged_toolbar_takes_the_focus() {
     let node = FocusNode::with_debug_label("item");
     let focusable = Focus::new(SizedBox::new(40.0, 20.0))
@@ -153,6 +172,11 @@ pub(crate) fn nothing_in_a_paged_toolbar_takes_the_focus() {
 ///
 /// Red-check: build the row left to right whatever the ambient direction
 /// (Back stands at the left edge).
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+/// +        let direction = TextDirection::Ltr;
+/// ```
 pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
     let toolbar = narrow_buttons(ToolbarPages::new(items(5)));
     let mut t = Tester::mount_in(
@@ -177,6 +201,14 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
 /// The plain arrow of a page button stands in the middle of a toolbar taller than it.
 ///
 /// Red-check: take the `Center` out of `plain_look`.
+/// ```diff
+/// src/text/selection_menu/toolbar_pages.rs
+/// -    let glyph = Center::new()
+/// -        .width_factor(1.0)
+/// -        .height_factor(1.0)
+/// -        .child(Text::new(glyph));
+/// +    let glyph = Text::new(glyph);
+/// ```
 pub(crate) fn a_plain_page_button_centres_its_arrow_in_a_tall_toolbar() {
     let tall = (items(5).into_iter())
         .map(|item| SizedBox::height(48.0).child(item).boxed())

@@ -131,6 +131,14 @@ impl Break {
         }
     }
 
+    /// Whether `other` breaks the same code for the same function, wherever either stands.
+    #[must_use]
+    pub fn is_the_break_of(&self, other: &Self) -> bool {
+        self.site.function == other.site.function
+            && (&self.file, self.is_from_checkout) == (&other.file, other.is_from_checkout)
+            && self.hunks == other.hunks
+    }
+
     /// `text`, the file it changes, broken.
     ///
     /// # Errors
