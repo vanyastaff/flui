@@ -44,7 +44,7 @@ use flui_sdk::widgets::{
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::{Pointer, tap_at};
 use flui_testing::scenario::{
-    FRAME, Find, HeldPointer, TestWindow, Tester, WindowSpec, find, matcher,
+    FRAME, Find, HeldPointer, TestError, TestWindow, Tester, WindowSpec, find, matcher,
 };
 
 #[derive(Clone, StatelessView)]
@@ -124,7 +124,9 @@ fn painted_x(t: &mut Tester, color: Color) -> f64 {
 /// of elevation 1.
 fn drawer_panels(t: &mut Tester) -> Vec<RenderGeometry> {
     t.frame()
-        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation)
+        .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+            surface.configuration().elevation()
+        })
         .into_iter()
         .filter(|(_, elevation)| *elevation == 1.0)
         .map(|(panel, _)| panel)
@@ -443,10 +445,13 @@ fn open(t: &mut Tester, end: bool) {
 /// alpha-0 scrim can never sit there eating every body tap after the drawer
 /// visually looks closed.
 ///
-/// Red-check: drop the `.on_tap(move || close_core.close())` wiring from
-/// `open_panel`'s scrim detector in `drawer.rs` — the scrim still mounts
-/// (this test's first two assertions still pass) but the tap does nothing,
-/// so the final mount-check assertion fails (the scrim never unmounts).
+/// Red-check: give the open panel's scrim detector no `on_tap` (the scrim
+/// mounts, and the tap leaves the drawer open).
+/// ```diff
+/// src/drawer.rs
+/// -        scrim_detector = scrim_detector.on_tap(move |_ctx| close_core.close());
+/// +        let _ = close_core;
+/// ```
 pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
@@ -513,9 +518,13 @@ pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
 /// Every other drag test in this file releases *past* 0.5, where both
 /// branches agree and the measured velocity is unobservable.
 ///
-/// Red-check: pass `_settle` a zero velocity on release. It then falls
-/// through to the position branch, and the drawer closes instead — failing
-/// the assertion below.
+/// Red-check: pass `settle` a zero velocity on release (the position decides,
+/// and the drawer closes instead).
+/// ```diff
+/// src/drawer.rs
+/// -                                details.fling_velocity().pixels_per_second.dx
+/// +                                0.0
+/// ```
 pub fn a_fast_release_below_halfway_flings_the_drawer_open_rather_than_snapping_shut() {
     let handle_slot: Rc<RefCell<Option<DrawerHandle>>> = Rc::new(RefCell::new(None));
     let probe = HandleProbe {
@@ -714,6 +723,69 @@ pub fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
         "same retained handle observes resized drag"
     );
     assert_drawer_panel_width(&mut t, 100.0, 400.0);
+    t.finish();
+}
+
+/// An open drawer closes without the swipe by the button its scrim is, and that button says nothing of a gesture inside
+/// the panel: a card dragged there has no other way. A drawer whose scrim does not close it leaves the swipe the one way.
+pub fn a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is() {
+    use flui_protocol::audit::AuditRule;
+    use flui_sdk::widgets::{DragSlot, GestureDetector, Text};
+
+    let slot = Rc::new(RefCell::new(None));
+    let card = GestureDetector::new()
+        .drag(DragSlot::horizontal().on_update(|_, _| {}))
+        .child(Text::new("Card"));
+    let page = light(
+        Scaffold::new()
+            .drawer(Drawer::new().child(card))
+            .body(HandleProbe {
+                slot: Rc::clone(&slot),
+            }),
+    );
+    let mut t = mount(page, 400, 800);
+    let handle = slot.borrow().clone().expect("mounted drawer handle");
+    open(&mut t, false);
+    t.settle();
+    assert!(handle.is_drawer_open());
+    let Err(TestError::AuditFailed { report, .. }) = t.try_audit(&[AuditRule::NoAlternative])
+    else {
+        panic!("the card is dragged and offers nothing");
+    };
+    let found: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.detail.as_str())
+        .collect();
+    assert!(
+        matches!(*found, [one] if one.contains("\"Card\" takes a horizontal drag")),
+        "the card alone is found, not the panel's own drag: {found:#?}"
+    );
+    let names: Vec<String> = t
+        .snapshot()
+        .nodes
+        .iter()
+        .filter_map(|node| node.node().name.clone())
+        .collect();
+    let place = |name: &str| names.iter().position(|read| read == name);
+    assert!(
+        place("Card").is_some() && place("Card") < place("Dismiss"),
+        "a reader meets the panel before the scrim: {names:?}"
+    );
+    t.semantics_action(&find::button("Dismiss"), wire::ActionName::Invoke);
+    t.settle();
+    assert!(!handle.is_drawer_open());
+    t.finish();
+
+    let held = flui_material::DrawerController::new(
+        flui_sdk::view::GlobalKey::new(),
+        flui_material::DrawerAlignment::Start,
+        Drawer::new(),
+    )
+    .is_open(true)
+    .barrier_dismissible(false);
+    let mut t = mount(Theme::new(ThemeData::light(), held), 400, 800);
+    t.expect_finding(AuditRule::NoAlternative, "only the swipe closes it");
     t.finish();
 }
 
@@ -1054,7 +1126,9 @@ pub fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
         ));
         let surfaces = t
             .frame()
-            .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation);
+            .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+                surface.configuration().elevation()
+            });
         let [(panel, cast)] = surfaces.as_slice() else {
             panic!("the drawer mounts one Material surface: {surfaces:?}");
         };

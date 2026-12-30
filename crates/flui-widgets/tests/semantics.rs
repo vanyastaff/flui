@@ -705,6 +705,11 @@ pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children()
 /// Red-check: leave the hit rects in the painter's own coordinates (the clip
 /// leaves none of them where the painter sits, so the region is not visible
 /// and the tap is refused).
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/semantics.rs
+/// -                    transformed_rect(to_root, hit_rect)?
+/// +                    hit_rect
+/// ```
 pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1906,7 +1911,7 @@ fn mounted_configuration(laid: &LaidOut) -> flui_semantics::SemanticsConfigurati
     laid.pipeline_owner().with(|owner| {
         owner
             .render_object::<flui_rendering::layout::Mounted<flui_objects::RenderSemanticsAnnotations>>(id)
-            .map(|render| render.configuration().configuration().clone())
+            .map(|render| render.configuration().configuration().into_owned())
             .expect("the wrapper is a RenderSemanticsAnnotations")
     })
 }
@@ -3416,6 +3421,13 @@ pub(crate) fn authored_properties_and_relations_reach_the_published_node() {
 /// Red-check: let `Semantics::update_render_object` leave the route alone
 /// when the presentation starts collecting (the late tree loses its click
 /// action).
+/// ```diff
+/// src/semantics/annotation.rs
+///          if ctx.collects_semantics() {
+/// +            if shown.is_some() && Self::shown_route(shown).is_none() {
+/// +                return None;
+/// +            }
+/// ```
 pub(crate) fn semantics_turned_on_later_publish_the_tree_of_semantics_on_from_the_start() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use flui_widgets::{Column, RawButton, Text};
@@ -3835,6 +3847,17 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
 /// Red-check: leave `SEMANTICS` out of what a moved `RenderTransform` marks
 /// (the moved nodes keep their old bounds), or keep a subtree whose transform to
 /// the window is not the recorded one (the same).
+/// ```diff
+/// /crates/flui-objects/src/layout/transform.rs
+/// -        picture | RenderUpdateImpact::SEMANTICS
+/// +        picture
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/semantics/kept.rs
+/// -        let mut linear = transform.to_col_major_array();
+/// +        let _ = transform;
+/// +        let mut linear = [0.0_f64; 16];
+/// ```
 pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {
     crate::common::cases::run_cases(
         "moved semantics",
@@ -4088,9 +4111,18 @@ fn a_button_over_a_labelled_image_is_pressed_by_its_name() {
 /// The viewports' content overflows them, so each clips its paint as well as
 /// its semantics while a clip applies.
 ///
-/// Red-check: report no `SEMANTICS` from `RenderClip::set_clip_behavior`
-/// or either viewport's `set_clip_behavior` (the label keeps the hidden
-/// flag of the previous behavior).
+/// Red-check: report no `SEMANTICS` from a clip's change of behavior or from either viewport's
+/// (the label keeps the hidden flag of the previous behavior).
+/// ```diff
+/// /crates/flui-objects/src/proxy/clip.rs
+/// -    } else if (*shown == Clip::None) == (*next == Clip::None) {
+/// +    } else if true {
+/// ```
+/// ```diff
+/// /crates/flui-objects/src/sliver/viewport/core.rs
+/// -        let clips_semantics = (self.clip_behavior == Clip::None) != (clip_behavior == Clip::None);
+/// +        let clips_semantics = false;
+/// ```
 pub(crate) fn a_clip_behavior_switch_republishes_what_the_clip_hides() {
     use flui_painting::paint::Clip;
     use flui_rendering::view::ScrollPosition;

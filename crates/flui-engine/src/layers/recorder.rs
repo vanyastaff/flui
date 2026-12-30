@@ -11,11 +11,11 @@ use flui_painting::paint::Clip;
 use super::{
     dispatcher::LayerDispatcher,
     routing::dispatch_commands,
-    walk::{Item, SceneVisitor, Site, Step, WalkScratch, walk_scene_with_scratch},
+    walk::{Item, SceneVisitor, Site, Step, WalkScratch, address, walk_scene_with_scratch},
 };
 use crate::{
     Error, Result,
-    painter::{ChunkScope, ChunkStart},
+    painter::{Above, ChunkScope, ChunkStart},
     record::{
         budget::ScopeFault,
         cache::{CachePolicy, ChunkOrigin, ChunkSlot},
@@ -285,9 +285,11 @@ impl Recorder<'_, '_> {
     /// Records `chunk`, or replays the recording the cache keeps of it.
     fn record_chunk(&mut self, site: Site<'_>, chunk: &Chunk) {
         let painter = self.backend.painter_mut();
+        let above = painter.go_beneath(chunk.commands());
         let ChunkStart::Record(scope) = painter.begin_chunk(chunk, self.reads) else {
             self.counters.recording_cache_hits =
                 self.counters.recording_cache_hits.saturating_add(1);
+            self.come_up(above);
             return;
         };
         let drawn_at = site.key().filter(|_| chunk.draws_a_native_view());
@@ -313,15 +315,25 @@ impl Recorder<'_, '_> {
             }
             Some(fault) => self.leave_out(site, fault, bounds),
         }
+        self.come_up(above);
     }
 
     /// Records `list`, of which no recording is kept, in a scope of its own (ADR-0463 §1).
     fn record_list(&mut self, site: Site<'_>, list: &DisplayList) {
+        let above = self.backend.painter_mut().go_beneath(list);
         let scope = self.backend.painter_mut().begin_list();
         dispatch_commands(list, self.backend);
         match scope.finish(self.backend.painter_mut(), None) {
             None => (self.backend.painter_mut()).note_recorded_chunk(list.bounds()),
             Some(kind) => self.leave_out(site, kind, list.bounds()),
+        }
+        self.come_up(above);
+    }
+
+    /// Puts back the panes a list was recorded beneath, if it was.
+    fn come_up(&mut self, above: Option<Above>) {
+        if let Some(above) = above {
+            self.backend.painter_mut().come_up(above);
         }
     }
 
@@ -340,7 +352,7 @@ impl Recorder<'_, '_> {
                 self.record_list(site, picture.picture());
                 return Step::Descend;
             }
-            Layer::DecorationMotion(layer) => {
+            Layer::PictureMotion(layer) => {
                 let at = self.backend.painter_mut().track_time();
                 self.record_list(site, &layer.picture_at(at));
                 return Step::SkipSubtree;
@@ -440,6 +452,50 @@ impl Recorder<'_, '_> {
         true
     }
 
+    /// Records the planes of the space at `site` in their parts, by the place of each (ADR-0591 §2);
+    /// `false` where it is no space of planes that cross.
+    ///
+    /// A plane that shows in several parts is recorded for each of them.
+    fn record_crossing(&mut self, site: Site<'_>, item: &Item<'_>) -> bool {
+        let (Site::Entry(version, at), Item::Layer(Layer::Crossing(space))) = (site, item) else {
+            return false;
+        };
+        let Some(node) = version.node(at.node).filter(|_| space.is_space()) else {
+            return false;
+        };
+        let content = node.content();
+        let end = content.scope_end(at.entry.get());
+        let mut parts = Vec::new();
+        let mut next = at.entry.get() + 1;
+        while next < end {
+            let plane = address(at.node, next);
+            next = content.scope_end(next);
+            match content.effect_layer(plane.entry) {
+                Some(Layer::Crossing(layer)) if !layer.is_space() => {
+                    parts.extend(layer.parts().iter().map(|part| (plane, part)));
+                }
+                _ => debug_assert!(false, "BUG: a space of planes holds a plane alone"),
+            }
+        }
+        parts.sort_by_key(|(_, part)| part.place());
+        // The room of the walk around this one is in use.
+        let mut scratch = WalkScratch::default();
+        for (plane, part) in parts {
+            let clips = part.clips().iter().cloned().map(Layer::from);
+            let clips: Vec<_> = clips.collect();
+            for clip in &clips {
+                self.backend.enter_layer(clip);
+            }
+            // Not culled: the clips cut what it holds to the pixels it may change.
+            walk_scene_with_scratch(version, Some(plane), None, &mut scratch, self);
+            self.backend.flush_active_transform();
+            for clip in clips.iter().rev() {
+                self.backend.exit_layer(clip);
+            }
+        }
+        true
+    }
+
     fn exit_layer(&mut self, site: Site<'_>, layer: &Layer) {
         match layer {
             Layer::Follower(_) => {
@@ -473,7 +529,7 @@ impl SceneVisitor for Recorder<'_, '_> {
             return Step::SkipSubtree;
         }
         self.backend.flush_active_transform();
-        if self.record_halves(site, item) {
+        if self.record_halves(site, item) || self.record_crossing(site, item) {
             return Step::SkipSubtree;
         }
         if let Site::Node(version, id) = site {

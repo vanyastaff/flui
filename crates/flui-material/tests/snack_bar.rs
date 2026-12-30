@@ -24,6 +24,7 @@ use flui_material::{
 use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::GestureOptions;
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::geometry::Rect;
 use flui_sdk::painting::styling::Color;
@@ -130,7 +131,9 @@ fn mount_with_scaffolds(scaffolds: Vec<Scaffold>) -> (Tester, ScaffoldMessengerH
 /// mounted, how many, and where, without downcasting to `SnackBarPresenter`.
 fn snack_bar_materials(t: &mut Tester) -> Vec<Rect> {
     t.frame()
-        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation)
+        .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+            surface.configuration().elevation()
+        })
         .into_iter()
         .filter(|(_, elevation)| *elevation == SNACK_BAR_ELEVATION)
         .map(|(surface, _)| surface.rect().expect("a laid-out snack bar"))

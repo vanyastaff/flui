@@ -3,7 +3,7 @@
 //! Its patches meet without a seam, its outer sides are as smooth as a path's, and it is clipped,
 //! faded and blended as a box is.
 
-use std::array::from_fn;
+use std::{array::from_fn, iter};
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::{Layer, LayerTree, OffsetLayer, PictureLayer};
@@ -776,7 +776,8 @@ fn a_mesh_shows_no_more_color_than_its_alpha() {
     }
 }
 
-/// A mesh over a box between pixels ends on the pixels a rectangle ends on.
+/// A mesh over a box between pixels ends on the pixels a rectangle ends on, to the level its dither
+/// adds to black where a card rounds it up, as Metal does.
 #[test]
 fn a_mesh_lands_on_the_pixels_of_a_box() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -791,5 +792,9 @@ fn a_mesh_lands_on_the_pixels_of_a_box() {
     let by_box = shown(&renderer, |canvas| {
         canvas.draw_rect(over, &Paint::fill(black));
     });
-    assert_eq!(by_mesh, by_box);
+    let farthest = iter::zip(by_mesh, by_box).map(|(mesh, solid)| apart(mesh, solid));
+    assert!(
+        farthest.max() <= Some(1),
+        "a pixel is more than the dither away"
+    );
 }

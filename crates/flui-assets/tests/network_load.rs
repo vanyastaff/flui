@@ -91,7 +91,14 @@ fn decode_error_then_recovery() {
 /// With no lanes the load runs where it is polled, and the client needs no
 /// async runtime there: a headless host loads network images.
 ///
-/// Red-check: put back a Tokio reactor check before the request.
+/// Red-check: refuse the request where no Tokio reactor runs.
+/// ```diff
+/// src/image_cache/loads.rs
+/// +    if tokio::runtime::Handle::try_current().is_err() {
+/// +        return Err(ImageLoadErrorKind::Panicked { message: None });
+/// +    }
+///      let url = HttpUrl::try_new(&url).map_err(ImageLoadErrorKind::Http)?;
+/// ```
 fn no_lanes() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
@@ -475,6 +482,14 @@ const OTHER_PNG: &[u8] = include_bytes!("fixtures/tiny_5x3.png");
 ///
 /// Red-check: key network sources by URL alone (each load gets the image
 /// of the client that fetched first).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                authority: http.authority(),
+/// +                authority: {
+/// +                    static FIRST: std::sync::OnceLock<HttpAuthority> = std::sync::OnceLock::new();
+/// +                    FIRST.get_or_init(|| http.authority()).clone()
+/// +                },
+/// ```
 #[test]
 fn one_cache_keeps_two_clients_images_of_one_url_apart() {
     for in_flight in [false, true] {

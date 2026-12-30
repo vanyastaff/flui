@@ -36,6 +36,7 @@
 
 mod attach;
 pub(crate) mod capture;
+mod emulated;
 mod error;
 pub mod find;
 pub mod gesture;
@@ -62,6 +63,7 @@ pub(crate) use tester::Step;
 
 pub use capture::{MissingName, StepCapture};
 
+pub use emulated::Emulated;
 pub use error::{Diagnosis, TestError};
 pub use find::Find;
 /// The device pixels of a logical one, as [`WindowSpec::scale`] takes them.
@@ -82,6 +84,8 @@ pub use flui_protocol::input::{Direction, TypeMode};
 pub use flui_protocol::inspect::{InspectLevel, InspectValue};
 /// What a [`Find`] is made of where no function of [`find`] says it.
 pub use flui_protocol::locator::{Locator, Pick, TextMatch};
+/// The motion preference [`Emulated::motion`] takes.
+pub use flui_protocol::native_recording::Motion;
 /// What [`find::role`] looks for, and what [`Tester::semantics_action`] asks an element for.
 pub use flui_protocol::wire::{ActionName, Role};
 pub use gesture::Gesture;

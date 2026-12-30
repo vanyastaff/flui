@@ -52,8 +52,18 @@ fn full_draws(slots: &ScriptedSlots, from: usize) -> usize {
 /// window rests, and its next change asks again.
 ///
 /// Red-check: take the slot's word in no `RasterSlot::settle_picture`, and the window rests with
-/// its text cut; ask with `mark_primary_needs_full_repaint`, whose frame is a new scene, and the
-/// window never rests while each draw leaves glyphs out.
+/// its text cut; ask for the redraw with `mark_primary_needs_full_repaint`, whose frame is a new
+/// scene, and the window never rests while each draw leaves glyphs out.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -        let owed = (self.host.try_read(|host| host.take_redraw_owed(address))).unwrap_or(false);
+/// +        let owed = (self.host.try_read(|host| host.take_redraw_owed(address))).unwrap_or(false) && false;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            caught.contain(|| ui_runtime.redraw_primary_scene());
+/// +            caught.contain(|| ui_runtime.mark_primary_needs_full_repaint());
+/// ```
 #[test]
 fn a_window_whose_frame_left_glyphs_out_draws_its_scene_once_more() {
     for placement in [RasterPlacement::Inline, RasterPlacement::Threaded] {

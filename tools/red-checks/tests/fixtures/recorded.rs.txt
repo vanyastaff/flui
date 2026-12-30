@@ -1,0 +1,11 @@
+/// Red-check: count one more.
+/// ```diff
+/// src/lib.rs
+/// -1
+/// +2
+/// ```
+fn counts() {
+    assert_eq!(crate::ONE, 1);
+}
+
+pub const CASES: [(&str, fn()); 1] = [("counts", counts)];

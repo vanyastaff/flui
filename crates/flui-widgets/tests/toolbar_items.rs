@@ -69,6 +69,16 @@ fn shown(t: &mut Tester) -> Vec<String> {
 ///
 /// Red-check: report no split (`hidden` stays empty); listen to no
 /// controller given (the column never shows).
+/// ```diff
+/// src/text/selection_menu/toolbar_items.rs
+/// -        self.inner.split.hidden()
+/// +        0..0
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar_items.rs
+/// -        let controller = self.in_use().clone();
+/// +        let controller = self.own.clone();
+/// ```
 pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
     let controller = ToolbarItemsController::new();
     let offered: Rc<RefCell<Vec<Range<usize>>>> = Rc::default();
@@ -111,6 +121,10 @@ pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
 ///
 /// Red-check: keep the expanded state across the change of items (the
 /// column still shows).
+/// ```diff
+/// src/text/selection_menu/toolbar_items.rs
+/// -            self.own.inner.expanded.set(false);
+/// ```
 pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_change() {
     let mut t = mount(ToolbarItems::new(items(3)));
     let row = shown(&mut t);
@@ -148,6 +162,11 @@ pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_chan
 ///
 /// Red-check: build the row without `ExcludeFocus` (the item's node takes
 /// the focus).
+/// ```diff
+/// src/text/selection_menu/toolbar_items.rs
+/// -        ExcludeFocus::new(ToolbarRow {
+/// +        (ToolbarRow {
+/// ```
 pub(crate) fn nothing_in_a_toolbar_takes_the_focus() {
     let node = FocusNode::with_debug_label("item");
     let focusable = Focus::new(SizedBox::new(40.0, 20.0))

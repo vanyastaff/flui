@@ -1315,7 +1315,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
 /// Measures GPU fragment pass time at 1920x1080 (`Rgba16Float`, `headroom = 4.0`,
 /// `W = 1.0`) for a plain SDR image against a one-channel and a three-channel
 /// gain-mapped Ultra HDR image, through `GpuTimestamps` (`GpuFrameTime` on the
-/// 2D image pass and `PassTime` on `CardScene3d`'s opaque pass).
+/// 2D image pass and `GpuPassTime` on `CardScene3d`'s opaque pass).
 #[test]
 fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
     use flui_foundation::{FrameEpoch, geometry::Matrix4};
@@ -1482,7 +1482,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         gain3_2d.push(run_2d(&gain_3ch, false));
     }
 
-    // Also measure `CardScene3d` projective card pass time directly via `PassTime`.
+    // Also measure `CardScene3d` projective card pass time directly via `GpuPassTime`.
     ring.arm_pass_scopes(true);
     let card_placement = |img: &Image| {
         let card = Card3d::from_image(img.clone(), f64::from(w), f64::from(h), Matrix4::IDENTITY);
@@ -1516,12 +1516,12 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
             .expect("poll card draw");
         ring.collect();
         let _ = ring.take();
-        let (_, passes) = ring.take_pass_times();
+        let passes = ring.take_pass_times().expect("the pass is read").passes;
         passes
             .into_iter()
             .find(|p| p.label == "CardScene3d Opaque Depth Pass")
             .expect("CardScene3d Opaque Depth Pass timed")
-            .gpu
+            .spent()
     };
 
     for _ in 0..warmup {

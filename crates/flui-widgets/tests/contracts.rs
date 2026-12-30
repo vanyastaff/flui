@@ -311,6 +311,7 @@ fn many_line_editing() {
             ("editable_text_lines::up_and_down_keep_their_column_and_end_by_platform", crate::editable_text_lines::up_and_down_keep_their_column_and_end_by_platform),
             ("editable_text_lines::up_and_down_step_out_of_a_selection_by_platform", crate::editable_text_lines::up_and_down_step_out_of_a_selection_by_platform),
             ("editable_text_lines::word_keys_show_no_word_of_an_obscured_field", crate::editable_text_lines::word_keys_show_no_word_of_an_obscured_field),
+            ("editable_text_lines::control_and_an_arrow_go_by_word_and_by_paragraph", crate::editable_text_lines::control_and_an_arrow_go_by_word_and_by_paragraph),
             ("editable_text_lines::a_double_click_on_an_empty_line_selects_no_line_break", crate::editable_text_lines::a_double_click_on_an_empty_line_selects_no_line_break),
             ("editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line", crate::editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line),
             ("editable_text_lines::shift_selects_to_the_ends_by_platform", crate::editable_text_lines::shift_selects_to_the_ends_by_platform),
@@ -348,6 +349,10 @@ fn undo_and_redo() {
                 "editable_text_history::a_step_is_a_word_a_paste_or_a_run_of_deletions",
                 crate::editable_text_history::a_step_is_a_word_a_paste_or_a_run_of_deletions
                     as fn(),
+            ),
+            (
+                "editable_text_history::a_word_typed_over_a_selection_is_one_step",
+                crate::editable_text_history::a_word_typed_over_a_selection_is_one_step,
             ),
             (
                 "editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo",
@@ -442,6 +447,76 @@ fn spelling_of_a_field() {
             (
                 "editable_text_spelling::a_menu_waits_for_the_spellings_a_moment",
                 crate::editable_text_spelling::a_menu_waits_for_the_spellings_a_moment,
+            ),
+        ],
+    );
+}
+
+/// What a run of clicks and a Shift+click select in an `EditableText`.
+#[test]
+fn text_field_clicks() {
+    run_cases(
+        "text_field_clicks",
+        &[
+            (
+                "editable_text_clicks::a_third_click_selects_a_paragraph_or_a_line",
+                crate::editable_text_clicks::a_third_click_selects_a_paragraph_or_a_line as fn(),
+            ),
+            (
+                "editable_text_clicks::a_third_click_in_a_field_of_one_line_selects_all_of_it",
+                crate::editable_text_clicks::a_third_click_in_a_field_of_one_line_selects_all_of_it,
+            ),
+            (
+                "editable_text_clicks::a_late_or_a_distant_click_begins_a_run_again",
+                crate::editable_text_clicks::a_late_or_a_distant_click_begins_a_run_again,
+            ),
+            (
+                "editable_text_clicks::a_drag_goes_on_by_what_the_clicks_selected",
+                crate::editable_text_clicks::a_drag_goes_on_by_what_the_clicks_selected,
+            ),
+            (
+                "editable_text_clicks::a_click_with_shift_extends_the_selection",
+                crate::editable_text_clicks::a_click_with_shift_extends_the_selection,
+            ),
+            (
+                "editable_text_clicks::a_break_does_not_end_what_a_third_click_selects_in_one_line",
+                crate::editable_text_clicks::a_break_does_not_end_what_a_third_click_selects_in_one_line,
+            ),
+            (
+                "editable_text_clicks::a_click_with_shift_after_a_click_is_no_double_click",
+                crate::editable_text_clicks::a_click_with_shift_after_a_click_is_no_double_click,
+            ),
+            (
+                "editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing",
+                crate::editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing,
+            ),
+            (
+                "editable_text_clicks::a_third_click_selects_in_a_text_its_commit_cut_short",
+                crate::editable_text_clicks::a_third_click_selects_in_a_text_its_commit_cut_short,
+            ),
+            (
+                "editable_text_clicks::a_finger_that_slides_ends_the_run",
+                crate::editable_text_clicks::a_finger_that_slides_ends_the_run,
+            ),
+            (
+                "editable_text_clicks::a_drag_by_paragraph_past_the_edge_scrolls",
+                crate::editable_text_clicks::a_drag_by_paragraph_past_the_edge_scrolls,
+            ),
+            (
+                "editable_text_clicks::a_press_taken_away_ends_the_run",
+                crate::editable_text_clicks::a_press_taken_away_ends_the_run,
+            ),
+            (
+                "editable_text_clicks::a_second_fingers_double_tap_leaves_the_first_ones_drag",
+                crate::editable_text_clicks::a_second_fingers_double_tap_leaves_the_first_ones_drag,
+            ),
+            (
+                "editable_text_clicks::a_finger_drags_by_word_after_a_double_tap",
+                crate::editable_text_clicks::a_finger_drags_by_word_after_a_double_tap,
+            ),
+            (
+                "editable_text_clicks::a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls",
+                crate::editable_text_clicks::a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls,
             ),
         ],
     );
@@ -563,6 +638,8 @@ fn text_editing() {
             ("editable_text::text_store::editable_paint_places_long_text_under_the_viewport_clip", crate::editable_text::text_store::editable_paint_places_long_text_under_the_viewport_clip),
             ("editable_text_clipboard::copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed", crate::editable_text_clipboard::copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed),
             ("editable_text_clipboard::a_cut_deletes_only_what_the_clipboard_took", crate::editable_text_clipboard::a_cut_deletes_only_what_the_clipboard_took),
+            ("editable_text_clipboard::insert_and_delete_reach_the_clipboard_outside_apple", crate::editable_text_clipboard::insert_and_delete_reach_the_clipboard_outside_apple),
+            ("editable_text_clipboard::alt_and_an_arrow_are_left_to_the_route_outside_apple", crate::editable_text_clipboard::alt_and_an_arrow_are_left_to_the_route_outside_apple),
             ("editable_text_clipboard::a_cut_the_application_alone_keeps_deletes_and_pastes_back", crate::editable_text_clipboard::a_cut_the_application_alone_keeps_deletes_and_pastes_back),
             ("editable_text_clipboard::a_cut_answered_after_its_field_left_deletes_nothing", crate::editable_text_clipboard::a_cut_answered_after_its_field_left_deletes_nothing),
             ("editable_text_clipboard::paste_rechecks_focus_after_committing_composition", crate::editable_text_clipboard::paste_rechecks_focus_after_committing_composition),
@@ -752,6 +829,11 @@ fn pointer_and_gesture_recognition() {
 ///
 /// Red-check: drop the settling step from the runtime's frame — the removed
 /// field stays primary until the next input, and the removal rows fail.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame.rs
+/// -        if Self::settle_orphaned_focus(presentation) {
+/// +        if false {
+/// ```
 #[test]
 fn focus_survives_rebuild_and_moves_on_removal() {
     run_cases(
@@ -1035,6 +1117,7 @@ fn editable_text_handles() {
             ("editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end", crate::editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end),
             ("editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks", crate::editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks),
             ("editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier", crate::editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier),
+            ("editable_text_handles::a_double_taps_drag_shows_the_magnifier_and_then_the_handles", crate::editable_text_handles::a_double_taps_drag_shows_the_magnifier_and_then_the_handles),
             ("editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles", crate::editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles),
             ("editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse", crate::editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse),
             ("editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it", crate::editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it),
@@ -1245,6 +1328,13 @@ fn selection_area_input() {
             ("selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss", crate::selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss),
             ("selection_area_input::a_panicking_listener_keeps_what_the_keys_remember", crate::selection_area_input::a_panicking_listener_keeps_what_the_keys_remember),
             ("selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled", crate::selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled),
+            ("selection_area_input::a_drag_in_a_field_selects_nothing_in_the_area_around_it", crate::selection_area_input::a_drag_in_a_field_selects_nothing_in_the_area_around_it),
+            ("selection_area_keys::each_platform_has_its_keys_to_an_end_and_by_word", crate::selection_area_keys::each_platform_has_its_keys_to_an_end_and_by_word),
+            ("selection_area_keys::an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right", crate::selection_area_keys::an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right),
+            ("selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction", crate::selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction),
+            ("selection_area_keys::the_end_a_key_moved_to_its_side_moves_next", crate::selection_area_keys::the_end_a_key_moved_to_its_side_moves_next),
+            ("selection_area_keys::an_end_at_a_wrap_stays_on_its_line", crate::selection_area_keys::an_end_at_a_wrap_stays_on_its_line),
+            ("selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places", crate::selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places),
         ],
     );
 }
@@ -1906,6 +1996,7 @@ fn animation_and_visibility() {
             ("implicit_animations::container_refused_property_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_property_motion_preserves_the_admitted_goals),
             ("implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix", crate::implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix),
             ("implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals),
+            ("implicit_animations::container_refused_decoration_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_decoration_motion_preserves_the_admitted_goals),
             ("implicit_animations::an_absent_container_transform_owns_no_frame_registration", crate::implicit_animations::an_absent_container_transform_owns_no_frame_registration),
             ("implicit_animations::container_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::container_registry_migration_finishes_before_a_wake_failure),
             ("implicit_animations::align_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::align_registry_migration_finishes_before_a_wake_failure),
@@ -2752,6 +2843,32 @@ fn motion_tracks() {
             (
                 "motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests",
                 crate::motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests,
+            ),
+        ],
+    );
+}
+
+/// A text an input method composes, and what else acts on the field meanwhile.
+#[test]
+fn text_field_composing() {
+    run_cases(
+        "text_field_composing",
+        &[
+            (
+                "editable_text_composing::a_key_leaves_a_composition_or_edits_its_text",
+                crate::editable_text_composing::a_key_leaves_a_composition_or_edits_its_text as fn(),
+            ),
+            (
+                "editable_text_composing::a_selection_made_with_the_mouse_commits_a_composition",
+                crate::editable_text_composing::a_selection_made_with_the_mouse_commits_a_composition,
+            ),
+            (
+                "editable_text_composing::a_text_the_application_sets_ends_a_composition",
+                crate::editable_text_composing::a_text_the_application_sets_ends_a_composition,
+            ),
+            (
+                "editable_text_composing::the_focus_that_leaves_commits_a_composition_as_one_step",
+                crate::editable_text_composing::the_focus_that_leaves_commits_a_composition_as_one_step,
             ),
         ],
     );

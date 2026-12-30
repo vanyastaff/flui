@@ -155,7 +155,11 @@ impl RenderBox for FullOpacity {
 
 /// A leaf that paints with `paint`.
 fn leaf(paint: impl Fn(&mut CustomPaintContext<'_>) + 'static) -> TreeNode {
-    box_node(RenderCustomPaint::new(Some(draw(paint)), None, area_size()))
+    box_node(Mounted::new(RenderCustomPaint::new(
+        Some(draw(paint)),
+        None,
+        area_size(),
+    )))
 }
 
 /// A node that paints `behind`, then its `child`, then `over`.
@@ -164,11 +168,11 @@ fn around(
     child: TreeNode,
     over: impl Fn(&mut CustomPaintContext<'_>) + 'static,
 ) -> TreeNode {
-    box_node(RenderCustomPaint::new(
+    box_node(Mounted::new(RenderCustomPaint::new(
         Some(draw(behind)),
         Some(draw(over)),
         area_size(),
-    ))
+    )))
     .child(child)
 }
 
@@ -1428,11 +1432,11 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             Expect::Meets(4.5),
         ),
         (
-            "a text under a leader is read where the scene draws it: shifted by the leader's offset",
+            "a text in a leader is drawn where the padding moves it, and read there",
             around(
                 |ctx| {
                     ctx.canvas().draw_rect(
-                        Rect::from_ltrb(200.0, 0.0, 300.0, 80.0),
+                        Rect::from_ltrb(100.0, 0.0, 200.0, 80.0),
                         &Paint::fill(Color::WHITE),
                     );
                 },
@@ -1455,10 +1459,10 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(follow))).child(box_node(
-                            RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
+                            Mounted::new(RenderCustomPaint::new(None, None, Size::new(40.0, 40.0))),
                         )),
                     )
                     .child(

@@ -35,7 +35,7 @@
 | TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect` и `expect_soft` удалены, общие сценарии драйвера (`tests/scenarios.rs`) идут через `Tester::attach_any`; нет: в `crates/flui-driver/src` остались `window.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; `flui test --goldens` и `--bless` (`crates/flui-cli/tests/cli_test_goldens.rs`); нет: цель `golden` `flui-material`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
-| TP21 | Устойчивость: `strategy`, `model`, `proptest!` | частично | модель редактирования текста `crates/flui-widgets/tests/editing_model.rs` (без композиции: её ведёт только хранилище поля) и модель стека `Router` с оболочками и всплывающими окнами `crates/flui-widgets/tests/router_model.rs` (без охраны, блокировщиков и веток); нет: модулей `strategy` в китах, `flui_testing::model` над `Tester`, ночной фаззинг-цели |
+| TP21 | Устойчивость: `strategy`, модели, `proptest!` | частично | модель редактирования текста `crates/flui-widgets/tests/editing_model.rs` (без композиции: её ведёт только хранилище поля) и модель стека `Router` с оболочками, всплывающими окнами, охраной переходов и блокировщиками `crates/flui-widgets/tests/router_model.rs`, модель вкладок `Branches` `crates/flui-widgets/tests/branches_model.rs` и модель ленивых списков и сетки `crates/flui-widgets/tests/list_model.rs`; все четыре и журнал композиции ночью проходят в 64 раза больше сценариев (задание `models` в `fuzz.yml`); модуль `strategy` в ките `flui-rendering` (ограничения бокса; три контракта каждого типа на случайных ограничениях, `any_constraints.rs`); в китах `flui-foundation` и `flui-painting` модуля нет, пока его некому использовать; общего типажа `Model` не будет: то, что у пяти моделей общее, уже держит `flui_foundation::testing::goals` |
 | TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
 
 Разделы и подтверждения сделанных задач лежат в этом файле на коммите 0afed8f:
@@ -261,9 +261,9 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 ### TP21. Устойчивость
 
-- **Что:** модули `strategy` в китах `flui-foundation`, `flui-painting`, `flui-rendering`; `model`;
+- **Что:** модули `strategy` в китах `flui-foundation`, `flui-painting`, `flui-rendering`;
   32 блока `proptest!` на общих стратегиях; первые модели на редактировании текста и стеке
-  `Router`; та же модель как ночная фаззинг-цель.
+  `Router`; ночью те же модели проходят в 64 раза больше сценариев.
 - **Проверка:** подложенный дефект воспроизводится по напечатанному зерну и сжимается за 1 024
   прогона.
 

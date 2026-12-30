@@ -68,7 +68,7 @@ pub struct RenderTheater {
     /// onstage: the entries under a modal one.
     blocked_from_semantics: usize,
     /// Cached at layout so `hit_test` — which has no `child_count()` — can bound
-    /// its reverse walk. Same trick as [`RenderStack`](super::RenderStack).
+    /// its reverse walk.
     child_count: usize,
     reported_baselines: [Option<f64>; 2],
 }

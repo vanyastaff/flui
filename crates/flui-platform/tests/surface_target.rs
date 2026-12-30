@@ -77,7 +77,7 @@ impl PlatformHaptics for OwnerLocalCapability {
 }
 
 impl PlatformSystemChrome for OwnerLocalCapability {
-    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, _: SystemBar, _: Option<SystemUiOverlayStyle>) {
         self.calls.set(self.calls.get() + 1);
     }
 }
@@ -137,7 +137,7 @@ fn owner_local_window_capabilities_need_no_thread_bounds() {
 
     text.set_ime_allowed(true);
     haptics.perform(HapticFeedback::SelectionClick);
-    chrome.set_overlay_style(SystemBar::Status, SystemUiOverlayStyle::Dark);
+    chrome.set_overlay_style(SystemBar::Status, Some(SystemUiOverlayStyle::Dark));
     nav.set_state(&SystemNavigationState::new(true, Some("/".to_owned())));
     assert_eq!(drag.start_timing(), OsDragStart::OnLeavingWindow);
     transport.conclude_drop(DataTransferId::new(1), DropConclusion::Taken);

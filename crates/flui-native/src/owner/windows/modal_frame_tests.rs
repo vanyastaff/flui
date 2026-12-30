@@ -143,6 +143,14 @@ fn a_due_turn_deadline_wakes_the_owner_from_a_modal_loop() {
 /// panic of the drag loop's delivery) leaves the pacing asking again, not
 /// stuck delivering: a request after it still sets the clock. Red-check: drop
 /// the unwind guard, and the timer stays `Delivering` after the panic.
+/// ```diff windows
+/// src/owner/windows/modal_loop.rs
+/// -            Outcome::Unwound => {
+/// -                timer = PaceTimer::Stopped;
+/// -                timer.ask_again(now)
+/// -            }
+/// +            Outcome::Unwound => return,
+/// ```
 #[test]
 fn a_delivery_that_panics_leaves_the_pacing_asking_again() {
     use super::modal_loop::{ModalLoops, ModalPacing};

@@ -326,6 +326,7 @@ impl<C: Clone> NativeViews<C> {
                 NativeViewCommand::Unfocus(id) => {
                     self.take_keyboard(host, id);
                     self.forget(|of, report| of == id && *report == NativeViewReport::Focused);
+                    self.run(host, id, failure, MountedNativeView::unfocus);
                 }
                 NativeViewCommand::ShowToReaders(id, does) => {
                     if let Some(container) = self.with_held(id, |held| held.container.clone()) {

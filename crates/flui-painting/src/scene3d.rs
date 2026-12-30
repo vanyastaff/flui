@@ -12,6 +12,8 @@
 //!   transparency, and optional [`FragmentShader`](crate::paint::FragmentShader)s.
 
 mod alpha;
+mod bent;
+mod bent_rays;
 mod bvh;
 mod camera;
 mod environment_map;
@@ -19,12 +21,14 @@ mod glb;
 mod light;
 mod mesh;
 mod model;
+mod morph;
 mod placement;
 mod radiance;
 mod scene;
 mod shown;
 mod skin;
 mod surface;
+mod vertex_color;
 
 pub use alpha::AlphaMode;
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
@@ -33,7 +37,8 @@ pub use environment_map::EnvironmentMap;
 pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
 pub use light::{MAX_PUNCTUAL_LIGHTS, PointLight3d, PunctualLight3d, SpotLight3d};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
-pub use model::{Animation3d, Model3d};
+pub use model::{Animation3d, Model3d, ModelPart3d, ModelPose3d};
+pub use morph::{MorphTarget3d, MorphWeights3d, VertexOffset3d};
 pub use radiance::{EnvironmentMapError, RadianceSh9};
 pub use scene::{
     Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
@@ -42,3 +47,4 @@ pub use scene::{
 pub use shown::ShownPart;
 pub use skin::{SkinPose3d, VertexJoints};
 pub use surface::{LayerSurface, MeshSurfaceId};
+pub use vertex_color::VertexColor3d;

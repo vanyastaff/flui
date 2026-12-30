@@ -299,8 +299,12 @@ fn disk_survives_fresh_platform() {
 /// refuses that name, for reading and copying as well as writing, and the
 /// value stays as the engine left it.
 ///
-/// Red-check: hand widgets the host's storage itself in
-/// `HostStorageProvider::provide` and the widget's publish replaces the value.
+/// Red-check: hand widgets the host's storage itself, and the widget's publish replaces the value.
+/// ```diff
+/// src/app/capability.rs
+/// -    Arc::new(WidgetStorage(Arc::clone(storage)))
+/// +    Arc::clone(storage)
+/// ```
 fn pipeline_cache_refused_to_widgets() {
     let app = directory("pipeline-cache-storage");
     let platform = HeadlessPlatform::new();

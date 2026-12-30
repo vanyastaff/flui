@@ -1,5 +1,5 @@
 //! One owner-local animation sample a render object reads instead of its
-//! animation: what the skeleton and the tree sliver hold in place of a `Tracked` field.
+//! animation: what the tree sliver holds in place of a `Tracked` field.
 //!
 //! The animation is read only in `attach` and in the tick listener; layout,
 //! paint and hit-testing read the cached sample, so no user `Animation::value`
@@ -244,5 +244,107 @@ mod tests {
         );
         assert!(!cell.undelivered.get(), "and settled");
         assert_eq!(*cell.value.borrow(), 0.5, "a new reading is still refused");
+    }
+
+    // The tree sliver's reveals read through this type as they tick. A sample accepted while its
+    // wake failed is delivered at the next notification, whatever that one reads: a value the
+    // owner refuses, or nothing, since the read panics.
+    #[test]
+    fn an_owed_delivery_is_retried_whatever_the_next_read_gives() {
+        for read in [|_| f64::NAN, |_: f64| -> f64 { panic!("the read fails") }] {
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&wakes);
+            let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+            let anchor = owner.insert(Box::new(crate::RenderColoredBox::red(10.0, 10.0))
+                as Box<dyn flui_rendering::traits::RenderObject<BoxProtocol>>);
+            let handle = owner
+                .local_render_invalidation_handle(anchor)
+                .expect("just-inserted id must be live");
+            let controller = AnimationController::builder(Duration::from_millis(100)).build();
+            let parent: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
+            let halves = Halves(read);
+            let animation = flui_animation::Animatable::animate(halves, parent);
+            let mut sample =
+                AnimationSample::new(ProxyAnimation::new(Rc::new(animation)), 0.0, |value| {
+                    value.is_finite()
+                });
+            sample.attach(&handle, RenderUpdateImpact::PAINT);
+            owner.set_on_need_visual_update(move || {
+                assert_ne!(
+                    counted.fetch_add(1, Ordering::SeqCst),
+                    0,
+                    "the first wake fails"
+                );
+            });
+            let turn = |to: f64| {
+                flui_foundation::panic::catch(|| {
+                    controller.set_value(to).expect("no build is running");
+                })
+            };
+            assert!(turn(0.4).is_err());
+            let _ = turn(0.9);
+            assert_eq!(wakes.load(Ordering::SeqCst), 2);
+            assert_eq!(sample.get(), 0.4);
+        }
+    }
+
+    // A sample published while the wake of the one before it runs rides that wake, and is owed as
+    // long as it is: where the wake fails, the same value asks again.
+    #[test]
+    fn a_sample_published_in_a_wake_that_fails_stays_owed() {
+        thread_local! {
+            static TICKED: RefCell<Option<AnimationController>> = const { RefCell::new(None) };
+        }
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let anchor = owner.insert(Box::new(crate::RenderColoredBox::red(10.0, 10.0))
+            as Box<dyn flui_rendering::traits::RenderObject<BoxProtocol>>);
+        let handle = owner
+            .local_render_invalidation_handle(anchor)
+            .expect("just-inserted id must be live");
+        let controller = AnimationController::builder(Duration::from_millis(100)).build();
+        let mut sample = AnimationSample::new(
+            ProxyAnimation::new(Rc::new(controller.clone()) as Rc<dyn Animation<f64>>),
+            0.0,
+            |_| true,
+        );
+        sample.attach(&handle, RenderUpdateImpact::PAINT);
+        TICKED.set(Some(controller.clone()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        owner.set_on_need_visual_update(move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                TICKED.with_borrow(|ticked| {
+                    let controller = ticked.as_ref().expect("set above");
+                    controller.set_value(0.5).expect("no build is running");
+                });
+                panic!("the first wake fails");
+            }
+        });
+        let ticked = flui_foundation::panic::catch(|| {
+            controller.set_value(0.4).expect("no build is running");
+        });
+        assert!(ticked.is_err());
+        TICKED.set(None);
+        assert_eq!((sample.get(), wakes.load(Ordering::SeqCst)), (0.5, 1));
+        refresh(
+            &sample.proxy,
+            &sample.cell,
+            |_| true,
+            &handle,
+            RenderUpdateImpact::PAINT,
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    }
+
+    /// Progress as it is up to a half, and past it what the function gives.
+    #[derive(Debug, Clone, Copy)]
+    struct Halves(fn(f64) -> f64);
+
+    impl flui_animation::Animatable for Halves {
+        type Value = f64;
+
+        fn transform(&self, t: f64) -> f64 {
+            if t > 0.5 { (self.0)(t) } else { t }
+        }
     }
 }

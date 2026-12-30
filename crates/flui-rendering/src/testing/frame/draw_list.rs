@@ -3,7 +3,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect};
 use flui_layer::{
-    BoundaryContent, DecorationMotionLayer, Entry, EntryAddress, EntryIndex, Layer, MeshTrack,
+    BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, MeshTrack, PictureMotionLayer,
     SceneNodeId, SceneVersion, TrackTime,
 };
 use flui_painting::styling::{Color, MeshGradient};
@@ -224,7 +224,7 @@ struct Place<'a> {
     /// The motion of the mesh gradients in it.
     mesh: Option<&'a MeshTrack>,
     /// What draws in place of the commands in it.
-    decoration: Option<&'a DecorationMotionLayer>,
+    picture: Option<&'a PictureMotionLayer>,
 }
 
 impl<'a> Place<'a> {
@@ -264,8 +264,8 @@ impl<'a> Place<'a> {
                 place.mesh = Some(layer.track());
                 None
             }
-            Layer::DecorationMotion(layer) => {
-                place.decoration = Some(layer);
+            Layer::PictureMotion(layer) => {
+                place.picture = Some(layer);
                 None
             }
             _ => None,
@@ -363,7 +363,7 @@ fn walk(
         tint: None,
         clip: None,
         mesh: None,
-        decoration: None,
+        picture: None,
     };
     let mut commands = Vec::new();
     let mut stack: Vec<Open<'_>> = open(version, node, root).into_iter().collect();
@@ -410,8 +410,8 @@ fn walk(
                     && selects(chunk.owner())
                 {
                     let at = at.unwrap_or(TrackTime::REST);
-                    let decoration = under.decoration.map(|layer| layer.picture_at(at));
-                    let drawn = decoration.as_ref().unwrap_or(chunk.commands());
+                    let picture = under.picture.map(|layer| layer.picture_at(at));
+                    let drawn = picture.as_ref().unwrap_or(chunk.commands());
                     commands.extend(drawn.iter().map(|command| {
                         let mut command = command.to_buf();
                         command.transform = under.space * command.transform;

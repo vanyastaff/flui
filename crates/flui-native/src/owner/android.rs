@@ -409,6 +409,15 @@ mod tests {
     /// served it from a request that reached nothing. The window takes only a
     /// `CountedDelivery`, so this is the delivery it holds. Red-check: build
     /// the delivery with `WindowDelivery::new`.
+    /// ```diff
+    /// src/owner/android.rs
+    /// -        CountedDelivery(WindowDelivery::counting_frames(
+    /// -            handler,
+    /// -            capabilities,
+    /// -            frames,
+    /// -        ))
+    /// +        CountedDelivery(WindowDelivery::new(handler, capabilities))
+    /// ```
     #[test]
     fn a_window_frame_raises_the_loop_count() {
         use flui_platform::input::capabilities::InputCapabilities;

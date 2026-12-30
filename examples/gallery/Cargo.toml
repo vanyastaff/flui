@@ -21,41 +21,25 @@ name = "gallery_it"
 path = "tests/main.rs"
 
 [dependencies]
-# `images` decodes the `Image::memory` stories' bytes; `web-page` has the engine of `WebView`'s page.
-flui = { path = "../..", features = ["material", "cupertino", "images", "web-page"] }
+# `images` decodes the `Image::memory` stories' bytes; `web-page` and `video` have the engines of the pages
+# of `WebView` and `VideoView`.
+flui = { path = "../..", features = ["material", "cupertino", "images", "video", "web-page"] }
 
-# The page of `NativeView` brings an `iframe` of its own.
+# The page of `NativeView` brings a field of the browser's.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = [
-    "Document",
-    "Element",
-    "EventTarget",
-    "HtmlElement",
-    "HtmlIFrameElement",
-    "Node",
-] }
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlElement", "Node"] }
 
-# The same page in Edge's web view.
-[target.'cfg(windows)'.dependencies]
-webview2-com = "0.39.1"
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_DirectComposition",
-    "Win32_UI_Controls",
-    "Win32_UI_WindowsAndMessaging",
-] }
-windows-numerics = { workspace = true }
-
-# And in `WebKit`'s.
+# And AppKit's or UIKit's control for a date.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["std", "NSObject", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = [
     "std",
     "objc2-core-foundation",
+    "NSControl",
+    "NSDatePicker",
     "NSResponder",
     "NSView",
     "NSWindow",
@@ -65,12 +49,21 @@ objc2-app-kit = { workspace = true, features = [
 objc2-ui-kit = { workspace = true, features = [
     "std",
     "objc2-core-foundation",
+    "UIControl",
+    "UIDatePicker",
     "UIResponder",
     "UIView",
 ] }
 
 [dev-dependencies]
-flui = { path = "../..", features = ["material", "cupertino", "images", "testing", "web-page"] }
+flui = { path = "../..", features = [
+    "material",
+    "cupertino",
+    "images",
+    "testing",
+    "video",
+    "web-page",
+] }
 # `tests/coverage.rs` reads `coverage.toml`.
 toml.workspace = true
 

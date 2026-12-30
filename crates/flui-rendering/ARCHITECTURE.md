@@ -20,7 +20,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
-| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. Two kinds of children are built, `Through` and `One`, whose layout is one `BoxLayout` body ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
+| Render objects written as a configuration | [`src/layout.rs`](src/layout.rs), [`src/layout/`](src/layout/) | `Render`, the derived `RenderConfig`, `Hooks` and `Mounted`, the node the tree holds. The kinds of children built are `Through`, with `Through<Kept>` for a sliver, and `One` and `Many`, whose layout is one `BoxLayout` body ([ADR-0521](../../docs/adr/ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)). |
 | Concrete render objects | [`flui-objects`](../flui-objects/src/) crate | `Padding`, `Center`, `ColoredBox`, `Flex`, `Opacity`, `SizedBox`, `Transform`, …; this crate keeps only the protocol/pipeline machinery. |
 | Compositing layers | `flui-layer` crate | A sibling crate per the layered DAG ([`docs/architecture.md`](../../docs/architecture.md)). |
 
@@ -106,7 +106,7 @@ with `Children = Through` (`src/layout/`, ADR-0521 §1, §3, §6), not a `Render
 of its own. `Mounted<T>` implements `RenderObject` for both protocols, so it serves a box tree and a
 sliver tree from one declaration and has no forwarding to leave out. `T::HOOKS` adds what the type
 does beyond that. A hook answers both trees alike. A sliver is hit in its hit test extent and has
-no shape or area of its own, so a type with `clip`, `hit_shape`, `hit_self`, `hit_area` or
+no shape or area of its own, so a type with `hit_shape`, `hit_self`, `hit_area` or
 `asks_child_outside_size` does not compile in a sliver tree. What follows from another answer has no
 hook: a node is a barrier to expanded hit areas when its `hit` takes the position without asking the
 child, and a box finds its hits inside its size unless it has a `hit_area` or asks its child outside
@@ -130,17 +130,28 @@ the same two methods, for the node of the whole.
 `Watched` has no `PartialEq` on purpose: a field that hides one behind an alias would not be
 listened to, and does not compile instead (`a_watched_source_is_seen_by_the_derive`).
 
-The `clip` hook answers one `PaintClip`, and `Mounted` cuts the picture, the hits and the semantics
+A clip hook answers one `PaintClip`, and `Mounted` cuts the picture, the hits and the semantics
 by it (`PaintClip::contains`, `PaintClip::approximate_bounds`), so a type cannot cut one of them and
 leave another. The path a function of the application gives is kept beside that function in the owner
 lane of `flui-interaction`: a paint asks for it (`resolve_path_clip`), and a hit reads what the paint
 drew (`read_path_clip`). A function put in the place of another starts with no path. The semantics are cut
-at the bounds alone, and the bounds of a path are taken as the whole box.
+at the bounds alone, and those of a path that a function gives are taken as the whole box.
 
 `RenderObject::draws_itself` answers whether a node paints more than its child: a wrapper says so by
 its `paint` hook, and every other object by the default. `RenderNode` leaves out the opacity and the
 filter of a node that has neither a child nor content, since a filter or a blend mode over nothing
 changes the empty pixels up to the clip (`an_effect_with_nothing_under_it_is_no_layer`).
+
+There are three clip hooks, of which a type has one, the last:
+`clip`, a layer; `clip_in_paint`, a part of the node's picture; and `clip_child`, for a box whose own
+paint reaches past the clip of its child, as a shadow does, and which opens that clip in its `paint`. A
+shape that holds nothing shows nothing and is not hit.
+
+**A sliver that is cut keeps its layout.** `Through<Kept>` stores the constraints and the geometry of the
+last layout the walk accepted, for `Shown::laid`; it serves a sliver tree alone, and there alone may a
+sliver have `clip` or `clip_in_paint`. The record is emptied as a layout begins, and while it is empty the
+node is neither painted, hit nor published. A hit position becomes one in the coordinates the sliver
+paints in by `constraints::SliverFrame`, the one copy of that rule.
 
 The configuration is reached for writing by `Mounted::update` alone. It answers the impact from the
 fields that differ and leaves what they replaced in its argument; the element of a
@@ -178,9 +189,17 @@ question for an infinite width.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
-- **Several children come once each, in their order.** `Many<BoxProtocol>` lends a body the iterator
+- **Several children come once each, in their order.** `Many<BoxProtocol, D, K>` lends a body the iterator
   `Kids`. They are painted in that order and hit in the reverse of it, whatever order the body places
   them in; one it drops is hidden, and one the hook `only_drawn` names is painted and nothing else.
+  `Kid::data` copies what the box is told of a child; the node keeps of them, with `Kept`, one bit:
+  whether it holds each child it shows.
+- **The line of several children is read where it is asked for**: the highest (`Line::Highest`,
+  `LineOwner::HighestChild`), the first (`Line::Child`) or the one in a slot (`Line::Of`), of the children
+  the box shows. The box reads none in its layout, so
+  its children stay relayout boundaries for it and a move of a line reaches the reader above alone.
+- **Children that lie one after another are searched** (`Hooks::in_sequence`, ADR-0440): a hit test asks the
+  child under the position alone.
 - **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
   change without a paint, so a measure out of view cannot rely on it and draws what is inside.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
@@ -208,15 +227,15 @@ remembers nor starts a motion. It leaves a draft: the memory it would have next 
 
 `tests/drafts.rs` holds each of these; `RenderAnimatedSize` is the first user.
 
-### Single-child baseline forwarding uses committed layout edges
+### A baseline taken from a child uses committed layout edges
 
-The driver adds each forwarded child's vertical layout offset and bounds the
-walk by its arena's node count. A wrapper need not mirror child baselines or
+The driver follows `RenderObject::line_owner` from box to box, adds each child's vertical layout offset
+and bounds the walk by its arena's node count. A wrapper need not mirror child baselines or
 truncate valid nesting at a fixed depth. Paint effects do not alter layout
 baselines. A layout's read that crosses a relayout boundary records, in the
-owner's `BaselineReads`, the box asked and the line it answered. After a
-relayout root's walk the pipeline reads the line again for each recorded box on
-the root's forwarding chain and marks the parent of each box whose line moved,
+owner's `BaselineReads`, the box asked and the line it answered. After the roots of
+a layout batch the pipeline reads the line again, once, for each recorded box whose line may be
+that of one of them, and marks the parent of each box whose line moved,
 or was read over a `LayoutBuilder` that had not run,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
@@ -1708,8 +1727,8 @@ The structural shape of individual components in this crate is designed for Rust
 `BoxDryBaselineContext` — expose `child_parent_data(i) -> Option<&dyn ParentData>` and
 `child_parent_data_as::<T>(i)`, backed by a per-node slice the query driver fills from each
 child's own parent data. `perform_layout` keeps
-its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. Multi-child containers keep sizing
-math in one ctx-free routine that takes a measuring closure (`RenderFlex::compute_sizes`), called
+its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. A multi-child container of the old form
+keeps its sizing math in one ctx-free routine that takes a measuring closure, called
 by both `perform_layout` (with `layout_child`) and `compute_dry_layout` (with
 `child_dry_layout`), so dry and committed sizes cannot drift apart.
 
@@ -1743,16 +1762,14 @@ for nothing).
 
 ### Containers record their reported baseline during layout
 
-**Rule.** `compute_distance_to_actual_baseline(&self, baseline)` takes no child channel. A
-container computes its own baseline while positioning children in `perform_layout` — using the
-layout context's `child_distance_to_actual_baseline` and the offsets it just assigned — and
-serves it from a field. `RenderFlex` records both baseline kinds (`reported_baselines`):
-horizontal reports the highest child baseline plus its cross offset, vertical the first child
-with a baseline plus its main offset. Nesting composes because an inner container's recorded
-value is what the outer one reads. Dry baseline shares the positioning math through
-`compute_child_offsets` rather than duplicating it.
+**Rule.** `compute_distance_to_actual_baseline(&self, baseline)` takes no child channel. A `BoxLayout` says
+whose line is its own by the hook `line` and records none. A container of the old form
+computes its own baseline while positioning children in `perform_layout`, from the
+layout context's `child_distance_to_actual_baseline` and the offsets it just assigned, and
+serves it from a field. Nesting composes because an inner container's recorded
+value is what the outer one reads. Dry baseline shares the positioning math of the layout.
 
-**Cost.** FLUI pays an eager read of each child's baseline per layout rather than computing
+**Cost.** Such a container pays an eager read of each child's baseline per layout rather than computing
 the baseline lazily on first query and memoizing it.
 
 **Alternatives.** A child-query channel on `actual_baseline_raw` would change a widely

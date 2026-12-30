@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use crate::{
     device::RenderTarget,
     error::{Error, Result},
-    filters::blur::{BlurEncoder, apply_blurs},
+    filters::sheet::{SheetEncoder, apply_sheet},
     graph::{
         PassTarget,
         frame::{BackdropRun, StageId, chain_cost, pass_target_sizes},
@@ -155,11 +155,11 @@ impl GpuReplay {
                 encoder,
                 ..
             } = ctx.reborrow();
-            apply_blurs(
+            apply_sheet(
                 replay_resources.frame_graph(),
                 blurs,
-                BlurEncoder {
-                    pipeline: pipelines.filters(device).blur(),
+                SheetEncoder {
+                    filters: pipelines.filters(device),
                     uniform_pool: resources.uniform_pool_mut(),
                     device,
                     encoder,
@@ -192,19 +192,22 @@ impl GpuReplay {
             .read
             .map(|read| read.pad(draw.copy, self.attachment_origin));
         if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
-            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Backdrop Resample Halo Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &source.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: source.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let _clear = ctx.encoder.begin_render_pass(
+                "FLUI Backdrop Resample Halo Clear",
+                &wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &source.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: source.ops,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                },
+            );
         }
         if let (Some(read), Some(pad)) = (draw.read, pad) {
             ctx.encoder.copy_texture_to_texture(

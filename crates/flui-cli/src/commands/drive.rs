@@ -421,6 +421,10 @@ mod tests {
             ("clock.set", json!({ "request": { "rate": 0.0 } })),
             ("dialog.set_answerer", json!({ "answerer": "client" })),
             (
+                "emulation.set_preferences",
+                json!({ "preferences": { "text_scale": 2.0 } }),
+            ),
+            (
                 "events.subscribe",
                 json!({ "events": [{ "event": "window.closed" }] }),
             ),
@@ -439,6 +443,7 @@ mod tests {
             ),
             ("input.release_actions", json!({})),
             ("overlay.show_build_status", json!({ "state": "building" })),
+            ("perf.read", json!({ "journal": "work" })),
             ("perf.start", json!({})),
             ("perf.stop", json!({})),
             ("recording.start", json!({ "layers": ["input"] })),
@@ -454,6 +459,13 @@ mod tests {
             .collect();
         assert_eq!(held.each_ref().map(|(name, _)| *name).as_slice(), holding);
         for (method, params) in held {
+            if method == "perf.read" {
+                // A read of a span's time line changes no hold: it is sent, and answered that
+                // the connection has no span.
+                let sent = admit(row(method), params, false).expect("a read changes no hold");
+                assert!(sent.repeats(), "{method}");
+                continue;
+            }
             let refused =
                 admit(row(method), params.clone(), false).expect_err("it would change a hold");
             assert_eq!(refused.exit_code(), 2, "{method}: {refused}");
@@ -474,6 +486,7 @@ mod tests {
         let sent = [
             ("clock.set", json!({ "request": { "step_ms": 16 } })),
             ("element.tap", json!({ "target": { "element": "e5@7f2m" } })),
+            ("audit.text_scale", json!({})),
             ("window.list", json!({})),
             ("app.reload", json!({})),
         ];

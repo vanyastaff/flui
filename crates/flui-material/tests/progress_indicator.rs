@@ -17,6 +17,7 @@ use flui_sdk::animation::{Cubic, Curve, MotionOverride, Vsync};
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::platform::{MotionPreference, SystemPreferences};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Directionality, SizedBox, TickerMode};
@@ -28,6 +29,11 @@ use flui_material::{LinearProgressIndicator, Theme, ThemeData};
 
 const WIDTH: f64 = 240.0;
 const HEIGHT: f64 = 4.0;
+
+/// In pixels, what a bar moves in the time between a time asked for and the tick of the display
+/// that shows it: one every 16.667 ms, so up to 0.04 ms after a time 60 Hz meets. In the tick
+/// before it a bar moves by whole pixels.
+const NEAR: f64 = 0.05;
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -118,7 +124,7 @@ fn assert_bars(mounted: &Mounted, t: u64) {
     assert_eq!(painted.len(), expected.len(), "{t} ms: {painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "{t} ms: painted {bar:?}, expected {want:?}"
         );
     }
@@ -130,10 +136,12 @@ fn assert_bars(mounted: &Mounted, t: u64) {
 /// moves the retained indicator to a new registry and back as it mounts.
 pub fn indeterminate_bars_follow_the_published_timing() {
     let mut mounted = mount(LinearProgressIndicator::new());
+    // Past each time by less than a tick, so that the tick for it is there.
+    mounted.laid.pump_for(Duration::from_micros(100));
     let mut now = 0;
     // A delay's plateau, a run's end, both bars at once, the second bar
     // alone, and the next cycle's start.
-    for t in [1, 200, 250, 1000, 1100, 1250, 1600, 1749, 1750, 1751, 1950] {
+    for t in [50, 200, 250, 1000, 1100, 1250, 1600, 1700, 1800, 1950] {
         mounted.laid.pump_for(ms(t - now));
         now = t;
         assert_bars(&mounted, t % 1750);
@@ -191,9 +199,9 @@ fn mount_bar(direction: TextDirection, indicator: LinearProgressIndicator) -> Te
 fn bars(t: &mut Tester) -> Vec<(f64, f64)> {
     let primary = primary();
     t.frame()
-        .draw_list()
+        .shown_commands()
         .into_iter()
-        .filter_map(|command| match command.op {
+        .filter_map(|shown| match shown.command.op {
             DrawOp::Rect { rect, paint } if paint.color == primary => {
                 Some((rect.left(), rect.right()))
             }
@@ -213,7 +221,7 @@ fn assert_bars_at(t: &mut Tester, at: u64) {
     assert_eq!(painted.len(), expected.len(), "{at} ms: {painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "{at} ms: painted {bar:?}, expected {want:?}"
         );
     }
@@ -316,11 +324,85 @@ pub fn right_to_left_progress_starts_at_the_right() {
     assert_eq!(painted.len(), 2, "{painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "painted {bar:?}, expected {want:?}"
         );
     }
     t.finish_unchecked(RUNS);
+}
+
+/// The raster side moves the bars with no frame of the tree, and the tree goes on from where they
+/// stood, at the same places, once durations are scaled.
+pub fn the_bars_move_without_the_tree_and_with_it_alike() {
+    let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
+    for _ in 0..2 {
+        t.pump_for(ms(550));
+        let made = t.frame().report().pipeline.frames_produced;
+        assert_eq!(made, 0, "the tree made a frame");
+    }
+    assert_bars_at(&mut t, 1100);
+
+    // It goes on from where it stood at the frame that takes it over, at half the speed.
+    let shown = |t: &mut Tester| {
+        let at = t.frame().shown_at().expect("a frame is shown");
+        at.as_nanos() / 1_000_000
+    };
+    let before = shown(&mut t);
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    t.pump_for(ms(16));
+    let taken_over = 1100 + shown(&mut t) - before;
+    assert_bars_at(&mut t, taken_over);
+    t.pump_for(ms(240));
+    let made = t.frame().report().pipeline.frames_produced;
+    assert!(made > 0, "nobody moved the bars");
+    assert_bars_at(&mut t, taken_over + 120);
+    t.finish_unchecked(RUNS);
+}
+
+/// In a box higher than the indicator the bars are as thick as their track and lie on it, whoever
+/// draws them.
+pub fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
+    let scheme = ThemeData::light().color_scheme;
+    let colors = [scheme.primary, scheme.secondary_container];
+    let sides = |t: &mut Tester, state: &str| {
+        let shown = t.frame().shown_commands();
+        let mut seen = [0; 2];
+        for shown in shown {
+            let DrawOp::Rect { rect, paint } = shown.command.op else {
+                continue;
+            };
+            let Some(of) = colors.iter().position(|color| *color == paint.color) else {
+                continue;
+            };
+            seen[of] += 1;
+            assert_eq!(
+                (rect.top(), rect.bottom()),
+                (8.0, 12.0),
+                "{state}: {rect:?}"
+            );
+        }
+        assert!(seen.iter().all(|seen| *seen > 0), "{state}: {seen:?}");
+    };
+    for (value, state) in [(Some(0.5), "determinate"), (None, "by the raster side")] {
+        let indicator = LinearProgressIndicator::new().value(value);
+        let higher = TestWindow::new(WindowSpec::new(WIDTH as u32, 20));
+        let mut t = Tester::mount_in(view(TextDirection::Ltr, indicator), higher);
+        t.pump_for(ms(1100));
+        sides(&mut t, state);
+        if value.is_none() {
+            let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+            t.platform()
+                .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+            t.pump_for(ms(16));
+            sides(&mut t, "by the tree");
+            t.platform().set_motion(MotionOverride::Reduce);
+            t.pump_for(ms(16));
+            sides(&mut t, "still");
+        }
+        t.finish_unchecked(RUNS);
+    }
 }
 
 /// With both bars on the track, the track stops a gap short of each of them on either side.
@@ -337,9 +419,9 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
         t.pump_for(ms(1100));
         let painted: Vec<(f64, f64)> = t
             .frame()
-            .draw_list()
+            .shown_commands()
             .into_iter()
-            .filter_map(|command| match command.op {
+            .filter_map(|shown| match shown.command.op {
                 DrawOp::Rect { rect, paint } if paint.color == track => {
                     Some((rect.left(), rect.right()))
                 }
@@ -353,7 +435,7 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
         assert_eq!(painted.len(), expected.len(), "{direction:?}: {painted:?}");
         for (piece, want) in painted.iter().zip(&expected) {
             assert!(
-                (piece.0 - want.0).abs() < 1e-6 && (piece.1 - want.1).abs() < 1e-6,
+                (piece.0 - want.0).abs() < NEAR && (piece.1 - want.1).abs() < NEAR,
                 "{direction:?}: painted {piece:?}, expected {want:?}"
             );
         }

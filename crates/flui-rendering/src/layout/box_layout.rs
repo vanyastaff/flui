@@ -4,12 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
+use smallvec::SmallVec;
 
 use super::children::InBox;
 use super::{Cx, Render, Room, Through};
 use crate::constraints::BoxConstraints;
-use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
+use crate::context::{AskChild, DryLayoutChildRequest, Route};
 use crate::error::{RenderError, RenderResult};
+use crate::parent_data::{BoxParentData, ParentData};
 use crate::pipeline::{TextSource, read_ratio};
 use crate::protocol::ErasedBoxLayoutContext;
 use crate::traits::TextBaseline;
@@ -102,19 +104,34 @@ impl<T: Render<Children = Through>> BoxLayout for T {
 /// One that is dropped is hidden: not painted, not hit and not told to assistive technology.
 #[derive(Debug)]
 #[must_use = "a child that is not laid out and placed is hidden"]
-pub struct Kid<'p> {
+pub struct Kid<'p, D = BoxParentData> {
     walk: &'p (dyn Walk + 'p),
     slot: usize,
     /// Neither shorter nor longer than the run, so that no child outlives it in an output.
     _run: PhantomData<fn(&'p ()) -> &'p ()>,
+    _data: PhantomData<fn() -> D>,
 }
 
-impl<'p> Kid<'p> {
+impl<D: ParentData + Clone + Default> Kid<'_, D> {
+    /// What the box is told of the child, or the default where it is told nothing: a copy, the same
+    /// in a layout and in a question.
+    #[must_use]
+    pub fn data(&self) -> D {
+        let mut told = None;
+        self.walk.data(self.slot, &mut |data| {
+            told = data.downcast_ref::<D>().cloned();
+        });
+        told.unwrap_or_default()
+    }
+}
+
+impl<'p, D> Kid<'p, D> {
     pub(super) const fn new(walk: &'p (dyn Walk + 'p), slot: usize) -> Self {
         Self {
             walk,
             slot,
             _run: PhantomData,
+            _data: PhantomData,
         }
     }
 
@@ -136,11 +153,14 @@ impl<'p> Kid<'p> {
     /// about the content, and the errors of the child's layout that this one does not contain.
     pub fn layout(self, room: Room) -> RenderResult<Laid<'p>> {
         let room = room.handed_on();
-        let size = self.walk.layout(self.slot, room)?;
+        let (size, is_sound) = self.walk.layout(self.slot, room)?;
         Ok(Laid {
-            kid: self,
+            walk: self.walk,
+            slot: self.slot,
             room,
             size,
+            is_sound,
+            _run: PhantomData,
         })
     }
 
@@ -160,6 +180,20 @@ impl<'p> Kid<'p> {
         child.place(at);
         Ok(())
     }
+
+    /// Lays out a child that is not shown now, so that its geometry is there once it is. A question
+    /// leaves it out, that of a line too.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`layout`](Self::layout).
+    pub fn prepare(self, room: Room) -> RenderResult<()> {
+        if self.walk.is_question() {
+            return Ok(());
+        }
+        // Dropped, and so hidden.
+        self.layout(room).map(drop)
+    }
 }
 
 /// A child laid out in this run, with its size. [`place`](Self::place) shows it, once.
@@ -168,9 +202,12 @@ impl<'p> Kid<'p> {
 #[derive(Debug)]
 #[must_use = "a child that is not placed is hidden"]
 pub struct Laid<'p> {
-    kid: Kid<'p>,
+    walk: &'p (dyn Walk + 'p),
+    slot: usize,
     room: Room,
     size: Size,
+    is_sound: bool,
+    _run: PhantomData<fn(&'p ()) -> &'p ()>,
 }
 
 impl Laid<'_> {
@@ -183,8 +220,8 @@ impl Laid<'_> {
     /// Whether the size is what the child takes. It is not where the layout of a descendant failed and
     /// its last size stands in: nothing is to be remembered or proposed of it.
     #[must_use]
-    pub fn is_sound(&self) -> bool {
-        self.kid.walk.is_sound()
+    pub const fn is_sound(&self) -> bool {
+        self.is_sound
     }
 
     /// The distance from the top of the child to its line of `kind`, or `None` where it has
@@ -194,9 +231,8 @@ impl Laid<'_> {
     ///
     /// The errors of the child's own answer that a layout does not contain.
     pub fn line(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
-        self.kid
-            .walk
-            .line(self.kid.slot, self.room.answered_by(self.size), kind)
+        self.walk
+            .line(self.slot, self.room.answered_by(self.size), kind)
     }
 
     /// Shows the child with its top left corner at `at`, in the coordinates of the box.
@@ -213,23 +249,29 @@ impl Laid<'_> {
 
     fn show(self, at: Offset, area: Option<Rect>) {
         let rect = Rect::from_origin_size(Point::new(at.dx, at.dy), self.size);
-        let shown = Placed { rect, area };
-        self.kid.walk.place(self.kid.slot, self.room, shown);
+        let shown = Placed {
+            rect,
+            area,
+            is_sound: self.is_sound,
+        };
+        self.walk.place(self.slot, self.room, shown);
     }
 }
 
-/// Where a run puts a child.
+/// Where a run puts a child, or the children it puts, in the bounds of them all.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Placed {
     pub(super) rect: Rect,
     /// The area it was aligned in.
     pub(super) area: Option<Rect>,
+    /// Whether the size is what each child takes, by [`Laid::is_sound`].
+    pub(super) is_sound: bool,
 }
 
 /// What a run does with the children: lays them out, or asks them.
 pub(super) trait Walk: std::fmt::Debug {
-    /// The size child `slot` takes in `room`.
-    fn layout(&self, slot: usize, room: Room) -> RenderResult<Size>;
+    /// The size child `slot` takes in `room`, and whether it is no stand-in for a failed layout below it.
+    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, bool)>;
 
     /// The size child `slot` would take in `room`, and nothing else.
     fn ask(&self, slot: usize, room: Room) -> RenderResult<Size>;
@@ -242,8 +284,11 @@ pub(super) trait Walk: std::fmt::Debug {
         kind: TextBaseline,
     ) -> RenderResult<Option<f64>>;
 
-    /// Whether no child laid out so far rests on a stand-in for a failed descendant.
-    fn is_sound(&self) -> bool;
+    /// Lends what the box is told of child `slot`, if it is told anything.
+    fn data(&self, slot: usize, read: &mut dyn FnMut(&dyn ParentData));
+
+    /// Whether nothing the run does is shown.
+    fn is_question(&self) -> bool;
 
     /// Whether the run answers nothing but the size of the box.
     fn asks_size_alone(&self) -> bool;
@@ -259,7 +304,7 @@ pub(super) trait Walk: std::fmt::Debug {
 pub(super) struct Commit<'a> {
     /// Borrowed for one call at a time: the layout of a child has a context of its own.
     walk: RefCell<&'a mut (dyn ErasedBoxLayoutContext + 'a)>,
-    /// Where the run placed the first child.
+    /// Where the run placed the children: the first, and the bounds of them all from the second on.
     placed: Cell<Option<Placed>>,
     /// The kind of the box, for the error that blames it.
     kind: &'static str,
@@ -277,7 +322,7 @@ impl<'a> Commit<'a> {
         }
     }
 
-    /// Where the run placed the first child; `None` for one it hid.
+    /// Where the run placed the children; `None` where it hid each.
     pub(super) fn placed(&self) -> Option<Placed> {
         self.placed.get()
     }
@@ -292,7 +337,7 @@ impl std::fmt::Debug for Commit<'_> {
 }
 
 impl Walk for Commit<'_> {
-    fn layout(&self, slot: usize, room: Room) -> RenderResult<Size> {
+    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, bool)> {
         let constraints = room.constraints().ok_or_else(|| {
             RenderError::contract_violation(
                 self.kind,
@@ -300,10 +345,11 @@ impl Walk for Commit<'_> {
             )
         })?;
         let mut walk = self.walk.borrow_mut();
+        let failures = walk.descendant_failures();
         let size = walk.layout_child(slot, constraints)?;
         // Hidden until it is placed.
         walk.leave_out_child(slot);
-        Ok(size)
+        Ok((size, walk.descendant_failures() == failures))
     }
 
     fn ask(&self, slot: usize, room: Room) -> RenderResult<Size> {
@@ -321,8 +367,14 @@ impl Walk for Commit<'_> {
             .child_distance_to_actual_baseline(slot, kind)
     }
 
-    fn is_sound(&self) -> bool {
-        !self.walk.borrow().descendant_layout_degraded()
+    fn data(&self, slot: usize, read: &mut dyn FnMut(&dyn ParentData)) {
+        if let Some(data) = self.walk.borrow().child_parent_data_dyn(slot) {
+            read(data);
+        }
+    }
+
+    fn is_question(&self) -> bool {
+        false
     }
 
     fn asks_size_alone(&self) -> bool {
@@ -337,82 +389,111 @@ impl Walk for Commit<'_> {
         let at = shown.rect.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
-        if slot == 0 {
-            self.placed.set(Some(shown));
-        }
+        self.placed.set(Some(match self.placed.get() {
+            Some(before) => Placed {
+                rect: before.rect.union(&shown.rect),
+                area: before.area,
+                is_sound: before.is_sound && shown.is_sound,
+            },
+            None => shown,
+        }));
     }
 }
 
-/// Answers a question of the walk about one child of the box asked.
-type AskChild<'a> =
-    dyn FnMut(usize, DryLayoutChildRequest) -> RenderResult<DryLayoutChildResponse> + 'a;
+/// Whose line a question about one is after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reader {
+    /// That of the first child that has one.
+    First,
+    /// That of the child in this slot, one the box has.
+    Of(usize),
+    /// The highest of the children.
+    Highest,
+}
+
+/// A child as a question placed it: its slot, the room it had and where its top is.
+type Stood = (usize, Room, f64);
 
 /// The run whose size is an answer, and which leaves nothing behind.
 pub(super) struct Question<'a> {
     ask: RefCell<&'a mut AskChild<'a>>,
     /// Of the box asked, for what the run reads of the presentation.
     text: TextSource<'a>,
-    /// Whether a line of the box is asked for, so that the children that decide no size count too.
-    asks_line: bool,
-    /// The first child, as the run placed it: the room it had and where its top is.
-    placed: Cell<Option<(Room, f64)>>,
+    /// What the box is told of each child.
+    data: &'a [Option<&'a dyn ParentData>],
+    /// Whose line is asked for, so that the children that decide no size count too. `None` where the
+    /// size alone is.
+    reader: Option<Reader>,
+    /// The children whose line may be the answer.
+    placed: RefCell<SmallVec<[Stood; 8]>>,
 }
 
 impl<'a> Question<'a> {
-    pub(super) const fn new((ask, text): (&'a mut AskChild<'a>, TextSource<'a>)) -> Self {
+    pub(super) fn new((ask, text, data): Route<'a>) -> Self {
         Self {
             ask: RefCell::new(ask),
             text,
-            asks_line: false,
-            placed: Cell::new(None),
+            data,
+            reader: None,
+            placed: RefCell::default(),
         }
     }
 
     /// A question about a line of the box.
-    pub(super) const fn about_line(route: (&'a mut AskChild<'a>, TextSource<'a>)) -> Self {
+    pub(super) fn about_line(route: Route<'a>, reader: Reader) -> Self {
         let mut question = Self::new(route);
-        question.asks_line = true;
+        question.reader = Some(reader);
         question
     }
 
-    /// The distance from the top of the box to the line of its first child, where the run placed
-    /// that child.
-    pub(super) fn line_of_child(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
-        let Some((room, top)) = self.placed.get() else {
-            return Ok(None);
-        };
-        let Some(constraints) = room.constraints() else {
-            return Err(RenderError::contract_violation(
-                "dry baseline query",
-                "the box laid its child out in a room that asks about the content",
-            ));
-        };
-        let request = DryLayoutChildRequest::Baseline(constraints, kind);
-        let line = (self.ask.borrow_mut())(0, request)?.baseline()?;
-
-        Ok(line.and_then(|line| line_seen_from_above(line, top)))
+    /// The distance from the top of the box to the line it was asked about, of the children the run
+    /// placed.
+    pub(super) fn line_of_children(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
+        let mut placed = self.placed.take();
+        if self.reader == Some(Reader::First) {
+            placed.sort_unstable_by_key(|&(slot, ..)| slot);
+        }
+        let mut highest: Option<f64> = None;
+        for &(slot, room, top) in &placed {
+            let Some(constraints) = room.constraints() else {
+                return Err(RenderError::contract_violation(
+                    "dry baseline query",
+                    "the box laid its child out in a room that asks about the content",
+                ));
+            };
+            let line = Walk::line(self, slot, constraints, kind)?;
+            if let Some(line) = line.and_then(|line| line_seen_from_above(line, top)) {
+                if self.reader == Some(Reader::First) {
+                    return Ok(Some(line));
+                }
+                highest = Some(highest.map_or(line, |highest| highest.min(line)));
+            }
+        }
+        Ok(highest)
     }
 }
 
 impl std::fmt::Debug for Question<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Question")
+            .field("reader", &self.reader)
             .field("placed", &self.placed)
             .finish_non_exhaustive()
     }
 }
 
 impl Walk for Question<'_> {
-    fn layout(&self, slot: usize, room: Room) -> RenderResult<Size> {
+    fn layout(&self, slot: usize, room: Room) -> RenderResult<(Size, bool)> {
         // A child has no choice in a tight room, so nobody below is asked.
-        match room.constraints() {
+        let size = match room.constraints() {
             Some(constraints)
                 if constraints.has_tight_width() && constraints.has_tight_height() =>
             {
-                Ok(constraints.smallest())
+                constraints.smallest()
             }
-            _ => self.ask(slot, room),
-        }
+            _ => self.ask(slot, room)?,
+        };
+        Ok((size, true))
     }
 
     fn ask(&self, slot: usize, room: Room) -> RenderResult<Size> {
@@ -433,12 +514,18 @@ impl Walk for Question<'_> {
         (self.ask.borrow_mut())(slot, request)?.baseline()
     }
 
-    fn is_sound(&self) -> bool {
+    fn data(&self, slot: usize, read: &mut dyn FnMut(&dyn ParentData)) {
+        if let Some(data) = self.data.get(slot).copied().flatten() {
+            read(data);
+        }
+    }
+
+    fn is_question(&self) -> bool {
         true
     }
 
     fn asks_size_alone(&self) -> bool {
-        !self.asks_line
+        self.reader.is_none()
     }
 
     fn device_pixel_ratio(&self) -> DevicePixelRatio {
@@ -446,8 +533,12 @@ impl Walk for Question<'_> {
     }
 
     fn place(&self, slot: usize, room: Room, shown: Placed) {
-        if slot == 0 {
-            self.placed.set(Some((room, shown.rect.origin().y)));
+        if self
+            .reader
+            .is_some_and(|reader| !matches!(reader, Reader::Of(read) if read != slot))
+        {
+            let top = shown.rect.origin().y;
+            self.placed.borrow_mut().push((slot, room, top));
         }
     }
 }

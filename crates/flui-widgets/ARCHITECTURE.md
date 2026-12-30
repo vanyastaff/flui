@@ -595,10 +595,11 @@ body remains a separate subtree; indicator direction uses the header allocation.
 ### Activity indicator paint isolation
 
 ActivityIndicator owns a repaint boundary around its animated CustomPaint.
-Its geometry and semantics stay unchanged while each tick updates only its
-boundary's content certificate. `indicator_ticks_preserve_surrounding_paint_content`
-observes a moving arc alongside an unchanged surrounding certificate through
-the mounted widget's submitted layer tree. The keyed permission-migration
+Its geometry and semantics stay unchanged while it moves. The raster side draws
+the arc at each tick and no content changes (ADR-0606). Where the tree paints it,
+under a clock slowed or paused, a tick changes the content version of its own
+boundary alone: `indicator_ticks_preserve_surrounding_paint_content` observes a
+moving arc beside an unchanged surrounding. The keyed permission-migration
 cases also exercise nested isolation across pause, relocation and resumption.
 
 ## Images
@@ -796,7 +797,9 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 `AnimatedContainer` uses the same independent property ownership for alignment,
 insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
 raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
-as they were. Its transform has separate normalized motion
+as they were. Its decoration is a `SentMotion`, staged in the same update: a
+`DecorationTrack`, or the tree's where the borders inset the child differently, since the child moves
+with them (`a_container_moves_its_child_with_the_border_that_insets_it`). Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color
 does not restart size or transform. Matrix replacement guarantees C⁰ continuity;
 numeric components retain C¹ motion. Absent endpoints snap. Non-finite initial
@@ -1075,12 +1078,12 @@ put it on something the widget owns — reached through ADR-0086's lane payload.
   `on_long_press` through these handlers, so they run synchronously in the
   drain, like a raw `Semantics` handler.
 
-**A rebuild with a fresh closure costs no semantics update.** The
-configuration compares handlers with `Rc::ptr_eq`
-(`crates/flui-semantics/src/configuration.rs`). The per-node ticket handler is
+**A rebuild with a fresh closure costs no semantics update.** The routed
+actions compare their one handler by identity (`RoutedActions`,
+`crates/flui-objects/src/proxy/semantics.rs`). The per-node ticket handler is
 minted once, at mount, and reused by every update, which replaces only the
 lane's table under the same ticket; so a closure literal in `build` leaves the
-mounted configuration equal and `set_configuration` answers `NONE`, and the
+declared actions equal and the update marks nothing, and the
 action runs the rebuilt closure
 (`rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_the_new_one`).
 
@@ -1789,10 +1792,11 @@ technology are undone alike, and none of them records anything. A composition is
 it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
 place and what replaced it, found around the selections, so of two equal letters the typed one is
 taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
-back the one that was there, and a step that holds one joins no other. Letters typed up to the next
-word join into one step, as do characters deleted one after another: each write says how much it put
-in place of how much, so a word put in place of a word joins neither, though one letter tells them
-apart, where the host tells what was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+back the one that was there, and a step that put one in or deleted one joins no other. Letters typed
+up to the next word join into one step, which holds the selection the first was typed over, as do
+characters deleted one after another: each write says how much it put in place of how much, so a word
+put in place of a word joins neither, though one letter tells them apart, where the host tells what
+was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
 A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
 `clear` put another value in the field and begin another history.
 
@@ -1809,7 +1813,8 @@ edits of an input method.
 
 On macOS and iOS a field takes the keys every text field of the system takes: Command with
 an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
-Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+Command+Backspace and Command+Delete to the line's start and end, Up and Down to the ends of
+a field of one line,
 and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
 Backspace and Delete goes from word to word over the punctuation between them, to the start of
 one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
@@ -1829,8 +1834,9 @@ these keys first.
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
 **Choice:** `DefaultFocusTraversal`, which `app_root` installs above every
-application root, binds the three chords (Cmd on macOS and iOS, Control
-elsewhere — a pure table resolved in each build from
+application root, binds the chords (Cmd with a letter on macOS and iOS, Control
+with a letter, Ctrl+Insert and Shift+Insert
+elsewhere: a pure table resolved in each build from
 `PlatformConvention::of`). The chord resolves at the
 primary focus like the traversal keys: an `EditableText` answers it on its own
 node, and with no text field focused nothing does, so the chord keeps
@@ -2156,7 +2162,7 @@ handlers.
 **Choice:** `EditableTextState::wrap_double_tap_word_select` composes the
 generic `flui_widgets::GestureDetector` as the OUTER parent of
 `install_pointer_handlers`'s `Listener`-based field, not the reverse.
-`Listener` stays arena-free, so plain tap-to-place-caret and
+`Listener` acts before the arena decides, so plain tap-to-place-caret and
 drag-to-select are unaffected by the double-tap
 recognizer's presence next to them. `GestureDetector`'s
 `DoubleTapGestureRecognizer` watches the SAME pointer stream in parallel
@@ -2174,16 +2180,24 @@ keyboard path's `next_word_start`/`previous_word_start`
 position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
-`drag_anchor.set(None)` in the same callback stops the plain tap/drag
-handling this composition wraps from clobbering the word selection on
-the second contact's next move before it lifts — near-guaranteed on
-touch, where a finger is essentially never perfectly still between down
-and up.
+The same callback makes the contact go on by word: what the drag selected stays selected
+and grows word by word (`PressUnit`). A finger goes on as a long press of the word does, under
+the magnifier, once it has left the reach of a tap. The clicks after the second are counted in the field
+(`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
+counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
+Linux, and so on by platform (`PressUnit::of`).
 
-**Why not a text-specific detector.** A specialized gesture-detector subtype
-would also own triple-tap and drag-selection-handle gestures that do not exist;
-building one for a single callback would be premature machinery for what
-`GestureDetector`'s generic API already covers.
+**Why the field counts on.** A press places its caret at once, though an ancestor holds the
+arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
+when it has won.
+
+**Whose contact a drag is.** `SelectionClaim`, a recognizer on the same `Listener`, joins the
+arena for the field's contact and accepts it once it leaves a tap's reach while it selects
+(`SelectionDrag::takes_its_contact`): a mouse or a pen that drags, a finger that drags on from
+a double tap. A page that scrolls or a `SelectionArea` around the field then lose it. The
+double-tap recognizer cannot do that, since it gives up a contact that moves so far. A finger
+that has not tapped twice claims nothing, so it scrolls the page or the field. A second tap that
+rests until it is a long press goes on as that long press: on iOS it moves the caret.
 
 **Consequences, named rather than left to be discovered:**
 
@@ -4017,7 +4031,8 @@ location nobody took.
 
 A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
 `Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
-it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+it in `dispose` or `Drop`. It is asked of every edit but `recheck`, and but one that would take
+a last page and takes nothing, while its
 page is current, popups aside,
 and in no hidden subtree, before the guard and before a page is built; an edit it
 blocks answers `RouterError::Blocked` and moves nothing. The predicates and
@@ -4352,7 +4367,7 @@ other navigator places itself in the host list of the page it is built under
 (`navigator/back_root.rs`, `BackStacks`), and both are decided again in
 `did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
 `NavigationOp::Pop`, goes to the slot's root and descends from it: of the
-inner navigators of its top page that no hidden scope covers
+inner navigators of its top page whose pages their Router still holds and that no hidden scope covers
 (`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
 by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
 holds the focus goes first, then the rest by activation stamp, latest first.

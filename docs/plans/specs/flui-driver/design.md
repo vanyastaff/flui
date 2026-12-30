@@ -167,7 +167,7 @@ placed by that record's procedure.
 | perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.expect` (D: budget assertion) |
 | recording | instrument | `recording.start`, `recording.stop` (A, for the input and native layers) |
 | inspect | examination | `inspect.widget_tree`, `inspect.render_tree`, `inspect.layer_tree` (A) |
-| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.alternatives` (D, acts: performs each gesture's alternative and compares effects); `audit.text_scale` (D, acts: it changes the text scale and restores it) |
+| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.text_scale` (D, acts: it emulates each text scale and gives back what it found) |
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
@@ -225,7 +225,7 @@ pub struct PerfReport { pub frames: u64, pub frame_time: Distribution, pub dropp
                         pub refresh_period: Option<Duration>, pub input_to_present: Option<Latency>,
                         pub worst: Vec<FrameSample> }              // phase times per worst frame
 pub struct AuditFinding { pub rule: AuditRule, pub node: ElementRef, pub detail: String }
-pub enum AuditRule { Unnamed, FocusOrder, TargetSize, NoAlternative, AlternativeDiffers }
+pub enum AuditRule { Unnamed, FocusOrder, TargetSize, NoAlternative }
 
 pub enum Condition {
     Appears(Locator), Gone(Locator), Matches { locator: Locator, expect: Expectation },
@@ -743,15 +743,13 @@ pure functions in `flui-semantics::audit`, the ones of layout and contrast in `f
   finding;
 - **target size:** an interactive node's hit area, its bounds grown to `GestureSettings::min_target`
   as the recognizers do, is below the minimum;
-- **no alternative:** a node whose gesture recognizers (from the arena's registry) offer an
-  interaction that no semantics action and no keyboard binding reaches.
+- **no alternative:** a gesture a detector takes that no action of its element or around it does the
+  same as, by the table of ADR-0596 §2.
 
-`flui-testing`'s `assert_gesture_alternatives` and its minimum-target checks move onto these
-functions, so the headless assertion and the driver share one implementation.
-`audit.alternatives` is the dynamic half, composed in the driver. For each gesture-only
-interaction it performs the gesture, records the snapshot delta, resets (relaunches or replays to
-the start state), performs the alternative, and compares the deltas. When they differ, the finding
-is `AlternativeDiffers`. An exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
+`flui-testing`'s minimum-target check admits a size by the same `MinimumTarget`; its
+`assert_gesture_alternatives` compares a typed model for each input path and is no part of the audit.
+Whether two ways do the same no method compares: an application has no reset (ADR-0596 §4). An
+exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
 
 ### Layout and design checks
 
@@ -806,12 +804,11 @@ Every finding has an outcome:
 
 These follow ATF's result types (ERROR, WARNING, NOT_RUN, SUPPRESSED) and axe's "incomplete".
 
-**Text scale** (`audit.text_scale`, D). The driver sets the app's text scale through the
-system-preferences override (`HeadlessHost::set_system_preferences` headless; the agent's
-`preferences` override live). It lays the window out at each scale of a list (default 1.0, 1.5,
-2.0 and the platform's largest accessibility size), runs the `text_cut`, `content_overflow`
-and `outside_window` rules at each, and restores the scale. Findings carry the scale at
-which they first appear.
+**Text scale** (`audit.text_scale`, D) is ADR-0605 §3: the window is laid out at each scale of a list (1, 1.5 and
+2 where the call names none), audited there by the rules a layout breaks as its text grows, and given back what
+it emulated before (`emulation.set_preferences`). Each defect is told once, with the smallest scale that shows
+it, or with none where a smaller one was not judged whole, and a scale the window was not laid out at keeps the
+report from a pass.
 
 **Benchmark.** The planted-defect fixtures (each defect with its corrected twin) live in
 `crates/flui-driver/benches/layout_defects/`, and `cargo xtask layout-benchmark` runs the lint over

@@ -64,6 +64,21 @@ fn hover(t: &mut Tester, x: f64, y: f64) {
 /// deferring ones shows the text cursor), resolve it without the switch
 /// (the disabled rows show the hand and the arrow), or build the part only for a reader
 /// of `Hovered` (the row without a controller shows the text cursor).
+/// ```diff
+/// src/interaction/node.rs
+/// -                .cursor_request(cursor.clone())
+/// +                .cursor_request(CursorRequest::Defer)
+/// ```
+/// ```diff
+/// src/interaction/node.rs
+/// -        let cursor = view.cursor_request();
+/// +        let cursor = view.cursor.map_or(CursorRequest::Defer, |cursor| cursor.request(true));
+/// ```
+/// ```diff
+/// src/interaction/node.rs
+/// -        let wants_part = hover.is_some() || cursor != CursorRequest::Defer;
+/// +        let wants_part = hover.is_some();
+/// ```
 #[test]
 fn a_control_shows_the_cursor_it_gives_for_whether_it_can_be_operated() {
     let rows = [
@@ -171,6 +186,16 @@ impl ViewState<Switched> for SwitchedState {
 /// the controller, and the control given the adaptive cursor keeps the
 /// hand; keep the target of a part with no reader of `Hovered`, and the
 /// control writing its states again sees no enter.
+/// ```diff
+/// src/interaction/node.rs
+/// -                Some(part.clone().with_cursor(cursor))
+/// +                Some(part.clone())
+/// ```
+/// ```diff
+/// src/interaction/node.rs
+/// -                let kept = shown.filter(|_| hover.is_some());
+/// +                let kept = shown;
+/// ```
 #[test]
 fn a_rebuild_changes_the_cursor_over_the_control() {
     let shown = SharedSignal::new((true, HAND, true));

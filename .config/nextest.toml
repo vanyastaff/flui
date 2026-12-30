@@ -296,6 +296,12 @@ test-group = 'system-clipboard'
 filter = 'package(flui-native) & ((binary(platform_it) & (test(/^windows_/) | test(/^contract::/))) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows) | test(/^window::windows::frame_tests::/))'
 test-group = 'desktop-foreground'
 
+# It judges at which part of a refresh a window starts its frames, by the clock: beside a full run's
+# processes its threads wait for a core longer than that part.
+[[profile.default.overrides]]
+filter = 'package(flui-native) & test(=window::windows::frame_tests::a_window_starts_its_frames_as_late_as_what_they_take_allows)'
+threads-required = "num-cpus"
+
 # The AppKit window cases share the one desktop the same way, and its Spaces
 # too: a window that enters full screen takes a Space of its own, and a
 # `toggleFullScreen:` sent while another process's window animates into or

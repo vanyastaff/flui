@@ -296,6 +296,11 @@ mod tests {
     /// A long session publishes more fields than the link keeps, and few
     /// updates stand alone: the field being typed in stays named through the
     /// start over. Red-check: clear every field at the limit.
+    /// ```diff
+    /// src/accessibility/apple/text_input_link.rs
+    /// -            self.fields.retain(|id| *id == update.focus);
+    /// +            self.fields.clear();
+    /// ```
     #[test]
     fn the_field_in_focus_outlives_the_start_over() {
         let mut link = Link::default();

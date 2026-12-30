@@ -1,8 +1,8 @@
-error[E0080]: evaluation panicked: a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` or `passes_presses` hook: those are read where the box lies, not where the matrix shows it
+error[E0080]: evaluation panicked: a render object with a `transform` hook has no `present`, `clip`, `clip_in_paint`, `clip_child`, `popup`, `hit_area`, `semantics`, `semantics_regions`, `adds_regions`, `claims_presses` or `passes_presses` hook: those are read where the box lies, not where the matrix shows it
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Presents>>::hit_test_raw::{constant#2}` failed here
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Presents>>::hit_test_raw_with_child_rects::{constant#2}` failed here
   |
  ::: src/layout/node.rs
   |
@@ -11,7 +11,7 @@ error[E0080]: evaluation panicked: a render object with a `transform` hook has n
   | |                     || (T::HOOKS.present.is_none()
   | |                         && matches!(T::HOOKS.cut, Cut::Nothing)
 ... |
-  | |                  shows it"
+  | |                  where the matrix shows it"
   | |             );
   | |_____________- in this macro invocation
 
@@ -27,7 +27,7 @@ note: erroneous constant encountered
   | |         }
   | |_________^
 
-note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Presents>>::hit_test_raw`
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Presents>>::hit_test_raw_with_child_rects`
   --> tests/compile_fail/a_box_shown_through_a_matrix.rs:28:49
    |
 28 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Presents {}));

@@ -13,7 +13,7 @@ use super::content::{BoundaryContent, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
 use super::footprint::RedrawScratch;
 use super::geometry::{Geometry, Scope};
-use super::holders::{Feature, HolderSpares, Holders};
+use super::holders::{Feature, Holders};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::popups::Popups;
@@ -267,10 +267,11 @@ const SPARE_VERSIONS: usize = 2;
 /// and runs no other code.
 #[derive(Debug, Default)]
 pub(crate) struct VersionSpares {
-    nodes: Spares<NodeRecord>,
+    pub(super) nodes: Spares<NodeRecord>,
     links: Spares<LinkUsers>,
     textures: Spares<TextureUsers>,
-    holders: HolderSpares,
+    /// Of every table of [`Holders`].
+    pub(super) holders: Spares<NodeKey>,
     /// Version records whose tables were taken out.
     versions: SmallVec<[Arc<VersionInner>; SPARE_VERSIONS]>,
 }
@@ -289,6 +290,15 @@ impl VersionSpares {
             self.versions.push(record);
         }
         other.versions.clear();
+    }
+
+    /// What the writes of its tables cost since this was asked last.
+    pub(super) fn take_cost(&mut self) -> TableCost {
+        let mut cost = self.nodes.take_cost();
+        cost.add(self.links.take_cost());
+        cost.add(self.textures.take_cost());
+        cost.add(self.holders.take_cost());
+        cost
     }
 
     /// `inner` as a version, in a spare record when one is held.
@@ -732,22 +742,6 @@ impl SceneVersion {
 }
 
 impl VersionInner {
-    /// Lends the tables the spares their writes take before allocating.
-    pub(crate) fn lend_spares(&mut self, spares: &mut VersionSpares) {
-        self.nodes.lend_spares(&mut spares.nodes);
-        self.links.lend_spares(&mut spares.links);
-        self.textures.lend_spares(&mut spares.textures);
-        self.holders.lend_spares(&mut spares.holders);
-    }
-
-    /// Hands back the spares the tables' writes left.
-    pub(crate) fn return_spares(&mut self, spares: &mut VersionSpares) {
-        self.nodes.return_spares(&mut spares.nodes);
-        self.links.return_spares(&mut spares.links);
-        self.textures.return_spares(&mut spares.textures);
-        self.holders.return_spares(&mut spares.holders);
-    }
-
     /// The record `key` names, `None` for an empty slot or another
     /// generation.
     pub(crate) fn record(&self, key: NodeKey) -> Option<&NodeRecord> {
@@ -776,31 +770,36 @@ impl VersionInner {
         links: &[u64],
         textures: &[u64],
         removed: impl Fn(NodeKey) -> bool,
-        cost: &mut TableCost,
+        spares: &mut VersionSpares,
     ) {
         let kept = |address: &Address| !removed(address.node);
         self.popups.unindex(&removed);
         for &link in links {
-            if let Some(users) = self.links.get_mut(link, cost) {
+            if let Some(users) = self.links.get_mut(link, &mut spares.links) {
                 users.leaders.retain(|address| kept(address));
                 users.followers.retain(|address| kept(address));
                 if users.is_empty() {
-                    self.links.remove(link, cost);
+                    self.links.remove(link, &mut spares.links);
                 }
             }
         }
         for &texture in textures {
-            if let Some(users) = self.textures.get_mut(texture, cost) {
+            if let Some(users) = self.textures.get_mut(texture, &mut spares.textures) {
                 users.retain(|address| kept(address));
                 if users.is_empty() {
-                    self.textures.remove(texture, cost);
+                    self.textures.remove(texture, &mut spares.textures);
                 }
             }
         }
     }
 
     /// Puts `node`'s entries in `content` into the indexes.
-    pub(crate) fn index(&mut self, node: NodeKey, content: &BoundaryContent, cost: &mut TableCost) {
+    pub(crate) fn index(
+        &mut self,
+        node: NodeKey,
+        content: &BoundaryContent,
+        spares: &mut VersionSpares,
+    ) {
         // Each bucket is unshared once and extended in place, so entries that
         // share a link or a texture cost one copy, not one per entry.
         for (link, role, entry) in content.links() {
@@ -808,7 +807,7 @@ impl VersionInner {
                 node,
                 entry: *entry,
             };
-            let users = self.links.get_or_default(link.id(), cost);
+            let users = self.links.get_or_default(link.id(), &mut spares.links);
             match role {
                 LinkRole::Leader => users.leaders.push(address),
                 LinkRole::Follower => users.followers.push(address),
@@ -817,10 +816,10 @@ impl VersionInner {
         self.popups.index(node, content);
         for (texture, entry) in content.textures() {
             self.textures
-                .get_or_default(texture.get(), cost)
+                .get_or_default(texture.get(), &mut spares.textures)
                 .push(Address { node, entry });
         }
-        self.holders.insert(node, content, cost);
+        self.holders.insert(node, content, &mut spares.holders);
     }
 }
 

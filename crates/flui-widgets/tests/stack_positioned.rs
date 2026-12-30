@@ -7,6 +7,7 @@ use crate::common::{boxes_under_fixture, lay_out, offset, size, tight};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::RenderStack;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::IntoView;
@@ -31,7 +32,7 @@ pub(crate) fn positioned_places_child_at_explicit_edges() {
         .left(10.0)
         .top(20.0),)));
 
-    let stack = t.frame().only::<RenderStack>().expect("one stack");
+    let stack = t.frame().only::<Mounted<RenderStack>>().expect("one stack");
     assert_eq!(stack.size, Some(Size::new(200.0, 200.0)));
     assert_eq!(
         only_child(&mut t),
@@ -169,9 +170,9 @@ pub(crate) fn stack_options_reach_the_render_stack() {
         ));
         let indexes = t
             .frame()
-            .read_all::<flui_objects::RenderIndexedStack, Option<usize>>(
-                flui_objects::RenderIndexedStack::index,
-            );
+            .read_all::<Mounted<flui_objects::RenderIndexedStack>, Option<usize>>(|node| {
+                node.configuration().index()
+            });
         t.finish();
         indexes
             .into_iter()

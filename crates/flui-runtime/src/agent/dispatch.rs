@@ -4,7 +4,8 @@
 //! A window method ([`WindowMethod`]) takes one route, generated from the protocol's table: its
 //! parameters name the window it asks, and it is asked through the conversation's one lease on
 //! that window ([`Leases`], ADR-0421 §1), opened in the conversation's role on the window's
-//! first call. What the call leaves (held input, a clock rate, a perf span, a recording, a
+//! first call. What the call leaves (held input, a clock rate, who answers the dialogs, the emulated
+//! preferences, a perf span, a recording, the build status, a
 //! subscription) is a hold of that lease, and goes when the lease ends. The app's own methods
 //! (`app.trail`, `window.list`) and the subscriptions to the app's events (`app.reloaded`) are
 //! answered here:

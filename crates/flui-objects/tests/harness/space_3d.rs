@@ -4,6 +4,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_layer::{Layer, PlanePart};
 use flui_objects::{BackFace, Placement3d, RenderColoredBox, RenderSpace3d};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
@@ -54,6 +55,17 @@ fn drawn(run: &FrameRun) -> Vec<usize> {
             _ => None,
         });
     colors.collect()
+}
+
+/// The places of the parts of each plane that is drawn in parts.
+fn parts(run: &FrameRun) -> Vec<Vec<u32>> {
+    let tree = run.layer_tree().expect("a painted frame");
+    let planes = tree.iter().filter_map(|(_, node)| match node.layer() {
+        Layer::Crossing(layer) if !layer.is_space() => Some(layer.parts()),
+        _ => None,
+    });
+    let places = planes.map(|parts| parts.iter().map(PlanePart::place).collect());
+    places.collect()
 }
 
 /// Which plane a pointer at the point meets.
@@ -218,4 +230,28 @@ pub(super) fn harness_space_3d_stands_a_plane_with_no_place_in_the_middle() {
     assert_eq!(small, [Rect::from_ltrb(30.0, 10.0, 50.0, 30.0)]);
     assert_eq!(hit(&run, 40.0, 20.0), Some(1));
     assert_eq!(hit(&run, 5.0, 5.0), Some(0));
+}
+
+/// Two pages through each other along an upright line: each is nearer on its own side of it, and is
+/// hit there. A turn about Y brings the left side of a plane nearer.
+pub(super) fn harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer() {
+    let size = Size::new(100.0, 60.0);
+    let mut run = space(&[
+        (shown(Matrix4::rotation_y(0.6)), size),
+        (shown(Matrix4::rotation_y(-0.6)), size),
+    ]);
+    // One is drawn whole, between two parts of the other, and each stands in the scene once.
+    let places = parts(&run);
+    assert_eq!(places, [vec![0, 2], vec![1]]);
+    assert_eq!(drawn(&run).len(), 2);
+    assert_eq!(hit(&run, 30.0, 30.0), Some(0));
+    assert_eq!(hit(&run, 70.0, 30.0), Some(1));
+
+    let apart = [shown(away(1.0)), shown(away(0.0))].to_vec();
+    let _ = turn(
+        &mut run,
+        RenderSpace3d::new(apart).with_perspective(Some(600.0)),
+    );
+    assert_eq!(drawn(&run), [1, 0], "they are whole again");
+    assert_eq!(parts(&run), [[0_u32; 0]; 0]);
 }

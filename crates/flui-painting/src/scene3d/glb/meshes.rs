@@ -2,26 +2,76 @@
 
 use super::super::{
     mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, Mesh3d, Vertex3d, compute_normals_and_tangents},
+    morph::MorphWeights3d,
     scene::PbrMaterial,
     skin::VertexJoints,
 };
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
     buffers::Buffers,
+    coordinates::Coordinates,
     json::{JsonObject, JsonValue, whole_number},
-    materials::gltf_default_material,
+    materials::FileMaterial,
+    targets::{Rest, TargetAllowance, read_targets, read_weights, target_names},
 };
 
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
 const TRIANGLES: usize = 4;
 
-/// A mesh of a file: the triangles of each material.
-pub(super) type Parts = Vec<(Mesh3d, PbrMaterial)>;
+/// The most indices the primitives of a file may have, together: six for each vertex it may have, as a closed
+/// surface has. Many primitives may name one list of them.
+const MAX_TOTAL_INDICES: usize = 6 * MAX_GLB_TOTAL_VERTICES;
+
+/// A mesh of a file.
+pub(super) struct Parts {
+    /// The triangles of each material.
+    pub(super) primitives: Vec<(Mesh3d, PbrMaterial)>,
+    /// How much of each of its morph targets is shown at rest, `None` where it has none.
+    weights: Option<MorphWeights3d>,
+}
+
+impl Parts {
+    fn try_new(
+        mesh: &JsonObject,
+        primitives: Vec<(Mesh3d, PbrMaterial)>,
+    ) -> Result<Self, GlbError> {
+        let targets = primitives
+            .iter()
+            .map(|(mesh, _)| mesh.morph_targets().len());
+        let mut targets = targets.filter(|&count| count > 0);
+        let weights = match targets.next() {
+            Some(count) if targets.any(|other| other != count) => {
+                return Err(GlbError::MalformedChunk);
+            }
+            Some(count) => {
+                let stated = read_weights(mesh, count)?;
+                Some(stated.unwrap_or_else(|| MorphWeights3d::new(vec![0.0; count])))
+            }
+            None => None,
+        };
+        Ok(Self {
+            primitives,
+            weights,
+        })
+    }
+
+    /// The weights of its targets at rest where `node` holds it.
+    pub(super) fn weights_in(&self, node: &JsonObject) -> Result<Option<MorphWeights3d>, GlbError> {
+        let Some(own) = &self.weights else {
+            return Ok(None);
+        };
+        let stated = read_weights(node, own.weights().len())?;
+        Ok(stated.or_else(|| self.weights.clone()))
+    }
+}
 
 /// What the meshes of a file may still take of its limits.
 struct Allowance {
     primitives: usize,
     vertices: usize,
+    indices: usize,
+    /// What its morph targets take.
+    targets: TargetAllowance,
 }
 
 impl Allowance {
@@ -39,18 +89,26 @@ impl Allowance {
         self.vertices = left.ok_or(GlbError::InvalidAccessor)?;
         Ok(())
     }
+
+    fn take_indices(&mut self, count: usize) -> Result<(), GlbError> {
+        let left = self.indices.checked_sub(count);
+        self.indices = left.ok_or(GlbError::InvalidAccessor)?;
+        Ok(())
+    }
 }
 
 /// The meshes `root` lists, in its order. A primitive of points or lines is left out.
 pub(super) fn read_meshes(
     root: &JsonObject,
     buffers: &Buffers<'_>,
-    materials: &[PbrMaterial],
+    materials: &[FileMaterial],
 ) -> Result<Vec<Parts>, GlbError> {
     let meshes = root.get("meshes").and_then(JsonValue::as_arr);
     let mut allowance = Allowance {
         primitives: MAX_GLB_PRIMITIVES,
         vertices: MAX_GLB_TOTAL_VERTICES,
+        indices: MAX_TOTAL_INDICES,
+        targets: TargetAllowance::new(),
     };
     let mut read = Vec::new();
     for mesh in meshes.ok_or(GlbError::EmptyScene)? {
@@ -63,19 +121,26 @@ pub(super) fn read_meshes(
             if mode.is_some_and(|mode| mode != TRIANGLES) {
                 continue;
             }
-            let triangles = read_triangles(primitive, buffers, &mut allowance)?;
             let material = whole_number(primitive, "material")?;
             let material = material.and_then(|at| materials.get(at).cloned());
-            let material = material.unwrap_or_else(gltf_default_material);
+            let FileMaterial {
+                material,
+                coordinates,
+            } = material.unwrap_or_default();
+            let names = target_names(mesh);
+            let triangles =
+                read_triangles(primitive, names, &coordinates, buffers, &mut allowance)?;
             parts.push((triangles, material));
         }
-        read.push(parts);
+        read.push(Parts::try_new(mesh, parts)?);
     }
     Ok(read)
 }
 
 fn read_triangles(
     primitive: &JsonObject,
+    names: &[JsonValue],
+    coordinates: &Coordinates,
     buffers: &Buffers<'_>,
     allowance: &mut Allowance,
 ) -> Result<Mesh3d, GlbError> {
@@ -86,13 +151,16 @@ fn read_triangles(
 
     let positions = named("POSITION")?.ok_or(GlbError::InvalidAccessor)?;
     allowance.take_vertices(buffers.count(positions)?)?;
-    let positions = buffers.floats::<3>(positions)?;
-    let normals = named("NORMAL")?.map(|at| buffers.floats::<3>(at));
+    let positions = buffers.quantized::<3>(positions)?;
+    let normals = named("NORMAL")?.map(|at| buffers.directions::<3>(at));
     let normals = normals.transpose()?;
-    let tangents = named("TANGENT")?.map(|at| buffers.floats::<4>(at));
+    let tangents = named("TANGENT")?.map(|at| buffers.directions::<4>(at));
     let tangents = tangents.transpose()?;
-    let uvs = named("TEXCOORD_0")?.map(|at| buffers.texture_coordinates(at));
+    let set = coordinates.attribute();
+    let uvs = named(&set)?.map(|at| buffers.quantized::<2>(at));
     let uvs = uvs.transpose()?;
+    let uvs = uvs.map(|uvs| coordinates.place(uvs));
+    let colors = named("COLOR_0")?.map(|at| buffers.colors(at)).transpose()?;
     let joints = named("JOINTS_0")?
         .map(|at| buffers.joints(at))
         .transpose()?;
@@ -105,13 +173,17 @@ fn read_triangles(
         uvs.as_ref().map(Vec::len),
         joints.as_ref().map(Vec::len),
         weights.as_ref().map(Vec::len),
+        colors.as_ref().map(Vec::len),
     ];
     if lengths.into_iter().flatten().any(|length| length != count) {
         return Err(GlbError::InvalidAccessor);
     }
 
     let indices = match whole_number(primitive, "indices")? {
-        Some(at) => buffers.indices(at)?,
+        Some(at) => {
+            allowance.take_indices(buffers.count(at)?)?;
+            buffers.indices(at)?
+        }
         None => (0..count as u32).collect(),
     };
     let are_triangles = !indices.is_empty() && indices.len().is_multiple_of(3);
@@ -134,13 +206,26 @@ fn read_triangles(
             )
         })
         .collect();
-    compute_normals_and_tangents(
-        &mut vertices,
-        &indices,
-        normals.is_none(),
-        tangents.is_none(),
-    );
-    let mesh = Mesh3d::try_new(vertices, indices).map_err(|_| GlbError::InvalidAccessor)?;
+    let (computes_normals, computes_tangents) = (normals.is_none(), tangents.is_none());
+    compute_normals_and_tangents(&mut vertices, &indices, computes_normals, computes_tangents);
+    let rest = Rest {
+        vertices: &vertices,
+        indices: &indices,
+        computes_normals,
+        computes_tangents,
+    };
+    let targets = read_targets(primitive, names, &rest, buffers, &mut allowance.targets)?;
+    let mesh = Mesh3d::try_new(vertices, indices);
+    let mesh = if targets.is_empty() {
+        mesh
+    } else {
+        mesh.and_then(|mesh| mesh.with_morph_targets(targets))
+    };
+    let mesh = match colors {
+        Some(colors) => mesh.and_then(|mesh| mesh.with_colors(colors)),
+        None => mesh,
+    };
+    let mesh = mesh.map_err(|_| GlbError::InvalidAccessor)?;
     let (joints, weights) = match (joints, weights) {
         (Some(joints), Some(weights)) => (joints, weights),
         (None, None) => return Ok(mesh),

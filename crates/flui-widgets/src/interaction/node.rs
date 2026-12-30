@@ -1422,6 +1422,11 @@ mod switch_tests {
     ///
     /// Red-check: gate the bindings on the switch alone, and the enabled
     /// node without a press declares them live.
+    /// ```diff
+    /// src/interaction/node.rs
+    /// -        if self.operable() {
+    /// +        if self.enabled {
+    /// ```
     #[test]
     fn an_enabled_node_without_a_press_binds_nothing_live() {
         let pressless = InteractiveNode::new(SizedBox::new(10.0, 10.0))

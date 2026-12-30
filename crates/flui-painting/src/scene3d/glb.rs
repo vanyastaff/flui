@@ -3,18 +3,22 @@
 //!
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
-//! and `translation`/`rotation`/`scale` TRS), skins, `pbrMetallicRoughness` materials,
-//! embedded `KTX2` textures and `KHR_lights_punctual` lights without pulling
+//! and `translation`/`rotation`/`scale` TRS), skins, morph targets, `pbrMetallicRoughness` materials,
+//! embedded `KTX2` textures, `KHR_lights_punctual` lights, the integers of `KHR_mesh_quantization` and the
+//! views `KHR_meshopt_compression` packs without pulling
 //! `gltf` or `serde_json` into production dependencies.
 
 mod animations;
 mod buffers;
+mod coordinates;
 mod json;
 mod lights;
 mod materials;
 mod meshes;
+mod meshopt;
 mod nodes;
 mod skins;
+mod targets;
 mod writer;
 
 use super::{
@@ -36,6 +40,17 @@ pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 /// Maximum decoded vertices admitted across all primitives in a `.glb` asset (`1_048_576`).
 pub const MAX_GLB_TOTAL_VERTICES: usize = 1_048_576;
 
+/// The extensions a file may require.
+const READ_EXTENSIONS: [&str; 7] = [
+    meshopt::EXTENSIONS[0],
+    meshopt::EXTENSIONS[1],
+    "KHR_lights_punctual",
+    "KHR_materials_emissive_strength",
+    "KHR_mesh_quantization",
+    "KHR_texture_basisu",
+    "KHR_texture_transform",
+];
+
 /// Error returned when parsing or encoding a binary glTF 2.0 (`.glb`) container.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -55,6 +70,9 @@ pub enum GlbError {
     /// Node hierarchy contains a cycle or exceeds maximum depth.
     #[error("glTF 2.0 node hierarchy exceeds maximum depth")]
     NodeHierarchyCycle,
+    /// The file requires an extension of glTF that is not read, and would be drawn as another without it.
+    #[error("the glTF 2.0 asset requires the extension `{0}`, which is not read")]
+    UnreadExtension(String),
 }
 
 impl Mesh3d {
@@ -62,6 +80,7 @@ impl Mesh3d {
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` header, JSON, or binary accessors are invalid,
+    /// [`GlbError::UnreadExtension`] for one that requires what is not read, such as Draco compression, and
     /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         let scene = Scene3d::from_glb_bytes(bytes)?;
@@ -83,8 +102,14 @@ impl Scene3d {
     /// glTF says nothing. A file that places no light keeps the light of [`Scene3d::new`], and
     /// every file keeps its [`EnvironmentLight3d`](super::EnvironmentLight3d).
     ///
+    /// The maps of a material are read at one set of texture coordinates, moved as `KHR_texture_transform`
+    /// says: those of its first map, in the order base colour, metallic-roughness, normal, emissive,
+    /// occlusion, whether its picture could be read or not. A map the file reads at others is left out, with
+    /// the glow or the metal it would have placed.
+    ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
+    /// [`GlbError::UnreadExtension`] for one that requires what is not read, such as Draco compression, and
     /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         let model = read(bytes, |_, _, _| Ok(Vec::new()))?;
@@ -94,16 +119,16 @@ impl Scene3d {
 
 impl Model3d {
     /// Reads a `.glb` as [`Scene3d::from_glb_bytes`] does, and keeps its nodes and the `animations` that
-    /// move, turn or scale them.
+    /// move, turn or scale them or change the shape of what they hold.
     ///
     /// A mesh of a node with a `skin` follows the joints of it, the first four of each vertex, and the node
-    /// does not move it. The `weights` of a morph target and the properties an extension animates move
-    /// nothing.
+    /// does not move it. The morph `targets` of a mesh move its positions, normals and tangents, and have the
+    /// names of `extras.targetNames`. The properties an extension animates move nothing.
     ///
     /// # Errors
     /// What [`Scene3d::from_glb_bytes`] refuses, and an animation that glTF does not allow: keys whose
     /// times do not rise, as many values as fit no interpolation, a rotation of no length, two channels
-    /// for one property of a node, or one for a node placed by a matrix.
+    /// for one property of a node, or one that moves, turns or scales a node placed by a matrix.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         read(bytes, animations::read_animations)
     }
@@ -119,24 +144,40 @@ fn read(
     let root = json::parse_json(json).ok_or(GlbError::MalformedChunk)?;
     let root = root.as_obj().ok_or(GlbError::MalformedChunk)?;
 
+    check_required(root)?;
     let buffers = Buffers::read(root, binary)?;
     let materials = materials::read_materials(root, &buffers)?;
     let meshes = meshes::read_meshes(root, &buffers, &materials)?;
     let placed = nodes::place(root, &meshes)?;
     let skins = skins::read_skins(root, &buffers, &placed)?;
     let motions = animations(root, &buffers, &placed)?;
-    if placed.followed.is_empty() {
+    if placed.held.is_empty() {
         return Err(GlbError::EmptyScene);
     }
     let parts = ModelParts {
         scene: placed.scene,
         nodes: placed.nodes,
-        followed: placed.followed,
+        held: placed.held,
         skins,
+        weights: placed.weights,
         lights: placed.lights,
         motions,
     };
     Model3d::try_new(parts).ok_or(GlbError::MalformedChunk)
+}
+
+/// Refuses the file whose `extensionsRequired` names one that is not read.
+fn check_required(root: &JsonObject) -> Result<(), GlbError> {
+    let Some(required) = root.get("extensionsRequired") else {
+        return Ok(());
+    };
+    for name in required.as_arr().ok_or(GlbError::MalformedChunk)? {
+        let name = name.as_str().ok_or(GlbError::MalformedChunk)?;
+        if !READ_EXTENSIONS.contains(&name) {
+            return Err(GlbError::UnreadExtension(name.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// The JSON chunk of the container `bytes`, and its binary one, empty where it has none. The first of

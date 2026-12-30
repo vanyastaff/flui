@@ -1947,6 +1947,17 @@ mod tests {
     /// takes the focus hears of it names none, and its next press names one of its own.
     ///
     /// Red-check: name the press ahead of the focus in `Wire::Key`, and the release names it.
+    /// ```diff linux
+    /// src/input/linux/wayland/dispatch.rs
+    /// -                let (Some(focus), Some(event)) = (focus, event) else {
+    /// -                    return Vec::new();
+    /// -                };
+    /// -                let event = self.assembly.press_of_key((seat, code), serial, event);
+    /// +                let event = event.map(|event| self.assembly.press_of_key((seat, code), serial, event));
+    /// +                let (Some(focus), Some(event)) = (focus, event) else {
+    /// +                    return Vec::new();
+    /// +                };
+    /// ```
     #[test]
     fn a_key_pressed_with_no_focus_names_no_press() {
         if xkbcommon_dl::xkbcommon_option().is_none() {

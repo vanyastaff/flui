@@ -7,6 +7,10 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSEventMask};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
 
+use crate::host::Host;
+use crate::owner::apple::MacOSLoop;
+use crate::platform::HostPlatform;
+
 /// How long one wait for an event lasts, so the loop looks at its deadline
 /// between events.
 const EVENT_WAIT: Duration = Duration::from_millis(20);
@@ -44,4 +48,14 @@ pub fn run_for(span: Duration) {
             app.sendEvent(&event);
         }
     }
+}
+
+/// Give the owner of `platform` its turns from [`run_for`], as `MacOSPlatform::run` does from its
+/// loop: until then what a window put off for its owner's next turn waits. No application handler
+/// is bound, so its questions go unanswered.
+///
+/// # Panics
+/// When the turn that work already waits for cannot be posted.
+pub fn serve_turns<H: Host<Loop = MacOSLoop>>(platform: &HostPlatform<H>) {
+    (platform.owner().loop_control.owner_signal.start()).expect("the main queue takes a turn");
 }

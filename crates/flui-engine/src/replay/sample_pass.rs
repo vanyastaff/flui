@@ -90,7 +90,7 @@ impl PartialFourSample {
     pub(crate) fn open_pass<'e>(
         &self,
         encoder: &'e mut FrameEncoder,
-        label: &str,
+        label: &'static str,
     ) -> CountedPass<'e> {
         let clear = match self.load {
             wgpu::LoadOp::Clear(color) => color,
@@ -108,8 +108,9 @@ impl PartialFourSample {
                     stencil_ops: None,
                 });
         let mut pass = encoder.begin_multisample_pass(
+            label,
             &wgpu::RenderPassDescriptor {
-                label: Some(label),
+                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.attachment,
                     resolve_target: Some(self.resolve_scratch.view()),
@@ -250,7 +251,7 @@ pub(crate) trait RenderTargetPass {
         &self,
         encoder: &'e mut FrameEncoder,
         gpu: PassGpu<'_>,
-        label: &str,
+        label: &'static str,
         edges: TessellatedEdges,
         depth_use: DepthUse,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -260,7 +261,7 @@ pub(crate) trait RenderTargetPass {
         &self,
         encoder: &mut FrameEncoder,
         gpu: PassGpu<'_>,
-        label: &str,
+        label: &'static str,
         rect: flui_layer::DamageRect,
         depth_use: DepthUse,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -270,7 +271,7 @@ pub(crate) trait RenderTargetPass {
         &self,
         encoder: &'e mut FrameEncoder,
         resources: &mut GpuResources,
-        label: &str,
+        label: &'static str,
         load: wgpu::LoadOp<wgpu::Color>,
         depth_use: DepthUse,
     ) -> CountedPass<'e>;
@@ -281,7 +282,7 @@ impl RenderTargetPass for RenderTarget<'_> {
         &self,
         encoder: &'e mut FrameEncoder,
         mut gpu: PassGpu<'_>,
-        label: &str,
+        label: &'static str,
         edges: TessellatedEdges,
         depth_use: DepthUse,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -321,7 +322,7 @@ impl RenderTargetPass for RenderTarget<'_> {
         &self,
         encoder: &mut FrameEncoder,
         gpu: PassGpu<'_>,
-        label: &str,
+        label: &'static str,
         rect: flui_layer::DamageRect,
         depth_use: DepthUse,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -461,7 +462,7 @@ impl RenderTargetPass for RenderTarget<'_> {
         &self,
         encoder: &'e mut FrameEncoder,
         resources: &mut GpuResources,
-        label: &str,
+        label: &'static str,
         load: wgpu::LoadOp<wgpu::Color>,
         depth_use: DepthUse,
     ) -> CountedPass<'e> {
@@ -475,29 +476,34 @@ impl RenderTargetPass for RenderTarget<'_> {
                 Samples::One,
             ) {
                 Ok([depth_view]) => {
-                    return encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
-                        label: Some(label),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: self.view,
-                            resolve_target: None,
-                            depth_slice: None,
-                            ops: wgpu::Operations {
-                                load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(0.0),
-                                store: wgpu::StoreOp::Discard,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
+                    return encoder.begin_stroke_depth_pass(
+                        label,
+                        &wgpu::RenderPassDescriptor {
+                            label: None,
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: self.view,
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: wgpu::Operations {
+                                    load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &depth_view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(0.0),
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        },
+                    );
                 }
                 Err(refused) => {
                     tracing::debug!(
@@ -625,7 +631,7 @@ fn four_sample_attachment(
 
 fn open_four_sample_pass<'e>(
     encoder: &'e mut FrameEncoder,
-    label: &str,
+    label: &'static str,
     granted: Granted,
     image: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
@@ -647,8 +653,9 @@ fn open_four_sample_pass<'e>(
                 stencil_ops: None,
             });
     let mut pass = encoder.begin_multisample_pass(
+        label,
         &wgpu::RenderPassDescriptor {
-            label: Some(label),
+            label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &granted.attachment,
                 resolve_target: Some(image),

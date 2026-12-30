@@ -303,6 +303,17 @@ pub(crate) fn a_magnifier_scale_is_finite_and_above_zero() {
 /// Red-check: paint the shadows with the border's decoration and no clip cuts
 /// the outline out; clip the glass at the requested size and it and the cut
 /// differ in the rows laid out at 60 by 40.
+/// ```diff
+/// src/magnifier.rs
+/// +        canvas.restore();
+/// +        canvas.save();
+///          self.decoration.paint(
+/// ```
+/// ```diff
+/// src/magnifier.rs
+/// -        let mut layers = vec![self.clip(size, content)];
+/// +        let mut layers = vec![self.clip(self.size, content)];
+/// ```
 pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
     use flui_foundation::geometry::{Offset, RRect, Rect, Size};
     use flui_objects::{RenderClipOval, RenderClipRRect};
@@ -427,6 +438,16 @@ pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
 ///
 /// Red-check: cut the glass out with `clip_rrect_with`, which a renderer fits
 /// to the device grid, and no path cuts the shadow.
+/// ```diff
+/// src/magnifier.rs
+/// -            (BoxShape::Circle, _) => canvas.clip_path_with(
+/// -                &Path::circle(rect.center(), size.width.min(size.height) / 2.0),
+/// +            (BoxShape::Circle, _) => canvas.clip_rrect_with(
+/// +                {
+/// +                    let r = Radius::circular(size.width.min(size.height) / 2.0);
+/// +                    RRect::from_rect_and_corners(rect, r, r, r, r)
+/// +                },
+/// ```
 pub(crate) fn a_round_magnifier_and_its_sharp_shadow_share_a_centre() {
     use flui_foundation::geometry::{Offset, Point, Rect, Size};
     use flui_painting::DrawOp;
@@ -477,6 +498,11 @@ pub(crate) fn a_round_magnifier_and_its_sharp_shadow_share_a_centre() {
 ///
 /// Red-check: answer `false` from the shadow painter's `should_repaint`, and
 /// the first shadow stays in the draw list.
+/// ```diff
+/// src/magnifier.rs
+/// -        (old as &dyn Any).downcast_ref::<Self>() != Some(self)
+/// +        false
+/// ```
 pub(crate) fn a_rebuilt_magnifier_casts_its_new_shadow() {
     use flui_foundation::geometry::{Offset, Size};
     use flui_painting::DrawOp;

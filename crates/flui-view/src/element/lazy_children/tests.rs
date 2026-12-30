@@ -13,6 +13,7 @@ use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::{BoxLayoutContext, parent_data::BoxParentData, traits::RenderBox};
 
 use super::{ChildSource, KeyLookup, LazyChildren, ServiceScope};
+use crate::element::child_manager::ServicePass;
 use crate::owner::RecoveredAt;
 use crate::view::{RenderView, View, ViewExt};
 use crate::{BoxedView, GlobalKey};
@@ -199,7 +200,7 @@ pub(super) fn build_at(
         builder: &|_| Some(view.clone()),
         find: None,
     };
-    let built = in_service(children, host, tree, owner, &request, LazyChildren::serve);
+    let built = in_service(children, host, tree, owner, &request, serve);
     assert!(built, "index {index} is built");
     child_at(children, index).expect("a built child stands at its index")
 }
@@ -353,7 +354,7 @@ fn a_panicking_activate_removes_the_reactivated_element_instead_of_stranding_it(
         &mut tree,
         &mut build_owner,
         &evict_all,
-        LazyChildren::serve,
+        serve,
     );
     assert!(
         tree.get(first).is_some(),
@@ -450,7 +451,7 @@ fn service_records_a_requested_panicking_item_as_one_lazy_delegate_panic() {
         &mut tree,
         &mut build_owner,
         &request,
-        LazyChildren::serve,
+        serve,
     );
 
     assert!(worked, "the substituted item was mounted");
@@ -483,4 +484,14 @@ fn lazy_children_global_key_matrix() {
             ),
         ],
     );
+}
+
+/// A service that takes the demand and builds.
+pub(super) fn serve(
+    children: &mut LazyChildren<usize>,
+    region: IndexBand,
+    source: &ChildSource<'_, usize>,
+    scope: &mut ServiceScope<'_, '_>,
+) -> bool {
+    children.serve(ServicePass::Build, region, source, scope)
 }

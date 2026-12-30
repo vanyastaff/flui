@@ -738,13 +738,21 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             out.push_str(&indent);
             out.push_str("AnnotatedRegion\n");
         }
+        Layer::Crossing(crossing) => {
+            out.push_str(&indent);
+            let _ = if crossing.is_space() {
+                writeln!(out, "Crossing")
+            } else {
+                writeln!(out, "Crossing parts={}", crossing.parts().len())
+            };
+        }
         Layer::MeshMotion(_) => {
             out.push_str(&indent);
             out.push_str("MeshMotion\n");
         }
-        Layer::DecorationMotion(_) => {
+        Layer::PictureMotion(_) => {
             out.push_str(&indent);
-            out.push_str("DecorationMotion\n");
+            out.push_str("PictureMotion\n");
         }
         Layer::OverPopups(_) => {
             out.push_str(&indent);

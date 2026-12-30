@@ -11,7 +11,9 @@ mod clip;
 mod color;
 mod decoration;
 mod lens;
+mod line;
 mod mesh;
+mod phase_keys;
 mod repeat;
 mod runs;
 mod spring;
@@ -29,7 +31,9 @@ pub use clip::{ClipMotion, ClipTrack, inset_shape};
 pub use color::ColorTrack;
 pub use decoration::DecorationTrack;
 pub use lens::{LensMix, LensTrack};
+pub use line::{LineFigure, LineTrack, LitLine, LitPart};
 pub use mesh::MeshTrack;
+pub use phase_keys::{PhaseKeys, PhaseLeg};
 pub use repeat::RepeatTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
@@ -160,6 +164,12 @@ pub enum TrackError {
     /// The weight an old mesh, lens or decoration fades out by goes from one, as the new one is sent for, to zero.
     #[error("a fade is at one when the new value is sent, and rests at zero")]
     Fade,
+    /// The legs of a round of keys end in order, within the round, and are at most 16.
+    #[error("at most 16 legs end in order at phases in 0.0..=1.0")]
+    Keys,
+    /// A line is lit in one or two parts, and is as long and as wide as a number above zero.
+    #[error("a line of a length and a width above zero is lit in one or two parts")]
+    Line,
     /// The track comes to rest past the end of the timeline.
     #[error("the track rests past the end of the timeline")]
     NeverRests,

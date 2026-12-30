@@ -18,6 +18,7 @@ use crate::{
         blur_plan::{BlurPlan, Texels},
         command_ir::{ChainStep, ImageFilterPass, blur_kernel},
         morph_plan::MorphPlan,
+        resample::ResamplePlan,
     },
     replay::ReplayContext,
 };
@@ -74,25 +75,6 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
             },
         viewport_bind_group,
     } = gpu;
-    // A resample reads transparency past its support's filter reach, in
-    // texels of its source.
-    let decal = |reach: f64| {
-        if support.is_empty() {
-            Rect::ZERO
-        } else {
-            let (x, y) = (input.origin.x as f64, input.origin.y as f64);
-            Rect::from_ltrb(
-                support.left() - x - reach,
-                support.top() - y - reach,
-                support.right() - x + reach,
-                support.bottom() - y + reach,
-            )
-        }
-    };
-    let origins = (
-        glam::DVec2::new(input.origin.x as f64, input.origin.y as f64),
-        glam::DVec2::new(output.origin.x as f64, output.origin.y as f64),
-    );
     match filter {
         ImageFilterPass::Morph { radius, op } => {
             apply_morphology(
@@ -159,30 +141,12 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 encoder,
             );
         }
-        ImageFilterPass::Projective(pass) => {
+        ImageFilterPass::Projective(_) | ImageFilterPass::Resample { .. } => {
+            let plan = ResamplePlan::of(filter, &step)
+                .expect("BUG: a pass that maps its input has a plan");
             apply_resample(
-                pass.map.texel_map(origins.0, origins.1),
-                pass.filter,
+                &plan,
                 source,
-                input.dim,
-                decal(pass.filter.reach()),
-                &targets[0],
-                pipelines.filters(device).resample(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            );
-        }
-        ImageFilterPass::Resample { map, filter } => {
-            let texel_map = glam::DAffine2::from_translation(-origins.0)
-                * *map
-                * glam::DAffine2::from_translation(origins.1);
-            apply_resample(
-                glam::DMat3::from(texel_map),
-                *filter,
-                source,
-                input.dim,
-                decal(filter.reach()),
                 &targets[0],
                 pipelines.filters(device).resample(),
                 resources.uniform_pool_mut(),

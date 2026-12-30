@@ -20,9 +20,9 @@ use flui_platform::testing::{
 };
 use flui_platform::web_page::{
     GoingBy, GoingTo, HeldPage, Loading, MayGo, NavigationEnd, PageChannel, PageEngine,
-    PageMessage, PageShowing, PageStep, PageTarget, Shown, Told, WebPageRules, WebPages,
+    PageMessage, PageShowing, PageStep, PageTarget, Shown, WebPageRules, WebPages,
 };
-use flui_platform::{Unsupported, UnsupportedReason};
+use flui_platform::{Told, Unsupported, UnsupportedReason};
 
 use crate::capability::Owner;
 
@@ -538,6 +538,9 @@ fn what_an_engine_asks_late_goes_only_where_it_is_asked_for_still() {
 /// src/web_page/held.rs
 /// -            if state.followed != Some(navigation) {
 /// +            if state.followed.is_none() {
+/// @@
+/// -        if self.followed.is_none_or(|followed| followed <= navigation) {
+/// +        if true {
 /// ```
 #[test]
 fn what_an_engine_says_of_a_replaced_navigation_changes_nothing() {
@@ -701,10 +704,10 @@ fn a_page_lost_in_sight_waits_for_the_application_and_one_at_rest_for_its_showin
 
 /// Red-check: call the engine outside `catch`.
 /// ```diff
-/// src/web_page/held.rs
-/// -        match catch(|| call(page)) {
-/// +        let answer = call(&**page);
-/// +        match catch(|| answer) {
+/// src/held_engine.rs
+/// -        catch(|| call(made))
+/// +        let answer = call(made);
+/// +        catch(|| answer)
 /// ```
 #[test]
 fn an_engine_that_panics_is_lost_and_another_one_made() {

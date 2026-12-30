@@ -4,8 +4,7 @@
 use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::inspect::Inspect;
 use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
-use flui_painting::paint::Clip;
-use flui_rendering::{RenderObject, protocol::SliverProtocol, traits::PaintClip};
+use flui_rendering::{RenderObject, protocol::SliverProtocol};
 
 #[derive(RenderConfig, Inspect)]
 struct Shaped {}
@@ -43,14 +42,11 @@ impl Render for ShownElsewhere {
 }
 
 #[derive(RenderConfig, Inspect)]
-struct Cut {}
+struct HitOver {}
 
-impl Render for Cut {
+impl Render for HitOver {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip(|shown| Some(PaintClip::Rect {
-        rect: Rect::from_origin_size(Point::ZERO, shown.size),
-        behavior: Clip::HardEdge,
-    }));
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.hit_over_child(|_, _| None);
 }
 
 fn main() {
@@ -58,5 +54,5 @@ fn main() {
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Reaching {}));
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(HitInPart {}));
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(ShownElsewhere {}));
-    let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Cut {}));
+    let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(HitOver {}));
 }

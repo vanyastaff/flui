@@ -272,7 +272,7 @@ pub(super) fn isolation_pass<'a>(
         })
     });
     let descriptor = wgpu::RenderPassDescriptor {
-        label: Some("Isolate paint and geometric coverage"),
+        label: None,
         color_attachments: &color_attachments,
         depth_stencil_attachment: attachments.depth.as_ref().map(|view| {
             wgpu::RenderPassDepthStencilAttachment {
@@ -288,14 +288,15 @@ pub(super) fn isolation_pass<'a>(
         occlusion_query_set: None,
         multiview_mask: None,
     };
+    let label = "Isolate paint and geometric coverage";
     let depth_use = DepthUse::from_present(attachments.depth.is_some());
     let mut pass = if attachments.multisampled.is_some() {
         // Each caller draws in the pass, so it never resolves without a draw.
-        encoder.begin_multisample_pass(&descriptor, None, depth_use)
+        encoder.begin_multisample_pass(label, &descriptor, None, depth_use)
     } else if depth_use == DepthUse::Strokes {
-        encoder.begin_stroke_depth_pass(&descriptor)
+        encoder.begin_stroke_depth_pass(label, &descriptor)
     } else {
-        encoder.begin_render_pass(&descriptor)
+        encoder.begin_render_pass(label, &descriptor)
     };
     pass.step_single_coverage(
         PassDepth::single_coverage(pass.depth_use()),

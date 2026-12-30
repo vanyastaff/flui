@@ -283,3 +283,30 @@ fn assert_identity_batch_admission_custody(case: &str) {
     }
     assert_eq!(navigator.current(), Some(base));
 }
+
+/// Pages put under one that stays are in the order given, over the one kept, and
+/// a popup or a page between those two leaves.
+#[test]
+fn pages_replaced_under_one_that_stays_are_in_order() {
+    use crate::navigator::overlay_route::SimpleRoute;
+
+    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    let page = || SimpleRoute::<()>::new(|_| crate::SizedBox::shrink().boxed());
+    let held: Vec<RouteId> = (0..5)
+        .map(|_| {
+            navigator.push(page());
+            navigator.current().expect("the page pushed")
+        })
+        .collect();
+    let added = navigator.replace_under(Some(held[0]), vec![page(), page()], held[3], |ids| ids);
+    assert_eq!(added.len(), 2);
+    assert_eq!(
+        navigator.present_route_ids(),
+        [held[0], added[0], added[1], held[3], held[4]]
+    );
+    let under = navigator.replace_under(None, vec![page()], added[1], |ids| ids);
+    assert_eq!(
+        navigator.present_route_ids(),
+        [under[0], added[1], held[3], held[4]]
+    );
+}

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2026-12-30 (`platform` is the host's report alone, `Tester::emulate` the preferences on every connection, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§5: the instrument of a place, [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Amended:** 2026-12-12, §7: a window the application closed is settled on the host's own
   list and not audited, since no agent answers for it and it holds no tree.
@@ -483,7 +484,10 @@ focused and shown. Each write is a step, delivered through the host's own entry 
 `set_window_visible`), so no preference is resolved twice; it runs no frame. The runtime hears it at
 once, as from a backend's callback, so a lifecycle listener runs inside the write, and the next
 `pump`, `pump_for` or `settle` builds what it changed. A device's operating system owns these
-values, so they are no verb of `Tester<C>`. Closing the window is not among them: the last
+values, so they are no verb of `Tester<C>`: `platform` is the host's report and nothing else.
+`Tester::emulate` lays a user's preferences (text scale, brightness, motion, high contrast) over that
+report on every connection, a device's too, and leaves the report as it is (ADR-0605 §1). Closing the
+window is not among them: the last
 window's close retires the runtime the tester runs, which the end of the test does.
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
@@ -520,15 +524,19 @@ measured state.
 | Ownership and leaks | `DropLedger`, `Recorder<V>`, the teardown checks of §7 | `binding.dart:2638` |
 | Panics and containment | `try_*` returning `TestError::FrameFailed`; one channel | `takeException`; two channels there (#151965) |
 | Cost | `Tester::measure` over `flui_testing::perf::measure` and `perf::Baselines` (ADR-0396); `Tester::trace` on a device | `traceAction`, `integration_test.dart:350` |
-| Robustness | `<crate>::testing::strategy`; `model::Model` over `Tester<C>`; the same model as a fuzz body; mutation score (`gamma.toml`) | none |
+| Robustness | `<crate>::testing::strategy`; a `proptest` model of the feature over `Tester`, run at 64 times its cases at night; mutation score (`gamma.toml`) | none |
 
 `Recorder<V>` wraps a view and records its lifecycle calls (builds, state creations, disposals);
 it replaces `ProbeRoot`, `StateCreations` and the copied `Probe` views
 (masonry's `Recorder`, `masonry_testing/src/recorder_widget.rs`).
 A `strategy` module lives in the kit of the layer that owns the generated type (constraints and
 sizes in `flui_rendering::testing`, geometry in `flui_foundation::testing`), because a unit test
-below `flui-testing` cannot reach it (§8). A `Model` is a state machine of scenario steps with a
-reference model; a failure prints the seed that reproduces it.
+below `flui-testing` cannot reach it (§8). It is behind a feature `strategy` of its own, so a kit links no
+`proptest` until a test asks for one, and it is written with the first test that draws from it. A model is
+a test file of the crate that owns the feature:
+its steps, its reference and what it compares are the feature's own, and what models share, the count
+of their cases and the states they must reach, is `flui_foundation::testing::goals`, so the kit has no
+trait for them.
 
 ### §6. A golden is the product renderer's frame on one named adapter
 
@@ -564,7 +572,9 @@ software rasteriser the pull-request job installs for the readback suites (lavap
 crate's `goldens.toml` by adapter name, driver version, its compiler's version and the vector
 width it generates code for (`LP_NATIVE_VECTOR_WIDTH`, fixed for the run), and run with one
 rasteriser thread. On an adapter that differs in any of the four the outcome is
-`CannotVerify`, which fails a run that requires goldens and is never a pass. When the CI image
+`CannotVerify`, which fails a run that requires goldens and is never a pass; a record may ask more of
+such a frame, that it looks like its reference ([ADR-0598](ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)), which
+verifies it no more. When the CI image
 moves the rasteriser, the goldens job fails as `CannotVerify` on every pull request until one
 pull request that changes only `goldens.toml` and the images re-blesses them, so drift never
 lands beside a rendering change. If the experiment that precedes the golden target (30
@@ -644,7 +654,7 @@ stated exceptions.
 
 `flui-testing` is laid out by claim: `scenario` (the `Tester`, its connections, `find`, the
 matchers, `gesture`, the diagnosis and teardown), `frame`, `audit`, `perf` and `heap` (ADR-0396's
-paths), `doubles`, `ownership`, `fixture`, and behind features `golden`, `model` and `conformance`
+paths), `doubles`, `ownership`, `fixture`, and behind features `golden` and `conformance`
 (the suites a backend or a store author runs, out of the default build and out of the facade).
 `flui::testing` re-exports all but `conformance`, with `rendering::RenderTester`. No crate is added
 and no proc-macro. The host's own tests become unit tests of the kit, since `HeadlessHost` is

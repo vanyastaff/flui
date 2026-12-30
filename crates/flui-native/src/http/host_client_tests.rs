@@ -148,6 +148,12 @@ fn a_body_is_held_to_what_its_head_says() {
 /// closed there does, though the stack says that a connection failed.
 /// Red-check: hand on what the stack says of a read, and it failed to connect.
 /// What `NSURLSession` says of a reset has not been run.
+/// ```diff
+/// src/http/blocking/body.rs
+/// -            Err(HttpError::Connect { detail } | HttpError::Tls { detail }) => {
+/// -                Err(HttpError::Protocol { detail })
+/// -            }
+/// ```
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn a_connection_reset_inside_a_body_breaks_the_response() {

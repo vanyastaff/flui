@@ -312,12 +312,13 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until`, `session_close` (let the app go) |
-| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_memory` (what the app holds on its heap), `app_check` (a report with a score: failures, late frames, screen defects, memory that stays), `app_explore` (looks for what nobody tried, and audits each screen), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
+| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_memory` (what the app holds on its heap), `app_check` (a report with a score: failures, late frames, screen defects, memory that stays), `app_explore` (looks for what nobody tried, and audits each screen), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `emulation_set_preferences` (shows a window as for a user with larger text, a dark appearance, less motion or high contrast), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
-| `perf` | `perf_start` and `perf_stop` |
+| `perf` | `perf_start` and `perf_stop`; `perf_read`, the time line of a span that asked for one: what each build, layout and paint of a frame took, in order |
+| `audit` | `audit_text_scale` (what of a window's layout breaks as its text grows, each defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole) |
 | `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line; `window_layout_shifts`: what an edit moved, against the screen from before the last reload |
 
 A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`
@@ -894,6 +895,8 @@ names, so a picture taken on one machine holds on another with the same drivers,
 
 The failure of the test names the frame, the picture and their difference as files. A machine
 without the named adapter verifies nothing and says so: the tests pass, or fail with `--goldens`.
+Where `goldens.toml` has a `[likeness]` table (`beyond = 6`, `drift = 4.0`), a picture drawn there still has to
+look like its reference, or its test fails.
 `--json` tells `test.goldens`.
 
 ### Lines no test runs
@@ -1493,7 +1496,9 @@ page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the
-app reads the safe area, and states `[web] description` and
+app reads the safe area and for `<meta name="text-scale" content="scale">` so its
+text follows the system's text size (a page of your own needs both tags for the
+same), and states `[web] description` and
 `[web] theme_color`. The project's web manifest and icons (`manifest.json`
 and `icons` in its web platform directory) are copied as they are; a manifest
 from `flui.toml` is written when the project has none.

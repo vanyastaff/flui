@@ -1,11 +1,13 @@
 //! What a build profile says of each view: how often it built, why, how often it was skipped,
 //! and what keeps it from being skipped.
 
+use flui_rendering::layout::Mounted;
 use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::CreationSite;
+use flui_foundation::work_track::{ENTRY_EVENTS, Subject, WorkEvent, WorkKind, WorkTrack};
 use flui_objects::{RenderFlex, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
@@ -22,10 +24,10 @@ struct Column(Vec<BoxedView>);
 
 impl RenderView for Column {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderFlex::column()
+        Mounted::new(RenderFlex::column())
     }
 
     fn update_render_object(
@@ -527,4 +529,168 @@ fn a_view_that_panics_in_naming_its_field_is_still_counted() {
     binding.draw_frame();
     let throws = only(&profile, "Throws");
     assert_eq!((throws.builds, throws.uncompared), (1, None));
+}
+
+/// A track the owner of `binding` writes its builds into.
+fn track(binding: &WidgetsBinding) -> Rc<WorkTrack> {
+    let track = Rc::new(WorkTrack::new(0));
+    binding.with_build_owner(|owner| owner.track_work(&track));
+    track
+}
+
+/// The events `track` wrote since its last segment, each with the subject it names.
+fn segment(track: &WorkTrack) -> Vec<(WorkEvent, Subject)> {
+    track.end_segment(None);
+    let subjects = track.read_subjects(0, usize::MAX);
+    let read = track.read_work(0, usize::MAX, usize::MAX);
+    let last = read.entries.last().expect("a segment has an entry");
+    assert!(last.events.len() < ENTRY_EVENTS, "one entry holds it");
+    last.events
+        .iter()
+        .map(|event| (*event, subjects[event.subject().index() as usize]))
+        .collect()
+}
+
+/// How many of `events` are builds of the view named `name`.
+fn builds_of(events: &[(WorkEvent, Subject)], name: &str) -> usize {
+    events
+        .iter()
+        .filter(|(event, subject)| {
+            event.kind() == WorkKind::Build && subject.name.ends_with(&format!("::{name}"))
+        })
+        .count()
+}
+
+/// The time line has an event for each build a profile counts, and takes its time from the same
+/// reading of the clock (ADR-0603 §2).
+#[test]
+fn a_build_writes_one_event_and_one_total() {
+    let window = Window::new();
+    let track = track(&window.binding);
+    let profile = window.profile();
+    window.mount();
+
+    let events = segment(&track);
+    for name in ["Page", "Row", "Button", "Slow"] {
+        let counted: u64 = views(&profile, name).iter().map(|view| view.builds).sum();
+        assert_eq!(builds_of(&events, name) as u64, counted, "{name}");
+    }
+    let (slow, _) = events
+        .iter()
+        .find(|(_, subject)| subject.name.ends_with("::Slow"))
+        .expect("the slow view built");
+    let total = only(&profile, "Slow").time;
+    assert_eq!(
+        u128::from(slow.spent_100ns()),
+        total.as_nanos() / 100,
+        "the event and the total are one measurement"
+    );
+    assert!(total >= SLOW);
+}
+
+/// A span that asked for no views holds no profile, and the time line is still written.
+#[test]
+fn a_track_alone_times_the_builds() {
+    let window = Window::new();
+    let track = track(&window.binding);
+    window.mount();
+    let events = segment(&track);
+    assert_eq!(builds_of(&events, "Page"), 1);
+    assert!(
+        builds_of(&events, "Row") >= 2,
+        "each element of a view is an event"
+    );
+}
+
+/// A view created at a place says so in its subject, where the build keeps places.
+#[test]
+fn a_build_event_names_where_its_view_was_created() {
+    let window = Window::new();
+    let track = track(&window.binding);
+    window.mount();
+    let events = segment(&track);
+    let rows: Vec<_> = events
+        .iter()
+        .filter(|(_, subject)| subject.name.ends_with("::Row"))
+        .collect();
+    assert!(rows.len() >= 2, "{rows:?}");
+    if CreationSite::KEPT {
+        assert!(rows.iter().all(|(_, subject)| subject.created_at.is_some()));
+        assert_ne!(
+            rows[0].0.subject(),
+            rows[1].0.subject(),
+            "two places are two subjects"
+        );
+    }
+}
+
+/// A measurement that ended writes nothing more: the owner holds the track weakly.
+#[test]
+fn owners_with_no_track_held_write_nothing() {
+    let window = Window::mounted();
+    let held = track(&window.binding);
+    let weak = Rc::downgrade(&held);
+    drop(held);
+    window.rebuild();
+    assert!(weak.upgrade().is_none(), "the owner kept no strong handle");
+}
+
+/// A build that panics took time too, and the time line says so (ADR-0603 §2).
+#[test]
+fn a_build_that_panics_writes_its_event() {
+    #[derive(Clone, PartialEq, StatelessView)]
+    struct Panics;
+
+    impl StatelessView for Panics {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            assert!(std::hint::black_box(false), "a build that panics");
+            Leaf
+        }
+    }
+
+    let binding = binding();
+    let track = track(&binding);
+    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = binding.attach_root_widget(&Panics);
+        binding.draw_frame();
+    }));
+    let _ = attached;
+    let events = segment(&track);
+    assert_eq!(builds_of(&events, "Panics"), 1);
+}
+
+/// A build that unwinds past every recovery (the state of a view could not be made) returns no
+/// views, and its time is on the time line all the same: the event is written where the unwind is
+/// caught, before the owner returns the failure.
+#[test]
+fn a_build_that_returns_no_views_writes_its_event() {
+    #[derive(Clone, PartialEq, StatefulView)]
+    struct Stateless;
+
+    struct NoState;
+
+    impl StatefulView for Stateless {
+        type State = NoState;
+
+        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+            assert!(std::hint::black_box(false), "a state that cannot be made");
+            NoState
+        }
+    }
+
+    impl ViewState<Stateless> for NoState {
+        fn build(&self, _view: &Stateless, _ctx: &dyn BuildContext) -> impl IntoView {
+            Leaf
+        }
+    }
+
+    let binding = binding();
+    let track = track(&binding);
+    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = binding.attach_root_widget(&Stateless);
+        binding.draw_frame();
+    }));
+    let _ = attached;
+    let events = segment(&track);
+    assert_eq!(builds_of(&events, "Stateless"), 1);
 }

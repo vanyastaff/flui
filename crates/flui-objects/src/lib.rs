@@ -51,7 +51,6 @@ mod dynamic_type;
 mod image;
 mod interaction;
 mod layout;
-mod paint_subscriptions;
 mod painter_part;
 mod proxy;
 mod scene3d;
@@ -80,8 +79,8 @@ pub use layout::{
 pub use layout::{
     BackFace, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
     MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
-    Placement3d, PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection,
-    WrapAlignment, WrapCrossAlignment,
+    Placement3d, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
+    WrapCrossAlignment,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---
@@ -105,7 +104,7 @@ pub use proxy::{
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
-    SemanticsActionRoute,
+    RoutedActions, SemanticsActionRoute,
 };
 pub use proxy::{PhysicalClipShape, PhysicalClipSource, RenderPhysicalClip, SurfaceOutline};
 pub use shimmer::{ShimmerBand, ShimmerSweep};
@@ -127,7 +126,7 @@ pub use text::{
 };
 
 // --- flat re-exports (image) ---
-pub use image::{DisplayDemand, RenderImage, RenderTexture};
+pub use image::{DisplayDemand, RenderImage, RenderTexture, RenderVideo};
 
 // --- flat re-exports (scene3d) ---
 pub use scene3d::{RenderScene3dView, SurfaceBinding};

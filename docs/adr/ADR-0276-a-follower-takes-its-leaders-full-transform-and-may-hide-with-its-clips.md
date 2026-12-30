@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
+- **Revised:** 2026-12-30 (§1: the place a follower is painted from is taken out)
 - **Related:** [ADR-0232](ADR-0232-annotated-regions-and-overlay-style.md) (the annotation lookup
   places a follower through the same resolution)
 - **Amended by:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -66,7 +67,8 @@ and the anchor point is what a follower is attached to.
 keeps the same rule over a hand-built tree as its oracle.
 With `L` the product of the leader's chain from the common ancestor (exclusive) down to
 the leader, and `F` the same for the follower's parent, the result is
-`F⁻¹ · L · translate(FollowerLayer::linked_offset(leader))`. A chain layer contributes the map its
+`F⁻¹ · L · translate(FollowerLayer::linked_offset(leader))`. What a follower holds is painted at the
+follower's place in its boundary, `FollowerLayer::origin`, which `linked_offset` takes out. A chain layer contributes the map its
 matrix makes of the plane (`Transform`, by `Matrix4::flattened`, as the renderer draws it, ADR-0437),
 its own resolved transform (a nested `Follower`), or its
 `Layer::local_translation`. `None` means nothing is painted or hit there: unlinked with

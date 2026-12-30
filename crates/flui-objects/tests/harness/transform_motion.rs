@@ -60,7 +60,7 @@ fn controller(value: f64) -> (DrivenController, AnimationController) {
 /// boundary's capture.
 fn mounted(node: flui_rendering::testing::TreeNode) -> FrameRun {
     RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(Mounted::new(RenderRepaintBoundary)).child(node.label("transform"))),
     )
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))

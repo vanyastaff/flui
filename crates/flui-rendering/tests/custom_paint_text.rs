@@ -12,6 +12,7 @@ use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_painting::{Canvas, TextConstraints, TextPainter};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     PipelineOwner, TextContextHandle,
     constraints::BoxConstraints,
@@ -75,8 +76,12 @@ impl CustomPainter for LoanOutcome {
     }
 }
 
-fn custom_paint(painter: impl CustomPainter) -> RenderCustomPaint {
-    RenderCustomPaint::new(Some(Rc::new(painter)), None, Size::new(120.0, 24.0))
+fn custom_paint(painter: impl CustomPainter) -> Mounted<RenderCustomPaint> {
+    Mounted::new(RenderCustomPaint::new(
+        Some(Rc::new(painter)),
+        None,
+        Size::new(120.0, 24.0),
+    ))
 }
 
 /// A pipeline over `text` with `spec` mounted under loose root constraints.
@@ -92,7 +97,7 @@ fn mount(
 }
 
 fn label_and_fill() -> tree::TreeNode {
-    box_node(RenderFlex::column())
+    box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(custom_paint(LabelPainter("42 %"))).label("label"))
         .child(box_node(custom_paint(FillPainter)).label("fill"))
 }

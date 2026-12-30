@@ -61,6 +61,11 @@ fn open(
 /// handler. The close then reports the keep. Red-check: with
 /// `HeadlessSurface::keep_past_close` storing nothing, the close does not
 /// report the keep.
+/// ```diff
+/// src/window/headless.rs
+/// -let _first = self.retirement.keep_past_close();
+/// +let _ = &self.retirement;
+/// ```
 fn a_keep_while_open_changes_nothing_until_the_close() {
     let platform = HeadlessPlatform::new();
     let open_windows = platform.open_windows();
@@ -93,6 +98,11 @@ fn a_keep_while_open_changes_nothing_until_the_close() {
 /// the platform's windows, its handler released, and input simulated for it
 /// reaching nothing. Red-check: with `HeadlessSurface::keep_past_close`
 /// storing nothing, the window does not report the keep.
+/// ```diff
+/// src/window/headless.rs
+/// -let _first = self.retirement.keep_past_close();
+/// +let _ = &self.retirement;
+/// ```
 fn a_window_kept_past_its_close_is_closed_to_the_application() {
     let platform = HeadlessPlatform::new();
     let open_windows = platform.open_windows();
@@ -129,6 +139,11 @@ fn a_window_kept_past_its_close_is_closed_to_the_application() {
 /// close let go of the handler, when the native window is gone, does
 /// nothing. Red-check: with `WindowDelivery::clear` letting go of the handler
 /// without settling the window's fate, the late keep is reported.
+/// ```diff
+/// src/owner/window_delivery.rs
+/// -let _fate = retirement.settle();
+/// +let _ = retirement;
+/// ```
 fn a_keep_after_the_close_does_nothing() {
     let platform = HeadlessPlatform::new();
     let (window, headless, _inputs) = open(&platform, false);

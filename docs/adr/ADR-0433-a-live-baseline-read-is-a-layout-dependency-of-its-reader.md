@@ -8,7 +8,8 @@
   for §3 only, where a container keeps its line
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (owned `f64` geometry)
 - **Revised:** 2026-12-29: a line read over a `LayoutBuilder` that has not run is an answer of its own
-  (§2)
+  (§2); 2026-12-30: the walk also enters the children of a box whose line is the highest or the first of theirs (§1),
+  so a stack, a row and a column read no line of their own in their layout (§3)
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline
 
@@ -38,7 +39,7 @@ that read it, and what is the rest of the baseline contract it sits in?
 - A parent's layout reads the child's size and its baseline; both are its inputs, and a change of
   either must reach it in the same frame, whatever boundary lies between them.
 - A relayout boundary keeps its benefit for the marks no reader depends on, and for the marks
-  under a reader whose line held. Stack, Wrap, Theater, Container and the shifted boxes read every
+  under a reader whose line held. Flex, Wrap, Grid, Theater, a list body and an overflow bar read every
   child's baseline in each of their layouts to record their own line, so a rule that lays the
   reader out whenever a read child is marked spends their children's boundaries.
 - A render node is at its slot budget (`render_node_slot_stays_within_its_budget` bounds
@@ -108,11 +109,14 @@ from the box's committed layout.
 
 ### §1 Baselines compose through committed child offsets
 
-The pipeline resolves `RenderObject::forwards_baseline_to_only_child` against its tree. Each
-forwarded edge adds the child's committed vertical layout offset. The walk is bounded by the
-lease's node count, which admits every valid chain and ends a malformed cycle; a node entered up
-the stack ends the chain with no baseline. A non-finite composed line is no baseline. Paint-only
-transforms do not move a layout line.
+A box names whose line is its own, `RenderObject::line_owner`: itself, the first child that has one, or the
+highest of its children (`LineOwner`). The pipeline resolves the answer against its tree. Each edge it
+follows adds the child's committed vertical layout offset, and a child the box did not place has no line
+in it. Where there are several children the walk enters each, up to the one the line is of where it is the first. It is bounded by the
+lease's node count, which admits every valid tree and ends a malformed cycle; a node entered up
+the stack ends its branch with no baseline. A line that is not finite is no baseline, and a composed one
+past what an `f64` holds stands at the largest distance there is; a wrap and an overflow bar, which
+compose theirs in their layout, answer none then. Paint-only transforms do not move a layout line.
 
 Single-child sizing and positioning objects opt into this walk instead of keeping a copy of the
 child's baseline. Their dry baseline methods derive the child's constraints and offset from the
@@ -134,9 +138,11 @@ longer crosses a boundary); a box on its chain is a relayout root again only aft
 the reader that reads across a boundary and writes it, so such a record costs at most one
 layout of the reader.
 
-After each relayout root's walk that did not unwind, `PipelineOwner::mark_readers_of_moved_lines`
-climbs from the root through the boxes that forward their only child's baseline. For each one
-with a record it reads the line again as the reader would, and when any kind the reader saw
+After each relayout root's walk that did not unwind, the pipeline climbs from the root through the
+boxes whose line may be that of the child it came from, one or several, and notes each one with
+a record. When the roots of the batch are laid out, `PipelineOwner::mark_readers_of_moved_lines` reads
+the line of each noted box again as the reader would, once however many roots lie below it: a stack may
+have a thousand children that are roots, and its line is read from all of them. When any kind the reader saw
 answers otherwise it takes the record and marks the box's parent, through the invalidation walk a
 degraded parent's mark uses. The mark is served by the same flush, whose next batch lays the
 reader out, and its read records again. The comparison runs after the walk's work is committed
@@ -148,22 +154,26 @@ A line read over a builder that has not run is not one to align on. The boundary
 `RenderFlags::HOLDS_UNBUILT` until a layout of it finds every builder below it run, the read makes
 the reader's pass provisional, so a viewport above it publishes no range from it, and the build
 marks the reader whether or not the line moved. A container that reads its children's lines to
-report its own (a column, a stack) is such a reader too, whatever its alignment: it is laid out once
+report its own (a column, a wrap) is such a reader too, whatever its alignment: it is laid out once
 more when a builder below it runs for the first time.
 
 Removing or detaching a subtree evicts its records with its poison records.
 
 ### §3 Multi-child objects select the line their layout exposes
 
-Stack reports the highest natural line after applying positioned and aligned child offsets, with
-one child-offset calculation for its live and dry queries. Wrap reports the highest positioned
+Stack reports the highest natural line of the children it shows, aligned and positioned alike, a row the highest,
+and a column that of the first child that has one
+(`Line::Highest` and `Line::Child`, ADR-0521 §6): the walk of §1 reads it where it is asked for, and a dry query runs the
+body of the layout. Wrap reports the highest positioned
 child baseline, with run formation, direction and alignment shared between layout and dry
 queries. Theater reports the highest onstage child baseline and clears it when no onstage child
 reports one. Offstage forwards only while visible. LayoutBuilder forwards its committed child's
 live baseline and does no speculative dry work. Flow and custom multi-child delegates have no
-baseline by default. Stack, Wrap and Theater record their selected lines in their layout, because
+baseline by default. Wrap, Theater and the other boxes that measure several children record their
+selected lines in their layout, because
 their live query has no child context, and read their children through the layout context, so
-§2 covers those reads.
+§2 covers those reads. A box written as its configuration records none: a reader above it reads its
+children, and the reads of §2 are that reader's.
 
 An authored `RenderBaseline` defines its configured same-kind line whenever it has a child,
 including a plain box with no natural text baseline. Other kinds derive from the child's actual
@@ -178,8 +188,10 @@ that policy is not adopted.
   the line costs the reader nothing, unless a builder below it had not run.
 - Good, because the record lives in the owner and holds only reads across a boundary: a node
   carries no field for it.
-- Bad, because a relayout root with a recorded read on its chain asks the box's
-  `actual_baseline_raw` once more per kind read.
+- Bad, because a batch with a relayout root below a recorded box asks that box's line once more per kind
+  read, and for a line that is that of one of several children that is a walk over them.
+- Bad, because no container written as its configuration keeps its line: rows aligned by their lines and
+  nested in each other walk to it again at each level.
 - Neutral, because a sliver node has no baseline and is never recorded.
 
 ### Confirmation
@@ -199,8 +211,8 @@ that policy is not adopted.
   `harness_wrap_reports_its_highest_positioned_baseline`,
   `harness_theater_baselines_follow_only_onstage_children`,
   `harness_offstage_and_layout_builder_forward_live_baselines` and
-  `harness_positioned_baselines_refuse_unrepresentable_sums` (Stack, Wrap and IndexedStack report
-  no infinite line from a finite distance and offset).
+  `harness_positioned_baselines_answer_no_infinite_sum` (a wrap and the stacks, of a finite distance
+  and offset).
   `harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline` holds the authored
   line, and `harness_baseline_dry_baseline_recomputes_per_kind_offsets_after_relayout` its
   cross-kind and relayout cases.

@@ -23,6 +23,7 @@ use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Alignment, DrawOp, TrackTime};
 use flui_sdk::platform::{MotionPreference, SystemPreferences};
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -717,8 +718,9 @@ pub fn a_settled_well_detaches_its_painter() {
 pub fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {
-        let painters =
-            (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+        let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+            node.configuration().painter().is_some()
+        });
         painters.into_iter().any(|(_, painted)| painted)
     };
     assert!(!painted(&mut t));
@@ -785,7 +787,9 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 
     t.pump_for(ms(100));
     t.pump_for(ms(16));
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     assert!(
         painters.iter().all(|(_, painted)| !painted),
         "the painter came off"
@@ -813,7 +817,9 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
 
 /// Whether a painter is attached.
 fn attached(t: &mut Tester) -> bool {
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     painters.into_iter().any(|(_, painted)| painted)
 }
 
@@ -963,7 +969,17 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
 
 /// A hover is entered in its own time after a stronger state that showed nothing.
 ///
-/// Red-check: remember the states whose colour is none, and the hover is on its way at 40 ms.
+/// Red-check: remember the states whose colour is none, and the hover that follows one is on
+/// its way at 40 ms.
+/// ```diff
+/// src/ripple.rs
+/// -                self.layer_states_shown.set(if target.is_transparent() {
+/// -                    WidgetStates::default()
+/// -                } else {
+/// -                    effective
+/// -                });
+/// +                self.layer_states_shown.set(effective);
+/// ```
 pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     let hovered = Color::BLUE.with_opacity(0.1);
     let states = WidgetStatesController::default();
@@ -983,6 +999,14 @@ pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     states.update(WidgetState::Hovered, true);
     t.pump_for(ms(40));
     assert_eq!(resting(&mut t), Some(hovered));
+    // And again while the layer still fades out, before the well lets it go.
+    states.update(WidgetState::Dragged, true);
+    states.update(WidgetState::Hovered, false);
+    t.pump_for(ms(40));
+    states.update(WidgetState::Dragged, false);
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(40));
+    assert_eq!(resting(&mut t), Some(hovered), "entered during the fade");
     t.finish();
 }
 

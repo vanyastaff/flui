@@ -14,10 +14,9 @@ use flui_platform::http::HttpUrl;
 use flui_platform::native_view::FocusSide;
 use flui_platform::testing::{PageCall, ScriptedEngine};
 use flui_platform::web_page::{
-    GoingBy, Loading, PageEngine, PageStep, PageTarget, Told, WebPageCapability, WebPageRules,
-    WebPages,
+    GoingBy, Loading, PageEngine, PageStep, PageTarget, WebPageCapability, WebPageRules, WebPages,
 };
-use flui_platform::{Unsupported, UnsupportedReason};
+use flui_platform::{Told, Unsupported, UnsupportedReason};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_widgets::prelude::*;
@@ -270,25 +269,33 @@ fn a_page_outlives_the_widget_that_shows_it() {
 #[test]
 fn the_widget_mounted_last_has_the_page() {
     let is_open = Rc::new(Cell::new(false));
-    let open = Rc::clone(&is_open);
+    let opened = Rc::new(ChangeNotifier::new());
+    let (open, opens) = (Rc::clone(&is_open), Rc::clone(&opened));
+    // The sheet is built apart: nothing but its own turn builds the first widget again.
     let mut scene = Scene::open(ScriptedEngine::new(), move |[page, _]| {
-        let mut widgets = vec![Expanded::new(shown(page)).boxed()];
-        if open.get() {
-            let sheet = WebView::new(page).placeholder(Text::new("Opening"));
-            widgets.push(Expanded::new(sheet).boxed());
-        }
-        Row::new(widgets).boxed()
+        let (open, of_sheet) = (Rc::clone(&open), page.clone());
+        let sheet = AnimatedBuilder::new(Rc::clone(&opens) as Rc<dyn Listenable>, move || {
+            if open.get() {
+                let sheet = WebView::new(&of_sheet).placeholder(Text::new("Opening"));
+                SizedBox::new(100.0, 20.0).child(sheet)
+            } else {
+                SizedBox::shrink()
+            }
+        });
+        Row::new((Expanded::new(shown(page)), sheet)).boxed()
     });
     assert_eq!((scene.texts("Loading"), scene.views()[0].width), (0, 200.0));
 
     is_open.set(true);
-    scene.rebuild();
+    opened.notify_listeners();
+    scene.settle();
     assert_eq!(scene.views().len(), 1);
     assert_eq!((scene.texts("Loading"), scene.texts("Opening")), (1, 0));
     assert_eq!(scene.engine.pages().len(), 1);
 
     is_open.set(false);
-    scene.rebuild();
+    opened.notify_listeners();
+    scene.settle();
     assert_eq!((scene.texts("Loading"), scene.views()[0].width), (0, 200.0));
 }
 
@@ -330,7 +337,12 @@ fn without_an_engine_a_page_says_why() {
 
 /// A window that shows no view of the system's says it to the widget, and the widget to the page.
 ///
-/// Red-check: leave `on_event` off the `NativeView`, and the page is `None` for good.
+/// Red-check: leave out what the `NativeView` says, and the page is `None` for good.
+/// ```diff
+/// src/web_page.rs
+/// -                        showing.went(number, &why);
+/// +                        let _ = (showing, why);
+/// ```
 #[test]
 fn in_a_window_without_native_views_a_page_says_why() {
     let window = TestWindow::new(WindowSpec::new(200, 100));
@@ -424,6 +436,11 @@ fn a_page_its_own_callback_holds_goes_with_the_state() {
 }
 
 /// Red-check: give the label to the page as its widget is made alone.
+/// ```diff
+/// src/web_page.rs
+/// -            turn.showing.label(&new_view.semantic_label);
+/// +            let _ = turn;
+/// ```
 #[test]
 fn a_page_is_called_what_its_widget_calls_it() {
     let label = Rc::new(Cell::new("Help"));
@@ -492,7 +509,12 @@ impl Plugin for Pages {
     }
 }
 
-/// Red-check: follow `places` by a signal of the page's, and the second window's build panics.
+/// Red-check: the facts it is shared with stay those of the first window's state.
+/// ```diff
+/// src/web_page.rs
+/// -            Ok(held) => Self::held(ctx, held.clone()),
+/// +            Ok(_) => self.clone(),
+/// ```
 #[test]
 fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
     let engine = ScriptedEngine::new();
@@ -559,6 +581,10 @@ fn a_widget_shows_the_page_it_is_given() {
 }
 
 /// Red-check: make `WebPage::stop` do nothing.
+/// ```diff
+/// src/web_page.rs
+/// -        self.step(PageStep::Stop);
+/// ```
 #[test]
 fn the_commands_and_the_keyboard_of_the_application_reach_the_page() {
     let node = FocusNode::new();
@@ -573,6 +599,9 @@ fn the_commands_and_the_keyboard_of_the_application_reach_the_page() {
     let _ = node.request_focus();
     scene.settle();
     assert_eq!(engine.take_calls(), [PageCall::Focused(FocusSide::Start)]);
+    node.unfocus();
+    scene.settle();
+    assert_eq!(engine.take_calls(), [PageCall::Unfocused]);
 
     scene.page.show_text("<p>Offline").expect("a short text");
     scene.settle();

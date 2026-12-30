@@ -37,7 +37,7 @@ pub struct Hit {
 }
 
 impl Hit {
-    /// The child alone: the node is hit where its child is. What a node without the hook meets.
+    /// The child alone: the node is hit where its child is.
     pub const CHILD: Self = Self::behind_child(HitTestBehavior::DeferToChild);
 
     /// Neither the child nor the node: the position goes on to what lies below.

@@ -5,6 +5,7 @@
 - **Related:** [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md) (a paragraph taken to another width by sums),
   [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
   (which lines an ellipsis cuts)
+- **Revised:** 2026-12-30: ideographs are no longer among the texts sums do not tell (§3, ADR-0491 §1)
 - **Sources:** read 2026-12-29: CSS Text 4 (`text-wrap-style`), `w3c/csswg-drafts@1c71e1c2`;
   `chromium/chromium@0d74d3e9` (`paragraph_line_breaker.cc`); `mozilla-firefox/firefox@4f8f3070`
   (`nsBlockFrame.cpp`); `androidx/androidx@a011884c` (`LineBreak.android.kt`); parley 0.14.0
@@ -71,8 +72,8 @@ be lower. So a text of several sizes that is balanced is laid out again in a box
 ### §3. The search
 
 A narrower box has as many lines or more, so halving finds the width in about ten steps. The first layout, the
-first box that moves the lines, and any for a text whose lines sums do not tell (two sizes on a line,
-ideographs, soft hyphens) ask Parley's breaker for each step. After that the sums of ADR-0491 count the lines,
+first box that moves the lines, and any for a text whose lines sums do not tell (two sizes on a line, soft
+hyphens) ask Parley's breaker for each step. After that the sums of ADR-0491 count the lines,
 and nothing is shaped or broken. The boxes known to have the same lines then reach from the balanced width to
 the width where a line of `Wrap` would take one more word, so most steps of a drag search nothing.
 

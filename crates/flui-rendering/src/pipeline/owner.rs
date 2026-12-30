@@ -204,6 +204,10 @@ pub struct PipelineOwner {
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
 
+    /// The time line a perf span keeps of this window, written by each layout and each paint
+    /// while a strong handle of it lives (ADR-0603 §2).
+    work_track: std::rc::Weak<flui_foundation::work_track::WorkTrack>,
+
     /// The render objects whose paint panicked and has not succeeded since: the paint walk
     /// fills their boxes and leaves their subtrees out until their own state changes
     /// (ADR-0478 §3). See [`paint_poison::PaintPoison`].
@@ -214,7 +218,7 @@ pub struct PipelineOwner {
     paint_panics: paint_panic::PaintPanicQueue,
 
     /// The baselines parents' layouts read across a relayout boundary, which
-    /// a relayout root's walk compares to mark the reader of a moved line
+    /// the end of a layout batch compares to mark the reader of a moved line
     /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
     baseline_reads: baseline_reads::BaselineReads,
 

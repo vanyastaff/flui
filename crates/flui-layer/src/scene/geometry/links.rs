@@ -377,11 +377,11 @@ mod tests {
     use super::*;
     use crate::{
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-        ClipSuperellipseLayer, ColorFilterLayer, DecorationMotionLayer, DecorationTrack,
-        EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink, LeaderLayer,
-        MeshMotionLayer, MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer, OverPopupsLayer,
-        PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime,
-        TransformTrack,
+        ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, DecorationTrack, EffectReach,
+        FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink, LeaderLayer, MeshMotionLayer,
+        MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer,
+        PictureMotionLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample,
+        TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -411,7 +411,8 @@ mod tests {
             Layer::Popup(_) => 16,
             Layer::OverPopups(_) => 17,
             Layer::MeshMotion(_) => 18,
-            Layer::DecorationMotion(_) => 19,
+            Layer::PictureMotion(_) => 19,
+            Layer::Crossing(_) => 20,
         }
     }
 
@@ -556,10 +557,11 @@ mod tests {
             Layer::from(MeshSurfaceLayer::new(MeshSurfaceId::mint(), BOX, BOX)),
             Layer::from(PopupLayer::new(IdMint::new().next().expect("an id"), BOX)),
             Layer::from(OverPopupsLayer),
+            Layer::from(CrossingLayer::space()),
             Layer::from(MeshMotionLayer::new(MeshTrack::still(
                 MeshGradient::try_even(2, [Color::RED; 4]).expect("two rows of two"),
             ))),
-            Layer::from(DecorationMotionLayer::new(
+            Layer::from(PictureMotionLayer::decoration(
                 DecorationTrack::still(BoxDecoration::with_color(Color::RED)),
                 BOX,
                 DevicePixelRatio::ONE,
@@ -578,7 +580,7 @@ mod tests {
     /// kind of layer, stage of a filter and tile mode.
     #[test]
     fn effect_reach_is_the_coarse_form_of_each_layers_links() {
-        let mut kinds = [false; 20];
+        let mut kinds = [false; 21];
         for layer in layers() {
             kinds[kind(&layer)] = true;
             let answers: &[_] = match layer {
@@ -611,6 +613,6 @@ mod tests {
                 assert_eq!(layer.effect_reach(), widest, "{layer:?}");
             }
         }
-        assert_eq!(kinds, [true; 20], "a kind of layer has no row");
+        assert_eq!(kinds, [true; 21], "a kind of layer has no row");
     }
 }

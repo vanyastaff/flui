@@ -1,11 +1,11 @@
 //! A page the application holds: who shows it, which engine has it, and what is owed to either.
 
-use std::cell::{Cell, RefCell, RefMut};
+use std::cell::{RefCell, RefMut};
 use std::fmt;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Size};
-use flui_foundation::panic::{FirstPanic, catch, discard_payload, drop_contained};
+use flui_foundation::panic::{FirstPanic, catch, discard_payload};
 use flui_foundation::{ChangeNotifier, MonotonicClock, Subscription, SystemClock};
 
 use super::engine::{EngineEnd, EnginePage, NavigationEnd, PageStep, WebPageEngine};
@@ -13,16 +13,17 @@ use super::rules::{
     GoingBy, GoingTo, MayGo, NavigationId, PageTarget, Passage, Verdict, WebPageRules,
 };
 use super::state::{
-    Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, Shown, Told,
+    Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, Shown,
 };
-use crate::Unsupported;
 use crate::capability::{Capability, CompletionSource};
+use crate::held_engine::{Made, OwedTurn};
 use crate::http::HttpUrl;
 use crate::launch::{ExternalUri, Launcher, Scheme};
 use crate::native_view::{
     FocusSide, MountedNativeView, NativeViewError, NativeViewEvents, NativeViewMessage,
     NativeViewMounting, NativeViewSource,
 };
+use crate::{Told, Unsupported};
 
 /// The capability of web pages: `ctx.capability::<WebPageCapability>()` hands out [`WebPages`].
 #[derive(Debug)]
@@ -93,7 +94,7 @@ impl WebPages {
             pages: Rc::clone(&self.shared),
             browser,
             state: RefCell::new(State::new(Passage::new(target, Rc::new(rules)))),
-            is_turn_owed: Cell::new(false),
+            owed_turn: OwedTurn::default(),
             changes: ChangeNotifier::new(),
         })))
     }
@@ -336,7 +337,7 @@ pub(super) struct Core {
     pages: Rc<Pages>,
     browser: Option<Launcher>,
     state: RefCell<State>,
-    is_turn_owed: Cell<bool>,
+    owed_turn: OwedTurn,
     changes: ChangeNotifier,
 }
 
@@ -355,19 +356,7 @@ struct Showing {
 }
 
 /// The page an engine made.
-struct Made {
-    /// `None` once it ends, which is code of the engine's: what it panics with is contained,
-    /// whoever held it last.
-    page: Option<Box<dyn EnginePage>>,
-    /// Which engine of the page's it is of.
-    serial: u64,
-}
-
-impl Drop for Made {
-    fn drop(&mut self) {
-        drop_contained(self.page.take());
-    }
-}
+type MadePage = Made<dyn EnginePage>;
 
 struct State {
     passage: Passage,
@@ -379,9 +368,9 @@ struct State {
     passed: NavigationId,
     engine: PageEngine,
     /// The page of the engine that `engine` is of.
-    page: Option<Rc<Made>>,
+    page: Option<Rc<MadePage>>,
     /// Pages of engines that are to be dropped at a turn: one may be inside its own call now.
-    gone: Vec<Rc<Made>>,
+    gone: Vec<Rc<MadePage>>,
     /// Which engine the page has: what another one says is not heard.
     serial: u64,
     /// The engine was lost while a view showed it.
@@ -481,7 +470,7 @@ impl State {
         !self.was_lost_in_sight && !is_refused
     }
 
-    fn live_engine(&self) -> Option<Rc<Made>> {
+    fn live_engine(&self) -> Option<Rc<MadePage>> {
         (self.engine == PageEngine::Live)
             .then(|| self.page.clone())
             .flatten()
@@ -564,8 +553,8 @@ impl State {
 
 /// What a turn of the owner owes.
 struct Owed {
-    gone: Vec<Rc<Made>>,
-    target: Option<(Rc<Made>, PageTarget)>,
+    gone: Vec<Rc<MadePage>>,
+    target: Option<(Rc<MadePage>, PageTarget)>,
     elsewhere: Option<HttpUrl>,
     has_changed: bool,
 }
@@ -573,18 +562,8 @@ struct Owed {
 impl Core {
     /// Has the owner run [`turn`](Self::turn) once, at its next turn.
     fn owe_a_turn(self: &Rc<Self>) {
-        if self.is_turn_owed.replace(true) {
-            return;
-        }
-        let (at_the_turn, turn) = self.pages.completions.pending::<()>();
-        let core = Rc::downgrade(self);
-        at_the_turn.on_complete(move |outcome| {
-            if let (Ok(()), Some(core)) = (outcome, Weak::upgrade(&core)) {
-                core.turn();
-            }
-        });
-        // An owner that has retired runs nothing more, and nobody is there to be told.
-        let _ = turn.resolve(());
+        self.owed_turn
+            .owe(&self.pages.completions, self, Self::turn);
     }
 
     fn changed(self: &Rc<Self>) {
@@ -593,7 +572,7 @@ impl Core {
     }
 
     fn turn(self: &Rc<Self>) {
-        self.is_turn_owed.set(false);
+        self.owed_turn.begins();
         let owed = {
             let mut state = self.state.borrow_mut();
             let page = state.live_engine().filter(|_| state.is_go_owed);
@@ -632,19 +611,15 @@ impl Core {
     /// Runs a call of an engine's page with nothing borrowed. One that panics is lost.
     fn contain<R>(
         self: &Rc<Self>,
-        made: &Rc<Made>,
+        made: &Rc<MadePage>,
         call: impl FnOnce(&dyn EnginePage) -> R,
     ) -> Option<R> {
-        let page = made.page.as_deref()?;
-        match catch(|| call(page)) {
-            Ok(answer) => Some(answer),
-            Err(panic) => {
-                discard_payload(panic.into_payload());
-                // The page may have another engine by the end of a call that ran a loop.
-                self.lost(made.serial, "the engine panicked");
-                None
-            }
+        let answer = made.call(call);
+        if answer.is_none() {
+            // The page may have another engine by the end of a call that ran a loop.
+            self.lost(made.serial(), "the engine panicked");
         }
+        answer
     }
 
     /// A native view of the page's was mounted for the one `showing` it.
@@ -712,10 +687,7 @@ impl Core {
         });
         match made {
             Ok(Some(page)) => {
-                let page = Rc::new(Made {
-                    page: Some(page),
-                    serial,
-                });
+                let page = Made::new(page, serial);
                 let mut state = self.state.borrow_mut();
                 // It may have been refused or lost before it came.
                 if state.is_of(serial) {
@@ -954,6 +926,10 @@ impl MountedNativeView for Placed {
 
     fn focus(&mut self, from: FocusSide) {
         self.core.in_view(self.number, |page| page.focus(from));
+    }
+
+    fn unfocus(&mut self) {
+        self.core.in_view(self.number, EnginePage::unfocus);
     }
 
     fn message(&mut self, message: &NativeViewMessage) -> Option<isize> {

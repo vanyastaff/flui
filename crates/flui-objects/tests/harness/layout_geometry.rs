@@ -365,15 +365,17 @@ pub(super) fn harness_flex_main_axis_alignment_distributes_free_space() {
                         from_start[i]
                     }
                 };
-                let row = RenderFlex::row()
-                    .with_main_axis_alignment(alignment)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                    .with_spacing(spacing)
-                    .with_text_direction(if reversed {
-                        TextDirection::Rtl
-                    } else {
-                        TextDirection::Ltr
-                    });
+                let row = Mounted::new(
+                    RenderFlex::row()
+                        .with_main_axis_alignment(alignment)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                        .with_spacing(spacing)
+                        .with_text_direction(if reversed {
+                            TextDirection::Rtl
+                        } else {
+                            TextDirection::Ltr
+                        }),
+                );
                 let run = frame(
                     over(
                         box_node(row),
@@ -387,15 +389,17 @@ pub(super) fn harness_flex_main_axis_alignment_distributes_free_space() {
                     .collect();
                 mismatches.check(&case, "children", placements(&run, 3), expected);
 
-                let column = RenderFlex::column()
-                    .with_main_axis_alignment(alignment)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                    .with_spacing(spacing)
-                    .with_vertical_direction(if reversed {
-                        VerticalDirection::Up
-                    } else {
-                        VerticalDirection::Down
-                    });
+                let column = Mounted::new(
+                    RenderFlex::column()
+                        .with_main_axis_alignment(alignment)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                        .with_spacing(spacing)
+                        .with_vertical_direction(if reversed {
+                            VerticalDirection::Up
+                        } else {
+                            VerticalDirection::Down
+                        }),
+                );
                 let run = frame(
                     over(
                         box_node(column),
@@ -483,9 +487,11 @@ pub(super) fn harness_flex_cross_axis_alignment_places_children_across() {
         ),
     ];
     for (name, cross, vertical, ys, stretched) in row_cases {
-        let row = RenderFlex::row()
-            .with_cross_axis_alignment(cross)
-            .with_vertical_direction(vertical);
+        let row = Mounted::new(
+            RenderFlex::row()
+                .with_cross_axis_alignment(cross)
+                .with_vertical_direction(vertical),
+        );
         let run = frame(
             over(
                 box_node(row),
@@ -563,9 +569,11 @@ pub(super) fn harness_flex_cross_axis_alignment_places_children_across() {
         ),
     ];
     for (name, cross, direction, xs, stretched) in column_cases {
-        let column = RenderFlex::column()
-            .with_cross_axis_alignment(cross)
-            .with_text_direction(direction);
+        let column = Mounted::new(
+            RenderFlex::column()
+                .with_cross_axis_alignment(cross)
+                .with_text_direction(direction),
+        );
         let run = frame(
             over(
                 box_node(column),
@@ -592,10 +600,12 @@ pub(super) fn harness_flex_cross_axis_alignment_places_children_across() {
     // `25 − baseline`: 0, 15, 10. Under loose constraints the cross extent is
     // `max(above) + max(below)` = 25 + max(5, 30, 5) = 55.
     let baselines = [(30.0, 25.0), (40.0, 10.0), (20.0, 15.0)];
-    let row = RenderFlex::row()
-        .with_main_axis_size(MainAxisSize::Min)
-        .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
-        .with_text_baseline(TextBaseline::Alphabetic);
+    let row = Mounted::new(
+        RenderFlex::row()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
+            .with_text_baseline(TextBaseline::Alphabetic),
+    );
     let run = frame(
         over(
             box_node(row),
@@ -696,7 +706,7 @@ pub(super) fn harness_flex_main_axis_size_decides_the_main_extent() {
     for (name, flex, constraints, size, xs) in cases {
         let run = frame(
             over(
-                box_node(flex),
+                box_node(Mounted::new(flex)),
                 vec![leaf(20.0, 10.0), leaf(30.0, 20.0), leaf(30.0, 30.0)],
             ),
             constraints,
@@ -803,7 +813,10 @@ pub(super) fn harness_flex_factors_split_the_remaining_space() {
         } else {
             BoxConstraints::tight(Size::new(100.0, 200.0))
         };
-        let run = frame(over(box_node(flex), flex_children(&children)), constraints);
+        let run = frame(
+            over(box_node(Mounted::new(flex)), flex_children(&children)),
+            constraints,
+        );
         mismatches.check(name, "children", placements(&run, 3), expected);
     }
     mismatches.assert_none("flex factors");
@@ -817,10 +830,11 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
     // Row at width 180, spacing 5 across 3 children (2 * 5 = 10 spacing):
     // - Child 0 (flex 1 of 3 -> allocated width 40): AreaLeaf area 1200 -> height 1200 / 40 = 30.
     // - Child 1 (inflexible): AreaLeaf max_width 50, area 1000 -> intrinsic width 50, height at 50 is 20
-    //   (remaining = 180 - 50 - 10 = 120; at unbounded width INF its height is 1000 / INF = 0).
+    //   (remaining = 180 - 50 - 10 = 120).
     // - Child 2 (flex 2 of 3 -> allocated width 80): AreaLeaf area 1600 -> height 1600 / 80 = 20.
-    // Max cross height at 180 = max(30, 20, 20) = 30; at INF = 0.
-    let row_tree = box_node(RenderFlex::row().with_spacing(5.0))
+    // Max cross height at 180 = max(30, 20, 20) = 30. At INF each child is as wide as its largest width,
+    // where the heights are 12, 20 and 16.
+    let row_tree = box_node(Mounted::new(RenderFlex::row().with_spacing(5.0)))
         .child(
             box_node(AreaLeaf {
                 min_width: 10.0,
@@ -849,16 +863,17 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
     let row_root = row_run.root();
     assert_eq!(row_run.min_intrinsic_height(row_root, 180.0), 30.0);
     assert_eq!(row_run.max_intrinsic_height(row_root, 180.0), 30.0);
-    assert_eq!(row_run.min_intrinsic_height(row_root, INF), 0.0);
-    assert_eq!(row_run.max_intrinsic_height(row_root, INF), 0.0);
+    assert_eq!(row_run.min_intrinsic_height(row_root, INF), 20.0);
+    assert_eq!(row_run.max_intrinsic_height(row_root, INF), 20.0);
 
-    // All-inflexible row (`total_flex == 0`): each child queries cross height at its own max intrinsic width.
-    let inflexible_row = box_node(RenderFlex::row().with_spacing(5.0)).child(box_node(AreaLeaf {
-        min_width: 10.0,
-        max_width: 50.0,
-        area: 1000.0,
-        laid_out_height: 0.0,
-    }));
+    // All-inflexible row (`total_flex == 0`): each child is asked for its height at an open width.
+    let inflexible_row =
+        box_node(Mounted::new(RenderFlex::row().with_spacing(5.0))).child(box_node(AreaLeaf {
+            min_width: 10.0,
+            max_width: 50.0,
+            area: 1000.0,
+            laid_out_height: 0.0,
+        }));
     let mut inflexible_run = frame(
         inflexible_row,
         BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -870,14 +885,14 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
     );
     assert_eq!(
         inflexible_run.min_intrinsic_height(inflexible_root, INF),
-        0.0
+        20.0
     );
 
     // Column at height 180, spacing 5 across 3 children (remaining height = 120):
     // - Child 0 (flex 1 of 3 -> allocated height 40): AreaLeaf area 1400 -> width 1400 / 40 = 35.
     // - Child 1 (inflexible): intrinsic height 50, constant width 20.
     // - Child 2 (flex 2 of 3 -> allocated height 80): AreaLeaf area 1600 -> width 1600 / 80 = 20.
-    let col_tree = box_node(RenderFlex::column().with_spacing(5.0))
+    let col_tree = box_node(Mounted::new(RenderFlex::column().with_spacing(5.0)))
         .child(
             box_node(AreaLeaf {
                 min_width: 10.0,
@@ -928,14 +943,16 @@ pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
             } else {
                 from_start
             };
-            let row = RenderFlex::row()
-                .with_main_axis_alignment(alignment)
-                .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                .with_text_direction(if reversed {
-                    TextDirection::Rtl
-                } else {
-                    TextDirection::Ltr
-                });
+            let row = Mounted::new(
+                RenderFlex::row()
+                    .with_main_axis_alignment(alignment)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_text_direction(if reversed {
+                        TextDirection::Rtl
+                    } else {
+                        TextDirection::Ltr
+                    }),
+            );
             let run = frame(
                 over(box_node(row), vec![leaf(30.0, 10.0)]),
                 BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -947,14 +964,16 @@ pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
                 vec![placed(main, 0.0, 30.0, 10.0)],
             );
 
-            let column = RenderFlex::column()
-                .with_main_axis_alignment(alignment)
-                .with_cross_axis_alignment(CrossAxisAlignment::Start)
-                .with_vertical_direction(if reversed {
-                    VerticalDirection::Up
-                } else {
-                    VerticalDirection::Down
-                });
+            let column = Mounted::new(
+                RenderFlex::column()
+                    .with_main_axis_alignment(alignment)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                    .with_vertical_direction(if reversed {
+                        VerticalDirection::Up
+                    } else {
+                        VerticalDirection::Down
+                    }),
+            );
             let run = frame(
                 over(box_node(column), vec![leaf(10.0, 30.0)]),
                 BoxConstraints::tight(Size::new(100.0, 200.0)),
@@ -973,7 +992,8 @@ pub(super) fn harness_flex_main_axis_alignment_mirrors_a_lone_child() {
 /// A wrap asked how tall it is at a width measures each child at the width the
 /// layout gives it, which is never more than the wrap's own: a child of area
 /// 6000 that would like 300 is 60 tall in a wrap of 100, not the 20 of its
-/// unwrapped width. A vertical wrap answers its width the same way.
+/// unwrapped width. A vertical wrap answers its width the same way. A wrap without
+/// children takes nothing.
 pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
     let wide = || {
         box_node(AreaLeaf {
@@ -1006,6 +1026,19 @@ pub(super) fn harness_wrap_intrinsic_cross_extent_bounds_a_child_by_the_wrap() {
     assert_eq!(run.box_geometry(wrap), Size::new(60.0, 100.0));
     assert_eq!(run.min_intrinsic_width(wrap, 100.0), 60.0);
     assert_eq!(run.max_intrinsic_width(wrap, 100.0), 60.0);
+
+    for direction in [Axis::Horizontal, Axis::Vertical] {
+        let mut run = frame(
+            box_node(RenderWrap::new().with_direction(direction)).label("wrap"),
+            BoxConstraints::UNCONSTRAINED,
+        );
+        let wrap = run.id("wrap");
+        let across = match direction {
+            Axis::Horizontal => run.max_intrinsic_height(wrap, 100.0),
+            Axis::Vertical => run.max_intrinsic_width(wrap, 100.0),
+        };
+        assert_eq!(across, 0.0, "a wrap without children, {direction:?}");
+    }
 }
 
 /// Non-positive `FlexParentData::flex` values (`None`, `Some(0)`, or `Some(-k)`)
@@ -1020,7 +1053,7 @@ pub(super) fn harness_flex_non_positive_flex_factor_lays_out_as_inflexible() {
     ] {
         let tight_one = FlexParentData::flexible(1).with_fit(FlexFit::Tight);
         let mut run = frame(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     leaf(40.0, 15.0)
                         .label("c0")
@@ -1047,7 +1080,7 @@ pub(super) fn harness_flex_non_positive_flex_factor_lays_out_as_inflexible() {
     // Two `i32::MAX` tight children split a 200px row 50/50 without `i32` sum overflow.
     let mut max_flex_run =
         frame(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(leaf(10.0, 20.0).label("c0").with_flex_parent_data(
                     FlexParentData::flexible(i32::MAX).with_fit(FlexFit::Tight),
                 ))
@@ -1187,7 +1220,7 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
 
     for (child_count, expected_live_allocs, expected_dry_layout_allocs, expected_dry_base_allocs) in [
         (8_i32, (0_u64, 0_u64), (0_u64, 0_u64), (0_u64, 0_u64)),
-        (12_i32, (3_u64, 4_u64), (2_u64, 3_u64), (4_u64, 5_u64)),
+        (12_i32, (1_u64, 1_u64), (1_u64, 1_u64), (2_u64, 2_u64)),
     ] {
         for alignment in [CrossAxisAlignment::Center, CrossAxisAlignment::Baseline] {
             let is_baseline = alignment == CrossAxisAlignment::Baseline;
@@ -1221,12 +1254,12 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
             };
             let build_flex = || {
                 add_children(
-                    box_node(
+                    box_node(Mounted::new(
                         RenderFlex::row()
                             .with_main_axis_size(MainAxisSize::Min)
                             .with_cross_axis_alignment(alignment)
                             .with_spacing(4.0),
-                    )
+                    ))
                     .label("flex"),
                 )
             };
@@ -1337,19 +1370,8 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
             }
 
             // Verify dry_baseline matches live baseline at target_constraints for both baseline kinds.
-            use flui_rendering::testing::RenderReads;
-            let live_alpha = run
-                .read::<RenderFlex, _>(flex_id, |flex| {
-                    flex.compute_distance_to_actual_baseline(TextBaseline::Alphabetic)
-                        .expect("laid-out RenderFlex answers its alphabetic baseline")
-                })
-                .expect("flex node exists");
-            let live_ideo = run
-                .read::<RenderFlex, _>(flex_id, |flex| {
-                    flex.compute_distance_to_actual_baseline(TextBaseline::Ideographic)
-                        .expect("laid-out RenderFlex answers its ideographic baseline")
-                })
-                .expect("flex node exists");
+            let live_alpha = run.baseline(flex_id, TextBaseline::Alphabetic);
+            let live_ideo = run.baseline(flex_id, TextBaseline::Ideographic);
             let dry_alpha = run.dry_baseline(flex_id, target_constraints, TextBaseline::Alphabetic);
             let dry_ideo = run.dry_baseline(flex_id, target_constraints, TextBaseline::Ideographic);
             assert!(
@@ -1377,7 +1399,7 @@ pub(super) fn harness_stack_aligns_its_non_positioned_children() {
     let mut mismatches = Mismatches::default();
     for (name, alignment) in NINE_ALIGNMENTS {
         let stack = over(
-            box_node(RenderStack::new().with_alignment(alignment)),
+            box_node(Mounted::new(RenderStack::new().with_alignment(alignment))),
             vec![leaf(40.0, 20.0)],
         );
         let run = frame(stack, BoxConstraints::tight(Size::new(100.0, 100.0)));
@@ -1390,11 +1412,9 @@ pub(super) fn harness_stack_aligns_its_non_positioned_children() {
         );
 
         let indexed = over(
-            box_node(
-                RenderIndexedStack::new()
-                    .with_index(Some(0))
-                    .with_alignment(alignment),
-            ),
+            box_node(Mounted::new(RenderIndexedStack::of(
+                RenderStack::new().with_alignment(alignment),
+            ))),
             vec![leaf(40.0, 20.0)],
         );
         let run = frame(indexed, BoxConstraints::tight(Size::new(100.0, 100.0)));
@@ -1440,7 +1460,7 @@ pub(super) fn harness_stack_fit_decides_its_non_positioned_constraints() {
     for (name, fit, size, child) in cases {
         let run = frame(
             over(
-                box_node(RenderStack::new().with_fit(fit)),
+                box_node(Mounted::new(RenderStack::new().with_fit(fit))),
                 vec![leaf(30.0, 30.0)],
             ),
             constraints,
@@ -1455,7 +1475,9 @@ pub(super) fn harness_stack_fit_decides_its_non_positioned_constraints() {
 
         let run = frame(
             over(
-                box_node(RenderIndexedStack::new().with_index(Some(0)).with_fit(fit)),
+                box_node(Mounted::new(RenderIndexedStack::of(
+                    RenderStack::new().with_fit(fit),
+                ))),
                 vec![leaf(30.0, 30.0)],
             ),
             constraints,
@@ -1572,7 +1594,7 @@ pub(super) fn harness_stack_positioned_insets_place_and_size_children() {
     for (name, data, alignment, expected) in cases {
         let run = frame(
             over(
-                box_node(RenderStack::new().with_alignment(alignment)),
+                box_node(Mounted::new(RenderStack::new().with_alignment(alignment))),
                 vec![leaf(40.0, 20.0).with_stack_parent_data(data)],
             ),
             BoxConstraints::tight(Size::new(200.0, 100.0)),
@@ -3013,7 +3035,7 @@ impl RenderBox for NarrowableLeaf {
     }
 }
 
-/// A leaf that keeps its area: at a width `w` it is `area / w` tall, and its
+/// A leaf that keeps its area: at a width `w`, up to its largest, it is `area / w` tall, and its
 /// alphabetic baseline is its bottom edge. Its intrinsic widths are
 /// `min_width` and `max_width` at an unbounded height and `area / h` at a
 /// height `h`, so a table that measures a column at a finite height sees a
@@ -3091,7 +3113,7 @@ impl RenderBox for AreaLeaf {
         width: f64,
         _ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        Ok(self.area / width)
+        Ok(self.area / width.min(self.max_width))
     }
 
     fn compute_max_intrinsic_height(
@@ -3099,7 +3121,7 @@ impl RenderBox for AreaLeaf {
         width: f64,
         _ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        Ok(self.area / width)
+        Ok(self.area / width.min(self.max_width))
     }
 
     fn compute_distance_to_actual_baseline(
@@ -3762,6 +3784,24 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
         "dry layout",
         run.dry_layout(root, constraints),
         Size::new(150.0, 90.0),
+    );
+    // With no text baseline to line up on, a baseline cell stands at the top of its row.
+    let run = frame(
+        over(
+            box_node(
+                RenderTable::new(2)
+                    .with_default_column_width(TrackSize::Fixed(50.0))
+                    .with_text_baseline(None),
+            ),
+            vec![baseline(30.0, Some(20.0)), baseline(20.0, Some(5.0))],
+        ),
+        constraints,
+    );
+    mismatches.check(
+        "no text baseline",
+        "cells",
+        placements(&run, 2),
+        vec![placed(0.0, 0.0, 50.0, 30.0), placed(50.0, 0.0, 50.0, 20.0)],
     );
     mismatches.assert_none("table baseline row");
 }

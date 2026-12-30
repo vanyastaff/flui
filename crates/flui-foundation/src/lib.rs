@@ -179,6 +179,7 @@ mod debug_overlays;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod durable;
 mod frame_stamp;
+mod frame_timing;
 mod gpu_fault;
 mod gpu_frame_time;
 mod raster_counters;
@@ -196,6 +197,7 @@ mod id;
 mod key;
 pub mod memory;
 // What an application asks of a window's presentation and what it was granted (ADR-0462).
+mod pointer_gestures;
 mod present;
 mod text;
 // Values that left a tree and wait to be destroyed (ADR-0541 §2).
@@ -242,6 +244,9 @@ pub mod read_scope;
 // The lock for state two threads share (ADR-0323 §5).
 pub mod sync;
 
+// The work of a window's owners in the order it ran, for a perf span's time line (ADR-0603).
+pub mod work_track;
+
 // The code of an application that ran, in order, for the development agent (ADR-0496).
 pub mod trail;
 
@@ -269,6 +274,7 @@ pub use creation_site::CreationSite;
 pub use debug_overlays::DebugOverlays;
 pub use epoch::{FrameEpoch, SurfaceGeneration};
 pub use frame_stamp::FrameStamp;
+pub use frame_timing::{FrameTiming, GpuPassTime, GpuPassTimes, RasterStep, RasterSteps, StepSpan};
 pub use gpu_fault::GpuFault;
 pub use gpu_frame_time::GpuFrameTime;
 pub use id::{
@@ -281,6 +287,7 @@ pub use notifier::{
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
 pub use paged::{PagedSlab, PagedVec};
+pub use pointer_gestures::PointerGestures;
 pub use present::{FrameLatency, PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,

@@ -34,6 +34,7 @@
 //! - [`wait`]: the [`Condition`](wait::Condition)s a wait holds out for and its [`WaitOutcome`](wait::WaitOutcome);
 //! - [`events`]: the [`Event`](events::Event)s a subscriber streams;
 //! - [`dialog`]: what a window asks a person, and a driver's answer;
+//! - [`emulation`]: the preferences a client sets for a window in the place of the host's;
 //! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` and the frame overlays `overlay.set_debug_overlays` draw over a window;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
 //!   journal (`window.log`) and as `window.log_entry_added` events;
@@ -105,6 +106,7 @@ pub mod check;
 pub mod client;
 pub mod clock;
 pub mod dialog;
+pub mod emulation;
 pub mod endpoint;
 pub mod envelope;
 pub mod error;
@@ -132,6 +134,7 @@ pub mod session;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod timeline;
 pub mod trail;
 pub mod tree;
 pub mod verdict;

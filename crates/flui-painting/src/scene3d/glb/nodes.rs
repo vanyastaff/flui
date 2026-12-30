@@ -5,7 +5,8 @@ use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 use super::super::{
     camera::Camera3d,
     mesh::MAX_MESH_INDICES,
-    model::{Followed, Node, NodeLight, Place, Pose},
+    model::{Followed, Held, Node, NodeLight, Place, Pose},
+    morph::MorphWeights3d,
     scene::{MeshInstance3d, Scene3d},
 };
 use super::{
@@ -13,6 +14,7 @@ use super::{
     json::{JsonObject, JsonValue, whole_number},
     lights::Lights,
     meshes::Parts,
+    targets::MAX_MORPH_OFFSETS,
 };
 
 const MAX_NODE_DEPTH: usize = 64;
@@ -23,10 +25,12 @@ const MAX_SCENE_LIGHTS: usize = 1_024;
 /// The nodes of a file's scene and what they hold, the instances of `scene` not yet put in their place.
 pub(super) struct Placed {
     pub(super) scene: Scene3d,
-    /// Each after the one that holds it.
+    /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
-    /// What each instance of `scene` follows: one of `nodes`, or a skin by its index in the file.
-    pub(super) followed: Vec<Followed>,
+    /// What moves each instance of `scene`: one of `nodes`, or a skin by its index in the file.
+    pub(super) held: Vec<Held>,
+    /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
+    pub(super) weights: Vec<(usize, MorphWeights3d)>,
     pub(super) lights: Vec<(usize, NodeLight)>,
     /// Which of `nodes` each node of the file is, `None` for one outside its scene.
     pub(super) of_file: Vec<Option<usize>>,
@@ -40,22 +44,25 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
         nodes,
         meshes,
         lights: Lights::read(root),
-        bent: [0; 2],
+        bent: [0; 3],
         placed: Placed {
             scene: Scene3d::new(Camera3d::default()),
             nodes: Vec::new(),
-            followed: Vec::new(),
+            held: Vec::new(),
+            weights: Vec::new(),
             lights: Vec::new(),
             of_file: vec![None; nodes.len()],
         },
     };
     if nodes.is_empty() {
         walk.placed.nodes.push(Node {
+            name: None,
             parent: None,
+            end: 1,
             place: Place::Fixed(Matrix4::IDENTITY),
         });
         for mesh in meshes {
-            walk.hold(mesh, 0, None)?;
+            walk.hold(mesh, 0, None, &JsonObject::default())?;
         }
     }
     for at in roots(root, nodes)? {
@@ -97,9 +104,9 @@ struct Walk<'a> {
     nodes: &'a [JsonValue],
     meshes: &'a [Parts],
     lights: Lights,
-    /// The vertices and the indices of the instances that bend, each of which is bent and looked through on
-    /// its own.
-    bent: [usize; 2],
+    /// The vertices, the indices and the offsets of the instances that bend, each of which is bent and looked
+    /// through on its own.
+    bent: [usize; 3],
     placed: Placed,
 }
 
@@ -115,14 +122,16 @@ impl Walk<'_> {
         let node = self.placed.nodes.len();
         self.placed.of_file[at] = Some(node);
         self.placed.nodes.push(Node {
+            name: (stated.get("name").and_then(JsonValue::as_str)).map(Box::from),
             parent,
+            end: node + 1,
             place: read_place(stated)?,
         });
 
         let mesh = whole_number(stated, "mesh")?;
         let skin = whole_number(stated, "skin")?;
         if let Some(mesh) = mesh.and_then(|mesh| self.meshes.get(mesh)) {
-            self.hold(mesh, node, skin)?;
+            self.hold(mesh, node, skin, stated)?;
         }
         if let Some(light) = self.lights.of_node(stated)? {
             if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
@@ -135,28 +144,48 @@ impl Walk<'_> {
             let child = child.as_usize().ok_or(GlbError::MalformedChunk)?;
             self.visit(child, Some(node), depth + 1)?;
         }
+        self.placed.nodes[node].end = self.placed.nodes.len();
         Ok(())
     }
 
-    /// Gives the node `node` of the model the mesh of `parts`, which follows `skin` where it has joints.
-    fn hold(&mut self, parts: &Parts, node: usize, skin: Option<usize>) -> Result<(), GlbError> {
-        for (mesh, material) in parts {
-            if self.placed.followed.len() >= MAX_SCENE_INSTANCES {
+    /// Gives the node `node` of the model, which the file states as `stated`, the mesh of `parts`, which
+    /// follows `skin` where it has joints.
+    fn hold(
+        &mut self,
+        parts: &Parts,
+        node: usize,
+        skin: Option<usize>,
+        stated: &JsonObject,
+    ) -> Result<(), GlbError> {
+        let weights = parts.weights_in(stated)?.map(|weights| {
+            self.placed.weights.push((node, weights));
+            self.placed.weights.len() - 1
+        });
+        for (mesh, material) in &parts.primitives {
+            if self.placed.held.len() >= MAX_SCENE_INSTANCES {
                 return Err(GlbError::MalformedChunk);
             }
             let instance = MeshInstance3d::new(mesh.clone(), material.clone(), Matrix4::IDENTITY);
             self.placed.scene.push_instance(instance);
             let skin = skin.filter(|_| mesh.skin().is_some());
-            if skin.is_some() {
+            let weights = weights.filter(|_| mesh.morph().is_some());
+            if skin.is_some() || weights.is_some() {
                 self.bent[0] += mesh.vertices().len();
                 self.bent[1] += mesh.indices().len();
-                if self.bent[0] > MAX_GLB_TOTAL_VERTICES || self.bent[1] > MAX_MESH_INDICES {
+                let targets = mesh.morph_targets().iter();
+                // A target that moves nothing is looked at too.
+                self.bent[2] += targets.map(|one| one.offsets().len() + 1).sum::<usize>();
+                if self.bent[0] > MAX_GLB_TOTAL_VERTICES
+                    || self.bent[1] > MAX_MESH_INDICES
+                    || self.bent[2] > MAX_MORPH_OFFSETS
+                {
                     return Err(GlbError::InvalidAccessor);
                 }
             }
-            self.placed
-                .followed
-                .push(skin.map_or(Followed::Node(node), Followed::Skin));
+            self.placed.held.push(Held {
+                by: skin.map_or(Followed::Node(node), Followed::Skin),
+                weights,
+            });
         }
         Ok(())
     }

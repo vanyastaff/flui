@@ -327,7 +327,9 @@ fn fused_chain_handles_transparent_and_non_transparent_preserving_filters() {
         "non-transparent-preserving chain",
         &fused_px,
         &unfused_px,
-        1,
+        // The unfused reference rounds to eight bits between its stages, twice in linear light, whose
+        // steps the way back to sRGB widens: a card may round it a level further than another.
+        2,
     );
     // Verify the originally transparent bottom-right pixel became opaque enough
     // that we actually tested the non-transparent-preserving path.

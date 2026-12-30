@@ -7,8 +7,11 @@ use anyhow::{Context as _, Result, bail, ensure};
 
 /// What opens the comment that names a break.
 const RED_CHECK: &str = "Red-check:";
-/// What opens the diff of a break.
+/// What opens the diff of a break. The name of a system after it says that only there the test and
+/// the code it breaks are built.
 const DIFF: &str = "```diff";
+/// The systems a break can name, as [`std::env::consts::OS`] calls them.
+const SYSTEMS: [&str; 3] = ["linux", "macos", "windows"];
 
 /// One break a test's comment names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +23,8 @@ pub struct Break {
     is_from_checkout: bool,
     /// The places of the file it changes, all at once: two guards that answer alike fall together.
     hunks: Vec<Hunk>,
+    /// The one system that builds it, where not every one does.
+    system: Option<&'static str>,
 }
 
 /// One place of a file, as it is and as a break leaves it.
@@ -55,7 +60,7 @@ impl Break {
         while at < lines.len() {
             let said = lines[at..].iter().map_while(|line| comment(line));
             let end = at + said.clone().count();
-            let holds_a_diff = said.clone().any(|said| said.trim_end() == DIFF);
+            let holds_a_diff = said.clone().any(|said| opened(said).is_some());
             ensure!(
                 !(holds_a_diff && said.clone().any(is_misspelled)),
                 "{}:{}: a comment with a break's diff says `{RED_CHECK}`",
@@ -77,9 +82,9 @@ impl Break {
                         at + 1
                     )
                 })?;
-                for diff in diffs {
+                for (system, diff) in diffs {
                     breaks.push(
-                        Self::of(&diff, site.clone())
+                        Self::of(&diff, system, site.clone())
                             .with_context(|| format!("{}:{}", file.display(), at + 1))?,
                     );
                 }
@@ -89,7 +94,8 @@ impl Break {
         Ok(breaks)
     }
 
-    fn of(diff: &[&str], site: Site) -> Result<Self> {
+    fn of(diff: &[&str], system: &str, site: Site) -> Result<Self> {
+        let system = SYSTEMS.into_iter().find(|known| *known == system);
         let (file, hunks) = diff
             .split_first()
             .filter(|(file, _)| {
@@ -118,7 +124,15 @@ impl Break {
             file,
             is_from_checkout,
             hunks,
+            system,
         })
+    }
+
+    /// The one system whose build holds the test and the code, by its name in
+    /// [`std::env::consts::OS`]; `None` where every system's does.
+    #[must_use]
+    pub fn system(&self) -> Option<&'static str> {
+        self.system
     }
 
     /// The file it changes, from the root of the checkout, where its test is one of `package`'s.
@@ -129,6 +143,14 @@ impl Break {
         } else {
             package.join(&self.file)
         }
+    }
+
+    /// Whether `other` breaks the same code for the same function, wherever either stands.
+    #[must_use]
+    pub fn is_the_break_of(&self, other: &Self) -> bool {
+        self.site.function == other.site.function
+            && (&self.file, self.is_from_checkout) == (&other.file, other.is_from_checkout)
+            && (&self.hunks, self.system) == (&other.hunks, other.system)
     }
 
     /// `text`, the file it changes, broken.
@@ -290,7 +312,7 @@ pub fn in_words(text: &str) -> Vec<usize> {
                 // No diff under it is its own: a break is read from documentation alone.
                 found.push(at + 1);
             }
-        } else if said.is_some_and(|said| said.trim_end() == DIFF) {
+        } else if said.is_some_and(|said| opened(said).is_some()) {
             unread = None;
         }
     }
@@ -310,7 +332,7 @@ fn comment(line: &str) -> Option<&str> {
 }
 
 /// The function a line opens.
-fn function(line: &str) -> Option<&str> {
+pub(crate) fn function(line: &str) -> Option<&str> {
     let mut words = line.trim_start();
     while let Some((word, rest)) = words.split_once(' ') {
         match word {
@@ -325,16 +347,29 @@ fn function(line: &str) -> Option<&str> {
     None
 }
 
-/// The lines inside each `diff` block of a comment.
-fn diffs<'a>(comment_lines: &[&'a str]) -> Result<Vec<Vec<&'a str>>> {
+/// What stands after the opening of a diff, where `said` opens one: a system, or nothing.
+fn opened(said: &str) -> Option<&str> {
+    let after = said.strip_prefix(DIFF)?;
+    (after.is_empty() || after.starts_with(' ')).then(|| after.trim())
+}
+
+/// The lines inside each `diff` block of a comment, with what its opening says after the word.
+fn diffs<'a>(comment_lines: &[&'a str]) -> Result<Vec<(&'a str, Vec<&'a str>)>> {
     let mut diffs = Vec::new();
-    let mut open: Option<Vec<&str>> = None;
+    let mut open: Option<(&str, Vec<&str>)> = None;
     for said in comment_lines.iter().filter_map(|line| comment(line)) {
         match (&mut open, said.trim_end()) {
-            (None, DIFF) => open = Some(Vec::new()),
+            (None, line) => {
+                if let Some(system) = opened(line) {
+                    ensure!(
+                        system.is_empty() || SYSTEMS.contains(&system),
+                        "a diff names one of {SYSTEMS:?} or no system, not `{system}`"
+                    );
+                    open = Some((system, Vec::new()));
+                }
+            }
             (Some(_), "```") => diffs.extend(open.take()),
-            (Some(diff), line) => diff.push(line),
-            (None, _) => {}
+            (Some((_, diff)), line) => diff.push(line),
         }
     }
     ensure!(open.is_none(), "the diff of a break is not closed");

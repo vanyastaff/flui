@@ -352,13 +352,11 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
     recommendation available as a stricter profile. The ATF exemptions apply: a node at a
     scrollable edge, a target inside a larger clickable ancestor, a node clipped by its ancestor,
     and inline links. A finding names the exemption that was considered;
-  - every gesture-only interaction has an accessible alternative (a semantics action or a
-    keyboard path).
+  - every gesture has another way: an action of its element or of one around it, or the detector's own
+    word (ADR-0596).
 
-  The scenario performs each alternative and checks it has the same effect as the gesture. It
-  reuses `flui-testing`'s `assert_gesture_alternatives` and minimum-target checks, which move
-  under the driver so both share one implementation. Findings are typed, with the node's ref and
-  the rule.
+  Whether the two do the same is checked where a model is known, by `flui-testing`'s
+  `assert_gesture_alternatives` (ADR-0596 §4). Findings are typed, with the node's ref and the rule.
 
 ### Exploration
 
@@ -424,9 +422,9 @@ of guessing from pixels.
   `suppressed` with its reason, never dropped. The thresholds are configurable per app, and an app
   can waive a finding on a node by identifier and rule, with a reason.
 - **R41a.** **`audit.text_scale`** re-lays out a window at larger text scales (default 1.0, 1.5
-  and 2.0, and the platform's largest accessibility size) and reports text that becomes clipped or
-  left out, and content that no longer fits. Apple's `dynamicType`/`textClipped` audits and Android's
-  font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
+  and 2.0) and reports text that becomes clipped or left out, and content that no longer fits, each
+  defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole (ADR-0605 §3). Apple's `dynamicType`/`textClipped`
+  audits and Android's font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
 - **R41b.** The planted-defect fixtures of the layout rules are published as a **benchmark**: each
   defect with its corrected twin, plus a `cargo xtask` harness that runs FLUI's lint over them. Its
   documentation reports what a screenshot-only check catches on the same set, so the claim that

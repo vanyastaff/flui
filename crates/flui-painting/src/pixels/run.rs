@@ -8,7 +8,8 @@
 //! - `FLUI_BLESS` set: a frame becomes its reference, on the named adapter
 //!   only; a frame that differs writes nothing when it is unset;
 //! - `FLUI_REQUIRE_GOLDENS` set: a frame drawn on another adapter, or no
-//!   renderer at all, fails instead of skipping;
+//!   renderer at all, fails, whatever it looks like; unset, the frame is held to
+//!   look alike where the record says how (ADR-0598), and skipped otherwise;
 //! - `FLUI_READBACK_DUMP_DIR`: where a frame that differs writes its actual,
 //!   expected and diff images, and a frame that cannot be verified its
 //!   actual;
@@ -37,6 +38,10 @@ const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
 pub enum Held {
     /// The frame is within the tolerance of its reference.
     Matches,
+    /// Drawn on another adapter than the named one, the frame is as like its reference as the
+    /// record asks: the report says how like. A run that requires goldens fails instead, as one
+    /// that cannot verify the frame.
+    Alike(String),
     /// The frame was written as its reference.
     Blessed(PathBuf),
     /// A bless found the reference equal to the frame and left it.
@@ -148,6 +153,9 @@ impl GoldenRun {
         let name = frame.name();
         let outcome = if self.run.bless {
             store.bless(adapter, frame)
+        } else if self.run.require && adapter != store.adapter() {
+            // A likeness would not be enough, and the new references are drawn from this report.
+            Ok(store.cannot_verify(adapter))
         } else {
             store.compare(adapter, frame)
         }
@@ -155,6 +163,9 @@ impl GoldenRun {
         self.run.log(told(&outcome), &store.reference_path(name));
         match outcome {
             GoldenOutcome::Matches { .. } => Ok(Held::Matches),
+            GoldenOutcome::Alike { likeness } => Ok(Held::Alike(format!(
+                "{name}: like its reference of another adapter: {likeness}"
+            ))),
             GoldenOutcome::Unchanged => Ok(Held::Unchanged),
             GoldenOutcome::Blessed { path } => Ok(Held::Blessed(path)),
             GoldenOutcome::Differs(mismatch) => {
@@ -195,6 +206,7 @@ fn told(outcome: &GoldenOutcome) -> HoldOutcome {
         GoldenOutcome::Unchanged => HoldOutcome::Unchanged,
         GoldenOutcome::Blessed { .. } => HoldOutcome::Blessed,
         GoldenOutcome::Differs(_) => HoldOutcome::Differs,
+        GoldenOutcome::Alike { .. } => HoldOutcome::Alike,
         GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
     }
 }
@@ -355,6 +367,39 @@ mod tests {
             !dir.path().join("dot.png").exists(),
             "a bless off the named adapter writes no reference"
         );
+    }
+
+    /// Red-check: compare the frame whatever the run requires.
+    /// ```diff
+    /// src/pixels/run.rs
+    /// -        } else if self.run.require && adapter != store.adapter() {
+    /// +        } else if false && adapter != store.adapter() {
+    /// ```
+    #[test]
+    fn a_frame_alike_on_another_adapter_verifies_nothing_where_goldens_are_required() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        store_in(dir.path())
+            .bless(&adapter(NAMED), &frame(&RED))
+            .expect("blesses");
+        let record = dir.path().join("goldens.toml");
+        let text = std::fs::read_to_string(&record).expect("the record");
+        std::fs::write(
+            &record,
+            format!("{text}\n[likeness]\nbeyond = 4\ndrift = 4.0\n"),
+        )
+        .expect("the record is written");
+        let store = GoldenStore::open(dir.path()).expect("the record opens");
+        let other = adapter("another card");
+
+        let alike = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
+        assert!(matches!(alike, Ok(Held::Alike(_))), "{alike:?}");
+        let unlike = run(&[], dir.path()).hold(&store, &other, &frame(&BLUE));
+        assert!(unlike.is_err(), "{unlike:?}");
+        let failed = run(&[REQUIRE], dir.path())
+            .hold(&store, &other, &frame(&RED))
+            .expect_err("the run requires a verified frame");
+        assert!(failed.to_string().contains("another card"), "{failed}");
+        assert!(dir.path().join("failures/dot.actual.png").is_file());
     }
 
     #[test]

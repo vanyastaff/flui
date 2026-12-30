@@ -1,0 +1,32 @@
+error[E0080]: evaluation panicked: a render object with a `clip_child` hook has a `paint` hook, which opens that clip around the child: `clip` and `clip_in_paint` cut a node that draws nothing outside
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Unpainted>>::hit_test_raw_with_child_rects::{constant#3}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 !matches!(T::HOOKS.cut, Cut::Child(_)) || T::HOOKS.paint.is_some(),
+  | |                 "a render object with a `clip_child` hook has a `paint` hook, which opens that clip \
+  | |                  around the child: `clip` and `clip_in_paint` cut a node that draws nothing outside"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 !matches!(T::HOOKS.cut, Cut::Child(_)) || T::HOOKS.paint.is_some(),
+  | |                 "a render object with a `clip_child` hook has a `paint` hook, which opens that clip \
+  | |                  around the child: `clip` and `clip_in_paint` cut a node that draws nothing outside"
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Unpainted>>::hit_test_raw_with_child_rects`
+  --> tests/compile_fail/a_cut_child_is_painted_by_its_node.rs:22:49
+   |
+22 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Unpainted {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
