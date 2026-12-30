@@ -1763,6 +1763,7 @@ impl UiRuntime {
         times.clear();
         caught.contain(|| sink.take_gpu_times(&mut times));
         for time in times.drain(..) {
+            presentation.tell_agents_of_gpu_time(time.epoch, time.gpu);
             if let Some(snapshot) = presentation.clock().record_gpu_time(time.epoch, time.gpu) {
                 caught.contain(|| Self::emit_frame_gpu_time(&snapshot));
             }
