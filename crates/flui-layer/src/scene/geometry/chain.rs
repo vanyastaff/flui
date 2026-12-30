@@ -100,7 +100,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
 
 /// Everywhere `out` lands during the motion `sweep`, both on the surface; `None` is a motion
 /// with no bound.
-fn swept(out: Reach, sweep: Option<Sweep>) -> Reach {
+pub(super) fn swept(out: Reach, sweep: Option<Sweep>) -> Reach {
     match (out, sweep) {
         (out, Some(sweep)) => out.swept(sweep).spread(sweep.loose()),
         (Reach::Rect(_), None) => Reach::Unbounded,

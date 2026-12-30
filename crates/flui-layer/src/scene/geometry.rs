@@ -12,6 +12,7 @@
 mod by_part;
 mod camera;
 mod chain;
+mod effect_space;
 mod followers;
 mod links;
 mod over_page;
@@ -27,6 +28,7 @@ use smallvec::SmallVec;
 use self::chain::landed;
 pub(crate) use self::chain::map_out_spread;
 pub(crate) use self::chain::{Chain, ContentLanding, Steps};
+use self::effect_space::EffectSpace;
 pub use self::links::{ClipEdges, GridStep};
 pub(crate) use self::links::{Link, Links};
 pub(crate) use self::reach::Reach;
@@ -34,7 +36,7 @@ pub(crate) use self::scope::Scope;
 pub(crate) use self::to_surface::ToSurface;
 
 pub(crate) use self::followers::PaintOrder;
-use self::followers::{Unattached, Unresolved, product};
+use self::followers::{Unattached, Unresolved};
 use self::links::{Map, Moment, layer_links, standing};
 use super::bounds::SlotRuns;
 use super::content::{Entry, EntryIndex};
@@ -42,7 +44,6 @@ use super::holders::Feature;
 use super::id::NodeKey;
 use super::table::Reader;
 use super::version::{Address, NodeRecord, VersionInner};
-use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
 use crate::track::TrackTime;
 
@@ -61,20 +62,6 @@ struct OpenEffect<'v> {
     /// The map a follower resolved to, `None` for any other layer.
     resolution: Option<Result<Matrix4, Unresolved>>,
 }
-
-/// The space under an effect, as the surface sees it.
-#[derive(Debug, Clone)]
-pub(crate) struct EffectSpace {
-    /// The map to the surface, with the tracks above the effect at the reader's time, or at
-    /// the place their sweeps are told from for one that reads them at any.
-    pub(crate) ctm: Matrix4,
-    /// How those tracks move it from there, on the surface: none for a reader at a time.
-    pub(crate) sweeps: Sweeps,
-}
-
-/// The motions of the tracks above a space, on the surface, outermost first; `None` for one
-/// that has no bound there.
-pub(crate) type Sweeps = SmallVec<[Option<Sweep>; 1]>;
 
 /// Reads one version's geometry.
 #[derive(Clone, Copy)]
@@ -642,31 +629,6 @@ impl<'v> Geometry<'v> {
         self.closer(map_out_spread(&links, scope), scope, key, None)
     }
 
-    /// The map from the space under the effect at `at` (its own map applied)
-    /// to the surface, and how the tracks above it move it there; `None` when nothing there is
-    /// drawn.
-    pub(crate) fn effect_space(self, at: Address) -> Option<EffectSpace> {
-        let mut links = Links::new();
-        self.node_links(at.node, &mut links, 0).ok()?;
-        self.content_links(at.node, at.entry, &mut links, 0);
-        if let Some(layer) = self.record(at.node).content().effect_layer(at.entry) {
-            self.effect_links(layer, at, &mut links, 0);
-        }
-        let mut outside = Matrix4::IDENTITY;
-        let mut sweeps = Sweeps::new();
-        for link in links.steps() {
-            if let Link::Swept(motion) = link {
-                sweeps.push(motion.under(&outside));
-            } else if let Some(map) = links.map(link) {
-                map.after(&mut outside);
-            }
-        }
-        Some(EffectSpace {
-            ctm: product(&links).ok()?,
-            sweeps,
-        })
-    }
-
     /// What each foreground image filter of `key` takes in, on the surface
     /// and unclipped, with the space under it, from one fold of the content;
     /// `reads` counts the entries the fold covers. A filter whose space
@@ -675,7 +637,7 @@ impl<'v> Geometry<'v> {
         self,
         key: NodeKey,
         reads: &mut u64,
-    ) -> SmallVec<[(Address, EffectSpace, Reach); 4]> {
+    ) -> SmallVec<[(Address, EffectSpace<'v>, Reach); 4]> {
         let entries = self.record(key).content().entries().len();
         let mut filters = FilterInputs::new();
         self.scope(key, None, Some(&mut filters), ToSurface::STORED);
