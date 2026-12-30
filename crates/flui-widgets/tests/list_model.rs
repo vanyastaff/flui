@@ -421,14 +421,6 @@ impl<'a> Run<'a> {
                 self.reached.middle.reach();
             }
         }
-        // A list stands at an index and an offset, not at a row (ADR-0051), so what is put in or
-        // taken out above it brings other rows in sight, and a row that leaves the band by that
-        // and comes back is another row.
-        let stands = before.first().is_none_or(|top| {
-            shown
-                .first()
-                .is_some_and(|now| now.name == top.name && now.index == top.index)
-        });
         for row in &shown {
             let Some(was) = before.iter().find(|was| was.name == row.name) else {
                 continue;
@@ -438,7 +430,7 @@ impl<'a> Run<'a> {
                 .relocated
                 .reach_if(was.index.abs_diff(row.index) > 3);
             // Without `find_index_by_key` a row is matched among the indices built before.
-            let sought = stands && (self.finds || before.iter().any(|was| was.index == row.index));
+            let sought = self.finds || before.iter().any(|was| was.index == row.index);
             assert!(
                 !sought || was.life == row.life,
                 "row {} lost its state {}",

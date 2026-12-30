@@ -796,7 +796,7 @@ One service of one host, in order:
    (`sliver_adaptor.rs:770-772`).
 4. Evict every resident the region does not contain, no lease holds and no reconcile moved, but for
    a service that reconciled under a region that follows a child: it evicts none (§6). A child left
-   that way makes the service answer `Worked`, and a service that neither reconciled nor built one
+   that way makes the service answer `Worked`, and a `Build` service that neither reconciled nor built one
    in step 5 evicts the moved ones after it. The leases are resolved again when the reconcile ran,
    since its updates may take or release one
    (`main` does the

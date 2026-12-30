@@ -160,7 +160,7 @@ pub(super) enum BandExtents<'a> {
     Measured {
         /// Whether the index was given a size it did not hold since the estimate last followed the
         /// band's mean. It is the list's and outlives a layout: a row first measured after the
-        /// estimate was taken counts in the next one.
+        /// estimate was taken gives the next layout a reason to take it again.
         learned: &'a Cell<bool>,
     },
     /// Each item is asked of a delegate once, stored, and its resident laid
@@ -500,16 +500,16 @@ impl BandExtents<'_> {
     }
 
     /// Whether this pass re-hints the items not yet measured with the band's
-    /// mean: a measured list where it stored a new size since the last pass that
-    /// was told so, an authored one in a walk that asked something. A walk over
-    /// extents the index already holds
-    /// keeps the estimate, so a list scrolled back to rows it knows does not
-    /// move its scroll extent, and two bands of different means, each brought
-    /// in sight by the other's estimate, do not trade places until the
-    /// viewport's layout cycles run out. An authored walk that leaves every item
-    /// answered then sets the mean of every answer instead
-    /// ([`estimate_at_the_mean_of_every_answer`]).
-    fn adapts_estimate(&self, asked_before_walk: usize) -> bool {
+    /// mean, and takes the reason to: a measured list has one while a size it
+    /// stored was new since the last pass that re-hinted, an authored one in a
+    /// walk that asked something. A walk over extents the index already holds
+    /// gives none, so a list scrolled back to rows it knows keeps its scroll
+    /// extent, unless its last pass learned a size as it widened the band. Two
+    /// bands of different means, each brought in sight by the other's estimate,
+    /// then do not trade places until the viewport's layout cycles run out. An
+    /// authored walk that leaves every item answered sets the mean of every
+    /// answer instead ([`estimate_at_the_mean_of_every_answer`]).
+    fn take_rehint(&self, asked_before_walk: usize) -> bool {
         match self {
             Self::Measured { learned } => learned.take(),
             Self::Authored(_) => self.asked() > asked_before_walk,
@@ -858,9 +858,9 @@ pub(super) fn walk_virtualizer_band(
     // one. Re-hinting the items above the anchor moves the anchor's offset,
     // so the delta goes through the same correction accumulator a remeasure
     // does: the anchored content stays pixel-stationary.
-    // Only a pass that learned an extent does it (`BandExtents::adapts_estimate`): a pass over
+    // Only a pass that learned an extent does it (`BandExtents::take_rehint`): a pass over
     // extents it already holds neither moves the estimate nor rebuilds the index.
-    if extents.adapts_estimate(asked_before_walk)
+    if extents.take_rehint(asked_before_walk)
         && let Some(mean) = finite_mean_in(virtualizer, cache_first..cache_last)
     {
         let current = virtualizer.default_estimate();
