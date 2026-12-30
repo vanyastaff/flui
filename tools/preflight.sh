@@ -201,6 +201,10 @@ tests_in() { git show "$1:$2" 2>/dev/null | grep -cE '^[[:space:]]*#\[([a-z_]+::
 
 breaks() {
   local wrote log tried=() scheduler=()
+  if git diff --quiet "$base" "$head" -- '*.rs'; then
+    echo "None to try: the change touches no Rust source."
+    return
+  fi
   if cargo heli --version >/dev/null 2>&1; then scheduler=(heli); fi
   tried=(cargo ${scheduler[@]+"${scheduler[@]}"} run -q --locked -p red-checks -- --since "$base")
   log="$(cd "$root/.." && pwd)/breaks-${head:0:12}.log"
