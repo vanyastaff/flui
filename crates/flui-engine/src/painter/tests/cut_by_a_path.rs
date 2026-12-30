@@ -62,10 +62,8 @@ fn content(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
 /// Or let the blender fold the part of a pixel a mask leaves into a mode that needs it apart.
 /// ```diff
 /// src/record/command_ir/external.rs
-/// -let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
-/// -let is_cut_smoothly = is_cut && chain.is_some_and(ClipChain::has_antialias);
-/// +let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
-/// +let is_cut_smoothly = form == ClipForm::Slot && chain.is_some_and(ClipChain::has_antialias);
+/// -let is_cut_smoothly = cut.is_some_and(|(_, chain)| chain.has_antialias());
+/// +let is_cut_smoothly = cut.is_some_and(|(slot, chain)| slot.is_some() && chain.has_antialias());
 /// ```
 #[test]
 fn contents_cut_by_a_mask_look_as_on_their_own() {
@@ -173,11 +171,11 @@ fn contents_cut_by_a_mask_look_as_on_their_own() {
 /// Red-check: leave what a mask cuts to a pass of its own.
 /// ```diff
 /// src/record/command_ir/external.rs
-/// -let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
-/// +if form == ClipForm::Mask {
+/// -let cut = chain.and_then(|chain| cut_by(chain, output));
+/// +let cut = chain.and_then(|chain| cut_by(chain, output));
+/// +if cut.is_some_and(|(slot, _)| slot.is_none()) {
 /// +return None;
 /// +}
-/// +let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
 /// ```
 #[test]
 fn a_page_of_cards_cut_by_a_path_costs_one_pass_more() {

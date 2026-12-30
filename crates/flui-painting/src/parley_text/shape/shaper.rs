@@ -751,6 +751,7 @@ impl TextContext {
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
         (into.text, into.hyphens) = (text, hyphens);
+        into.language = paragraph.language;
         into.content_widths = indent.with_room((narrowest, widths.max));
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
