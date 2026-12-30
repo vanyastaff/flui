@@ -6,7 +6,7 @@ use flui_painting::paint::{FragmentShader, Paint, Path, Shader};
 use super::{DrawBatcher, RecordTarget, ShaderGeometry};
 use crate::record::{
     command_ir::{
-        DrawRun, DrawSegment, PlacedPath, RecordError, ShaderFill, ShaderFillGeometry,
+        DrawRun, DrawSegment, Hides, PlacedPath, RecordError, ShaderFill, ShaderFillGeometry,
         ShaderFillPaint,
     },
     path_tiles::TileScale,
@@ -144,6 +144,7 @@ impl DrawBatcher {
         state: &GpuStateStack,
         bounds: Rect<f64>,
         shader: &FragmentShader,
+        hides: Hides,
         paint: &Paint,
     ) {
         Self::push_shader_fill(
@@ -151,7 +152,10 @@ impl DrawBatcher {
             state,
             bounds,
             paint,
-            ShaderFillPaint::Mask(shader.clone()),
+            ShaderFillPaint::Mask {
+                shader: shader.clone(),
+                hides,
+            },
             |_, _| Some(ShaderFillShape::rounded([0.0; 4], [0.0; 4])),
         );
     }

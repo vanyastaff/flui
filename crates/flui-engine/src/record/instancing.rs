@@ -760,7 +760,7 @@ impl TextureInstance {
     /// first texel holds the root pixel at `corner` (`texture_reading.wgsl`).
     #[must_use]
     pub(crate) const fn with_copy_from(mut self, corner: [f32; 2]) -> Self {
-        self.far = [corner[0], corner[1], 0.0, 0.0];
+        [self.far[0], self.far[1]] = corner;
         self
     }
 

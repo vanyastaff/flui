@@ -775,8 +775,6 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).
     RESAMPLE = composed_wgsl!("effects/resample");
-    /// Advanced blend-mode composite (`filters::advanced_blend`).
-    ADVANCED_BLEND = composed_wgsl!("advanced_blend");
     /// Fused multi-stage colour-filter chain (`filters::color_chain`).
     COLOR_CHAIN = composed_wgsl!("effects/color_chain");
     /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
@@ -861,7 +859,7 @@ const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
     assembly![FRAGMENT_FOLDED, FRAGMENT_ISOLATED];
 
-/// The `clamp_plus` override of `ADVANCED_BLEND`, `TEXTURE_READING` and the portable coverage
+/// The `clamp_plus` override of `TEXTURE_READING` and the portable coverage
 /// composite for a pipeline that writes `format`: `Plus` clamps its sum to
 /// `1.0` on a unit-range target and keeps a sum above it on a float target
 /// (`Rgba16Float` extended-range output), where alpha alone stays clamped.

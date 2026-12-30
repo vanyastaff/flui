@@ -9,7 +9,6 @@
 
 use std::ops::Range;
 
-use flui_foundation::geometry::Rect;
 use flui_painting::paint::{FragmentShader, ImageShader};
 use smallvec::SmallVec;
 
@@ -40,10 +39,10 @@ use crate::{
     },
     record::{
         command_ir::{
-            DrawRun, DrawSegment, GradientPatches, LinePen, MeshGradient, RecordedRun, ShaderFill,
-            ShaderFillGeometry, ShaderFillPaint,
+            DrawRun, DrawSegment, GradientPatches, Hides, LinePen, MeshGradient, RecordedRun,
+            ShaderFill, ShaderFillGeometry, ShaderFillPaint,
         },
-        ink::Reach,
+        ink::{PixelBox, Reach},
         line_cache::LinePlace,
         path_tiles::pages::PlacedTiles,
         stage_geometry::invert_3x3_affine,
@@ -51,7 +50,6 @@ use crate::{
     replay::{
         ReplayContext,
         clip::MaskFootprint,
-        composite::GroupCompositeSpec,
         pipeline_set::PipelineSet,
         portable_coverage::PreparedCoverage,
         sample_pass::{RenderTargetPass as _, TessellatedEdges},
@@ -84,6 +82,14 @@ pub(crate) enum PreparedFill {
         /// Group 2: what is this draw's own.
         block: DynamicUniformBinding,
     },
+}
+
+/// A mask that draws nothing: its program does not compile, or an image it reads is missing.
+pub(crate) struct RefusedMask {
+    /// The root pixels it lies over.
+    pub(crate) pixels: PixelBox,
+    /// The layers whose segments are still to leave those out.
+    pub(crate) hides: Hides,
 }
 
 /// The points of a line mesh, which a page of the line cache holds.
@@ -169,16 +175,10 @@ fn output_of(fill: &ShaderFill) -> FillOutput {
     }
 }
 
-/// Whether `fill` leaves its coverage beside its colour, for
-/// [`PreparedCoverage`] to blend.
+/// Whether `fill` leaves its coverage beside its colour, for [`PreparedCoverage`] to blend: it is drawn
+/// over a region of its target in targets of its own then, under a clip bound for them.
 pub(super) fn keeps_coverage_apart(fill: &ShaderFill) -> bool {
     output_of(fill) == FillOutput::Isolated
-}
-
-/// Whether `fill` is drawn over a region of its target in targets of its own, under a clip bound
-/// for them, and then blended onto the target.
-pub(super) fn draws_over_a_region(fill: &ShaderFill) -> bool {
-    keeps_coverage_apart(fill) || fill.blend.is_advanced()
 }
 
 /// The pipeline that draws `fill` in a pass of `depth_use`.
@@ -208,7 +208,7 @@ fn pipeline_of<'p>(
             return Ok(pipelines.image_shader(gpu, output, geometry, depth_use));
         }
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
-        ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
+        ShaderFillPaint::Mask { shader, .. } => (shader.program(), ProgramUse::Mask),
     };
     let geometry = ProgramGeometry::from_kind(geometry, depth_use);
     pipelines.fragment_program(gpu, program, output, geometry, program_use)
@@ -253,7 +253,7 @@ impl GpuReplay {
                     let block = prepare_gradient_patches(fill, patches, base_stop, ctx);
                     Some((stops.clone(), block))
                 }
-                ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
+                ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask { shader, .. } => {
                     self.prepare_program_fill(fill, shader, ctx)?
                 }
                 ShaderFillPaint::Pen(pen) => {
@@ -269,6 +269,16 @@ impl GpuReplay {
             prepared.push(bound.map_or(PreparedFill::Refused, |(textures, block)| {
                 PreparedFill::Drawn { textures, block }
             }));
+        }
+        for (at, (fill, prepared)) in segment.shader_fills.iter().zip(&prepared).enumerate() {
+            if let (ShaderFillPaint::Mask { hides, .. }, PreparedFill::Refused) =
+                (&fill.paint, prepared)
+            {
+                self.refused_masks.push(RefusedMask {
+                    pixels: segment.ink_of(&DrawRun::ShaderFill(at..at + 1)),
+                    hides: *hides,
+                });
+            }
         }
         if !segment.shader_fills.is_empty() {
             ctx.resources
@@ -389,7 +399,7 @@ impl GpuReplay {
         host.transform_translate = [x, y, 0.0, 0.0];
         host.uv_box = match fill.paint {
             ShaderFillPaint::Program { uv_box, .. } => uv_box,
-            ShaderFillPaint::Mask(_)
+            ShaderFillPaint::Mask { .. }
             | ShaderFillPaint::Image(_)
             | ShaderFillPaint::Gradient(_)
             | ShaderFillPaint::Patches(_)
@@ -547,18 +557,9 @@ impl GpuReplay {
         for index in range {
             let fill = &inputs.segment.shader_fills[index];
             if matches!(inputs.shader_fills[index], PreparedFill::Refused) {
-                if fill.is_mask() {
-                    // It lets through nothing of what its target holds, which must not be
-                    // composited unmasked (ADR-0467 §3).
-                    let _clear = target.begin_single_sample_pass(
-                        ctx.encoder,
-                        "FLUI FragmentMask Refused Clear",
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    );
-                }
                 continue;
             }
-            if !draws_over_a_region(fill) {
+            if !keeps_coverage_apart(fill) {
                 self.draw_fill_onto(inputs, index, ctx, target, wgpu::LoadOp::Load);
                 continue;
             }
@@ -566,11 +567,7 @@ impl GpuReplay {
             let Some(cropped) = self.crop_of(inputs.segment, &drawn, fill, ctx) else {
                 continue;
             };
-            if fill.blend.is_advanced() {
-                self.blend_advanced_fill(inputs, index, recorded, &cropped, ctx, target)?;
-            } else {
-                self.blend_isolated_fill(inputs, index, recorded, &cropped, ctx, target)?;
-            }
+            self.blend_isolated_fill(inputs, index, recorded, &cropped, ctx, target)?;
         }
         Ok(())
     }
@@ -728,66 +725,6 @@ impl GpuReplay {
             fill.blend,
             cropped.scissor,
         )
-    }
-
-    /// Draws fill `index`, a mask whose blend is an advanced one, into a layer of its own, and blends
-    /// the layer onto `target`. Any other fill under such a mode is recorded in a layer
-    /// (`FramePainter::mix_apart`); a mask is not, since one that is refused empties the target it masks.
-    fn blend_advanced_fill(
-        &mut self,
-        inputs: &PreparedSegment<'_>,
-        index: usize,
-        recorded: &RecordedRun,
-        cropped: &CoverageCrop,
-        ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
-    ) -> Result<()> {
-        let segment = inputs.segment;
-        let fill = &segment.shader_fills[index];
-        let region = cropped.region;
-        let layer = ctx.resources.layer_texture_pool_mut().acquire(
-            region.width(),
-            region.height(),
-            ctx.surface_format,
-        );
-        let drawn = self.over_region(segment, index, recorded, cropped, ctx, |replay, ctx| {
-            replay.draw_fill_onto(
-                inputs,
-                index,
-                ctx,
-                RenderTarget::sampleable(layer.view(), layer.texture()),
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            );
-        });
-        let clip_of_run = self.viewport_bind_group.clone();
-        let blended = drawn.and_then(|()| {
-            let place = |origin: i64, texel: u32| origin as f64 + f64::from(texel);
-            self.composite_group_texture(
-                layer.view(),
-                GroupCompositeSpec {
-                    bounds: Rect::from_xywh(
-                        place(self.attachment_origin.x, region.x()),
-                        place(self.attachment_origin.y, region.y()),
-                        f64::from(region.width()),
-                        f64::from(region.height()),
-                    ),
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    foreground_sampling: wgpu::FilterMode::Nearest,
-                    opacity: 1.0,
-                    tint: [1.0; 3],
-                    mode: fill.blend,
-                    // The layer holds the fill as its clip left it.
-                    clip: None,
-                    scissor: fill.scissor,
-                    foreground_is_coverage: false,
-                    never_clamps: false,
-                },
-                ctx,
-                target,
-            )
-        });
-        self.viewport_bind_group = clip_of_run;
-        blended
     }
 }
 

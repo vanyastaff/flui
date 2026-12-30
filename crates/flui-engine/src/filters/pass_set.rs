@@ -1,4 +1,4 @@
-//! The pipelines of a layer's filters and of an advanced blend composite.
+//! The pipelines of the filters of layers, images and panes of glass.
 //!
 //! A frame waits for those of the filters it draws and for no other: each is found the first
 //! time a frame, or the warm-up, asks for it (ADR-0513 §2).
@@ -6,11 +6,11 @@
 use std::cell::OnceCell;
 
 use crate::{
-    device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+    device::pipeline_device::PipelineDevice,
     filters::{
-        advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline, color_chain::ColorChainPipeline,
-        color_matrix::ColorMatrixPipeline, lut::LutPipeline, morphology::MorphologyPipeline,
-        pass::FilterSamplers, resample::ResamplePipeline,
+        blur::BlurPipeline, color_chain::ColorChainPipeline, color_matrix::ColorMatrixPipeline,
+        lut::LutPipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
+        resample::ResamplePipeline,
     },
 };
 
@@ -19,10 +19,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct PassSet {
     surface_format: wgpu::TextureFormat,
-    /// Group 0 of the advanced blend composite.
-    viewport_layout: GroupLayout,
     samplers: FilterSamplers,
-    advanced_blend: OnceCell<AdvancedBlendPipeline>,
     color_chain: OnceCell<ColorChainPipeline>,
     color_matrix: OnceCell<ColorMatrixPipeline>,
     morphology: OnceCell<MorphologyPipeline>,
@@ -34,7 +31,6 @@ pub(crate) struct PassSet {
 /// One filter's pipelines, as the warm-up asks for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FilterKind {
-    AdvancedBlend,
     Blur,
     ColorChain,
     ColorMatrix,
@@ -45,10 +41,9 @@ pub(crate) enum FilterKind {
 
 impl FilterKind {
     /// Every filter, the likeliest to be drawn first.
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Blur,
         Self::ColorMatrix,
-        Self::AdvancedBlend,
         Self::Resample,
         Self::ColorChain,
         Self::Morphology,
@@ -57,18 +52,11 @@ impl FilterKind {
 }
 
 impl PassSet {
-    /// The set for `surface_format`, with no pipeline yet, whose advanced
-    /// blend composite binds `viewport_layout` at group 0.
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        surface_format: wgpu::TextureFormat,
-        viewport_layout: GroupLayout,
-    ) -> Self {
+    /// The set for `surface_format`, with no pipeline yet.
+    pub(crate) fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
         Self {
             surface_format,
-            viewport_layout,
             samplers: FilterSamplers::new(device),
-            advanced_blend: OnceCell::new(),
             color_chain: OnceCell::new(),
             color_matrix: OnceCell::new(),
             morphology: OnceCell::new(),
@@ -92,13 +80,6 @@ pub(crate) struct Filters<'a> {
 }
 
 impl<'a> Filters<'a> {
-    pub(crate) fn advanced_blend(self) -> &'a AdvancedBlendPipeline {
-        let Self { gpu, set } = self;
-        set.advanced_blend.get_or_init(|| {
-            AdvancedBlendPipeline::new(gpu, set.surface_format, &set.viewport_layout, &set.samplers)
-        })
-    }
-
     pub(crate) fn color_chain(self) -> &'a ColorChainPipeline {
         let Self { gpu, set } = self;
         set.color_chain
@@ -138,7 +119,6 @@ impl<'a> Filters<'a> {
     /// Finds the pipelines of `kind`, as the frame that draws it first would.
     pub(crate) fn find(self, kind: FilterKind) {
         match kind {
-            FilterKind::AdvancedBlend => _ = self.advanced_blend(),
             FilterKind::Blur => _ = self.blur(),
             FilterKind::ColorChain => _ = self.color_chain(),
             FilterKind::ColorMatrix => _ = self.color_matrix(),

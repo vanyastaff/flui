@@ -1,26 +1,24 @@
 //! Offscreen layers: an opacity or compositing layer drawn into an
-//! attachment of its own and composited onto its parent.
+//! attachment of its own, which a segment of its parent shows.
 //!
 //! - `GpuReplay::render_items_to_offscreen` replays the items and the final
 //!   segment of a layer, an image filter or a live surface
 //!   into the attachment its caller bound, through the same item loop as the
 //!   frame (`replay/items.rs`), with a transparent clear as the run's first
 //!   load.
-//! - `GpuReplay::flush_opacity_layer` composites a rendered layer onto its
-//!   parent, through the advanced-blend path or the premultiplied `SrcOver`
-//!   path.
-//!
-//! `&mut self` serializes the recursion through nested layers, and every
-//! `flush_texture_batch*` drains `self.texture_batch` before it returns, so a
-//! nested layer's instances never reach its parent's composite.
+//! - `GpuReplay::flush_opacity_layer` draws a layer, and its colour filters
+//!   over what it holds.
 
-use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
+use super::{GpuReplay, ReplayContext};
 use crate::{
     device::RenderTarget,
     error::Result,
     graph::PassTarget,
     pixel_space::AttachmentOrigin,
-    record::command_ir::{DrawItem, DrawSegment, LayerFilterChain, PendingOpacityLayer},
+    record::command_ir::{
+        DrawItem, DrawSegment, GroupClip, Hides, LayerFilterChain, PendingOpacityLayer,
+        ShownContent,
+    },
     record::stage_geometry::tight_attachment_bounds,
 };
 
@@ -85,41 +83,27 @@ impl GpuReplay {
     }
 
     // =========================================================================
-    // Opacity-layer composite
+    // Opacity layers
     // =========================================================================
 
-    /// Render the content of an opacity layer, and of those that share its target, to an offscreen
-    /// texture and, where no later segment does, composite each onto `main_target` with its group
-    /// opacity.
-    ///
-    /// Correct group opacity: all children are rendered at full opacity into an
-    /// offscreen texture, then the layer's part of the texture is composited with its
-    /// alpha. This avoids the incorrect per-primitive alpha that would result
-    /// from blending each child independently.
-    ///
-    /// ## The `texture_batch` in recursion
-    ///
-    /// `&mut self` serializes the recursion.  Every `flush_texture_batch*`
-    /// call drains and clears `self.texture_batch` before returning, so a
-    /// depth-N+1 flush cannot leave instances that appear in the depth-N
-    /// composite.
+    /// Draws the content of an opacity layer, and of those that share its target, into the texture a
+    /// later segment shows it from, with the opacity of the group: what overlaps inside the layer is
+    /// faded once.
     pub(crate) fn flush_opacity_layer(
         &mut self,
         layer: &PendingOpacityLayer,
         ctx: &mut ReplayContext<'_>,
-        main_target: RenderTarget<'_>,
     ) -> Result<()> {
-        // Zero-size viewports produce no visible pixels; skip GPU work entirely.
-        // The UV composite below divides by vp_w/vp_h, so proceeding would push
-        // inf/NaN into texture instances.  The pool clamps acquire to 1×1 but
-        // the resulting composite would be meaningless.
-        let (vp_w, vp_h) = ctx.viewport_size;
+        if layer.shown_as.is_empty() {
+            return Err(GroupClip::refusal(layer.composite_clip.as_ref()));
+        }
         let Some((tight_origin, tight_dim)) =
             tight_attachment_bounds(layer.target(), self.attachment_origin, ctx.viewport_size)
         else {
             return Ok(());
         };
 
+        let held = self.refused_masks.len();
         let frame_graph = ctx.replay_resources.frame_graph();
         let content = frame_graph.target(frame_graph.layer(layer.stage).0);
         self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
@@ -149,48 +133,35 @@ impl GpuReplay {
                 ))?;
         }
 
-        let offscreen = fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
-        if !layer.shown_as.is_empty() {
-            return Ok(());
-        }
+        fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
+        self.withhold_unmasked(&layer.shown_as, held, ctx);
+        Ok(())
+    }
 
-        let att_rect = flui_foundation::geometry::Rect::from_xywh(
-            self.attachment_origin.x as f64,
-            self.attachment_origin.y as f64,
-            f64::from(vp_w),
-            f64::from(vp_h),
-        );
-        debug_assert!(
-            layer.coloring.is_none() && layer.shared.is_none(),
-            "BUG: a layer that shares its target, or whose quad applies a filter, is drawn by a segment"
-        );
-        let Some(bounds) = layer.bounds.intersect(&att_rect) else {
-            return Ok(());
-        };
-        let across = |x: f64| ((x - tight_origin.x as f64) / f64::from(tight_dim.0)) as f32;
-        let down = |y: f64| ((y - tight_origin.y as f64) / f64::from(tight_dim.1)) as f32;
-        self.composite_group_texture(
-            &offscreen.view,
-            GroupCompositeSpec {
-                bounds,
-                uv: [
-                    across(bounds.left()),
-                    down(bounds.top()),
-                    across(bounds.right()),
-                    down(bounds.bottom()),
-                ],
-                foreground_sampling: wgpu::FilterMode::Nearest,
-                opacity: layer.opacity,
-                tint: [1.0; 3],
-                mode: layer.blend,
-                clip: layer.composite_clip.as_ref(),
-                scissor: None,
-                foreground_is_coverage: false,
-                never_clamps: layer.half.is_some(),
-            },
-            ctx,
-            main_target,
-        )
+    /// Has the quads that show the `contents` of a layer just drawn draw nothing over the pixels of a mask
+    /// that was refused in it, whose place among [`Self::refused_masks`] is `from` or later: what a mask
+    /// is to hide must not be shown whole (ADR-0467 §3). One that hides the layer around this one too goes on to it.
+    fn withhold_unmasked(
+        &mut self,
+        contents: &[ShownContent],
+        from: usize,
+        ctx: &mut ReplayContext<'_>,
+    ) {
+        let mut at = from;
+        while let Some(mask) = self.refused_masks.get_mut(at) {
+            for &content in contents {
+                let graph = ctx.replay_resources.frame_graph_mut();
+                graph.withhold_part(content, mask.pixels);
+            }
+            mask.hides = match mask.hides {
+                Hides::ItsLayer => {
+                    self.refused_masks.swap_remove(at);
+                    continue;
+                }
+                Hides::TheLayerAroundToo => Hides::ItsLayer,
+            };
+            at += 1;
+        }
     }
 }
 
@@ -198,8 +169,7 @@ impl GpuReplay {
 
 /// Folds a [`LayerFilterChain`] over `content` left to right, up to
 /// [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`] filters a pass, each pass into the
-/// target the frame graph bound to its step of the layer lowered as `stage`, and returns the last
-/// target: `content` itself for an empty chain.
+/// target the frame graph bound to its step of the layer lowered as `stage`.
 ///
 /// The frame graph aliases the steps, so a chain of any length binds at most
 /// two textures of the layer's size beside the content.
@@ -208,7 +178,7 @@ fn fold_layer_filter_chain(
     stage: Option<crate::graph::frame::StageId>,
     content: PassTarget,
     ctx: &mut ReplayContext<'_>,
-) -> PassTarget {
+) {
     let ReplayContext {
         device,
         pipelines,
@@ -235,5 +205,4 @@ fn fold_layer_filter_chain(
         );
         acc = next;
     }
-    acc
 }

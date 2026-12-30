@@ -279,11 +279,11 @@ impl FilterOp {
     }
 
     /// The pixels it reads, and all that what it draws covers, where that may be drawn beside others: in one
-    /// segment that no mask cuts.
+    /// segment.
     fn part(&self) -> Option<InputPart> {
         let guard = self.tile_plan(u32::MAX)?.guard();
         let own = pixels_of(self.input_frame().bounds().inflate(guard, guard));
-        if !self.items.is_empty() || self.input.holds_a_mask() {
+        if !self.items.is_empty() {
             return None;
         }
         let ink = (self.input.runs.iter())

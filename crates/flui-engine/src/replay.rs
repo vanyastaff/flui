@@ -198,7 +198,6 @@ pub(super) struct GpuReplay {
 
     /// Images, composited layers, offscreen reads and 3D cards (`samplers::LINEAR`).
     pub(super) linear_sampler: wgpu::Sampler,
-    nearest_sampler: wgpu::Sampler,
 
     /// The bindings of the textures made outside the texture cache.
     external_images: flush::external_images::ExternalImages,
@@ -208,7 +207,7 @@ pub(super) struct GpuReplay {
     ///
     /// Allocated once at construction time (1 024-instance capacity) and
     /// cleared after each flush.  Accumulate with `.texture_batch.add(instance)`;
-    /// submit with one of the `flush_texture_batch*` methods.
+    /// `flush_external_images` draws them.
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
     /// What the glyphs of the submit in progress are read through, taken at
     /// the top of [`Self::submit`] so every `flush_segment`, including
@@ -218,6 +217,8 @@ pub(super) struct GpuReplay {
     pub(super) edges: edge_rects::EdgePolicy,
     /// Scratch room for what the fills of the segment being flushed bind.
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
+    /// The masks refused in the layers being drawn, until the segments that show those layers are told.
+    refused_masks: Vec<flush::shader_fills::RefusedMask>,
     /// Scratch room for what the passes of path shadows draw.
     shadow_instances: path_shadow::ShadowInstances,
     /// Scratch room for a pane of glass that is drawn by itself.
@@ -294,17 +295,17 @@ impl GpuReplay {
             quads: quad::QuadMeshes::new(device),
             external_images: flush::external_images::ExternalImages::new(
                 device,
-                nearest_sampler.clone(),
+                nearest_sampler,
                 linear_sampler.clone(),
             ),
             linear_sampler,
-            nearest_sampler,
             shadow_instances: path_shadow::ShadowInstances::default(),
             lone_pane: None,
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
             edges: edge_rects::EdgePolicy::on(&device.adapter_info()),
             shader_fills: Vec::new(),
+            refused_masks: Vec::new(),
         }
     }
 
@@ -482,6 +483,8 @@ impl GpuReplay {
         self.glyph_bindings = Some(glyphs.bindings().clone());
         self.gradient_stops
             .release_glyph_pages_but(glyphs.bindings());
+        // A frame that failed in a layer leaves those of it.
+        self.refused_masks.clear();
         // Declare every offscreen stage of the frame on one render graph and
         // bind its aliased transients before any of them is encoded
         // (ADR-0429). They go back to the pool below, on every exit.
@@ -578,14 +581,11 @@ pub(crate) mod backdrop;
 pub(crate) mod background_clear;
 pub(crate) mod clip;
 pub(crate) mod clip_mask;
-mod composite;
-pub(crate) use composite::GroupCompositeSpec;
 pub(crate) mod edge_rects;
 pub(crate) mod filter_chain;
 pub(crate) mod flush;
 mod image_filter;
 pub(crate) mod items;
-pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod offscreen;
 pub(crate) mod path_shadow;
 pub(crate) mod pipeline_deferred;

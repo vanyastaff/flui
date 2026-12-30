@@ -599,15 +599,9 @@ impl FillOutput {
         }
     }
 
-    /// What a fill of `mode` leaves where it covers every pixel it writes whole. An advanced
-    /// mode reads its destination in a composite of its own: the fill goes by `SrcOver` into the
-    /// layer that composite takes.
-    pub(crate) fn of_whole_pixels(mode: BlendMode) -> Self {
-        Self::Folded(if mode.is_advanced() {
-            BlendMode::SrcOver
-        } else {
-            mode
-        })
+    /// What a fill of `mode` leaves where it covers every pixel it writes whole.
+    pub(crate) const fn of_whole_pixels(mode: BlendMode) -> Self {
+        Self::Folded(mode)
     }
 
     /// What a fill of `mode` that nothing but its scissor cuts leaves, where it has a pipeline of its own:
