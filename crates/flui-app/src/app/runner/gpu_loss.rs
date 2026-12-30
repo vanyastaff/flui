@@ -32,6 +32,8 @@ struct State {
     context_lost: bool,
     /// A rebuild is running; a second one would race it for the renderer.
     rebuilding: bool,
+    /// A context was built once, so the system has a GPU FLUI draws on.
+    built: bool,
     /// A rebuild finished: the canvas starts empty, so the presentation must
     /// paint everything again.
     repaint_owed: bool,
@@ -93,7 +95,7 @@ impl GpuLossLedger {
         });
         claimed.then(|| RebuildClaim {
             ledger: Rc::clone(self),
-            succeeded: false,
+            end: End::Owed,
         })
     }
 
@@ -106,7 +108,7 @@ impl GpuLossLedger {
         self.update(|state| state.rebuilding = true);
         RebuildClaim {
             ledger: Rc::clone(self),
-            succeeded: false,
+            end: End::Owed,
         }
     }
 
@@ -127,25 +129,53 @@ impl GpuLossLedger {
 /// tab.
 pub(super) struct RebuildClaim {
     ledger: Rc<GpuLossLedger>,
-    succeeded: bool,
+    end: End,
+}
+
+/// What a claim leaves behind.
+#[derive(Clone, Copy)]
+enum End {
+    /// The build is owed again.
+    Owed,
+    /// The page draws again.
+    Built,
+    /// The system has no GPU for the page: nothing is owed.
+    Unsupported,
 }
 
 impl RebuildClaim {
     /// The rebuild produced a renderer: the presentation repaints.
     pub(super) fn complete(mut self) {
-        self.succeeded = true;
+        self.end = End::Built;
+    }
+
+    /// No backend gave a device. Answers whether the system is below what FLUI
+    /// draws on, so asking again finds the same.
+    ///
+    /// A page that had a context once is not on such a system: a browser whose GPU
+    /// process has just died answers with no adapter until the next one runs, and the
+    /// build stays owed.
+    pub(super) fn no_device(mut self) -> bool {
+        let unsupported = !self.ledger.state.get().built;
+        if unsupported {
+            self.end = End::Unsupported;
+        }
+        unsupported
     }
 }
 
 impl Drop for RebuildClaim {
     fn drop(&mut self) {
-        let succeeded = self.succeeded;
+        let end = self.end;
         self.ledger.update(|state| {
             state.rebuilding = false;
-            if succeeded {
-                state.repaint_owed = true;
-            } else {
-                state.rebuild_owed = true;
+            match end {
+                End::Owed => state.rebuild_owed = true,
+                End::Built => {
+                    state.built = true;
+                    state.repaint_owed = true;
+                }
+                End::Unsupported => {}
             }
         });
     }
@@ -256,6 +286,32 @@ mod tests {
         let loss = ledger();
         drop(loss.claim_initialization());
         assert!(loss.claim_rebuild().is_some(), "the next wake builds again");
+    }
+
+    #[test]
+    fn no_device_is_final_only_before_the_first_context() {
+        let loss = ledger();
+        assert!(
+            loss.claim_initialization().no_device(),
+            "the system has no GPU for the page"
+        );
+        assert!(
+            loss.claim_rebuild().is_none(),
+            "asking again finds the same"
+        );
+        assert!(!loss.take_repaint_owed(), "nothing was built");
+
+        let loss = ledger();
+        loss.claim_initialization().complete();
+        loss.record_device_loss();
+        for _ in 0..3 {
+            let claim = loss
+                .claim_rebuild()
+                .expect("the browser has no GPU process yet");
+            assert!(!claim.no_device());
+        }
+        loss.claim_rebuild().expect("still owed").complete();
+        assert!(loss.claim_rebuild().is_none(), "drawn again");
     }
 
     #[test]

@@ -489,15 +489,16 @@ impl WebFrameDriver {
             let mut bootstrap = match built {
                 Ok(bootstrap) => bootstrap,
                 Err(error) => {
-                    if let Some(unsupported) = crate::app::UnsupportedSystem::from_renderer(&error)
+                    let unsupported = crate::app::UnsupportedSystem::from_renderer(&error);
+                    if let Some(unsupported) = unsupported
+                        && claim.no_device()
                     {
                         // No web backend the build carries gave a device (WebGPU,
                         // and WebGL2 under `webgl2`, ADR-0404): the page is
                         // below FLUI's floor, and asking again finds the same
-                        // (ADR-0244 §3). The claim is settled, so no rebuild is
-                        // owed and, with no slot, no frame runs.
+                        // (ADR-0244 §3). No rebuild is owed and, with no slot, no
+                        // frame runs.
                         tracing::error!(%unsupported, "FLUI cannot run on this system");
-                        claim.complete();
                         return;
                     }
                     log_failed_build(&error);
