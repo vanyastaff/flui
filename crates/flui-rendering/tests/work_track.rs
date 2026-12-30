@@ -107,16 +107,18 @@ fn a_parents_layout_event_spans_its_childrens() {
     assert_eq!(
         shape,
         [
-            ("TrackedLeaf", 2),
+            ("TrackedLeaf", 3),
+            ("RenderPadding", 2),
             ("RenderPadding", 1),
-            ("RenderPadding", 0)
+            ("layout pass", 0),
         ],
-        "the walk came down from the root and wrote each layout as it ended"
+        "the pass came down from the root and wrote each layout as it ended"
     );
-    let [(leaf, _), (inner, _), (outer, _)] = layouts.as_slice() else {
-        unreachable!("three layouts");
+    let [(leaf, _), (inner, _), (outer, _), (pass, _)] = layouts.as_slice() else {
+        unreachable!("three layouts and their pass");
     };
     assert!(outer.began_us() <= inner.began_us() && inner.began_us() <= leaf.began_us());
+    assert!(pass.spent_100ns() >= outer.spent_100ns());
     assert!(outer.spent_100ns() >= inner.spent_100ns());
     assert!(inner.spent_100ns() >= leaf.spent_100ns());
     assert_eq!(
@@ -139,7 +141,7 @@ fn a_layout_that_panics_writes_its_event() {
     assert!(
         layouts
             .iter()
-            .any(|(event, subject)| subject.name == "TrackedLeaf" && event.depth() == 2),
+            .any(|(event, subject)| subject.name == "TrackedLeaf" && event.depth() == 3),
         "{layouts:?}"
     );
     // The walk's nesting is whole again: the next frame's root is at the top.
@@ -169,6 +171,57 @@ fn a_paint_writes_its_event() {
         segment(&track, WorkKind::Layout).len(),
         0,
         "nothing was laid out, and nothing says it was"
+    );
+}
+
+/// Each pass over the tree is one event around those of its nodes, and a pass that finds nothing to
+/// do writes none.
+///
+/// Red-check: write the pass of semantics whether or not anything is marked.
+/// ```diff
+/// src/pipeline/owner/semantics.rs
+/// -        let track = assembles.then(|| self.work_track.upgrade()).flatten();
+/// +        let track = self.work_track.upgrade();
+/// ```
+#[test]
+fn a_pass_is_one_event_around_its_nodes() {
+    let mut run = mounted();
+    run.owner_mut().set_semantics_enabled(true);
+    run.pump();
+    let track = track(&mut run);
+    let passes = |track: &WorkTrack| -> Vec<(WorkKind, &'static str)> {
+        track.end_segment(None);
+        let subjects = track.read_subjects(0, usize::MAX);
+        let read = track.read_work(0, usize::MAX, usize::MAX);
+        let last = read.entries.last().expect("a segment has an entry");
+        last.events
+            .iter()
+            .filter(|event| event.depth() == 0)
+            .map(|event| {
+                (
+                    event.kind(),
+                    subjects[event.subject().index() as usize].name,
+                )
+            })
+            .collect()
+    };
+
+    let leaf = run.id("leaf");
+    run.update::<Leaf>(leaf, |_| {});
+    run.pump();
+    assert_eq!(
+        passes(&track),
+        [
+            (WorkKind::Layout, "layout pass"),
+            (WorkKind::Paint, "paint pass"),
+            (WorkKind::Semantics, "semantics"),
+        ]
+    );
+    run.pump();
+    assert_eq!(
+        passes(&track),
+        [],
+        "a frame with nothing marked does nothing"
     );
 }
 

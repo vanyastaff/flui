@@ -186,7 +186,7 @@ impl RunOrder {
                 segment.holds_ink(&run.kind, ink),
                 "BUG: a run kept a box its draws have outgrown"
             );
-            copies += usize::from(matches!(run.kind, DrawRun::ReadingImage(_)));
+            copies += usize::from(run.takes_a_copy());
             let joins = joins(segment, &run.kind);
             let last = latest[kind].as_mut().filter(|last| {
                 let first = &segment.runs[last.place];
@@ -352,7 +352,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => true,
-        // Those one copy serves are in one run already (`CopyLevels`).
+        // `CopyLevels` has joined those that may be one run.
         DrawRun::ReadingImage(_) => false,
     }
 }

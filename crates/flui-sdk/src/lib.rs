@@ -454,6 +454,29 @@ pub mod pipeline {
     pub use flui_rendering::view::ScrollDirection;
 }
 
+/// The loader and decoder of pictures behind `Image::network`, for a package that keeps pictures
+/// of its own: an [`ImageCache`](images::ImageCache) with its own budget and its own places, and
+/// what a load of it needs. Requires the `images` feature.
+#[cfg(feature = "images")]
+pub mod images {
+    pub use flui_assets::ImageCache;
+    pub use flui_assets::ImageCacheConfig;
+    pub use flui_assets::ImageLoad;
+    pub use flui_assets::ImageLoadError;
+    pub use flui_assets::ImageLoadErrorKind;
+    pub use flui_assets::ImageSource;
+    pub use flui_assets::LoadPriority;
+    pub use flui_assets::LoadServices;
+    pub use flui_assets::SharedPriority;
+    pub use flui_painting::paint::DecodedImage;
+    pub use flui_painting::paint::ImageRequest;
+    pub use flui_platform::http::Http;
+    pub use flui_platform::http::HttpCapability;
+    pub use flui_platform::http::HttpError;
+    pub use flui_platform::http::HttpUrl;
+    pub use flui_platform::http::Keep;
+}
+
 /// Development hooks the facade does not expose.
 ///
 /// **Evolving** (ADR-0088 §4), like [`pipeline`]: the plugin ABI of `flui-hot-reload`'s scene

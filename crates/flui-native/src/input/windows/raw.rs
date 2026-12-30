@@ -42,7 +42,8 @@ use windows::Win32::{
     System::SystemInformation::GetTickCount64,
     UI::{
         Input::KeyboardAndMouse::{
-            GetCapture, GetKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ReleaseCapture, SetCapture,
+            GetCapture, GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+            ReleaseCapture, SetCapture, ToUnicodeEx, VK_SHIFT,
         },
         WindowsAndMessaging::{
             GetMessageTime, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -679,12 +680,50 @@ impl KeyMessage {
     }
 }
 
+/// What the thread's layout puts on the punctuation key of `message`, on the
+/// Shift level when `shift` is held; `None` for another key, and for one the
+/// layout leaves empty. A dead key answers with the accent it leaves.
+///
+/// Control and Alt are left out of the question, since with them the layout
+/// answers a control character or nothing.
+fn typed_without_control(message: KeyMessage, shift: bool) -> Option<Key> {
+    /// Leaves the thread's pending dead key alone (Windows 10 1607 and later; a
+    /// chord ends one by itself on an earlier release).
+    const KEEP_DEAD_KEY: u32 = 1 << 2;
+    if !keys::is_named_by_layout(message.vk) {
+        return None;
+    }
+    let mut state = [0_u8; 256];
+    if shift {
+        state[usize::from(VK_SHIFT.0)] = 0x80;
+    }
+    let mut typed = [0_u16; 8];
+    // SAFETY: live locals of the sizes the call takes, whose lengths the
+    // binding passes; the layout is the calling thread's own.
+    let units = unsafe {
+        ToUnicodeEx(
+            u32::from(message.vk),
+            u32::from(message.scan_code),
+            &state,
+            &mut typed,
+            KEEP_DEAD_KEY,
+            Some(GetKeyboardLayout(0)),
+        )
+    };
+    let count = usize::try_from(units.unsigned_abs()).ok()?;
+    let text = keys::wm_char_text(typed.get(..count)?)?;
+    // An accent that waits and does not join the key comes first.
+    text.chars()
+        .next_back()
+        .map(|own| Key::character(own.to_string()))
+}
+
 /// Convert WM_KEYDOWN to W3C KeyboardEvent.
 ///
 /// `translated_text` is the drained `WM_CHAR` burst for this keydown (see
 /// `window_proc`'s `WM_KEYDOWN` arm and `crate::input::keys`'s module doc
 /// for the pairing model); when present and typeable it becomes the event's
-/// `Key::Character`, otherwise the layout-independent virtual-key fallback
+/// `Key::Character`, otherwise the virtual-key fallback, a punctuation key by the layout,
 /// applies. `time` is the message's generation time on the shared epoch
 /// ([`MessageClock::message_time`]), so a key and a click queued around it
 /// keep their order.
@@ -701,7 +740,7 @@ pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> Plat
     };
 
     let modifiers = message_modifiers();
-    let fallback = keys::vk_to_key(vk, modifiers.contains(KeyboardModifiers::SHIFT));
+    let shift = modifiers.contains(KeyboardModifiers::SHIFT);
     let code = code_of_scan_code(scan_code, extended);
     // A dead key with nothing typed yet is reported as one, not as its
     // unshifted fallback character: otherwise a shortcut bound to that
@@ -710,6 +749,11 @@ pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> Plat
     let key = if let Some(accent) = dead {
         Key::Dead(accent)
     } else {
+        let fallback = translated_text
+            .is_none()
+            .then(|| typed_without_control(message, shift))
+            .flatten()
+            .unwrap_or_else(|| keys::vk_to_key(vk, shift));
         keys::key_for_keydown(
             fallback,
             translated_text,
@@ -734,6 +778,18 @@ pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> Plat
         .with_location(location_for_code(code))
         .with_modifiers(modifiers),
     )
+}
+
+/// The press of the Print Screen key whose release is `message`: Windows keeps
+/// the press for its screenshot and sends the release alone, as GLFW 3.4
+/// (`win32_window.c`, "Key down is not reported for the Print Screen key") and
+/// SDL 3 (`SDL_windowsevents.c`) answer with a press of their own.
+pub(super) fn print_screen_press(message: KeyMessage, time: u64) -> PlatformInput {
+    let press = KeyMessage {
+        repeat: false,
+        ..message
+    };
+    key_down_event(press, Keystroke::Text(None), time)
 }
 
 /// Convert WM_KEYUP to W3C KeyboardEvent.

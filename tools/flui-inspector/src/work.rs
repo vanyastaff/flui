@@ -201,7 +201,7 @@ pub(crate) struct Told {
     pub(crate) created_at: Option<String>,
 }
 
-/// Whether `segment` did more than turn: something was built, laid out or painted in it.
+/// Whether `segment` did more than turn: a piece of work was done in it.
 fn did_work(segment: &Segment) -> bool {
     segment.bars.iter().any(|bar| bar.kind != WorkKind::Phase)
 }
@@ -440,7 +440,7 @@ impl Sheet {
 }
 
 impl Sheet {
-    /// The bar of the whole of the next segment that built, laid out or painted something after
+    /// The bar of the whole of the next segment that did more than turn after
     /// the one `mark` is of, or before it when not `on`; of the last such segment where nothing
     /// is marked. A window turns many times with nothing to do between two that have, and those
     /// are passed over.
@@ -489,8 +489,8 @@ impl Sheet {
         fit(self.segment_of(mark)?, width)
     }
 
-    /// What a chart `width` wide shows while it follows the app: the last segment that built,
-    /// laid out or painted something, or else the last one.
+    /// What a chart `width` wide shows while it follows the app: the last segment that did more
+    /// than turn, or else the last one.
     ///
     /// The work of a frame takes a thousandth of the time between two of an app that waits for
     /// its person, so the end of the time line by its length would show a line a pixel wide; and
@@ -510,7 +510,7 @@ impl Sheet {
             .find(|segment| did_work(segment) && segment.bars.iter().any(is_shown))
     }
 
-    /// The last segment that built, laid out or painted something, or else the last one.
+    /// The last segment that did more than turn, or else the last one.
     pub(crate) fn last_with_work(&self) -> Option<&Arc<Segment>> {
         let mut last = self.segments.iter().rev();
         let with_work = last.clone().find(|segment| did_work(segment));

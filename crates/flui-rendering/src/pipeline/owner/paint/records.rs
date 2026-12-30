@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::super::{AppliedScene, PipelineOwner};
-use super::{AnchorFrame, effect_layers::EffectSlots, reach::Reach};
+use super::{AnchorFrame, effect_layers::EffectSlots, reach::Reach, stretches::PaintSerial};
 
 /// The followers of a content just painted or already placed.
 #[derive(Clone, Debug, Default)]
@@ -28,6 +28,8 @@ pub(in crate::pipeline::owner) struct RecordedFollowers {
 /// would under its parent.
 #[derive(Debug)]
 pub(in crate::pipeline::owner) struct BoundaryRecord {
+    /// The paint that left the content.
+    pub(super) painted_in: PaintSerial,
     pub(super) node: SceneNodeId,
     pub(super) content: Arc<BoundaryContent>,
     pub(super) placed: Placed,
@@ -156,6 +158,8 @@ impl Placed {
 /// layer, and the root's slot or its inline paint.
 #[derive(Clone, Debug)]
 pub(in crate::pipeline::owner) struct FrameRecord {
+    /// The paint that left the content.
+    pub(super) painted_in: PaintSerial,
     pub(super) node: SceneNodeId,
     pub(super) root: RenderId,
     pub(super) root_is_boundary: bool,
